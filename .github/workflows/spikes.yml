@@ -37,14 +37,14 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test --release
 
-      - name: Run isolated 500k-cell native benchmarks (Loro vs Yrs)
+      - name: Run isolated 500k-cell sparse native benchmarks (Loro vs Yrs, 5% density)
         working-directory: spikes/crdt-bench
         run: |
           cargo build --release --bin crdt-bench
-          echo "=== NATIVE LORO (500k cells) ==="
-          ./target/release/crdt-bench --engine loro --rows 5000 --cols 100 --concurrent-ops 1000
-          echo "=== NATIVE YRS (500k cells) ==="
-          ./target/release/crdt-bench --engine yrs --rows 5000 --cols 100 --concurrent-ops 1000
+          echo "=== NATIVE LORO (500k sparse cells: 50,000x200 @ 5% density) ==="
+          ./target/release/crdt-bench --engine loro --logical-rows 50000 --logical-cols 200 --cells-per-row 10 --concurrent-ops 1000
+          echo "=== NATIVE YRS (500k sparse cells: 50,000x200 @ 5% density) ==="
+          ./target/release/crdt-bench --engine yrs --logical-rows 50000 --logical-cols 200 --cells-per-row 10 --concurrent-ops 1000
 
       - name: Verify wasm32-unknown-unknown compilation (browser target)
         working-directory: spikes/crdt-bench
@@ -54,7 +54,7 @@ jobs:
           cargo check --target wasm32-unknown-unknown --no-default-features --features loro-engine
           cargo check --target wasm32-unknown-unknown --no-default-features --features yrs-engine
 
-      - name: Measure WASM binary size and 500k-cell linear memory (wasm32-wasip1 via Node WASI)
+      - name: Measure WASM binary size and 500k-cell sparse linear memory (wasm32-wasip1 via Node WASI)
         working-directory: spikes/crdt-bench
         run: |
           cargo build --release --target wasm32-wasip1 --no-default-features --features loro-engine --bin crdt-bench
@@ -74,21 +74,27 @@ jobs:
           const wasmPath = process.argv[2];
           const wasi = new WASI({
             version: "preview1",
+            returnOnExit: true,
             args: ["crdt-bench", ...process.argv.slice(3)],
           });
           WebAssembly.compile(readFileSync(wasmPath))
             .then((mod) => WebAssembly.instantiate(mod, wasi.getImportObject()))
-            .then((inst) => wasi.start(inst))
+            .then((inst) => {
+              const code = wasi.start(inst);
+              if (typeof code === "number" && code !== 0) {
+                process.exit(code);
+              }
+            })
             .catch((err) => {
               console.error(err);
               process.exit(1);
             });
           EOF
 
-          echo "=== WASM LORO (500k cells) ==="
-          node run-wasi.cjs target/loro.wasm --engine loro --rows 5000 --cols 100 --concurrent-ops 1000
-          echo "=== WASM YRS (500k cells) ==="
-          node run-wasi.cjs target/yrs.wasm --engine yrs --rows 5000 --cols 100 --concurrent-ops 1000
+          echo "=== WASM LORO (500k sparse cells: 50,000x200 @ 5% density) ==="
+          node run-wasi.cjs target/loro.wasm --engine loro --logical-rows 50000 --logical-cols 200 --cells-per-row 10 --concurrent-ops 1000
+          echo "=== WASM YRS (500k sparse cells: 50,000x200 @ 5% density) ==="
+          node run-wasi.cjs target/yrs.wasm --engine yrs --logical-rows 50000 --logical-cols 200 --cells-per-row 10 --concurrent-ops 1000
 
   uniffi-swift6-macos:
     runs-on: macos-latest
@@ -105,7 +111,7 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test --release
 
-      - name: Generate Swift bindings and test Swift 6 strict concurrency
+      - name: Generate Swift bindings and enforce Swift 6 strict concurrency
         working-directory: spikes/uniffi-swift6
         run: |
           swift --version
@@ -140,6 +146,11 @@ jobs:
             -o /tmp/MaktabMobileSpikeApp.swiftmodule
           echo "SWIFT6_ACTOR_FACADE_STATUS=PASS"
 
+          if [ "$DIRECT_STATUS" -ne 0 ]; then
+            echo "ERROR: Direct Swift 6 compilation failed (exit $DIRECT_STATUS); refusing to swallow failure."
+            exit "$DIRECT_STATUS"
+          fi
+
   android-16kib-check:
     runs-on: ubuntu-latest
     steps:
@@ -167,7 +178,7 @@ jobs:
           SO_PATH="target/aarch64-linux-android/release/libmaktab_mobile_spike.so"
           readelf -l "$SO_PATH"
           python3 - "$SO_PATH" <<'PY'
-          import re, subprocess, sys
+          import subprocess, sys
           out = subprocess.check_output(["readelf", "-lW", sys.argv[1]], text=True)
           loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
           assert loads, "No ELF LOAD segments found"
@@ -176,7 +187,7 @@ jobs:
               align = int(align_hex, 16)
               print(f"LOAD segment alignment: {align_hex} ({align} bytes)")
               assert align >= 16384 and align % 16384 == 0, f"Segment not 16 KiB aligned: {line}"
-          print(f"PASS: all {len(loads)} LOAD segments are 16 KiB aligned")
+          print(f"PASS: all {len(loads)} Rust cdylib LOAD segments are 16 KiB aligned")
           PY
 
   cranl-ops-drill:

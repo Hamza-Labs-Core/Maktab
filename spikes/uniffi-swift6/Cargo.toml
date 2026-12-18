@@ -18,4 +18,4 @@ bindgen-cli = ["uniffi/cli"]
 
 [dependencies]
 thiserror = "2"
-uniffi = "0.31"
+uniffi = "=0.31.2"

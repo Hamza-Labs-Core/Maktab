@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
 
-use cranl_ops_spike::{run_ws_probe_on_stream, WsProbeConfig};
+use cranl_ops_spike::{connect_collab_ws, run_ws_probe_on_stream, WsProbeConfig};
 use std::env;
 use std::process::ExitCode;
 use std::time::Duration;
-use tokio_tungstenite::connect_async;
 
 fn parse_arg(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
@@ -15,7 +14,7 @@ async fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let Some(url) = parse_arg(&args, "--url") else {
         eprintln!(
-            "Usage: cranl-ops-spike --url wss://<host>/ws [--idle-cycles 60] [--ping-secs 10] [--burst-frames 1000]"
+            "Usage: cranl-ops-spike --url wss://<host>/ws [--idle-cycles 60] [--ping-secs 10] [--burst-frames 1000] [--max-in-flight 32]"
         );
         return ExitCode::FAILURE;
     };
@@ -29,16 +28,20 @@ async fn main() -> ExitCode {
     let burst_frames = parse_arg(&args, "--burst-frames")
         .and_then(|s| s.parse().ok())
         .unwrap_or(1_000);
+    let max_in_flight = parse_arg(&args, "--max-in-flight")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(32);
 
     let cfg = WsProbeConfig {
         idle_cycles,
         ping_interval: Duration::from_secs(ping_secs),
         burst_frames,
+        max_in_flight,
         ..WsProbeConfig::default()
     };
 
-    let ws = match connect_async(&url).await {
-        Ok((stream, _)) => stream,
+    let ws = match connect_collab_ws(&url, cfg.connect_timeout).await {
+        Ok(stream) => stream,
         Err(err) => {
             eprintln!("failed to connect to WebSocket endpoint: {err}");
             return ExitCode::FAILURE;

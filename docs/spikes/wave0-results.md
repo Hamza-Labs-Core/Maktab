@@ -2,74 +2,76 @@
 
 - **Story:** [S00-03 — Validation Spikes](../stories/epic-00-wave0-foundations/S00-03-wave0-validation-spikes.md)
 - **Workflow:** `.github/workflows/spikes.yml`
-- **Measured CI Run:** GitHub Actions run `50261775044` on commit `f0331c4` (`ubuntu-latest` + `macos-latest`, Rust stable, Apple Swift `6.3.3`, Android NDK `aarch64-linux-android`).
+- **Status:** Sparse-grid CRDT benchmark (50,000 × 200 @ 5% density), strict Swift 6 gate, and `maktab.collab.v1` pipelined WS + `OsRng` AES-GCM drill measurements pending fresh CI run (will be populated with exact commit SHA and GitHub Actions run ID before merge).
 
 ---
 
-## Spike 1 — CRDT 500k-Cell Jadawel Benchmark (`Loro 1.21.1` vs `Yrs 0.28.2`)
+## Spike 1 — CRDT 500k-Cell Sparse Jadawel Benchmark (`Loro =1.21.1` vs `Yrs =0.28.2`)
 
-- **Harness:** `spikes/crdt-bench/`
-- **Workload:** 5,000 rows × 100 columns = 500,000 sparse cells (mixed numbers, formulas, Arabic RTL strings, English strings), cold snapshot load, isolated-process Linux `VmHWM` peak native RSS, `wasm32-wasip1` Node WASI linear memory (`core::arch::wasm32::memory_size::<0>() * 64 KiB`), `wasm32-unknown-unknown` browser-target check (`--cfg getrandom_backend="wasm_js"`), and 1,000 concurrent row-insert + cell-edit replica convergence check.
+- **Harness:** `spikes/crdt-bench/` (pinned exact versions `loro = "=1.21.1"`, `yrs = "=0.28.2"`).
+- **Workload:** 50,000 logical rows × 200 logical columns (10,000,000 logical grid coordinates) with 10 occupied sparse cells per row = **500,000 occupied cells (5.0% density)** covering numbers, formulas, Arabic RTL strings, and English strings; cold snapshot load; isolated-process Linux `VmHWM` peak native RSS; `wasm32-wasip1` Node WASI linear memory (`core::arch::wasm32::memory_size::<0>() * 64 KiB`); `wasm32-unknown-unknown` browser-target check; and 1,000 concurrent row-insert + cell-edit cross-engine convergence check (`550` rows, `600` cells, identical FNV-1a hash across both replicas AND across both engines).
 
-| Metric | Loro `1.21.1` | Yrs `0.28.2` | Observation |
+| Metric (50,000×200 @ 5% sparse = 500k occupied cells) | Loro `=1.21.1` | Yrs `=0.28.2` | Observation |
 |---|---|---|---|
-| Native build (500k cells) | 1,719 ms | **1,229 ms** | Yrs ~28% faster initial bulk insert |
-| Snapshot size (native / WASM) | **15,249,830 B (14.54 MiB)** / **15,059,498 B (14.36 MiB)** | 21,898,566 B (20.88 MiB) | **Loro ~31% smaller** |
-| Native cold load (500k cells) | **642 ms** | 720 ms | **Loro ~11% faster** |
-| Peak Native RSS (`VmHWM`) | 341,084 KiB (333.1 MiB) | **334,052 KiB (326.2 MiB)** | Virtual tie (~2.1% delta) |
-| WASM binary (raw / gzip) | 4,512,359 B (4.30 MiB) / 1,312,861 B (**1.25 MiB gz**) | **724,071 B (0.69 MiB)** / **210,550 B (205.6 KiB gz)** | **Yrs 6.2× smaller `.wasm`** |
-| WASM build (500k cells) | 2,715 ms | **1,267 ms** | Yrs ~53% faster |
-| WASM cold load (500k cells) | **599 ms** | 730 ms | **Loro ~18% faster** |
-| WASM linear memory (`memory.size`) | 280,896 KiB (274.3 MiB) | **257,920 KiB (251.9 MiB)** | Within ~8.9% |
-| `wasm32-unknown-unknown` check | **PASS** | **PASS** | Both compile cleanly for browser |
-| 1,000 concurrent ops convergence | **PASS** (`665e20eafe5a37b7`, 8 ms native / 39 ms WASM) | **PASS** (`665e20eafe5a37b7`, 2 ms native / 5 ms WASM) | Exact identical canonical hash across both engines |
+| Native build (500k sparse cells) | _Pending fresh CI run_ | _Pending fresh CI run_ | |
+| Snapshot size (native / WASM) | _Pending fresh CI run_ | _Pending fresh CI run_ | |
+| Native cold load (500k sparse cells) | _Pending fresh CI run_ | _Pending fresh CI run_ | |
+| Peak Native RSS (`VmHWM`) | _Pending fresh CI run_ | _Pending fresh CI run_ | Isolated subprocess per engine |
+| WASM binary (raw / gzip) | _Pending fresh CI run_ | _Pending fresh CI run_ | Single-engine `wasm32-wasip1` release |
+| WASM build (500k sparse cells) | _Pending fresh CI run_ | _Pending fresh CI run_ | Node `node:wasi` |
+| WASM cold load (500k sparse cells) | _Pending fresh CI run_ | _Pending fresh CI run_ | Node `node:wasi` |
+| WASM linear memory (`memory.size`) | _Pending fresh CI run_ | _Pending fresh CI run_ | After 500k-cell sparse build + cold load |
+| `wasm32-unknown-unknown` check | _Pending fresh CI run_ | _Pending fresh CI run_ | |
+| 1,000 concurrent ops cross-engine convergence | _Pending fresh CI run_ | _Pending fresh CI run_ | Asserts `550` rows, `600` cells, and equal Loro/Yrs hash |
 
-### Explicit Go/No-Go Decision (Spike 1)
-- **GO with `Loro 1.21.1` behind the `CollabEngine` trait** as the primary Wave 1/2 engine: Loro delivers ~31% smaller snapshots, 11–18% faster cold loads on 500k-cell workbooks, virtually identical native RSS (333 vs 326 MiB) and WASM linear memory (274 vs 252 MiB), and provides native `MovableList`, `Tree`, and rich-text/time-travel primitives required by Nosos Track Changes, Shara2e7, and Rosoom.
-- **Mandatory Wave 1 Guardrail discovered by this spike:** Because unstripped `loro.wasm.gz` is **1.25 MiB** (vs 205.6 KiB for Yrs), `maktab-collab` **MUST** remain lazy-loaded inside the dedicated collaboration worker (never bundled into the `≤750 KiB` anonymous launcher) and compiled with `opt-level = "z"`, `lto = true`, `strip = true`, and `wasm-opt -Oz` so every app's total cold-document transfer stays comfortably inside the `≤4 MiB` budget. Retaining `CollabEngine` keeps Yrs `0.28.2` available as an explicit fallback if WASM transfer budgets ever regress.
+### Preliminary Historical Reference (Dense 5,000×100 Run `50261775044` on `f0331c4`)
+- On the earlier 100%-dense 5,000×100 workload (`f0331c4`), Loro `1.21.1` produced ~31% smaller snapshots (14.54 MiB vs 20.88 MiB) and faster cold loads (642 ms native / 599 ms WASM vs 720 ms / 730 ms), while `.wasm.gz` was 1.25 MiB vs 205.6 KiB for Yrs — confirming `maktab-collab` must stay lazy-loaded off the `≤750 KiB` anonymous launcher and compiled with `opt-level = "z"` + `wasm-opt -Oz`. Final Go/No-Go verdict will be finalized from the sparse 50,000×200 CI run above.
 
 ---
 
-## Spike 2 — Swift 6 Strict Concurrency UniFFI & Android 16 KiB Alignment
+## Spike 2 — Swift 6 Strict Concurrency UniFFI (`=0.31.2`) & Android 16 KiB Alignment
 
-- **Harness:** `spikes/uniffi-swift6/` (`uniffi v0.31.2`, Apple Swift `6.3.3`, Android NDK `aarch64-linux-android` clang).
+- **Harness:** `spikes/uniffi-swift6/` (pinned `uniffi = "=0.31.2"`, Apple Swift `6.3.3`, Android NDK `aarch64-linux-android` clang).
 - **Surface:** `MobileDocumentHandle` (`#[derive(uniffi::Object)]`), `TileRect`/`TileLease` (`#[derive(uniffi::Record)]`), `MobileSpikeError` (`#[derive(uniffi::Error)]`), `ProgressObserver` (`#[uniffi::export(with_foreign)]`), sync `lease_tile`, and `async fn render_tile_async`.
 
-| Gate | Measured Result | Notes |
+| Gate | Status | Notes |
 |---|---|---|
-| Rust unit tests & `clippy -D warnings` | **PASS** (1/1) | Enforces 4 MP tile budget and closed-handle rejection |
-| macOS Path A: Direct `-swift-version 6 -strict-concurrency=complete` | **PASS** (`DIRECT_SWIFT6_EXIT_CODE=0`) | Generated `maktab_mobile_spike.swift` (41,628 B) + `Swift6Consumer.swift` compiled cleanly with zero errors under Swift 6.3.3 |
-| macOS Path B: Swift 5 UniFFI bridge + Swift 6 `actor` façade | **PASS** (`SWIFT6_ACTOR_FACADE_STATUS=PASS`) | `@preconcurrency import MaktabMobileSpikeFFI` + `actor MaktabSwift6ActorFacade` compiled cleanly |
-| Android `aarch64-linux-android` ELF `LOAD` alignment (`readelf -lW`) | **PASS** (4/4 `LOAD` segments = `0x4000` / 16,384 B) | Built with `-C link-arg=-Wl,-z,max-page-size=16384` |
-
-### Explicit Go/No-Go Decision (Spike 2)
-- **GO with `uniffi >= 0.31.2` under Swift 6 strict concurrency** (no post-codegen patching needed for sync objects, async methods, or foreign sync observers). Still wrap FFI calls inside a thin Swift `actor` façade in `S02-03` for lifecycle/cancellation isolation and to insulate against future `async` foreign-trait regressions.
-- **GO on Android 16 KiB page-size compliance:** pin `-C link-arg=-Wl,-z,max-page-size=16384` and enforce the `readelf -lW` `0x4000` assertion in `S02-04` CI.
+| Rust unit tests & `clippy -D warnings` | _Pending fresh CI run_ | Enforces 4 MP tile budget and closed-handle rejection |
+| macOS Path A: Direct `-swift-version 6 -strict-concurrency=complete` | _Pending fresh CI run_ | Hard CI gate (non-zero exit fails the job) |
+| macOS Path B: Swift 5 UniFFI bridge + Swift 6 `actor` façade | _Pending fresh CI run_ | Verified alongside Path A |
+| Android Rust `libmaktab_mobile_spike.so` ELF `LOAD` alignment (`readelf -lW`) | _Pending fresh CI run_ | Built with `-C link-arg=-Wl,-z,max-page-size=16384`; asserts `0x4000` for every `LOAD` segment |
+| Android JNA `libjnidispatch.so` (`arm64-v8a`) 16 KiB alignment | **PENDING (`S02-04`)** | Combined Android 16 KiB sign-off remains **PENDING** until `S02-04` Gradle/NDK build pins JNA ≥ 5.15.0 and verifies `libjnidispatch.so` with `readelf -lW` alongside `libmaktab_mobile.so` |
 
 ---
 
 ## Spike 3 — CranL `riyadh-1` & `germany-1` Operational Spike
 
 - **Harness:** `spikes/cranl-ops/`
-- **CI Loopback Verification (`cranl-ops-drill`):** **PASS** (2/2 tests, `clippy -D warnings` clean):
-  - `loopback_binary_ws_idle_ping_and_burst_drops_zero_frames`: 3 idle `Ping`/`Pong` cycles + 250 sequenced `maktab.collab.v1` 36-byte framed binary messages -> `0` dropped frames, 100% byte-identical echo.
-  - `encrypted_backup_roundtrip_and_tamper_or_region_mismatch_fails_closed`: fresh CSPRNG 96-bit nonces via `OsRng`, region-bound AAD (`region=me-ksa;target=jeddah-1`), exact round-trip, cross-region AAD rejection, and single-bit ciphertext tamper rejection.
-- **Live Cluster Gate Status:** **Harness Ready — Pending Live CranL Staging Provisioning (`riyadh-1`, `germany-1`, `jeddah-1`).**
-- **Live Runbook (execute before Wave 3 `S03-02` production cutover):**
-  1. Deploy echo/collab WS target behind CranL proxy in `riyadh-1` and `germany-1` (4 GB DDR5 RAM tier).
-  2. Run 10-minute idle + 10s heartbeat + 1,000-frame burst gate:
-     ```bash
-     cargo run --manifest-path spikes/cranl-ops/Cargo.toml --release -- \
-       --url wss://<region-staging-host>/ws --idle-cycles 60 --ping-secs 10 --burst-frames 1000
-     ```
-     Require `dropped_frames == 0` and `pongs_received == 60`.
-  3. Enable `protect_database`, run `pg_dump` -> `seal_backup` (region AAD `region=me-ksa;target=jeddah-1`) -> upload to `jeddah-1` domestic S3 -> restore into disposable Postgres and verify row hashes.
+- **CI Loopback Verification (`cranl-ops-drill`):** _Pending fresh CI run_ (tests `S05-02` 36-byte `maktab.collab.v1` wire fixture, subprotocol negotiation, pipelined 32-in-flight burst with intervening server pings, dropped-frame detection, and `OsRng` AES-256-GCM round-trip + ciphertext/tag/AAD tamper rejection).
+- **Live Cluster Acceptance Status:** **OPEN / PENDING — Live CranL Staging Credentials Required (`riyadh-1`, `germany-1`, `jeddah-1`).**
+- **Live Runbook & Required Measurements (must be completed and recorded before Wave 3 `S03-02` production cutover):**
+
+| Measurement | `riyadh-1` (`me-ksa`) | `germany-1` (`eu`) | Pass Gate |
+|---|---|---|---|
+| Per-app 4 GB DDR5 RAM peak under 500k-cell load (`VmHWM` / cgroup `memory.peak`) | _Pending live deploy_ | _Pending live deploy_ | No OOM kill; headroom ≥ 1.5 GiB |
+| 10-min idle + 10s heartbeat + 1,000-frame pipelined `maktab.collab.v1` WS burst | _Pending live deploy_ | _Pending live deploy_ | `dropped_frames == 0`, `pongs_received == 60` |
+| Object storage p50 / p95 PUT & GET latency (1 MiB & 4 MiB chunks) | _Pending (`jeddah-1` domestic S3)_ | _Pending (`germany-1` S3 / EU R2)_ | Recorded p50/p95 ms; zero cross-region hops for `me-ksa` |
+| `protect_database` + AES-256-GCM `pg_dump` backup & disposable restore drill | _Pending (`riyadh-1` -> `jeddah-1`)_ | _Pending (`germany-1`)_ | Exact restored row-hash match; tamper & wrong-AAD rejected |
+
+1. Deploy `maktab-server` / echo WS target behind CranL proxy in `riyadh-1` and `germany-1` (4 GB DDR5 RAM tier) and capture cgroup `memory.peak` + `/proc/<pid>/status` `VmHWM` during 500k-cell workbook load.
+2. Run the 10-minute idle + 10s heartbeat + 1,000-frame pipelined burst gate (`max_in_flight = 32`, subprotocol `maktab.collab.v1`):
+   ```bash
+   cargo run --manifest-path spikes/cranl-ops/Cargo.toml --release -- \
+     --url wss://<region-staging-host>/ws --idle-cycles 60 --ping-secs 10 --burst-frames 1000 --max-in-flight 32
+   ```
+3. Benchmark 1 MiB and 4 MiB encrypted chunk PUT/GET p50/p95 latency from `riyadh-1` -> `jeddah-1` domestic S3 and `germany-1` -> EU storage.
+4. Enable `protect_database`, run `pg_dump` -> `seal_backup` (region AAD `region=me-ksa;target=jeddah-1`) -> upload to `jeddah-1` domestic S3 -> restore into disposable Postgres and verify exact row hashes.
 
 ---
 
 ## Spike 4 — AATL & KSA Regulated Signing Procurement Discovery
 
-- **Status:** **Tracking Open — External Commercial Vendor Accounts Required (Non-blocking for `S08-01` / `S08-02` core PAdES engineering).**
+- **Acceptance Status:** **OPEN / PENDING — External Commercial Vendor Accounts Required (Non-blocking for `S08-01` / `S08-02` core PAdES engineering).**
 - **Engineering Decoupling:** Pure-Rust incremental PAdES writer & bilingual appearances (`S08-01`, tracked in `Hamza-Labs-Core/Wathaeq`) uses external DER CMS embedding and synthetic trust roots so Wave 1/2 PDF signing development proceeds without waiting on commercial vendor onboarding.
 - **Vendor Validation Checklist (required before `S08-05` production enablement):**
   - [ ] **GlobalSign DSS** trial: obtain sample PAdES-B-T / PAdES-B-LT PDF, verify green checkmark in Adobe Acrobat + clean pass in EU DSS baseline validator.

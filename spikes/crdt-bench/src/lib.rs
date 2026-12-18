@@ -1,4 +1,4 @@
-//! Wave 0 S00-03 CRDT Spike: Loro vs Yrs 500k-cell Jadawel workbook benchmark
+//! Wave 0 S00-03 CRDT Spike: Loro vs Yrs 500k-cell sparse Jadawel workbook benchmark
 //! and 1,000-op concurrent convergence harness.
 #![forbid(unsafe_code)]
 
@@ -11,8 +11,10 @@ use std::time::Instant;
 pub struct BenchReport {
     pub engine: &'static str,
     pub target: &'static str,
-    pub rows: usize,
-    pub cols: usize,
+    pub logical_rows: usize,
+    pub logical_cols: usize,
+    pub cells_per_row: usize,
+    pub density_pct: f64,
     pub total_cells: usize,
     pub build_ms: u64,
     pub snapshot_bytes: usize,
@@ -56,6 +58,18 @@ pub fn hash_workbook_state<'a>(
         feed(v.as_bytes());
     }
     format!("{hash:016x}")
+}
+
+/// Deterministic sparse column coordinate for slot `slot` in `row` within `logical_cols`.
+/// Uses a coprime stride (`17`) when `logical_cols` is a multiple of 2/5 (e.g., 200) so all
+/// `cells_per_row` slots in a row land on distinct sparse columns.
+fn sparse_col(row: usize, slot: usize, logical_cols: usize) -> usize {
+    let stride = if logical_cols.is_multiple_of(17) {
+        13
+    } else {
+        17
+    };
+    (row.wrapping_mul(19).wrapping_add(slot.wrapping_mul(stride))) % logical_cols
 }
 
 /// Deterministic cell value covering formulas, numbers, Arabic RTL, and English strings.
@@ -112,6 +126,23 @@ pub fn current_target_name() -> &'static str {
     } else {
         "other"
     }
+}
+
+fn validate_sparse_shape(
+    logical_rows: usize,
+    logical_cols: usize,
+    cells_per_row: usize,
+) -> Result<f64, String> {
+    if logical_rows == 0 || logical_cols == 0 || cells_per_row == 0 {
+        return Err("logical_rows, logical_cols, and cells_per_row must be > 0".to_string());
+    }
+    if cells_per_row > logical_cols {
+        return Err(format!(
+            "cells_per_row ({cells_per_row}) cannot exceed logical_cols ({logical_cols})"
+        ));
+    }
+    let density = (cells_per_row as f64 / logical_cols as f64) * 100.0;
+    Ok(density)
 }
 
 #[cfg(feature = "loro-engine")]
@@ -249,21 +280,24 @@ pub mod loro_bench {
     }
 
     pub fn run_benchmark(
-        rows_count: usize,
-        cols_count: usize,
+        logical_rows: usize,
+        logical_cols: usize,
+        cells_per_row: usize,
         concurrent_ops: usize,
     ) -> Result<BenchReport, String> {
-        let total_cells = rows_count * cols_count;
+        let density_pct = validate_sparse_shape(logical_rows, logical_cols, cells_per_row)?;
+        let total_cells = logical_rows * cells_per_row;
         let t_build = Instant::now();
         let doc = LoroDoc::new();
         doc.set_peer_id(1).map_err(|e| format!("{e:?}"))?;
         let rows = doc.get_list("rows");
         let cells = doc.get_map("cells");
-        for r in 0..rows_count {
+        for r in 0..logical_rows {
             let row_id = format!("r{r:06}");
             rows.insert(r, row_id.as_str())
                 .map_err(|e| format!("{e:?}"))?;
-            for c in 0..cols_count {
+            for slot in 0..cells_per_row {
+                let c = sparse_col(r, slot, logical_cols);
                 let key = format!("{row_id}:c{c:03}");
                 let val = cell_value(r, c);
                 cells
@@ -295,8 +329,10 @@ pub mod loro_bench {
         Ok(BenchReport {
             engine: "loro",
             target: current_target_name(),
-            rows: rows_count,
-            cols: cols_count,
+            logical_rows,
+            logical_cols,
+            cells_per_row,
+            density_pct,
             total_cells,
             build_ms,
             snapshot_bytes,
@@ -454,21 +490,24 @@ pub mod yrs_bench {
     }
 
     pub fn run_benchmark(
-        rows_count: usize,
-        cols_count: usize,
+        logical_rows: usize,
+        logical_cols: usize,
+        cells_per_row: usize,
         concurrent_ops: usize,
     ) -> Result<BenchReport, String> {
-        let total_cells = rows_count * cols_count;
+        let density_pct = validate_sparse_shape(logical_rows, logical_cols, cells_per_row)?;
+        let total_cells = logical_rows * cells_per_row;
         let t_build = Instant::now();
         let doc = Doc::with_client_id(1);
         let rows = doc.get_or_insert_array("rows");
         let cells = doc.get_or_insert_map("cells");
         {
             let mut txn = doc.transact_mut();
-            for r in 0..rows_count {
+            for r in 0..logical_rows {
                 let row_id = format!("r{r:06}");
                 rows.insert(&mut txn, r as u32, row_id.clone());
-                for c in 0..cols_count {
+                for slot in 0..cells_per_row {
+                    let c = sparse_col(r, slot, logical_cols);
                     let key = format!("{row_id}:c{c:03}");
                     let val = cell_value(r, c);
                     cells.insert(&mut txn, key, val);
@@ -507,8 +546,10 @@ pub mod yrs_bench {
         Ok(BenchReport {
             engine: "yrs",
             target: current_target_name(),
-            rows: rows_count,
-            cols: cols_count,
+            logical_rows,
+            logical_cols,
+            cells_per_row,
+            density_pct,
             total_cells,
             build_ms,
             snapshot_bytes,
@@ -531,6 +572,16 @@ pub mod yrs_bench {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sparse_coordinate_generator_produces_distinct_sparse_columns() {
+        let mut cols = std::collections::HashSet::new();
+        for slot in 0..10 {
+            cols.insert(sparse_col(42, slot, 200));
+        }
+        assert_eq!(cols.len(), 10);
+        assert!(cols.iter().all(|&c| c < 200));
+    }
+
     #[cfg(feature = "loro-engine")]
     #[test]
     fn loro_concurrent_1000_ops_converge() {
@@ -540,8 +591,8 @@ mod tests {
             converged,
             "Loro replicas diverged after 1,000 concurrent ops"
         );
-        assert_eq!(rows, 50 + 250 + 250);
-        assert!(cells >= 550);
+        assert_eq!(rows, 550);
+        assert_eq!(cells, 600);
         assert_eq!(hash.len(), 16);
     }
 
@@ -554,14 +605,30 @@ mod tests {
             converged,
             "Yrs replicas diverged after 1,000 concurrent ops"
         );
-        assert_eq!(rows, 50 + 250 + 250);
-        assert!(cells >= 550);
+        assert_eq!(rows, 550);
+        assert_eq!(cells, 600);
         assert_eq!(hash.len(), 16);
     }
 
     #[cfg(all(feature = "loro-engine", feature = "yrs-engine"))]
     #[test]
-    fn loro_and_yrs_single_replica_state_hashes_match() {
+    fn loro_and_yrs_concurrent_1000_ops_match_canonical_hash() {
+        let (l_conv, l_rows, l_cells, l_hash) =
+            loro_bench::run_concurrent_convergence(500).expect("loro convergence run");
+        let (y_conv, y_rows, y_cells, y_hash) =
+            yrs_bench::run_concurrent_convergence(500).expect("yrs convergence run");
+        assert!(l_conv && y_conv);
+        assert_eq!((l_rows, l_cells), (550, 600));
+        assert_eq!(
+            (l_rows, l_cells, l_hash),
+            (y_rows, y_cells, y_hash),
+            "Loro and Yrs must converge to the exact same canonical state on the 1,000-op fixture"
+        );
+    }
+
+    #[cfg(all(feature = "loro-engine", feature = "yrs-engine"))]
+    #[test]
+    fn loro_and_yrs_sparse_single_replica_state_hashes_match() {
         use loro::LoroDoc;
         use yrs::{Array, Doc, Map, Transact};
 
@@ -575,12 +642,13 @@ mod tests {
         let ycells = ydoc.get_or_insert_map("cells");
         let mut txn = ydoc.transact_mut();
 
-        for r in 0..20 {
-            let rid = format!("r{r:04}");
+        for r in 0..50 {
+            let rid = format!("r{r:06}");
             lrows.insert(r, rid.as_str()).unwrap();
             yrows.insert(&mut txn, r as u32, rid.clone());
-            for c in 0..5 {
-                let k = format!("{rid}:c{c}");
+            for slot in 0..10 {
+                let c = sparse_col(r, slot, 200);
+                let k = format!("{rid}:c{c:03}");
                 let v = cell_value(r, c);
                 lcells.insert(&k, v.as_str()).unwrap();
                 ycells.insert(&mut txn, k, v);
@@ -591,6 +659,7 @@ mod tests {
 
         let (lr, lc, lh) = loro_bench::canonical_hash(&ldoc);
         let (yr, yc, yh) = yrs_bench::canonical_hash(&ydoc);
+        assert_eq!((lr, lc), (50, 500));
         assert_eq!((lr, lc, lh), (yr, yc, yh));
     }
 }
