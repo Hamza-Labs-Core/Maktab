@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/maktab-protocol", "crates/maktab-telemetry"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[workspace.lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[workspace.dependencies]
+maktab-protocol = { path = "crates/maktab-protocol" }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+serde_json = "1"
+tracing = { version = "0.1", default-features = false }
+uuid = { version = "1", default-features = false, features = ["serde"] }

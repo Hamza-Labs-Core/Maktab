@@ -1,0 +1,117 @@
+//! Shared wire types. IDs carry no authority and must be scoped to their tenant.
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::String;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+mod region;
+pub use region::{HomeRegion, RegionConfig};
+
+macro_rules! ids {
+    ($($name:ident),+ $(,)?) => {$(
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub Uuid);
+    )+};
+}
+
+ids!(
+    RequestId,
+    TenantId,
+    WorkspaceId,
+    DocumentId,
+    ActorId,
+    OperationId
+);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppType {
+    Wathaeq,
+    Nosos,
+    Jadawel,
+    Shara2e7,
+    Rosoom,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EncryptionMode {
+    Standard,
+    Vault,
+}
+
+impl EncryptionMode {
+    /// Compare the stored mode with an incoming update. Conversion requires a new object.
+    pub fn validate_update(self, requested: Self) -> Result<(), MaktabErrorCode> {
+        let _span = tracing::debug_span!("encryption.validate_update").entered();
+        if self != requested {
+            tracing::warn!(name: "encryption.mode_change_rejected", "immutable mode");
+            return Err(MaktabErrorCode::ImmutableEncryptionMode);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceRole {
+    Owner,
+    Admin,
+    Member,
+    Guest,
+}
+
+/// Signing authority is a separate envelope capability, never a document role.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentRole {
+    Owner,
+    Editor,
+    Commenter,
+    Viewer,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SigningAssurance {
+    ElectronicAcceptance,
+    SaudiRegulated,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditEvent {
+    WorkspaceCreated,
+    DocumentCreated,
+    AccessGranted,
+    AccessRevoked,
+    DocumentSigned,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaktabErrorCode {
+    InvalidRequest,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Conflict,
+    ResidencyViolation,
+    ImmutableHomeRegion,
+    ImmutableEncryptionMode,
+}
+
+impl core::fmt::Display for MaktabErrorCode {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl core::error::Error for MaktabErrorCode {}
+
+#[cfg(test)]
+mod tests;

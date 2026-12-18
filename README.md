@@ -22,3 +22,11 @@
 | **Real-Time Collab** | **Loro 1.21.1** behind trait (Yrs fallback), binary `maktab.collab.v1` WS, 4-part preservation manifest, Jadawel stable `RowId`/`ColId`, Nosos Suggesting/Track Changes |
 | **Drive & Search** | **PostgreSQL** (RLS + `item_ancestors` closure table + Wathaeq Arabic normalizer + `pg_trgm`) + workspace-HMAC content-addressed blobs |
 | **Maktab Sign (توقيع)** | `wathaeq-core` incremental **PAdES-B-T/B-LT**, GlobalSign DSS / SSL.com AATL (`eu.`/`us.`), **Saudi DGA + Nafath** (`me.`), **UAE TDRA + UAE Pass** (`ae.`), Bareed hash-bound badges |
+
+## Rust workspace
+
+Run Rust builds, tests, Clippy and dependency checks in GitHub Actions only. Format changed Rust sources with `rustfmt --edition 2021`.
+
+1. Set `MAKTAB_LOG_DIR` to a region-local directory on native hosts. Call `maktab_telemetry::init_telemetry(maktab_telemetry::TelemetryConfig::from_env()?)?` once per process or browser worker. Native logs rotate daily as `maktab.YYYY-MM-DD.json`. WASM writes sanitized JSON to the browser console.
+2. Deserialize `maktab_protocol::RegionConfig` at startup and propagate any error. For `me-ksa`, the scaffold pins `storage_url`, `backup_url` and `telemetry_url` to the exact paths `/storage`, `/backup` and `/telemetry` on `https://me.maktab.hamzalabs.dev`. These are provisional ingress routes. Deployment still needs to verify domestic infrastructure and reject redirects. The guard currently enforces Saudi residency only.
+3. Attach `RequestContext::span()` to each request. Use static event names such as `tracing::info!(name: "document.open", "opened")`. The subscriber retains event names, levels, timestamps, correlation IDs, region and service. It discards free-form messages and other fields. Keep sensitive values in `SecretString` and never place plaintext in event names.
