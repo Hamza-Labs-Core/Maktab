@@ -1,0 +1,32 @@
+<svg width="128" height="128" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".4" y2="1">
+      <stop stop-color="#485269"/>
+      <stop offset=".53" stop-color="#293042"/>
+      <stop offset="1" stop-color="#131722"/>
+    </linearGradient>
+    <linearGradient id="tray" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#e5eaf3"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#tile)" d="M64 2C90 2 103 2 114 13S126 38 126 64 125 104 114 115 90 126 64 126 25 126 14 115 2 90 2 64 3 24 14 13 38 2 64 2Z"/>
+  <!-- 5 horizontal tabbed folders cradled in sculpted desk tray -->
+  <rect x="28" y="13" width="72" height="14" rx="4" fill="#75a3fa"/>
+  <text x="64" y="21.8" text-anchor="middle" direction="rtl" font-family="'IBM Plex Sans Arabic','Readex Pro','Segoe UI',Tahoma,sans-serif" font-size="8.2" font-weight="700" fill="#0d193e">نصوص</text>
+
+  <rect x="25" y="24.5" width="78" height="14" rx="4" fill="#60d697"/>
+  <text x="64" y="33.3" text-anchor="middle" direction="rtl" font-family="'IBM Plex Sans Arabic','Readex Pro','Segoe UI',Tahoma,sans-serif" font-size="8.2" font-weight="700" fill="#082b24">جداول</text>
+
+  <rect x="23" y="36" width="82" height="14" rx="4" fill="#ffa55d"/>
+  <text x="64" y="44.8" text-anchor="middle" direction="rtl" font-family="'IBM Plex Sans Arabic','Readex Pro','Segoe UI',Tahoma,sans-serif" font-size="8.2" font-weight="700" fill="#35160d">شرائح</text>
+
+  <rect x="21" y="47.5" width="86" height="14" rx="4" fill="#f47c84"/>
+  <text x="64" y="56.3" text-anchor="middle" direction="rtl" font-family="'IBM Plex Sans Arabic','Readex Pro','Segoe UI',Tahoma,sans-serif" font-size="8.2" font-weight="700" fill="#370f22">وثائق</text>
+
+  <rect x="19" y="59" width="90" height="14" rx="4" fill="#49d4da"/>
+  <text x="64" y="67.8" text-anchor="middle" direction="rtl" font-family="'IBM Plex Sans Arabic','Readex Pro','Segoe UI',Tahoma,sans-serif" font-size="8.2" font-weight="700" fill="#092939">رسوم</text>
+
+  <path fill="url(#tray)" d="M17 75Q17 70 22 70H45Q49 70 51 74L54 78Q57 82 64 82T74 78L77 74Q79 70 83 70H106Q111 70 111 75V94Q111 110 95 110H33Q17 110 17 94Z"/>
+  <rect x="49" y="92" width="30" height="5.5" rx="2.75" fill="#293042"/>
+</svg>
