@@ -502,7 +502,7 @@ fn anchors_are_bound_to_their_purpose_and_snapshot_signature() {
     // An expired snapshot supports neither current nor historical trust.
     let late = validate_path(
         &pki.leaf.cert,
-        &[pki.inter.cert.clone()],
+        std::slice::from_ref(&pki.inter.cert),
         &pki.trust,
         Purpose::Signing,
         NOW + 60 * DAY,
@@ -546,7 +546,7 @@ fn path_length_and_key_usage_constraints_are_enforced() {
     let wrong_usage = issue(&spec, &key, Some((&pki.inter, &pki.inter_key)));
     let out = validate_path(
         &wrong_usage.cert,
-        &[pki.inter.cert.clone()],
+        std::slice::from_ref(&pki.inter.cert),
         &pki.trust,
         Purpose::Signing,
         NOW,
@@ -1471,11 +1471,11 @@ fn signer_and_issuer_extended_key_usage_is_enforced() {
         (ca, leaf)
     };
     let (tls_ca, leaf) = ca_with(oid::KP_SERVER_AUTH);
-    let out = signing_path(&pki, &leaf.cert, &[tls_ca.cert.clone()]);
+    let out = signing_path(&pki, &leaf.cert, std::slice::from_ref(&tls_ca.cert));
     assert_eq!(out.current, Invalid);
     assert_eq!(out.current_reason, Some(R::ExtendedKeyUsage));
     let (signing_ca, leaf) = ca_with(oid::KP_DOCUMENT_SIGNING);
-    let out = signing_path(&pki, &leaf.cert, &[signing_ca.cert.clone()]);
+    let out = signing_path(&pki, &leaf.cert, std::slice::from_ref(&signing_ca.cert));
     assert_eq!(out.current, Valid);
 }
 
@@ -1911,7 +1911,7 @@ fn renewed_intermediate_is_found_next_to_an_expired_one() {
     // With only the expired issuer, current trust fails but history still holds.
     let only = validate_path(
         &pki.leaf.cert,
-        &[expired.cert.clone()],
+        std::slice::from_ref(&expired.cert),
         &pki.trust,
         Purpose::Signing,
         NOW,
@@ -2094,7 +2094,7 @@ fn tsa_intermediate_hold_is_not_masked_by_missing_leaf_status() {
         &response,
         &binding,
         &trust,
-        &[tsa_inter.cert.clone()],
+        std::slice::from_ref(&tsa_inter.cert),
         UnixTime(SIGNED_AT),
     )
     .unwrap();
