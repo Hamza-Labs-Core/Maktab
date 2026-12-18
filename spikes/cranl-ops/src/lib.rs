@@ -8,8 +8,8 @@ use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Semaphore};
@@ -207,7 +207,7 @@ pub async fn connect_collab_ws(
 }
 
 enum WriterCmd {
-    Frame(Vec<u8>),
+    Frame { seq: u32, bytes: Vec<u8> },
     Flush,
 }
 
@@ -226,9 +226,44 @@ pub async fn run_ws_probe_on_stream(
     let mut server_pings_answered = 0u64;
     let mut max_rtt_ms = 0u64;
 
-    // Phase 1: idle window with periodic Ping/Pong heartbeats under bounded send/receive deadlines.
+    // Phase 1: idle window with periodic Ping/Pong heartbeats. While waiting for the next
+    // heartbeat, poll the stream concurrently so server-initiated Pings are answered promptly
+    // without resetting the client heartbeat timer.
     for cycle in 0..cfg.idle_cycles {
-        tokio::time::sleep(cfg.ping_interval).await;
+        let next_ping_at = tokio::time::Instant::now() + cfg.ping_interval;
+        loop {
+            let maybe_msg = tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(next_ping_at) => break,
+                msg = stream.next() => msg,
+            };
+            let msg = maybe_msg
+                .ok_or_else(|| format!("stream closed during idle sleep before cycle {cycle}"))?
+                .map_err(|e| format!("ws error during idle sleep before cycle {cycle}: {e}"))?;
+
+            match msg {
+                Message::Ping(_) => {
+                    tokio::time::timeout(cfg.frame_timeout, sink.flush())
+                        .await
+                        .map_err(|_| {
+                            format!(
+                                "timed out flushing pong for server ping during idle cycle {cycle}"
+                            )
+                        })?
+                        .map_err(|e| format!("failed flushing pong during idle cycle: {e}"))?;
+                    server_pings_answered += 1;
+                }
+                Message::Pong(_) => {
+                    // RFC 6455 §5.5.3 permits unsolicited Pongs; continue waiting until next_ping_at.
+                }
+                other => {
+                    return Err(format!(
+                        "unexpected frame during idle sleep before cycle {cycle}: {other:?}"
+                    ));
+                }
+            }
+        }
+
         let ping_token = cycle.to_be_bytes().to_vec();
         let ping_sent_at = Instant::now();
         tokio::time::timeout(
@@ -280,15 +315,24 @@ pub async fn run_ws_probe_on_stream(
     }
 
     // Phase 2: pipelined burst with bounded in-flight window (`cfg.max_in_flight`),
-    // concurrently sending frames and collecting echoes while answering server pings.
+    // concurrently sending frames and collecting echoes while answering server pings and
+    // tracking per-sequence RTTs under an absolute binary-progress deadline.
     let sem = Arc::new(Semaphore::new(cfg.max_in_flight));
+    let sent_at = Arc::new(Mutex::new(HashMap::<u32, Instant>::with_capacity(
+        cfg.max_in_flight,
+    )));
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<WriterCmd>(cfg.max_in_flight.saturating_mul(2) + 8);
     let write_timeout = cfg.frame_timeout;
+    let writer_sent_at = Arc::clone(&sent_at);
 
     let writer_task = async move {
         while let Some(cmd) = cmd_rx.recv().await {
             match cmd {
-                WriterCmd::Frame(bytes) => {
+                WriterCmd::Frame { seq, bytes } => {
+                    writer_sent_at
+                        .lock()
+                        .map_err(|_| "sent_at mutex poisoned".to_string())?
+                        .insert(seq, Instant::now());
                     tokio::time::timeout(write_timeout, sink.send(Message::Binary(bytes.into())))
                         .await
                         .map_err(|_| "timed out writing burst WebSocket frame".to_string())?
@@ -322,10 +366,13 @@ pub async fn run_ws_probe_on_stream(
             permit.forget();
 
             let frame = encode_collab_frame(&doc_id, epoch, seq, payload_bytes)?;
-            tokio::time::timeout(frame_timeout, prod_tx.send(WriterCmd::Frame(frame)))
-                .await
-                .map_err(|_| format!("timed out queuing burst frame {seq}"))?
-                .map_err(|_| "writer channel closed during burst".to_string())?;
+            tokio::time::timeout(
+                frame_timeout,
+                prod_tx.send(WriterCmd::Frame { seq, bytes: frame }),
+            )
+            .await
+            .map_err(|_| format!("timed out queuing burst frame {seq}"))?
+            .map_err(|_| "writer channel closed during burst".to_string())?;
         }
         drop(prod_tx);
         Ok::<u32, String>(burst_frames)
@@ -333,11 +380,15 @@ pub async fn run_ws_probe_on_stream(
 
     let read_sem = Arc::clone(&sem);
     let read_tx = cmd_tx;
+    let reader_sent_at = Arc::clone(&sent_at);
     let reader_task = async move {
         let mut received = HashSet::with_capacity(burst_frames as usize);
         let mut burst_server_pings = 0u64;
+        let mut burst_max_rtt_ms = 0u64;
+        let mut progress_deadline = tokio::time::Instant::now() + frame_timeout;
+
         while received.len() < burst_frames as usize {
-            let msg = tokio::time::timeout(frame_timeout, stream.next())
+            let msg = tokio::time::timeout_at(progress_deadline, stream.next())
                 .await
                 .map_err(|_| {
                     format!(
@@ -374,10 +425,18 @@ pub async fn run_ws_probe_on_stream(
                     if data.as_ref() != expected.as_slice() {
                         return Err(format!("payload corruption for seq {}", header.seq));
                     }
+                    if let Some(t0) = reader_sent_at
+                        .lock()
+                        .map_err(|_| "sent_at mutex poisoned".to_string())?
+                        .remove(&header.seq)
+                    {
+                        burst_max_rtt_ms = burst_max_rtt_ms.max(t0.elapsed().as_millis() as u64);
+                    }
                     read_sem.add_permits(1);
+                    progress_deadline = tokio::time::Instant::now() + frame_timeout;
                 }
                 Message::Ping(_) => {
-                    tokio::time::timeout(frame_timeout, read_tx.send(WriterCmd::Flush))
+                    tokio::time::timeout_at(progress_deadline, read_tx.send(WriterCmd::Flush))
                         .await
                         .map_err(|_| {
                             "timed out queuing server pong flush during burst".to_string()
@@ -387,7 +446,9 @@ pub async fn run_ws_probe_on_stream(
                         })?;
                     burst_server_pings += 1;
                 }
-                Message::Pong(_) => {}
+                Message::Pong(_) => {
+                    // Do not advance progress_deadline on control frames.
+                }
                 other => {
                     return Err(format!(
                         "unexpected WebSocket frame during burst: {other:?}"
@@ -396,12 +457,13 @@ pub async fn run_ws_probe_on_stream(
             }
         }
         drop(read_tx);
-        Ok::<(u32, u64), String>((received.len() as u32, burst_server_pings))
+        Ok::<(u32, u64, u64), String>((received.len() as u32, burst_server_pings, burst_max_rtt_ms))
     };
 
-    let ((), frames_sent, (frames_received, burst_server_pings)) =
+    let ((), frames_sent, (frames_received, burst_server_pings, burst_max_rtt_ms)) =
         tokio::try_join!(writer_task, producer_task, reader_task)?;
     server_pings_answered += burst_server_pings;
+    max_rtt_ms = max_rtt_ms.max(burst_max_rtt_ms);
 
     Ok(WsProbeReport {
         subprotocol: COLLAB_SUBPROTOCOL.to_string(),
@@ -643,6 +705,203 @@ mod tests {
         assert!(
             err.contains("timed out") || err.contains("closed early"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pipelined_ws_probe_times_out_despite_unsolicited_pongs_when_final_frame_dropped() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let _server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let ws = accept_hdr_async(stream, |_req: &Request, mut resp: Response| {
+                resp.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    HeaderValue::from_static(COLLAB_SUBPROTOCOL),
+                );
+                Ok(resp)
+            })
+            .await
+            .expect("handshake");
+            let (mut write, mut read) = ws.split();
+            while let Some(Ok(msg)) = read.next().await {
+                if let Message::Binary(data) = msg {
+                    let seq = decode_collab_header(data.as_ref()).map(|h| h.seq).ok();
+                    if seq == Some(7) {
+                        // Drop the final frame and keep emitting unsolicited Pongs every 40 ms.
+                        for _ in 0..20 {
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                            if write
+                                .send(Message::Pong(b"keepalive".to_vec().into()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                    if write.send(Message::Binary(data)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let url = format!("ws://{addr}");
+        let ws = connect_collab_ws(&url, Duration::from_secs(5))
+            .await
+            .expect("connect");
+        let cfg = WsProbeConfig {
+            idle_cycles: 0,
+            ping_interval: Duration::from_millis(10),
+            burst_frames: 8,
+            max_in_flight: 8,
+            payload_bytes: 32,
+            connect_timeout: Duration::from_secs(5),
+            frame_timeout: Duration::from_millis(200),
+            ..WsProbeConfig::default()
+        };
+        let started = Instant::now();
+        let err = run_ws_probe_on_stream(ws, &cfg)
+            .await
+            .expect_err("unsolicited Pongs must not postpone burst timeout");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "probe waited too long despite absolute burst progress deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_phase_answers_server_ping_between_client_heartbeats() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let ws = accept_hdr_async(stream, |_req: &Request, mut resp: Response| {
+                resp.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    HeaderValue::from_static(COLLAB_SUBPROTOCOL),
+                );
+                Ok(resp)
+            })
+            .await
+            .expect("handshake");
+            let (mut write, mut read) = ws.split();
+
+            // Immediately send a server Ping while the client is inside its 400 ms idle sleep,
+            // and require the Pong reply within 150 ms (strictly before the client heartbeat fires).
+            let token = b"mid-sleep-ping".to_vec();
+            write
+                .send(Message::Ping(token.clone().into()))
+                .await
+                .expect("send server ping");
+            let reply = tokio::time::timeout(Duration::from_millis(150), read.next())
+                .await
+                .expect("client must answer server ping during idle sleep")
+                .expect("stream open")
+                .expect("valid ws frame");
+            match reply {
+                Message::Pong(data) => assert_eq!(data.as_ref(), token.as_slice()),
+                other => panic!("expected Pong during idle sleep, got {other:?}"),
+            }
+
+            // Now handle the client's scheduled heartbeat Ping and small burst.
+            while let Some(Ok(msg)) = read.next().await {
+                match msg {
+                    Message::Ping(_) => {
+                        if write.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                    Message::Binary(data) => {
+                        if write.send(Message::Binary(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        });
+
+        let url = format!("ws://{addr}");
+        let ws = connect_collab_ws(&url, Duration::from_secs(5))
+            .await
+            .expect("connect");
+        let cfg = WsProbeConfig {
+            idle_cycles: 1,
+            ping_interval: Duration::from_millis(400),
+            burst_frames: 4,
+            max_in_flight: 4,
+            payload_bytes: 16,
+            connect_timeout: Duration::from_secs(5),
+            frame_timeout: Duration::from_secs(5),
+            ..WsProbeConfig::default()
+        };
+        let report = run_ws_probe_on_stream(ws, &cfg)
+            .await
+            .expect("probe succeeds");
+        server.await.expect("server assertions passed");
+        assert_eq!(report.server_pings_answered, 1);
+        assert_eq!(report.pongs_received, 1);
+        assert_eq!(report.frames_received, 4);
+    }
+
+    #[tokio::test]
+    async fn burst_mode_with_zero_idle_cycles_reports_delayed_binary_rtt() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let ws = accept_hdr_async(stream, |_req: &Request, mut resp: Response| {
+                resp.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    HeaderValue::from_static(COLLAB_SUBPROTOCOL),
+                );
+                Ok(resp)
+            })
+            .await
+            .expect("handshake");
+            let (mut write, mut read) = ws.split();
+            while let Some(Ok(msg)) = read.next().await {
+                match msg {
+                    Message::Binary(data) => {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        if write.send(Message::Binary(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        });
+
+        let url = format!("ws://{addr}");
+        let ws = connect_collab_ws(&url, Duration::from_secs(5))
+            .await
+            .expect("connect");
+        let cfg = WsProbeConfig {
+            idle_cycles: 0,
+            ping_interval: Duration::from_millis(10),
+            burst_frames: 4,
+            max_in_flight: 4,
+            payload_bytes: 32,
+            connect_timeout: Duration::from_secs(5),
+            frame_timeout: Duration::from_secs(5),
+            ..WsProbeConfig::default()
+        };
+        let report = run_ws_probe_on_stream(ws, &cfg)
+            .await
+            .expect("probe succeeds");
+        server.await.expect("server join");
+        assert_eq!(report.frames_received, 4);
+        assert!(
+            report.max_rtt_ms >= 30,
+            "expected delayed burst RTT >= 30 ms, got {} ms",
+            report.max_rtt_ms
         );
     }
 
