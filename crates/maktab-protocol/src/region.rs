@@ -1,7 +1,7 @@
 use super::{Deserialize, MaktabErrorCode, Serialize, String};
 use alloc::format;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HomeRegion {
     MeKsa,

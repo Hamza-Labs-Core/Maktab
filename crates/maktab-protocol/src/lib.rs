@@ -7,6 +7,7 @@ use alloc::string::String;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod auth;
 mod region;
 pub mod web;
 pub use region::{HomeRegion, RegionConfig};

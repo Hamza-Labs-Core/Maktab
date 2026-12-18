@@ -7,6 +7,7 @@
 pub mod a11y;
 #[cfg(target_arch = "wasm32")]
 pub mod app;
+pub mod auth;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 pub mod commands;

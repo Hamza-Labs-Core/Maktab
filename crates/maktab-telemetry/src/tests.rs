@@ -212,4 +212,62 @@ mod native {
             assert!(log.get(absent).is_none(), "{absent} should be absent");
         }
     }
+
+    #[test]
+    fn auth_events_keep_allowlisted_codes_and_drop_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("auth");
+        let subscriber = subscriber(TelemetryConfig {
+            log_dir: log_dir.clone(),
+        })
+        .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(
+                name: "auth.callback",
+                outcome = "rejected",
+                reason = "invalid_claims",
+                environment = "qa",
+                region = "eu",
+                duration_ms = 12u64,
+                attempts = 2u64,
+                code = "CANARY_CODE",
+                id_token = "eyJCANARY.eyJCANARY.CANARY",
+                cookie = "__Host-maktab_session=CANARY",
+                authorization = "Basic CANARY",
+                email = "canary@example.com",
+                upstream = "CANARY_UPSTREAM",
+                "callback rejected for CANARY"
+            );
+            tracing::info!(
+                name: "session.end",
+                outcome = "CANARY_OUTCOME",
+                reason = "CANARY_REASON",
+                upstream = "failed",
+                otp = 123_456u64
+            );
+        });
+        let entry = fs::read_dir(log_dir).unwrap().next().unwrap().unwrap();
+        let output = fs::read_to_string(entry.path()).unwrap();
+        assert!(!output.contains("CANARY"), "{output}");
+        assert!(!output.contains("canary@example.com"));
+        assert!(!output.contains("\"otp\""));
+        let lines: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["event"], "auth.callback");
+        assert_eq!(lines[0]["outcome"], "rejected");
+        assert_eq!(lines[0]["reason"], "invalid_claims");
+        assert_eq!(lines[0]["environment"], "qa");
+        assert_eq!(lines[0]["region"], "eu");
+        assert_eq!(lines[0]["duration_ms"], 12);
+        assert_eq!(lines[0]["attempts"], 2);
+        assert!(lines[0].get("upstream").is_none());
+        assert_eq!(lines[1]["event"], "session.end");
+        assert_eq!(lines[1]["upstream"], "failed");
+        for absent in ["outcome", "reason", "otp"] {
+            assert!(lines[1].get(absent).is_none(), "{absent} should be absent");
+        }
+    }
 }
