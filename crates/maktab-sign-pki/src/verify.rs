@@ -140,7 +140,7 @@ impl PadesVerifier {
                 {
                     stamps.push(Stamp {
                         revision: item.revision_index,
-                        gen_time: token.gen_time().secs(),
+                        gen_time: token.gen_time().secs().min(self.config.now.secs()),
                         not_after: token.tsa_not_after().secs(),
                         current_valid: token.tsa_current().is_valid(),
                         signed_dss: item.signed_dss,
@@ -212,27 +212,52 @@ impl PadesVerifier {
             crls: streams.crls.clone(),
         };
         let pool = path::parse_pool(streams.certs.iter().copied());
-        let check = revocation::check_chain(
-            token.tsa_chain(),
-            &sources,
-            &pool,
-            &self.config.revocation,
-            Some(token.gen_time().secs()),
-            self.config.now.secs(),
-        );
-        // Without a status requirement, the trust-list service status governs the TSA and
-        // only supplied evidence can lower the result.
-        if check.reason == Some(VerificationReason::RevocationMissing)
-            && !self.config.revocation.require_tsa_status
-        {
-            RevocationCheck {
-                status: VerificationStatus::Valid,
-                reason: None,
-                newest: None,
+        let now = self.config.now.secs();
+        let proven_time = token.gen_time().secs().min(now);
+        // Evaluate each link independently so a missing status on the TSA leaf (when
+        // `!require_tsa_status`) cannot mask a hold, unknown, or stale status on an
+        // intermediate CA.
+        let mut combined: Option<RevocationCheck> = None;
+        for pair in token.tsa_chain().windows(2) {
+            let mut check = revocation::check_certificate(
+                &pair[0],
+                &pair[1],
+                &sources,
+                &pool,
+                &self.config.revocation,
+                Some(proven_time),
+                now,
+            );
+            if check.reason == Some(VerificationReason::RevocationMissing)
+                && !self.config.revocation.require_tsa_status
+            {
+                check = RevocationCheck {
+                    status: VerificationStatus::Valid,
+                    reason: None,
+                    newest: check.newest,
+                };
             }
-        } else {
-            check
+            combined = Some(match combined {
+                None => check,
+                Some(previous) => {
+                    let worse = check.status.severity() > previous.status.severity();
+                    RevocationCheck {
+                        status: previous.status.worst(check.status),
+                        reason: if worse {
+                            check.reason
+                        } else {
+                            previous.reason.or(check.reason)
+                        },
+                        newest: previous.newest.max(check.newest),
+                    }
+                }
+            });
         }
+        combined.unwrap_or(RevocationCheck {
+            status: VerificationStatus::NotChecked,
+            reason: None,
+            newest: None,
+        })
     }
 
     fn doc_timestamp_outcome(
@@ -276,7 +301,9 @@ impl PadesVerifier {
         outcome.current_trust = current.0;
         outcome.historical_trust = historical.0;
         outcome.revocation = revocation.status;
-        outcome.proven_time = Some(token.gen_time());
+        outcome.proven_time = Some(UnixTime(
+            token.gen_time().secs().min(self.config.now.secs()),
+        ));
         outcome.profile = if relied && revocation.status.is_valid() {
             PadesProfile::BLTA
         } else {

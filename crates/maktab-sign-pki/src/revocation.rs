@@ -684,13 +684,13 @@ pub fn decide(
     };
     if evidence
         .iter()
-        .any(|e| e.state == CertState::Good && covers(*e))
+        .any(|e| e.state == CertState::Good && covers(e))
     {
         return result(VerificationStatus::Valid, None);
     }
     if evidence
         .iter()
-        .any(|e| e.state == CertState::Unknown && covers(*e))
+        .any(|e| e.state == CertState::Unknown && covers(e))
     {
         return result(
             VerificationStatus::Indeterminate,

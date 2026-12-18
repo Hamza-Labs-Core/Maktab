@@ -2016,3 +2016,160 @@ fn every_revocation_entry_is_weighed() {
     assert_eq!(out.revocation, Invalid);
     assert_eq!(out.reason, Some(R::RevokedBeforeSigning));
 }
+
+#[test]
+fn tsa_intermediate_hold_is_not_masked_by_missing_leaf_status() {
+    let pki = Pki::new();
+    let tsa_inter_key = Key::generate();
+    let tsa_inter = issue(
+        &CertSpec::ca("Synthetic TSA Intermediate", Some(0)),
+        &tsa_inter_key,
+        Some((&pki.tsa_root, &pki.tsa_root_key)),
+    );
+    let tsa_leaf_key = Key::generate();
+    let tsa_leaf = issue(
+        &CertSpec::tsa("Synthetic Leaf Under Held TSA CA"),
+        &tsa_leaf_key,
+        Some((&tsa_inter, &tsa_inter_key)),
+    );
+    let authority = Tsa {
+        key: tsa_leaf_key,
+        cert: tsa_leaf,
+    };
+
+    // No revocation evidence is supplied for `tsa_leaf` (RevocationMissing), while
+    // `tsa_inter` is placed on hold by `tsa_root`. Even with `require_tsa_status = false`,
+    // the missing leaf status must never upgrade the held intermediate to Valid.
+    let inter_hold_crl = crl(
+        &pki.tsa_root,
+        &pki.tsa_root_key,
+        NOW - DAY,
+        Some(NOW + 30 * DAY),
+        &[CrlEntry {
+            serial: tsa_inter.cert.serial().to_vec(),
+            at: SIGNED_AT - DAY,
+            reason: Some(revocation::REASON_CERTIFICATE_HOLD),
+        }],
+    );
+    let mut dss = pki.lt_evidence(good_status());
+    dss.certs.push(tsa_inter.der.clone());
+    dss.crls.push(inter_hold_crl);
+
+    let (before, after) = pdf_bytes("tsa intermediate hold");
+    let digest = Revision::digest(&before, &after);
+    let codec = pki.codec();
+    let request = codec.attributes(digest, &pki.leaf.cert).unwrap();
+    let sig_bytes = pki.leaf_key.sign_prehash(request.prehash());
+    let mut binding = TimestampBinding::for_signature(&sig_bytes);
+    binding.nonce = Some(serial(8));
+    binding.policies = vec![TSA_POLICY];
+    let raw_token = authority.token(&StampSpec {
+        imprint: binding.imprint,
+        gen_time: SIGNED_AT,
+        nonce: binding.nonce.clone(),
+        policy: TSA_POLICY,
+        extensions: Vec::new(),
+    });
+    let response = timestamp_response(0, Some(raw_token));
+    let verified_token = tsa::verify_response(
+        &response,
+        &binding,
+        &pki.trust,
+        &[tsa_inter.cert.clone()],
+        UnixTime(SIGNED_AT),
+    )
+    .unwrap();
+    let cms = codec
+        .assemble(
+            request,
+            RemoteProof {
+                signature_der: sig_bytes,
+            },
+            Some(verified_token),
+        )
+        .unwrap()
+        .into_bytes();
+    let signature = Revision {
+        before,
+        after,
+        cms,
+        index: 1,
+        kind: SignatureKind::Approval,
+    };
+    let stamp = doc_timestamp(&authority, 2, NOW - 10 * DAY);
+    let outcomes = verifier(&pki).verify_document(&[
+        signature.slices(None, Some(&dss)),
+        stamp.slices(Some(&dss), Some(&dss)),
+    ]);
+    assert_eq!(outcomes[0].trusted_time, Indeterminate);
+    assert_eq!(outcomes[0].proven_time, None);
+    assert_eq!(outcomes[1].revocation, Indeterminate);
+    assert_eq!(outcomes[1].reason, Some(R::CertificateOnHold));
+    assert_ne!(outcomes[1].profile, PadesProfile::BLTA);
+}
+
+#[test]
+fn path_building_bounds_adversarial_ca_clique() {
+    let pki = Pki::new();
+    let clique_key = Key::generate();
+    let mut leaf_spec = CertSpec::leaf("Synthetic Expired Leaf");
+    leaf_spec.not_after = NOW - DAY;
+    let expired_leaf = issue(
+        &leaf_spec,
+        &pki.leaf_key,
+        Some((
+            &issue(
+                &CertSpec::ca("Synthetic Clique CA", Some(8)),
+                &clique_key,
+                None,
+            ),
+            &clique_key,
+        )),
+    );
+    let mut pool = Vec::new();
+    let template = issue(
+        &CertSpec::ca("Synthetic Clique CA", Some(8)),
+        &clique_key,
+        None,
+    );
+    for i in 0..16u64 {
+        let mut spec = CertSpec::ca("Synthetic Clique CA", Some(8));
+        spec.not_before = EPOCH + i;
+        pool.push(issue(&spec, &clique_key, Some((&template, &clique_key))).cert);
+    }
+    let out = validate_path(
+        &expired_leaf.cert,
+        &pool,
+        &pki.trust,
+        Purpose::Signing,
+        NOW,
+        Some(SIGNED_AT),
+    );
+    assert_eq!(out.current, Indeterminate);
+    assert_eq!(out.current_reason, Some(R::NoTrustedPath));
+}
+
+#[test]
+fn doc_timestamp_clock_slightly_ahead_clamps_proven_time_and_revocation() {
+    let pki = Pki::new();
+    let tsa_crl = crl(
+        &pki.tsa_root,
+        &pki.tsa_root_key,
+        NOW,
+        Some(NOW + 30 * DAY),
+        &[],
+    );
+    let mut dss = pki.lt_evidence(good_status());
+    dss.crls.push(tsa_crl);
+    let signature = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let stamp = doc_timestamp(&pki.tsa, 2, NOW + 2);
+    let outcomes = verifier(&pki).verify_document(&[
+        signature.slices(None, Some(&dss)),
+        stamp.slices(Some(&dss), Some(&dss)),
+    ]);
+    assert_eq!(outcomes[1].trusted_time, Valid);
+    assert_eq!(outcomes[1].revocation, Valid);
+    assert_eq!(outcomes[1].proven_time, Some(UnixTime(NOW)));
+    assert_eq!(outcomes[1].profile, PadesProfile::BLTA);
+    assert_eq!(outcomes[0].profile, PadesProfile::BLTA);
+}

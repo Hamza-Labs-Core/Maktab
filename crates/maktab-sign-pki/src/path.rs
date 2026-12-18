@@ -692,12 +692,15 @@ fn ca_checks(ca: &Certificate, below: usize, purpose: Purpose) -> Result<(), Pki
     Ok(())
 }
 
-/// A completed path must be valid at `at`, when a time is required.
-fn complete(chain: &[Certificate], at: Option<u64>) -> Result<(), PkiError> {
-    match at {
-        Some(at) => validity_at(chain, at).map_err(PkiError::indeterminate),
-        None => Ok(()),
-    }
+/// Cap DFS visits during path building so adversarial certificate cliques cannot trigger
+/// exponential signature verification.
+const MAX_BUILD_STEPS: usize = 256;
+
+struct Search<'a> {
+    pool: &'a [Certificate],
+    trust: &'a TrustSnapshot,
+    purpose: Purpose,
+    at: Option<u64>,
 }
 
 /// Keep the more specific of two failures.
@@ -710,63 +713,82 @@ fn worse(best: PkiError, error: PkiError) -> PkiError {
 }
 
 /// Depth-first search for issuers up to a trust anchor. Returns issuers, nearest first.
-/// With `at`, a completed path whose certificates are not all valid at `at` is abandoned
-/// and the search backtracks, so a renewed issuer is found next to an expired one.
+/// With `at`, certificates outside their validity window at `at` are pruned before
+/// signature verification or recursion, and total visits are capped by `remaining`.
 fn build(
     current: &Certificate,
-    pool: &[Certificate],
-    trust: &TrustSnapshot,
-    purpose: Purpose,
-    at: Option<u64>,
+    search: &Search<'_>,
     chain: &mut Vec<Certificate>,
+    remaining: &mut usize,
 ) -> Result<(), PkiError> {
+    if *remaining == 0 {
+        return Err(PkiError::indeterminate(VerificationReason::NoTrustedPath));
+    }
+    *remaining -= 1;
     if chain.len() >= MAX_PATH_DEPTH {
         return Err(PkiError::invalid(VerificationReason::PathTooLong));
     }
     let below = chain.len().saturating_sub(1);
     let mut best = PkiError::indeterminate(VerificationReason::NoTrustedPath);
-    for anchor in trust.issuing_anchors(current, purpose) {
+    for anchor in search.trust.issuing_anchors(current, search.purpose) {
+        if let Some(reason) = search
+            .at
+            .and_then(|t| validity_at(core::slice::from_ref(anchor), t).err())
+        {
+            best = worse(best, PkiError::indeterminate(reason));
+            continue;
+        }
         match current.verify_issued_by(anchor) {
-            SignatureCheck::Valid => match ca_checks(anchor, below, purpose) {
+            SignatureCheck::Valid => match ca_checks(anchor, below, search.purpose) {
                 Ok(()) => {
                     chain.push(anchor.clone());
-                    match complete(chain, at) {
-                        Ok(()) => return Ok(()),
-                        Err(error) => {
-                            chain.pop();
-                            best = worse(best, error);
-                        }
-                    }
+                    return Ok(());
                 }
-                Err(error) => best = error,
+                Err(error) => best = worse(best, error),
             },
             SignatureCheck::Unsupported => {
-                best = PkiError::unsupported(VerificationReason::UnsupportedAlgorithm);
+                best = worse(
+                    best,
+                    PkiError::unsupported(VerificationReason::UnsupportedAlgorithm),
+                );
             }
             SignatureCheck::Invalid => {}
         }
     }
-    for candidate in pool.iter().filter(|c| c.subject == current.issuer) {
+    for candidate in search.pool.iter().filter(|c| c.subject == current.issuer) {
+        if *remaining == 0 {
+            break;
+        }
         if chain.iter().any(|seen| seen.der == candidate.der) {
+            continue;
+        }
+        if let Some(reason) = search
+            .at
+            .and_then(|t| validity_at(core::slice::from_ref(candidate), t).err())
+        {
+            best = worse(best, PkiError::indeterminate(reason));
             continue;
         }
         match current.verify_issued_by(candidate) {
             SignatureCheck::Valid => {}
             SignatureCheck::Unsupported => {
-                best = PkiError::unsupported(VerificationReason::UnsupportedAlgorithm);
+                best = worse(
+                    best,
+                    PkiError::unsupported(VerificationReason::UnsupportedAlgorithm),
+                );
                 continue;
             }
             SignatureCheck::Invalid => continue,
         }
-        if let Err(error) = ca_checks(candidate, below, purpose) {
-            best = error;
+        if let Err(error) = ca_checks(candidate, below, search.purpose) {
+            best = worse(best, error);
             continue;
         }
         chain.push(candidate.clone());
-        let found = if trust.anchor_for(candidate, purpose).is_some() {
-            complete(chain, at)
+        let found = if search.trust.anchor_for(candidate, search.purpose).is_some() {
+            Ok(())
         } else {
-            build(candidate, pool, trust, purpose, at, chain)
+            build(candidate, search, chain, remaining)
         };
         match found {
             Ok(()) => return Ok(()),
@@ -787,8 +809,18 @@ fn find_path(
     purpose: Purpose,
     at: Option<u64>,
 ) -> Result<Vec<Certificate>, PkiError> {
+    if let Some(t) = at {
+        validity_at(core::slice::from_ref(leaf), t).map_err(PkiError::indeterminate)?;
+    }
+    let search = Search {
+        pool,
+        trust,
+        purpose,
+        at,
+    };
     let mut chain = vec![leaf.clone()];
-    build(leaf, pool, trust, purpose, at, &mut chain)?;
+    let mut remaining = MAX_BUILD_STEPS;
+    build(leaf, &search, &mut chain, &mut remaining)?;
     Ok(chain)
 }
 

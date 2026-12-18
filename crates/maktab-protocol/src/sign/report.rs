@@ -267,6 +267,7 @@ codes! {
         Renewed => "renewed",
         NotDue => "not_due",
         ProofInvalid => "proof_invalid",
+        Unavailable => "unavailable",
         Suspended => "suspended",
         Limit => "limit",
     }

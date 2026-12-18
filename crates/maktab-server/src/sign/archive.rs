@@ -270,14 +270,14 @@ impl RenewalScheduler {
                 .map(|at| now.secs().saturating_sub(at.secs())),
         );
         if now.secs() < due_at.secs() {
-            record_renewal(SignOutcome::NotDue.as_str(), None, None, bucket);
+            record_renewal(SignOutcome::NotDue, None, None, bucket);
             return RenewalOutcome::NotDue { due_at };
         }
         // Verify the old proof first: a broken archive is reported, never re-stamped.
         let proof = backend.verify_proof(record);
         if !proof.status.is_valid() {
             record_renewal(
-                SignOutcome::ProofInvalid.as_str(),
+                SignOutcome::ProofInvalid,
                 proof.reason,
                 Some(&proof),
                 bucket,
@@ -286,7 +286,7 @@ impl RenewalScheduler {
         }
         match backend.append_renewal(record) {
             Ok(receipt) => {
-                record_renewal(SignOutcome::Renewed.as_str(), None, Some(&proof), bucket);
+                record_renewal(SignOutcome::Renewed, None, Some(&proof), bucket);
                 RenewalOutcome::Renewed(receipt)
             }
             Err(error) => {
@@ -303,22 +303,22 @@ impl RenewalScheduler {
 
 /// Telemetry outcome for a renewal the backend could not complete. Only a proof that
 /// failed verification is `proof_invalid`; a collection or TSA outage is `unavailable`.
-const fn failure_outcome(error: RenewalError) -> &'static str {
+const fn failure_outcome(error: RenewalError) -> SignOutcome {
     match error {
-        RenewalError::ProofInvalid(..) => SignOutcome::ProofInvalid.as_str(),
-        RenewalError::Unavailable(_) => "unavailable",
+        RenewalError::ProofInvalid(..) => SignOutcome::ProofInvalid,
+        RenewalError::Unavailable(_) => SignOutcome::Unavailable,
     }
 }
 
 fn record_renewal(
-    outcome: &'static str,
+    outcome: SignOutcome,
     reason: Option<VerificationReason>,
     proof: Option<&ProofCheck>,
     bucket: EvidenceAgeBucket,
 ) {
     tracing::info!(
         name: "archive.renew",
-        outcome,
+        outcome = outcome.as_str(),
         reason = reason.map_or("none", VerificationReason::as_str),
         policy_version = proof.map_or(0, |p| p.policy_version),
         trust_version = proof.map_or(0, |p| p.trust_version),
@@ -558,18 +558,20 @@ mod tests {
 
     #[test]
     fn renewal_failures_are_logged_by_cause() {
+        let unavailable = failure_outcome(RenewalError::Unavailable(
+            VerificationReason::TimestampMissing,
+        ));
+        assert_eq!(unavailable, SignOutcome::Unavailable);
         assert_eq!(
-            failure_outcome(RenewalError::Unavailable(
-                VerificationReason::TimestampMissing
-            )),
-            "unavailable"
+            SignOutcome::from_code(unavailable.as_str()),
+            Some(SignOutcome::Unavailable)
         );
         assert_eq!(
             failure_outcome(RenewalError::ProofInvalid(
                 VerificationStatus::Invalid,
                 Some(VerificationReason::Revoked)
             )),
-            SignOutcome::ProofInvalid.as_str()
+            SignOutcome::ProofInvalid
         );
     }
 
