@@ -1,0 +1,255 @@
+//! Bilingual Arabic/English locale resolution, catalog loading, and bidi isolation.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Supported shell UI locales. Arabic is the platform default when no explicit
+/// or browser preference matches.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Locale {
+    Ar,
+    En,
+}
+
+impl Locale {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ar => "ar",
+            Self::En => "en",
+        }
+    }
+
+    pub const fn dir(self) -> Direction {
+        match self {
+            Self::Ar => Direction::Rtl,
+            Self::En => Direction::Ltr,
+        }
+    }
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Ar => Self::En,
+            Self::En => Self::Ar,
+        }
+    }
+
+    /// Parse a BCP-47 language tag (e.g. `"ar-SA"`, `"en-US"`, `"ar"`, `"EN"`).
+    pub fn from_language_tag(tag: &str) -> Option<Self> {
+        let primary = tag
+            .trim()
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match primary.as_str() {
+            "ar" => Some(Self::Ar),
+            "en" => Some(Self::En),
+            _ => None,
+        }
+    }
+}
+
+/// Root document writing direction.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Rtl,
+    Ltr,
+}
+
+impl Direction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rtl => "rtl",
+            Self::Ltr => "ltr",
+        }
+    }
+}
+
+/// Resolve shell locale using S01-01 precedence:
+/// 1. Explicit user choice (if provided)
+/// 2. First supported browser `navigator.languages` tag
+/// 3. Arabic (`Locale::Ar`) default
+pub fn resolve_locale<S: AsRef<str>>(explicit: Option<Locale>, browser_prefs: &[S]) -> Locale {
+    if let Some(choice) = explicit {
+        return choice;
+    }
+    for tag in browser_prefs {
+        if let Some(locale) = Locale::from_language_tag(tag.as_ref()) {
+            return locale;
+        }
+    }
+    Locale::Ar
+}
+
+/// Strip dangerous bidirectional override/control characters from an untrusted filename
+/// and wrap it in Unicode First-Strong Isolate (`U+2068` .. `U+2069`) for safe text-only
+/// rendering in mixed RTL/LTR contexts.
+pub fn isolate_bidi_text(input: &str) -> String {
+    let mut cleaned = String::with_capacity(input.len() + 6);
+    cleaned.push('\u{2068}');
+    for ch in input.chars() {
+        let is_bidi_ctrl = matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        );
+        if !is_bidi_ctrl && !ch.is_control() {
+            cleaned.push(ch);
+        }
+    }
+    cleaned.push('\u{2069}');
+    cleaned
+}
+
+/// Strip control and bidi-override characters for DOM `<bdi>` element text content.
+pub fn sanitize_display_filename(input: &str) -> String {
+    let mut cleaned = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let is_bidi_ctrl = matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        );
+        if !is_bidi_ctrl && !ch.is_control() {
+            cleaned.push(ch);
+        }
+    }
+    cleaned
+}
+
+/// Format an integer count using Arabic-Indic digits in Arabic and ASCII digits in English.
+pub fn format_localized_count(locale: Locale, value: usize) -> String {
+    let ascii = value.to_string();
+    match locale {
+        Locale::En => ascii,
+        Locale::Ar => ascii
+            .chars()
+            .map(|c| match c {
+                '0'..='9' => char::from_u32(0x0660 + (c as u32 - '0' as u32)).unwrap_or(c),
+                other => other,
+            })
+            .collect(),
+    }
+}
+
+/// Embedded raw JSON strings for both supported locales.
+pub const AR_JSON: &str = include_str!("../locales/ar.json");
+pub const EN_JSON: &str = include_str!("../locales/en.json");
+
+/// Typed catalog of localized UI strings loaded from `locales/{ar,en}.json`.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocaleStrings {
+    pub brand: String,
+    pub host_tag: String,
+    pub skip_to_main: String,
+    pub toolbar_label: String,
+    pub lang_switcher_label: String,
+    pub workspace_label: String,
+    pub dropzone_label: String,
+    pub editor_label: String,
+    pub side_rail_label: String,
+    pub open_file: String,
+    pub save_copy: String,
+    pub keep_editing: String,
+    pub untitled_file: String,
+    pub local_only: String,
+    pub drop_lead: String,
+    pub drop_accent: String,
+    pub back_to_launcher: String,
+    pub apps_heading: String,
+    pub app_wathaeq: String,
+    pub type_wathaeq: String,
+    pub app_nosos: String,
+    pub type_nosos: String,
+    pub app_jadawel: String,
+    pub type_jadawel: String,
+    pub app_shara2e7: String,
+    pub type_shara2e7: String,
+    pub app_rosoom: String,
+    pub type_rosoom: String,
+    pub app_sign: String,
+    pub type_sign: String,
+    pub cloud_title: String,
+    pub cloud_sub: String,
+    pub region_sa: String,
+    pub region_eu: String,
+    pub region_us: String,
+    pub region_ae: String,
+    pub coming_soon: String,
+    pub shortcuts_title: String,
+    pub switch_lang: String,
+    pub status_local: String,
+    pub status_ready: String,
+    pub status_offline: String,
+    pub status_dirty: String,
+    pub status_saved: String,
+    pub status_download_offered: String,
+    pub status_recovered: String,
+    pub status_recovering: String,
+    pub toast_saved: String,
+    pub toast_download_offered: String,
+    pub toast_opened: String,
+    pub toast_unsupported: String,
+    pub toast_redirected_copy: String,
+    pub toast_recovering: String,
+    pub recovery_title: String,
+    pub recovery_hint: String,
+    pub recovery_restart: String,
+    pub recovery_save: String,
+    pub dirty_prompt_title: String,
+    pub dirty_prompt_body: String,
+    pub dirty_prompt_discard: String,
+    pub dirty_prompt_cancel: String,
+    pub words_label: String,
+    pub placeholder: String,
+}
+
+impl LocaleStrings {
+    /// Load the strongly-typed string catalog for the selected locale.
+    pub fn load(locale: Locale) -> Self {
+        let raw = match locale {
+            Locale::Ar => AR_JSON,
+            Locale::En => EN_JSON,
+        };
+        serde_json::from_str(raw).expect("embedded locale JSON must match LocaleStrings schema")
+    }
+}
+
+/// Verify that `ar.json` and `en.json` contain the exact same non-empty key set.
+pub fn verify_locale_key_parity() -> Result<usize, String> {
+    let ar: BTreeMap<String, String> =
+        serde_json::from_str(AR_JSON).map_err(|e| format!("invalid ar.json: {e}"))?;
+    let en: BTreeMap<String, String> =
+        serde_json::from_str(EN_JSON).map_err(|e| format!("invalid en.json: {e}"))?;
+
+    for (key, value) in &ar {
+        if value.trim().is_empty() {
+            return Err(format!("empty Arabic string for key `{key}`"));
+        }
+        if !en.contains_key(key) {
+            return Err(format!("missing key `{key}` in en.json"));
+        }
+    }
+    for (key, value) in &en {
+        if value.trim().is_empty() {
+            return Err(format!("empty English string for key `{key}`"));
+        }
+        if !ar.contains_key(key) {
+            return Err(format!("missing key `{key}` in ar.json"));
+        }
+    }
+
+    // Also validate strict deserialization into `LocaleStrings`.
+    let _ = LocaleStrings::load(Locale::Ar);
+    let _ = LocaleStrings::load(Locale::En);
+    Ok(ar.len())
+}

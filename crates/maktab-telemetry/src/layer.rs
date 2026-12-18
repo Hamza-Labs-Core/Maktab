@@ -36,6 +36,45 @@ impl Visit for SafeFields {
             (field.name(), value),
             ("region", "me-ksa" | "eu" | "us" | "ae")
                 | ("service", "storage" | "backup" | "telemetry")
+                | (
+                    "engine",
+                    "nosos" | "wathaeq" | "jadawel" | "shara2e7" | "rosoom" | "none"
+                )
+                | ("locale", "ar" | "en")
+                | (
+                    "picker_mode",
+                    "fsa" | "input" | "drop" | "download" | "none"
+                )
+                | (
+                    "size_bucket",
+                    "empty" | "le_64k" | "le_1m" | "le_16m" | "le_64m" | "over_limit"
+                )
+                | (
+                    "outcome",
+                    "ok" | "written"
+                        | "download_offered"
+                        | "cancelled"
+                        | "failed"
+                        | "restarted"
+                        | "recovered"
+                        | "quarantined"
+                        | "redirected_to_copy"
+                )
+                | (
+                    "code",
+                    "bad_version"
+                        | "bad_frame"
+                        | "corrupt_pack"
+                        | "missing_font"
+                        | "unsupported"
+                        | "limit"
+                        | "permission"
+                        | "conflict"
+                        | "unsafe_export"
+                        | "trap"
+                        | "timed_out"
+                        | "cancelled"
+                )
         ) {
             self.0.insert(field.name().into(), value.into());
         }

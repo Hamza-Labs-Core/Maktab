@@ -1,0 +1,48 @@
+name: Web Shell and Edge Gateway
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  edge-gateway-and-web-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Run edge-gateway and web shell contract tests
+        run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts tests/web/shell.spec.ts
+
+  wasm-shell-budget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Add wasm32 target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Verify zero eager engines or banned crypto in maktab-web dependency graph
+        run: |
+          TREE="$(cargo tree -p maktab-web --target wasm32-unknown-unknown)"
+          for crate in nosos-text wathaeq-core jadawel-core rosoom-core shara2e7 loro yrs "rsa v0."; do
+            if grep -Fq "$crate" <<< "$TREE"; then
+              echo "Forbidden dependency found in maktab-web: $crate" >&2
+              exit 1
+            fi
+          done
+      - name: Build release wasm32 launcher
+        run: cargo build -p maktab-web --profile wasm-release --target wasm32-unknown-unknown
+      - name: Enforce <=750 KiB cold launcher transfer budget
+        run: node --experimental-strip-types tests/web/measure-transfer.ts target/wasm32-unknown-unknown/wasm-release/maktab_web.wasm

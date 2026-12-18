@@ -1,0 +1,196 @@
+//! Unified command registry shared by menus, toolbar buttons, and keyboard shortcuts.
+//!
+//! Suppresses all shortcut dispatch while an IME composition session is active so Arabic
+//! or CJK preedit never triggers Open, Save, or launcher shortcuts.
+
+use maktab_protocol::web::WebEngine;
+use std::collections::BTreeSet;
+
+/// Enumerated shell commands routed through the command registry.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CommandId {
+    OpenFile,
+    SaveCopy,
+    KeepEditing,
+    SwitchLanguage,
+    BackToLauncher,
+    LaunchEngine(WebEngine),
+    RestartSession,
+    SaveRecoveryCopy,
+}
+
+/// Keyboard shortcut descriptor (display label stays isolated LTR).
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Shortcut {
+    pub require_primary_mod: bool,
+    pub key: &'static str,
+    pub display_label: &'static str,
+    pub allow_inside_editor: bool,
+}
+
+/// Normalized keyboard input passed into the command dispatcher.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyEventInput<'a> {
+    pub key: &'a str,
+    pub ctrl: bool,
+    pub meta: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub is_composing: bool,
+    pub in_editor: bool,
+}
+
+/// Live shell context used to compute command enablement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommandContext {
+    pub has_document: bool,
+    pub is_dirty: bool,
+    pub is_saving: bool,
+    pub is_recovering: bool,
+    pub is_composing: bool,
+    pub modal_open: bool,
+}
+
+/// Static shortcut binding table for the anonymous web shell.
+pub const SHORTCUT_BINDINGS: [(CommandId, Shortcut); 9] = [
+    (
+        CommandId::OpenFile,
+        Shortcut {
+            require_primary_mod: true,
+            key: "o",
+            display_label: "⌘O",
+            allow_inside_editor: true,
+        },
+    ),
+    (
+        CommandId::SaveCopy,
+        Shortcut {
+            require_primary_mod: true,
+            key: "s",
+            display_label: "⌘S",
+            allow_inside_editor: true,
+        },
+    ),
+    (
+        CommandId::KeepEditing,
+        Shortcut {
+            require_primary_mod: true,
+            key: "e",
+            display_label: "⌘E",
+            allow_inside_editor: true,
+        },
+    ),
+    (
+        CommandId::SwitchLanguage,
+        Shortcut {
+            require_primary_mod: true,
+            key: "l",
+            display_label: "⌘L",
+            allow_inside_editor: true,
+        },
+    ),
+    (
+        CommandId::LaunchEngine(WebEngine::Wathaeq),
+        Shortcut {
+            require_primary_mod: false,
+            key: "1",
+            display_label: "1",
+            allow_inside_editor: false,
+        },
+    ),
+    (
+        CommandId::LaunchEngine(WebEngine::Nosos),
+        Shortcut {
+            require_primary_mod: false,
+            key: "2",
+            display_label: "2",
+            allow_inside_editor: false,
+        },
+    ),
+    (
+        CommandId::LaunchEngine(WebEngine::Jadawel),
+        Shortcut {
+            require_primary_mod: false,
+            key: "3",
+            display_label: "3",
+            allow_inside_editor: false,
+        },
+    ),
+    (
+        CommandId::LaunchEngine(WebEngine::Shara2e7),
+        Shortcut {
+            require_primary_mod: false,
+            key: "4",
+            display_label: "4",
+            allow_inside_editor: false,
+        },
+    ),
+    (
+        CommandId::LaunchEngine(WebEngine::Rosoom),
+        Shortcut {
+            require_primary_mod: false,
+            key: "5",
+            display_label: "5",
+            allow_inside_editor: false,
+        },
+    ),
+];
+
+/// Return whether a command can execute in the current shell context.
+pub const fn is_command_enabled(cmd: CommandId, ctx: CommandContext) -> bool {
+    if ctx.is_composing {
+        return false;
+    }
+    match cmd {
+        CommandId::OpenFile => !ctx.is_saving && !ctx.modal_open,
+        CommandId::SaveCopy => !ctx.is_saving && !ctx.is_recovering && !ctx.modal_open,
+        CommandId::KeepEditing => !ctx.is_saving && !ctx.modal_open,
+        CommandId::SwitchLanguage => true,
+        CommandId::BackToLauncher => ctx.has_document && !ctx.is_saving && !ctx.modal_open,
+        CommandId::LaunchEngine(_) => !ctx.is_saving && !ctx.modal_open,
+        CommandId::RestartSession | CommandId::SaveRecoveryCopy => ctx.is_recovering,
+    }
+}
+
+/// Dispatch a keyboard event to an enabled shell command, or `None` when ignored.
+///
+/// Strictly suppresses all command dispatch while `input.is_composing` or `ctx.is_composing`
+/// is true (including Enter, Ctrl/Cmd+O, Ctrl/Cmd+S, and digit shortcuts).
+pub fn dispatch_keyboard_shortcut(
+    input: KeyEventInput<'_>,
+    ctx: CommandContext,
+) -> Option<CommandId> {
+    if input.is_composing || ctx.is_composing || input.alt {
+        return None;
+    }
+    let primary_mod = input.ctrl || input.meta;
+    let normalized = input.key.to_ascii_lowercase();
+
+    for (cmd, binding) in SHORTCUT_BINDINGS {
+        if binding.require_primary_mod != primary_mod {
+            continue;
+        }
+        if !primary_mod && (input.shift || input.in_editor && !binding.allow_inside_editor) {
+            continue;
+        }
+        if normalized == binding.key && is_command_enabled(cmd, ctx) {
+            return Some(cmd);
+        }
+    }
+    None
+}
+
+/// Verify that no two commands bind the same `(require_primary_mod, key)` shortcut.
+pub fn verify_no_duplicate_shortcuts() -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for (cmd, binding) in SHORTCUT_BINDINGS {
+        let key = (binding.require_primary_mod, binding.key);
+        if !seen.insert(key) {
+            return Err(format!(
+                "duplicate shortcut binding for {:?}: mod={} key={}",
+                cmd, binding.require_primary_mod, binding.key
+            ));
+        }
+    }
+    Ok(())
+}

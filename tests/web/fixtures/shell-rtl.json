@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "sampleFilename": "تَقْرِير Q4 ٢٠٢٦.docx",
+  "viewports": [
+    { "name": "desktop-100", "width": 1280, "height": 800, "zoom": 1.0 },
+    { "name": "desktop-200", "width": 1280, "height": 800, "zoom": 2.0 }
+  ],
+  "toolbarLogicalOrder": ["openFile", "saveCopy", "keepEditing"],
+  "requiredLandmarks": [
+    "skip-link",
+    "banner",
+    "toolbar",
+    "group",
+    "main",
+    "complementary",
+    "status"
+  ],
+  "locales": {
+    "ar": {
+      "lang": "ar",
+      "dir": "rtl",
+      "openFile": "فتح ملف",
+      "saveCopy": "حفظ نسخة",
+      "keepEditing": "متابعة التحرير",
+      "downloadOffered": "التنزيل متاح",
+      "editsRestored": "استُعيدت التعديلات"
+    },
+    "en": {
+      "lang": "en",
+      "dir": "ltr",
+      "openFile": "Open file",
+      "saveCopy": "Save a copy",
+      "keepEditing": "Keep editing",
+      "downloadOffered": "Download offered",
+      "editsRestored": "Edits restored"
+    }
+  },
+  "regionalHosts": [
+    { "region": "me-ksa", "host": "me.maktab.hamzalabs.dev", "active": true },
+    { "region": "eu", "host": "eu.maktab.hamzalabs.dev", "active": true },
+    { "region": "us", "host": "us.maktab.hamzalabs.dev", "active": true },
+    { "region": "ae", "host": "ae.maktab.hamzalabs.dev", "active": false }
+  ]
+}

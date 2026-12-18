@@ -37,6 +37,23 @@ impl RequestContext {
     }
 }
 
+/// Anonymous browser-local correlation scope. Leaves unavailable identity and
+/// regional fields absent so local sessions never leak account or residency state.
+pub struct LocalWebContext {
+    pub request_id: RequestId,
+    pub op_id: OperationId,
+}
+
+impl LocalWebContext {
+    pub fn span(&self) -> tracing::Span {
+        tracing::info_span!(
+            "maktab.request",
+            request_id = self.request_id.0.as_u128(),
+            op_id = self.op_id.0.as_u128(),
+        )
+    }
+}
+
 pub struct TelemetryConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub log_dir: std::path::PathBuf,
@@ -69,7 +86,13 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<(), InitError> {
     Ok(())
 }
 
-fn subscriber(config: TelemetryConfig) -> Result<impl Subscriber + Send + Sync, InitError> {
+/// Install the console-only structured subscriber in a browser realm.
+#[cfg(target_arch = "wasm32")]
+pub fn init_web_telemetry() -> Result<(), InitError> {
+    init_telemetry(TelemetryConfig {})
+}
+
+pub fn subscriber(config: TelemetryConfig) -> Result<impl Subscriber + Send + Sync, InitError> {
     Ok(tracing_subscriber::registry().with(layer::JsonLayer::new(config)?))
 }
 

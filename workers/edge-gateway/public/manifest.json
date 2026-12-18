@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "release": "0.1.0-s01-01",
+  "protocolVersion": 1,
+  "host": "maktab.hamzalabs.dev",
+  "assets": {
+    "/": {
+      "contentType": "text/html; charset=utf-8",
+      "immutable": false
+    },
+    "/manifest.json": {
+      "contentType": "application/json; charset=utf-8",
+      "immutable": false
+    },
+    "/assets/style.css": {
+      "contentType": "text/css; charset=utf-8",
+      "immutable": true
+    },
+    "/assets/maktab-web.js": {
+      "contentType": "text/javascript; charset=utf-8",
+      "immutable": true
+    },
+    "/assets/maktab-web_bg.wasm": {
+      "contentType": "application/wasm",
+      "immutable": true
+    },
+    "/assets/fonts/ui-ar-en.woff2": {
+      "contentType": "font/woff2",
+      "immutable": true
+    },
+    "/assets/packs/base-doc-pack.br": {
+      "contentType": "application/octet-stream",
+      "immutable": true
+    }
+  }
+}
