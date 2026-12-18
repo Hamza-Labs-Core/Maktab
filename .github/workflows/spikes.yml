@@ -1,0 +1,206 @@
+name: Wave 0 Validation Spikes (S00-03)
+
+on:
+  pull_request:
+    paths:
+      - "spikes/**"
+      - "docs/spikes/**"
+      - ".github/workflows/spikes.yml"
+  push:
+    branches: [main]
+    paths:
+      - "spikes/**"
+      - "docs/spikes/**"
+      - ".github/workflows/spikes.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  crdt-bench-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+
+      - name: Format, clippy, and convergence tests
+        working-directory: spikes/crdt-bench
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --release
+
+      - name: Run isolated 500k-cell sparse native benchmarks (Loro vs Yrs, 5% density)
+        working-directory: spikes/crdt-bench
+        run: |
+          cargo build --release --bin crdt-bench
+          echo "=== NATIVE LORO (500k sparse cells: 50,000x200 @ 5% density) ==="
+          ./target/release/crdt-bench --engine loro --logical-rows 50000 --logical-cols 200 --cells-per-row 10 --concurrent-ops 1000
+          echo "=== NATIVE YRS (500k sparse cells: 50,000x200 @ 5% density) ==="
+          ./target/release/crdt-bench --engine yrs --logical-rows 50000 --logical-cols 200 --cells-per-row 10 --concurrent-ops 1000
+
+      - name: Verify wasm32-unknown-unknown compilation (browser target)
+        working-directory: spikes/crdt-bench
+        env:
+          RUSTFLAGS: '--cfg getrandom_backend="wasm_js" -D warnings'
+        run: |
+          cargo check --target wasm32-unknown-unknown --no-default-features --features loro-engine
+          cargo check --target wasm32-unknown-unknown --no-default-features --features yrs-engine
+
+      - name: Measure WASM binary size and 500k-cell sparse linear memory (wasm32-wasip1 via Node WASI)
+        working-directory: spikes/crdt-bench
+        run: |
+          cargo build --release --target wasm32-wasip1 --no-default-features --features loro-engine --bin crdt-bench
+          cp target/wasm32-wasip1/release/crdt-bench.wasm target/loro.wasm
+          gzip -9 -c target/loro.wasm > target/loro.wasm.gz
+
+          cargo build --release --target wasm32-wasip1 --no-default-features --features yrs-engine --bin crdt-bench
+          cp target/wasm32-wasip1/release/crdt-bench.wasm target/yrs.wasm
+          gzip -9 -c target/yrs.wasm > target/yrs.wasm.gz
+
+          echo "=== WASM BINARY SIZES (bytes) ==="
+          wc -c target/loro.wasm target/loro.wasm.gz target/yrs.wasm target/yrs.wasm.gz
+
+          cat <<'EOF' > run-wasi.cjs
+          const { readFileSync } = require("node:fs");
+          const { WASI } = require("node:wasi");
+          const wasmPath = process.argv[2];
+          const wasi = new WASI({
+            version: "preview1",
+            returnOnExit: true,
+            args: ["crdt-bench", ...process.argv.slice(3)],
+          });
+          WebAssembly.compile(readFileSync(wasmPath))
+            .then((mod) => WebAssembly.instantiate(mod, wasi.getImportObject()))
+            .then((inst) => {
+              const code = wasi.start(inst);
+              if (typeof code === "number" && code !== 0) {
+                process.exit(code);
+              }
+            })
+            .catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          EOF
+
+          echo "=== WASM LORO (500k sparse cells: 50,000x200 @ 5% density) ==="
+          node run-wasi.cjs target/loro.wasm --engine loro --logical-rows 50000 --logical-cols 200 --cells-per-row 10 --concurrent-ops 1000
+          echo "=== WASM YRS (500k sparse cells: 50,000x200 @ 5% density) ==="
+          node run-wasi.cjs target/yrs.wasm --engine yrs --logical-rows 50000 --logical-cols 200 --cells-per-row 10 --concurrent-ops 1000
+
+  uniffi-swift6-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust format, clippy, and unit tests
+        working-directory: spikes/uniffi-swift6
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --release
+
+      - name: Generate Swift bindings and enforce Swift 6 strict concurrency
+        working-directory: spikes/uniffi-swift6
+        run: |
+          swift --version
+          cargo build --release --lib
+          cargo run --release --features bindgen-cli --bin uniffi-bindgen -- \
+            generate --library target/release/libmaktab_mobile_spike.dylib \
+            --language swift --out-dir generated
+          ls -la generated
+          cp generated/maktab_mobile_spikeFFI.modulemap generated/module.modulemap
+
+          echo "=== PATH A: Direct Swift 6 (-swift-version 6 -strict-concurrency=complete) ==="
+          set +e
+          swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library -emit-module \
+            -module-name MaktabMobileSpikeDirect \
+            -I generated \
+            generated/maktab_mobile_spike.swift swift/Swift6Consumer.swift \
+            -o /tmp/MaktabMobileSpikeDirect.swiftmodule 2>&1 | tee /tmp/swift6-direct.log
+          DIRECT_STATUS=${PIPESTATUS[0]}
+          set -e
+          echo "DIRECT_SWIFT6_EXIT_CODE=$DIRECT_STATUS"
+
+          echo "=== PATH B: Swift 5 UniFFI bridge + Swift 6 strict-concurrency actor facade ==="
+          swiftc -swift-version 5 -parse-as-library -emit-module \
+            -module-name MaktabMobileSpikeFFI \
+            -I generated \
+            generated/maktab_mobile_spike.swift \
+            -o /tmp/MaktabMobileSpikeFFI.swiftmodule
+          swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library -emit-module \
+            -module-name MaktabMobileSpikeApp \
+            -I generated -I /tmp \
+            swift/Swift6ActorFacade.swift \
+            -o /tmp/MaktabMobileSpikeApp.swiftmodule
+          echo "SWIFT6_ACTOR_FACADE_STATUS=PASS"
+
+          if [ "$DIRECT_STATUS" -ne 0 ]; then
+            echo "ERROR: Direct Swift 6 compilation failed (exit $DIRECT_STATUS); refusing to swallow failure."
+            exit "$DIRECT_STATUS"
+          fi
+
+  android-16kib-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cross-compile aarch64-linux-android cdylib and verify 16 KiB LOAD alignment
+        working-directory: spikes/uniffi-swift6
+        run: |
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_ROOT" ]; then
+            NDK_ROOT="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          echo "Using NDK_ROOT=$NDK_ROOT"
+          CLANG="$(ls "$NDK_ROOT"/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android*-clang | sort -V | tail -n 1)"
+          echo "Using CLANG=$CLANG"
+          test -x "$CLANG"
+
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CLANG" \
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build --release --target aarch64-linux-android --lib
+
+          SO_PATH="target/aarch64-linux-android/release/libmaktab_mobile_spike.so"
+          readelf -l "$SO_PATH"
+          python3 - "$SO_PATH" <<'PY'
+          import subprocess, sys
+          out = subprocess.check_output(["readelf", "-lW", sys.argv[1]], text=True)
+          loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
+          assert loads, "No ELF LOAD segments found"
+          for line in loads:
+              align_hex = line.split()[-1]
+              align = int(align_hex, 16)
+              print(f"LOAD segment alignment: {align_hex} ({align} bytes)")
+              assert align >= 16384 and align % 16384 == 0, f"Segment not 16 KiB aligned: {line}"
+          print(f"PASS: all {len(loads)} Rust cdylib LOAD segments are 16 KiB aligned")
+          PY
+
+  cranl-ops-drill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format, clippy, and CranL WS + encrypted backup/restore tests
+        working-directory: spikes/cranl-ops
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --release

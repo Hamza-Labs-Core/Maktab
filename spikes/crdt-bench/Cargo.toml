@@ -1,0 +1,24 @@
+[package]
+name = "crdt-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "crdt_bench"
+
+[features]
+default = ["loro-engine", "yrs-engine"]
+loro-engine = ["dep:loro"]
+yrs-engine = ["dep:yrs"]
+
+[dependencies]
+loro = { version = "=1.21.1", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+yrs = { version = "=0.28.2", optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom_v3 = { version = "0.3", features = ["wasm_js"], package = "getrandom" }
+getrandom_v2 = { version = "0.2", features = ["js"], package = "getrandom" }
