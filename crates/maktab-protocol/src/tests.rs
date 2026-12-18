@@ -173,3 +173,154 @@ fn wire_types_round_trip_without_granting_unknown_roles() {
     round_trip(OperationId(id));
     assert!(serde_json::from_value::<ActorId>(json!("name@example.com")).is_err());
 }
+
+#[test]
+fn detect_local_format_routes_valid_magic_and_enforces_limits() {
+    use web::{
+        detect_local_format, validate_regional_handoff_url, LocalFormat, SizeBucket, WebEngine,
+        WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
+    };
+
+    assert_eq!(
+        detect_local_format(
+            "تَقْرِير Q4 ٢٠٢٦.docx",
+            b"PK\x03\x04\x14\x00\x00\x00",
+            4096,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Ok((WebEngine::Nosos, LocalFormat::Docx))
+    );
+    assert_eq!(
+        detect_local_format(
+            "contract.pdf",
+            b"%PDF-1.7\n",
+            1024,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Ok((WebEngine::Wathaeq, LocalFormat::Pdf))
+    );
+    assert_eq!(
+        detect_local_format(
+            "budget.xlsx",
+            b"PK\x03\x04test",
+            2048,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Ok((WebEngine::Jadawel, LocalFormat::Xlsx))
+    );
+    assert_eq!(
+        detect_local_format(
+            "deck.pptx",
+            b"PK\x03\x04test",
+            2048,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Ok((WebEngine::Shara2e7, LocalFormat::Pptx))
+    );
+    assert_eq!(
+        detect_local_format(
+            "flow.svg",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+            128,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Ok((WebEngine::Rosoom, LocalFormat::Svg))
+    );
+    assert_eq!(
+        detect_local_format(
+            "diagram.mktb",
+            b"{\"nodes\":[]}",
+            64,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Ok((WebEngine::Rosoom, LocalFormat::MaktabDiagram))
+    );
+    assert_eq!(
+        detect_local_format("notes.txt", b"", 0, DEFAULT_SESSION_MEMORY_ALLOWANCE),
+        Ok((WebEngine::Nosos, LocalFormat::PlainText))
+    );
+
+    // Spoofed magic, active SVG script, and executables are rejected before allocation.
+    assert_eq!(
+        detect_local_format(
+            "fake.pdf",
+            b"not a pdf",
+            10,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Err(WebErrorCode::Unsupported)
+    );
+    assert_eq!(
+        detect_local_format(
+            "spoof.docx",
+            b"%PDF-1.7\n",
+            10,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Err(WebErrorCode::Unsupported)
+    );
+    assert_eq!(
+        detect_local_format(
+            "evil.svg",
+            b"<svg><script>alert(1)</script></svg>",
+            40,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Err(WebErrorCode::Unsupported)
+    );
+    assert_eq!(
+        detect_local_format(
+            "payload.txt",
+            b"\x7fELF\x02\x01\x01",
+            64,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Err(WebErrorCode::Unsupported)
+    );
+
+    // Lesser of engine ceiling and session memory allowance is enforced.
+    assert_eq!(
+        detect_local_format(
+            "huge.svg",
+            b"<svg/>",
+            WebEngine::Rosoom.max_file_bytes() + 1,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        detect_local_format("capped.pdf", b"%PDF-1.7\n", 2048, 1024),
+        Err(WebErrorCode::Limit)
+    );
+
+    assert_eq!(SizeBucket::from_bytes(0, 1024), SizeBucket::Empty);
+    assert_eq!(SizeBucket::from_bytes(2048, 1024), SizeBucket::OverLimit);
+
+    // Regional handoff allowlist enforces exact origin with no query/fragment/return URL.
+    assert_eq!(
+        validate_regional_handoff_url(HomeRegion::MeKsa, "https://me.maktab.hamzalabs.dev"),
+        Ok(())
+    );
+    assert_eq!(
+        validate_regional_handoff_url(HomeRegion::Eu, "https://eu.maktab.hamzalabs.dev/"),
+        Ok(())
+    );
+    assert_eq!(
+        validate_regional_handoff_url(HomeRegion::Us, "https://us.maktab.hamzalabs.dev"),
+        Ok(())
+    );
+    assert_eq!(
+        validate_regional_handoff_url(HomeRegion::Ae, "https://ae.maktab.hamzalabs.dev"),
+        Err(MaktabErrorCode::Forbidden)
+    );
+    for bad in [
+        "https://me.maktab.hamzalabs.dev/?next=https://evil.example",
+        "https://me.maktab.hamzalabs.dev/#token=abc",
+        "https://me.maktab.hamzalabs.dev/s/doc123",
+        "http://me.maktab.hamzalabs.dev",
+        "https://user:pass@me.maktab.hamzalabs.dev",
+        "https://eu.maktab.hamzalabs.dev",
+    ] {
+        assert!(validate_regional_handoff_url(HomeRegion::MeKsa, bad).is_err());
+    }
+}

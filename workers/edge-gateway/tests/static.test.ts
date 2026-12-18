@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { stageRelease } from "../scripts/stage-release.ts";
+import { stagedLauncher } from "../../../tests/web/measure-transfer.ts";
+import { describe, it } from "node:test";
+import {
+  CANONICAL_HOST,
+  DEFAULT_MANIFEST,
+  STRICT_CSP,
+  handleRequest,
+  type AssetsBinding,
+  type EdgeEnv,
+} from "../src/index.ts";
+
+function makeMockEnv(
+  store: Record<string, { body: Uint8Array | string; etag?: string; encoding?: string }>,
+  onFetch?: (req: Request) => void,
+): EdgeEnv {
+  const ASSETS: AssetsBinding = {
+    async fetch(request: Request): Promise<Response> {
+      onFetch?.(request);
+      const url = new URL(request.url);
+      const item = store[url.pathname];
+      if (!item) {
+        return new Response("<html>fallback</html>", {
+          status: 404,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      const headers = new Headers();
+      if (item.etag) headers.set("ETag", item.etag);
+      if (item.encoding) headers.set("Content-Encoding", item.encoding);
+      headers.set("Vary", "Accept-Encoding");
+      if (item.etag && request.headers.get("if-none-match") === item.etag) {
+        return new Response(null, { status: 304, headers });
+      }
+      return new Response(request.method === "HEAD" ? null : item.body, {
+        status: 200,
+        headers,
+      });
+    },
+  };
+  const immutable = true;
+  return { ASSETS, MANIFEST: { ...DEFAULT_MANIFEST, assets: {
+    ...DEFAULT_MANIFEST.assets,
+    "/assets/maktab-web.js": { contentType: "text/javascript", immutable },
+    "/assets/style.css": { contentType: "text/css", immutable },
+    "/assets/maktab-web_bg.wasm": { contentType: "application/wasm", immutable },
+    "/assets/fonts/ui-ar-en.woff2": { contentType: "font/woff2", immutable },
+    "/assets/packs/base-doc-pack.br": { contentType: "application/octet-stream", immutable },
+  } } };
+}
+
+function assertSecurityHeaders(res: Response): void {
+  assert.equal(res.headers.get("Content-Security-Policy"), STRICT_CSP);
+  assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
+  assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+}
+
+describe("maktab edge-gateway anonymous static host", () => {
+  const baseStore = {
+    "/index.html": { body: "<!doctype html><html lang='ar' dir='rtl'></html>", etag: '"html-v1"' },
+    "/manifest.json": { body: JSON.stringify(DEFAULT_MANIFEST), etag: '"man-v1"' },
+    "/assets/style.css": { body: "body{background:#f8f5f8}", etag: '"css-v1"' },
+    "/assets/maktab-web.js": { body: "export function boot(){}", etag: '"js-v1"' },
+    "/assets/maktab-web_bg.wasm": {
+      body: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+      etag: '"wasm-v1"',
+      encoding: "br",
+    },
+    "/assets/fonts/ui-ar-en.woff2": {
+      body: new Uint8Array([0x77, 0x4f, 0x46, 0x32]),
+      etag: '"woff2-v1"',
+    },
+    "/assets/packs/base-doc-pack.br": {
+      body: new Uint8Array([0x01, 0x02, 0x03]),
+      etag: '"pack-v1"',
+    },
+  };
+
+  it("serves GET and HEAD for `/` and allowlisted unhashed assets with exact MIME, cache, and CSP", async () => {
+    let upstream = "";
+    let seenCookie: string | null = "unset";
+    const env = makeMockEnv(baseStore, (req) => {
+      upstream = new URL(req.url).pathname;
+      seenCookie = req.headers.get("cookie");
+    });
+
+    // Ambient cookies must be dropped before ASSETS lookup.
+    const rootRes = await handleRequest(
+      new Request(`https://${CANONICAL_HOST}/`, {
+        method: "GET",
+        headers: { Cookie: "__Host-maktab_session=SENSITIVE_COOKIE" },
+      }),
+      env,
+    );
+    assert.equal(rootRes.status, 200);
+    assert.equal(seenCookie, null);
+    assert.equal(upstream, "/index.html");
+    assert.equal((await handleRequest(new Request("https://" + CANONICAL_HOST + "/index.html"), env)).status, 404);
+    assert.equal(rootRes.headers.get("Content-Type"), "text/html; charset=utf-8");
+    assert.equal(rootRes.headers.get("Cache-Control"), "no-cache");
+    assert.equal(rootRes.headers.get("ETag"), '"html-v1"');
+    assertSecurityHeaders(rootRes);
+
+    // HEAD preserves headers with empty body.
+    const headRes = await handleRequest(
+      new Request(`https://${CANONICAL_HOST}/assets/maktab-web_bg.wasm`, { method: "HEAD" }),
+      env,
+    );
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get("Content-Type"), "application/wasm");
+    assert.equal(headRes.headers.get("Cache-Control"), "no-cache");
+    assert.equal(headRes.headers.get("Content-Encoding"), "br");
+    assertSecurityHeaders(headRes);
+    assert.equal(await headRes.text(), "");
+
+    // Verify WOFF2, JS module, and opaque pack MIME types.
+    const fontRes = await handleRequest(
+      new Request(`https://${CANONICAL_HOST}/assets/fonts/ui-ar-en.woff2`),
+      env,
+    );
+    assert.equal(fontRes.status, 200);
+    assert.equal(fontRes.headers.get("Content-Type"), "font/woff2");
+    assert.equal(fontRes.headers.get("Cache-Control"), "no-cache");
+    assertSecurityHeaders(fontRes);
+
+    const packRes = await handleRequest(
+      new Request(`https://${CANONICAL_HOST}/assets/packs/base-doc-pack.br`),
+      env,
+    );
+    assert.equal(packRes.status, 200);
+    assert.equal(packRes.headers.get("Content-Type"), "application/octet-stream");
+    assert.equal(packRes.headers.get("Content-Encoding"), null);
+    assertSecurityHeaders(packRes);
+
+    // Conditional revalidation preserves 304 and security headers.
+    const notMod = await handleRequest(
+      new Request(`https://${CANONICAL_HOST}/`, {
+        headers: { "If-None-Match": '"html-v1"' },
+      }),
+      env,
+    );
+    assert.equal(notMod.status, 304);
+    assert.equal(notMod.headers.get("Cache-Control"), "no-cache");
+    assertSecurityHeaders(notMod);
+  });
+
+  it("rejects invalid methods without echo or redirect", async () => {
+    let fetched = false;
+    const env = makeMockEnv(baseStore, () => {
+      fetched = true;
+    });
+    for (const method of ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"]) {
+      const res = await handleRequest(
+        new Request(`https://${CANONICAL_HOST}/`, { method }),
+        env,
+      );
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get("Allow"), "GET, HEAD");
+      assert.equal(res.headers.get("Cache-Control"), "no-store");
+      assert.equal(res.headers.get("Location"), null);
+      assertSecurityHeaders(res);
+      assert.equal(fetched, false);
+    }
+  });
+
+  it("rejects noncanonical hosts, HTTP, credentials, Authorization headers, and query strings", async () => {
+    const env = makeMockEnv(baseStore);
+
+    for (const badUrl of [
+      "https://evil.example/",
+      "https://me.maktab.hamzalabs.dev/",
+      "http://maktab.hamzalabs.dev/",
+      "https://maktab.hamzalabs.dev:8443/",
+    ]) {
+      const res = await handleRequest(new Request(badUrl), env);
+      assert.equal(res.status, 403, badUrl);
+      assert.equal(res.headers.get("Cache-Control"), "no-store");
+      assertSecurityHeaders(res);
+      const body = await res.text();
+      assert.ok(!body.includes("evil.example"));
+      assert.ok(!body.includes("me.maktab"));
+    }
+
+    // Mismatched Host header rejected.
+    const badHostHdr = await handleRequest(
+      new Request(`https://${CANONICAL_HOST}/`, {
+        headers: { Host: "attacker.example" },
+      }),
+      env,
+    );
+    assert.equal(badHostHdr.status, 403);
+    assertSecurityHeaders(badHostHdr);
+
+    // Authorization header rejected without echo.
+    const authRes = await handleRequest(
+      new Request(`https://${CANONICAL_HOST}/`, {
+        headers: { Authorization: "Bearer SECRET_TOKEN_123" },
+      }),
+      env,
+    );
+    assert.equal(authRes.status, 403);
+    assert.equal(authRes.headers.get("Cache-Control"), "no-store");
+    assertSecurityHeaders(authRes);
+    assert.ok(!(await authRes.text()).includes("SECRET_TOKEN_123"));
+
+    // Query parameters rejected without echoing query data.
+    for (const qUrl of [
+      `https://${CANONICAL_HOST}/?doc=SECRET_DOC_ID`,
+      `https://${CANONICAL_HOST}/?`,
+      `https://${CANONICAL_HOST}/assets/style.css?v=1`,
+    ]) {
+      const res = await handleRequest(new Request(qUrl), env);
+      assert.equal(res.status, 400, qUrl);
+      assert.equal(res.headers.get("Cache-Control"), "no-store");
+      assertSecurityHeaders(res);
+      const body = await res.text();
+      assert.ok(!body.includes("SECRET_DOC_ID"));
+      assert.ok(!body.includes("?"));
+    }
+  });
+
+  it("rejects traversal, missing WASM, and forbidden regional/auth/share paths without HTML fallback", async () => {
+    const env = makeMockEnv(baseStore);
+
+    for (const badPath of [
+      "/../secret",
+      "/assets/%2e%2e/secret",
+      "/assets/%2fsecret",
+      "/assets/..%5csecret",
+      "//assets/style.css",
+      "/s/abc123",
+      "/sign/env-999",
+      "/auth/callback",
+      "/api/v1/session",
+      "/assets/missing-engine.wasm",
+      "/unknown-route",
+    ]) {
+      const res = await handleRequest(
+        new Request(`https://${CANONICAL_HOST}${badPath}`),
+        env,
+      );
+      assert.ok(res.status === 400 || res.status === 404, `${badPath} -> ${res.status}`);
+      assert.equal(res.headers.get("Cache-Control"), "no-store");
+      assert.equal(res.headers.get("Content-Type"), "text/plain; charset=utf-8");
+      assert.equal(res.headers.get("Location"), null);
+      assertSecurityHeaders(res);
+      const body = await res.text();
+      assert.ok(!body.includes("<html"), "must never return HTML fallback");
+      assert.ok(!body.includes("secret"), "must never echo rejected path");
+      assert.ok(!body.includes("env-999"), "must never echo rejected path");
+    }
+
+    // Missing upstream asset during mixed-release skew returns plain 404 no-store, never HTML.
+    const skewedEnv = makeMockEnv({ "/index.html": baseStore["/index.html"] });
+    const missingWasm = await handleRequest(
+      new Request(`https://${CANONICAL_HOST}/assets/maktab-web_bg.wasm`),
+      skewedEnv,
+    );
+    assert.equal(missingWasm.status, 404);
+    assert.equal(missingWasm.headers.get("Content-Type"), "text/plain; charset=utf-8");
+    assert.equal(missingWasm.headers.get("Cache-Control"), "no-store");
+    assertSecurityHeaders(missingWasm);
+    assert.ok(!(await missingWasm.text()).includes("<html"));
+  });
+
+  it("wrangler.jsonc binds only ASSETS with run_worker_first and zero R2/KV/D1/auth bindings", () => {
+    const raw = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+    const cfg = JSON.parse(raw);
+    assert.equal(cfg.workers_dev, false);
+    assert.equal(cfg.preview_urls, false);
+    assert.equal(cfg.observability?.enabled, false);
+    assert.equal(cfg.assets?.binding, "ASSETS");
+    assert.equal(cfg.assets?.run_worker_first, true);
+    assert.equal(cfg.assets?.not_found_handling, "none");
+    assert.equal(cfg.assets?.html_handling, "none");
+    assert.equal(cfg.r2_buckets, undefined);
+    assert.equal(cfg.kv_namespaces, undefined);
+    assert.equal(cfg.d1_databases, undefined);
+    assert.equal(cfg.vars, undefined);
+  });
+});
+
+it("stages a fully pinned launcher, measures every byte source and keeps the previous release reachable", async () => {
+  const root = mkdtempSync(join(tmpdir(), "maktab-"));
+  const dir = join(root, "public");
+  const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  try {
+    const js = join(root, "maktab-web.js");
+    writeFileSync(js, 'export default function init() { return "maktab-web_bg.wasm" }');
+    writeFileSync(join(root, "maktab-web_bg.wasm"), Buffer.from("0061736d01000000", "hex"));
+    const first = stageRelease(root, dir);
+    writeFileSync(js, 'export default function init() { return 2 }');
+    const second = stageRelease(root, dir);
+    const html = readFileSync(join(dir, "index.html"), "utf8");
+    assert.ok(html.includes(hash(readFileSync(join(dir, "manifest.json")))));
+    assert.ok(second.release && second.protocolVersion === 1);
+    assert.notDeepEqual(first.launcher, second.launcher);
+    const env = { MANIFEST: second, ASSETS: { async fetch(req: Request) {
+      return new Response(readFileSync(join(dir, new URL(req.url).pathname)));
+    } } };
+    for (const path of new Set([...first.launcher, ...second.launcher])) {
+      const response = await handleRequest(new Request("https://" + CANONICAL_HOST + path), env);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      const digest = hash(Buffer.from(await response.arrayBuffer()));
+      assert.equal(digest, second.assets[path].sha256);
+      assert.ok(path.includes(digest.slice(0, 12)));
+      if (second.launcher.includes(path) && /\/(style|launcher)\./.test(path)) assert.ok(html.includes(path));
+    }
+    for (const path of ["/", "/manifest.json"]) {
+      const response = await handleRequest(new Request("https://" + CANONICAL_HOST + path), env);
+      assert.equal(response.headers.get("cache-control"), "no-cache");
+    }
+    const measured = stagedLauncher(dir);
+    assert.deepEqual(measured.map(x => x.path), ["/", "/manifest.json", ...second.launcher]);
+    for (const font of measured.filter(x => x.kind === "ui-font")) {
+      assert.equal(font.encodedBytes, readFileSync(join(dir, font.path)).length);
+    }
+    second.launcher.push("/assets/nosos.123456789abc.wasm");
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify(second));
+    assert.throws(() => stagedLauncher(dir), /Unexpected eager/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("fails closed on ASSETS errors, HTML fallbacks and every HEAD error", async () => {
+  const base = "https://" + CANONICAL_HOST;
+  const { MANIFEST } = makeMockEnv({});
+  for (const method of ["GET", "HEAD"]) {
+    for (const [path, status] of [["/?secret", 400], ["/unknown", 404], ["/", 502],
+      ["/assets/maktab-web_bg.wasm", 404], ["/assets/fonts/ui-ar-en.woff2", 404],
+      ["/assets/style.css", 404], ["/assets/maktab-web.js", 404], ["/manifest.json", 404]] as const) {
+      const response = await handleRequest(new Request(base + path, { method }), {
+        MANIFEST, ASSETS: { async fetch() {
+          if (path === "/") throw Error("private detail");
+          return new Response("<html>fallback</html>", { headers: { "content-type": "TEXT/HTML; charset=utf-8" } });
+        } },
+      });
+      assert.equal(response.status, status);
+      assertSecurityHeaders(response);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.match(response.headers.get("content-type")!, /^text\/plain/);
+      if (method === "HEAD") assert.equal(response.body, null);
+      assert.doesNotMatch(await response.text(), /private|html|secret/);
+    }
+  }
+});

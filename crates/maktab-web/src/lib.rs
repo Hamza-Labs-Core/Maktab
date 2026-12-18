@@ -1,0 +1,16 @@
+//! Maktab local-first bilingual web shell.
+//!
+//! Keeps all engine workers decoupled from the initial launcher so the cold shell stays
+//! lightweight and anonymous while the main thread owns locale, accessibility, file
+//! handles, and crash recovery.
+
+pub mod a11y;
+#[cfg(target_arch = "wasm32")]
+pub mod app;
+#[cfg(target_arch = "wasm32")]
+mod browser;
+pub mod commands;
+pub mod files;
+pub mod locale;
+pub mod regions;
+pub mod session;

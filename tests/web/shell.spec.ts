@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import {
+  COLD_DOCUMENT_BUDGET_BYTES,
+  LAUNCHER_BUDGET_BYTES,
+  UI_WOFF2_BUDGET_BYTES,
+  evaluateColdDocumentBudget,
+  evaluateLauncherBudget,
+} from "./measure-transfer.ts";
+
+describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () => {
+  it("matches golden RTL/LTR labels for `تَقْرِير Q4 ٢٠٢٦.docx` and exact locale key parity", () => {
+    const golden = JSON.parse(
+      readFileSync(new URL("./fixtures/shell-rtl.json", import.meta.url), "utf8"),
+    );
+    const ar = JSON.parse(
+      readFileSync(new URL("../../crates/maktab-web/locales/ar.json", import.meta.url), "utf8"),
+    );
+    const en = JSON.parse(
+      readFileSync(new URL("../../crates/maktab-web/locales/en.json", import.meta.url), "utf8"),
+    );
+
+    assert.deepEqual(Object.keys(ar).sort(), Object.keys(en).sort());
+    assert.equal(golden.sampleFilename, "تَقْرِير Q4 ٢٠٢٦.docx");
+    assert.equal(ar.openFile, golden.locales.ar.openFile);
+    assert.equal(ar.saveCopy, golden.locales.ar.saveCopy);
+    assert.equal(ar.keepEditing, golden.locales.ar.keepEditing);
+    assert.equal(ar.toastDownloadOffered, golden.locales.ar.downloadOffered);
+    assert.equal(ar.statusRecovered, golden.locales.ar.editsRestored);
+    assert.equal(en.openFile, golden.locales.en.openFile);
+    assert.equal(en.saveCopy, golden.locales.en.saveCopy);
+    assert.equal(en.keepEditing, golden.locales.en.keepEditing);
+    assert.equal(en.toastDownloadOffered, golden.locales.en.downloadOffered);
+    assert.equal(en.statusRecovered, golden.locales.en.editsRestored);
+  });
+
+  it("keeps index.html and style.css strictly self-hosted with zero third-party CDNs or beacons", () => {
+    const html = readFileSync(
+      new URL("../../crates/maktab-web/index.html", import.meta.url),
+      "utf8",
+    );
+    const css = readFileSync(
+      new URL("../../crates/maktab-web/style.css", import.meta.url),
+      "utf8",
+    );
+    const appRs = readFileSync(
+      new URL("../../crates/maktab-web/src/app.rs", import.meta.url),
+      "utf8",
+    );
+
+    for (const forbidden of [
+      "fonts.googleapis.com",
+      "fonts.gstatic.com",
+      "cloudflareinsights.com",
+      "cdn.",
+      "http://",
+    ]) {
+      assert.ok(!html.includes(forbidden), `index.html contains forbidden ref: ${forbidden}`);
+      assert.ok(!css.includes(forbidden), `style.css contains forbidden ref: ${forbidden}`);
+      assert.ok(!appRs.includes(forbidden), `app.rs contains forbidden ref: ${forbidden}`);
+    }
+
+    // Verify self-hosted visual tokens, logical properties, bidi isolation, and noopener links.
+    assert.ok(html.includes('lang="ar" dir="rtl"'));
+    assert.ok(html.includes('name="referrer" content="no-referrer"'));
+    assert.ok(css.includes("--bg-paper: #f8f5f8"));
+    assert.ok(css.includes("--ink: #381424"));
+    assert.ok(css.includes("--accent-rose: #bc7599"));
+    assert.ok(css.includes(".skip-link"));
+    assert.ok(appRs.includes("<bdi>"));
+    assert.ok(appRs.includes('rel="noopener noreferrer"'));
+    assert.ok(appRs.includes('referrerpolicy="no-referrer"'));
+  });
+
+  it("enforces <=750 KiB launcher budget, zero eager engines, and fails on 4 MiB + 1 byte fixture", () => {
+    // Valid cold launcher with UI WOFF2 reserve passes.
+    const okLauncher = evaluateLauncherBudget([
+      { path: "/", encodedBytes: 1200, kind: "launcher" },
+      { path: "/assets/style.css", encodedBytes: 4200, kind: "launcher" },
+      { path: "/assets/maktab-web_bg.wasm", encodedBytes: 240_000, kind: "launcher" },
+      { path: "/assets/fonts/ui-ar-en.woff2", encodedBytes: UI_WOFF2_BUDGET_BYTES, kind: "ui-font" },
+    ]);
+    assert.equal(okLauncher.ok, true);
+    assert.ok(okLauncher.totalBytes <= LAUNCHER_BUDGET_BYTES);
+
+    // Eager engine loaded on cold launcher fails immediately.
+    const eagerEngine = evaluateLauncherBudget([
+      { path: "/", encodedBytes: 1200, kind: "launcher" },
+      { path: "/assets/nosos.wasm", encodedBytes: 100_000, kind: "engine" },
+    ]);
+    assert.equal(eagerEngine.ok, false);
+    assert.ok(eagerEngine.violations.some((v) => v.includes("eager non-launcher")));
+
+    // Exactly 4 MiB cold document passes; 4 MiB + 1 byte fails in the meter.
+    const atLimit = evaluateColdDocumentBudget([
+      { path: "/assets/maktab-web_bg.wasm", encodedBytes: 300_000, kind: "launcher" },
+      { path: "/assets/fonts/ui-ar-en.woff2", encodedBytes: UI_WOFF2_BUDGET_BYTES, kind: "ui-font" },
+      { path: "/assets/packs/base-doc-pack.br", encodedBytes: 382_976, kind: "doc-font-pack" },
+      {
+        path: "/assets/nosos.wasm",
+        encodedBytes: COLD_DOCUMENT_BUDGET_BYTES - 300_000 - UI_WOFF2_BUDGET_BYTES - 382_976,
+        kind: "engine",
+      },
+    ]);
+    assert.equal(atLimit.ok, true);
+    assert.equal(atLimit.totalBytes, COLD_DOCUMENT_BUDGET_BYTES);
+
+    const overByOneByte = evaluateColdDocumentBudget([
+      { path: "/assets/maktab-web_bg.wasm", encodedBytes: 300_000, kind: "launcher" },
+      { path: "/assets/fonts/ui-ar-en.woff2", encodedBytes: UI_WOFF2_BUDGET_BYTES, kind: "ui-font" },
+      { path: "/assets/packs/base-doc-pack.br", encodedBytes: 382_976, kind: "doc-font-pack" },
+      {
+        path: "/assets/nosos.wasm",
+        encodedBytes: COLD_DOCUMENT_BUDGET_BYTES - 300_000 - UI_WOFF2_BUDGET_BYTES - 382_976 + 1,
+        kind: "engine",
+      },
+    ]);
+    assert.equal(overByOneByte.ok, false);
+    assert.equal(overByOneByte.totalBytes, COLD_DOCUMENT_BUDGET_BYTES + 1);
+    assert.ok(overByOneByte.violations.some((v) => v.includes("exceeds")));
+  });
+});
+
+const source = (path: string) => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
+
+it("keeps region acronyms identical across Serde and both deployed catalogs", () => {
+  const schema = source("crates/maktab-web/src/locale.rs");
+  for (const code of ["SA", "EU", "US", "AE"]) {
+    const key = "region" + code;
+    assert.ok(schema.includes('#[serde(rename = "' + key + '")]'));
+    for (const lang of ["ar", "en"]) {
+      assert.ok(JSON.parse(source("crates/maktab-web/locales/" + lang + ".json"))[key]);
+    }
+  }
+});
+
+it("keeps browser state local to Leptos and recovery separate from the normal save path", () => {
+  const app = source("crates/maktab-web/src/app.rs");
+  const browser = source("crates/maktab-web/src/browser.rs");
+  assert.match(app, /use wasm_bindgen_futures::spawn_local/);
+  assert.doesNotMatch(app, /Rc<|RefCell|close_document\(true\)/);
+  assert.match(app, /let supervisor = StoredValue::new_local/);
+  assert.match(app, /let save_enabled = Memo::new/);
+  assert.equal(app.match(/!save_enabled\.get\(\)/g)?.length, 2);
+  assert.match(app, /if !enabled\(CommandId::SaveCopy\)/);
+  assert.match(app, /prepare_recovery_copy\(\)/);
+  assert.match(app, /node_ref=restart_ref/);
+  assert.match(app, /restart_ref\.get\(\)[\s\S]*?button\.focus\(\)/);
+  assert.match(app, /on_restart_recovery[\s\S]*?manual_restart\(\)[\s\S]*?mark_session_recovered\(generation\)[\s\S]*?restore_focus\(\)/);
+  assert.match(app, /node_ref=recovery_save_ref/);
+  assert.match(browser, /on_cleanup\(move \|\| downloads\.clear\(\)\)/);
+  assert.match(browser, /set_timeout\([\s\S]*?revoke_object_url\(&url\)/);
+  assert.match(browser, /slice_with_f64_and_f64\(0\.0, 64\.0\)/);
+  assert.match(browser, /!win\.is_secure_context\(\)/);
+  assert.doesNotMatch(browser, /console::|unsafe\s*\{/);
+});
+
+it("runs the lockfile-matched web build, complete transfer gate and browser suite in CI", () => {
+  const workflow = source(".github/workflows/web.yml");
+  assert.match(source("deny.toml"), /"BSL-1\.0"/);
+  const licenses = source("deny.toml").replace(/#.*/g, "");
+  assert.match(licenses, /\[licenses\]\s+allow\s*=\s*\[[^\]]*"CC0-1\.0"/);
+  assert.match(workflow, /wasm-shell-budget:\s+runs-on: ubuntu-24\.04\s/);
+  assert.match(workflow, /playwright@1\.56\.1\s/);
+  assert.match(workflow, /Cargo\.lock.*wasm-bindgen/);
+  assert.match(workflow, /wasm-bindgen-cli --locked --version "=\$VERSION"/);
+  const order = ["target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm",
+    "stage-release.ts target/web-bindgen", "measure-transfer.ts workers/edge-gateway/public",
+    "playwright install --with-deps chromium firefox webkit", "tests/web/browser.spec.ts"];
+  let cursor = -1;
+  for (const step of order) {
+    const next = workflow.indexOf(step);
+    assert.ok(next > cursor, "missing or out-of-order workflow step " + step);
+    cursor = next;
+  }
+  assert.equal(evaluateLauncherBudget([{ path: "/", kind: "launcher", encodedBytes: LAUNCHER_BUDGET_BYTES }]).ok, true);
+  assert.equal(evaluateLauncherBudget([{ path: "/", kind: "launcher", encodedBytes: LAUNCHER_BUDGET_BYTES + 1 }]).ok, false);
+});

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 mod region;
+pub mod web;
 pub use region::{HomeRegion, RegionConfig};
 
 macro_rules! ids {

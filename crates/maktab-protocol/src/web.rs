@@ -1,0 +1,471 @@
+//! Browser-local shell, engine routing, format sniffing, and error codes.
+//!
+//! These types are shared between `maktab-web` and future worker protocols.
+//! They intentionally exclude the 36-byte `maktab.collab.v1` wire framing,
+//! which remains an SDK concern.
+
+use crate::{AppType, HomeRegion, MaktabErrorCode};
+use alloc::format;
+use serde::{Deserialize, Serialize};
+
+/// Default tab memory allowance for local anonymous sessions (64 MiB).
+pub const DEFAULT_SESSION_MEMORY_ALLOWANCE: u64 = 64 * 1024 * 1024;
+
+/// Maximum bounded prefix inspected during main-thread magic sniffing.
+pub const MAGIC_SNIFF_MAX_BYTES: usize = 64;
+
+/// Five independent local WASM engines owned by Maktab.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebEngine {
+    Nosos,
+    Wathaeq,
+    Jadawel,
+    Rosoom,
+    Shara2e7,
+}
+
+impl WebEngine {
+    /// All five engines in launcher order.
+    pub const ALL: [Self; 5] = [
+        Self::Wathaeq,
+        Self::Nosos,
+        Self::Jadawel,
+        Self::Shara2e7,
+        Self::Rosoom,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nosos => "nosos",
+            Self::Wathaeq => "wathaeq",
+            Self::Jadawel => "jadawel",
+            Self::Rosoom => "rosoom",
+            Self::Shara2e7 => "shara2e7",
+        }
+    }
+
+    pub const fn to_app_type(self) -> AppType {
+        match self {
+            Self::Nosos => AppType::Nosos,
+            Self::Wathaeq => AppType::Wathaeq,
+            Self::Jadawel => AppType::Jadawel,
+            Self::Rosoom => AppType::Rosoom,
+            Self::Shara2e7 => AppType::Shara2e7,
+        }
+    }
+
+    pub const fn from_app_type(app: AppType) -> Self {
+        match app {
+            AppType::Nosos => Self::Nosos,
+            AppType::Wathaeq => Self::Wathaeq,
+            AppType::Jadawel => Self::Jadawel,
+            AppType::Rosoom => Self::Rosoom,
+            AppType::Shara2e7 => Self::Shara2e7,
+        }
+    }
+
+    /// Maximum single-file input size accepted by this engine policy.
+    pub const fn max_file_bytes(self) -> u64 {
+        match self {
+            Self::Wathaeq => 64 * 1024 * 1024,
+            Self::Shara2e7 => 48 * 1024 * 1024,
+            Self::Nosos | Self::Jadawel => 32 * 1024 * 1024,
+            Self::Rosoom => 16 * 1024 * 1024,
+        }
+    }
+
+    /// Default blank-document format created when launching this engine locally.
+    pub const fn default_format(self) -> LocalFormat {
+        match self {
+            Self::Wathaeq => LocalFormat::Pdf,
+            Self::Nosos => LocalFormat::Docx,
+            Self::Jadawel => LocalFormat::Xlsx,
+            Self::Shara2e7 => LocalFormat::Pptx,
+            Self::Rosoom => LocalFormat::MaktabDiagram,
+        }
+    }
+}
+
+/// Supported local file formats routed by the web shell broker.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalFormat {
+    Pdf,
+    Docx,
+    Odt,
+    Xlsx,
+    Ods,
+    Csv,
+    Pptx,
+    Odp,
+    Svg,
+    MaktabDiagram,
+    PlainText,
+}
+
+impl LocalFormat {
+    /// Formats with a text writer in the initial shell.
+    pub const fn supports_plain_text_editing(self) -> bool {
+        matches!(
+            self,
+            Self::PlainText | Self::Csv | Self::Svg | Self::MaktabDiagram
+        )
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Docx => "docx",
+            Self::Odt => "odt",
+            Self::Xlsx => "xlsx",
+            Self::Ods => "ods",
+            Self::Csv => "csv",
+            Self::Pptx => "pptx",
+            Self::Odp => "odp",
+            Self::Svg => "svg",
+            Self::MaktabDiagram => "maktab_diagram",
+            Self::PlainText => "plain_text",
+        }
+    }
+
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Pdf => "application/pdf",
+            Self::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            Self::Odt => "application/vnd.oasis.opendocument.text",
+            Self::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            Self::Ods => "application/vnd.oasis.opendocument.spreadsheet",
+            Self::Csv => "text/csv;charset=utf-8",
+            Self::Pptx => {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            }
+            Self::Odp => "application/vnd.oasis.opendocument.presentation",
+            Self::Svg => "image/svg+xml",
+            Self::MaktabDiagram => "application/vnd.maktab.diagram+json",
+            Self::PlainText => "text/plain;charset=utf-8",
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Docx => "docx",
+            Self::Odt => "odt",
+            Self::Xlsx => "xlsx",
+            Self::Ods => "ods",
+            Self::Csv => "csv",
+            Self::Pptx => "pptx",
+            Self::Odp => "odp",
+            Self::Svg => "svg",
+            Self::MaktabDiagram => "mktb",
+            Self::PlainText => "txt",
+        }
+    }
+
+    pub const fn engine(self) -> WebEngine {
+        match self {
+            Self::Pdf => WebEngine::Wathaeq,
+            Self::Docx | Self::Odt | Self::PlainText => WebEngine::Nosos,
+            Self::Xlsx | Self::Ods | Self::Csv => WebEngine::Jadawel,
+            Self::Pptx | Self::Odp => WebEngine::Shara2e7,
+            Self::Svg | Self::MaktabDiagram => WebEngine::Rosoom,
+        }
+    }
+}
+
+/// Typed, allowlisted error codes for the local web shell and worker boundary.
+/// Raw browser exceptions, filenames, and paths never cross this enum.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebErrorCode {
+    BadVersion,
+    BadFrame,
+    CorruptPack,
+    MissingFont,
+    Unsupported,
+    Limit,
+    Permission,
+    Conflict,
+    UnsafeExport,
+    Trap,
+    TimedOut,
+    Cancelled,
+}
+
+impl WebErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BadVersion => "bad_version",
+            Self::BadFrame => "bad_frame",
+            Self::CorruptPack => "corrupt_pack",
+            Self::MissingFont => "missing_font",
+            Self::Unsupported => "unsupported",
+            Self::Limit => "limit",
+            Self::Permission => "permission",
+            Self::Conflict => "conflict",
+            Self::UnsafeExport => "unsafe_export",
+            Self::Trap => "trap",
+            Self::TimedOut => "timed_out",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+impl core::fmt::Display for WebErrorCode {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl core::error::Error for WebErrorCode {}
+
+/// Coarse file size bucket for redacted telemetry.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SizeBucket {
+    Empty,
+    Le64K,
+    Le1M,
+    Le16M,
+    Le64M,
+    OverLimit,
+}
+
+impl SizeBucket {
+    pub const fn from_bytes(bytes: u64, limit: u64) -> Self {
+        if bytes > limit {
+            Self::OverLimit
+        } else if bytes == 0 {
+            Self::Empty
+        } else if bytes <= 64 * 1024 {
+            Self::Le64K
+        } else if bytes <= 1024 * 1024 {
+            Self::Le1M
+        } else if bytes <= 16 * 1024 * 1024 {
+            Self::Le16M
+        } else {
+            Self::Le64M
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Le64K => "le_64k",
+            Self::Le1M => "le_1m",
+            Self::Le16M => "le_16m",
+            Self::Le64M => "le_64m",
+            Self::OverLimit => "over_limit",
+        }
+    }
+}
+
+/// Availability of a regional cloud BFF host on the anonymous launcher.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionalCloudStatus {
+    Active,
+    ComingSoon,
+}
+
+/// Return whether the regional cloud host is active for direct BFF sign-in.
+pub const fn regional_cloud_status(region: HomeRegion) -> RegionalCloudStatus {
+    match region {
+        HomeRegion::MeKsa | HomeRegion::Eu | HomeRegion::Us => RegionalCloudStatus::Active,
+        HomeRegion::Ae => RegionalCloudStatus::ComingSoon,
+    }
+}
+
+/// Validate a regional cloud handoff URL against the strict anonymous launcher allowlist.
+///
+/// The anonymous host must link directly to an active regional BFF origin with no
+/// query parameters, fragments, credentials, tokens, return URLs, or custom ports.
+pub fn validate_regional_handoff_url(region: HomeRegion, url: &str) -> Result<(), MaktabErrorCode> {
+    if regional_cloud_status(region) != RegionalCloudStatus::Active {
+        return Err(MaktabErrorCode::Forbidden);
+    }
+    let expected = format!("https://{}", region.hostname());
+    let expected_slash = format!("{expected}/");
+    if url == expected || url == expected_slash {
+        Ok(())
+    } else {
+        Err(MaktabErrorCode::ResidencyViolation)
+    }
+}
+
+/// Sniff bounded magic bytes and enforce engine/session size ceilings before allocating
+/// a transfer buffer for a local file.
+///
+/// Rejects executable payloads, active `<script>` SVG preambles, extension-vs-magic
+/// spoofing, and inputs exceeding the lesser of the engine ceiling and `session_memory_limit`.
+pub fn detect_local_format(
+    filename: &str,
+    magic_prefix: &[u8],
+    byte_len: u64,
+    session_memory_limit: u64,
+) -> Result<(WebEngine, LocalFormat), WebErrorCode> {
+    let prefix_len = magic_prefix.len().min(MAGIC_SNIFF_MAX_BYTES);
+    let prefix = &magic_prefix[..prefix_len];
+
+    if byte_len > session_memory_limit {
+        return Err(WebErrorCode::Limit);
+    }
+
+    if is_disallowed_binary_magic(prefix) {
+        return Err(WebErrorCode::Unsupported);
+    }
+
+    let ext = lowercase_extension(filename);
+    let format = match ext.as_deref() {
+        Some("pdf") => {
+            if !prefix.starts_with(b"%PDF-") {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Pdf
+        }
+        Some("docx") => {
+            if !is_zip_magic(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Docx
+        }
+        Some("odt") => {
+            if !is_zip_magic(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Odt
+        }
+        Some("xlsx") => {
+            if !is_zip_magic(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Xlsx
+        }
+        Some("ods") => {
+            if !is_zip_magic(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Ods
+        }
+        Some("pptx") => {
+            if !is_zip_magic(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Pptx
+        }
+        Some("odp") => {
+            if !is_zip_magic(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Odp
+        }
+        Some("svg") => {
+            if !is_safe_svg_prefix(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Svg
+        }
+        Some("mktb") => {
+            if !is_safe_text_or_json_prefix(prefix) && !is_zip_magic(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::MaktabDiagram
+        }
+        Some("csv") => {
+            if !is_safe_plain_text_prefix(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Csv
+        }
+        Some("txt") | Some("md") => {
+            if !is_safe_plain_text_prefix(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::PlainText
+        }
+        _ => return Err(WebErrorCode::Unsupported),
+    };
+
+    let engine = format.engine();
+    let effective_limit = engine.max_file_bytes().min(session_memory_limit);
+    if byte_len > effective_limit {
+        return Err(WebErrorCode::Limit);
+    }
+
+    Ok((engine, format))
+}
+
+fn lowercase_extension(filename: &str) -> Option<alloc::string::String> {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let (_, ext) = base.rsplit_once('.')?;
+    if ext.is_empty() || ext.len() > 12 || !ext.is_ascii() {
+        return None;
+    }
+    Some(ext.to_ascii_lowercase())
+}
+
+fn is_zip_magic(prefix: &[u8]) -> bool {
+    prefix.starts_with(b"PK\x03\x04") || prefix.starts_with(b"PK\x05\x06")
+}
+
+fn is_disallowed_binary_magic(prefix: &[u8]) -> bool {
+    prefix.starts_with(b"\x7fELF")
+        || prefix.starts_with(b"MZ")
+        || prefix.starts_with(b"\x00asm")
+        || prefix.starts_with(&[0xFE, 0xED, 0xFA, 0xCE])
+        || prefix.starts_with(&[0xFE, 0xED, 0xFA, 0xCF])
+        || prefix.starts_with(&[0xCE, 0xFA, 0xED, 0xFE])
+        || prefix.starts_with(&[0xCF, 0xFA, 0xED, 0xFE])
+        || prefix.starts_with(b"#!")
+}
+
+fn is_safe_plain_text_prefix(prefix: &[u8]) -> bool {
+    if prefix.starts_with(b"%PDF-") || is_zip_magic(prefix) || prefix.contains(&0) {
+        return false;
+    }
+    validate_utf8_prefix(prefix)
+}
+
+fn is_safe_text_or_json_prefix(prefix: &[u8]) -> bool {
+    if prefix.starts_with(b"%PDF-") || prefix.contains(&0) {
+        return false;
+    }
+    validate_utf8_prefix(prefix)
+}
+
+fn is_safe_svg_prefix(prefix: &[u8]) -> bool {
+    if prefix.is_empty() || prefix.contains(&0) || !validate_utf8_prefix(prefix) {
+        return false;
+    }
+    let text = match core::str::from_utf8(trim_incomplete_utf8_tail(prefix)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let lower = text.trim_start_matches('\u{feff}').to_ascii_lowercase();
+    let trimmed = lower.trim_start();
+    if trimmed.contains("<script") || trimmed.contains("javascript:") {
+        return false;
+    }
+    trimmed.starts_with("<svg") || trimmed.starts_with("<?xml")
+}
+
+/// Accept a bounded prefix even if the truncation boundary splits a multi-byte UTF-8
+/// code point at the very end.
+fn validate_utf8_prefix(prefix: &[u8]) -> bool {
+    let trimmed = trim_incomplete_utf8_tail(prefix);
+    core::str::from_utf8(trimmed).is_ok()
+}
+
+fn trim_incomplete_utf8_tail(prefix: &[u8]) -> &[u8] {
+    match core::str::from_utf8(prefix) {
+        Ok(_) => prefix,
+        Err(err) => {
+            if err.error_len().is_none() {
+                &prefix[..err.valid_up_to()]
+            } else {
+                prefix
+            }
+        }
+    }
+}

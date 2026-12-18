@@ -159,4 +159,57 @@ mod native {
         assert_eq!(log["tenant_id"], Uuid::from_u128(2).to_string());
         assert_eq!(log["actor_id"], Uuid::from_u128(5).to_string());
     }
+
+    #[test]
+    fn local_web_context_emits_only_ephemeral_ids_and_allowlisted_web_enums() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("web");
+        let subscriber = subscriber(TelemetryConfig {
+            log_dir: log_dir.clone(),
+        })
+        .unwrap();
+        let ctx = LocalWebContext {
+            request_id: RequestId(Uuid::from_u128(42)),
+            op_id: OperationId(Uuid::from_u128(99)),
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            let _guard = ctx.span().entered();
+            tracing::info!(
+                name: "file.pick",
+                engine = "nosos",
+                locale = "ar",
+                picker_mode = "fsa",
+                size_bucket = "le_64k",
+                outcome = "ok",
+                filename = "SECRET_FILENAME_تَقْرِير.docx",
+                browser_error = "DOMException: SECRET_PATH",
+                navigation_url = "https://me.maktab.hamzalabs.dev/?leak=1",
+                "picked local file"
+            );
+        });
+        let entry = fs::read_dir(log_dir).unwrap().next().unwrap().unwrap();
+        let output = fs::read_to_string(entry.path()).unwrap();
+        for sentinel in [
+            "SECRET_FILENAME",
+            "تَقْرِير",
+            "SECRET_PATH",
+            "DOMException",
+            "leak=1",
+            "picked local file",
+        ] {
+            assert!(!output.contains(sentinel), "leaked sentinel: {sentinel}");
+        }
+        let log: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(log["event"], "file.pick");
+        assert_eq!(log["request_id"], Uuid::from_u128(42).to_string());
+        assert_eq!(log["op_id"], Uuid::from_u128(99).to_string());
+        assert_eq!(log["engine"], "nosos");
+        assert_eq!(log["locale"], "ar");
+        assert_eq!(log["picker_mode"], "fsa");
+        assert_eq!(log["size_bucket"], "le_64k");
+        assert_eq!(log["outcome"], "ok");
+        for absent in ["region", "tenant_id", "workspace_id", "doc_id", "actor_id"] {
+            assert!(log.get(absent).is_none(), "{absent} should be absent");
+        }
+    }
 }
