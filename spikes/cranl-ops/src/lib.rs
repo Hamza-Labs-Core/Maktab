@@ -3,7 +3,7 @@
 //! 2. Authenticated AES-256-GCM encrypted backup/restore drill helper bound to region AAD.
 #![forbid(unsafe_code)]
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -152,18 +152,15 @@ pub async fn run_ws_probe_on_stream(
     })
 }
 
-/// Seal a PostgreSQL dump artifact with AES-256-GCM bound to region/backup AAD.
+/// Seal a PostgreSQL dump artifact with AES-256-GCM bound to region/backup AAD using a fresh
+/// CSPRNG 96-bit nonce.
 /// Output layout: `[12-byte nonce][ciphertext || 16-byte tag]`.
-pub fn seal_backup(
-    key: &[u8; 32],
-    nonce: &[u8; 12],
-    aad: &[u8],
-    plaintext: &[u8],
-) -> Result<Vec<u8>, String> {
+pub fn seal_backup(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new(key.into());
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(nonce),
+            &nonce,
             Payload {
                 msg: plaintext,
                 aad,
@@ -171,7 +168,7 @@ pub fn seal_backup(
         )
         .map_err(|_| "AES-256-GCM backup seal failed".to_string())?;
     let mut out = Vec::with_capacity(12 + ciphertext.len());
-    out.extend_from_slice(nonce);
+    out.extend_from_slice(&nonce);
     out.extend_from_slice(&ciphertext);
     Ok(out)
 }
@@ -252,13 +249,19 @@ mod tests {
 
     #[test]
     fn encrypted_backup_roundtrip_and_tamper_or_region_mismatch_fails_closed() {
-        let key = [0x42u8; 32];
-        let nonce = [0x11u8; 12];
+        let generated_key = Aes256Gcm::generate_key(&mut OsRng);
+        let key: [u8; 32] = generated_key.into();
         let aad_ksa = b"region=me-ksa;target=jeddah-1;backup=pg_dump_20261218";
         let aad_eu = b"region=eu;target=germany-1;backup=pg_dump_20261218";
         let dump = b"-- PostgreSQL dump\nCREATE TABLE workspaces (id uuid PRIMARY KEY);\n";
 
-        let sealed = seal_backup(&key, &nonce, aad_ksa, dump).expect("seal");
+        let sealed = seal_backup(&key, aad_ksa, dump).expect("seal");
+        let sealed_second = seal_backup(&key, aad_ksa, dump).expect("seal second");
+        assert_ne!(
+            &sealed[..12],
+            &sealed_second[..12],
+            "fresh CSPRNG nonce must differ across seals"
+        );
         assert!(!sealed.windows(10).any(|w| w == b"workspaces"));
 
         let restored = open_backup(&key, aad_ksa, &sealed).expect("restore");
