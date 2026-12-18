@@ -289,18 +289,19 @@ impl SocketGate {
             .map_err(|_| OriginError::Unavailable)?
             .filter(|session| session.is_active(now))
             .ok_or(OriginError::InvalidTicket)?;
-        let binding_ok = self
-            .runtime
-            .store
-            .binding_for_tenant(session.tenant_id)
-            .map_err(|_| OriginError::Unavailable)?
-            .is_some_and(|binding| {
-                binding.enabled
-                    && binding.binding_ver == session.binding_ver
-                    && binding.region == self.site.region()
-                    && binding.environment == self.site.environment()
-                    && binding.mode == OrgIdentityMode::DefaultHamzaSso
-            });
+        let binding_ok = session.issuer.as_str() == self.site.environment().issuer_url()
+            && self
+                .runtime
+                .store
+                .binding_for_tenant(session.tenant_id)
+                .map_err(|_| OriginError::Unavailable)?
+                .is_some_and(|binding| {
+                    binding.enabled
+                        && binding.binding_ver == session.binding_ver
+                        && binding.region == self.site.region()
+                        && binding.environment == self.site.environment()
+                        && binding.mode == OrgIdentityMode::DefaultHamzaSso
+                });
         let member_ok = if binding_ok {
             self.runtime
                 .store

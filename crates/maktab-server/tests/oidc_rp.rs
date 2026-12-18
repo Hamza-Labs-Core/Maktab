@@ -5,13 +5,15 @@
 
 mod support;
 
-use maktab_crypto::{pkce_s256_challenge, sha256};
+use maktab_crypto::{pkce_s256_challenge, sha256, SecretString};
 use maktab_protocol::auth::{
-    AuthEnvironment, Issuer, LoginError, OrgIdentityMode, ReturnRoute, Subject,
+    AuthEnvironment, Issuer, LoginContext, LoginError, OrgIdentityMode, ReturnRoute, Subject,
 };
 use maktab_protocol::{ActorId, HomeRegion};
 use maktab_server::auth::discovery::{KeyLookupError, UNKNOWN_KID_REFRESH_INTERVAL_SECS};
-use maktab_server::auth::oidc::{OidcRelyingParty, StartRequest, START_PATH};
+use maktab_server::auth::oidc::{
+    IdTokenVerifier, OidcRelyingParty, StartRequest, TokenBinding, START_PATH,
+};
 use maktab_server::auth::{OrgBinding, OrgHandle};
 use maktab_server::http::form_encode;
 use maktab_server::http::origin::{validate_set_cookie, LOGIN_COOKIE, SESSION_COOKIE};
@@ -978,13 +980,79 @@ fn callback_rejects_duplicate_session_cookie_and_unverified_hash_claims() {
         Err(LoginError::InvalidTransaction)
     );
 
-    // c_hash present on ID token when verify() is invoked without a bound code must fail closed.
+    // An ID token bearing c_hash and at_hash must fail closed when verify() or verify_bound()
+    // is called with either bound token omitted (`None`).
     let harness = Harness::new();
+    let started = harness.start(ReturnRoute::Home).unwrap();
+    let nonce_hash = sha256(started.param("nonce").as_bytes());
+    let callback = harness.idp.authorize(&started.location, &harness.subject);
+    let head = harness.callback_head(&callback, &started.login_cookie);
+    assert!(harness.rp.callback(&head).is_ok());
+    let issued = harness.idp.issued().pop().unwrap();
+    let context = LoginContext {
+        tenant: harness.tenant,
+        region: harness.region,
+        binding_ver: 1,
+        issuer: harness.issuer(),
+        client: harness.rp.config().client_id.clone(),
+        redirect: harness.rp.config().redirect,
+    };
+    let id_token = SecretString::new(issued.id_token);
+    assert!(harness
+        .rp
+        .verifier()
+        .verify_bound(
+            &id_token,
+            &context,
+            nonce_hash,
+            harness.now(),
+            TokenBinding {
+                code: Some(&issued.code),
+                access_token: Some(&issued.access_token),
+            },
+        )
+        .is_ok());
     assert_eq!(
-        login_error(&harness, |harness| {
-            harness.idp.patch_claim("c_hash", json!("bogus"));
-        }),
-        LoginError::InvalidClaims
+        harness
+            .rp
+            .verifier()
+            .verify(&id_token, &context, nonce_hash, harness.now())
+            .err(),
+        Some(LoginError::InvalidClaims)
+    );
+    assert_eq!(
+        harness
+            .rp
+            .verifier()
+            .verify_bound(
+                &id_token,
+                &context,
+                nonce_hash,
+                harness.now(),
+                TokenBinding {
+                    code: Some(&issued.code),
+                    access_token: None,
+                },
+            )
+            .err(),
+        Some(LoginError::InvalidClaims)
+    );
+    assert_eq!(
+        harness
+            .rp
+            .verifier()
+            .verify_bound(
+                &id_token,
+                &context,
+                nonce_hash,
+                harness.now(),
+                TokenBinding {
+                    code: None,
+                    access_token: Some(&issued.access_token),
+                },
+            )
+            .err(),
+        Some(LoginError::InvalidClaims)
     );
 }
 

@@ -868,8 +868,8 @@ fn websocket_first_frame_rejects_suspended_member_and_binding_change() {
         status: MemberStatus::Suspended,
     });
     assert_eq!(
-        gate.accept_first_frame(ticket.expose()),
-        Err(OriginError::InvalidTicket)
+        gate.accept_first_frame(ticket.expose()).err(),
+        Some(OriginError::InvalidTicket)
     );
     assert_eq!(
         harness.authenticate(&logged_in.session_cookie).err(),
@@ -898,8 +898,8 @@ fn websocket_first_frame_rejects_suspended_member_and_binding_change() {
         },
     );
     assert_eq!(
-        gate.accept_first_frame(ticket.expose()),
-        Err(OriginError::InvalidTicket)
+        gate.accept_first_frame(ticket.expose()).err(),
+        Some(OriginError::InvalidTicket)
     );
     assert_eq!(
         harness.authenticate(&logged_in.session_cookie).err(),
