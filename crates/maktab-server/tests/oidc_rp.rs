@@ -932,3 +932,79 @@ fn environments_and_regions_use_their_registered_clients() {
             .is_none()
     );
 }
+
+#[test]
+fn callback_enforces_rfc9207_iss_when_discovery_advertises_it() {
+    let harness = Harness::new();
+    harness.idp.patch_discovery(
+        "authorization_response_iss_parameter_supported",
+        json!(true),
+    );
+    let started = harness.start(ReturnRoute::Home).unwrap();
+    let callback = harness.idp.authorize(&started.location, &harness.subject);
+    let (_, query) = callback.split_once('?').unwrap();
+    let stripped: Vec<(String, String)> = maktab_server::http::parse_query(query)
+        .unwrap()
+        .into_iter()
+        .filter(|(key, _)| key != "iss")
+        .collect();
+    let pairs: Vec<(&str, &str)> = stripped
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let without_iss = format!("/auth/callback?{}", form_encode(&pairs));
+    let head = harness.callback_head(&without_iss, &started.login_cookie);
+    assert_eq!(harness.rp.callback(&head), Err(LoginError::InvalidIssuer));
+    assert_eq!(harness.idp.exchanges(), 0);
+}
+
+#[test]
+fn callback_rejects_duplicate_session_cookie_and_unverified_hash_claims() {
+    let harness = Harness::new();
+    let started = harness.start(ReturnRoute::Home).unwrap();
+    let callback = harness.idp.authorize(&started.location, &harness.subject);
+    let head = harness
+        .callback_head(&callback, &started.login_cookie)
+        .with_header(
+            "cookie",
+            format!(
+                "{SESSION_COOKIE}={}; {SESSION_COOKIE}={}",
+                random_token(),
+                random_token()
+            ),
+        );
+    assert_eq!(
+        harness.rp.callback(&head),
+        Err(LoginError::InvalidTransaction)
+    );
+
+    // c_hash present on ID token when verify() is invoked without a bound code must fail closed.
+    let harness = Harness::new();
+    assert_eq!(
+        login_error(&harness, |harness| {
+            harness.idp.patch_claim("c_hash", json!("bogus"));
+        }),
+        LoginError::InvalidClaims
+    );
+}
+
+#[test]
+fn no_store_jwks_does_not_reuse_etag_or_cached_keys() {
+    let harness = Harness::new();
+    harness.idp.set_jwks_cache_control("no-store");
+    let kid = harness.idp.active_kid();
+    assert!(harness
+        .discovery
+        .signing_key(harness.environment, &harness.issuer(), &kid)
+        .is_ok());
+    assert!(harness
+        .discovery
+        .cached_kids(harness.environment, &harness.issuer())
+        .is_empty());
+    assert!(harness
+        .discovery
+        .signing_key(harness.environment, &harness.issuer(), &kid)
+        .is_ok());
+    assert_eq!(harness.idp.jwks_fetches(), 2);
+    assert_eq!(harness.idp.jwks_not_modified(), 0);
+}

@@ -22,8 +22,8 @@ use crate::http::{Method, RequestHead, ResponseHead};
 use core::fmt;
 use maktab_crypto::{random_array, KeyPurpose, Mac32, SealedBox, SecretBytes, SecretString};
 use maktab_protocol::auth::{
-    Assurance, Issuer, SessionBootstrap, UnixTime, UpstreamSid, SESSION_ABSOLUTE_SECS,
-    SESSION_IDLE_SECS,
+    Assurance, Issuer, OrgIdentityMode, SessionBootstrap, UnixTime, UpstreamSid,
+    SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS,
 };
 use maktab_protocol::{ActorId, TenantId};
 use serde_json::Value;
@@ -425,12 +425,34 @@ impl SessionManager {
             self.end(&record, now, "expired", "idle_timeout")?;
             return Err(SessionError::Unauthenticated);
         }
-        let binding_current = store
-            .binding_for_tenant(record.tenant_id)
-            .map_err(|_| SessionError::Unavailable)?
-            .is_some_and(|binding| binding.enabled && binding.binding_ver == record.binding_ver);
+        self.verify_binding_and_membership(&record, now)?;
+        let idle_until = now.plus(SESSION_IDLE_SECS).min(record.absolute_until);
+        store
+            .touch_session(&handle_mac, idle_until)
+            .map_err(|_| SessionError::Unavailable)?;
+        record.idle_until = idle_until;
+        Ok(ActiveSession { record, handle })
+    }
+
+    fn verify_binding_and_membership(
+        &self,
+        record: &WebSessionRecord,
+        now: UnixTime,
+    ) -> Result<(), SessionError> {
+        let store = &self.runtime.store;
+        let binding_current = record.issuer == self.config.issuer
+            && store
+                .binding_for_tenant(record.tenant_id)
+                .map_err(|_| SessionError::Unavailable)?
+                .is_some_and(|binding| {
+                    binding.enabled
+                        && binding.binding_ver == record.binding_ver
+                        && binding.region == self.config.region()
+                        && binding.environment == self.config.environment()
+                        && binding.mode == OrgIdentityMode::DefaultHamzaSso
+                });
         if !binding_current {
-            self.end(&record, now, "revoked", "binding_changed")?;
+            self.end(record, now, "revoked", "binding_changed")?;
             return Err(SessionError::Unauthenticated);
         }
         let member = store
@@ -438,15 +460,10 @@ impl SessionManager {
             .map_err(|_| SessionError::Unavailable)?
             .is_some_and(|membership| membership.is_active());
         if !member {
-            self.end(&record, now, "revoked", "membership_changed")?;
+            self.end(record, now, "revoked", "membership_changed")?;
             return Err(SessionError::Unauthenticated);
         }
-        let idle_until = now.plus(SESSION_IDLE_SECS).min(record.absolute_until);
-        store
-            .touch_session(&handle_mac, idle_until)
-            .map_err(|_| SessionError::Unavailable)?;
-        record.idle_until = idle_until;
-        Ok(ActiveSession { record, handle })
+        Ok(())
     }
 
     /// Same-origin `GET /auth/session`: opaque metadata and the CSRF token, never tokens.
@@ -516,13 +533,18 @@ impl SessionManager {
             self.end(&current.record, now, "revoked", "org_change")?;
             return Ok(None);
         }
-        let binding_ver = self
-            .runtime
-            .store
-            .binding_for_tenant(current.record.tenant_id)
-            .map_err(|_| SessionError::Unavailable)?
-            .map(|binding| binding.binding_ver)
-            .ok_or(SessionError::Unauthenticated)?;
+        if current.record.revoked_at.is_some() {
+            return Err(SessionError::Unauthenticated);
+        }
+        if now >= current.record.absolute_until {
+            self.end(&current.record, now, "expired", "absolute_timeout")?;
+            return Err(SessionError::Unauthenticated);
+        }
+        if now >= current.record.idle_until {
+            self.end(&current.record, now, "expired", "idle_timeout")?;
+            return Err(SessionError::Unauthenticated);
+        }
+        self.verify_binding_and_membership(&current.record, now)?;
         let (handle, session_id) = self.fresh_identifiers()?;
         let upstream_box = self
             .open_grant(&current.record)
@@ -533,7 +555,6 @@ impl SessionManager {
         record.handle_mac = self.handle_mac(&handle);
         record.session_id = session_id;
         record.csrf_mac = self.csrf.token_digest(csrf_token.expose());
-        record.binding_ver = binding_ver;
         record.idle_until = now.plus(SESSION_IDLE_SECS).min(record.absolute_until);
         record.revoked_at = None;
         record.upstream_box = upstream_box;

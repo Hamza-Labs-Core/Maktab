@@ -48,7 +48,11 @@ CREATE TABLE org_identity_bindings (
 CREATE TABLE identities (
     id         uuid PRIMARY KEY,
     iss        text COLLATE "C" NOT NULL
-               CHECK (iss ~ '^https://[^/?#@[:space:]]+$'),
+               CHECK (
+                   iss ~ '^https://[^?#@\\[:space:]]+$'
+                   AND right(iss, 1) <> '/'
+                   AND position('//' in substr(iss, 9)) = 0
+               ),
     sub        text COLLATE "C" NOT NULL
                CHECK (octet_length(sub) BETWEEN 1 AND 255),
     created_at timestamptz NOT NULL DEFAULT now(),

@@ -64,13 +64,9 @@ pub struct OsRandom;
 #[cfg(not(target_arch = "wasm32"))]
 impl SecureRandom for OsRandom {
     fn generate(&self, len: usize) -> Result<Vec<u8>, CryptoError> {
-        let mut buffer: Vec<u8> = Vec::with_capacity(len);
-        let spare = buffer
-            .spare_capacity_mut()
-            .get_mut(..len)
-            .ok_or(CryptoError::Random)?;
-        let filled = getrandom::getrandom_uninit(spare).map_err(|_| CryptoError::Random)?;
-        Ok(filled.to_vec())
+        let mut buffer = vec![0u8; len];
+        getrandom::getrandom(&mut buffer).map_err(|_| CryptoError::Random)?;
+        Ok(buffer)
     }
 }
 

@@ -35,7 +35,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 /// Scopes `maktab-web` may request. `openid` is mandatory and first.
-pub const APPROVED_SCOPES: [&str; 4] = ["openid", "email", "profile", "offline_access"];
+pub const APPROVED_SCOPES: [&str; 3] = ["openid", "email", "profile"];
 pub const START_PATH: &str = "/auth/start";
 pub const CALLBACK_PATH: &str = "/auth/callback";
 /// ID tokens older than this at the callback are rejected even if not yet expired.
@@ -270,13 +270,18 @@ impl Es256IdTokenVerifier {
         }
         let sid = UpstreamSid::new(claims.sid.as_deref().unwrap_or_default())?;
 
-        if let (Some(claim), Some(code)) = (claims.c_hash.as_deref(), binding.code) {
+        if let Some(claim) = claims.c_hash.as_deref() {
+            let Some(code) = binding.code else {
+                return Err(LoginError::InvalidClaims);
+            };
             if !verify_half_hash(claim, code) {
                 return Err(LoginError::InvalidClaims);
             }
         }
-        if let (Some(claim), Some(access_token)) = (claims.at_hash.as_deref(), binding.access_token)
-        {
+        if let Some(claim) = claims.at_hash.as_deref() {
+            let Some(access_token) = binding.access_token else {
+                return Err(LoginError::InvalidClaims);
+            };
             if !verify_half_hash(claim, access_token) {
                 return Err(LoginError::InvalidClaims);
             }
@@ -643,6 +648,9 @@ impl OidcRelyingParty {
         let metadata = self
             .discovery
             .metadata(self.config.environment(), &self.config.issuer)?;
+        if metadata.authorization_response_iss_parameter_supported && issuer.is_none() {
+            return Err(LoginError::InvalidIssuer);
+        }
         let tokens = self.exchange_code(&metadata, code, &consumed.verifier)?;
         let context = LoginContext {
             tenant: record.tenant_id,
@@ -687,7 +695,8 @@ impl OidcRelyingParty {
             (None, Some(token)) => Some(UpstreamGrant::access(token)),
             (None, None) => None,
         };
-        let presented_session = read_cookie(head, SESSION_COOKIE).ok().flatten();
+        let presented_session =
+            read_cookie(head, SESSION_COOKIE).map_err(|_| LoginError::InvalidTransaction)?;
         let established = self
             .sessions
             .establish(
@@ -745,6 +754,23 @@ impl OidcRelyingParty {
         }
         let raw: RawTokenResponse =
             serde_json::from_slice(&response.body).map_err(|_| LoginError::Unavailable)?;
+        let id_token = raw
+            .id_token
+            .filter(|token| !token.is_empty())
+            .ok_or(LoginError::InvalidClaims)?;
+        if raw.access_token.as_deref().is_some_and(str::is_empty)
+            || raw.refresh_token.as_deref().is_some_and(str::is_empty)
+        {
+            return Err(LoginError::InvalidClaims);
+        }
+        if raw.access_token.is_some()
+            && !raw
+                .token_type
+                .as_deref()
+                .is_some_and(|token_type| token_type.eq_ignore_ascii_case("bearer"))
+        {
+            return Err(LoginError::InvalidClaims);
+        }
         if raw
             .token_type
             .as_deref()
@@ -753,7 +779,7 @@ impl OidcRelyingParty {
             return Err(LoginError::InvalidClaims);
         }
         Ok(TokenResponse {
-            id_token: SecretString::new(raw.id_token.ok_or(LoginError::InvalidClaims)?),
+            id_token: SecretString::new(id_token),
             access_token: raw.access_token.map(SecretString::new),
             refresh_token: raw.refresh_token.map(SecretString::new),
         })
@@ -776,9 +802,13 @@ mod tests {
         assert!(!format!("{config:?}").contains("client-secret"));
         let wider = config
             .clone()
-            .with_scopes(&["openid", "offline_access", "openid"])
+            .with_scopes(&["openid", "profile", "openid"])
             .unwrap();
-        assert_eq!(wider.scope(), "openid offline_access");
+        assert_eq!(wider.scope(), "openid profile");
+        assert!(config
+            .clone()
+            .with_scopes(&["openid", "offline_access"])
+            .is_err());
         assert!(config.clone().with_scopes(&["email"]).is_err());
         assert!(config.clone().with_scopes(&["openid", "admin"]).is_err());
         assert!(config.with_scopes(&[]).is_err());

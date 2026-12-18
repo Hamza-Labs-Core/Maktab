@@ -338,7 +338,7 @@ mod tests {
     }
 
     fn public_jwk(key: &SigningKey, kid: &str) -> Value {
-        let point = key.verifying_key().to_encoded_point(false);
+        let point = key.verifying_key().to_sec1_point(false);
         let bytes = point.as_bytes();
         json!({
             "kty": "EC",

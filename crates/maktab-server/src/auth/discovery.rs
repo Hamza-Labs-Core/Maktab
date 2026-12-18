@@ -71,6 +71,7 @@ pub struct ProviderMetadata {
     pub jwks_uri: String,
     pub revocation_endpoint: Option<String>,
     pub introspection_endpoint: Option<String>,
+    pub authorization_response_iss_parameter_supported: bool,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +84,7 @@ struct RawMetadata {
     introspection_endpoint: Option<String>,
     id_token_signing_alg_values_supported: Option<Vec<String>>,
     code_challenge_methods_supported: Option<Vec<String>>,
+    authorization_response_iss_parameter_supported: Option<bool>,
 }
 
 /// An HTTPS endpoint strictly under the issuer: same scheme, host and port, a non-empty
@@ -135,6 +137,9 @@ fn parse_metadata(issuer: &Issuer, body: &[u8]) -> Result<ProviderMetadata, KeyL
         jwks_uri: expected_jwks,
         revocation_endpoint: optional(raw.revocation_endpoint.as_ref())?,
         introspection_endpoint: optional(raw.introspection_endpoint.as_ref())?,
+        authorization_response_iss_parameter_supported: raw
+            .authorization_response_iss_parameter_supported
+            .unwrap_or(false),
     })
 }
 
@@ -172,24 +177,39 @@ fn parse_jwks(body: &[u8]) -> Result<KeySet, KeyLookupError> {
     Ok((keys, ambiguous))
 }
 
-/// `no-store`/`no-cache` mean "do not reuse"; otherwise the shorter of `max-age` and the cap.
-fn fresh_until(response: &OutboundResponse, now: UnixTime) -> UnixTime {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CachePolicy {
+    fresh_until: UnixTime,
+    no_store: bool,
+}
+
+/// `no-store` forbids storing/revalidating; `no-cache` forbids reuse without revalidation;
+/// otherwise the shorter of `max-age` across all `Cache-Control` headers and the cap.
+fn cache_policy(response: &OutboundResponse, now: UnixTime) -> CachePolicy {
     let mut ttl = MAX_CACHE_TTL_SECS;
-    if let Some(cache_control) = response.header("cache-control") {
+    let mut no_store = false;
+    let mut immediate = false;
+    for cache_control in response.headers("cache-control") {
         for directive in cache_control.split(',') {
             let directive = directive.trim().to_ascii_lowercase();
-            if directive == "no-store" || directive == "no-cache" {
-                return now;
-            }
-            if let Some(value) = directive.strip_prefix("max-age=") {
+            if directive == "no-store" {
+                no_store = true;
+                immediate = true;
+            } else if directive == "no-cache" {
+                immediate = true;
+            } else if let Some(value) = directive.strip_prefix("max-age=") {
                 match value.trim_matches('"').parse::<u64>() {
                     Ok(secs) => ttl = ttl.min(secs),
-                    Err(_) => return now,
+                    Err(_) => immediate = true,
                 }
             }
         }
     }
-    now.plus(ttl)
+    let fresh_until = if immediate { now } else { now.plus(ttl) };
+    CachePolicy {
+        fresh_until,
+        no_store,
+    }
 }
 
 fn etag_of(response: &OutboundResponse) -> Option<String> {
@@ -207,6 +227,7 @@ struct IssuerEntry {
     keys: HashMap<String, Es256PublicKey>,
     ambiguous: HashSet<String>,
     keys_loaded: bool,
+    keys_reusable: bool,
     keys_fresh_until: UnixTime,
     jwks_etag: Option<String>,
     last_unknown_kid_refresh: Option<UnixTime>,
@@ -217,6 +238,7 @@ impl IssuerEntry {
         self.keys.clear();
         self.ambiguous.clear();
         self.keys_loaded = false;
+        self.keys_reusable = false;
         self.keys_fresh_until = UnixTime::default();
         self.jwks_etag = None;
     }
@@ -318,11 +340,16 @@ impl DiscoveryCache {
         };
         match result {
             Ok(metadata) => {
-                if response.status == 200 {
-                    entry.metadata_etag = etag_of(&response);
+                let policy = cache_policy(&response, now);
+                if policy.no_store {
+                    entry.clear_metadata();
+                } else {
+                    if response.status == 200 {
+                        entry.metadata_etag = etag_of(&response);
+                    }
+                    entry.metadata = Some(metadata.clone());
+                    entry.metadata_fresh_until = policy.fresh_until;
                 }
-                entry.metadata = Some(metadata.clone());
-                entry.metadata_fresh_until = fresh_until(&response, now);
                 Ok(metadata)
             }
             Err(error) => {
@@ -342,7 +369,8 @@ impl DiscoveryCache {
     ) -> Result<(), KeyLookupError> {
         let metadata = self.metadata_locked(environment, issuer, entry, now)?;
         let mut request = OutboundRequest::get(metadata.jwks_uri, MAX_DOCUMENT_BYTES);
-        if let (true, Some(etag)) = (entry.keys_loaded, &entry.jwks_etag) {
+        if let (true, true, Some(etag)) = (entry.keys_loaded, entry.keys_reusable, &entry.jwks_etag)
+        {
             request
                 .headers
                 .push((String::from("if-none-match"), etag.clone()));
@@ -352,8 +380,13 @@ impl DiscoveryCache {
             return Err(KeyLookupError::Unavailable);
         };
         match response.status {
-            304 if entry.keys_loaded => {
-                entry.keys_fresh_until = fresh_until(&response, now);
+            304 if entry.keys_loaded && entry.keys_reusable => {
+                let policy = cache_policy(&response, now);
+                if policy.no_store {
+                    entry.jwks_etag = None;
+                    entry.keys_reusable = false;
+                }
+                entry.keys_fresh_until = policy.fresh_until;
                 emit(environment, "not_modified");
                 Ok(())
             }
@@ -362,11 +395,17 @@ impl DiscoveryCache {
                     emit(environment, "unavailable");
                     return Err(KeyLookupError::Unavailable);
                 };
+                let policy = cache_policy(&response, now);
                 entry.keys = keys;
                 entry.ambiguous = ambiguous;
                 entry.keys_loaded = true;
-                entry.jwks_etag = etag_of(&response);
-                entry.keys_fresh_until = fresh_until(&response, now);
+                entry.keys_reusable = !policy.no_store;
+                entry.jwks_etag = if policy.no_store {
+                    None
+                } else {
+                    etag_of(&response)
+                };
+                entry.keys_fresh_until = policy.fresh_until;
                 emit(environment, "refreshed");
                 Ok(())
             }
@@ -436,14 +475,19 @@ impl DiscoveryCache {
             entry.last_unknown_kid_refresh = Some(now);
             self.refresh_keys(environment, issuer, &mut entry, now)?;
         }
-        if entry.ambiguous.contains(kid) {
-            return Err(KeyLookupError::Ambiguous);
+        let key = if entry.ambiguous.contains(kid) {
+            Err(KeyLookupError::Ambiguous)
+        } else {
+            entry
+                .keys
+                .get(kid)
+                .cloned()
+                .ok_or(KeyLookupError::UnknownKey)
+        };
+        if !entry.keys_reusable {
+            entry.clear_keys();
         }
-        let key = entry
-            .keys
-            .get(kid)
-            .cloned()
-            .ok_or(KeyLookupError::UnknownKey)?;
+        let key = key?;
         drop(entry);
         if self.is_denied(environment, issuer, kid)? {
             return Err(KeyLookupError::Denied);
@@ -498,20 +542,62 @@ mod tests {
     fn freshness_honors_no_store_shorter_max_age_and_the_cap() {
         let now = UnixTime(1_000);
         assert_eq!(
-            fresh_until(&response(None), now),
-            now.plus(MAX_CACHE_TTL_SECS)
-        );
-        assert_eq!(fresh_until(&response(Some("no-store")), now), now);
-        assert_eq!(fresh_until(&response(Some("private, no-cache")), now), now);
-        assert_eq!(
-            fresh_until(&response(Some("max-age=60")), now),
-            now.plus(60)
+            cache_policy(&response(None), now),
+            CachePolicy {
+                fresh_until: now.plus(MAX_CACHE_TTL_SECS),
+                no_store: false,
+            }
         );
         assert_eq!(
-            fresh_until(&response(Some("public, max-age=86400")), now),
-            now.plus(MAX_CACHE_TTL_SECS)
+            cache_policy(&response(Some("no-store")), now),
+            CachePolicy {
+                fresh_until: now,
+                no_store: true,
+            }
         );
-        assert_eq!(fresh_until(&response(Some("max-age=abc")), now), now);
+        assert_eq!(
+            cache_policy(&response(Some("private, no-cache")), now),
+            CachePolicy {
+                fresh_until: now,
+                no_store: false,
+            }
+        );
+        assert_eq!(
+            cache_policy(&response(Some("max-age=60")), now),
+            CachePolicy {
+                fresh_until: now.plus(60),
+                no_store: false,
+            }
+        );
+        assert_eq!(
+            cache_policy(&response(Some("public, max-age=86400")), now),
+            CachePolicy {
+                fresh_until: now.plus(MAX_CACHE_TTL_SECS),
+                no_store: false,
+            }
+        );
+        assert_eq!(
+            cache_policy(&response(Some("max-age=abc")), now),
+            CachePolicy {
+                fresh_until: now,
+                no_store: false,
+            }
+        );
+        let multi = OutboundResponse {
+            status: 200,
+            headers: vec![
+                (String::from("cache-control"), String::from("max-age=300")),
+                (String::from("cache-control"), String::from("no-store")),
+            ],
+            body: Vec::new(),
+        };
+        assert_eq!(
+            cache_policy(&multi, now),
+            CachePolicy {
+                fresh_until: now,
+                no_store: true,
+            }
+        );
     }
 
     #[test]

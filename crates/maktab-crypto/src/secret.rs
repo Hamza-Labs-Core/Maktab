@@ -1,7 +1,6 @@
 //! Zeroizing secrets, regional HMAC handles, AEAD sealing and PKCE.
 
 use crate::{CryptoError, SecureRandom};
-use aes_gcm::aead::generic_array::GenericArray;
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -383,10 +382,9 @@ impl RegionalKey {
         let cipher = self.cipher()?;
         let nonce_bytes: [u8; NONCE_LEN] = crate::random_array(rng)?;
         let aad = self.aad(context);
-        let nonce = GenericArray::from(nonce_bytes);
         let ciphertext = cipher
             .encrypt(
-                &nonce,
+                &nonce_bytes.into(),
                 Payload {
                     msg: plaintext,
                     aad: &aad,
@@ -409,11 +407,10 @@ impl RegionalKey {
         }
         let (nonce_part, ciphertext) = rest.split_at(NONCE_LEN);
         let nonce_bytes = <[u8; NONCE_LEN]>::try_from(nonce_part).map_err(|_| CryptoError::Open)?;
-        let nonce = GenericArray::from(nonce_bytes);
         let aad = self.aad(context);
         cipher
             .decrypt(
-                &nonce,
+                &nonce_bytes.into(),
                 Payload {
                     msg: ciphertext,
                     aad: &aad,

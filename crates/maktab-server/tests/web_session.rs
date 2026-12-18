@@ -6,11 +6,13 @@
 
 mod support;
 
-use maktab_protocol::auth::{ReturnRoute, UpstreamSid, SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS};
+use maktab_protocol::auth::{
+    OrgIdentityMode, ReturnRoute, UpstreamSid, SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS,
+};
 use maktab_protocol::WorkspaceRole;
 use maktab_server::auth::csrf::CSRF_HEADER;
 use maktab_server::auth::session::{PrivilegeChange, SessionError, MAX_UPSTREAM_REVOKE_ATTEMPTS};
-use maktab_server::auth::{MemberStatus, Membership};
+use maktab_server::auth::{MemberStatus, Membership, OrgBinding};
 use maktab_server::http::origin::{
     validate_set_cookie, OriginError, SocketGate, SESSION_COOKIE, SOCKET_TICKET_TTL_SECS,
 };
@@ -741,6 +743,7 @@ fn identity_migration_forces_rls_and_exact_identity_keys() {
     }
     assert!(sql.contains("UNIQUE (iss, sub)"));
     assert!(sql.contains("NOBYPASSRLS"));
+    assert!(sql.contains("right(iss, 1) <> '/'"));
     let statements: String = sql
         .lines()
         .filter(|line| !line.trim_start().starts_with("--"))
@@ -751,4 +754,155 @@ fn identity_migration_forces_rls_and_exact_identity_keys() {
     for column in ["refresh_token", "access_token", "id_token", "code_verifier"] {
         assert!(!statements.contains(column), "{column}");
     }
+}
+
+#[test]
+fn rotate_rejects_stale_binding_mode_switch_suspended_member_and_idle_expiry() {
+    // 1. Stale binding_ver must fail closed instead of promoting the session.
+    let harness = Harness::new();
+    let (logged_in, _) = sign_in(&harness);
+    let active = harness.authenticate(&logged_in.session_cookie).unwrap();
+    harness.store.put_org(
+        harness.org.clone(),
+        OrgBinding {
+            tenant: harness.tenant,
+            region: harness.region,
+            environment: harness.environment,
+            mode: OrgIdentityMode::DefaultHamzaSso,
+            binding_ver: 2,
+            enabled: true,
+        },
+    );
+    assert_eq!(
+        harness
+            .rp
+            .sessions()
+            .rotate(&active, PrivilegeChange::RoleChanged)
+            .err(),
+        Some(SessionError::Unauthenticated)
+    );
+    assert_eq!(
+        harness.authenticate(&logged_in.session_cookie).err(),
+        Some(SessionError::Unauthenticated)
+    );
+
+    // 2. Switching mode to KsaLocalOnly without bumping binding_ver must fail closed on both
+    // authenticate and rotate.
+    let harness = Harness::new();
+    let (logged_in, _) = sign_in(&harness);
+    let active = harness.authenticate(&logged_in.session_cookie).unwrap();
+    harness.store.put_org(
+        harness.org.clone(),
+        OrgBinding {
+            tenant: harness.tenant,
+            region: harness.region,
+            environment: harness.environment,
+            mode: OrgIdentityMode::KsaLocalOnly,
+            binding_ver: 1,
+            enabled: true,
+        },
+    );
+    assert_eq!(
+        harness.authenticate(&logged_in.session_cookie).err(),
+        Some(SessionError::Unauthenticated)
+    );
+    assert_eq!(
+        harness
+            .rp
+            .sessions()
+            .rotate(&active, PrivilegeChange::RoleChanged)
+            .err(),
+        Some(SessionError::Unauthenticated)
+    );
+
+    // 3. Suspended member cannot rotate a previously fetched ActiveSession.
+    let harness = Harness::new();
+    let (logged_in, _) = sign_in(&harness);
+    let active = harness.authenticate(&logged_in.session_cookie).unwrap();
+    harness.store.put_membership(Membership {
+        tenant: harness.tenant,
+        actor: harness.actor,
+        role: WorkspaceRole::Member,
+        status: MemberStatus::Suspended,
+    });
+    assert_eq!(
+        harness
+            .rp
+            .sessions()
+            .rotate(&active, PrivilegeChange::RoleChanged)
+            .err(),
+        Some(SessionError::Unauthenticated)
+    );
+
+    // 4. Idle-expired ActiveSession cannot be resurrected by rotate.
+    let harness = Harness::new();
+    let (logged_in, _) = sign_in(&harness);
+    let active = harness.authenticate(&logged_in.session_cookie).unwrap();
+    harness.clock.advance(SESSION_IDLE_SECS);
+    assert_eq!(
+        harness
+            .rp
+            .sessions()
+            .rotate(&active, PrivilegeChange::RoleChanged)
+            .err(),
+        Some(SessionError::Unauthenticated)
+    );
+}
+
+#[test]
+fn websocket_first_frame_rejects_suspended_member_and_binding_change() {
+    // Member suspended between ticket issuance and WebSocket first frame.
+    let harness = Harness::new();
+    let (logged_in, csrf) = sign_in(&harness);
+    let gate = SocketGate::new(harness.site(), harness.runtime.clone());
+    let session = harness
+        .rp
+        .sessions()
+        .verify_mutation(&harness.mutation("/api/socket-ticket", &logged_in.session_cookie, &csrf))
+        .unwrap();
+    let ticket = gate.issue_ticket(&session.record).unwrap();
+    harness.store.put_membership(Membership {
+        tenant: harness.tenant,
+        actor: harness.actor,
+        role: WorkspaceRole::Member,
+        status: MemberStatus::Suspended,
+    });
+    assert_eq!(
+        gate.accept_first_frame(ticket.expose()),
+        Err(OriginError::InvalidTicket)
+    );
+    assert_eq!(
+        harness.authenticate(&logged_in.session_cookie).err(),
+        Some(SessionError::Unauthenticated)
+    );
+
+    // Binding disabled/bumped between ticket issuance and WebSocket first frame.
+    let harness = Harness::new();
+    let (logged_in, csrf) = sign_in(&harness);
+    let gate = SocketGate::new(harness.site(), harness.runtime.clone());
+    let session = harness
+        .rp
+        .sessions()
+        .verify_mutation(&harness.mutation("/api/socket-ticket", &logged_in.session_cookie, &csrf))
+        .unwrap();
+    let ticket = gate.issue_ticket(&session.record).unwrap();
+    harness.store.put_org(
+        harness.org.clone(),
+        OrgBinding {
+            tenant: harness.tenant,
+            region: harness.region,
+            environment: harness.environment,
+            mode: OrgIdentityMode::DefaultHamzaSso,
+            binding_ver: 2,
+            enabled: true,
+        },
+    );
+    assert_eq!(
+        gate.accept_first_frame(ticket.expose()),
+        Err(OriginError::InvalidTicket)
+    );
+    assert_eq!(
+        harness.authenticate(&logged_in.session_cookie).err(),
+        Some(SessionError::Unauthenticated)
+    );
 }

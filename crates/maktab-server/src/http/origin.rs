@@ -8,7 +8,7 @@ use super::{Method, RequestHead, ResponseHead};
 use crate::auth::store::WebSessionRecord;
 use crate::auth::AuthRuntime;
 use maktab_crypto::{base64url_decode, KeyPurpose, SecretBytes, SecretString};
-use maktab_protocol::auth::AuthEnvironment;
+use maktab_protocol::auth::{AuthEnvironment, OrgIdentityMode};
 use maktab_protocol::HomeRegion;
 
 pub const LOGIN_COOKIE: &str = "__Host-maktab_login";
@@ -282,12 +282,42 @@ impl SocketGate {
             .consume_socket_ticket(&ticket_mac, now)
             .map_err(|_| OriginError::Unavailable)?
             .ok_or(OriginError::InvalidTicket)?;
-        self.runtime
+        let session = self
+            .runtime
             .store
             .find_session(&handle_mac)
             .map_err(|_| OriginError::Unavailable)?
             .filter(|session| session.is_active(now))
-            .ok_or(OriginError::InvalidTicket)
+            .ok_or(OriginError::InvalidTicket)?;
+        let binding_ok = self
+            .runtime
+            .store
+            .binding_for_tenant(session.tenant_id)
+            .map_err(|_| OriginError::Unavailable)?
+            .is_some_and(|binding| {
+                binding.enabled
+                    && binding.binding_ver == session.binding_ver
+                    && binding.region == self.site.region()
+                    && binding.environment == self.site.environment()
+                    && binding.mode == OrgIdentityMode::DefaultHamzaSso
+            });
+        let member_ok = if binding_ok {
+            self.runtime
+                .store
+                .membership(session.tenant_id, session.actor_id)
+                .map_err(|_| OriginError::Unavailable)?
+                .is_some_and(|membership| membership.is_active())
+        } else {
+            false
+        };
+        if !binding_ok || !member_ok {
+            let _ = self.runtime.store.revoke_session(&handle_mac, now);
+            self.runtime
+                .streams
+                .close_session_streams(session.session_id);
+            return Err(OriginError::InvalidTicket);
+        }
+        Ok(session)
     }
 }
 
