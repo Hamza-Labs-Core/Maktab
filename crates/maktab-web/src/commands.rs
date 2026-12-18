@@ -143,7 +143,9 @@ pub const fn is_command_enabled(cmd: CommandId, ctx: CommandContext) -> bool {
     }
     match cmd {
         CommandId::OpenFile => !ctx.is_saving && !ctx.modal_open,
-        CommandId::SaveCopy => !ctx.is_saving && !ctx.is_recovering && !ctx.modal_open,
+        CommandId::SaveCopy => {
+            ctx.has_document && !ctx.is_saving && !ctx.is_recovering && !ctx.modal_open
+        }
         CommandId::KeepEditing => !ctx.is_saving && !ctx.modal_open,
         CommandId::SwitchLanguage => true,
         CommandId::BackToLauncher => ctx.has_document && !ctx.is_saving && !ctx.modal_open,

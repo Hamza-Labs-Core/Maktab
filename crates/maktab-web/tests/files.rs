@@ -20,6 +20,7 @@ struct FakeWritableSink {
     fail_close: Option<WebErrorCode>,
     aborted: bool,
     closed: bool,
+    stamp: Option<FileStamp>,
 }
 
 impl FakeWritableSink {
@@ -30,11 +31,16 @@ impl FakeWritableSink {
             fail_close: None,
             aborted: false,
             closed: false,
+            stamp: None,
         }
     }
 }
 
 impl WritableSink for FakeWritableSink {
+    fn current_stamp(&mut self) -> Result<FileStamp, WebErrorCode> {
+        self.stamp.ok_or(WebErrorCode::Permission)
+    }
+
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), WebErrorCode> {
         if let Some(err) = self.fail_write {
             return Err(err);
@@ -60,6 +66,7 @@ impl WritableSink for FakeWritableSink {
 struct TrappingPort {
     trap_on_export: bool,
     restarts: u32,
+    fail_restart: bool,
 }
 
 impl SessionPort for TrappingPort {
@@ -74,9 +81,18 @@ impl SessionPort for TrappingPort {
         Ok(draft.to_vec())
     }
 
-    fn restart(&mut self) -> Result<(), WebErrorCode> {
+    fn restart(
+        &mut self,
+        generation: u32,
+        _source: &LocalSource,
+        draft: &[u8],
+    ) -> Result<u32, WebErrorCode> {
         self.restarts += 1;
-        Ok(())
+        assert!(!draft.is_empty());
+        if self.fail_restart {
+            return Err(WebErrorCode::Trap);
+        }
+        Ok(generation)
     }
 }
 
@@ -213,6 +229,14 @@ fn download_fallback_retains_unconfirmed_dirty_work() {
     ));
     assert!(sup.state().is_dirty());
     assert_eq!(sup.last_announcement().unwrap().message, "التنزيل متاح");
+    sup.request_close().unwrap();
+    assert!(sup.pending_close());
+    assert!(sup.command_context(false).modal_open);
+    sup.cancel_replace_dirty();
+    assert_eq!(sup.draft_bytes(), b"v1-edited");
+    sup.request_close().unwrap();
+    sup.confirm_replace_dirty().unwrap();
+    assert_eq!(sup.state().phase, Phase::Closed);
 }
 
 #[test]
@@ -234,7 +258,6 @@ fn overwrite_checks_permission_source_change_and_aborts_on_failed_close() {
 
     // 1. Permission revoked -> Failed(Permission), zero export, still dirty.
     let denied = sup.prepare_save(SaveDestination::OverwriteOriginal {
-        expected: original_stamp,
         current_on_disk: original_stamp,
         permission_granted: false,
     });
@@ -247,7 +270,6 @@ fn overwrite_checks_permission_source_change_and_aborts_on_failed_close() {
     // 2. External disk change (mtime or digest mismatch) -> redirected to Save a copy.
     let changed_stamp = FileStamp::from_bytes(b"externally modified", 200);
     let conflict = sup.prepare_save(SaveDestination::OverwriteOriginal {
-        expected: original_stamp,
         current_on_disk: changed_stamp,
         permission_granted: true,
     });
@@ -260,7 +282,6 @@ fn overwrite_checks_permission_source_change_and_aborts_on_failed_close() {
     // 3. Matching stamp + permission, but sink close fails -> abort() called, remains dirty.
     let PreparedSave::ReadyToWrite { ticket, bytes } =
         sup.prepare_save(SaveDestination::OverwriteOriginal {
-            expected: original_stamp,
             current_on_disk: original_stamp,
             permission_granted: true,
         })
@@ -268,6 +289,7 @@ fn overwrite_checks_permission_source_change_and_aborts_on_failed_close() {
         panic!("expected ReadyToWrite");
     };
     let mut failing_sink = FakeWritableSink::new();
+    failing_sink.stamp = Some(original_stamp);
     failing_sink.fail_close = Some(WebErrorCode::Permission);
     let outcome = sup.finish_writable_save(ticket, &bytes, &mut failing_sink);
     assert_eq!(outcome, SaveOutcome::Failed(WebErrorCode::Permission));
@@ -336,6 +358,11 @@ fn picker_cancellation_and_multi_file_drop_queue_protect_dirty_work() {
     sup.confirm_replace_dirty().unwrap();
     assert_ne!(sup.state().session, old_session);
     assert_eq!(sup.active_source().unwrap().display_name, "second.txt");
+    assert_eq!(sup.draft_bytes(), b"beta");
+    sup.request_close().unwrap();
+    assert_eq!(sup.queued_len(), 1);
+    sup.activate_next().unwrap();
+    assert_eq!(sup.draft_bytes(), b"gamma");
     assert!(!sup.state().is_dirty());
 }
 
@@ -344,6 +371,7 @@ fn worker_crash_during_save_opens_zero_writables_retains_dirty_rev_and_restarts_
     let port = TrappingPort {
         trap_on_export: true,
         restarts: 0,
+        fail_restart: false,
     };
     let mut sup = SessionSupervisor::mount(port, Some(Locale::En), &["en"]);
     let src = LocalSource::from_bytes(
@@ -418,8 +446,8 @@ fn preservation_guard_blocks_lossy_or_signature_breaking_edited_export() {
     let mut sup =
         SessionSupervisor::mount(InMemorySessionPort::default(), Some(Locale::En), &["en"]);
     let mut src = LocalSource::from_bytes(
-        "certified.pdf",
-        b"%PDF-1.7\n%%EOF\n",
+        "certified.txt",
+        b"original",
         10,
         PickerMode::Fsa,
         true,
@@ -445,5 +473,163 @@ fn preservation_guard_blocks_lossy_or_signature_breaking_edited_export() {
     assert_eq!(
         sanitize_download_name("تَقْرِير Q4 ٢٠٢٦", LocalFormat::Docx),
         "تَقْرِير Q4 ٢٠٢٦.docx"
+    );
+}
+
+#[test]
+fn binary_formats_are_copy_only_and_text_rejects_invalid_utf8() {
+    use LocalFormat::*;
+    for format in [PlainText, Csv, Svg, MaktabDiagram] {
+        assert!(format.supports_plain_text_editing());
+    }
+    let invalid = [b'a'; 64].into_iter().chain([255]).collect::<Vec<_>>();
+    for format in [
+        Pdf,
+        Docx,
+        Odt,
+        Xlsx,
+        Ods,
+        Pptx,
+        Odp,
+        MaktabDiagram,
+        PlainText,
+    ] {
+        let bytes: &[u8] = match format {
+            Pdf => b"%PDF-1.7\n",
+            PlainText => &invalid,
+            _ => b"PK\x03\x04original",
+        };
+        let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+        let src = LocalSource::from_bytes(
+            &format!("x.{}", format.extension()),
+            bytes,
+            1,
+            PickerMode::Input,
+            false,
+            1024,
+        )
+        .unwrap();
+        sup.enqueue_sources([src]).unwrap();
+        assert!(!sup.editable());
+        assert_eq!(
+            sup.record_edit(b"text".to_vec()),
+            Err(WebErrorCode::UnsafeExport)
+        );
+        let PreparedSave::ReadyToWrite { bytes: copy, .. } =
+            sup.prepare_save(SaveDestination::SaveCopy)
+        else {
+            panic!("expected original")
+        };
+        assert_eq!(copy, bytes);
+        assert_eq!(sup.port().export_count, 0);
+    }
+}
+
+#[test]
+fn overwrite_rechecks_the_retained_identity_and_updates_stamp_despite_new_edits() {
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+    let mut src =
+        LocalSource::from_bytes("x.txt", b"old", 10, PickerMode::Fsa, false, 1024).unwrap();
+    let dest = SaveDestination::OverwriteOriginal {
+        current_on_disk: src.stamp,
+        permission_granted: true,
+    };
+    sup.enqueue_sources([src.clone()]).unwrap();
+    assert_eq!(
+        sup.prepare_save(dest),
+        PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Permission))
+    );
+    src.has_writable_handle = true;
+    sup.enqueue_sources([src.clone()]).unwrap();
+    sup.record_edit(b"new".to_vec()).unwrap();
+    for change in [
+        FileStamp::from_bytes(b"OLD", 10),
+        FileStamp::from_bytes(b"old", 11),
+        FileStamp::from_bytes(b"old!", 10),
+    ] {
+        let PreparedSave::ReadyToWrite { ticket, bytes } = sup.prepare_save(dest) else {
+            panic!("expected export")
+        };
+        let mut sink = FakeWritableSink::new();
+        sink.stamp = Some(change);
+        assert_eq!(
+            sup.finish_writable_save(ticket, &bytes, &mut sink),
+            SaveOutcome::RedirectedToCopy
+        );
+        assert!(sink.written.is_empty() && !sink.closed);
+    }
+    let PreparedSave::ReadyToWrite { ticket, bytes } = sup.prepare_save(dest) else {
+        panic!("expected export")
+    };
+    sup.record_edit(b"newer".to_vec()).unwrap();
+    let mut sink = FakeWritableSink::new();
+    sink.stamp = Some(src.stamp);
+    let SaveOutcome::Written(stamp) = sup.finish_writable_save(ticket, &bytes, &mut sink) else {
+        panic!("expected write")
+    };
+    assert_eq!(sup.active_source().unwrap().stamp, stamp);
+    assert_eq!(sup.state().saved, 1);
+    assert!(sup.state().is_dirty());
+    assert_eq!(
+        sup.prepare_save(dest),
+        PreparedSave::Outcome(SaveOutcome::RedirectedToCopy)
+    );
+}
+
+#[test]
+fn failed_restart_cannot_acknowledge_replay_but_can_download_lossless_bundle() {
+    let port = TrappingPort {
+        trap_on_export: true,
+        restarts: 0,
+        fail_restart: true,
+    };
+    let mut sup = SessionSupervisor::mount(port, None, &["en"]);
+    let src =
+        LocalSource::from_bytes("x.txt", b"original", 0, PickerMode::Input, false, 1024).unwrap();
+    sup.enqueue_sources([src]).unwrap();
+    assert!(sup.prepare_recovery_copy().is_err());
+    sup.record_edit(b"draft\ntext".to_vec()).unwrap();
+    assert_eq!(
+        sup.prepare_save(SaveDestination::SaveCopy),
+        PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Trap))
+    );
+    assert!(!sup.mark_session_recovered(sup.state().generation));
+    let bundle = sup.prepare_recovery_copy().unwrap();
+    let mut parts = bundle.splitn(2, |b| *b == b'\n');
+    let header: serde_json::Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+    assert_eq!(header["originalBytes"], 8);
+    assert_eq!(header["draftBytes"], 10);
+    assert_eq!(parts.next().unwrap(), b"originaldraft\ntext");
+    assert_eq!(sup.state().phase, Phase::Recovering);
+    assert!(sup.state().is_dirty());
+    assert_ne!(sup.last_announcement().unwrap().message, "Edits restored");
+    assert_eq!(sup.port().restarts, 1);
+}
+
+#[test]
+fn admission_uses_both_engine_ceiling_and_remaining_session_bytes() {
+    use maktab_protocol::web::detect_local_format;
+    let prefix = [b'a'; 64];
+    let max = WebEngine::Nosos.max_file_bytes();
+    assert_eq!(
+        detect_local_format(
+            "notes.txt",
+            &prefix,
+            max + 1,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE
+        ),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        detect_local_format("notes.txt", &prefix, 1024, 1023),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        detect_local_format("notes.txt", &prefix, 1024, 1024),
+        Ok((WebEngine::Nosos, LocalFormat::PlainText))
+    );
+    assert_eq!(
+        detect_local_format("notes.pdf", &prefix, 64, 1024),
+        Err(WebErrorCode::Unsupported)
     );
 }

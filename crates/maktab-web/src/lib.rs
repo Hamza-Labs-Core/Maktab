@@ -7,6 +7,8 @@
 pub mod a11y;
 #[cfg(target_arch = "wasm32")]
 pub mod app;
+#[cfg(target_arch = "wasm32")]
+mod browser;
 pub mod commands;
 pub mod files;
 pub mod locale;

@@ -9,9 +9,12 @@
  * or returning HTML fallbacks.
  */
 
+import release from "../public/manifest.json" with { type: "json" };
+
 export interface AssetEntry {
   readonly contentType: string;
   readonly immutable: boolean;
+  readonly sha256?: string;
 }
 
 export interface ReleaseManifest {
@@ -47,42 +50,8 @@ export const STRICT_CSP = [
   "form-action 'none'",
 ].join("; ");
 
-export const DEFAULT_MANIFEST: ReleaseManifest = {
-  schema: 1,
-  release: "0.1.0-s01-01",
-  protocolVersion: 1,
-  host: CANONICAL_HOST,
-  assets: {
-    "/": {
-      contentType: "text/html; charset=utf-8",
-      immutable: false,
-    },
-    "/manifest.json": {
-      contentType: "application/json; charset=utf-8",
-      immutable: false,
-    },
-    "/assets/style.css": {
-      contentType: "text/css; charset=utf-8",
-      immutable: true,
-    },
-    "/assets/maktab-web.js": {
-      contentType: "text/javascript; charset=utf-8",
-      immutable: true,
-    },
-    "/assets/maktab-web_bg.wasm": {
-      contentType: "application/wasm",
-      immutable: true,
-    },
-    "/assets/fonts/ui-ar-en.woff2": {
-      contentType: "font/woff2",
-      immutable: true,
-    },
-    "/assets/packs/base-doc-pack.br": {
-      contentType: "application/octet-stream",
-      immutable: true,
-    },
-  },
-};
+export const DEFAULT_MANIFEST: ReleaseManifest = release;
+const HASHED_ASSET = /^\/assets\/[a-z0-9_-]+\.([0-9a-f]{12})\.[a-z0-9]+$/;
 
 const FORBIDDEN_PREFIXES = ["/s/", "/sign/", "/auth/", "/api/", "/v1/"];
 
@@ -92,7 +61,7 @@ function applySecurityHeaders(headers: Headers): void {
   headers.set("X-Content-Type-Options", "nosniff");
 }
 
-function errorResponse(status: number, body: string, extra?: Record<string, string>): Response {
+function errorResponse(method: string, status: number, message: string, extra?: Record<string, string>): Response {
   const headers = new Headers({
     "Content-Type": "text/plain; charset=utf-8",
     "Cache-Control": "no-store",
@@ -103,7 +72,7 @@ function errorResponse(status: number, body: string, extra?: Record<string, stri
     }
   }
   applySecurityHeaders(headers);
-  return new Response(body, { status, headers });
+  return new Response(method === "HEAD" ? null : message, { status, headers });
 }
 
 /**
@@ -152,19 +121,19 @@ function isForbiddenRoute(pathname: string): boolean {
 export async function handleRequest(request: Request, env: EdgeEnv): Promise<Response> {
   const method = request.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD") {
-    return errorResponse(405, "Method Not Allowed", { Allow: "GET, HEAD" });
+    return errorResponse(method, 405, "Method Not Allowed", { Allow: "GET, HEAD" });
   }
 
   // Reject Authorization or Proxy-Authorization headers on the anonymous static host.
   if (request.headers.has("authorization") || request.headers.has("proxy-authorization")) {
-    return errorResponse(403, "Forbidden");
+    return errorResponse(method, 403, "Forbidden");
   }
 
   let parsed: URL;
   try {
     parsed = new URL(request.url);
   } catch {
-    return errorResponse(400, "Bad Request");
+    return errorResponse(method, 400, "Bad Request");
   }
 
   const manifest = env.MANIFEST ?? DEFAULT_MANIFEST;
@@ -176,31 +145,31 @@ export async function handleRequest(request: Request, env: EdgeEnv): Promise<Res
     parsed.hostname.toLowerCase() !== expectedHost ||
     (parsed.port !== "" && parsed.port !== "443")
   ) {
-    return errorResponse(403, "Forbidden");
+    return errorResponse(method, 403, "Forbidden");
   }
   const hostHeader = request.headers.get("host");
   if (hostHeader !== null) {
     const normalizedHeader = hostHeader.trim().toLowerCase();
     if (normalizedHeader !== expectedHost && normalizedHeader !== `${expectedHost}:443`) {
-      return errorResponse(403, "Forbidden");
+      return errorResponse(method, 403, "Forbidden");
     }
   }
 
   // Reject URL userinfo credentials or any query/fragment parameters.
   if (parsed.username !== "" || parsed.password !== "") {
-    return errorResponse(403, "Forbidden");
+    return errorResponse(method, 403, "Forbidden");
   }
   if (parsed.search !== "" || parsed.hash !== "" || hasRawPathOrQueryViolation(request.url)) {
-    return errorResponse(400, "Bad Request");
+    return errorResponse(method, 400, "Bad Request");
   }
 
   const pathname = parsed.pathname;
-  if (isForbiddenRoute(pathname)) {
-    return errorResponse(404, "Not Found");
+  if (pathname === "/index.html" || isForbiddenRoute(pathname)) {
+    return errorResponse(method, 404, "Not Found");
   }
 
   if (!Object.prototype.hasOwnProperty.call(manifest.assets, pathname)) {
-    return errorResponse(404, "Not Found");
+    return errorResponse(method, 404, "Not Found");
   }
   const entry = manifest.assets[pathname];
 
@@ -212,22 +181,31 @@ export async function handleRequest(request: Request, env: EdgeEnv): Promise<Res
       forwardHeaders.set(headerName, val);
     }
   }
-  const cleanUrl = `https://${expectedHost}${pathname}`;
+  const cleanUrl = `https://${expectedHost}${pathname === "/" ? "/index.html" : pathname}`;
   const assetRequest = new Request(cleanUrl, {
     method,
     headers: forwardHeaders,
   });
 
-  const assetResponse = await env.ASSETS.fetch(assetRequest);
+  let assetResponse: Response;
+  try {
+    assetResponse = await env.ASSETS.fetch(assetRequest);
+  } catch {
+    return errorResponse(method, 502, "Bad Gateway");
+  }
+  const mime = assetResponse.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (pathname !== "/" && mime === "text/html") {
+    return errorResponse(method, 404, "Not Found");
+  }
   if (assetResponse.status !== 200 && assetResponse.status !== 304) {
-    return errorResponse(404, "Not Found");
+    return errorResponse(method, 404, "Not Found");
   }
 
   const outHeaders = new Headers();
   outHeaders.set("Content-Type", entry.contentType);
   outHeaders.set(
     "Cache-Control",
-    entry.immutable ? "public, max-age=31536000, immutable" : "no-cache",
+    entry.immutable && HASHED_ASSET.test(pathname) ? "public, max-age=31536000, immutable" : "no-cache",
   );
   for (const preserved of ["etag", "content-encoding", "vary", "last-modified"]) {
     const val = assetResponse.headers.get(preserved);

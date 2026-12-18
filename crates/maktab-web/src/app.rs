@@ -4,21 +4,23 @@
 //! keyboard/IME dispatch, local file picking/saving, and crash-recovery UX.
 
 use crate::a11y::{FocusTarget, Landmark, LivePoliteness};
+use crate::browser::{picker, save_to_handle, suggested_name, Candidate, Downloads, MAX_QUEUE};
 use crate::commands::{dispatch_keyboard_shortcut, is_command_enabled, CommandId, KeyEventInput};
-use crate::files::{LocalSource, PickerMode, SaveDestination, SaveOutcome};
-use crate::locale::{format_localized_count, Locale, LocaleStrings};
+use crate::files::{PickerMode, SaveDestination, SaveOutcome};
+use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::regions::REGIONAL_TARGETS;
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
-use js_sys::{Array, Reflect, Uint8Array};
+use js_sys::Array;
 use leptos::ev;
-use leptos::html::{Input, Textarea};
+use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
-use maktab_protocol::web::{RegionalCloudStatus, WebEngine, DEFAULT_SESSION_MEMORY_ALLOWANCE};
+use maktab_protocol::web::{
+    RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
+};
 use maktab_protocol::HomeRegion;
-use std::cell::RefCell;
-use std::rc::Rc;
-use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::JsFuture;
+use std::collections::VecDeque;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::{spawn_local, JsFuture};
 
 /// Detect browser language tags from `window.navigator.languages`.
 fn browser_languages() -> Vec<String> {
@@ -36,63 +38,6 @@ fn apply_document_locale(locale: Locale) {
             let _ = root.set_attribute("lang", locale.as_str());
             let _ = root.set_attribute("dir", locale.dir().as_str());
         }
-    }
-}
-
-/// Feature-detect `window.showSaveFilePicker` in a secure context.
-fn supports_save_file_picker() -> bool {
-    let Some(win) = web_sys::window() else {
-        return false;
-    };
-    if !win.is_secure_context() {
-        return false;
-    }
-    Reflect::get(win.as_ref(), &"showSaveFilePicker".into())
-        .map(|val| val.is_function())
-        .unwrap_or(false)
-}
-
-/// Trigger a typed Blob download and revoke any previous object URL safely.
-fn offer_blob_download(
-    bytes: &[u8],
-    filename: &str,
-    mime_type: &str,
-    last_object_url: &Rc<RefCell<Option<String>>>,
-) -> bool {
-    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
-        return false;
-    };
-    let uint8 = Uint8Array::from(bytes);
-    let parts = Array::new();
-    parts.push(&uint8);
-    let bag = web_sys::BlobPropertyBag::new();
-    bag.set_type(mime_type);
-    let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &bag) else {
-        return false;
-    };
-    let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
-        return false;
-    };
-
-    if let Some(prev) = last_object_url.borrow_mut().replace(url.clone()) {
-        let _ = web_sys::Url::revoke_object_url(&prev);
-    }
-
-    let Ok(el) = doc.create_element("a") else {
-        return false;
-    };
-    let Ok(anchor) = el.dyn_into::<web_sys::HtmlAnchorElement>() else {
-        return false;
-    };
-    anchor.set_href(&url);
-    anchor.set_download(filename);
-    if let Some(body) = doc.body() {
-        let _ = body.append_child(&anchor);
-        anchor.click();
-        let _ = body.remove_child(&anchor);
-        true
-    } else {
-        false
     }
 }
 
@@ -119,19 +64,15 @@ pub fn AppShell() -> impl IntoView {
     let initial_locale = initial_supervisor.state().locale;
     apply_document_locale(initial_locale);
 
-    let supervisor = Rc::new(RefCell::new(initial_supervisor));
-    let last_object_url: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-
-    // Revoke any active object URL when the shell unmounts.
-    {
-        let last_object_url = Rc::clone(&last_object_url);
-        on_cleanup(move || {
-            if let Some(url) = last_object_url.borrow_mut().take() {
-                let _ = web_sys::Url::revoke_object_url(&url);
-            }
-        });
-    }
-
+    let supervisor = StoredValue::new_local(initial_supervisor);
+    let queue = StoredValue::new_local(VecDeque::<Candidate>::new());
+    let active_handle = StoredValue::new_local(None::<JsValue>);
+    let pending_index = StoredValue::new_local(None::<usize>);
+    let downloads = Downloads::new();
+    let busy = RwSignal::new(false);
+    let queued = RwSignal::new(Vec::<String>::new());
+    let closing = RwSignal::new(false);
+    let editable = RwSignal::new(false);
     let (locale, set_locale) = signal(initial_locale);
     let (phase, set_phase) = signal(Phase::Empty);
     let (route, set_route) = signal(Route::Home);
@@ -144,194 +85,308 @@ pub fn AppShell() -> impl IntoView {
     let (toast_message, set_toast_message) = signal(Option::<String>::None);
     let (status_live, set_status_live) = signal(String::new());
     let (status_assertive, set_status_assertive) = signal(false);
-
+    let strings = Memo::new(move |_| LocaleStrings::load(locale.get()));
     let file_input_ref = NodeRef::<Input>::new();
     let editor_ref = NodeRef::<Textarea>::new();
+    let cancel_ref = NodeRef::<Button>::new();
+    let restart_ref = NodeRef::<Button>::new();
+    let invoker = StoredValue::new_local(None::<web_sys::HtmlElement>);
 
+    Effect::new(move |_| apply_document_locale(locale.get()));
     Effect::new(move |_| {
-        apply_document_locale(locale.get());
+        if has_dirty_prompt.get() {
+            if let Some(button) = cancel_ref.get() {
+                let _ = button.focus();
+            }
+        } else if phase.get() == Phase::Recovering {
+            if let Some(button) = restart_ref.get() {
+                let _ = button.focus();
+            }
+        }
+    });
+    let remember_focus = move || {
+        invoker.set_value(
+            document()
+                .active_element()
+                .and_then(|el| el.dyn_into().ok()),
+        );
+    };
+    let restore_focus = move || {
+        if let Some(control) = invoker.write_value().take() {
+            let _ = control.focus();
+        }
+    };
+    let announce_error = move |msg: String| {
+        set_status_live.set(msg.clone());
+        set_status_assertive.set(true);
+        set_toast_message.set(Some(msg));
+    };
+    let sync = move || {
+        let sup = supervisor.read_value();
+        let st = sup.state();
+        set_locale.set(st.locale);
+        set_phase.set(st.phase);
+        set_route.set(st.route);
+        set_is_dirty.set(st.is_dirty());
+        set_filename.set(sup.active_source().map(|s| s.display_name.clone()));
+        closing.set(sup.pending_close());
+        set_has_dirty_prompt.set(sup.pending_close() || sup.pending_replace().is_some());
+        editable.set(sup.editable());
+        let names = queue.with_value(|files| {
+            files
+                .iter()
+                .map(|item| sanitize_display_filename(&item.file.name()))
+                .collect::<Vec<_>>()
+        });
+        if queued.with_untracked(|old| *old != names) {
+            queued.set(names);
+        }
+        if !is_composing.get_untracked() {
+            let text = if sup.editable() || st.phase == Phase::Recovering {
+                std::str::from_utf8(sup.draft_bytes()).unwrap_or_default()
+            } else {
+                ""
+            };
+            if editor_text.with_untracked(|last| last.as_str() != text) {
+                set_editor_text.set(text.to_owned());
+            }
+        }
+        let announcement = sup.last_announcement();
+        set_status_live.set(announcement.map(|a| a.message.clone()).unwrap_or_default());
+        set_status_assertive
+            .set(announcement.is_some_and(|a| a.politeness == LivePoliteness::Assertive));
+        set_toast_message.set(announcement.map(|a| a.message.clone()));
+    };
+    let enabled = move |cmd| {
+        !busy.get_untracked()
+            && is_command_enabled(
+                cmd,
+                supervisor
+                    .read_value()
+                    .command_context(is_composing.get_untracked()),
+            )
+    };
+    let save_enabled = Memo::new(move |_| {
+        phase.track();
+        filename.track();
+        has_dirty_prompt.track();
+        busy.track();
+        is_composing.track();
+        enabled(CommandId::SaveCopy)
     });
 
-    let sync_from_supervisor = {
-        let supervisor = Rc::clone(&supervisor);
-        move || {
-            let sup = supervisor.borrow();
-            let st = sup.state();
-            set_locale.set(st.locale);
-            set_phase.set(st.phase);
-            set_route.set(st.route);
-            set_is_dirty.set(st.is_dirty());
-            set_filename.set(sup.active_source().map(|s| s.display_name.clone()));
-            set_has_dirty_prompt.set(sup.pending_replace().is_some());
-            if let Some(ann) = sup.last_announcement() {
-                set_status_live.set(ann.message.clone());
-                set_status_assertive.set(ann.politeness == LivePoliteness::Assertive);
-                set_toast_message.set(Some(ann.message.clone()));
-            }
-        }
+    let changed_document = move |handle| {
+        downloads.clear();
+        active_handle.set_value(handle);
+        pending_index.set_value(None);
     };
-
-    let trigger_open_picker = {
-        let file_input_ref = file_input_ref;
-        move || {
-            if let Some(input) = file_input_ref.get() {
-                input.click();
-            }
+    let activate = move |index: usize| {
+        if !enabled(CommandId::OpenFile) {
+            return;
         }
-    };
-
-    let ingest_file_list = {
-        let supervisor = Rc::clone(&supervisor);
-        let sync = sync_from_supervisor.clone();
-        move |files: web_sys::FileList, mode: PickerMode| {
-            let mut collected = Vec::new();
-            for idx in 0..files.length() {
-                if let Some(file) = files.get(idx) {
-                    collected.push(file);
-                }
-            }
-            if collected.is_empty() {
+        let Some(item) = queue.with_value(|q| q.get(index).cloned()) else {
+            return;
+        };
+        busy.set(true);
+        spawn_local(async move {
+            let source = item.load().await;
+            busy.set(false);
+            if !enabled(CommandId::OpenFile) {
                 return;
             }
-            let supervisor = Rc::clone(&supervisor);
-            let sync = sync.clone();
-            spawn_local(async move {
-                let mut valid_sources = Vec::new();
-                let mut rejected = false;
-                for file in collected {
-                    let size_u64 = file.size().max(0.0) as u64;
-                    if size_u64 > DEFAULT_SESSION_MEMORY_ALLOWANCE {
-                        rejected = true;
-                        continue;
-                    }
-                    let Ok(buf_js) = JsFuture::from(file.array_buffer()).await else {
-                        rejected = true;
-                        continue;
-                    };
-                    let bytes = Uint8Array::new(&buf_js).to_vec();
-                    let modified_ms = file.last_modified().max(0.0) as u64;
-                    match LocalSource::from_bytes(
-                        &file.name(),
-                        &bytes,
-                        modified_ms,
-                        mode,
-                        false,
-                        DEFAULT_SESSION_MEMORY_ALLOWANCE,
-                    ) {
-                        Ok(src) => valid_sources.push(src),
-                        Err(_) => rejected = true,
+            let opened = source.and_then(|src| supervisor.write_value().enqueue_sources([src]));
+            if opened.is_ok() && supervisor.read_value().pending_replace().is_some() {
+                // Keep the invoking control and its file alive if the user cancels.
+                pending_index.set_value(Some(index));
+            } else {
+                queue.write_value().remove(index);
+                if opened.is_ok() {
+                    changed_document(item.handle);
+                }
+            }
+            sync();
+            if opened.is_err() {
+                announce_error(strings.get_untracked().toast_unsupported);
+            }
+        });
+    };
+    let ingest = move |files: Vec<Candidate>| {
+        if !enabled(CommandId::OpenFile) || files.is_empty() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let active = supervisor
+                .read_value()
+                .active_source()
+                .map_or(0, |s| s.original_bytes.len() as u64);
+            let reserved = queue.with_value(|q| q.iter().map(Candidate::size).sum::<u64>());
+            let mut remaining = DEFAULT_SESSION_MEMORY_ALLOWANCE.saturating_sub(active + reserved);
+            let mut admitted = false;
+            for file in files {
+                if queue.read_value().len() >= MAX_QUEUE {
+                    break;
+                }
+                if file.admit(remaining).await.is_ok() {
+                    remaining -= file.size();
+                    queue.write_value().push_back(file);
+                    admitted = true;
+                }
+            }
+            busy.set(false);
+            if admitted && enabled(CommandId::OpenFile) {
+                activate(0);
+            } else if admitted {
+                sync();
+            } else {
+                announce_error(strings.get_untracked().toast_unsupported);
+            }
+        });
+    };
+    let ingest_list = move |files: web_sys::FileList, mode| {
+        if files.length() as usize > MAX_QUEUE {
+            announce_error(strings.get_untracked().toast_unsupported);
+            return;
+        }
+        ingest(
+            (0..files.length())
+                .filter_map(|idx| files.get(idx))
+                .map(|file| Candidate {
+                    file,
+                    handle: None,
+                    mode,
+                })
+                .collect(),
+        );
+    };
+    let trigger_open_picker = move || {
+        if !enabled(CommandId::OpenFile) {
+            return;
+        }
+        remember_focus();
+        let Some(result) = picker("showOpenFilePicker", None) else {
+            if let Some(input) = file_input_ref.get_untracked() {
+                input.click();
+            }
+            return;
+        };
+        let Ok(promise) = result else { return };
+        busy.set(true);
+        spawn_local(async move {
+            let mut files = Vec::new();
+            if let Ok(value) = JsFuture::from(promise).await {
+                let handles = Array::from(&value);
+                if handles.length() as usize <= MAX_QUEUE {
+                    for handle in handles.iter() {
+                        if let Ok(item) = Candidate::from_handle(handle).await {
+                            files.push(item);
+                        }
                     }
                 }
-                if !valid_sources.is_empty() {
-                    let preview_text = valid_sources
-                        .first()
-                        .and_then(|s| String::from_utf8(s.original_bytes.clone()).ok())
-                        .unwrap_or_default();
-                    let _ = supervisor.borrow_mut().enqueue_sources(valid_sources);
-                    if supervisor.borrow().pending_replace().is_none() {
-                        set_editor_text.set(preview_text);
+                if files.is_empty() {
+                    announce_error(strings.get_untracked().toast_unsupported);
+                }
+            }
+            busy.set(false);
+            ingest(files);
+        });
+    };
+
+    let trigger_save_copy = move || {
+        if !enabled(CommandId::SaveCopy) {
+            return;
+        }
+        remember_focus();
+        let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
+            return;
+        };
+        if let Some(result) = picker("showSaveFilePicker", Some(&name)) {
+            let Ok(promise) = result else {
+                announce_error(strings.get_untracked().save_failed);
+                return;
+            };
+            busy.set(true);
+            spawn_local(async move {
+                let result = match JsFuture::from(promise).await {
+                    Ok(handle) => {
+                        save_to_handle(supervisor, handle, active_handle.get_value(), is_composing)
+                            .await
                     }
-                    sync();
-                } else if rejected {
-                    let msg = LocaleStrings::load(locale.get_untracked()).toast_unsupported;
-                    set_status_live.set(msg.clone());
-                    set_status_assertive.set(true);
-                    set_toast_message.set(Some(msg));
+                    Err(_) => Err(SaveOutcome::Cancelled),
+                };
+                busy.set(false);
+                sync();
+                match result {
+                    Err(SaveOutcome::RedirectedToCopy) => {
+                        announce_error(strings.get_untracked().toast_redirected_copy)
+                    }
+                    Err(SaveOutcome::Failed(_)) => {
+                        announce_error(strings.get_untracked().save_failed)
+                    }
+                    _ => {}
                 }
             });
+            return;
         }
-    };
-
-    let trigger_save_copy = {
-        let supervisor = Rc::clone(&supervisor);
-        let last_object_url = Rc::clone(&last_object_url);
-        let sync = sync_from_supervisor.clone();
-        move || {
-            let dest = if supports_save_file_picker() {
-                // Until async FSA handle wiring in S01-02, fall back cleanly to typed Blob download
-                // so Save a copy always offers byte-identical local output with zero data loss.
-                SaveDestination::DownloadFallback
-            } else {
-                SaveDestination::DownloadFallback
-            };
-            let prepared = supervisor.borrow_mut().prepare_save(dest);
-            match prepared {
-                PreparedSave::DownloadOffered {
-                    ticket,
-                    filename: dl_name,
+        let prepared = supervisor
+            .write_value()
+            .prepare_save(SaveDestination::DownloadFallback);
+        if let PreparedSave::DownloadOffered {
+            ticket,
+            filename,
+            mime_type,
+            bytes,
+        } = prepared
+        {
+            let outcome = if downloads.offer(&bytes, &filename, mime_type).is_ok() {
+                SaveOutcome::DownloadOffered {
+                    filename,
                     mime_type,
-                    bytes,
-                } => {
-                    let offered =
-                        offer_blob_download(&bytes, &dl_name, mime_type, &last_object_url);
-                    let outcome = if offered {
-                        SaveOutcome::DownloadOffered {
-                            filename: dl_name,
-                            mime_type,
-                            byte_len: bytes.len(),
-                        }
-                    } else {
-                        SaveOutcome::Failed(maktab_protocol::web::WebErrorCode::Permission)
-                    };
-                    let _ = supervisor.borrow_mut().complete_save(ticket, outcome);
+                    byte_len: bytes.len(),
                 }
-                PreparedSave::ReadyToWrite { ticket, .. } => {
-                    let _ = supervisor
-                        .borrow_mut()
-                        .complete_save(ticket, SaveOutcome::Cancelled);
-                }
-                PreparedSave::Outcome(_) => {}
+            } else {
+                SaveOutcome::Failed(WebErrorCode::Permission)
+            };
+            supervisor.write_value().complete_save(ticket, outcome);
+        }
+        sync();
+    };
+    let launch_engine_action = move |engine| {
+        if !enabled(CommandId::LaunchEngine(engine)) {
+            return;
+        }
+        remember_focus();
+        if supervisor
+            .write_value()
+            .launch_engine(engine, default_app_filename(engine))
+            .is_ok()
+        {
+            if supervisor.read_value().pending_replace().is_none() {
+                changed_document(None);
+            } else {
+                pending_index.set_value(None);
             }
-            sync();
+        }
+        sync();
+    };
+    let keep_editing_action = move || {
+        if !enabled(CommandId::KeepEditing) {
+            return;
+        }
+        if supervisor.read_value().active_source().is_none() {
+            launch_engine_action(WebEngine::Nosos);
+        }
+        if let Some(area) = editor_ref.get_untracked() {
+            let _ = area.focus();
         }
     };
-
-    let launch_engine_action = {
-        let supervisor = Rc::clone(&supervisor);
-        let sync = sync_from_supervisor.clone();
-        move |engine: WebEngine| {
-            let default_name = default_app_filename(engine);
-            let _ = supervisor.borrow_mut().launch_engine(engine, default_name);
-            if supervisor.borrow().pending_replace().is_none() {
-                set_editor_text.set(String::new());
-            }
-            sync();
-            if let Some(area) = editor_ref.get() {
-                let _ = area.focus();
-            }
-        }
-    };
-
-    let keep_editing_action = {
-        let launch = launch_engine_action.clone();
-        let supervisor = Rc::clone(&supervisor);
-        move || {
-            if supervisor.borrow().active_source().is_none() {
-                launch(WebEngine::Nosos);
-            } else if let Some(area) = editor_ref.get() {
-                let _ = area.focus();
-            }
-        }
-    };
-
-    let toggle_locale_action = {
-        let supervisor = Rc::clone(&supervisor);
-        let sync = sync_from_supervisor.clone();
-        move |next: Locale| {
-            supervisor.borrow_mut().set_locale(next);
-            sync();
-        }
+    let toggle_locale_action = move |next| {
+        supervisor.write_value().set_locale(next);
+        sync();
     };
 
     // Global keyboard shortcut listener respecting IME `isComposing`.
     {
-        let supervisor = Rc::clone(&supervisor);
-        let open_picker = trigger_open_picker;
-        let save_copy = trigger_save_copy.clone();
-        let keep_editing = keep_editing_action.clone();
-        let launch = launch_engine_action.clone();
-        let toggle_locale = toggle_locale_action.clone();
-
         let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
             let composing = ev.is_composing() || is_composing.get_untracked();
             let in_editor = web_sys::window()
@@ -339,7 +394,7 @@ pub fn AppShell() -> impl IntoView {
                 .and_then(|d| d.active_element())
                 .map(|el| el.id() == "editorSurface")
                 .unwrap_or(false);
-            let ctx = supervisor.borrow().command_context(composing);
+            let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
             let input = KeyEventInput {
                 key: &key_str,
@@ -353,11 +408,13 @@ pub fn AppShell() -> impl IntoView {
             if let Some(cmd) = dispatch_keyboard_shortcut(input, ctx) {
                 ev.prevent_default();
                 match cmd {
-                    CommandId::OpenFile => open_picker(),
-                    CommandId::SaveCopy => save_copy(),
-                    CommandId::KeepEditing => keep_editing(),
-                    CommandId::SwitchLanguage => toggle_locale(locale.get_untracked().toggle()),
-                    CommandId::LaunchEngine(engine) => launch(engine),
+                    CommandId::OpenFile => trigger_open_picker(),
+                    CommandId::SaveCopy => trigger_save_copy(),
+                    CommandId::KeepEditing => keep_editing_action(),
+                    CommandId::SwitchLanguage => {
+                        toggle_locale_action(locale.get_untracked().toggle())
+                    }
+                    CommandId::LaunchEngine(engine) => launch_engine_action(engine),
                     CommandId::BackToLauncher
                     | CommandId::RestartSession
                     | CommandId::SaveRecoveryCopy => {}
@@ -367,89 +424,105 @@ pub fn AppShell() -> impl IntoView {
         on_cleanup(move || handle.remove());
     }
 
-    let strings = Memo::new(move |_| LocaleStrings::load(locale.get()));
-
-    let on_file_input_change = {
-        let ingest = ingest_file_list.clone();
-        move |ev: ev::Event| {
-            if let Some(input) = ev
-                .target()
-                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+    let on_file_input_change = move |ev: ev::Event| {
+        if let Some(input) = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
+            if let Some(files) = input.files() {
+                ingest_list(files, PickerMode::Input);
+            }
+            input.set_value("");
+        }
+    };
+    let on_drop = move |ev: ev::DragEvent| {
+        ev.prevent_default();
+        set_is_dragover.set(false);
+        if let Some(files) = ev.data_transfer().and_then(|dt| dt.files()) {
+            remember_focus();
+            ingest_list(files, PickerMode::Drop);
+        }
+    };
+    // Keep the last committed value separate from the browser's IME preedit.
+    let commit_text = move |value: String| {
+        if !editable.get_untracked() || editor_text.with_untracked(|last| *last == value) {
+            set_is_composing.set(false);
+            return;
+        }
+        let result = supervisor.write_value().record_edit(value.into_bytes());
+        if result.is_ok() {
+            set_is_composing.set(false);
+            sync();
+        } else {
+            // Never save or navigate away from a visible, uncommitted value.
+            set_is_composing.set(true);
+            announce_error(strings.get_untracked().save_failed);
+        }
+    };
+    let on_editor_input = move |ev: ev::Event| {
+        if !is_composing.get_untracked() {
+            commit_text(event_target_value(&ev));
+        }
+    };
+    let on_composition_end = move |ev: ev::CompositionEvent| {
+        commit_text(event_target_value(&ev));
+    };
+    let on_confirm_replace = move |_: ev::MouseEvent| {
+        if is_composing.get_untracked() || busy.get_untracked() {
+            return;
+        }
+        if supervisor.write_value().confirm_replace_dirty().is_ok() {
+            let handle = pending_index
+                .write_value()
+                .take()
+                .and_then(|index| queue.write_value().remove(index))
+                .and_then(|item| item.handle);
+            changed_document(handle);
+        }
+        sync();
+        restore_focus();
+    };
+    let on_cancel_replace = move |_: ev::MouseEvent| {
+        supervisor.write_value().cancel_replace_dirty();
+        pending_index.set_value(None);
+        sync();
+        restore_focus();
+    };
+    let on_back_to_launcher = move |ev: ev::MouseEvent| {
+        ev.prevent_default();
+        if !enabled(CommandId::BackToLauncher) {
+            return;
+        }
+        invoker.set_value(
+            ev.target()
+                .and_then(|el| el.dyn_into::<web_sys::Element>().ok())
+                .and_then(|el| el.closest("button, a").ok().flatten())
+                .and_then(|el| el.dyn_into().ok()),
+        );
+        let requested = supervisor.write_value().request_close();
+        if requested.is_ok() && !supervisor.read_value().pending_close() {
+            changed_document(None);
+        }
+        sync();
+    };
+    let on_restart_recovery = move |_: ev::MouseEvent| {
+        let generation = supervisor.read_value().state().generation;
+        if supervisor.write_value().mark_session_recovered(generation) {
+            sync();
+            restore_focus();
+        }
+    };
+    let save_recovery = move || {
+        if !enabled(CommandId::SaveRecoveryCopy) {
+            return;
+        }
+        if let Ok(bundle) = supervisor.read_value().prepare_recovery_copy() {
+            if downloads
+                .offer(&bundle, "maktab-recovery.bin", "application/octet-stream")
+                .is_err()
             {
-                if let Some(files) = input.files() {
-                    ingest(files, PickerMode::Input);
-                }
-                input.set_value("");
+                announce_error(strings.get_untracked().save_failed);
             }
-        }
-    };
-
-    let on_drop = {
-        let ingest = ingest_file_list;
-        move |ev: ev::DragEvent| {
-            ev.prevent_default();
-            set_is_dragover.set(false);
-            if let Some(files) = ev.data_transfer().and_then(|dt| dt.files()) {
-                ingest(files, PickerMode::Drop);
-            }
-        }
-    };
-
-    let on_editor_input = {
-        let supervisor = Rc::clone(&supervisor);
-        let sync = sync_from_supervisor.clone();
-        move |ev: ev::Event| {
-            let val = event_target_value(&ev);
-            set_editor_text.set(val.clone());
-            if !is_composing.get_untracked() {
-                let _ = supervisor.borrow_mut().record_edit(val.into_bytes());
-                sync();
-            }
-        }
-    };
-
-    let on_confirm_replace = {
-        let supervisor = Rc::clone(&supervisor);
-        let sync = sync_from_supervisor.clone();
-        move |_| {
-            let _ = supervisor.borrow_mut().confirm_replace_dirty();
-            let preview = supervisor
-                .borrow()
-                .active_source()
-                .and_then(|s| String::from_utf8(s.original_bytes.clone()).ok())
-                .unwrap_or_default();
-            set_editor_text.set(preview);
-            sync();
-        }
-    };
-
-    let on_cancel_replace = {
-        let supervisor = Rc::clone(&supervisor);
-        let sync = sync_from_supervisor.clone();
-        move |_| {
-            supervisor.borrow_mut().cancel_replace_dirty();
-            sync();
-        }
-    };
-
-    let on_back_to_launcher = {
-        let supervisor = Rc::clone(&supervisor);
-        let sync = sync_from_supervisor.clone();
-        move |_| {
-            if supervisor.borrow_mut().close_document(true).is_ok() {
-                set_editor_text.set(String::new());
-                sync();
-            }
-        }
-    };
-
-    let on_restart_recovery = {
-        let supervisor = Rc::clone(&supervisor);
-        let sync = sync_from_supervisor.clone();
-        move |_| {
-            let gen = supervisor.borrow().state().generation;
-            let _ = supervisor.borrow_mut().mark_session_recovered(gen);
-            sync();
         }
     };
 
@@ -467,30 +540,6 @@ pub fn AppShell() -> impl IntoView {
         format!("{} {}", format_localized_count(loc, words), s.words_label)
     };
 
-    let save_enabled = move || {
-        let _ = phase.get();
-        let _ = has_dirty_prompt.get();
-        let _ = is_dirty.get();
-        let ctx = supervisor.borrow().command_context(is_composing.get());
-        is_command_enabled(CommandId::SaveCopy, ctx)
-    };
-
-    let open_top = trigger_open_picker;
-    let open_main = trigger_open_picker;
-    let save_top = trigger_save_copy.clone();
-    let save_doc = trigger_save_copy.clone();
-    let save_recovery = trigger_save_copy;
-    let keep_top = keep_editing_action.clone();
-    let keep_main = keep_editing_action;
-    let set_ar = toggle_locale_action.clone();
-    let set_en = toggle_locale_action;
-    let launch_wathaeq = launch_engine_action.clone();
-    let launch_nosos = launch_engine_action.clone();
-    let launch_jadawel = launch_engine_action.clone();
-    let launch_shara2e7 = launch_engine_action.clone();
-    let launch_rosoom = launch_engine_action.clone();
-    let launch_sign = launch_engine_action;
-
     view! {
         <a class="skip-link" href="#main-workspace">
             {move || strings.get().skip_to_main}
@@ -506,8 +555,8 @@ pub fn AppShell() -> impl IntoView {
             on:change=on_file_input_change
         />
 
-        <header class="topbar" role="banner">
-            <a class="brand" href="/" aria-label=move || strings.get().brand>
+        <header class="topbar" role="banner" aria-label=move || strings.get().brand>
+            <a class="brand" href="/" on:click=on_back_to_launcher aria-label=move || strings.get().brand>
                 <span class="logo-square" aria-hidden="true">
                     <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#381424" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M6 3h8l5 5v12a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4.5A1.5 1.5 0 0 1 6.5 3Z"/>
@@ -522,7 +571,7 @@ pub fn AppShell() -> impl IntoView {
             </a>
 
             <nav class="topbar-actions" role="toolbar" aria-label=move || strings.get().toolbar_label>
-                <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| open_top()>
+                <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
                     <svg class="icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                         <polyline points="17 8 12 3 7 8"/>
@@ -536,8 +585,8 @@ pub fn AppShell() -> impl IntoView {
                     type="button"
                     class="btn btn-secondary"
                     id="btnSaveTop"
-                    disabled=move || !save_enabled()
-                    on:click=move |_| save_top()
+                    disabled=move || !save_enabled.get()
+                    on:click=move |_| trigger_save_copy()
                 >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
@@ -548,7 +597,7 @@ pub fn AppShell() -> impl IntoView {
                     <kbd class="kbd hide-sm">"⌘S"</kbd>
                 </button>
 
-                <button type="button" class="btn btn-ghost" id="btnKeepTop" on:click=move |_| keep_top()>
+                <button type="button" class="btn btn-ghost" id="btnKeepTop" on:click=move |_| keep_editing_action()>
                     <span>{move || strings.get().keep_editing}</span>
                 </button>
             </nav>
@@ -560,7 +609,7 @@ pub fn AppShell() -> impl IntoView {
                     class:active=move || locale.get() == Locale::Ar
                     data-lang="ar"
                     attr:aria-pressed=move || if locale.get() == Locale::Ar { "true" } else { "false" }
-                    on:click=move |_| set_ar(Locale::Ar)
+                    on:click=move |_| toggle_locale_action(Locale::Ar)
                 >
                     "العربية"
                 </button>
@@ -570,14 +619,14 @@ pub fn AppShell() -> impl IntoView {
                     class:active=move || locale.get() == Locale::En
                     data-lang="en"
                     attr:aria-pressed=move || if locale.get() == Locale::En { "true" } else { "false" }
-                    on:click=move |_| set_en(Locale::En)
+                    on:click=move |_| toggle_locale_action(Locale::En)
                 >
                     "English"
                 </button>
             </div>
         </header>
 
-        <main class="shell" id="main-workspace" tabindex="-1">
+        <main class="shell" id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
             <section class="main-col" aria-label=move || strings.get().workspace_label>
                 <div class="workspace-window">
                     <div class="window-toolbar">
@@ -600,6 +649,24 @@ pub fn AppShell() -> impl IntoView {
                         </div>
                     </div>
 
+                    <Show when=move || downloads.available.get()>
+                        <a id="retryDownload" href="#" class="btn btn-ghost" on:click=move |ev: ev::MouseEvent| {
+                            ev.prevent_default();
+                            let _ = downloads.click();
+                        }>{move || strings.get().retry_download}</a>
+                    </Show>
+                    <Show when=move || !queued.get().is_empty()>
+                        <div class="toolbar-right" id="queuedFiles">
+                            <span role="status">{move || format!("{} ({})", strings.get().queued_files, format_localized_count(locale.get(), queued.get().len()))}</span>
+                            <button type="button" id="nextFile" class="btn btn-secondary" on:click=move |_| { remember_focus(); activate(0); }>
+                                {move || strings.get().next_file}
+                            </button>
+                            {move || queued.get().into_iter().enumerate().map(|(index, name)| view! {
+                                <button type="button" class="btn btn-ghost" on:click=move |_| { remember_focus(); activate(index); }><bdi>{name}</bdi></button>
+                            }).collect_view()}
+                        </div>
+                    </Show>
+
                     <Show when=move || phase.get() == Phase::Recovering>
                         <div class="recovery-banner" role="alert">
                             <div class="recovery-copy">
@@ -607,7 +674,7 @@ pub fn AppShell() -> impl IntoView {
                                 <span class="recovery-hint">{move || strings.get().recovery_hint}</span>
                             </div>
                             <div class="toolbar-right">
-                                <button type="button" class="btn btn-primary" on:click=on_restart_recovery.clone()>
+                                <button type="button" class="btn btn-primary" node_ref=restart_ref on:click=on_restart_recovery>
                                     {move || strings.get().recovery_restart}
                                 </button>
                                 <button type="button" class="btn btn-secondary" on:click=move |_| save_recovery()>
@@ -618,17 +685,17 @@ pub fn AppShell() -> impl IntoView {
                     </Show>
 
                     <Show when=move || has_dirty_prompt.get()>
-                        <div class="confirm-dialog" role="alertdialog" aria-modal="false">
+                        <div class="confirm-dialog" role="alertdialog" aria-labelledby="dirtyTitle" aria-modal="false">
                             <div class="recovery-copy">
-                                <span class="recovery-title">{move || strings.get().dirty_prompt_title}</span>
-                                <span class="recovery-hint">{move || strings.get().dirty_prompt_body}</span>
+                                <span class="recovery-title" id="dirtyTitle">{move || strings.get().dirty_prompt_title}</span>
+                                <span class="recovery-hint">{move || if closing.get() { strings.get().close_prompt } else { strings.get().dirty_prompt_body }}</span>
                             </div>
                             <div class="toolbar-right">
-                                <button type="button" class="btn btn-secondary" on:click=on_cancel_replace.clone()>
+                                <button type="button" class="btn btn-secondary" node_ref=cancel_ref on:click=on_cancel_replace>
                                     {move || strings.get().dirty_prompt_cancel}
                                 </button>
-                                <button type="button" class="btn btn-primary" on:click=on_confirm_replace.clone()>
-                                    {move || strings.get().dirty_prompt_discard}
+                                <button type="button" class="btn btn-primary" on:click=on_confirm_replace>
+                                    {move || if closing.get() { strings.get().discard_edits } else { strings.get().dirty_prompt_discard }}
                                 </button>
                             </div>
                         </div>
@@ -670,7 +737,7 @@ pub fn AppShell() -> impl IntoView {
                             <span class="rose">{move || strings.get().drop_accent}</span>
                         </h1>
                         <div class="drop-actions">
-                            <button type="button" class="btn btn-primary" id="btnOpenMain" on:click=move |_| open_main()>
+                            <button type="button" class="btn btn-primary" id="btnOpenMain" on:click=move |_| trigger_open_picker()>
                                 <svg class="icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                                     <polyline points="17 8 12 3 7 8"/>
@@ -678,7 +745,7 @@ pub fn AppShell() -> impl IntoView {
                                 </svg>
                                 <span>{move || strings.get().open_file}</span>
                             </button>
-                            <button type="button" class="btn btn-secondary" id="btnKeepMain" on:click=move |_| keep_main()>
+                            <button type="button" class="btn btn-secondary" id="btnKeepMain" on:click=move |_| keep_editing_action()>
                                 <span>{move || strings.get().keep_editing}</span>
                             </button>
                         </div>
@@ -694,10 +761,11 @@ pub fn AppShell() -> impl IntoView {
                             node_ref=editor_ref
                             spellcheck="false"
                             aria-label=move || strings.get().editor_label
-                            placeholder=move || strings.get().placeholder
+                            readonly=move || !editable.get() || has_dirty_prompt.get()
+                            placeholder=move || if editable.get() { strings.get().placeholder } else { strings.get().read_only }
                             prop:value=move || editor_text.get()
                             on:compositionstart=move |_| set_is_composing.set(true)
-                            on:compositionend=move |_| set_is_composing.set(false)
+                            on:compositionend=on_composition_end
                             on:input=on_editor_input
                         />
                         <div class="editor-footer-bar">
@@ -710,8 +778,8 @@ pub fn AppShell() -> impl IntoView {
                                     type="button"
                                     class="btn btn-primary"
                                     id="btnSaveDoc"
-                                    disabled=move || !save_enabled()
-                                    on:click=move |_| save_doc()
+                                    disabled=move || !save_enabled.get()
+                                    on:click=move |_| trigger_save_copy()
                                 >
                                     {move || strings.get().save_copy}
                                 </button>
@@ -731,7 +799,7 @@ pub fn AppShell() -> impl IntoView {
                             class:active-app=move || active_app_key() == Some(WebEngine::Wathaeq)
                             data-app="wathaeq"
                             role="listitem"
-                            on:click=move |_| launch_wathaeq(WebEngine::Wathaeq)
+                            on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
                         >
                             <span class="app-badge" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -753,7 +821,7 @@ pub fn AppShell() -> impl IntoView {
                             class:active-app=move || active_app_key() == Some(WebEngine::Nosos)
                             data-app="nosos"
                             role="listitem"
-                            on:click=move |_| launch_nosos(WebEngine::Nosos)
+                            on:click=move |_| launch_engine_action(WebEngine::Nosos)
                         >
                             <span class="app-badge" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -776,7 +844,7 @@ pub fn AppShell() -> impl IntoView {
                             class:active-app=move || active_app_key() == Some(WebEngine::Jadawel)
                             data-app="jadawel"
                             role="listitem"
-                            on:click=move |_| launch_jadawel(WebEngine::Jadawel)
+                            on:click=move |_| launch_engine_action(WebEngine::Jadawel)
                         >
                             <span class="app-badge" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -800,7 +868,7 @@ pub fn AppShell() -> impl IntoView {
                             class:active-app=move || active_app_key() == Some(WebEngine::Shara2e7)
                             data-app="shara2e7"
                             role="listitem"
-                            on:click=move |_| launch_shara2e7(WebEngine::Shara2e7)
+                            on:click=move |_| launch_engine_action(WebEngine::Shara2e7)
                         >
                             <span class="app-badge" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -823,7 +891,7 @@ pub fn AppShell() -> impl IntoView {
                             class:active-app=move || active_app_key() == Some(WebEngine::Rosoom)
                             data-app="rosoom"
                             role="listitem"
-                            on:click=move |_| launch_rosoom(WebEngine::Rosoom)
+                            on:click=move |_| launch_engine_action(WebEngine::Rosoom)
                         >
                             <span class="app-badge" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -844,7 +912,7 @@ pub fn AppShell() -> impl IntoView {
                             class="app-card"
                             data-app="sign"
                             role="listitem"
-                            on:click=move |_| launch_sign(WebEngine::Wathaeq)
+                            on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
                         >
                             <span class="app-badge" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -938,6 +1006,7 @@ pub fn AppShell() -> impl IntoView {
         <footer
             class="statusbar"
             role="status"
+            aria-label=move || strings.get().status_local
             aria-live=move || if status_assertive.get() { "assertive" } else { "polite" }
         >
             <div class="status-group">

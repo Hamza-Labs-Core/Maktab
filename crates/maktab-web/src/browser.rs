@@ -1,0 +1,288 @@
+//! Browser-only file capabilities. JS handles never enter the protocol or telemetry.
+use crate::files::{
+    sanitize_download_name, FileStamp, LocalSource, PickerMode, SaveDestination, SaveOutcome,
+};
+use crate::session::{InMemorySessionPort, PreparedSave, SaveTicket, SessionSupervisor};
+use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+use leptos::prelude::*;
+use maktab_protocol::web::{detect_local_format, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE};
+use std::time::Duration;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{Blob, File};
+
+pub type Supervisor = StoredValue<SessionSupervisor<InMemorySessionPort>, LocalStorage>;
+pub const MAX_QUEUE: usize = 128;
+
+fn call(target: &JsValue, name: &str, args: &Array) -> Result<Promise, JsValue> {
+    let method = Reflect::get(target, &name.into())?.dyn_into::<Function>()?;
+    method.apply(target, args)?.dyn_into()
+}
+
+/// Invoke synchronously during transient user activation, before spawning a future.
+pub fn picker(name: &str, suggested: Option<&str>) -> Option<Result<Promise, JsValue>> {
+    let win = web_sys::window()?;
+    if !win.is_secure_context() || !Reflect::get(&win, &name.into()).ok()?.is_function() {
+        return None;
+    }
+    let opts = Object::new();
+    if let Some(filename) = suggested {
+        Reflect::set(&opts, &"suggestedName".into(), &filename.into()).ok()?;
+    } else {
+        Reflect::set(&opts, &"multiple".into(), &JsValue::TRUE).ok()?;
+    }
+    Some(call(&win, name, &Array::of1(&opts)))
+}
+
+async fn invoke(target: &JsValue, name: &str, args: &Array) -> Result<JsValue, JsValue> {
+    JsFuture::from(call(target, name, args)?).await
+}
+
+async fn get_file(handle: &JsValue) -> Result<File, JsValue> {
+    invoke(handle, "getFile", &Array::new()).await?.dyn_into()
+}
+
+#[derive(Clone)]
+pub struct Candidate {
+    pub file: File,
+    pub handle: Option<JsValue>,
+    pub mode: PickerMode,
+}
+
+impl Candidate {
+    pub async fn from_handle(handle: JsValue) -> Result<Self, JsValue> {
+        Ok(Self {
+            file: get_file(&handle).await?,
+            handle: Some(handle),
+            mode: PickerMode::Fsa,
+        })
+    }
+
+    pub fn size(&self) -> u64 {
+        self.file.size() as u64
+    }
+
+    pub async fn admit(&self, remaining: u64) -> Result<(), WebErrorCode> {
+        let prefix = self
+            .file
+            .slice_with_f64_and_f64(0.0, 64.0)
+            .map_err(|_| WebErrorCode::Permission)?;
+        let buf = JsFuture::from(prefix.array_buffer())
+            .await
+            .map_err(|_| WebErrorCode::Permission)?;
+        detect_local_format(
+            &self.file.name(),
+            &Uint8Array::new(&buf).to_vec(),
+            self.size(),
+            remaining,
+        )?;
+        Ok(())
+    }
+
+    /// Called only for the selected entry, after prefix and aggregate admission.
+    pub async fn load(&self) -> Result<LocalSource, WebErrorCode> {
+        let buf = JsFuture::from(self.file.array_buffer())
+            .await
+            .map_err(|_| WebErrorCode::Permission)?;
+        LocalSource::from_bytes(
+            &self.file.name(),
+            &Uint8Array::new(&buf).to_vec(),
+            self.file.last_modified() as u64,
+            self.mode,
+            self.handle.is_some(),
+            DEFAULT_SESSION_MEMORY_ALLOWANCE,
+        )
+    }
+}
+
+async fn permission(handle: &JsValue) -> Result<(), SaveOutcome> {
+    let denied = SaveOutcome::Failed(WebErrorCode::Permission);
+    let options = Object::new();
+    Reflect::set(&options, &"mode".into(), &"readwrite".into()).map_err(|_| denied.clone())?;
+    for method in ["queryPermission", "requestPermission"] {
+        let result = invoke(handle, method, &Array::of1(&options))
+            .await
+            .map_err(|_| denied.clone())?;
+        if result.as_string().as_deref() == Some("granted") {
+            return Ok(());
+        }
+    }
+    Err(denied)
+}
+
+async fn disk_stamp(handle: &JsValue, expected_size: u64) -> Result<FileStamp, SaveOutcome> {
+    let file = get_file(handle)
+        .await
+        .map_err(|_| SaveOutcome::RedirectedToCopy)?;
+    if file.size() as u64 != expected_size {
+        return Err(SaveOutcome::RedirectedToCopy);
+    }
+    let buf = JsFuture::from(file.array_buffer())
+        .await
+        .map_err(|_| SaveOutcome::RedirectedToCopy)?;
+    Ok(FileStamp::from_bytes(
+        &Uint8Array::new(&buf).to_vec(),
+        file.last_modified() as u64,
+    ))
+}
+
+async fn write_stream(handle: &JsValue, bytes: &[u8]) -> Result<FileStamp, JsValue> {
+    let stream = invoke(handle, "createWritable", &Array::new()).await?;
+    let result = async {
+        invoke(&stream, "write", &Array::of1(&Uint8Array::from(bytes))).await?;
+        invoke(&stream, "close", &Array::new()).await?;
+        let file = get_file(handle).await?;
+        Ok(FileStamp::from_bytes(bytes, file.last_modified() as u64))
+    }
+    .await;
+    if result.is_err() {
+        let _ = invoke(&stream, "abort", &Array::new()).await;
+    }
+    result
+}
+
+async fn commit(
+    sup: Supervisor,
+    ticket: SaveTicket,
+    handle: &JsValue,
+    bytes: &[u8],
+) -> Result<FileStamp, SaveOutcome> {
+    let fresh = match ticket.intent.destination {
+        SaveDestination::OverwriteOriginal {
+            current_on_disk, ..
+        } => {
+            permission(handle).await?;
+            Some(disk_stamp(handle, current_on_disk.size).await?)
+        }
+        _ => None,
+    };
+    sup.read_value().verify_before_write(ticket, fresh)?;
+    write_stream(handle, bytes)
+        .await
+        .map_err(|_| SaveOutcome::Failed(WebErrorCode::Permission))
+}
+
+/// Save-as can select the original. Compare identity before choosing the export path.
+pub async fn save_to_handle(
+    sup: Supervisor,
+    handle: JsValue,
+    original: Option<JsValue>,
+    composing: ReadSignal<bool>,
+) -> Result<(), SaveOutcome> {
+    permission(&handle).await?;
+    let destination = if let Some(original) = original {
+        let same = invoke(&handle, "isSameEntry", &Array::of1(&original))
+            .await
+            .ok()
+            .and_then(|v| v.as_bool())
+            .ok_or(SaveOutcome::RedirectedToCopy)?;
+        if same {
+            let size = sup
+                .read_value()
+                .active_source()
+                .ok_or(SaveOutcome::Cancelled)?
+                .stamp
+                .size;
+            SaveDestination::OverwriteOriginal {
+                current_on_disk: disk_stamp(&handle, size).await?,
+                permission_granted: true,
+            }
+        } else {
+            SaveDestination::SaveCopy
+        }
+    } else {
+        SaveDestination::SaveCopy
+    };
+    if composing.get_untracked() {
+        return Err(SaveOutcome::Cancelled);
+    }
+    let prepared = sup.write_value().prepare_save(destination);
+    match prepared {
+        PreparedSave::ReadyToWrite { ticket, bytes } => {
+            let outcome = match commit(sup, ticket, &handle, &bytes).await {
+                Ok(stamp) => SaveOutcome::Written(stamp),
+                Err(outcome) => outcome,
+            };
+            sup.write_value().complete_save(ticket, outcome);
+            Ok(())
+        }
+        // The supervisor already announced recovery and suspended normal saves.
+        PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Trap)) => Ok(()),
+        PreparedSave::Outcome(outcome) => Err(outcome),
+        PreparedSave::DownloadOffered { .. } => Err(SaveOutcome::Cancelled),
+    }
+}
+
+pub fn suggested_name(source: &LocalSource) -> String {
+    sanitize_download_name(&source.display_name, source.format)
+}
+
+#[derive(Clone, Copy)]
+pub struct Downloads {
+    urls: StoredValue<Vec<String>, LocalStorage>,
+    retry: StoredValue<Option<(Blob, String)>, LocalStorage>,
+    pub available: RwSignal<bool>,
+}
+
+impl Downloads {
+    pub(super) fn new() -> Self {
+        let downloads = Self {
+            urls: StoredValue::new_local(Vec::new()),
+            retry: StoredValue::new_local(None),
+            available: RwSignal::new(false),
+        };
+        on_cleanup(move || downloads.clear());
+        downloads
+    }
+
+    pub fn clear(self) {
+        let _ = self.urls.try_update_value(|urls| {
+            for url in urls.drain(..) {
+                let _ = web_sys::Url::revoke_object_url(&url);
+            }
+        });
+        let _ = self.retry.try_set_value(None);
+        let _ = self.available.try_set(false);
+    }
+
+    pub fn offer(self, bytes: &[u8], name: &str, mime: &str) -> Result<(), JsValue> {
+        let bag = web_sys::BlobPropertyBag::new();
+        bag.set_type(mime);
+        let blob = Blob::new_with_u8_array_sequence_and_options(
+            &Array::of1(&Uint8Array::from(bytes)),
+            &bag,
+        )?;
+        self.retry.set_value(Some((blob, name.to_owned())));
+        self.available.set(true);
+        self.click()
+    }
+
+    pub fn click(self) -> Result<(), JsValue> {
+        let Some((blob, name)) = self.retry.get_value() else {
+            return Ok(());
+        };
+        let anchor = document()
+            .create_element("a")?
+            .dyn_into::<web_sys::HtmlAnchorElement>()?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob)?;
+        anchor.set_href(&url);
+        anchor.set_download(&name);
+        self.urls.write_value().push(url.clone());
+        set_timeout(
+            move || {
+                let _ = self.urls.try_update_value(|urls| {
+                    if let Some(index) = urls.iter().position(|u| *u == url) {
+                        urls.swap_remove(index);
+                        let _ = web_sys::Url::revoke_object_url(&url);
+                    }
+                });
+            },
+            Duration::from_secs(60),
+        );
+        let body = document().body().ok_or(JsValue::NULL)?;
+        body.append_child(&anchor)?;
+        anchor.click();
+        body.remove_child(&anchor)?;
+        Ok(())
+    }
+}

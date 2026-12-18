@@ -121,3 +121,54 @@ describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () 
     assert.ok(overByOneByte.violations.some((v) => v.includes("exceeds")));
   });
 });
+
+const source = (path: string) => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
+
+it("keeps region acronyms identical across Serde and both deployed catalogs", () => {
+  const schema = source("crates/maktab-web/src/locale.rs");
+  for (const code of ["SA", "EU", "US", "AE"]) {
+    const key = "region" + code;
+    assert.ok(schema.includes('#[serde(rename = "' + key + '")]'));
+    for (const lang of ["ar", "en"]) {
+      assert.ok(JSON.parse(source("crates/maktab-web/locales/" + lang + ".json"))[key]);
+    }
+  }
+});
+
+it("keeps browser state local to Leptos and recovery separate from the normal save path", () => {
+  const app = source("crates/maktab-web/src/app.rs");
+  const browser = source("crates/maktab-web/src/browser.rs");
+  assert.match(app, /use wasm_bindgen_futures::\{[^}]*spawn_local/);
+  assert.doesNotMatch(app, /Rc<|RefCell|close_document\(true\)/);
+  assert.match(app, /let supervisor = StoredValue::new_local/);
+  assert.match(app, /let save_enabled = Memo::new/);
+  assert.equal(app.match(/!save_enabled\.get\(\)/g)?.length, 2);
+  assert.match(app, /if !enabled\(CommandId::SaveCopy\)/);
+  assert.match(app, /prepare_recovery_copy\(\)/);
+  assert.match(app, /node_ref=restart_ref/);
+  assert.match(app, /restart_ref\.get\(\)[\s\S]*?button\.focus\(\)/);
+  assert.match(app, /on_restart_recovery[\s\S]*?mark_session_recovered[\s\S]*?restore_focus\(\)/);
+  assert.match(browser, /on_cleanup\(move \|\| downloads\.clear\(\)\)/);
+  assert.match(browser, /set_timeout\([\s\S]*?revoke_object_url\(&url\)/);
+  assert.match(browser, /slice_with_f64_and_f64\(0\.0, 64\.0\)/);
+  assert.match(browser, /!win\.is_secure_context\(\)/);
+  assert.doesNotMatch(browser, /console::|unsafe\s*\{/);
+});
+
+it("runs the lockfile-matched web build, complete transfer gate and browser suite in CI", () => {
+  const workflow = source(".github/workflows/web.yml");
+  assert.match(source("deny.toml"), /"BSL-1\.0"/);
+  assert.match(workflow, /Cargo\.lock.*wasm-bindgen/);
+  assert.match(workflow, /wasm-bindgen-cli --locked --version "=\$VERSION"/);
+  const order = ["target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm",
+    "stage-release.ts target/web-bindgen", "measure-transfer.ts workers/edge-gateway/public",
+    "playwright install --with-deps chromium firefox webkit", "tests/web/browser.spec.ts"];
+  let cursor = -1;
+  for (const step of order) {
+    const next = workflow.indexOf(step);
+    assert.ok(next > cursor, "missing or out-of-order workflow step " + step);
+    cursor = next;
+  }
+  assert.equal(evaluateLauncherBudget([{ path: "/", kind: "launcher", encodedBytes: LAUNCHER_BUDGET_BYTES }]).ok, true);
+  assert.equal(evaluateLauncherBudget([{ path: "/", kind: "launcher", encodedBytes: LAUNCHER_BUDGET_BYTES + 1 }]).ok, false);
+});

@@ -4,8 +4,8 @@
 use crate::a11y::{FocusRestoration, FocusTarget, LiveAnnouncement, LivePoliteness};
 use crate::commands::CommandContext;
 use crate::files::{
-    check_overwrite_guard, commit_to_writable, sanitize_download_name, LocalSource, OverwriteGuard,
-    PickerMode, SaveDestination, SaveIntent, SaveOutcome, WritableSink,
+    check_overwrite_guard, commit_to_writable, sanitize_download_name, FileStamp, LocalSource,
+    OverwriteGuard, PickerMode, SaveDestination, SaveIntent, SaveOutcome, WritableSink,
 };
 use crate::locale::{resolve_locale, Locale, LocaleStrings};
 use maktab_protocol::web::{SizeBucket, WebEngine, WebErrorCode};
@@ -65,7 +65,13 @@ impl ShellState {
 pub trait SessionPort {
     fn open(&mut self, engine: WebEngine, source: &LocalSource) -> Result<(), WebErrorCode>;
     fn export(&mut self, intent: &SaveIntent, draft: &[u8]) -> Result<Vec<u8>, WebErrorCode>;
-    fn restart(&mut self) -> Result<(), WebErrorCode>;
+    /// Acknowledge this generation only after reopening and replaying the retained draft.
+    fn restart(
+        &mut self,
+        generation: u32,
+        source: &LocalSource,
+        draft: &[u8],
+    ) -> Result<u32, WebErrorCode>;
 }
 
 /// Default in-memory test-double port used by S01-01 before S01-02 attaches real workers.
@@ -87,9 +93,18 @@ impl SessionPort for InMemorySessionPort {
         Ok(draft.to_vec())
     }
 
-    fn restart(&mut self) -> Result<(), WebErrorCode> {
+    fn restart(
+        &mut self,
+        generation: u32,
+        source: &LocalSource,
+        draft: &[u8],
+    ) -> Result<u32, WebErrorCode> {
         self.restart_count = self.restart_count.saturating_add(1);
-        Ok(())
+        self.open(source.engine, source)?;
+        if !source.can_edit_text() || std::str::from_utf8(draft).is_err() {
+            return Err(WebErrorCode::UnsafeExport);
+        }
+        Ok(generation)
     }
 }
 
@@ -126,6 +141,9 @@ pub struct SessionSupervisor<P: SessionPort> {
     draft_bytes: Vec<u8>,
     queued_activations: VecDeque<LocalSource>,
     pending_replace: Option<LocalSource>,
+    pending_close: bool,
+    restart_succeeded: bool,
+    editable: bool,
     in_flight_save: Option<SaveTicket>,
     automatic_restarts_in_episode: u8,
     focus: FocusRestoration,
@@ -152,6 +170,9 @@ impl<P: SessionPort> SessionSupervisor<P> {
             draft_bytes: Vec::new(),
             queued_activations: VecDeque::new(),
             pending_replace: None,
+            pending_close: false,
+            restart_succeeded: false,
+            editable: false,
             in_flight_save: None,
             automatic_restarts_in_episode: 0,
             focus: FocusRestoration::new(FocusTarget::OpenFileButton),
@@ -198,6 +219,14 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.pending_replace.as_ref()
     }
 
+    pub fn pending_close(&self) -> bool {
+        self.pending_close
+    }
+
+    pub fn editable(&self) -> bool {
+        self.editable && self.state.phase != Phase::Recovering
+    }
+
     pub fn queued_len(&self) -> usize {
         self.queued_activations.len()
     }
@@ -217,7 +246,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
             is_saving: self.state.phase == Phase::Saving,
             is_recovering: self.state.phase == Phase::Recovering,
             is_composing,
-            modal_open: self.pending_replace.is_some(),
+            modal_open: self.pending_close || self.pending_replace.is_some(),
         }
     }
 
@@ -278,7 +307,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         for source in sources {
             self.queued_activations.push_back(source);
         }
-        self.advance_activation_queue()
+        self.activate_next()
     }
 
     /// Open a blank local document for one of the five engines (or prompt if dirty).
@@ -291,8 +320,24 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.enqueue_sources([blank])
     }
 
+    pub fn request_close(&mut self) -> Result<(), WebErrorCode> {
+        if self.in_flight_save.is_some() || self.pending_replace.is_some() {
+            return Err(WebErrorCode::Conflict);
+        }
+        if self.state.is_dirty() {
+            self.pending_close = true;
+            self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
+            return Ok(());
+        }
+        self.close_document(false)
+    }
+
     /// User confirmed replacing dirty edits with the next queued file.
     pub fn confirm_replace_dirty(&mut self) -> Result<(), WebErrorCode> {
+        if self.pending_close {
+            let _ = self.focus.exit_modal();
+            return self.close_document(true);
+        }
         let Some(next) = self.pending_replace.take() else {
             return Ok(());
         };
@@ -303,12 +348,12 @@ impl<P: SessionPort> SessionSupervisor<P> {
     /// User cancelled replacing dirty edits; restore focus and keep current session intact.
     pub fn cancel_replace_dirty(&mut self) {
         self.pending_replace = None;
-        self.queued_activations.clear();
+        self.pending_close = false;
         let _ = self.focus.exit_modal();
     }
 
-    fn advance_activation_queue(&mut self) -> Result<(), WebErrorCode> {
-        if self.pending_replace.is_some() {
+    pub fn activate_next(&mut self) -> Result<(), WebErrorCode> {
+        if self.pending_close || self.pending_replace.is_some() || self.in_flight_save.is_some() {
             return Ok(());
         }
         let Some(next) = self.queued_activations.pop_front() else {
@@ -343,6 +388,8 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 self.state.saved = 0;
                 self.state.phase = Phase::Ready;
                 self.draft_bytes = source.original_bytes.clone();
+                self.editable = source.can_edit_text();
+                self.restart_succeeded = false;
                 self.active_source = Some(source);
                 self.in_flight_save = None;
                 self.automatic_restarts_in_episode = 0;
@@ -388,6 +435,12 @@ impl<P: SessionPort> SessionSupervisor<P> {
         if self.active_source.is_none() || self.state.phase == Phase::Recovering {
             return Err(WebErrorCode::Conflict);
         }
+        if !self.editable || std::str::from_utf8(&new_draft).is_err() {
+            return Err(WebErrorCode::UnsafeExport);
+        }
+        if new_draft == self.draft_bytes {
+            return Ok(self.state.rev);
+        }
         let next_rev = self.state.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
         self.state.rev = next_rev;
         self.draft_bytes = new_draft;
@@ -410,6 +463,9 @@ impl<P: SessionPort> SessionSupervisor<P> {
             return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Trap));
         }
 
+        if self.in_flight_save.is_some() || self.pending_close || self.pending_replace.is_some() {
+            return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Conflict));
+        }
         let engine = source.engine;
         let format = source.format;
         let locale = self.state.locale.as_str();
@@ -422,7 +478,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         };
 
         // 1. Check overwrite permission and disk stamp/digest before any export or write.
-        match check_overwrite_guard(destination) {
+        match check_overwrite_guard(source, destination) {
             OverwriteGuard::Proceed => {}
             OverwriteGuard::RedirectToCopy => {
                 let strings = LocaleStrings::load(self.state.locale);
@@ -461,6 +517,9 @@ impl<P: SessionPort> SessionSupervisor<P> {
         // 2. If edited, verify preservation flags before exporting.
         let is_unchanged_original = self.state.rev == 0;
         if !is_unchanged_original {
+            if !self.editable {
+                return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::UnsafeExport));
+            }
             if let Err(code) = source.preservation.check_edited_export() {
                 let ctx = self.next_web_context();
                 let _guard = ctx.span().entered();
@@ -537,6 +596,28 @@ impl<P: SessionPort> SessionSupervisor<P> {
         }
     }
 
+    /// Check the live ticket and a fresh read of the retained handle after export.
+    pub fn verify_before_write(
+        &self,
+        ticket: SaveTicket,
+        fresh: Option<FileStamp>,
+    ) -> Result<(), SaveOutcome> {
+        if !self.is_ticket_current(ticket) {
+            return Err(SaveOutcome::Cancelled);
+        }
+        match ticket.intent.destination {
+            SaveDestination::OverwriteOriginal { .. } => {
+                let source = self.active_source.as_ref().ok_or(SaveOutcome::Cancelled)?;
+                if !source.has_writable_handle || fresh != Some(source.stamp) {
+                    return Err(SaveOutcome::RedirectedToCopy);
+                }
+            }
+            SaveDestination::DownloadFallback => return Err(SaveOutcome::Cancelled),
+            SaveDestination::SaveCopy => {}
+        }
+        Ok(())
+    }
+
     /// Execute a prepared write through a `WritableSink` (calling `abort` on write/close failure)
     /// and reconcile the save completion with the active revision.
     pub fn finish_writable_save<S: WritableSink>(
@@ -548,7 +629,16 @@ impl<P: SessionPort> SessionSupervisor<P> {
         if !self.is_ticket_current(ticket) {
             return SaveOutcome::Cancelled;
         }
-        let outcome = commit_to_writable(sink, bytes);
+        let fresh = matches!(
+            ticket.intent.destination,
+            SaveDestination::OverwriteOriginal { .. }
+        )
+        .then(|| sink.current_stamp().ok())
+        .flatten();
+        let outcome = match self.verify_before_write(ticket, fresh) {
+            Ok(()) => commit_to_writable(sink, bytes),
+            Err(outcome) => outcome,
+        };
         self.complete_save(ticket, outcome.clone());
         outcome
     }
@@ -592,14 +682,10 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 if ticket.intent.rev <= self.state.rev && ticket.intent.rev > self.state.saved {
                     self.state.saved = ticket.intent.rev;
                 }
-                if let Some(source) = self.active_source.as_mut() {
-                    if matches!(
-                        ticket.intent.destination,
-                        SaveDestination::OverwriteOriginal { .. }
-                    ) && ticket.intent.rev == self.state.rev
-                    {
-                        source.stamp = stamp;
-                    }
+                if let (SaveDestination::OverwriteOriginal { .. }, Some(source)) =
+                    (ticket.intent.destination, self.active_source.as_mut())
+                {
+                    source.stamp = stamp;
                 }
                 self.announce(LivePoliteness::Polite, strings.toast_saved);
                 tracing::info!(
@@ -651,6 +737,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 );
             }
             SaveOutcome::Failed(code) => {
+                self.announce(LivePoliteness::Assertive, strings.save_failed);
                 tracing::warn!(
                     name: "file.save",
                     engine,
@@ -666,9 +753,30 @@ impl<P: SessionPort> SessionSupervisor<P> {
         true
     }
 
+    /// Local, length-delimited recovery bundle. A single JSON header line is
+    /// followed by the original bytes and then the UTF-8 draft, without conversion.
+    pub fn prepare_recovery_copy(&self) -> Result<Vec<u8>, WebErrorCode> {
+        if self.state.phase != Phase::Recovering {
+            return Err(WebErrorCode::Conflict);
+        }
+        let source = self.active_source.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let mut bundle = serde_json::to_vec(&serde_json::json!({
+            "version": 1, "format": source.format.as_str(), "revision": self.state.rev,
+            "originalBytes": source.original_bytes.len(), "draftBytes": self.draft_bytes.len()
+        }))
+        .map_err(|_| WebErrorCode::BadFrame)?;
+        bundle.push(b'\n');
+        bundle.extend_from_slice(&source.original_bytes);
+        bundle.extend_from_slice(&self.draft_bytes);
+        Ok(bundle)
+    }
+
     /// Complete recovery after the restarted worker verifies replayed edits.
     pub fn mark_session_recovered(&mut self, generation: u32) -> bool {
-        if self.state.phase != Phase::Recovering || generation != self.state.generation {
+        if !self.restart_succeeded
+            || self.state.phase != Phase::Recovering
+            || generation != self.state.generation
+        {
             return false;
         }
         self.state.phase = Phase::Ready;
@@ -698,9 +806,12 @@ impl<P: SessionPort> SessionSupervisor<P> {
         if self.state.is_dirty() && !allow_discard_dirty {
             return Err(WebErrorCode::Conflict);
         }
+        self.editable = false;
+        self.restart_succeeded = false;
+        self.last_announcement = None;
         self.active_source = None;
         self.draft_bytes.clear();
-        self.queued_activations.clear();
+        self.pending_close = false;
         self.pending_replace = None;
         self.in_flight_save = None;
         self.state.route = Route::Home;
@@ -725,10 +836,16 @@ impl<P: SessionPort> SessionSupervisor<P> {
         let ctx = self.next_web_context();
         let _guard = ctx.span().entered();
 
+        self.restart_succeeded = false;
         if self.automatic_restarts_in_episode == 0 {
             self.automatic_restarts_in_episode = 1;
-            match self.port.restart() {
-                Ok(()) => {
+            let generation = self.state.generation;
+            let Some(source) = self.active_source.as_ref() else {
+                return;
+            };
+            match self.port.restart(generation, source, &self.draft_bytes) {
+                Ok(ack) => {
+                    self.restart_succeeded = ack == generation;
                     tracing::warn!(
                         name: "session.recover",
                         engine = engine.as_str(),

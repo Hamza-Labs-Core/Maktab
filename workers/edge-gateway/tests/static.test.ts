@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { stageRelease } from "../scripts/stage-release.ts";
+import { stagedLauncher } from "../../../tests/web/measure-transfer.ts";
 import { describe, it } from "node:test";
 import {
   CANONICAL_HOST,
@@ -38,7 +43,15 @@ function makeMockEnv(
       });
     },
   };
-  return { ASSETS, MANIFEST: DEFAULT_MANIFEST };
+  const immutable = true;
+  return { ASSETS, MANIFEST: { ...DEFAULT_MANIFEST, assets: {
+    ...DEFAULT_MANIFEST.assets,
+    "/assets/maktab-web.js": { contentType: "text/javascript", immutable },
+    "/assets/style.css": { contentType: "text/css", immutable },
+    "/assets/maktab-web_bg.wasm": { contentType: "application/wasm", immutable },
+    "/assets/fonts/ui-ar-en.woff2": { contentType: "font/woff2", immutable },
+    "/assets/packs/base-doc-pack.br": { contentType: "application/octet-stream", immutable },
+  } } };
 }
 
 function assertSecurityHeaders(res: Response): void {
@@ -49,7 +62,7 @@ function assertSecurityHeaders(res: Response): void {
 
 describe("maktab edge-gateway anonymous static host", () => {
   const baseStore = {
-    "/": { body: "<!doctype html><html lang='ar' dir='rtl'></html>", etag: '"html-v1"' },
+    "/index.html": { body: "<!doctype html><html lang='ar' dir='rtl'></html>", etag: '"html-v1"' },
     "/manifest.json": { body: JSON.stringify(DEFAULT_MANIFEST), etag: '"man-v1"' },
     "/assets/style.css": { body: "body{background:#f8f5f8}", etag: '"css-v1"' },
     "/assets/maktab-web.js": { body: "export function boot(){}", etag: '"js-v1"' },
@@ -68,9 +81,11 @@ describe("maktab edge-gateway anonymous static host", () => {
     },
   };
 
-  it("serves GET and HEAD for `/` and allowlisted hashed assets with exact MIME, cache, and CSP", async () => {
+  it("serves GET and HEAD for `/` and allowlisted unhashed assets with exact MIME, cache, and CSP", async () => {
+    let upstream = "";
     let seenCookie: string | null = "unset";
     const env = makeMockEnv(baseStore, (req) => {
+      upstream = new URL(req.url).pathname;
       seenCookie = req.headers.get("cookie");
     });
 
@@ -84,6 +99,8 @@ describe("maktab edge-gateway anonymous static host", () => {
     );
     assert.equal(rootRes.status, 200);
     assert.equal(seenCookie, null);
+    assert.equal(upstream, "/index.html");
+    assert.equal((await handleRequest(new Request("https://" + CANONICAL_HOST + "/index.html"), env)).status, 404);
     assert.equal(rootRes.headers.get("Content-Type"), "text/html; charset=utf-8");
     assert.equal(rootRes.headers.get("Cache-Control"), "no-cache");
     assert.equal(rootRes.headers.get("ETag"), '"html-v1"');
@@ -96,7 +113,7 @@ describe("maktab edge-gateway anonymous static host", () => {
     );
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers.get("Content-Type"), "application/wasm");
-    assert.equal(headRes.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+    assert.equal(headRes.headers.get("Cache-Control"), "no-cache");
     assert.equal(headRes.headers.get("Content-Encoding"), "br");
     assertSecurityHeaders(headRes);
     assert.equal(await headRes.text(), "");
@@ -108,7 +125,7 @@ describe("maktab edge-gateway anonymous static host", () => {
     );
     assert.equal(fontRes.status, 200);
     assert.equal(fontRes.headers.get("Content-Type"), "font/woff2");
-    assert.equal(fontRes.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+    assert.equal(fontRes.headers.get("Cache-Control"), "no-cache");
     assertSecurityHeaders(fontRes);
 
     const packRes = await handleRequest(
@@ -239,7 +256,7 @@ describe("maktab edge-gateway anonymous static host", () => {
     }
 
     // Missing upstream asset during mixed-release skew returns plain 404 no-store, never HTML.
-    const skewedEnv = makeMockEnv({ "/": baseStore["/"] });
+    const skewedEnv = makeMockEnv({ "/index.html": baseStore["/index.html"] });
     const missingWasm = await handleRequest(
       new Request(`https://${CANONICAL_HOST}/assets/maktab-web_bg.wasm`),
       skewedEnv,
@@ -260,9 +277,77 @@ describe("maktab edge-gateway anonymous static host", () => {
     assert.equal(cfg.assets?.binding, "ASSETS");
     assert.equal(cfg.assets?.run_worker_first, true);
     assert.equal(cfg.assets?.not_found_handling, "none");
+    assert.equal(cfg.assets?.html_handling, "none");
     assert.equal(cfg.r2_buckets, undefined);
     assert.equal(cfg.kv_namespaces, undefined);
     assert.equal(cfg.d1_databases, undefined);
     assert.equal(cfg.vars, undefined);
   });
+});
+
+it("stages a fully pinned launcher, measures every byte source and keeps the previous release reachable", async () => {
+  const root = mkdtempSync(join(tmpdir(), "maktab-"));
+  const dir = join(root, "public");
+  const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  try {
+    const js = join(root, "maktab-web.js");
+    writeFileSync(js, 'export default function init() { return "maktab-web_bg.wasm" }');
+    writeFileSync(join(root, "maktab-web_bg.wasm"), Buffer.from("0061736d01000000", "hex"));
+    const first = stageRelease(root, dir);
+    writeFileSync(js, 'export default function init() { return 2 }');
+    const second = stageRelease(root, dir);
+    const html = readFileSync(join(dir, "index.html"), "utf8");
+    assert.ok(html.includes(hash(readFileSync(join(dir, "manifest.json")))));
+    assert.ok(second.release && second.protocolVersion === 1);
+    assert.notDeepEqual(first.launcher, second.launcher);
+    const env = { MANIFEST: second, ASSETS: { async fetch(req: Request) {
+      return new Response(readFileSync(join(dir, new URL(req.url).pathname)));
+    } } };
+    for (const path of new Set([...first.launcher, ...second.launcher])) {
+      const response = await handleRequest(new Request("https://" + CANONICAL_HOST + path), env);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      const digest = hash(Buffer.from(await response.arrayBuffer()));
+      assert.equal(digest, second.assets[path].sha256);
+      assert.ok(path.includes(digest.slice(0, 12)));
+      if (second.launcher.includes(path) && /\/(style|launcher)\./.test(path)) assert.ok(html.includes(path));
+    }
+    for (const path of ["/", "/manifest.json"]) {
+      const response = await handleRequest(new Request("https://" + CANONICAL_HOST + path), env);
+      assert.equal(response.headers.get("cache-control"), "no-cache");
+    }
+    const measured = stagedLauncher(dir);
+    assert.deepEqual(measured.map(x => x.path), ["/", "/manifest.json", ...second.launcher]);
+    for (const font of measured.filter(x => x.kind === "ui-font")) {
+      assert.equal(font.encodedBytes, readFileSync(join(dir, font.path)).length);
+    }
+    second.launcher.push("/assets/nosos.123456789abc.wasm");
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify(second));
+    assert.throws(() => stagedLauncher(dir), /Unexpected eager/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("fails closed on ASSETS errors, HTML fallbacks and every HEAD error", async () => {
+  const base = "https://" + CANONICAL_HOST;
+  const { MANIFEST } = makeMockEnv({});
+  for (const method of ["GET", "HEAD"]) {
+    for (const [path, status] of [["/?secret", 400], ["/unknown", 404], ["/", 502],
+      ["/assets/maktab-web_bg.wasm", 404], ["/assets/fonts/ui-ar-en.woff2", 404],
+      ["/assets/style.css", 404], ["/assets/maktab-web.js", 404], ["/manifest.json", 404]] as const) {
+      const response = await handleRequest(new Request(base + path, { method }), {
+        MANIFEST, ASSETS: { async fetch() {
+          if (path === "/") throw Error("private detail");
+          return new Response("<html>fallback</html>", { headers: { "content-type": "TEXT/HTML; charset=utf-8" } });
+        } },
+      });
+      assert.equal(response.status, status);
+      assertSecurityHeaders(response);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.match(response.headers.get("content-type")!, /^text\/plain/);
+      if (method === "HEAD") assert.equal(response.body, null);
+      assert.doesNotMatch(await response.text(), /private|html|secret/);
+    }
+  }
 });

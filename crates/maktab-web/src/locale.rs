@@ -159,6 +159,13 @@ pub struct LocaleStrings {
     pub side_rail_label: String,
     pub open_file: String,
     pub save_copy: String,
+    pub queued_files: String,
+    pub next_file: String,
+    pub retry_download: String,
+    pub discard_edits: String,
+    pub close_prompt: String,
+    pub save_failed: String,
+    pub read_only: String,
     pub keep_editing: String,
     pub untitled_file: String,
     pub local_only: String,
@@ -180,9 +187,13 @@ pub struct LocaleStrings {
     pub type_sign: String,
     pub cloud_title: String,
     pub cloud_sub: String,
+    #[serde(rename = "regionSA")]
     pub region_sa: String,
+    #[serde(rename = "regionEU")]
     pub region_eu: String,
+    #[serde(rename = "regionUS")]
     pub region_us: String,
+    #[serde(rename = "regionAE")]
     pub region_ae: String,
     pub coming_soon: String,
     pub shortcuts_title: String,

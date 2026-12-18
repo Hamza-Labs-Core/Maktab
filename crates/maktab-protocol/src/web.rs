@@ -105,6 +105,14 @@ pub enum LocalFormat {
 }
 
 impl LocalFormat {
+    /// Formats with a text writer in the initial shell.
+    pub const fn supports_plain_text_editing(self) -> bool {
+        matches!(
+            self,
+            Self::PlainText | Self::Csv | Self::Svg | Self::MaktabDiagram
+        )
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Pdf => "pdf",

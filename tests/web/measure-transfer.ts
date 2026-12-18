@@ -7,6 +7,9 @@
  * - Integrated cold first document <= 4 MiB (4,194,304 bytes)
  */
 
+import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 
@@ -94,20 +97,31 @@ export function gzipSizeOfFile(filePath: string): number {
   return gzipSync(raw, { level: 9 }).byteLength;
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("measure-transfer.ts")) {
-  const wasmPath = process.argv[2];
-  if (wasmPath) {
-    const files: TransferAsset[] = [
-      { path: "/index.html", encodedBytes: gzipSizeOfFile("crates/maktab-web/index.html"), kind: "launcher" },
-      { path: "/assets/style.css", encodedBytes: gzipSizeOfFile("crates/maktab-web/style.css"), kind: "launcher" },
-      { path: "/manifest.json", encodedBytes: gzipSizeOfFile("workers/edge-gateway/public/manifest.json"), kind: "launcher" },
-      { path: "/assets/maktab-web_bg.wasm", encodedBytes: gzipSizeOfFile(wasmPath), kind: "launcher" },
-      { path: "/assets/fonts/ui-ar-en.woff2", encodedBytes: UI_WOFF2_BUDGET_BYTES, kind: "ui-font" },
-    ];
-    const report = evaluateLauncherBudget(files);
-    console.log(JSON.stringify({ report, assets: files }, null, 2));
-    if (!report.ok) {
-      process.exit(1);
-    }
+export function stagedLauncher(dir: string): TransferAsset[] {
+  const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  const expected = new Set(["style.css", "maktab-web.js", "launcher.js", "maktab-web_bg.wasm",
+    "ui-ar-en.woff2", "gelasio.woff2", "inter.woff2"]);
+  const results: TransferAsset[] = [
+    { path: "/", encodedBytes: gzipSizeOfFile(join(dir, "index.html")), kind: "launcher" },
+    { path: "/manifest.json", encodedBytes: gzipSizeOfFile(join(dir, "manifest.json")), kind: "launcher" },
+  ];
+  for (const path of manifest.launcher) {
+    const match = /^\/assets\/([a-z0-9_-]+)\.([a-f0-9]{12})\.([a-z0-9]+)$/.exec(path);
+    if (!match || !expected.delete(match[1] + "." + match[3])) throw Error("Unexpected eager asset: " + path);
+    const file = join(dir, path);
+    const bytes = readFileSync(file);
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    if (sha !== manifest.assets[path].sha256 || !sha.startsWith(match[2])) throw Error("Digest mismatch: " + path);
+    const font = path.endsWith(".woff2");
+    results.push({ path, encodedBytes: font ? bytes.length : gzipSizeOfFile(file), kind: font ? "ui-font" : "launcher" });
   }
+  if (expected.size) throw Error("Missing launcher assets: " + [...expected].join(", "));
+  return results;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const assets = stagedLauncher(process.argv[2] ?? "workers/edge-gateway/public");
+  const report = evaluateLauncherBudget(assets);
+  console.log(JSON.stringify({ report, assets }, null, 2));
+  if (!report.ok) process.exitCode = 1;
 }

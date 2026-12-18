@@ -55,6 +55,24 @@ fn locale_catalogs_have_exact_key_parity_and_non_empty_values() {
 
     let ar = LocaleStrings::load(Locale::Ar);
     let en = LocaleStrings::load(Locale::En);
+    assert_eq!(
+        [
+            ar.region_sa.as_str(),
+            ar.region_eu.as_str(),
+            ar.region_us.as_str(),
+            ar.region_ae.as_str()
+        ],
+        ["السعودية", "أوروبا", "الولايات المتحدة", "الإمارات"]
+    );
+    assert_eq!(
+        [
+            en.region_sa.as_str(),
+            en.region_eu.as_str(),
+            en.region_us.as_str(),
+            en.region_ae.as_str()
+        ],
+        ["Saudi Arabia", "Europe", "United States", "UAE"]
+    );
     assert_eq!(ar.open_file, "فتح ملف");
     assert_eq!(ar.save_copy, "حفظ نسخة");
     assert_eq!(ar.keep_editing, "متابعة التحرير");
@@ -233,8 +251,8 @@ fn language_switch_preserves_session_dirty_edits_and_landmarks() {
     let mut sup =
         SessionSupervisor::mount(InMemorySessionPort::default(), Some(Locale::Ar), &["en"]);
     let source = LocalSource::from_bytes(
-        "تَقْرِير Q4 ٢٠٢٦.docx",
-        b"PK\x03\x04sample",
+        "تَقْرِير Q4 ٢٠٢٦.txt",
+        b"sample",
         1_700_000_000,
         PickerMode::Input,
         false,
@@ -332,4 +350,28 @@ fn shell_telemetry_redacts_filenames_urls_and_document_sentinels() {
     assert!(logs.contains(r#""event":"locale.change""#));
     assert!(logs.contains(r#""engine":"nosos""#));
     assert!(logs.contains(r#""picker_mode":"drop""#));
+}
+
+#[test]
+fn save_requires_an_open_document_and_duplicate_ime_input_commits_once() {
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["ar"]);
+    assert!(!is_command_enabled(
+        CommandId::SaveCopy,
+        sup.command_context(false)
+    ));
+    sup.launch_engine(WebEngine::Nosos, "Untitled.txt").unwrap();
+    assert!(is_command_enabled(
+        CommandId::SaveCopy,
+        sup.command_context(false)
+    ));
+    for cmd in [
+        CommandId::SaveCopy,
+        CommandId::OpenFile,
+        CommandId::BackToLauncher,
+    ] {
+        assert!(!is_command_enabled(cmd, sup.command_context(true)));
+    }
+    for _ in 0..2 {
+        assert_eq!(sup.record_edit("تَقْرِير".as_bytes().to_vec()), Ok(1));
+    }
 }

@@ -4,6 +4,7 @@ yanked = "deny"
 [licenses]
 allow = [
     "MIT",
+    "BSL-1.0", # Boost Software License 1.0, used by xxhash-rust via Leptos 0.8.
     "Apache-2.0",
     "BSD-2-Clause",
     "BSD-3-Clause",

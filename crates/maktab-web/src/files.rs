@@ -113,7 +113,11 @@ impl LocalSource {
 
     /// Create an empty local draft for the selected engine.
     pub fn blank(engine: WebEngine, display_name: &str) -> Self {
-        let format = engine.default_format();
+        let format = match engine {
+            WebEngine::Nosos => LocalFormat::PlainText,
+            WebEngine::Jadawel => LocalFormat::Csv,
+            _ => engine.default_format(),
+        };
         Self {
             display_name: sanitize_display_filename(display_name),
             format,
@@ -124,6 +128,13 @@ impl LocalSource {
             has_writable_handle: false,
             preservation: PreservationFlags::default(),
         }
+    }
+
+    pub fn can_edit_text(&self) -> bool {
+        self.format.supports_plain_text_editing()
+            && !self.original_bytes.starts_with(b"PK\x03\x04")
+            && !self.original_bytes.starts_with(b"PK\x05\x06")
+            && std::str::from_utf8(&self.original_bytes).is_ok()
     }
 
     pub fn size_bucket(&self) -> SizeBucket {
@@ -142,7 +153,6 @@ pub enum SaveDestination {
     SaveCopy,
     /// Explicit overwrite of the opened handle after permission + stamp verification.
     OverwriteOriginal {
-        expected: FileStamp,
         current_on_disk: FileStamp,
         permission_granted: bool,
     },
@@ -183,18 +193,17 @@ pub enum OverwriteGuard {
 
 /// Verify permission and original file identity (size, mtime, SHA-256 digest)
 /// before creating a writable stream on overwrite.
-pub fn check_overwrite_guard(destination: SaveDestination) -> OverwriteGuard {
+pub fn check_overwrite_guard(source: &LocalSource, destination: SaveDestination) -> OverwriteGuard {
     match destination {
         SaveDestination::SaveCopy | SaveDestination::DownloadFallback => OverwriteGuard::Proceed,
         SaveDestination::OverwriteOriginal {
-            expected,
             current_on_disk,
             permission_granted,
         } => {
-            if !permission_granted {
+            if !source.has_writable_handle || !permission_granted {
                 return OverwriteGuard::Deny(WebErrorCode::Permission);
             }
-            if expected != current_on_disk {
+            if source.stamp != current_on_disk {
                 return OverwriteGuard::RedirectToCopy;
             }
             OverwriteGuard::Proceed
@@ -204,6 +213,10 @@ pub fn check_overwrite_guard(destination: SaveDestination) -> OverwriteGuard {
 
 /// Abstract writable stream representing File System Access `FileSystemWritableFileStream`.
 pub trait WritableSink {
+    /// Re-read permission and metadata immediately before committing an overwrite.
+    fn current_stamp(&mut self) -> Result<FileStamp, WebErrorCode> {
+        Err(WebErrorCode::Permission)
+    }
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), WebErrorCode>;
     fn close(&mut self) -> Result<FileStamp, WebErrorCode>;
     fn abort(&mut self);
@@ -277,7 +290,7 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
     padded.extend_from_slice(data);
     padded.push(0x80);
-    while (padded.len() + 8) % 64 != 0 {
+    while !(padded.len() + 8).is_multiple_of(64) {
         padded.push(0);
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
@@ -332,7 +345,7 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     }
 
     let mut out = [0u8; 32];
-    for (chunk, word) in out.chunks_exact_mut(4).zip(h) {
+    for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
         chunk.copy_from_slice(&word.to_be_bytes());
     }
     out

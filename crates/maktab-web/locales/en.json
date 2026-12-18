@@ -61,5 +61,12 @@
   "dirtyPromptDiscard": "Open queued file",
   "dirtyPromptCancel": "Stay on current file",
   "wordsLabel": "words · Local draft",
-  "placeholder": "Start writing or editing locally…"
+  "placeholder": "Start writing or editing locally…",
+  "queuedFiles": "Queued files",
+  "nextFile": "Open next file",
+  "retryDownload": "Retry download",
+  "discardEdits": "Discard edits",
+  "closePrompt": "Discard unsaved edits and return to the launcher?",
+  "saveFailed": "Save failed. Your edits are still in memory.",
+  "readOnly": "Read only · Save a copy to keep the original bytes"
 }
