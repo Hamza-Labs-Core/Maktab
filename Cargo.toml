@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/maktab-protocol", "crates/maktab-telemetry", "crates/maktab-web"]
+members = [
+    "crates/maktab-crypto",
+    "crates/maktab-protocol",
+    "crates/maktab-server",
+    "crates/maktab-telemetry",
+    "crates/maktab-web",
+]
 exclude = ["spikes/crdt-bench", "spikes/uniffi-swift6", "spikes/cranl-ops"]
 resolver = "2"
 
@@ -16,6 +22,7 @@ unsafe_code = "forbid"
 all = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
+maktab-crypto = { path = "crates/maktab-crypto" }
 maktab-protocol = { path = "crates/maktab-protocol" }
 maktab-telemetry = { path = "crates/maktab-telemetry" }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }

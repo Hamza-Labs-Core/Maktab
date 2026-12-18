@@ -31,10 +31,54 @@ impl Visit for SafeFields {
         }
     }
 
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if matches!(field.name(), "duration_ms" | "attempts") {
+            self.0.insert(field.name().into(), value.into());
+        }
+    }
+
     fn record_str(&mut self, field: &Field, value: &str) {
         if matches!(
             (field.name(), value),
             ("region", "me-ksa" | "eu" | "us" | "ae")
+                | ("environment", "production" | "stage" | "qa")
+                // S04-01 `auth.start`, `oidc.keys`, `auth.callback` and `session.end`.
+                | (
+                    "outcome",
+                    "started"
+                        | "rejected"
+                        | "established"
+                        | "accepted"
+                        | "refreshed"
+                        | "not_modified"
+                        | "unavailable"
+                        | "unknown_kid"
+                        | "rate_limited"
+                        | "denied"
+                        | "ambiguous"
+                        | "revoked"
+                        | "expired"
+                        | "rotated"
+                )
+                | (
+                    "reason",
+                    "invalid_transaction"
+                        | "invalid_issuer"
+                        | "invalid_claims"
+                        | "step_up"
+                        | "unavailable"
+                        | "logout"
+                        | "idle_timeout"
+                        | "absolute_timeout"
+                        | "binding_changed"
+                        | "membership_changed"
+                        | "privilege_change"
+                        | "org_change"
+                        | "upstream_inactive"
+                        | "upstream_logout"
+                        | "fixation"
+                )
+                | ("upstream", "revoked" | "failed" | "unsupported" | "none")
                 | ("service", "storage" | "backup" | "telemetry")
                 | (
                     "engine",
