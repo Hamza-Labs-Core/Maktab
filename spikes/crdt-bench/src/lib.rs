@@ -127,14 +127,14 @@ pub mod loro_bench {
                 rows.reserve(row_list.len());
                 for item in row_list.iter() {
                     if let LoroValue::String(s) = item {
-                        rows.push(s.as_ref().clone());
+                        rows.push(s.as_ref().to_string());
                     }
                 }
             }
             if let Some(LoroValue::Map(cell_map)) = root.get("cells") {
                 for (k, v) in cell_map.iter() {
                     if let LoroValue::String(s) = v {
-                        cells.insert(k.clone(), s.as_ref().clone());
+                        cells.insert(k.clone(), s.as_ref().to_string());
                     }
                 }
             }
