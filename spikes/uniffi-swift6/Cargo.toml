@@ -1,0 +1,21 @@
+[package]
+name = "maktab-mobile-spike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "maktab_mobile_spike"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+thiserror = "2"
+uniffi = "0.31"

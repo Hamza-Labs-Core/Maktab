@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/maktab-protocol", "crates/maktab-telemetry"]
+exclude = ["spikes/crdt-bench", "spikes/uniffi-swift6", "spikes/cranl-ops"]
 resolver = "2"
 
 [workspace.package]
