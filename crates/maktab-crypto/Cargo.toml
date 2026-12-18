@@ -10,6 +10,8 @@ workspace = true
 [dependencies]
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+# DER signature encoding for detached CMS (S08-02). Feature-unified with p256's ecdsa.
+ecdsa = { version = "0.17", default-features = false, features = ["der"] }
 hmac = "0.12"
 maktab-protocol.workspace = true
 p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa"] }

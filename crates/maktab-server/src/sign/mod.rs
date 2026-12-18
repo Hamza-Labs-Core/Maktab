@@ -1,0 +1,11 @@
+//! Regional Maktab Sign services (S08-02): verification report caching, B-LTA archive
+//! renewal and the issuance kill switch. PKI parsing and verification live in
+//! `maktab-sign-pki`; signing keys stay with the external HSM/CSC custodian.
+
+pub mod archive;
+
+pub use archive::{
+    ArchiveBackend, ArchiveRecord, CacheLookup, CacheMiss, CachedReport, IssuanceGate,
+    IssuanceSuspended, ProofCheck, RenewalError, RenewalOutcome, RenewalReceipt, RenewalScheduler,
+    ReportCache,
+};

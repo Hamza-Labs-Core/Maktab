@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 pub mod auth;
 mod region;
+pub mod sign;
 pub mod web;
 pub use region::{HomeRegion, RegionConfig};
 

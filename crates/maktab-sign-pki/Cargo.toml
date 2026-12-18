@@ -1,0 +1,25 @@
+[package]
+name = "maktab-sign-pki"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Verification only. No private keys and no signing: custody stays with the external
+# HSM/CSC provider. Only ECDSA P-256 is verified; there is deliberately no `rsa` crate
+# (RUSTSEC-2023-0071) and no `cms/builder`.
+[dependencies]
+cms = { version = "0.2.3", default-features = false }
+const-oid = { version = "0.9", default-features = false }
+der = { version = "0.7", default-features = false, features = ["alloc", "oid"] }
+maktab-crypto.workspace = true
+maktab-protocol.workspace = true
+tracing = { workspace = true, features = ["std"] }
+x509-cert = { version = "0.2", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+maktab-telemetry.workspace = true
+serde_json.workspace = true
+tempfile = "3"
