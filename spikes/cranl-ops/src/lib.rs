@@ -418,20 +418,20 @@ pub async fn run_ws_probe_on_stream(
                     if header.seq >= burst_frames {
                         return Err(format!("out-of-range seq: {}", header.seq));
                     }
-                    if !received.insert(header.seq) {
+                    if received.contains(&header.seq) {
                         return Err(format!("duplicate echoed seq: {}", header.seq));
                     }
                     let expected = encode_collab_frame(&doc_id, epoch, header.seq, payload_bytes)?;
                     if data.as_ref() != expected.as_slice() {
                         return Err(format!("payload corruption for seq {}", header.seq));
                     }
-                    if let Some(t0) = reader_sent_at
+                    let t0 = reader_sent_at
                         .lock()
                         .map_err(|_| "sent_at mutex poisoned".to_string())?
                         .remove(&header.seq)
-                    {
-                        burst_max_rtt_ms = burst_max_rtt_ms.max(t0.elapsed().as_millis() as u64);
-                    }
+                        .ok_or_else(|| format!("received echo for unsent seq {}", header.seq))?;
+                    received.insert(header.seq);
+                    burst_max_rtt_ms = burst_max_rtt_ms.max(t0.elapsed().as_millis() as u64);
                     read_sem.add_permits(1);
                     progress_deadline = tokio::time::Instant::now() + frame_timeout;
                 }
@@ -902,6 +902,56 @@ mod tests {
             report.max_rtt_ms >= 30,
             "expected delayed burst RTT >= 30 ms, got {} ms",
             report.max_rtt_ms
+        );
+    }
+
+    #[tokio::test]
+    async fn pipelined_ws_probe_rejects_premature_unsent_echo() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cfg = WsProbeConfig {
+            idle_cycles: 0,
+            ping_interval: Duration::from_millis(10),
+            burst_frames: 2,
+            max_in_flight: 1,
+            payload_bytes: 32,
+            connect_timeout: Duration::from_secs(5),
+            frame_timeout: Duration::from_secs(2),
+            ..WsProbeConfig::default()
+        };
+        let premature_seq1 =
+            encode_collab_frame(&cfg.doc_id, cfg.epoch, 1, cfg.payload_bytes).expect("encode");
+
+        let _server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let ws = accept_hdr_async(stream, |_req: &Request, mut resp: Response| {
+                resp.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    HeaderValue::from_static(COLLAB_SUBPROTOCOL),
+                );
+                Ok(resp)
+            })
+            .await
+            .expect("handshake");
+            let (mut write, mut read) = ws.split();
+            if let Some(Ok(Message::Binary(seq0_data))) = read.next().await {
+                // With max_in_flight == 1, seq 1 has NOT been sent yet.
+                // Return seq 1 prematurely, then echo seq 0 and drop real seq 1.
+                let _ = write.send(Message::Binary(premature_seq1.into())).await;
+                let _ = write.send(Message::Binary(seq0_data)).await;
+            }
+        });
+
+        let url = format!("ws://{addr}");
+        let ws = connect_collab_ws(&url, Duration::from_secs(5))
+            .await
+            .expect("connect");
+        let err = run_ws_probe_on_stream(ws, &cfg)
+            .await
+            .expect_err("premature echo for unsent seq 1 must be rejected");
+        assert!(
+            err.contains("unsent seq 1"),
+            "expected unsent seq 1 error, got: {err}"
         );
     }
 
