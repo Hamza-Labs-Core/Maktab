@@ -208,7 +208,7 @@ pub async fn connect_collab_ws(
 
 enum WriterCmd {
     Frame(Vec<u8>),
-    Pong(Vec<u8>),
+    Flush,
 }
 
 /// Run the binary WebSocket idle/ping/pipelined-burst probe against an already-connected stream.
@@ -255,13 +255,19 @@ pub async fn run_ws_probe_on_stream(
                     max_rtt_ms = max_rtt_ms.max(rtt);
                     break;
                 }
-                Message::Ping(server_payload) => {
-                    tokio::time::timeout_at(deadline, sink.send(Message::Pong(server_payload)))
+                Message::Pong(_) => {
+                    // RFC 6455 §5.5.3 permits unsolicited unidirectional Pongs; keep waiting
+                    // within the fixed deadline for our matching ping_token Pong.
+                }
+                Message::Ping(_) => {
+                    // tungstenite automatically queues the RFC 6455 Pong reply on read;
+                    // flush the sink to transmit it promptly without sending a duplicate Pong.
+                    tokio::time::timeout_at(deadline, sink.flush())
                         .await
                         .map_err(|_| {
-                            format!("timed out answering server ping during cycle {cycle}")
+                            format!("timed out flushing pong for server ping during cycle {cycle}")
                         })?
-                        .map_err(|e| format!("failed answering server ping: {e}"))?;
+                        .map_err(|e| format!("failed flushing pong for server ping: {e}"))?;
                     server_pings_answered += 1;
                 }
                 other => {
@@ -281,14 +287,20 @@ pub async fn run_ws_probe_on_stream(
 
     let writer_task = async move {
         while let Some(cmd) = cmd_rx.recv().await {
-            let msg = match cmd {
-                WriterCmd::Frame(bytes) => Message::Binary(bytes.into()),
-                WriterCmd::Pong(payload) => Message::Pong(payload.into()),
-            };
-            tokio::time::timeout(write_timeout, sink.send(msg))
-                .await
-                .map_err(|_| "timed out writing burst WebSocket frame".to_string())?
-                .map_err(|e| format!("WebSocket write failed during burst: {e}"))?;
+            match cmd {
+                WriterCmd::Frame(bytes) => {
+                    tokio::time::timeout(write_timeout, sink.send(Message::Binary(bytes.into())))
+                        .await
+                        .map_err(|_| "timed out writing burst WebSocket frame".to_string())?
+                        .map_err(|e| format!("WebSocket write failed during burst: {e}"))?;
+                }
+                WriterCmd::Flush => {
+                    tokio::time::timeout(write_timeout, sink.flush())
+                        .await
+                        .map_err(|_| "timed out flushing WebSocket pong during burst".to_string())?
+                        .map_err(|e| format!("WebSocket flush failed during burst: {e}"))?;
+                }
+            }
         }
         let _ = tokio::time::timeout(write_timeout, sink.send(Message::Close(None))).await;
         Ok::<(), String>(())
@@ -364,14 +376,15 @@ pub async fn run_ws_probe_on_stream(
                     }
                     read_sem.add_permits(1);
                 }
-                Message::Ping(payload) => {
-                    tokio::time::timeout(
-                        frame_timeout,
-                        read_tx.send(WriterCmd::Pong(payload.to_vec())),
-                    )
-                    .await
-                    .map_err(|_| "timed out queuing server pong during burst".to_string())?
-                    .map_err(|_| "writer channel closed while answering server ping".to_string())?;
+                Message::Ping(_) => {
+                    tokio::time::timeout(frame_timeout, read_tx.send(WriterCmd::Flush))
+                        .await
+                        .map_err(|_| {
+                            "timed out queuing server pong flush during burst".to_string()
+                        })?
+                        .map_err(|_| {
+                            "writer channel closed while answering server ping".to_string()
+                        })?;
                     burst_server_pings += 1;
                 }
                 Message::Pong(_) => {}
@@ -499,13 +512,19 @@ mod tests {
                             break;
                         }
                     }
-                    Message::Ping(payload) => {
+                    Message::Ping(_) => {
+                        // tungstenite auto-queues the RFC 6455 Pong for the received Ping;
+                        // either send our injected server Ping (which also flushes the Pong)
+                        // or flush directly so we never emit duplicate Pongs.
                         if inject_server_ping {
-                            let _ = write
+                            if write
                                 .send(Message::Ping(b"srv-idle-ping".to_vec().into()))
-                                .await;
-                        }
-                        if write.send(Message::Pong(payload)).await.is_err() {
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        } else if write.flush().await.is_err() {
                             break;
                         }
                     }
