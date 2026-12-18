@@ -242,13 +242,31 @@ mod tests {
             for locale in [Locale::Ar, Locale::En] {
                 let text = message.text(locale);
                 assert!(!text.is_empty());
-                assert!(!text.contains(error.as_str()));
+                let lower = text.to_ascii_lowercase();
+                for leaked in [
+                    "invalid_transaction",
+                    "invalid_issuer",
+                    "invalid_claims",
+                    "step_up",
+                    "issuer",
+                    "claims",
+                    "nonce",
+                    "pkce",
+                    "jwks",
+                    "token",
+                    "signature",
+                ] {
+                    assert!(!lower.contains(leaked), "leaked {leaked} in {text}");
+                }
             }
         }
-        assert_eq!(
-            login_error_message(LoginError::InvalidIssuer),
-            LoginMessage::TryAgain
-        );
+        for error in [
+            LoginError::InvalidTransaction,
+            LoginError::InvalidIssuer,
+            LoginError::InvalidClaims,
+        ] {
+            assert_eq!(login_error_message(error), LoginMessage::TryAgain);
+        }
         assert_eq!(
             login_error_message(LoginError::StepUp),
             LoginMessage::StepUpRequired
