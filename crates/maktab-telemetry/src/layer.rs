@@ -70,7 +70,7 @@ impl JsonLayer {
         use std::io::Write;
         let mut file = self.file.lock().unwrap_or_else(|err| err.into_inner());
         if writeln!(file, "{line}").is_err() {
-            eprintln!("maktab telemetry write failed");
+            let _ = writeln!(std::io::stderr(), "maktab telemetry write failed");
         }
     }
 
@@ -105,12 +105,22 @@ impl Layer<Registry> for JsonLayer {
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, Registry>) {
         let mut fields = SafeFields::default();
-        event.record(&mut fields);
-        // The enclosing request is authoritative over child spans and events.
         if let Some(scope) = ctx.event_scope(event) {
-            for span in scope {
-                if let Some(parent) = span.extensions().get::<SafeFields>() {
-                    fields.0.extend(parent.0.clone());
+            for span in scope.from_root() {
+                if span.name() != "maktab.request" {
+                    if let Some(parent) = span.extensions().get::<SafeFields>() {
+                        fields.0.extend(parent.0.clone());
+                    }
+                }
+            }
+        }
+        event.record(&mut fields);
+        // The nearest enclosing `maktab.request` span is authoritative over outer spans,
+        // child spans, and event fields.
+        if let Some(scope) = ctx.event_scope(event) {
+            if let Some(request_span) = scope.into_iter().find(|s| s.name() == "maktab.request") {
+                if let Some(request_fields) = request_span.extensions().get::<SafeFields>() {
+                    fields.0.extend(request_fields.0.clone());
                 }
             }
         }

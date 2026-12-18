@@ -109,4 +109,54 @@ mod native {
             assert_eq!(log[key], Uuid::from_u128(index as u128 + 1).to_string());
         }
     }
+
+    #[test]
+    fn nearest_request_span_wins_over_outer_and_inner_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("nested");
+        let subscriber = subscriber(TelemetryConfig {
+            log_dir: log_dir.clone(),
+        })
+        .unwrap();
+        let outer = RequestContext {
+            request_id: RequestId(Uuid::from_u128(101)),
+            region: HomeRegion::Eu,
+            tenant_id: TenantId(Uuid::from_u128(102)),
+            workspace_id: WorkspaceId(Uuid::from_u128(103)),
+            doc_id: DocumentId(Uuid::from_u128(104)),
+            actor_id: ActorId(Uuid::from_u128(105)),
+            op_id: OperationId(Uuid::from_u128(106)),
+        };
+        let inner = RequestContext {
+            request_id: RequestId(Uuid::from_u128(1)),
+            region: HomeRegion::MeKsa,
+            tenant_id: TenantId(Uuid::from_u128(2)),
+            workspace_id: WorkspaceId(Uuid::from_u128(3)),
+            doc_id: DocumentId(Uuid::from_u128(4)),
+            actor_id: ActorId(Uuid::from_u128(5)),
+            op_id: OperationId(Uuid::from_u128(6)),
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            let _outer_req = outer.span().entered();
+            let _outer_misc = tracing::info_span!("outer.misc", region = "eu").entered();
+            let _inner_req = inner.span().entered();
+            let _child =
+                tracing::info_span!("child.op", region = "us", actor_id = 999u128).entered();
+            tracing::info!(
+                name: "document.save",
+                region = "ae",
+                service = "storage",
+                "saved"
+            );
+        });
+        let entry = fs::read_dir(log_dir).unwrap().next().unwrap().unwrap();
+        let output = fs::read_to_string(entry.path()).unwrap();
+        let log: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(log["event"], "document.save");
+        assert_eq!(log["region"], "me-ksa");
+        assert_eq!(log["service"], "storage");
+        assert_eq!(log["request_id"], Uuid::from_u128(1).to_string());
+        assert_eq!(log["tenant_id"], Uuid::from_u128(2).to_string());
+        assert_eq!(log["actor_id"], Uuid::from_u128(5).to_string());
+    }
 }
