@@ -723,3 +723,70 @@ fn admission_uses_both_engine_ceiling_and_remaining_session_bytes() {
         Err(WebErrorCode::Unsupported)
     );
 }
+
+#[test]
+fn failed_replacement_during_recovery_preserves_recovering_phase() {
+    struct FailOpenOnReplacement {
+        fail_open: bool,
+    }
+
+    impl SessionPort for FailOpenOnReplacement {
+        fn open(&mut self, _engine: WebEngine, _source: &LocalSource) -> Result<(), WebErrorCode> {
+            if self.fail_open {
+                return Err(WebErrorCode::Trap);
+            }
+            Ok(())
+        }
+
+        fn export(&mut self, _intent: &SaveIntent, _draft: &[u8]) -> Result<Vec<u8>, WebErrorCode> {
+            Err(WebErrorCode::Trap)
+        }
+
+        fn restart(
+            &mut self,
+            _generation: u32,
+            _source: &LocalSource,
+            _draft: &[u8],
+        ) -> Result<u32, WebErrorCode> {
+            Err(WebErrorCode::Trap)
+        }
+    }
+
+    let mut sup = SessionSupervisor::mount(
+        FailOpenOnReplacement { fail_open: false },
+        Some(Locale::En),
+        &["en"],
+    );
+    let src = LocalSource::from_bytes("a.txt", b"orig", 1, PickerMode::Input, false, 1024).unwrap();
+    sup.enqueue_sources([src]).unwrap();
+    sup.record_edit(b"unsaved-work".to_vec()).unwrap();
+    assert_eq!(
+        sup.prepare_save(SaveDestination::SaveCopy),
+        PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Trap))
+    );
+    assert_eq!(sup.state().phase, Phase::Recovering);
+    assert!(sup.restart_failed());
+
+    // Attempting to replace with another document whose open() fails must keep Phase::Recovering.
+    sup.port_mut().fail_open = true;
+    let next =
+        LocalSource::from_bytes("b.txt", b"other", 2, PickerMode::Input, false, 1024).unwrap();
+    sup.enqueue_sources([next]).unwrap();
+    assert!(sup.pending_replace().is_some());
+    assert_eq!(sup.confirm_replace_dirty(), Err(WebErrorCode::Trap));
+
+    assert_eq!(sup.state().phase, Phase::Recovering);
+    assert!(sup.state().is_dirty());
+    assert_eq!(sup.draft_bytes(), b"unsaved-work");
+    assert_eq!(sup.focus().active(), Some(FocusTarget::RecoverySaveButton));
+    assert_eq!(
+        sup.record_edit(b"blocked".to_vec()),
+        Err(WebErrorCode::Conflict)
+    );
+    assert_eq!(
+        sup.prepare_save(SaveDestination::SaveCopy),
+        PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Trap))
+    );
+    assert!(!sup.mark_session_recovered(sup.state().generation));
+    assert!(sup.prepare_recovery_copy().is_ok());
+}

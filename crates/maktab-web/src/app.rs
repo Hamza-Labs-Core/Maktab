@@ -250,6 +250,8 @@ pub fn AppShell() -> impl IntoView {
             sync();
             if opened.is_err() {
                 announce_error(strings.get_untracked().toast_unsupported);
+                invoker.set_value(None);
+                restore_focus();
             } else if pending_index.get_value().is_none() {
                 invoker.set_value(None);
                 restore_focus();

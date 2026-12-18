@@ -304,10 +304,46 @@ async function exerciseHandles(page: Page, log: string[]) {
         };
       },
     };
-    Object.assign(window, { state, handle, showOpenFilePicker: async () => [handle], showSaveFilePicker: undefined });
+    const makeUnreadableHandle = (name: string) => ({
+      async getFile() {
+        const file = new File(["ok"], name, { lastModified: 1 });
+        file.arrayBuffer = () => Promise.reject(new DOMException("unreadable", "NotReadableError"));
+        return file;
+      },
+    });
+    const brokenActive = makeUnreadableHandle("broken-active.txt");
+    const brokenEmpty = makeUnreadableHandle("broken-empty.txt");
+    Object.assign(window, {
+      state,
+      handle,
+      showOpenFilePicker: async () => [handle, brokenActive, brokenEmpty],
+      showSaveFilePicker: undefined,
+    });
   });
   await page.locator("#btnOpenTop").click();
   const editor = page.locator("#editorSurface");
+  await page.locator("#editorSurface:focus").waitFor();
+  // Activating an unreadable queued file removes its button and restores focus to the active editor.
+  const brokenActiveBtn = page.getByRole("button", { name: "broken-active.txt", exact: true });
+  await brokenActiveBtn.click();
+  await brokenActiveBtn.waitFor({ state: "detached" });
+  await page.locator("#statusFile").getByText("Unsupported or oversized file", { exact: true }).waitFor();
+  await page.locator("#editorSurface:focus").waitFor();
+  assert.equal(await editor.inputValue(), "alpha");
+  // Closing to the empty launcher and activating another unreadable queued file focuses Open file.
+  await page.locator("#btnCloseDoc").click();
+  await page.locator("#btnOpenTop:focus").waitFor();
+  const brokenEmptyBtn = page.getByRole("button", { name: "broken-empty.txt", exact: true });
+  await brokenEmptyBtn.click();
+  await brokenEmptyBtn.waitFor({ state: "detached" });
+  await page.locator("#statusFile").getByText("Unsupported or oversized file", { exact: true }).waitFor();
+  await page.locator("#btnOpenTop:focus").waitFor();
+  // Reopen the healthy handle (resetting read count) to exercise FSA save/overwrite/error flows.
+  await page.evaluate(() => {
+    window.state.reads = 0;
+    window.showOpenFilePicker = async () => [window.handle];
+  });
+  await page.locator("#btnOpenTop").click();
   await page.locator("#editorSurface:focus").waitFor();
   assert.deepEqual(await download(page, "#btnSaveTop"), Buffer.from("alpha"));
   await editor.fill("beta");

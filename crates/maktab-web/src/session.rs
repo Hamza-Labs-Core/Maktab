@@ -380,6 +380,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         let mode = source.picker_mode;
         let bucket = source.size_bucket();
         let locale = self.state.locale.as_str();
+        let previous_phase = self.state.phase;
 
         self.state.phase = Phase::Opening;
         let open_result = self.port.open(engine, &source);
@@ -418,11 +419,23 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 Ok(())
             }
             Err(code) => {
-                self.state.phase = if self.active_source.is_some() {
-                    Phase::Ready
-                } else {
-                    Phase::Empty
+                self.state.phase = match previous_phase {
+                    Phase::Picking | Phase::Opening => {
+                        if self.active_source.is_some() {
+                            Phase::Ready
+                        } else {
+                            Phase::Empty
+                        }
+                    }
+                    other => other,
                 };
+                if self.state.phase == Phase::Recovering {
+                    self.focus.set_active(if self.restart_failed() {
+                        FocusTarget::RecoverySaveButton
+                    } else {
+                        FocusTarget::RecoveryRestartButton
+                    });
+                }
                 tracing::warn!(
                     name: "file.pick",
                     engine = engine.as_str(),
