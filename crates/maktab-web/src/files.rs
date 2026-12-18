@@ -130,6 +130,11 @@ impl LocalSource {
         }
     }
 
+    /// Empty binary drafts have neither original bytes to copy nor an engine writer yet.
+    pub fn can_export(&self) -> bool {
+        !self.original_bytes.is_empty() || self.format.supports_plain_text_editing()
+    }
+
     pub fn can_edit_text(&self) -> bool {
         self.format.supports_plain_text_editing()
             && !self.original_bytes.starts_with(b"PK\x03\x04")
@@ -156,7 +161,7 @@ pub enum SaveDestination {
         current_on_disk: FileStamp,
         permission_granted: bool,
     },
-    /// Typed Blob download fallback when File System Access is unavailable.
+    /// Typed Blob download when a picker or the original handle is unavailable.
     DownloadFallback,
 }
 

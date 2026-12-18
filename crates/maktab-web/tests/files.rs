@@ -67,6 +67,7 @@ struct TrappingPort {
     trap_on_export: bool,
     restarts: u32,
     fail_restart: bool,
+    stale_ack: bool,
 }
 
 impl SessionPort for TrappingPort {
@@ -92,7 +93,11 @@ impl SessionPort for TrappingPort {
         if self.fail_restart {
             return Err(WebErrorCode::Trap);
         }
-        Ok(generation)
+        Ok(if self.stale_ack {
+            generation - 1
+        } else {
+            generation
+        })
     }
 }
 
@@ -372,6 +377,7 @@ fn worker_crash_during_save_opens_zero_writables_retains_dirty_rev_and_restarts_
         trap_on_export: true,
         restarts: 0,
         fail_restart: false,
+        stale_ack: false,
     };
     let mut sup = SessionSupervisor::mount(port, Some(Locale::En), &["en"]);
     let src = LocalSource::from_bytes(
@@ -582,6 +588,7 @@ fn failed_restart_cannot_acknowledge_replay_but_can_download_lossless_bundle() {
         trap_on_export: true,
         restarts: 0,
         fail_restart: true,
+        stale_ack: false,
     };
     let mut sup = SessionSupervisor::mount(port, None, &["en"]);
     let src =
@@ -604,6 +611,89 @@ fn failed_restart_cannot_acknowledge_replay_but_can_download_lossless_bundle() {
     assert!(sup.state().is_dirty());
     assert_ne!(sup.last_announcement().unwrap().message, "Edits restored");
     assert_eq!(sup.port().restarts, 1);
+
+    assert_eq!(sup.manual_restart(), Err(WebErrorCode::Trap));
+    assert!(sup.restart_failed());
+    assert_eq!(sup.port().restarts, 2);
+    assert!(!sup.mark_session_recovered(sup.state().generation));
+    assert_eq!(sup.state().phase, Phase::Recovering);
+    assert_eq!(sup.focus().active(), Some(FocusTarget::RecoverySaveButton));
+    let failure = sup.last_announcement().unwrap();
+    assert_eq!(failure.politeness, LivePoliteness::Assertive);
+    assert!(failure.message.contains("Save a recovery copy"));
+    assert_eq!(sup.prepare_recovery_copy().unwrap(), bundle);
+
+    sup.port_mut().fail_restart = false;
+    sup.port_mut().stale_ack = true;
+    assert_eq!(sup.manual_restart(), Err(WebErrorCode::Conflict));
+    assert_eq!(sup.port().restarts, 3);
+    let stale = sup.state().generation;
+    assert!(!sup.mark_session_recovered(stale));
+    sup.port_mut().stale_ack = false;
+    let ack = sup.manual_restart().unwrap();
+    assert!(!sup.restart_failed());
+    assert_eq!(sup.state().phase, Phase::Recovering);
+    assert!(!sup.mark_session_recovered(stale));
+    assert!(sup.mark_session_recovered(ack));
+    assert_eq!(sup.state().phase, Phase::Ready);
+    assert!(sup.state().is_dirty());
+    assert_eq!(sup.draft_bytes(), b"draft\ntext");
+    assert_eq!(sup.manual_restart(), Err(WebErrorCode::Conflict));
+    assert_eq!(sup.port().restarts, 4);
+}
+
+#[test]
+fn blank_binary_drafts_cannot_export_empty_files_but_blank_text_can() {
+    for (engine, name) in [
+        (WebEngine::Wathaeq, "Document.pdf"),
+        (WebEngine::Shara2e7, "Deck.pptx"),
+    ] {
+        let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+        sup.launch_engine(engine, name).unwrap();
+        for dest in [SaveDestination::SaveCopy, SaveDestination::DownloadFallback] {
+            assert_eq!(
+                sup.prepare_save(dest),
+                PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::UnsafeExport))
+            );
+        }
+        assert_eq!(sup.state().phase, Phase::Ready);
+        assert_eq!(sup.port().export_count, 0);
+    }
+    for (engine, name) in [
+        (WebEngine::Nosos, "x.txt"),
+        (WebEngine::Jadawel, "x.csv"),
+        (WebEngine::Rosoom, "x.mktb"),
+    ] {
+        let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+        sup.launch_engine(engine, name).unwrap();
+        assert!(
+            matches!(sup.prepare_save(SaveDestination::DownloadFallback),
+            PreparedSave::DownloadOffered { filename, bytes, .. } if filename == name && bytes.is_empty())
+        );
+    }
+}
+
+#[test]
+fn cancelled_composition_and_trailing_input_keep_crlf_bytes_and_revision() {
+    let original = b"one\r\ntwo\r\n";
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+    let src =
+        LocalSource::from_bytes("lines.txt", original, 0, PickerMode::Input, false, 1024).unwrap();
+    sup.enqueue_sources([src]).unwrap();
+    for _ in 0..2 {
+        assert_eq!(sup.record_textarea_input("one\ntwo\n".into()), Ok(0));
+    }
+    assert_eq!(sup.state().rev, 0);
+    assert_eq!(sup.draft_bytes(), original);
+    let PreparedSave::DownloadOffered { ticket, bytes, .. } =
+        sup.prepare_save(SaveDestination::DownloadFallback)
+    else {
+        panic!("expected original download");
+    };
+    assert_eq!(bytes, original);
+    assert!(sup.complete_save(ticket, SaveOutcome::Cancelled));
+    assert_eq!(sup.record_textarea_input("one\nchanged\n".into()), Ok(1));
+    assert_eq!(sup.active_source().unwrap().original_bytes, original);
 }
 
 #[test]

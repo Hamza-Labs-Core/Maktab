@@ -22,16 +22,37 @@ fn call(target: &JsValue, name: &str, args: &Array) -> Result<Promise, JsValue> 
 /// Invoke synchronously during transient user activation, before spawning a future.
 pub fn picker(name: &str, suggested: Option<&str>) -> Option<Result<Promise, JsValue>> {
     let win = web_sys::window()?;
-    if !win.is_secure_context() || !Reflect::get(&win, &name.into()).ok()?.is_function() {
+    if !win.is_secure_context() {
         return None;
     }
+    let method = match Reflect::get(&win, &name.into()) {
+        Ok(value) => value.dyn_into::<Function>().ok()?,
+        Err(err) => return Some(Err(err)),
+    };
     let opts = Object::new();
-    if let Some(filename) = suggested {
-        Reflect::set(&opts, &"suggestedName".into(), &filename.into()).ok()?;
+    let option = if let Some(filename) = suggested {
+        Reflect::set(&opts, &"suggestedName".into(), &filename.into())
     } else {
-        Reflect::set(&opts, &"multiple".into(), &JsValue::TRUE).ok()?;
+        Reflect::set(&opts, &"multiple".into(), &JsValue::TRUE)
+    };
+    Some(option.and_then(|_| method.call1(&win, &opts)?.dyn_into()))
+}
+
+/// Consume both synchronous exceptions and rejected promises without logging JS values.
+pub async fn picker_result(result: Result<Promise, JsValue>) -> Result<JsValue, JsValue> {
+    JsFuture::from(result?).await
+}
+
+pub fn picker_error(err: &JsValue) -> WebErrorCode {
+    let name = Reflect::get(err, &"name".into())
+        .ok()
+        .and_then(|v| v.as_string());
+    match name.as_deref() {
+        Some("AbortError") => WebErrorCode::Cancelled,
+        Some("SecurityError" | "NotAllowedError") => WebErrorCode::Permission,
+        Some("TypeError" | "NotSupportedError") => WebErrorCode::Unsupported,
+        _ => WebErrorCode::Conflict,
     }
-    Some(call(&win, name, &Array::of1(&opts)))
 }
 
 async fn invoke(target: &JsValue, name: &str, args: &Array) -> Result<JsValue, JsValue> {
@@ -166,29 +187,25 @@ async fn commit(
 pub async fn save_to_handle(
     sup: Supervisor,
     handle: JsValue,
-    original: Option<JsValue>,
+    original: JsValue,
     composing: ReadSignal<bool>,
 ) -> Result<(), SaveOutcome> {
     permission(&handle).await?;
-    let destination = if let Some(original) = original {
-        let same = invoke(&handle, "isSameEntry", &Array::of1(&original))
-            .await
-            .ok()
-            .and_then(|v| v.as_bool())
-            .ok_or(SaveOutcome::RedirectedToCopy)?;
-        if same {
-            let size = sup
-                .read_value()
-                .active_source()
-                .ok_or(SaveOutcome::Cancelled)?
-                .stamp
-                .size;
-            SaveDestination::OverwriteOriginal {
-                current_on_disk: disk_stamp(&handle, size).await?,
-                permission_granted: true,
-            }
-        } else {
-            SaveDestination::SaveCopy
+    let same = invoke(&handle, "isSameEntry", &Array::of1(&original))
+        .await
+        .ok()
+        .and_then(|v| v.as_bool())
+        .ok_or(SaveOutcome::RedirectedToCopy)?;
+    let destination = if same {
+        let size = sup
+            .read_value()
+            .active_source()
+            .ok_or(SaveOutcome::Cancelled)?
+            .stamp
+            .size;
+        SaveDestination::OverwriteOriginal {
+            current_on_disk: disk_stamp(&handle, size).await?,
+            permission_granted: true,
         }
     } else {
         SaveDestination::SaveCopy

@@ -140,6 +140,7 @@ fn command_registry_has_no_duplicates_and_suppresses_ime_composition() {
 
     let ready_ctx = CommandContext {
         has_document: true,
+        can_export: true,
         is_dirty: true,
         is_saving: false,
         is_recovering: false,
@@ -350,6 +351,27 @@ fn shell_telemetry_redacts_filenames_urls_and_document_sentinels() {
     assert!(logs.contains(r#""event":"locale.change""#));
     assert!(logs.contains(r#""engine":"nosos""#));
     assert!(logs.contains(r#""picker_mode":"drop""#));
+}
+
+#[test]
+fn launcher_disables_only_unsaveable_binary_drafts() {
+    for (engine, name, saveable) in [
+        (WebEngine::Wathaeq, "Document.pdf", false),
+        (WebEngine::Shara2e7, "Deck.pptx", false),
+        (WebEngine::Nosos, "Untitled.txt", true),
+        (WebEngine::Jadawel, "Sheet1.csv", true),
+        (WebEngine::Rosoom, "Diagram.mktb", true),
+    ] {
+        let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+        sup.launch_engine(engine, name).unwrap();
+        let ctx = sup.command_context(false);
+        assert_eq!(
+            is_command_enabled(CommandId::SaveCopy, ctx),
+            saveable,
+            "{name}"
+        );
+        assert!(is_command_enabled(CommandId::BackToLauncher, ctx));
+    }
 }
 
 #[test]

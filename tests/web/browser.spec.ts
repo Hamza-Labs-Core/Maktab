@@ -52,7 +52,9 @@ for (const engine of [chromium, firefox, webkit]) {
     const origin = "http://127.0.0.1:" + address.port;
     const browser = await engine.launch();
     t.after(() => browser.close());
-    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 1100 } });
+    const context = await browser.newContext({
+      locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce", acceptDownloads: true,
+    });
     const page = await context.newPage();
     const errors: string[] = [];
     const log: string[] = [];
@@ -67,8 +69,17 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const name of ["showOpenFilePicker", "showSaveFilePicker"]) {
         Object.defineProperty(window, name, { configurable: true, writable: true, value: undefined });
       }
-      const audit = { reads: [] as string[], urls: [] as string[], revoked: [] as string[], picks: 0 };
+      const audit = { reads: [] as string[], urls: [] as string[], revoked: [] as string[], picks: 0, savePicks: 0, streams: 0 };
       Object.assign(window, { audit });
+      // A picker is available and could select the externally modified original.
+      window.showSaveFilePicker = async () => {
+        audit.savePicks++;
+        return {
+          async queryPermission() { return "granted"; },
+          async getFile() { return new File(["changed"], "original.txt"); },
+          async createWritable() { audit.streams++; throw Error("unexpected stream"); },
+        };
+      };
       const read = File.prototype.arrayBuffer;
       File.prototype.arrayBuffer = function () { audit.reads.push(this.name); return read.call(this); };
       const create = URL.createObjectURL.bind(URL);
@@ -99,11 +110,11 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.ok(await page.getByRole(role, { name: /.+/ }).first().isVisible(), role);
     }
     await page.keyboard.press("Tab");
-    assert.ok(await page.locator(".skip-link:focus-visible").isVisible());
+    await page.locator(".skip-link:focus-visible").waitFor();
     assert.notEqual(await page.locator(".skip-link").evaluate(el => getComputedStyle(el).outlineStyle), "none");
     await page.locator("#fileInput").setInputFiles([
       { name: mixed, mimeType: "application/octet-stream", buffer: original },
-      textFile("SECRET_991.txt", "draft"), textFile("third.txt", "third"),
+      textFile("SECRET_991.txt", "draft"), textFile("third.txt", "third"), textFile("fourth.txt", "fourth"),
     ]);
     await page.locator("#queuedFiles").waitFor();
     await page.locator("#editorSurface").waitFor();
@@ -129,6 +140,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(await download(page, "#btnSaveTop"), original);
     assert.deepEqual(await download(page, "#retryDownload"), original);
     const urls = await page.evaluate(() => window.audit);
+    assert.equal(urls.savePicks, 0);
+    assert.equal(urls.streams, 0);
     assert.equal(urls.urls.length, 2);
     assert.equal(urls.revoked.length, 0);
     await page.locator("#nextFile").click();
@@ -144,7 +157,7 @@ for (const engine of [chromium, firefox, webkit]) {
         el.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: key !== "Enter", bubbles: true }));
       }
     });
-    assert.ok(await page.locator("#btnSaveDoc").isDisabled());
+    await page.locator("#btnSaveDoc:disabled").waitFor();
     await page.locator("#btnCloseDoc").dispatchEvent("click");
     assert.equal(await page.getByRole("alertdialog").count(), 0);
     assert.equal(await page.evaluate(() => window.audit.picks), 0);
@@ -160,7 +173,7 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await editor.inputValue(), "تَقْرِير");
     }
     assert.deepEqual(await download(page, "#btnSaveDoc"), Buffer.from("تَقْرِير"));
-    assert.match(await page.locator("footer[aria-live]").innerText(), /Download offered/);
+    await page.locator("#statusFile").getByText("Download offered", { exact: true }).waitFor();
     const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
     for (const trigger of ["#btnCloseDoc", ".brand"]) {
       await page.locator(trigger).click();
@@ -172,24 +185,64 @@ for (const engine of [chromium, firefox, webkit]) {
     }
     await page.locator("#nextFile").click();
     await dialog.getByText("Stay on current file").click();
+    await page.locator("#nextFile:focus").waitFor();
     assert.equal(await editor.inputValue(), "تَقْرِير");
+    const queued = page.getByRole("button", { name: "third.txt", exact: true });
+    await queued.click();
+    await dialog.getByText("Open queued file", { exact: true }).click();
+    await queued.waitFor({ state: "detached" });
+    await page.locator("#editorSurface:focus").waitFor();
+    assert.equal(await editor.inputValue(), "third");
+    await editor.fill("discard this draft");
+    await page.locator("#modeChip.dirty").waitFor();
     await page.locator("#btnCloseDoc").click();
     await dialog.getByText("Discard edits").click();
     await page.locator("#dropzone").waitFor();
-    await page.getByRole("button", { name: "third.txt" }).click();
-    await page.waitForFunction(() => document.querySelector("#editorSurface").value === "third");
+    await page.locator("#btnOpenTop:focus").waitFor();
+    // Discarding the active document must leave other queued files available.
+    await page.getByRole("button", { name: "fourth.txt", exact: true }).click();
+    await page.locator("#editorSurface:focus").waitFor();
+    assert.equal(await editor.inputValue(), "fourth");
     await page.locator("#btnCloseDoc").click();
+    await page.locator("#btnOpenTop:focus").waitFor();
+    for (const app of ["wathaeq", "shara2e7"]) {
+      await page.locator('[data-app="' + app + '"]').click();
+      await editor.waitFor();
+      await page.locator("#btnSaveTop:disabled").waitFor();
+      await page.locator("#btnSaveDoc:disabled").waitFor();
+      await page.locator("#btnCloseDoc").click();
+      await page.locator("#btnOpenTop:focus").waitFor();
+    }
+    const crlf = "one\r\ntwo\r\n";
+    await page.locator("#fileInput").setInputFiles(textFile("lines.txt", crlf));
+    await page.locator("#editorSurface:focus").waitFor();
+    assert.equal(await editor.inputValue(), "one\ntwo\n");
+    await editor.evaluate(el => {
+      const baseline = el.value;
+      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      el.value += "preedit";
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      el.value = baseline;
+      el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+      el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    assert.deepEqual(await download(page, "#btnSaveDoc"), Buffer.from(crlf));
+    assert.equal(await page.locator("#modeChip.dirty").count(), 0);
+    await page.locator("#btnCloseDoc").click();
+    await page.locator("#btnOpenTop:focus").waitFor();
     await page.locator("#dropzone").evaluate((el, text) => {
       const transfer = new DataTransfer();
       transfer.items.add(new File([text], "CONFIDENTIAL.txt", { type: "text/plain" }));
       el.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }));
     }, sentinel);
-    await editor.waitFor();
+    await page.locator("#editorSurface:focus").waitFor();
     assert.equal(await editor.inputValue(), sentinel);
     assert.deepEqual(await download(page, "#btnSaveTop"), Buffer.from(sentinel));
+    assert.deepEqual(await page.evaluate(() => [window.audit.savePicks, window.audit.streams]), [0, 0]);
     await page.locator("#btnCloseDoc").click();
+    await page.locator("#btnOpenTop:focus").waitFor();
     await page.locator("#fileInput").setInputFiles([textFile("spoof.pdf", "invalid")]);
-    await page.getByText("Unsupported or oversized file").first().waitFor();
+    await page.locator("#statusFile").getByText("Unsupported or oversized file", { exact: true }).waitFor();
     assert.ok(!(await page.evaluate(() => window.audit.reads)).includes("spoof.pdf"));
     // Prove both per-engine and aggregate admission with a small real prefix.
     await page.locator("#dropzone").evaluate(el => {
@@ -205,11 +258,12 @@ for (const engine of [chromium, firefox, webkit]) {
       }
       el.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }));
     });
-    await editor.waitFor();
+    await page.locator("#editorSurface:focus").waitFor();
     assert.equal(await page.locator("#queuedFiles").count(), 0);
     assert.equal(await editor.inputValue(), "x");
     await page.locator("#btnCloseDoc").click();
-    if (engine === chromium) await exerciseHandles(page);
+    await page.locator("#btnOpenTop:focus").waitFor();
+    await exerciseHandles(page, log);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assert.match(log.join("\n"), /shell\.mount/);
@@ -219,7 +273,7 @@ for (const engine of [chromium, firefox, webkit]) {
   });
 }
 
-async function exerciseHandles(page: Page) {
+async function exerciseHandles(page: Page, log: string[]) {
   // Simulate picker results, keeping all permission, identity and stream logic in WASM.
   await page.evaluate(() => {
     const state = { calls: [] as string[], data: "alpha", race: false, failure: "", reads: 0 };
@@ -229,7 +283,7 @@ async function exerciseHandles(page: Page) {
         const data = state.race && state.reads === 3 ? "ALPHA" : state.data;
         return new File([data], "local.txt", { lastModified: 1 });
       },
-      async isSameEntry(other) { return other === handle; },
+      async isSameEntry(other) { state.calls.push("identity"); return other === handle; },
       async queryPermission(options) { state.calls.push("query:" + options.mode); return "prompt"; },
       async requestPermission(options) { state.calls.push("request:" + options.mode); return "granted"; },
       async createWritable() {
@@ -250,20 +304,22 @@ async function exerciseHandles(page: Page) {
         };
       },
     };
-    Object.assign(window, { state, handle, showOpenFilePicker: async () => [handle] });
+    Object.assign(window, { state, handle, showOpenFilePicker: async () => [handle], showSaveFilePicker: undefined });
   });
   await page.locator("#btnOpenTop").click();
   const editor = page.locator("#editorSurface");
-  await editor.waitFor();
+  await page.locator("#editorSurface:focus").waitFor();
   assert.deepEqual(await download(page, "#btnSaveTop"), Buffer.from("alpha"));
   await editor.fill("beta");
+  await page.locator("#modeChip.dirty").waitFor();
+  await exercisePickerErrors(page, log);
   await page.evaluate(() => {
     window.showOpenFilePicker = undefined;
     window.showSaveFilePicker = async () => window.handle;
     window.state.race = true;
   });
   await page.locator("#btnSaveTop").click();
-  await page.getByText(/Original changed on disk/).first().waitFor();
+  await page.locator("#statusFile").getByText(/Original changed on disk/).waitFor();
   assert.ok(!(await page.evaluate(() => window.state.calls)).includes("create"));
   for (const failure of ["write", "close", ""]) {
     await page.evaluate(fail => {
@@ -273,10 +329,50 @@ async function exerciseHandles(page: Page) {
     }, failure);
     await page.locator("#btnSaveDoc").click();
     await page.waitForFunction(fail => fail ? window.state.calls.includes("abort") : window.state.data === "beta", failure);
+    await page.locator("#btnSaveDoc:enabled").waitFor();
+    await page.locator(failure ? "#modeChip.dirty" : "#modeChip:not(.dirty)").waitFor();
     const calls = await page.evaluate(() => window.state.calls);
     const sequence = ["query:readwrite", "request:readwrite"];
-    assert.deepEqual(calls, [...sequence, ...sequence, "create", "write",
+    assert.deepEqual(calls, [...sequence, "identity", ...sequence, "create", "write",
       ...(failure === "write" ? [] : ["close"]), ...(failure ? ["abort"] : [])]);
     assert.equal(await page.locator("#modeChip.dirty").count(), failure ? 1 : 0);
+  }
+}
+
+async function exercisePickerErrors(page: Page, log: string[]) {
+  const status = page.locator("#statusFile");
+  const editor = page.locator("#editorSurface");
+  for (const [method, button] of [["showOpenFilePicker", "#btnOpenTop"], ["showSaveFilePicker", "#btnSaveTop"]]) {
+    for (const [name, code] of [["AbortError", ""], ["SecurityError", "permission"],
+      ["NotAllowedError", "permission"], ["TypeError", "unsupported"], ["UnknownError", "conflict"]]) {
+      // Reset the live status using the current session's last announcement.
+      await page.locator('[data-lang="en"]').click();
+      await status.getByText("Download offered", { exact: true }).waitFor();
+      const start = log.length;
+      await page.evaluate(({ method, name, sentinel }) => {
+        window.pickerCalled = false;
+        window[method] = () => {
+          window.pickerCalled = true;
+          if (name === "TypeError") throw new TypeError(sentinel);
+          return Promise.reject(new DOMException(sentinel, name));
+        };
+      }, { method, name, sentinel });
+      const warning = code ? page.waitForEvent("console", msg =>
+        msg.text().includes('"level":"WARN"') && msg.text().includes('"code":"' + code + '"')) : undefined;
+      await Promise.all([page.locator(button).click(), warning]);
+      assert.equal(await page.evaluate(() => window.pickerCalled), true);
+      await page.locator("#btnSaveTop:enabled").waitFor();
+      if (code) {
+        const message = "File selection failed. Your current work is unchanged.";
+        await page.locator('footer[aria-live="assertive"] #statusFile').getByText(message, { exact: true }).waitFor();
+        assert.equal(await page.locator("#toast").textContent(), message);
+      } else {
+        assert.equal(await status.textContent(), "Download offered");
+        assert.ok(!log.slice(start).some(line => line.includes('"level":"WARN"')));
+      }
+      assert.equal(await editor.inputValue(), "beta");
+      assert.equal(await page.locator("#modeChip.dirty").count(), 1);
+      assert.deepEqual(await page.evaluate(() => window.state.calls), []);
+    }
   }
 }

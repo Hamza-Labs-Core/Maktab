@@ -138,7 +138,7 @@ it("keeps region acronyms identical across Serde and both deployed catalogs", ()
 it("keeps browser state local to Leptos and recovery separate from the normal save path", () => {
   const app = source("crates/maktab-web/src/app.rs");
   const browser = source("crates/maktab-web/src/browser.rs");
-  assert.match(app, /use wasm_bindgen_futures::\{[^}]*spawn_local/);
+  assert.match(app, /use wasm_bindgen_futures::spawn_local/);
   assert.doesNotMatch(app, /Rc<|RefCell|close_document\(true\)/);
   assert.match(app, /let supervisor = StoredValue::new_local/);
   assert.match(app, /let save_enabled = Memo::new/);
@@ -147,7 +147,8 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
   assert.match(app, /prepare_recovery_copy\(\)/);
   assert.match(app, /node_ref=restart_ref/);
   assert.match(app, /restart_ref\.get\(\)[\s\S]*?button\.focus\(\)/);
-  assert.match(app, /on_restart_recovery[\s\S]*?mark_session_recovered[\s\S]*?restore_focus\(\)/);
+  assert.match(app, /on_restart_recovery[\s\S]*?manual_restart\(\)[\s\S]*?mark_session_recovered\(generation\)[\s\S]*?restore_focus\(\)/);
+  assert.match(app, /node_ref=recovery_save_ref/);
   assert.match(browser, /on_cleanup\(move \|\| downloads\.clear\(\)\)/);
   assert.match(browser, /set_timeout\([\s\S]*?revoke_object_url\(&url\)/);
   assert.match(browser, /slice_with_f64_and_f64\(0\.0, 64\.0\)/);
@@ -158,6 +159,10 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
 it("runs the lockfile-matched web build, complete transfer gate and browser suite in CI", () => {
   const workflow = source(".github/workflows/web.yml");
   assert.match(source("deny.toml"), /"BSL-1\.0"/);
+  const licenses = source("deny.toml").replace(/#.*/g, "");
+  assert.match(licenses, /\[licenses\]\s+allow\s*=\s*\[[^\]]*"CC0-1\.0"/);
+  assert.match(workflow, /wasm-shell-budget:\s+runs-on: ubuntu-24\.04\s/);
+  assert.match(workflow, /playwright@1\.56\.1\s/);
   assert.match(workflow, /Cargo\.lock.*wasm-bindgen/);
   assert.match(workflow, /wasm-bindgen-cli --locked --version "=\$VERSION"/);
   const order = ["target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm",

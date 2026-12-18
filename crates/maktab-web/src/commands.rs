@@ -44,6 +44,7 @@ pub struct KeyEventInput<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandContext {
     pub has_document: bool,
+    pub can_export: bool,
     pub is_dirty: bool,
     pub is_saving: bool,
     pub is_recovering: bool,
@@ -144,13 +145,19 @@ pub const fn is_command_enabled(cmd: CommandId, ctx: CommandContext) -> bool {
     match cmd {
         CommandId::OpenFile => !ctx.is_saving && !ctx.modal_open,
         CommandId::SaveCopy => {
-            ctx.has_document && !ctx.is_saving && !ctx.is_recovering && !ctx.modal_open
+            ctx.has_document
+                && ctx.can_export
+                && !ctx.is_saving
+                && !ctx.is_recovering
+                && !ctx.modal_open
         }
         CommandId::KeepEditing => !ctx.is_saving && !ctx.modal_open,
         CommandId::SwitchLanguage => true,
         CommandId::BackToLauncher => ctx.has_document && !ctx.is_saving && !ctx.modal_open,
         CommandId::LaunchEngine(_) => !ctx.is_saving && !ctx.modal_open,
-        CommandId::RestartSession | CommandId::SaveRecoveryCopy => ctx.is_recovering,
+        CommandId::RestartSession | CommandId::SaveRecoveryCopy => {
+            ctx.is_recovering && !ctx.modal_open
+        }
     }
 }
 

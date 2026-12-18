@@ -4,7 +4,10 @@
 //! keyboard/IME dispatch, local file picking/saving, and crash-recovery UX.
 
 use crate::a11y::{FocusTarget, Landmark, LivePoliteness};
-use crate::browser::{picker, save_to_handle, suggested_name, Candidate, Downloads, MAX_QUEUE};
+use crate::browser::{
+    picker, picker_error, picker_result, save_to_handle, suggested_name, Candidate, Downloads,
+    MAX_QUEUE,
+};
 use crate::commands::{dispatch_keyboard_shortcut, is_command_enabled, CommandId, KeyEventInput};
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
@@ -20,7 +23,7 @@ use maktab_protocol::web::{
 use maktab_protocol::HomeRegion;
 use std::collections::VecDeque;
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::{spawn_local, JsFuture};
+use wasm_bindgen_futures::spawn_local;
 
 /// Detect browser language tags from `window.navigator.languages`.
 fn browser_languages() -> Vec<String> {
@@ -73,6 +76,8 @@ pub fn AppShell() -> impl IntoView {
     let queued = RwSignal::new(Vec::<String>::new());
     let closing = RwSignal::new(false);
     let editable = RwSignal::new(false);
+    let binary_draft = RwSignal::new(false);
+    let restart_failed = RwSignal::new(false);
     let (locale, set_locale) = signal(initial_locale);
     let (phase, set_phase) = signal(Phase::Empty);
     let (route, set_route) = signal(Route::Home);
@@ -90,6 +95,7 @@ pub fn AppShell() -> impl IntoView {
     let editor_ref = NodeRef::<Textarea>::new();
     let cancel_ref = NodeRef::<Button>::new();
     let restart_ref = NodeRef::<Button>::new();
+    let recovery_save_ref = NodeRef::<Button>::new();
     let invoker = StoredValue::new_local(None::<web_sys::HtmlElement>);
 
     Effect::new(move |_| apply_document_locale(locale.get()));
@@ -99,7 +105,12 @@ pub fn AppShell() -> impl IntoView {
                 let _ = button.focus();
             }
         } else if phase.get() == Phase::Recovering {
-            if let Some(button) = restart_ref.get() {
+            let target = if restart_failed.get() {
+                recovery_save_ref.get()
+            } else {
+                restart_ref.get()
+            };
+            if let Some(button) = target {
                 let _ = button.focus();
             }
         }
@@ -111,10 +122,40 @@ pub fn AppShell() -> impl IntoView {
                 .and_then(|el| el.dyn_into().ok()),
         );
     };
+    // Pointer clicks do not focus buttons consistently across browsers.
+    let remember_button = move |ev: &ev::MouseEvent| {
+        invoker.set_value(
+            ev.target()
+                .and_then(|el| el.dyn_into::<web_sys::Element>().ok())
+                .and_then(|el| el.closest("button, a").ok().flatten())
+                .and_then(|el| el.dyn_into().ok()),
+        );
+    };
     let restore_focus = move || {
-        if let Some(control) = invoker.write_value().take() {
-            let _ = control.focus();
-        }
+        let previous = invoker.write_value().take();
+        request_animation_frame(move || {
+            if has_dirty_prompt.get_untracked() || phase.get_untracked() == Phase::Recovering {
+                return;
+            }
+            if let Some(control) = previous.filter(|el| el.is_connected() && el.offset_width() > 0)
+            {
+                let _ = control.focus();
+                if control.matches(":focus").unwrap_or(false) {
+                    return;
+                }
+            }
+            let id = if filename.with_untracked(Option::is_some) {
+                "editorSurface"
+            } else {
+                "btnOpenTop"
+            };
+            if let Some(target) = document()
+                .get_element_by_id(id)
+                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = target.focus();
+            }
+        });
     };
     let announce_error = move |msg: String| {
         set_status_live.set(msg.clone());
@@ -132,6 +173,8 @@ pub fn AppShell() -> impl IntoView {
         closing.set(sup.pending_close());
         set_has_dirty_prompt.set(sup.pending_close() || sup.pending_replace().is_some());
         editable.set(sup.editable());
+        binary_draft.set(sup.active_source().is_some_and(|src| !src.can_export()));
+        restart_failed.set(sup.restart_failed());
         let names = queue.with_value(|files| {
             files
                 .iter()
@@ -207,6 +250,9 @@ pub fn AppShell() -> impl IntoView {
             sync();
             if opened.is_err() {
                 announce_error(strings.get_untracked().toast_unsupported);
+            } else if pending_index.get_value().is_none() {
+                invoker.set_value(None);
+                restore_focus();
             }
         });
     };
@@ -259,6 +305,19 @@ pub fn AppShell() -> impl IntoView {
                 .collect(),
         );
     };
+    let report_picker_error = move |err: JsValue| {
+        let code = picker_error(&err);
+        if code != WebErrorCode::Cancelled {
+            tracing::warn!(
+                name: "file.pick",
+                picker_mode = PickerMode::Fsa.as_str(),
+                outcome = "failed",
+                code = code.as_str(),
+                "file picker failed"
+            );
+            announce_error(strings.get_untracked().picker_failed);
+        }
+    };
     let trigger_open_picker = move || {
         if !enabled(CommandId::OpenFile) {
             return;
@@ -270,22 +329,32 @@ pub fn AppShell() -> impl IntoView {
             }
             return;
         };
-        let Ok(promise) = result else { return };
         busy.set(true);
         spawn_local(async move {
             let mut files = Vec::new();
-            if let Ok(value) = JsFuture::from(promise).await {
-                let handles = Array::from(&value);
-                if handles.length() as usize <= MAX_QUEUE {
-                    for handle in handles.iter() {
-                        if let Ok(item) = Candidate::from_handle(handle).await {
-                            files.push(item);
+            let value = match picker_result(result).await {
+                Ok(value) => value,
+                Err(err) => {
+                    busy.set(false);
+                    report_picker_error(err);
+                    return;
+                }
+            };
+            let handles = Array::from(&value);
+            if handles.length() as usize <= MAX_QUEUE {
+                for handle in handles.iter() {
+                    match Candidate::from_handle(handle).await {
+                        Ok(item) => files.push(item),
+                        Err(err) => {
+                            busy.set(false);
+                            report_picker_error(err);
+                            return;
                         }
                     }
                 }
-                if files.is_empty() {
-                    announce_error(strings.get_untracked().toast_unsupported);
-                }
+            }
+            if files.is_empty() {
+                announce_error(strings.get_untracked().toast_unsupported);
             }
             busy.set(false);
             ingest(files);
@@ -300,19 +369,20 @@ pub fn AppShell() -> impl IntoView {
         let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
             return;
         };
-        if let Some(result) = picker("showSaveFilePicker", Some(&name)) {
-            let Ok(promise) = result else {
-                announce_error(strings.get_untracked().save_failed);
-                return;
-            };
+        // Input and drop sources have no handle to prove a chosen file is distinct.
+        let selection = active_handle.get_value().and_then(|original| {
+            picker("showSaveFilePicker", Some(&name)).map(|result| (original, result))
+        });
+        if let Some((original, result)) = selection {
             busy.set(true);
             spawn_local(async move {
-                let result = match JsFuture::from(promise).await {
-                    Ok(handle) => {
-                        save_to_handle(supervisor, handle, active_handle.get_value(), is_composing)
-                            .await
+                let result = match picker_result(result).await {
+                    Ok(handle) => save_to_handle(supervisor, handle, original, is_composing).await,
+                    Err(err) => {
+                        busy.set(false);
+                        report_picker_error(err);
+                        return;
                     }
-                    Err(_) => Err(SaveOutcome::Cancelled),
                 };
                 busy.set(false);
                 sync();
@@ -449,7 +519,7 @@ pub fn AppShell() -> impl IntoView {
             set_is_composing.set(false);
             return;
         }
-        let result = supervisor.write_value().record_edit(value.into_bytes());
+        let result = supervisor.write_value().record_textarea_input(value);
         if result.is_ok() {
             set_is_composing.set(false);
             sync();
@@ -478,6 +548,8 @@ pub fn AppShell() -> impl IntoView {
                 .and_then(|index| queue.write_value().remove(index))
                 .and_then(|item| item.handle);
             changed_document(handle);
+            // The previous document or queue button is no longer the focus target.
+            invoker.set_value(None);
         }
         sync();
         restore_focus();
@@ -493,22 +565,26 @@ pub fn AppShell() -> impl IntoView {
         if !enabled(CommandId::BackToLauncher) {
             return;
         }
-        invoker.set_value(
-            ev.target()
-                .and_then(|el| el.dyn_into::<web_sys::Element>().ok())
-                .and_then(|el| el.closest("button, a").ok().flatten())
-                .and_then(|el| el.dyn_into().ok()),
-        );
+        remember_button(&ev);
         let requested = supervisor.write_value().request_close();
         if requested.is_ok() && !supervisor.read_value().pending_close() {
             changed_document(None);
+            invoker.set_value(None);
+            restore_focus();
         }
         sync();
     };
     let on_restart_recovery = move |_: ev::MouseEvent| {
-        let generation = supervisor.read_value().state().generation;
-        if supervisor.write_value().mark_session_recovered(generation) {
-            sync();
+        if !enabled(CommandId::RestartSession) {
+            return;
+        }
+        let recovered = {
+            let mut sup = supervisor.write_value();
+            sup.manual_restart()
+                .is_ok_and(|generation| sup.mark_session_recovered(generation))
+        };
+        sync();
+        if recovered {
             restore_focus();
         }
     };
@@ -658,11 +734,11 @@ pub fn AppShell() -> impl IntoView {
                     <Show when=move || !queued.get().is_empty()>
                         <div class="toolbar-right" id="queuedFiles">
                             <span role="status">{move || format!("{} ({})", strings.get().queued_files, format_localized_count(locale.get(), queued.get().len()))}</span>
-                            <button type="button" id="nextFile" class="btn btn-secondary" on:click=move |_| { remember_focus(); activate(0); }>
+                            <button type="button" id="nextFile" class="btn btn-secondary" on:click=move |ev| { remember_button(&ev); activate(0); }>
                                 {move || strings.get().next_file}
                             </button>
                             {move || queued.get().into_iter().enumerate().map(|(index, name)| view! {
-                                <button type="button" class="btn btn-ghost" on:click=move |_| { remember_focus(); activate(index); }><bdi>{name}</bdi></button>
+                                <button type="button" class="btn btn-ghost" on:click=move |ev| { remember_button(&ev); activate(index); }><bdi>{name}</bdi></button>
                             }).collect_view()}
                         </div>
                     </Show>
@@ -671,13 +747,13 @@ pub fn AppShell() -> impl IntoView {
                         <div class="recovery-banner" role="alert">
                             <div class="recovery-copy">
                                 <span class="recovery-title">{move || strings.get().recovery_title}</span>
-                                <span class="recovery-hint">{move || strings.get().recovery_hint}</span>
+                                <span class="recovery-hint">{move || if restart_failed.get() { strings.get().restart_failed } else { strings.get().recovery_hint }}</span>
                             </div>
                             <div class="toolbar-right">
-                                <button type="button" class="btn btn-primary" node_ref=restart_ref on:click=on_restart_recovery>
+                                <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=on_restart_recovery>
                                     {move || strings.get().recovery_restart}
                                 </button>
-                                <button type="button" class="btn btn-secondary" on:click=move |_| save_recovery()>
+                                <button type="button" class="btn btn-secondary" node_ref=recovery_save_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=move |_| save_recovery()>
                                     {move || strings.get().recovery_save}
                                 </button>
                             </div>
@@ -762,7 +838,7 @@ pub fn AppShell() -> impl IntoView {
                             spellcheck="false"
                             aria-label=move || strings.get().editor_label
                             readonly=move || !editable.get() || has_dirty_prompt.get()
-                            placeholder=move || if editable.get() { strings.get().placeholder } else { strings.get().read_only }
+                            placeholder=move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only }
                             prop:value=move || editor_text.get()
                             on:compositionstart=move |_| set_is_composing.set(true)
                             on:compositionend=on_composition_end

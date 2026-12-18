@@ -227,6 +227,10 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.editable && self.state.phase != Phase::Recovering
     }
 
+    pub fn restart_failed(&self) -> bool {
+        self.state.phase == Phase::Recovering && !self.restart_succeeded
+    }
+
     pub fn queued_len(&self) -> usize {
         self.queued_activations.len()
     }
@@ -242,6 +246,10 @@ impl<P: SessionPort> SessionSupervisor<P> {
     pub fn command_context(&self, is_composing: bool) -> CommandContext {
         CommandContext {
             has_document: self.active_source.is_some(),
+            can_export: self
+                .active_source
+                .as_ref()
+                .is_some_and(LocalSource::can_export),
             is_dirty: self.state.is_dirty(),
             is_saving: self.state.phase == Phase::Saving,
             is_recovering: self.state.phase == Phase::Recovering,
@@ -430,6 +438,19 @@ impl<P: SessionPort> SessionSupervisor<P> {
         }
     }
 
+    /// A textarea exposes CRLF and bare CR as LF, even after a cancelled IME preedit.
+    /// Compare in that representation without changing the bytes retained for export.
+    pub fn record_textarea_input(&mut self, value: String) -> Result<u32, WebErrorCode> {
+        if self.editable() && self.draft_bytes.contains(&b'\r') {
+            let draft =
+                std::str::from_utf8(&self.draft_bytes).map_err(|_| WebErrorCode::UnsafeExport)?;
+            if draft.replace("\r\n", "\n").replace('\r', "\n") == value {
+                return Ok(self.state.rev);
+            }
+        }
+        self.record_edit(value.into_bytes())
+    }
+
     /// Record a committed local edit in tab memory while keeping `original_bytes` immutable.
     pub fn record_edit(&mut self, new_draft: Vec<u8>) -> Result<u32, WebErrorCode> {
         if self.active_source.is_none() || self.state.phase == Phase::Recovering {
@@ -465,6 +486,9 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
         if self.in_flight_save.is_some() || self.pending_close || self.pending_replace.is_some() {
             return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Conflict));
+        }
+        if !source.can_export() {
+            return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::UnsafeExport));
         }
         let engine = source.engine;
         let format = source.format;
@@ -771,6 +795,44 @@ impl<P: SessionPort> SessionSupervisor<P> {
         Ok(bundle)
     }
 
+    /// Retry once per explicit request. A late acknowledgement from an earlier attempt
+    /// cannot release the new generation from recovery.
+    pub fn manual_restart(&mut self) -> Result<u32, WebErrorCode> {
+        if self.state.phase != Phase::Recovering
+            || self.pending_close
+            || self.pending_replace.is_some()
+        {
+            return Err(WebErrorCode::Conflict);
+        }
+        self.state.generation = self.state.generation.wrapping_add(1).max(1);
+        self.restart_worker()
+    }
+
+    fn restart_worker(&mut self) -> Result<u32, WebErrorCode> {
+        self.restart_succeeded = false;
+        let generation = self.state.generation;
+        let source = self.active_source.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let result = self
+            .port
+            .restart(generation, source, &self.draft_bytes)
+            .and_then(|ack| {
+                if ack == generation {
+                    Ok(ack)
+                } else {
+                    Err(WebErrorCode::Conflict)
+                }
+            });
+        self.restart_succeeded = result.is_ok();
+        if result.is_err() {
+            self.focus.set_active(FocusTarget::RecoverySaveButton);
+            self.announce(
+                LivePoliteness::Assertive,
+                LocaleStrings::load(self.state.locale).restart_failed,
+            );
+        }
+        result
+    }
+
     /// Complete recovery after the restarted worker verifies replayed edits.
     pub fn mark_session_recovered(&mut self, generation: u32) -> bool {
         if !self.restart_succeeded
@@ -839,13 +901,8 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.restart_succeeded = false;
         if self.automatic_restarts_in_episode == 0 {
             self.automatic_restarts_in_episode = 1;
-            let generation = self.state.generation;
-            let Some(source) = self.active_source.as_ref() else {
-                return;
-            };
-            match self.port.restart(generation, source, &self.draft_bytes) {
-                Ok(ack) => {
-                    self.restart_succeeded = ack == generation;
+            match self.restart_worker() {
+                Ok(_) => {
                     tracing::warn!(
                         name: "session.recover",
                         engine = engine.as_str(),
