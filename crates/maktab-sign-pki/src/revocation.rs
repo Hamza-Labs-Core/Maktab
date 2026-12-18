@@ -9,6 +9,7 @@
 
 use crate::asn1::{self, oid, tag, Tlv};
 use crate::path::{self, extension, key_usage, verify_signed, Certificate, SignatureAlgorithm};
+use crate::sha1;
 use crate::{
     PkiError, VerificationReason, VerificationStatus, MAX_CMS_CERTIFICATES, MAX_CRL_ENTRIES,
     MAX_REVOCATION_BYTES,
@@ -17,6 +18,7 @@ use maktab_crypto::sign::{sha256_slices, SignatureCheck};
 
 /// RFC 5280 CRLReason codes with special handling.
 pub const REASON_KEY_COMPROMISE: u8 = 1;
+pub const REASON_CA_COMPROMISE: u8 = 2;
 pub const REASON_CERTIFICATE_HOLD: u8 = 6;
 pub const REASON_REMOVE_FROM_CRL: u8 = 8;
 
@@ -28,7 +30,7 @@ pub struct RevocationPolicy {
     /// Status without a covering `nextUpdate` must be at most this old at the reference time.
     pub max_status_age_secs: u64,
     pub max_clock_skew_secs: u64,
-    /// Treat a key compromise effective after the proven time as invalidating.
+    /// Treat a key or CA compromise effective after the proven time as invalidating.
     pub key_compromise_invalidates_after_signing: bool,
     /// Require status evidence for TSA certificates. Otherwise the trust-list service
     /// status governs TSAs and only supplied evidence is evaluated.
@@ -130,13 +132,125 @@ fn entry_extensions(list: Tlv<'_>) -> Result<(Option<u8>, Option<u64>, bool), Pk
     Ok((reason, invalidity, unknown_critical))
 }
 
+/// What an OCSP response is judged against besides the certificate and its issuer.
+#[derive(Clone, Copy, Debug)]
+pub struct OcspContext<'a> {
+    /// Certificates that may hold a delegated responder.
+    pub pool: &'a [Certificate],
+    /// CRLs that may establish a delegated responder's own status.
+    pub crls: &'a [&'a [u8]],
+    pub policy: &'a RevocationPolicy,
+    pub now: u64,
+}
+
+/// RFC 6960 `KeyHash` of `cert`: SHA-1 of its subjectPublicKey value, as named by a
+/// `ResponderID.byKey`.
+pub fn key_hash(cert: &Certificate) -> [u8; 20] {
+    sha1::digest(cert.public_key())
+}
+
+/// RFC 6960 `ResponderID`.
+enum ResponderId<'a> {
+    /// `byName [1] Name`: the encoded subject of the signer.
+    Name(&'a [u8]),
+    /// `byKey [2] KeyHash`: SHA-1 of the signer's subjectPublicKey value.
+    KeyHash(&'a [u8]),
+}
+
+impl ResponderId<'_> {
+    /// True when this identifier names `signer`.
+    fn names(&self, signer: &Certificate) -> bool {
+        match self {
+            Self::Name(name) => *name == signer.subject(),
+            Self::KeyHash(hash) => *hash == key_hash(signer).as_slice(),
+        }
+    }
+}
+
+fn parse_responder_id(tlv: Tlv<'_>) -> Result<ResponderId<'_>, PkiError> {
+    let mut inner = tlv.reader();
+    let id = match tlv.tag {
+        0xa1 => ResponderId::Name(inner.read(tag::SEQUENCE)?.raw),
+        0xa2 => ResponderId::KeyHash(inner.read(tag::OCTET_STRING)?.value),
+        _ => return Err(unverifiable()),
+    };
+    inner.finish()?;
+    Ok(id)
+}
+
+/// True when `responseExtensions [1]` holds a critical extension other than the nonce.
+fn unknown_critical_response_extension(wrapper: Tlv<'_>) -> Result<bool, PkiError> {
+    let mut w = wrapper.reader();
+    let mut items = w.read(tag::SEQUENCE)?.reader();
+    w.finish()?;
+    let mut unknown_critical = false;
+    while !items.is_empty() {
+        let (id, critical, _) = extension(items.read(tag::SEQUENCE)?)?;
+        if critical && !id.is_oid(&oid::OCSP_NONCE) {
+            unknown_critical = true;
+        }
+    }
+    Ok(unknown_critical)
+}
+
+/// RFC 6960 section 4.2.2.2: a delegated responder is issued by the CA itself for OCSP
+/// signing and was valid when it produced the response.
+fn delegated_responder(responder: &Certificate, issuer: &Certificate, produced_at: u64) -> bool {
+    responder.verify_issued_by(issuer).is_valid()
+        && responder
+            .extended_key_usage()
+            .is_some_and(|eku| eku.contains(&oid::KP_OCSP_SIGNING))
+        && responder
+            .key_usage()
+            .is_none_or(|bits| bits & key_usage::DIGITAL_SIGNATURE != 0)
+        && !responder.has_unknown_critical_extension()
+        && responder.valid_at(produced_at)
+}
+
+/// A delegated responder without `id-pkix-ocsp-nocheck` must itself be shown unrevoked at
+/// `producedAt` by a CRL from the same CA. Only CRLs are consulted, so this never recurses.
+fn responder_status(
+    responder: &Certificate,
+    issuer: &Certificate,
+    produced_at: u64,
+    context: &OcspContext<'_>,
+) -> Result<(), PkiError> {
+    if responder.ocsp_no_check() {
+        return Ok(());
+    }
+    let mut evidence = Vec::new();
+    let mut failure = None;
+    for der in context.crls {
+        match crl_evidence(der, responder, issuer) {
+            Ok(Some(found)) => evidence.push(found),
+            Ok(None) => {}
+            Err(error) => failure = Some(error),
+        }
+    }
+    let check = decide(
+        &evidence,
+        failure,
+        context.policy,
+        Some(produced_at),
+        context.now,
+        responder.not_after().secs(),
+    );
+    match check.status {
+        VerificationStatus::Valid => Ok(()),
+        VerificationStatus::Invalid => Err(PkiError::invalid(
+            check.reason.unwrap_or(VerificationReason::Revoked),
+        )),
+        _ => Err(unverifiable()),
+    }
+}
+
 /// Read the status for `cert` from an `OCSPResponse` or `BasicOCSPResponse`.
 /// `Ok(None)` means the response says nothing about `cert`.
 pub fn ocsp_evidence(
     der: &[u8],
     cert: &Certificate,
     issuer: &Certificate,
-    pool: &[Certificate],
+    context: &OcspContext<'_>,
 ) -> Result<Option<StatusEvidence>, PkiError> {
     let top = bounded(der)?;
     let mut r = top.reader();
@@ -183,13 +297,13 @@ pub fn ocsp_evidence(
         // DER never encodes the DEFAULT v1 version.
         return Err(PkiError::invalid(VerificationReason::NotDer));
     }
-    let responder_id = d.read_any()?;
-    if !matches!(responder_id.tag, 0xa1 | 0xa2) {
-        return Err(unverifiable());
-    }
+    let responder_id = parse_responder_id(d.read_any()?)?;
     let produced_at = asn1::time(d.read(tag::GENERALIZED_TIME)?)?;
     let responses = d.read(tag::SEQUENCE)?;
-    d.read_optional(tag::explicit(1))?;
+    let unknown_critical = match d.read_optional(tag::explicit(1))? {
+        Some(wrapper) => unknown_critical_response_extension(wrapper)?,
+        None => false,
+    };
     d.finish()?;
 
     let mut found = None;
@@ -202,29 +316,41 @@ pub fn ocsp_evidence(
     let Some(evidence) = found else {
         return Ok(None);
     };
+    if unknown_critical {
+        return Err(unverifiable());
+    }
+    // `producedAt` dates the signature: it may not lie in the future, precede the status
+    // it signs, or come with a `nextUpdate` before `thisUpdate`.
+    let skew = context.policy.max_clock_skew_secs;
+    if produced_at > context.now.saturating_add(skew)
+        || produced_at.saturating_add(skew) < evidence.this_update
+        || evidence
+            .next_update
+            .is_some_and(|next| next < evidence.this_update)
+    {
+        return Err(unverifiable());
+    }
 
-    let authorized = match verify_signed(issuer, algorithm, tbs.raw, signature) {
-        SignatureCheck::Valid => true,
+    match verify_signed(issuer, algorithm, tbs.raw, signature) {
+        SignatureCheck::Valid if responder_id.names(issuer) => {}
+        SignatureCheck::Valid => return Err(unverifiable()),
         SignatureCheck::Unsupported => {
             return Err(PkiError::unsupported(
                 VerificationReason::UnsupportedAlgorithm,
             ))
         }
-        SignatureCheck::Invalid => responders.iter().chain(pool).any(|responder| {
-            responder.verify_issued_by(issuer).is_valid()
-                && responder
-                    .extended_key_usage()
-                    .is_some_and(|eku| eku.contains(&oid::KP_OCSP_SIGNING))
-                && responder
-                    .key_usage()
-                    .is_none_or(|bits| bits & key_usage::DIGITAL_SIGNATURE != 0)
-                && !responder.has_unknown_critical_extension()
-                && responder.valid_at(produced_at)
-                && verify_signed(responder, algorithm, tbs.raw, signature).is_valid()
-        }),
-    };
-    if !authorized {
-        return Err(unverifiable());
+        SignatureCheck::Invalid => {
+            let responder = responders
+                .iter()
+                .chain(context.pool)
+                .find(|responder| {
+                    responder_id.names(responder)
+                        && delegated_responder(responder, issuer, produced_at)
+                        && verify_signed(responder, algorithm, tbs.raw, signature).is_valid()
+                })
+                .ok_or_else(unverifiable)?;
+            responder_status(responder, issuer, produced_at, context)?;
+        }
     }
     Ok(Some(evidence))
 }
@@ -350,6 +476,9 @@ pub fn crl_evidence(
     let revoked = t.read_optional(tag::SEQUENCE)?;
     let extensions = t.read_optional(tag::explicit(0))?;
     t.finish()?;
+    if next_update.is_some_and(|next| next < this_update) {
+        return Err(unverifiable());
+    }
 
     if let Some(wrapper) = extensions {
         let mut w = wrapper.reader();
@@ -432,10 +561,16 @@ pub fn check_certificate(
     proven_time: Option<u64>,
     now: u64,
 ) -> RevocationCheck {
+    let context = OcspContext {
+        pool,
+        crls: &sources.crls,
+        policy,
+        now,
+    };
     let mut evidence = Vec::new();
     let mut failure: Option<PkiError> = None;
     for der in &sources.ocsps {
-        match ocsp_evidence(der, cert, issuer, pool) {
+        match ocsp_evidence(der, cert, issuer, &context) {
             Ok(Some(found)) => evidence.push(found),
             Ok(None) => {}
             Err(error) => failure = Some(error),
@@ -448,17 +583,30 @@ pub fn check_certificate(
             Err(error) => failure = Some(error),
         }
     }
-    decide(&evidence, failure, policy, proven_time, now)
+    decide(
+        &evidence,
+        failure,
+        policy,
+        proven_time,
+        now,
+        cert.not_after().secs(),
+    )
 }
 
-/// Combine verified evidence. Revocation entries are decisive; otherwise fresh `good`
-/// status covering the reference time is required.
+/// Combine verified evidence. Every revocation entry is weighed and the most severe verdict
+/// wins; otherwise `good` status covering the reference time is required.
+///
+/// With a proven time, status covers it only when issued at or after that time (ETSI EN
+/// 319 102-1 section 5.6.2.4) and no later than `cert_not_after`, since a CA may drop
+/// expired certificates from its CRLs. Without one, status must be current: its
+/// `nextUpdate` not passed and its `thisUpdate` within the maximum status age.
 pub fn decide(
     evidence: &[StatusEvidence],
     failure: Option<PkiError>,
     policy: &RevocationPolicy,
     proven_time: Option<u64>,
     now: u64,
+    cert_not_after: u64,
 ) -> RevocationCheck {
     let skew = policy.max_clock_skew_secs;
     let latest_acceptable = now.saturating_add(skew);
@@ -472,6 +620,7 @@ pub fn decide(
         reason,
         newest,
     };
+    let mut worst: Option<(VerificationStatus, VerificationReason)> = None;
     let mut revoked_later = false;
     for item in &evidence {
         let CertState::Revoked {
@@ -487,49 +636,51 @@ pub fn decide(
         }
         let effective = invalidity.map_or(at, |date| date.min(at));
         let on_hold = reason == Some(REASON_CERTIFICATE_HOLD);
-        match proven_time {
+        let compromise = matches!(reason, Some(REASON_KEY_COMPROMISE | REASON_CA_COMPROMISE));
+        let verdict = match proven_time {
             Some(proven) if effective > proven => {
-                if reason == Some(REASON_KEY_COMPROMISE)
-                    && policy.key_compromise_invalidates_after_signing
-                {
-                    return result(
-                        VerificationStatus::Invalid,
-                        Some(VerificationReason::Revoked),
-                    );
-                }
-                revoked_later = true;
-            }
-            Some(_) if on_hold => {
-                return result(
-                    VerificationStatus::Indeterminate,
-                    Some(VerificationReason::CertificateOnHold),
-                )
-            }
-            Some(_) => {
-                return result(
-                    VerificationStatus::Invalid,
-                    Some(VerificationReason::RevokedBeforeSigning),
-                )
-            }
-            None => {
-                let reason = if on_hold {
-                    VerificationReason::CertificateOnHold
+                if compromise && policy.key_compromise_invalidates_after_signing {
+                    (VerificationStatus::Invalid, VerificationReason::Revoked)
                 } else {
-                    VerificationReason::RevokedNoProof
-                };
-                return result(VerificationStatus::Indeterminate, Some(reason));
+                    revoked_later = true;
+                    continue;
+                }
             }
+            Some(_) if on_hold => (
+                VerificationStatus::Indeterminate,
+                VerificationReason::CertificateOnHold,
+            ),
+            Some(_) => (
+                VerificationStatus::Invalid,
+                VerificationReason::RevokedBeforeSigning,
+            ),
+            None if on_hold => (
+                VerificationStatus::Indeterminate,
+                VerificationReason::CertificateOnHold,
+            ),
+            None => (
+                VerificationStatus::Indeterminate,
+                VerificationReason::RevokedNoProof,
+            ),
+        };
+        if worst.is_none_or(|(status, _)| verdict.0.severity() > status.severity()) {
+            worst = Some(verdict);
         }
+    }
+    if let Some((status, reason)) = worst {
+        return result(status, Some(reason));
     }
     if revoked_later {
         // The issuer itself dates the revocation after the proven time.
         return result(VerificationStatus::Valid, None);
     }
-    let reference = proven_time.unwrap_or(now);
-    let covers = |e: &StatusEvidence| {
-        e.this_update.saturating_add(skew) >= reference
-            || (e.next_update.is_some_and(|next| next >= reference)
-                && e.this_update.saturating_add(policy.max_status_age_secs) >= reference)
+    let covers = |e: &StatusEvidence| match proven_time {
+        Some(proven) => e.this_update >= proven && e.this_update <= cert_not_after,
+        None => {
+            e.next_update
+                .is_none_or(|next| next.saturating_add(skew) >= now)
+                && e.this_update.saturating_add(policy.max_status_age_secs) >= now
+        }
     };
     if evidence
         .iter()

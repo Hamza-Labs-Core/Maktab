@@ -267,12 +267,33 @@ impl OcspSpec {
     }
 }
 
+/// Less common `ResponseData` shapes.
+#[derive(Clone, Debug, Default)]
+pub struct OcspExtras {
+    /// `producedAt`; `thisUpdate` when absent.
+    pub produced_at: Option<u64>,
+    /// Encoded `Extension`s for `responseExtensions [1]`.
+    pub response_extensions: Vec<Vec<u8>>,
+    /// Name the responder `byKey` (SHA-1 of its public key) instead of `byName`.
+    pub by_key: Option<Vec<u8>>,
+}
+
 /// `OCSPResponse` for `cert`, signed by `signer` (the CA itself or a delegated responder).
 pub fn ocsp(
     cert: &Issued,
     issuer: &Issued,
     signer: (&Key, Option<&Issued>),
     spec: OcspSpec,
+) -> Vec<u8> {
+    ocsp_with(cert, issuer, signer, spec, &OcspExtras::default())
+}
+
+pub fn ocsp_with(
+    cert: &Issued,
+    issuer: &Issued,
+    signer: (&Key, Option<&Issued>),
+    spec: OcspSpec,
+    extras: &OcspExtras,
 ) -> Vec<u8> {
     let (signer_key, responder) = signer;
     let cert_id = seq(vec![
@@ -312,11 +333,22 @@ pub fn ocsp(
         single.push(asn1::constructed(tag::explicit(1), &[&list]));
     }
     let responder_name = responder.map_or(issuer.cert.subject(), |r| r.cert.subject());
-    let tbs = seq(vec![
-        asn1::constructed(tag::explicit(1), &[responder_name]),
-        asn1::generalized_time(spec.this_update),
+    let responder_id = match &extras.by_key {
+        Some(hash) => asn1::constructed(tag::explicit(2), &[&asn1::octet_string(hash)]),
+        None => asn1::constructed(tag::explicit(1), &[responder_name]),
+    };
+    let mut tbs = vec![
+        responder_id,
+        asn1::generalized_time(extras.produced_at.unwrap_or(spec.this_update)),
         seq(vec![seq(single)]),
-    ]);
+    ];
+    if !extras.response_extensions.is_empty() {
+        tbs.push(asn1::constructed(
+            tag::explicit(1),
+            &[&seq(extras.response_extensions.clone())],
+        ));
+    }
+    let tbs = seq(tbs);
     let signature = signer_key.sign(&tbs);
     let mut basic = vec![
         tbs,
@@ -412,6 +444,8 @@ pub struct SignedDataParts<'a> {
     pub econtent_type: Oid,
     pub econtent: Option<Vec<u8>>,
     pub certs: Vec<Vec<u8>>,
+    /// CRLs carried in `SignedData.crls`.
+    pub crls: Vec<Vec<u8>>,
     pub sid: &'a Certificate,
     /// The universal `SET OF` (0x31) encoding of the signed attributes.
     pub signed_attrs: Vec<u8>,
@@ -458,6 +492,12 @@ pub fn signed_data(parts: &SignedDataParts<'_>) -> Vec<u8> {
             tag::explicit(0),
         ));
     }
+    if !parts.crls.is_empty() {
+        body.push(asn1::retag(
+            &asn1::set_of(parts.crls.clone()),
+            tag::explicit(1),
+        ));
+    }
     body.push(asn1::set_of(vec![seq(info)]));
     seq(vec![
         asn1::oid(&oid::SIGNED_DATA),
@@ -489,6 +529,8 @@ pub struct StampSpec {
     pub gen_time: u64,
     pub nonce: Option<Vec<u8>>,
     pub policy: Oid,
+    /// Encoded `Extension`s for `extensions [1]`.
+    pub extensions: Vec<Vec<u8>>,
 }
 
 pub fn tst_info(spec: &StampSpec) -> Vec<u8> {
@@ -504,6 +546,9 @@ pub fn tst_info(spec: &StampSpec) -> Vec<u8> {
     ];
     if let Some(nonce) = &spec.nonce {
         parts.push(asn1::unsigned_integer(nonce));
+    }
+    if !spec.extensions.is_empty() {
+        parts.push(asn1::retag(&seq(spec.extensions.clone()), tag::explicit(1)));
     }
     seq(parts)
 }
@@ -539,6 +584,7 @@ impl Tsa {
             econtent_type: oid::TST_INFO,
             econtent: Some(info),
             certs: vec![self.cert.der.clone()],
+            crls: Vec::new(),
             sid: &self.cert.cert,
             signed_attrs: attrs,
             signature,
@@ -554,6 +600,7 @@ impl Tsa {
             gen_time,
             nonce: None,
             policy: TSA_POLICY,
+            extensions: Vec::new(),
         })
     }
 }
@@ -697,6 +744,7 @@ impl Pki {
                 gen_time: at,
                 nonce: binding.nonce.clone(),
                 policy: TSA_POLICY,
+                extensions: Vec::new(),
             });
             let response = timestamp_response(0, Some(token));
             tsa::verify_response(&response, &binding, &self.trust, &[], UnixTime(at)).unwrap()

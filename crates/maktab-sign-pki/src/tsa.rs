@@ -125,6 +125,7 @@ pub struct TstInfo {
 /// Strictly parse a DER `TSTInfo`.
 pub fn parse_tst_info(der: &[u8]) -> Result<TstInfo, PkiError> {
     let invalid = PkiError::invalid(VerificationReason::TimestampInvalid);
+    asn1::validate_der(der)?;
     let tst = asn1::parse_single(der)?.expect(tag::SEQUENCE)?;
     let mut r = tst.reader();
     if asn1::small_uint(r.read(tag::INTEGER)?)? != 1 {
@@ -150,7 +151,18 @@ pub fn parse_tst_info(der: &[u8]) -> Result<TstInfo, PkiError> {
         .transpose()?
         .map(<[u8]>::to_vec);
     r.read_optional(tag::explicit(0))?;
-    r.read_optional(tag::explicit(1))?;
+    // `extensions [1] IMPLICIT Extensions`: none is understood, so none may be critical.
+    if let Some(extensions) = r.read_optional(tag::explicit(1))? {
+        let mut items = extensions.reader();
+        while !items.is_empty() {
+            let (_, critical, _) = path::extension(items.read(tag::SEQUENCE)?)?;
+            if critical {
+                return Err(PkiError::invalid(
+                    VerificationReason::UnknownCriticalExtension,
+                ));
+            }
+        }
+    }
     r.finish()?;
     Ok(TstInfo {
         policy,
@@ -252,7 +264,13 @@ fn verify_inner(
         ));
     }
     if let Some(expected) = &binding.nonce {
-        if info.nonce.as_ref() != Some(expected) {
+        // Compare canonical INTEGER encodings: the request encodes the nonce as an
+        // unsigned magnitude, so a high first octet gains a leading zero on the wire.
+        let echoed = info
+            .nonce
+            .as_deref()
+            .map(|actual| asn1::encode(tag::INTEGER, actual));
+        if echoed != Some(asn1::unsigned_integer(expected)) {
             return Err(PkiError::invalid(
                 VerificationReason::TimestampNonceMismatch,
             ));

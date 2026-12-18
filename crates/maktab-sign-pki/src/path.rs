@@ -7,6 +7,7 @@
 //! independently, at the best proven historical time.
 
 use crate::asn1::{self, oid, tag, Tlv};
+use crate::tsa::MAX_TSA_CLOCK_SKEW_SECS;
 use crate::{
     PkiError, UnixTime, VerificationReason, VerificationStatus, MAX_CERT_BYTES, MAX_PATH_DEPTH,
     MAX_TRUST_ANCHORS,
@@ -76,9 +77,30 @@ pub struct ExtendedKeyUsage {
     pub purposes: Vec<Vec<u8>>,
 }
 
+/// Extended key usages that authorize document signing: IETF document signing (RFC 9336),
+/// S/MIME email protection and Adobe Authentic Documents.
+const SIGNING_PURPOSES: [const_oid::ObjectIdentifier; 3] = [
+    oid::KP_DOCUMENT_SIGNING,
+    oid::KP_EMAIL_PROTECTION,
+    oid::ADOBE_AUTHENTIC_DOCUMENTS,
+];
+
 impl ExtendedKeyUsage {
     pub fn contains(&self, purpose: &const_oid::ObjectIdentifier) -> bool {
         self.purposes.iter().any(|p| p == purpose.as_bytes())
+    }
+
+    /// True when this extension authorizes `purpose`, directly or through
+    /// `anyExtendedKeyUsage`.
+    pub fn allows(&self, purpose: Purpose) -> bool {
+        if self.contains(&oid::ANY_EXTENDED_KEY_USAGE) {
+            return true;
+        }
+        match purpose {
+            Purpose::Signing => SIGNING_PURPOSES.iter().any(|p| self.contains(p)),
+            Purpose::Timestamping => self.contains(&oid::KP_TIME_STAMPING),
+            Purpose::OcspSigning => self.contains(&oid::KP_OCSP_SIGNING),
+        }
     }
 }
 
@@ -603,6 +625,15 @@ fn end_entity_checks(leaf: &Certificate, purpose: Purpose) -> Result<(), PkiErro
             if leaf.key_usage.is_none_or(|bits| bits & signing_usage == 0) {
                 return Err(PkiError::invalid(VerificationReason::KeyUsage));
             }
+            // An EKU, when present, must name a document signing purpose: OCSP, TLS and
+            // timestamping keys are not signer keys.
+            if leaf
+                .extended_key_usage
+                .as_ref()
+                .is_some_and(|eku| !eku.allows(Purpose::Signing))
+            {
+                return Err(PkiError::invalid(VerificationReason::ExtendedKeyUsage));
+            }
         }
         Purpose::Timestamping => {
             // RFC 3161 section 2.3: exactly one purpose, id-kp-timeStamping, critical.
@@ -633,11 +664,19 @@ fn end_entity_checks(leaf: &Certificate, purpose: Purpose) -> Result<(), PkiErro
     Ok(())
 }
 
-fn ca_checks(ca: &Certificate, below: usize) -> Result<(), PkiError> {
+fn ca_checks(ca: &Certificate, below: usize, purpose: Purpose) -> Result<(), PkiError> {
     if ca.unknown_critical {
         return Err(PkiError::invalid(
             VerificationReason::UnknownCriticalExtension,
         ));
+    }
+    // A CA restricted by an EKU constrains every certificate below it.
+    if ca
+        .extended_key_usage
+        .as_ref()
+        .is_some_and(|eku| !eku.allows(purpose))
+    {
+        return Err(PkiError::invalid(VerificationReason::ExtendedKeyUsage));
     }
     match ca.basic_constraints {
         Some(BasicConstraints { ca: true, path_len }) => {
@@ -653,12 +692,32 @@ fn ca_checks(ca: &Certificate, below: usize) -> Result<(), PkiError> {
     Ok(())
 }
 
+/// A completed path must be valid at `at`, when a time is required.
+fn complete(chain: &[Certificate], at: Option<u64>) -> Result<(), PkiError> {
+    match at {
+        Some(at) => validity_at(chain, at).map_err(PkiError::indeterminate),
+        None => Ok(()),
+    }
+}
+
+/// Keep the more specific of two failures.
+fn worse(best: PkiError, error: PkiError) -> PkiError {
+    if error.severity_rank() > best.severity_rank() {
+        error
+    } else {
+        best
+    }
+}
+
 /// Depth-first search for issuers up to a trust anchor. Returns issuers, nearest first.
+/// With `at`, a completed path whose certificates are not all valid at `at` is abandoned
+/// and the search backtracks, so a renewed issuer is found next to an expired one.
 fn build(
     current: &Certificate,
     pool: &[Certificate],
     trust: &TrustSnapshot,
     purpose: Purpose,
+    at: Option<u64>,
     chain: &mut Vec<Certificate>,
 ) -> Result<(), PkiError> {
     if chain.len() >= MAX_PATH_DEPTH {
@@ -668,10 +727,16 @@ fn build(
     let mut best = PkiError::indeterminate(VerificationReason::NoTrustedPath);
     for anchor in trust.issuing_anchors(current, purpose) {
         match current.verify_issued_by(anchor) {
-            SignatureCheck::Valid => match ca_checks(anchor, below) {
+            SignatureCheck::Valid => match ca_checks(anchor, below, purpose) {
                 Ok(()) => {
                     chain.push(anchor.clone());
-                    return Ok(());
+                    match complete(chain, at) {
+                        Ok(()) => return Ok(()),
+                        Err(error) => {
+                            chain.pop();
+                            best = worse(best, error);
+                        }
+                    }
                 }
                 Err(error) => best = error,
             },
@@ -693,25 +758,38 @@ fn build(
             }
             SignatureCheck::Invalid => continue,
         }
-        if let Err(error) = ca_checks(candidate, below) {
+        if let Err(error) = ca_checks(candidate, below, purpose) {
             best = error;
             continue;
         }
         chain.push(candidate.clone());
-        if trust.anchor_for(candidate, purpose).is_some() {
-            return Ok(());
-        }
-        match build(candidate, pool, trust, purpose, chain) {
+        let found = if trust.anchor_for(candidate, purpose).is_some() {
+            complete(chain, at)
+        } else {
+            build(candidate, pool, trust, purpose, at, chain)
+        };
+        match found {
             Ok(()) => return Ok(()),
             Err(error) => {
-                if error.severity_rank() > best.severity_rank() {
-                    best = error;
-                }
+                best = worse(best, error);
                 chain.pop();
             }
         }
     }
     Err(best)
+}
+
+/// A path from `leaf` to an anchor, valid at `at` when given.
+fn find_path(
+    leaf: &Certificate,
+    pool: &[Certificate],
+    trust: &TrustSnapshot,
+    purpose: Purpose,
+    at: Option<u64>,
+) -> Result<Vec<Certificate>, PkiError> {
+    let mut chain = vec![leaf.clone()];
+    build(leaf, pool, trust, purpose, at, &mut chain)?;
+    Ok(chain)
 }
 
 impl PkiError {
@@ -758,6 +836,22 @@ pub fn validate_path(
     check
 }
 
+/// Status of the best path at `at`: valid when some path is valid then, otherwise the
+/// validity failure of `fallback`.
+fn status_at(
+    found: bool,
+    fallback: &[Certificate],
+    at: u64,
+) -> (VerificationStatus, Option<VerificationReason>) {
+    if found {
+        return (VerificationStatus::Valid, None);
+    }
+    match validity_at(fallback, at) {
+        Ok(()) => (VerificationStatus::Valid, None),
+        Err(reason) => (VerificationStatus::Indeterminate, Some(reason)),
+    }
+}
+
 fn validate_inner(
     leaf: &Certificate,
     pool: &[Certificate],
@@ -769,35 +863,36 @@ fn validate_inner(
     if let Err(error) = end_entity_checks(leaf, purpose) {
         return PathCheck::failed(error);
     }
-    let mut chain = vec![leaf.clone()];
-    if let Err(error) = build(leaf, pool, trust, purpose, &mut chain) {
-        return PathCheck::failed(error);
+    // An expired or not yet issued snapshot supports neither current nor historical trust.
+    if !trust.is_current(now) {
+        return PathCheck::failed(PkiError::indeterminate(
+            VerificationReason::TrustSnapshotExpired,
+        ));
     }
-    let (current, current_reason) = if !trust.is_current(now) {
-        (
+    let any = match find_path(leaf, pool, trust, purpose, None) {
+        Ok(chain) => chain,
+        Err(error) => return PathCheck::failed(error),
+    };
+    let current_chain = find_path(leaf, pool, trust, purpose, Some(now)).ok();
+    let (current, current_reason) = status_at(current_chain.is_some(), &any, now);
+    // A TSA clock slightly ahead of ours still proves existence no later than `now`.
+    let historical_at = proven_time
+        .filter(|&at| at <= now.saturating_add(MAX_TSA_CLOCK_SKEW_SECS))
+        .map(|at| at.min(now));
+    let (historical_chain, historical, historical_reason) = match historical_at {
+        None => (
+            None,
             VerificationStatus::Indeterminate,
-            Some(VerificationReason::TrustSnapshotExpired),
-        )
-    } else {
-        match validity_at(&chain, now) {
-            Ok(()) => (VerificationStatus::Valid, None),
-            Err(reason) => (VerificationStatus::Indeterminate, Some(reason)),
+            Some(VerificationReason::NoTrustedTime),
+        ),
+        Some(at) => {
+            let found = find_path(leaf, pool, trust, purpose, Some(at)).ok();
+            let (status, reason) = status_at(found.is_some(), &any, at);
+            (found, status, reason)
         }
     };
-    let (historical, historical_reason) = match proven_time {
-        None => (
-            VerificationStatus::Indeterminate,
-            Some(VerificationReason::NoTrustedTime),
-        ),
-        Some(at) if at > now => (
-            VerificationStatus::Indeterminate,
-            Some(VerificationReason::NoTrustedTime),
-        ),
-        Some(at) => match validity_at(&chain, at) {
-            Ok(()) => (VerificationStatus::Valid, None),
-            Err(reason) => (VerificationStatus::Indeterminate, Some(reason)),
-        },
-    };
+    // Revocation is judged along the path that was valid at the proven time.
+    let chain = historical_chain.or(current_chain).unwrap_or(any);
     PathCheck {
         chain,
         current,

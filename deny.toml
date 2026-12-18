@@ -21,7 +21,7 @@ private = { ignore = true }
 # Maktab Sign verifies ECDSA P-256 only and reports RSA as Unsupported; it must never
 # link a vulnerable RSA implementation.
 deny = [
-    { crate = "rsa@<0.10", reason = "RUSTSEC-2023-0071: Marvin attack timing side channel" },
+    { crate = "rsa:<0.10", reason = "RUSTSEC-2023-0071: Marvin attack timing side channel" },
 ]
 
 [sources]

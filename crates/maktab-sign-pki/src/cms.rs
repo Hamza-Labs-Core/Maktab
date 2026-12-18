@@ -59,10 +59,22 @@ impl SignerId {
     }
 }
 
+/// RFC 5035 `IssuerSerial` of an `ESSCertIDv2`: the issuer `directoryName` and serial.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EssIssuerSerial {
+    /// Encoded issuer Name. Never log this.
+    pub issuer: Vec<u8>,
+    /// INTEGER content octets of the serial number. Never log this.
+    pub serial: Vec<u8>,
+}
+
 /// ESS binding between the signed attributes and the signer certificate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EssBinding {
-    Sha256([u8; 32]),
+    Sha256 {
+        hash: [u8; 32],
+        issuer_serial: Option<EssIssuerSerial>,
+    },
     /// Only SHA-1 `signingCertificate` or another hash: never accepted.
     Unsupported,
     Missing,
@@ -307,13 +319,35 @@ fn ess_v2(value: Tlv<'_>) -> Result<EssBinding, PkiError> {
         _ => true,
     };
     let hash = f.read(tag::OCTET_STRING)?.value;
-    f.read_optional(tag::SEQUENCE)?;
+    let issuer_serial = f
+        .read_optional(tag::SEQUENCE)?
+        .map(|tlv| ess_issuer_serial(tlv).map_err(|_| malformed()))
+        .transpose()?;
     f.finish()?;
     if !sha256 {
         return Ok(EssBinding::Unsupported);
     }
     let hash: [u8; 32] = hash.try_into().map_err(|_| malformed())?;
-    Ok(EssBinding::Sha256(hash))
+    Ok(EssBinding::Sha256 {
+        hash,
+        issuer_serial,
+    })
+}
+
+/// `IssuerSerial ::= SEQUENCE { issuer GeneralNames, serialNumber CertificateSerialNumber }`
+/// with exactly one `directoryName [4]` naming the issuer.
+fn ess_issuer_serial(tlv: Tlv<'_>) -> asn1::Asn1Result<EssIssuerSerial> {
+    let mut r = tlv.reader();
+    let names = r.read(tag::SEQUENCE)?;
+    let serial = asn1::integer_bytes(r.read(tag::INTEGER)?)?.to_vec();
+    r.finish()?;
+    let mut n = names.reader();
+    let directory_name = n.read(tag::explicit(4))?;
+    n.finish()?;
+    let mut d = directory_name.reader();
+    let issuer = d.read(tag::SEQUENCE)?.raw.to_vec();
+    d.finish()?;
+    Ok(EssIssuerSerial { issuer, serial })
 }
 
 /// Verify the single signer of `view` over `content_digest`.
@@ -345,12 +379,20 @@ pub fn verify_signer(
     if cert.key_algorithm() != PublicKeyAlgorithm::EcdsaP256Sha256 {
         return Err(unsupported);
     }
-    match signer.ess {
-        EssBinding::Sha256(hash) if hash == cert.digest().0 => {}
-        EssBinding::Sha256(_) => {
-            return Err(PkiError::invalid(
-                VerificationReason::SigningCertificateMismatch,
-            ))
+    match &signer.ess {
+        EssBinding::Sha256 {
+            hash,
+            issuer_serial,
+        } => {
+            // When present, the issuer and serial must name the same certificate.
+            let named_elsewhere = issuer_serial
+                .as_ref()
+                .is_some_and(|id| id.issuer != cert.issuer() || id.serial != cert.serial());
+            if *hash != cert.digest().0 || named_elsewhere {
+                return Err(PkiError::invalid(
+                    VerificationReason::SigningCertificateMismatch,
+                ));
+            }
         }
         EssBinding::Unsupported => return Err(unsupported),
         EssBinding::Missing => {

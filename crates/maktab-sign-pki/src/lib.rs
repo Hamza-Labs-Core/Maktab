@@ -27,6 +27,7 @@ pub mod cms;
 pub mod dss;
 pub mod path;
 pub mod revocation;
+mod sha1;
 pub mod tsa;
 pub mod verify;
 

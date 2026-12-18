@@ -7,7 +7,7 @@
 
 use crate::path::{self, Certificate};
 use crate::{
-    PkiError, VerificationReason, MAX_CERT_BYTES, MAX_DSS_BYTES, MAX_DSS_ITEMS,
+    PkiError, VerificationReason, MAX_CERT_BYTES, MAX_CMS_BYTES, MAX_DSS_BYTES, MAX_DSS_ITEMS,
     MAX_REVOCATION_BYTES,
 };
 use core::fmt;
@@ -84,7 +84,12 @@ pub struct MergeSummary {
     pub duplicates: usize,
 }
 
-/// Append-only, deduplicated, bounded validation material.
+fn limit() -> PkiError {
+    PkiError::indeterminate(VerificationReason::EvidenceLimit)
+}
+
+/// Append-only, deduplicated, bounded validation material. VRI `TU` and `TS` bytes count
+/// toward the byte bound.
 #[derive(Clone, Debug, Default)]
 pub struct DssStore {
     certs: Vec<Vec<u8>>,
@@ -142,9 +147,8 @@ impl DssStore {
         der: &[u8],
         summary: &mut MergeSummary,
     ) -> Result<(), PkiError> {
-        let limit = PkiError::indeterminate(VerificationReason::EvidenceLimit);
         if der.is_empty() || der.len() > kind.max_bytes() {
-            return Err(limit);
+            return Err(limit());
         }
         let digest = sha256_slices(&[der]);
         if self.seen.contains(&(kind, digest)) {
@@ -157,7 +161,7 @@ impl DssStore {
             crate::asn1::validate_der(der)?;
         }
         if self.len() >= MAX_DSS_ITEMS || self.bytes + der.len() > MAX_DSS_BYTES {
-            return Err(limit);
+            return Err(limit());
         }
         self.seen.insert((kind, digest));
         self.bytes += der.len();
@@ -186,18 +190,15 @@ impl DssStore {
             self.insert(EvidenceKind::Crl, der, summary)?;
         }
         for (key, vri) in &evidence.vri {
-            if self.vri.contains_key(key) {
-                summary.duplicates += 1;
-                continue;
-            }
             let valid_key = key.len() == 40
                 && key
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b));
-            if !valid_key || self.len() >= MAX_DSS_ITEMS {
-                return Err(PkiError::indeterminate(VerificationReason::EvidenceLimit));
+            if !valid_key {
+                return Err(limit());
             }
-            // VRI material also lands in the shared pools so it can be found offline.
+            // VRI material also lands in the shared pools so it can be found offline, even
+            // when the entry itself is already known.
             for der in &vri.certs {
                 self.insert(EvidenceKind::Certificate, der, summary)?;
             }
@@ -207,6 +208,19 @@ impl DssStore {
             for der in &vri.crls {
                 self.insert(EvidenceKind::Crl, der, summary)?;
             }
+            if self.vri.contains_key(key) {
+                summary.duplicates += 1;
+                continue;
+            }
+            let tu = vri.tu.as_ref().map_or(0, Vec::len);
+            let ts = vri.ts.as_ref().map_or(0, Vec::len);
+            if ts > MAX_CMS_BYTES
+                || self.len() >= MAX_DSS_ITEMS
+                || self.bytes + tu + ts > MAX_DSS_BYTES
+            {
+                return Err(limit());
+            }
+            self.bytes += tu + ts;
             self.vri.insert(key.clone(), Arc::clone(vri));
             summary.vri += 1;
         }

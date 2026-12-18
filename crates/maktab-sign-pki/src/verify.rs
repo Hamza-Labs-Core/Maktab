@@ -8,19 +8,22 @@
 //! * B-T: plus a valid RFC 3161 signature timestamp over the signature value whose TSA is
 //!   trusted at `genTime` and is still relied upon now (valid, or re-stamped).
 //! * B-LT: plus valid revocation status for the whole signer chain found in the DSS alone.
-//! * B-LTA: plus a valid `/DocTimeStamp` in a later revision that covers the DSS.
+//! * B-LTA: plus a valid `/DocTimeStamp` in a later revision whose own signed DSS
+//!   independently proves the status of the whole signer chain.
+//!
+//! Every timestamp, signature or document, counts only while its TSA chain is unrevoked.
 //!
 //! Incomplete or unverifiable evidence lowers the result; it is never elevated.
 
 use crate::asn1::oid;
 use crate::cms;
 use crate::dss::Streams;
-use crate::path::{self, Purpose, TrustSnapshot};
+use crate::path::{self, Certificate, Purpose, TrustSnapshot};
 use crate::revocation::{self, RevocationCheck, RevocationPolicy, RevocationSources};
 use crate::tsa::{self, TimestampBinding, VerifiedToken};
 use crate::{
-    CryptoCheckOutcome, EvidenceVerifier, PadesProfile, PkiError, SignatureKind, SignedSlices,
-    TrustPolicy, UnixTime, VerificationReason, VerificationStatus,
+    CryptoCheckOutcome, DssEvidence, EvidenceVerifier, PadesProfile, PkiError, SignatureKind,
+    SignedSlices, TrustPolicy, UnixTime, VerificationReason, VerificationStatus,
 };
 use const_oid::ObjectIdentifier;
 use maktab_crypto::sign::sha256_slices;
@@ -50,19 +53,20 @@ impl VerifierConfig {
     }
 }
 
-/// A document timestamp that verified.
+/// A document timestamp that verified and whose TSA chain is not revoked.
 #[derive(Clone, Copy, Debug)]
-struct Stamp {
+struct Stamp<'a> {
     revision: usize,
     gen_time: u64,
     not_after: u64,
     current_valid: bool,
-    covers_dss: bool,
+    /// The DSS inside the revision this timestamp covers.
+    signed_dss: Option<&'a DssEvidence>,
 }
 
 /// Archive chain: each stamp is relied upon now when its TSA is valid now, or when a later
 /// relied-upon stamp was applied while this stamp's TSA chain was still valid.
-fn protection(stamps: &[Stamp]) -> Vec<bool> {
+fn protection(stamps: &[Stamp<'_>]) -> Vec<bool> {
     let mut order: Vec<usize> = (0..stamps.len()).collect();
     order.sort_by_key(|&index| std::cmp::Reverse(stamps[index].revision));
     let mut protected = vec![false; stamps.len()];
@@ -85,7 +89,7 @@ fn later_protects(
     revision: usize,
     gen_time: u64,
     not_after: u64,
-    stamps: &[Stamp],
+    stamps: &[Stamp<'_>],
     protected: &[bool],
 ) -> bool {
     stamps.iter().zip(protected).any(|(later, &relied)| {
@@ -128,13 +132,20 @@ impl PadesVerifier {
             }
             let result = self.verify_doc_timestamp(item);
             if let Ok(token) = &result {
-                stamps.push(Stamp {
-                    revision: item.revision_index,
-                    gen_time: token.gen_time().secs(),
-                    not_after: token.tsa_not_after().secs(),
-                    current_valid: token.tsa_current().is_valid(),
-                    covers_dss: item.signed_dss.is_some(),
-                });
+                // A revoked TSA cannot extend the archive chain.
+                if self
+                    .tsa_revocation(token, &Self::streams(item))
+                    .status
+                    .is_valid()
+                {
+                    stamps.push(Stamp {
+                        revision: item.revision_index,
+                        gen_time: token.gen_time().secs(),
+                        not_after: token.tsa_not_after().secs(),
+                        current_valid: token.tsa_current().is_valid(),
+                        signed_dss: item.signed_dss,
+                    });
+                }
             }
             doc_results[index] = Some(result);
         }
@@ -228,7 +239,7 @@ impl PadesVerifier {
         &self,
         item: &SignedSlices<'_>,
         result: Result<VerifiedToken, PkiError>,
-        stamps: &[Stamp],
+        stamps: &[Stamp<'_>],
         protected: &[bool],
     ) -> (CryptoCheckOutcome, Option<u64>) {
         let policy = self.config.trust_policy;
@@ -266,7 +277,7 @@ impl PadesVerifier {
         outcome.historical_trust = historical.0;
         outcome.revocation = revocation.status;
         outcome.proven_time = Some(token.gen_time());
-        outcome.profile = if relied {
+        outcome.profile = if relied && revocation.status.is_valid() {
             PadesProfile::BLTA
         } else {
             PadesProfile::Unknown
@@ -286,13 +297,16 @@ impl PadesVerifier {
         (outcome, revocation.newest)
     }
 
-    /// Trusted time from signature timestamps: the earliest relied-upon `genTime`.
+    /// Trusted time from signature timestamps: the earliest relied-upon `genTime` of a
+    /// token whose TSA chain is unrevoked. A TSA clock up to
+    /// [`tsa::MAX_TSA_CLOCK_SKEW_SECS`] ahead proves existence no later than `now`.
     fn signature_time(
         &self,
         item: &SignedSlices<'_>,
         view: &cms::SignedDataView,
-        pool: &[path::Certificate],
-        stamps: &[Stamp],
+        pool: &[Certificate],
+        streams: &Streams<'_>,
+        stamps: &[Stamp<'_>],
         protected: &[bool],
     ) -> (VerificationStatus, Option<VerificationReason>, Option<u64>) {
         let tokens = &view.signer.timestamp_tokens;
@@ -310,7 +324,20 @@ impl PadesVerifier {
         for token in tokens {
             match tsa::verify_token(token, &binding, &self.config.trust, pool, self.config.now) {
                 Ok(verified) => {
-                    let gen_time = verified.gen_time().secs();
+                    let revocation = self.tsa_revocation(&verified, streams);
+                    if !revocation.status.is_valid() {
+                        let error = PkiError {
+                            status: revocation.status,
+                            reason: revocation
+                                .reason
+                                .unwrap_or(VerificationReason::TimestampUntrusted),
+                        };
+                        if error.status.severity() >= failure.status.severity() {
+                            failure = error;
+                        }
+                        continue;
+                    }
+                    let gen_time = verified.gen_time().secs().min(self.config.now.secs());
                     let relied = verified.tsa_current().is_valid()
                         || later_protects(
                             item.revision_index,
@@ -336,10 +363,38 @@ impl PadesVerifier {
         }
     }
 
+    /// True when `dss` alone, as covered by a document timestamp, proves the status of every
+    /// certificate of `chain` at `proven`.
+    fn archived_status(
+        &self,
+        dss: &DssEvidence,
+        chain: &[Certificate],
+        proven: Option<u64>,
+    ) -> bool {
+        let mut streams = Streams::default();
+        streams.add(dss);
+        let pool = path::parse_pool(streams.certs.iter().copied());
+        let sources = RevocationSources {
+            ocsps: streams.ocsps,
+            crls: streams.crls,
+        };
+        !sources.is_empty()
+            && revocation::check_chain(
+                chain,
+                &sources,
+                &pool,
+                &self.config.revocation,
+                proven,
+                self.config.now.secs(),
+            )
+            .status
+            .is_valid()
+    }
+
     fn signature_outcome(
         &self,
         item: &SignedSlices<'_>,
-        stamps: &[Stamp],
+        stamps: &[Stamp<'_>],
         protected: &[bool],
     ) -> (CryptoCheckOutcome, Option<u64>) {
         let config = &self.config;
@@ -373,7 +428,7 @@ impl PadesVerifier {
         };
 
         let (trusted_time, time_reason, proven) =
-            self.signature_time(item, &view, &pool, stamps, protected);
+            self.signature_time(item, &view, &pool, &streams, stamps, protected);
         let path =
             path::validate_path(&signer, &pool, &config.trust, Purpose::Signing, now, proven);
 
@@ -391,6 +446,13 @@ impl PadesVerifier {
                 false,
             )
         } else {
+            // CRLs embedded in the CMS always count: a revocation there is never hidden
+            // by good status in the DSS.
+            let mut all = dss_sources.clone();
+            all.crls.extend(view.crls.iter().map(Vec::as_slice));
+            let combined =
+                revocation::check_chain(&path.chain, &all, &pool, &config.revocation, proven, now);
+            // B-LT additionally needs the DSS alone to prove the status.
             let offline = revocation::check_chain(
                 &path.chain,
                 &dss_sources,
@@ -399,21 +461,9 @@ impl PadesVerifier {
                 proven,
                 now,
             );
-            if offline.status.is_valid() {
-                (offline, !dss_sources.is_empty())
-            } else {
-                let mut all = dss_sources.clone();
-                all.crls.extend(view.crls.iter().map(Vec::as_slice));
-                let combined = revocation::check_chain(
-                    &path.chain,
-                    &all,
-                    &pool,
-                    &config.revocation,
-                    proven,
-                    now,
-                );
-                (combined, false)
-            }
+            let long_term =
+                combined.status.is_valid() && offline.status.is_valid() && !dss_sources.is_empty();
+            (combined, long_term)
         };
 
         let baseline = !view.signer.signing_time;
@@ -421,7 +471,11 @@ impl PadesVerifier {
         let lt = timed && long_term && revocation.status.is_valid();
         let lta = lt
             && stamps.iter().zip(protected).any(|(stamp, &relied)| {
-                relied && stamp.covers_dss && stamp.revision > item.revision_index
+                relied
+                    && stamp.revision > item.revision_index
+                    && stamp
+                        .signed_dss
+                        .is_some_and(|dss| self.archived_status(dss, &path.chain, proven))
             });
         let profile = match (baseline, timed, lt, lta) {
             (false, ..) => PadesProfile::Unknown,
@@ -487,8 +541,16 @@ pub fn revision_report(
     changes: LaterChanges,
     covers_whole_document: bool,
 ) -> RevisionReport {
+    // A structure that was not checked is not a structural failure.
+    let structure_failure = match structure {
+        VerificationStatus::NotChecked => VerificationStatus::Valid,
+        other => other,
+    };
     let reason = first_reason(&[
-        (structure, Some(VerificationReason::StructureInvalid)),
+        (
+            structure_failure,
+            Some(VerificationReason::StructureInvalid),
+        ),
         (
             changes.status(),
             Some(if changes == LaterChanges::Disallowed {

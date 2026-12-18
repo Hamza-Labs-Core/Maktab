@@ -13,16 +13,19 @@ use maktab_protocol::sign::{LaterChanges, SignatureReport};
 use maktab_sign_pki::asn1::{self, oid, tag};
 use maktab_sign_pki::cms::{self as pades_cms, parse_envelope, verify_signer};
 use maktab_sign_pki::dss::EvidenceKind;
-use maktab_sign_pki::path::{validate_path, Purpose};
-use maktab_sign_pki::revocation::RevocationPolicy;
+use maktab_sign_pki::path::{validate_path, PathCheck, Purpose};
+use maktab_sign_pki::revocation::{
+    self, decide, key_hash, ocsp_evidence, CertState, OcspContext, RevocationPolicy, StatusEvidence,
+};
 use maktab_sign_pki::tsa::{self, TimestampBinding};
 use maktab_sign_pki::verify::revision_report;
 use maktab_sign_pki::{
-    CmsCodec, CryptoCheckOutcome, DssEvidence, DssStore, EvidenceVerifier, PadesCodec,
+    Certificate, CmsCodec, CryptoCheckOutcome, DssEvidence, DssStore, EvidenceVerifier, PadesCodec,
     PadesProfile, PadesVerifier, PkiError, RemoteProof, SignatureKind, TrustPolicy, TrustSnapshot,
-    UnixTime, VerificationReason, VerificationStatus, VerifierConfig, MAX_CERT_BYTES,
+    UnixTime, VerificationReason, VerificationStatus, VerifierConfig, VriEvidence, MAX_CERT_BYTES,
     MAX_CMS_BYTES, MAX_DSS_ITEMS,
 };
+use std::sync::Arc;
 use support::*;
 
 use VerificationReason as R;
@@ -50,6 +53,7 @@ fn raw_pades(pki: &Pki, signed_attrs: Vec<u8>, signature: Vec<u8>) -> Vec<u8> {
         econtent_type: oid::DATA,
         econtent: None,
         certs: vec![pki.leaf.der.clone(), pki.inter.der.clone()],
+        crls: Vec::new(),
         sid: &pki.leaf.cert,
         signed_attrs,
         signature,
@@ -495,7 +499,7 @@ fn anchors_are_bound_to_their_purpose_and_snapshot_signature() {
     assert_eq!(snapshot.version(), 7);
     assert_eq!(snapshot.policy_version(), 3);
 
-    // An expired snapshot cannot support current trust.
+    // An expired snapshot supports neither current nor historical trust.
     let late = validate_path(
         &pki.leaf.cert,
         &[pki.inter.cert.clone()],
@@ -506,7 +510,8 @@ fn anchors_are_bound_to_their_purpose_and_snapshot_signature() {
     );
     assert_eq!(late.current, Indeterminate);
     assert_eq!(late.current_reason, Some(R::TrustSnapshotExpired));
-    assert_eq!(late.historical, Valid);
+    assert_eq!(late.historical, Indeterminate);
+    assert_eq!(late.historical_reason, Some(R::TrustSnapshotExpired));
 }
 
 #[test]
@@ -628,6 +633,7 @@ fn substituted_leaf_certificate_is_rejected() {
         econtent_type: oid::DATA,
         econtent: None,
         certs: vec![impostor.der.clone(), pki.inter.der.clone()],
+        crls: Vec::new(),
         sid: &pki.leaf.cert,
         signed_attrs: attrs,
         signature,
@@ -687,6 +693,7 @@ fn timestamp_nonce_imprint_policy_and_eku_are_enforced() {
                 gen_time: NOW - DAY,
                 nonce,
                 policy,
+                extensions: Vec::new(),
             })),
         )
     };
@@ -812,6 +819,7 @@ fn rsa_signer_is_unsupported_never_valid() {
         econtent_type: oid::DATA,
         econtent: None,
         certs: vec![pki.leaf.der.clone(), pki.inter.der.clone()],
+        crls: Vec::new(),
         sid: &pki.leaf.cert,
         signed_attrs: attrs,
         signature,
@@ -832,6 +840,7 @@ fn rsa_signer_is_unsupported_never_valid() {
             econtent_type: oid::DATA,
             econtent: None,
             certs: vec![pki.leaf.der.clone(), pki.inter.der.clone()],
+            crls: Vec::new(),
             sid: &pki.leaf.cert,
             signed_attrs: attrs,
             signature,
@@ -1025,4 +1034,985 @@ fn revision_reports_fail_closed() {
     assert_eq!(disallowed.reason, Some(R::DisallowedChange));
     let report = SignatureReport::new(vec![allowed, disallowed]);
     assert_eq!(report.overall(), Invalid);
+}
+
+// ---------------------------------------------------------------------------------------
+// Review round 1 regressions
+// ---------------------------------------------------------------------------------------
+
+/// Status for the leaf (issued by the intermediate) read from one OCSP response.
+fn leaf_ocsp_status(
+    pki: &Pki,
+    response: &[u8],
+    crls: &[&[u8]],
+) -> Result<Option<StatusEvidence>, PkiError> {
+    let policy = RevocationPolicy::default();
+    let context = OcspContext {
+        pool: &[],
+        crls,
+        policy: &policy,
+        now: NOW,
+    };
+    ocsp_evidence(response, &pki.leaf.cert, &pki.inter.cert, &context)
+}
+
+fn unverifiable() -> PkiError {
+    PkiError::indeterminate(R::RevocationUnverifiable)
+}
+
+fn leaf_crl_entry(pki: &Pki, at: u64, reason: u8) -> CrlEntry {
+    CrlEntry {
+        serial: pki.leaf.cert.serial().to_vec(),
+        at,
+        reason: Some(reason),
+        invalidity: None,
+    }
+}
+
+#[test]
+fn ocsp_produced_at_cannot_be_backdated_by_an_expired_responder() {
+    let pki = Pki::new();
+    let key = Key::generate();
+    let mut spec = CertSpec::responder("Retired OCSP Responder");
+    spec.not_after = NOW - 100 * DAY;
+    let retired = issue(&spec, &key, Some((&pki.inter, &pki.inter_key)));
+
+    // Produced while the responder was valid, about that time: accepted.
+    let honest = ocsp(&pki.leaf, &pki.inter, (&key, Some(&retired)), good_status());
+    assert!(leaf_ocsp_status(&pki, &honest, &[]).unwrap().is_some());
+
+    // `producedAt` backdated into the responder's validity while claiming 2026 status.
+    let backdated = ocsp_with(
+        &pki.leaf,
+        &pki.inter,
+        (&key, Some(&retired)),
+        OcspSpec::good(NOW - DAY),
+        &OcspExtras {
+            produced_at: Some(SIGNED_AT),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        leaf_ocsp_status(&pki, &backdated, &[]).unwrap_err(),
+        unverifiable()
+    );
+
+    // A future `producedAt` and a `nextUpdate` before `thisUpdate` are refused too.
+    let future = ocsp_with(
+        &pki.leaf,
+        &pki.inter,
+        (&pki.responder_key, Some(&pki.responder)),
+        good_status(),
+        &OcspExtras {
+            produced_at: Some(NOW + DAY),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        leaf_ocsp_status(&pki, &future, &[]).unwrap_err(),
+        unverifiable()
+    );
+    let inverted = pki.leaf_ocsp(OcspSpec {
+        next_update: Some(SIGNED_AT),
+        ..good_status()
+    });
+    assert_eq!(
+        leaf_ocsp_status(&pki, &inverted, &[]).unwrap_err(),
+        unverifiable()
+    );
+
+    // Through the verifier, the leaf status stays unproven.
+    let revision = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let dss = DssEvidence {
+        certs: vec![pki.inter.der.clone()],
+        ocsps: vec![backdated],
+        crls: vec![pki.root_crl(SIGNED_AT + HOUR)],
+        vri: Default::default(),
+    };
+    let out = check(&pki, &revision, Some(&dss));
+    assert_eq!(out.revocation, Indeterminate);
+    assert_eq!(out.reason, Some(R::RevocationUnverifiable));
+    assert_ne!(out.profile, PadesProfile::BLT);
+}
+
+#[test]
+fn delegated_responder_without_nocheck_needs_its_own_status() {
+    let pki = Pki::new();
+    let key = Key::generate();
+    let mut spec = CertSpec::responder("Checked OCSP Responder");
+    spec.extra.clear();
+    let checked = issue(&spec, &key, Some((&pki.inter, &pki.inter_key)));
+    assert!(!checked.cert.ocsp_no_check());
+    let response = ocsp(&pki.leaf, &pki.inter, (&key, Some(&checked)), good_status());
+
+    // Nothing proves the responder unrevoked.
+    assert_eq!(
+        leaf_ocsp_status(&pki, &response, &[]).unwrap_err(),
+        unverifiable()
+    );
+
+    // The CA's CRL shows it unrevoked when it signed.
+    let clean = crl(
+        &pki.inter,
+        &pki.inter_key,
+        SIGNED_AT + 2 * HOUR,
+        Some(SIGNED_AT + 8 * DAY),
+        &[],
+    );
+    assert!(leaf_ocsp_status(&pki, &response, &[clean.as_slice()])
+        .unwrap()
+        .is_some());
+
+    // The CA revoked the responder before it signed.
+    let revoked = crl(
+        &pki.inter,
+        &pki.inter_key,
+        SIGNED_AT + 2 * HOUR,
+        Some(SIGNED_AT + 8 * DAY),
+        &[CrlEntry {
+            serial: checked.cert.serial().to_vec(),
+            at: SIGNED_AT - DAY,
+            reason: Some(revocation::REASON_KEY_COMPROMISE),
+            invalidity: None,
+        }],
+    );
+    assert_eq!(
+        leaf_ocsp_status(&pki, &response, &[revoked.as_slice()]).unwrap_err(),
+        PkiError::invalid(R::RevokedBeforeSigning)
+    );
+}
+
+#[test]
+fn unknown_critical_ocsp_response_extension_is_rejected() {
+    let pki = Pki::new();
+    let signer = (&pki.responder_key, Some(&pki.responder));
+    let critical = ocsp_with(
+        &pki.leaf,
+        &pki.inter,
+        signer,
+        good_status(),
+        &OcspExtras {
+            response_extensions: vec![ext(&UNKNOWN_CRITICAL, true, &asn1::null())],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        leaf_ocsp_status(&pki, &critical, &[]).unwrap_err(),
+        unverifiable()
+    );
+
+    // Non-critical extensions and a critical nonce are fine.
+    let benign = ocsp_with(
+        &pki.leaf,
+        &pki.inter,
+        signer,
+        good_status(),
+        &OcspExtras {
+            response_extensions: vec![
+                ext(&UNKNOWN_CRITICAL, false, &asn1::null()),
+                ext(&oid::OCSP_NONCE, true, &asn1::octet_string(b"nonce")),
+            ],
+            ..Default::default()
+        },
+    );
+    assert!(leaf_ocsp_status(&pki, &benign, &[]).unwrap().is_some());
+
+    let revision = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let dss = DssEvidence {
+        ocsps: vec![critical],
+        ..pki.lt_evidence(good_status())
+    };
+    let out = check(&pki, &revision, Some(&dss));
+    assert_eq!(out.revocation, Indeterminate);
+    assert_eq!(out.reason, Some(R::RevocationUnverifiable));
+}
+
+#[test]
+fn ocsp_responder_id_must_name_the_signer() {
+    let pki = Pki::new();
+    let signer = (&pki.responder_key, Some(&pki.responder));
+    let by_key = |hash: Vec<u8>| {
+        ocsp_with(
+            &pki.leaf,
+            &pki.inter,
+            signer,
+            good_status(),
+            &OcspExtras {
+                by_key: Some(hash),
+                ..Default::default()
+            },
+        )
+    };
+    // `byKey` with the responder's SHA-1 key hash.
+    let named = by_key(key_hash(&pki.responder.cert).to_vec());
+    assert!(leaf_ocsp_status(&pki, &named, &[]).unwrap().is_some());
+    // `byKey` naming another key, even with a valid signature.
+    let misnamed = by_key(key_hash(&pki.inter.cert).to_vec());
+    assert_eq!(
+        leaf_ocsp_status(&pki, &misnamed, &[]).unwrap_err(),
+        unverifiable()
+    );
+    // Signed by the CA but naming the delegated responder.
+    let crossed = ocsp(
+        &pki.leaf,
+        &pki.inter,
+        (&pki.inter_key, Some(&pki.responder)),
+        good_status(),
+    );
+    assert_eq!(
+        leaf_ocsp_status(&pki, &crossed, &[]).unwrap_err(),
+        unverifiable()
+    );
+    // Signed by the CA and naming the CA.
+    let direct = ocsp(&pki.leaf, &pki.inter, (&pki.inter_key, None), good_status());
+    assert!(leaf_ocsp_status(&pki, &direct, &[]).unwrap().is_some());
+}
+
+#[test]
+fn historical_status_must_postdate_signing_and_precede_expiry() {
+    // A cached `good` response from before signing proves nothing about signing time.
+    let pki = Pki::new();
+    let revision = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let cached = pki.lt_evidence(OcspSpec::good(SIGNED_AT - HOUR));
+    let out = check(&pki, &revision, Some(&cached));
+    assert_eq!(out.revocation, Indeterminate);
+    assert_eq!(out.reason, Some(R::StatusStale));
+    assert_eq!(out.profile, PadesProfile::BT);
+
+    // A CRL issued after the certificate expired may simply have dropped it.
+    let pki = expired_signer_pki();
+    let revision = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let crl_dss = |leaf_crl: Vec<u8>| DssEvidence {
+        certs: vec![pki.inter.der.clone()],
+        ocsps: Vec::new(),
+        crls: vec![pki.root_crl(SIGNED_AT + HOUR), leaf_crl],
+        vri: Default::default(),
+    };
+    let after_expiry = crl(
+        &pki.inter,
+        &pki.inter_key,
+        NOW - DAY,
+        Some(NOW + 6 * DAY),
+        &[],
+    );
+    let out = check(&pki, &revision, Some(&crl_dss(after_expiry)));
+    assert_eq!(out.revocation, Indeterminate);
+    assert_eq!(out.reason, Some(R::StatusStale));
+
+    // Issued after signing and before expiry, the same CRL covers the signature.
+    let before_expiry = crl(
+        &pki.inter,
+        &pki.inter_key,
+        SIGNED_AT + HOUR,
+        Some(SIGNED_AT + 8 * DAY),
+        &[],
+    );
+    let out = check(&pki, &revision, Some(&crl_dss(before_expiry)));
+    assert_eq!(out.revocation, Valid);
+    assert_eq!(out.profile, PadesProfile::BLT);
+}
+
+#[test]
+fn expired_next_update_is_stale_even_when_this_update_is_recent() {
+    let policy = RevocationPolicy::default();
+    let skew = policy.max_clock_skew_secs;
+    let good = |this_update: u64, next_update: Option<u64>| StatusEvidence {
+        kind: revocation::EvidenceKind::Crl,
+        this_update,
+        next_update,
+        state: CertState::Good,
+    };
+    let not_after = NOW + 365 * DAY;
+    // `thisUpdate` within the skew no longer excuses a `nextUpdate` long gone.
+    let expired = good(NOW - 60, Some(NOW - HOUR));
+    let out = decide(&[expired], None, &policy, None, NOW, not_after);
+    assert_eq!(out.status, Indeterminate);
+    assert_eq!(out.reason, Some(R::StatusStale));
+    // A `nextUpdate` just inside the skew is tolerated.
+    let edge = good(NOW - HOUR, Some(NOW - skew / 2));
+    assert_eq!(
+        decide(&[edge], None, &policy, None, NOW, not_after).status,
+        Valid
+    );
+    // Without `nextUpdate`, status older than the maximum age is stale.
+    let old = good(NOW - policy.max_status_age_secs - HOUR, None);
+    assert_eq!(
+        decide(&[old], None, &policy, None, NOW, not_after).status,
+        Indeterminate
+    );
+}
+
+/// A TSA under the trusted TSA root and a root CRL, issued at `crl_at`, revoking it at
+/// `revoked_at`.
+fn revoked_tsa(pki: &Pki, revoked_at: u64, crl_at: u64) -> (Tsa, Vec<u8>) {
+    let authority = pki.extra_tsa(NOW + 3 * 365 * DAY);
+    let list = crl(
+        &pki.tsa_root,
+        &pki.tsa_root_key,
+        crl_at,
+        Some(crl_at + 30 * DAY),
+        &[CrlEntry {
+            serial: authority.cert.cert.serial().to_vec(),
+            at: revoked_at,
+            reason: Some(revocation::REASON_KEY_COMPROMISE),
+            invalidity: None,
+        }],
+    );
+    (authority, list)
+}
+
+#[test]
+fn revoked_signature_tsa_proves_no_time() {
+    let pki = Pki::new();
+    let (authority, tsa_crl) = revoked_tsa(&pki, SIGNED_AT - DAY, NOW - DAY);
+    let signature = signed_revision(&pki, 1, Some((&authority, SIGNED_AT)));
+    let mut dss = pki.lt_evidence(good_status());
+    dss.crls.push(tsa_crl);
+    let stamp = doc_timestamp(&pki.tsa, 2, NOW - 10 * DAY);
+    let outcomes = verifier(&pki).verify_document(&[
+        signature.slices(None, Some(&dss)),
+        stamp.slices(Some(&dss), Some(&dss)),
+    ]);
+    assert_eq!(outcomes[0].trusted_time, Invalid);
+    assert_eq!(outcomes[0].proven_time, None);
+    assert_eq!(outcomes[0].historical_trust, Indeterminate);
+    assert_eq!(outcomes[0].profile, PadesProfile::BB);
+    assert_ne!(outcomes[0].status(), Valid);
+    // The healthy TSA's document timestamp is unaffected by the same CRL.
+    assert_eq!(outcomes[1].profile, PadesProfile::BLTA);
+    assert_eq!(outcomes[1].status(), Valid);
+}
+
+#[test]
+fn revoked_document_timestamp_extends_nothing() {
+    let pki = Pki::new();
+    let old_tsa = pki.extra_tsa(NOW - 60 * DAY);
+    let signature = signed_revision(&pki, 1, Some((&old_tsa, SIGNED_AT)));
+    let first = doc_timestamp(&old_tsa, 2, NOW - 150 * DAY);
+    let (revoked, tsa_crl) = revoked_tsa(&pki, NOW - 120 * DAY, NOW - 89 * DAY);
+    let mut dss = pki.lt_evidence(good_status());
+    dss.crls.push(tsa_crl);
+    let verifier = verifier(&pki);
+
+    // Control: an unrevoked TSA re-stamping in time keeps the expired one trusted.
+    let fresh = pki.extra_tsa(NOW + 3 * 365 * DAY);
+    let renewal = doc_timestamp(&fresh, 3, NOW - 90 * DAY);
+    let renewed = verifier.verify_document(&[
+        signature.slices(None, Some(&dss)),
+        first.slices(Some(&dss), Some(&dss)),
+        renewal.slices(Some(&dss), Some(&dss)),
+    ]);
+    assert_eq!(renewed[0].profile, PadesProfile::BLTA);
+    assert_eq!(renewed[0].status(), Valid);
+    assert_eq!(renewed[1].status(), Valid);
+    assert_eq!(renewed[2].profile, PadesProfile::BLTA);
+
+    // The same renewal by a TSA revoked before it stamped.
+    let second = doc_timestamp(&revoked, 3, NOW - 90 * DAY);
+    let outcomes = verifier.verify_document(&[
+        signature.slices(None, Some(&dss)),
+        first.slices(Some(&dss), Some(&dss)),
+        second.slices(Some(&dss), Some(&dss)),
+    ]);
+    assert_eq!(outcomes[0].trusted_time, Indeterminate);
+    assert_ne!(outcomes[0].profile, PadesProfile::BLTA);
+    assert_ne!(outcomes[0].status(), Valid);
+    assert_eq!(outcomes[1].historical_trust, Indeterminate);
+    assert_ne!(outcomes[1].profile, PadesProfile::BLTA);
+    assert_eq!(outcomes[2].revocation, Invalid);
+    assert_eq!(outcomes[2].reason, Some(R::TimestampUntrusted));
+    assert_eq!(outcomes[2].profile, PadesProfile::Unknown);
+    assert_ne!(outcomes[2].status(), Valid);
+}
+
+fn signing_path(pki: &Pki, cert: &Certificate, pool: &[Certificate]) -> PathCheck {
+    validate_path(cert, pool, &pki.trust, Purpose::Signing, NOW, None)
+}
+
+#[test]
+fn signer_and_issuer_extended_key_usage_is_enforced() {
+    let pki = Pki::new();
+    let signer_with = |purpose: Oid| {
+        let mut spec = CertSpec::signer("EKU Signer");
+        spec.eku = Some((vec![purpose], false));
+        issue(&spec, &Key::generate(), Some((&pki.inter, &pki.inter_key)))
+    };
+    let inter = [pki.inter.cert.clone()];
+    for purpose in [
+        oid::KP_OCSP_SIGNING,
+        oid::KP_SERVER_AUTH,
+        oid::KP_TIME_STAMPING,
+    ] {
+        let out = signing_path(&pki, &signer_with(purpose).cert, &inter);
+        assert_eq!(out.current, Invalid);
+        assert_eq!(out.current_reason, Some(R::ExtendedKeyUsage));
+    }
+    for purpose in [
+        oid::KP_DOCUMENT_SIGNING,
+        oid::KP_EMAIL_PROTECTION,
+        oid::ADOBE_AUTHENTIC_DOCUMENTS,
+        oid::ANY_EXTENDED_KEY_USAGE,
+    ] {
+        let out = signing_path(&pki, &signer_with(purpose).cert, &inter);
+        assert_eq!(out.current, Valid);
+    }
+
+    // An intermediate restricted to TLS cannot issue document signers.
+    let ca_with = |purpose: Oid| {
+        let key = Key::generate();
+        let mut spec = CertSpec::ca("Synthetic Restricted CA", Some(0));
+        spec.eku = Some((vec![purpose], false));
+        let ca = issue(&spec, &key, Some((&pki.root, &pki.root_key)));
+        let leaf = issue(
+            &CertSpec::signer("Restricted Signer"),
+            &Key::generate(),
+            Some((&ca, &key)),
+        );
+        (ca, leaf)
+    };
+    let (tls_ca, leaf) = ca_with(oid::KP_SERVER_AUTH);
+    let out = signing_path(&pki, &leaf.cert, &[tls_ca.cert.clone()]);
+    assert_eq!(out.current, Invalid);
+    assert_eq!(out.current_reason, Some(R::ExtendedKeyUsage));
+    let (signing_ca, leaf) = ca_with(oid::KP_DOCUMENT_SIGNING);
+    let out = signing_path(&pki, &leaf.cert, &[signing_ca.cert.clone()]);
+    assert_eq!(out.current, Valid);
+}
+
+#[test]
+fn b_lta_needs_the_stamped_dss_to_prove_the_chain() {
+    let pki = Pki::new();
+    let signature = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let dss = pki.lt_evidence(good_status());
+    let verifier = verifier(&pki);
+
+    // An empty /DSS before the document timestamp proves nothing.
+    let empty = DssEvidence::default();
+    let stamp = doc_timestamp(&pki.tsa, 2, NOW - 10 * DAY);
+    let outcomes = verifier.verify_document(&[
+        signature.slices(None, Some(&dss)),
+        stamp.slices(Some(&empty), Some(&dss)),
+    ]);
+    assert_eq!(outcomes[0].profile, PadesProfile::BLT);
+    assert_eq!(outcomes[0].status(), Valid);
+
+    // A second signer whose status was only added after the document timestamp.
+    let second_key = Key::generate();
+    let second_leaf = issue(
+        &CertSpec::signer("Second Signer"),
+        &second_key,
+        Some((&pki.inter, &pki.inter_key)),
+    );
+    let (before, after) = pdf_bytes("second signer");
+    let cms = pki.pades_with(
+        &pki.codec(),
+        &second_leaf,
+        &second_key,
+        Revision::digest(&before, &after),
+        Some((&pki.tsa, SIGNED_AT)),
+    );
+    let second = Revision {
+        before,
+        after,
+        cms,
+        index: 2,
+        kind: SignatureKind::Approval,
+    };
+    let mut full = dss.clone();
+    full.ocsps.push(ocsp(
+        &second_leaf,
+        &pki.inter,
+        (&pki.responder_key, Some(&pki.responder)),
+        good_status(),
+    ));
+    let stamp = doc_timestamp(&pki.tsa, 3, NOW - 10 * DAY);
+    let outcomes = verifier.verify_document(&[
+        signature.slices(None, Some(&full)),
+        second.slices(None, Some(&full)),
+        stamp.slices(Some(&dss), Some(&full)),
+    ]);
+    assert_eq!(outcomes[0].profile, PadesProfile::BLTA);
+    assert_eq!(outcomes[1].profile, PadesProfile::BLT);
+    assert_eq!(outcomes[1].status(), Valid);
+
+    // Once the stamped DSS covers both chains, both reach B-LTA.
+    let outcomes = verifier.verify_document(&[
+        signature.slices(None, Some(&full)),
+        second.slices(None, Some(&full)),
+        stamp.slices(Some(&full), Some(&full)),
+    ]);
+    assert_eq!(outcomes[0].profile, PadesProfile::BLTA);
+    assert_eq!(outcomes[1].profile, PadesProfile::BLTA);
+}
+
+/// Timestamped PAdES CMS for the leaf that carries `crls` in `SignedData.crls`.
+fn pades_with_cms_crls(pki: &Pki, digest: &Digest32, crls: Vec<Vec<u8>>) -> Vec<u8> {
+    let attrs = raw_set(&pades_attributes(digest, &pki.leaf.cert));
+    let signature = pki.leaf_key.sign_prehash(&sha256_slices(&[&attrs]));
+    let token = pki.tsa.stamp(sha256_slices(&[&signature]), SIGNED_AT);
+    signed_data(&SignedDataParts {
+        econtent_type: oid::DATA,
+        econtent: None,
+        certs: vec![pki.leaf.der.clone(), pki.inter.der.clone()],
+        crls,
+        sid: &pki.leaf.cert,
+        signed_attrs: attrs,
+        signature,
+        unsigned_attrs: vec![pades_cms::attribute(
+            &oid::SIGNATURE_TIME_STAMP_TOKEN,
+            &token,
+        )],
+        digest_alg: oid::SHA256,
+        signature_alg: oid::ECDSA_WITH_SHA256,
+    })
+}
+
+#[test]
+fn cms_embedded_crl_revocation_is_never_hidden_by_dss() {
+    let pki = Pki::new();
+    let dss = pki.lt_evidence(good_status());
+    let (before, after) = pdf_bytes("cms crls");
+    let digest = Revision::digest(&before, &after);
+    let revision = |entries: Vec<CrlEntry>| Revision {
+        before: before.clone(),
+        after: after.clone(),
+        cms: pades_with_cms_crls(
+            &pki,
+            &digest,
+            vec![crl(
+                &pki.inter,
+                &pki.inter_key,
+                SIGNED_AT + HOUR,
+                Some(SIGNED_AT + 8 * DAY),
+                &entries,
+            )],
+        ),
+        index: 1,
+        kind: SignatureKind::Approval,
+    };
+
+    // Control: a clean embedded CRL agrees with the DSS.
+    let out = check(&pki, &revision(Vec::new()), Some(&dss));
+    assert_eq!(out.integrity, Valid);
+    assert_eq!(out.profile, PadesProfile::BLT);
+    assert_eq!(out.status(), Valid);
+
+    // The embedded CRL revokes the signer before signing; the DSS says good.
+    let revoking = vec![leaf_crl_entry(
+        &pki,
+        SIGNED_AT - DAY,
+        revocation::REASON_KEY_COMPROMISE,
+    )];
+    let out = check(&pki, &revision(revoking), Some(&dss));
+    assert_eq!(out.integrity, Valid);
+    assert_eq!(out.trusted_time, Valid);
+    assert_eq!(out.revocation, Invalid);
+    assert_eq!(out.reason, Some(R::RevokedBeforeSigning));
+    assert_eq!(out.profile, PadesProfile::BT);
+    assert_eq!(out.status(), Invalid);
+}
+
+#[test]
+fn expired_trust_snapshot_rejects_timestamps_and_historical_trust() {
+    let pki = Pki::new();
+    let binding = TimestampBinding::new(Digest32::of(b"document"));
+    let token = pki.tsa.stamp(binding.imprint, NOW - DAY);
+    assert!(tsa::verify_token(&token, &binding, &pki.trust, &[], UnixTime(NOW)).is_ok());
+    let later = UnixTime(NOW + 60 * DAY);
+    assert_eq!(
+        tsa::verify_token(&token, &binding, &pki.trust, &[], later).unwrap_err(),
+        PkiError::indeterminate(R::TrustSnapshotExpired)
+    );
+    let response = timestamp_response(0, Some(token));
+    assert_eq!(
+        tsa::verify_response(&response, &binding, &pki.trust, &[], later).unwrap_err(),
+        PkiError::indeterminate(R::TrustSnapshotExpired)
+    );
+
+    let revision = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let dss = pki.lt_evidence(good_status());
+    let late = PadesVerifier::new(VerifierConfig::new(pki.trust.clone(), later));
+    let out = late.verify(revision.slices(None, Some(&dss)));
+    assert_eq!(out.current_trust, Indeterminate);
+    assert_eq!(out.historical_trust, Indeterminate);
+    assert_eq!(out.reason, Some(R::TrustSnapshotExpired));
+    assert_ne!(out.status(), Valid);
+}
+
+fn issuer_serial(issuer: &[u8], serial: &[u8]) -> Vec<u8> {
+    let names = asn1::sequence(&[&asn1::constructed(tag::explicit(4), &[issuer])]);
+    asn1::sequence(&[&names, &asn1::encode(tag::INTEGER, serial)])
+}
+
+/// Signed PAdES CMS whose `signingCertificateV2` names the leaf by hash plus `issuer_serial`.
+fn cms_with_issuer_serial(pki: &Pki, digest: &Digest32, issuer_serial: &[u8]) -> Vec<u8> {
+    let cert_id = asn1::sequence(&[
+        &asn1::octet_string(pki.leaf.cert.digest().as_bytes()),
+        issuer_serial,
+    ]);
+    let ess = asn1::sequence(&[&asn1::sequence(&[&cert_id])]);
+    let mut attrs = vec![
+        pades_cms::attribute(&oid::CONTENT_TYPE, &asn1::oid(&oid::DATA)),
+        pades_cms::attribute(&oid::MESSAGE_DIGEST, &asn1::octet_string(digest.as_bytes())),
+        pades_cms::attribute(&oid::SIGNING_CERTIFICATE_V2, &ess),
+    ];
+    attrs.sort();
+    let set = raw_set(&attrs);
+    let signature = pki.leaf_key.sign_prehash(&sha256_slices(&[&set]));
+    raw_pades(pki, set, signature)
+}
+
+#[test]
+fn ess_issuer_serial_must_name_the_signer() {
+    let pki = Pki::new();
+    let digest = Digest32::of(b"two pdf slices");
+    let leaf = &pki.leaf.cert;
+
+    let matching = issuer_serial(leaf.issuer(), leaf.serial());
+    let cms = cms_with_issuer_serial(&pki, &digest, &matching);
+    let view = pades_cms::parse_signed_data(&cms).unwrap();
+    assert_eq!(
+        verify_signer(&view, &oid::DATA, &digest, &[]).unwrap(),
+        *leaf
+    );
+
+    let mismatch = PkiError::invalid(R::SigningCertificateMismatch);
+    let wrong_serial = issuer_serial(leaf.issuer(), pki.inter.cert.serial());
+    let cms = cms_with_issuer_serial(&pki, &digest, &wrong_serial);
+    assert_eq!(signer_error(&cms, &digest), mismatch);
+    let wrong_issuer = issuer_serial(&name("Synthetic Other CA"), leaf.serial());
+    let cms = cms_with_issuer_serial(&pki, &digest, &wrong_issuer);
+    assert_eq!(signer_error(&cms, &digest), mismatch);
+
+    // No GeneralNames, or a name that is not a directoryName.
+    let malformed = PkiError::invalid(R::CmsMalformed);
+    let missing_names = asn1::sequence(&[&asn1::encode(tag::INTEGER, leaf.serial())]);
+    let cms = cms_with_issuer_serial(&pki, &digest, &missing_names);
+    assert_eq!(pades_cms::parse_signed_data(&cms).unwrap_err(), malformed);
+    let uri_name = asn1::sequence(&[
+        &asn1::sequence(&[&asn1::encode(0x86, b"https://ca.invalid")]),
+        &asn1::encode(tag::INTEGER, leaf.serial()),
+    ]);
+    let cms = cms_with_issuer_serial(&pki, &digest, &uri_name);
+    assert_eq!(pades_cms::parse_signed_data(&cms).unwrap_err(), malformed);
+}
+
+/// A TSTInfo with fixed fields followed by `tail`.
+fn tst_info_with(tail: &[&[u8]]) -> Vec<u8> {
+    let mut parts = vec![
+        asn1::small_integer(1),
+        asn1::oid(&TSA_POLICY),
+        asn1::sequence(&[
+            &asn1::algorithm_identifier(&oid::SHA256),
+            &asn1::octet_string(&[7u8; 32]),
+        ]),
+        asn1::small_integer(42),
+        asn1::generalized_time(NOW - DAY),
+    ];
+    parts.extend(tail.iter().map(|part| part.to_vec()));
+    let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    asn1::sequence(&refs)
+}
+
+fn tst_extensions(critical: bool) -> Vec<u8> {
+    asn1::retag(
+        &asn1::sequence(&[&ext(&UNKNOWN_CRITICAL, critical, &asn1::null())]),
+        tag::explicit(1),
+    )
+}
+
+#[test]
+fn tst_info_is_strict_der_without_critical_extensions() {
+    assert!(tsa::parse_tst_info(&tst_info_with(&[])).is_ok());
+
+    // Non-DER hidden inside the otherwise ignored `tsa [0]` field.
+    let hidden = asn1::constructed(
+        tag::explicit(0),
+        &[&asn1::encode(0x24, &asn1::octet_string(b"x"))],
+    );
+    assert_eq!(
+        tsa::parse_tst_info(&tst_info_with(&[&hidden])).unwrap_err(),
+        PkiError::invalid(R::NotDer)
+    );
+
+    assert!(tsa::parse_tst_info(&tst_info_with(&[&tst_extensions(false)])).is_ok());
+    assert_eq!(
+        tsa::parse_tst_info(&tst_info_with(&[&tst_extensions(true)])).unwrap_err(),
+        PkiError::invalid(R::UnknownCriticalExtension)
+    );
+
+    // The same through a signed token.
+    let pki = Pki::new();
+    let imprint = Digest32::of(b"document");
+    let token = pki.tsa.token(&StampSpec {
+        imprint,
+        gen_time: NOW - DAY,
+        nonce: None,
+        policy: TSA_POLICY,
+        extensions: vec![ext(&UNKNOWN_CRITICAL, true, &asn1::null())],
+    });
+    let binding = TimestampBinding::new(imprint);
+    assert_eq!(
+        tsa::verify_token(&token, &binding, &pki.trust, &[], UnixTime(NOW)).unwrap_err(),
+        PkiError::invalid(R::UnknownCriticalExtension)
+    );
+}
+
+#[test]
+fn timestamp_nonce_compares_canonical_integers() {
+    let pki = Pki::new();
+    let imprint = Digest32::of(b"signature value");
+    let verify = |requested: Vec<u8>, echoed: Vec<u8>| {
+        let mut binding = TimestampBinding::new(imprint);
+        binding.nonce = Some(requested);
+        let token = pki.tsa.token(&StampSpec {
+            imprint,
+            gen_time: NOW - DAY,
+            nonce: Some(echoed),
+            policy: TSA_POLICY,
+            extensions: Vec::new(),
+        });
+        tsa::verify_token(&token, &binding, &pki.trust, &[], UnixTime(NOW))
+    };
+    assert!(verify(vec![0x80, 0x01, 0x02], vec![0x80, 0x01, 0x02]).is_ok());
+    assert!(verify(vec![0xff; 8], vec![0xff; 8]).is_ok());
+    assert!(verify(vec![0x00, 0x12, 0x34], vec![0x12, 0x34]).is_ok());
+    assert_eq!(
+        verify(vec![0x80, 0x01], vec![0x01, 0x80]).unwrap_err(),
+        PkiError::invalid(R::TimestampNonceMismatch)
+    );
+}
+
+#[test]
+fn tsa_clock_slightly_ahead_still_proves_time() {
+    let pki = Pki::new();
+    let inter = [pki.inter.cert.clone()];
+    let at = |proven: u64| {
+        validate_path(
+            &pki.leaf.cert,
+            &inter,
+            &pki.trust,
+            Purpose::Signing,
+            NOW,
+            Some(proven),
+        )
+    };
+    assert_eq!(at(NOW + 2).historical, Valid);
+    assert_eq!(at(NOW + tsa::MAX_TSA_CLOCK_SKEW_SECS).historical, Valid);
+    let far = at(NOW + tsa::MAX_TSA_CLOCK_SKEW_SECS + 1);
+    assert_eq!(far.historical, Indeterminate);
+    assert_eq!(far.historical_reason, Some(R::NoTrustedTime));
+
+    let revision = signed_revision(&pki, 1, Some((&pki.tsa, NOW + 2)));
+    let out = check(&pki, &revision, None);
+    assert_eq!(out.trusted_time, Valid);
+    assert_eq!(out.historical_trust, Valid);
+    assert_eq!(out.proven_time, Some(UnixTime(NOW)));
+    assert_eq!(out.profile, PadesProfile::BT);
+}
+
+fn with_vri(key: &str, vri: VriEvidence) -> DssEvidence {
+    DssEvidence {
+        vri: [(key.to_owned(), Arc::new(vri))].into_iter().collect(),
+        ..Default::default()
+    }
+}
+
+fn dss_item(i: u64) -> Vec<u8> {
+    asn1::sequence(&[&asn1::small_integer(i)])
+}
+
+#[test]
+fn dss_vri_merge_counts_the_budget_and_keeps_new_material() {
+    let key = "0123456789ABCDEF0123456789ABCDEF01234567";
+
+    // TU and TS count toward the byte budget.
+    let mut store = DssStore::new();
+    let tu = b"D:20260601000000Z".to_vec();
+    let first = VriEvidence {
+        ocsps: vec![dss_item(1)],
+        tu: Some(tu.clone()),
+        ts: Some(dss_item(9)),
+        ..Default::default()
+    };
+    let summary = store.merge(&with_vri(key, first)).unwrap();
+    assert_eq!(summary.vri, 1);
+    assert_eq!(
+        store.total_bytes(),
+        dss_item(1).len() + tu.len() + dss_item(9).len()
+    );
+
+    // Material under a known VRI key is still merged.
+    let again = VriEvidence {
+        ocsps: vec![dss_item(2)],
+        ..Default::default()
+    };
+    let summary = store.merge(&with_vri(key, again)).unwrap();
+    assert_eq!(summary.vri, 0);
+    assert_eq!(summary.ocsps, 1);
+    assert_eq!(summary.duplicates, 1);
+    assert!(store.contains(EvidenceKind::Ocsp, &dss_item(2)));
+
+    // A timestamp stream larger than any CMS object is refused.
+    let huge = VriEvidence {
+        ts: Some(vec![0x30; MAX_CMS_BYTES + 1]),
+        ..Default::default()
+    };
+    let before = store.total_bytes();
+    assert_eq!(
+        store
+            .merge(&with_vri("1123456789ABCDEF0123456789ABCDEF01234567", huge))
+            .unwrap_err(),
+        PkiError::indeterminate(R::EvidenceLimit)
+    );
+    assert_eq!(store.total_bytes(), before);
+
+    // The item cap is checked again after the VRI material lands.
+    let mut nearly_full = DssStore::new();
+    nearly_full
+        .merge(&DssEvidence {
+            crls: (0..MAX_DSS_ITEMS as u64 - 1).map(dss_item).collect(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(nearly_full.len(), MAX_DSS_ITEMS - 1);
+    let last = VriEvidence {
+        crls: vec![dss_item(u64::MAX)],
+        ..Default::default()
+    };
+    assert_eq!(
+        nearly_full.merge(&with_vri(key, last)).unwrap_err(),
+        PkiError::indeterminate(R::EvidenceLimit)
+    );
+    assert_eq!(nearly_full.len(), MAX_DSS_ITEMS - 1);
+}
+
+#[test]
+fn renewed_intermediate_is_found_next_to_an_expired_one() {
+    let pki = Pki::new();
+    let mut spec = CertSpec::ca("Synthetic Issuing CA", Some(0));
+    spec.not_after = NOW - 100 * DAY;
+    let expired = issue(&spec, &pki.inter_key, Some((&pki.root, &pki.root_key)));
+    assert_eq!(expired.cert.subject(), pki.inter.cert.subject());
+
+    let pool = [expired.cert.clone(), pki.inter.cert.clone()];
+    let out = validate_path(
+        &pki.leaf.cert,
+        &pool,
+        &pki.trust,
+        Purpose::Signing,
+        NOW,
+        Some(SIGNED_AT),
+    );
+    assert_eq!(out.current, Valid);
+    assert_eq!(out.current_reason, None);
+    assert_eq!(out.historical, Valid);
+
+    // With only the expired issuer, current trust fails but history still holds.
+    let only = validate_path(
+        &pki.leaf.cert,
+        &[expired.cert.clone()],
+        &pki.trust,
+        Purpose::Signing,
+        NOW,
+        Some(SIGNED_AT),
+    );
+    assert_eq!(only.current, Indeterminate);
+    assert_eq!(only.current_reason, Some(R::CertificateExpired));
+    assert_eq!(only.historical, Valid);
+}
+
+#[test]
+fn unchecked_structure_is_not_reported_as_invalid() {
+    let pki = Pki::new();
+    let revision = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let dss = pki.lt_evidence(good_status());
+    let slices = revision.slices(None, Some(&dss));
+    let out = verifier(&pki).verify(revision.slices(None, Some(&dss)));
+    assert_eq!(out.reason, None);
+    let unchecked = revision_report(
+        &slices,
+        &out,
+        VerificationStatus::NotChecked,
+        LaterChanges::None,
+        true,
+    );
+    assert_eq!(unchecked.reason, None);
+    let broken = revision_report(&slices, &out, Invalid, LaterChanges::None, true);
+    assert_eq!(broken.reason, Some(R::StructureInvalid));
+}
+
+#[test]
+fn every_revocation_entry_is_weighed() {
+    let policy = RevocationPolicy::default();
+    let not_after = NOW + 365 * DAY;
+    let revoked = |reason: u8, at: u64| StatusEvidence {
+        kind: revocation::EvidenceKind::Crl,
+        this_update: SIGNED_AT + DAY,
+        next_update: Some(SIGNED_AT + 8 * DAY),
+        state: CertState::Revoked {
+            at,
+            reason: Some(reason),
+            invalidity: None,
+        },
+    };
+    // A hold cannot mask a key compromise before signing, in either order.
+    let hold = revoked(revocation::REASON_CERTIFICATE_HOLD, SIGNED_AT - DAY);
+    let compromise = revoked(revocation::REASON_KEY_COMPROMISE, SIGNED_AT - DAY);
+    for evidence in [[hold, compromise], [compromise, hold]] {
+        let out = decide(&evidence, None, &policy, Some(SIGNED_AT), NOW, not_after);
+        assert_eq!(out.status, Invalid);
+        assert_eq!(out.reason, Some(R::RevokedBeforeSigning));
+    }
+
+    // CA compromise after signing follows the key-compromise policy.
+    let strict = RevocationPolicy {
+        key_compromise_invalidates_after_signing: true,
+        ..RevocationPolicy::default()
+    };
+    let ca_compromise = revoked(revocation::REASON_CA_COMPROMISE, SIGNED_AT + DAY);
+    let out = decide(
+        &[ca_compromise],
+        None,
+        &strict,
+        Some(SIGNED_AT),
+        NOW,
+        not_after,
+    );
+    assert_eq!(out.status, Invalid);
+    assert_eq!(out.reason, Some(R::Revoked));
+    let out = decide(
+        &[ca_compromise],
+        None,
+        &policy,
+        Some(SIGNED_AT),
+        NOW,
+        not_after,
+    );
+    assert_eq!(out.status, Valid);
+
+    // Through the verifier: an OCSP hold next to a CRL key compromise.
+    let pki = Pki::new();
+    let revision = signed_revision(&pki, 1, Some((&pki.tsa, SIGNED_AT)));
+    let mut dss = pki.lt_evidence(OcspSpec {
+        status: OcspStatus::Revoked {
+            at: SIGNED_AT - DAY,
+            reason: Some(revocation::REASON_CERTIFICATE_HOLD),
+        },
+        ..good_status()
+    });
+    dss.crls.push(crl(
+        &pki.inter,
+        &pki.inter_key,
+        SIGNED_AT + HOUR,
+        Some(SIGNED_AT + 8 * DAY),
+        &[leaf_crl_entry(
+            &pki,
+            SIGNED_AT - DAY,
+            revocation::REASON_KEY_COMPROMISE,
+        )],
+    ));
+    let out = check(&pki, &revision, Some(&dss));
+    assert_eq!(out.revocation, Invalid);
+    assert_eq!(out.reason, Some(R::RevokedBeforeSigning));
 }
