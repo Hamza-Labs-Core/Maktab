@@ -4,12 +4,15 @@
 //!   AES-256-GCM sealing with authenticated context, PKCE `S256` and constant-time equality.
 //! - [`jose`]: a bounded compact JWS parser that accepts only ES256 over P-256, with
 //!   strict header and JWK validation and signature verification before any claim is read.
+//! - [`sign`]: SHA-256 digests and verification-only ECDSA P-256 checks for Maktab Sign.
+//!   RSA and unknown algorithms are reported as unsupported, never valid.
 //!
 //! Randomness is always injected through [`SecureRandom`]. Native hosts may use
 //! [`OsRandom`]; browser builds supply their own source, so wasm32 needs no `getrandom`.
 
 pub mod jose;
 pub mod secret;
+pub mod sign;
 
 pub use p256;
 pub use secret::{

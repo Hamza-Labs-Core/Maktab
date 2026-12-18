@@ -8,11 +8,15 @@
 //! `migrations/0401_identity.sql`.
 //!
 //! Diagnostics use static event names (`auth.start`, `oidc.keys`, `auth.callback`,
-//! `session.end`) with allowlisted outcome and reason codes only.
+//! `session.end`, `archive.renew`) with allowlisted outcome and reason codes only.
 
 pub mod auth;
 pub mod clock;
 pub mod http;
+pub mod sign;
 
 /// Regional identity schema applied by the deployment migration runner.
 pub const IDENTITY_MIGRATION_SQL: &str = include_str!("../migrations/0401_identity.sql");
+
+/// Regional Maktab Sign verification report cache schema (S08-02).
+pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");

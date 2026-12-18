@@ -32,7 +32,11 @@ impl Visit for SafeFields {
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        if matches!(field.name(), "duration_ms" | "attempts") {
+        // S08-02 sign diagnostics carry revision indexes and trust/policy versions only.
+        if matches!(
+            field.name(),
+            "duration_ms" | "attempts" | "revision" | "policy_version" | "trust_version"
+        ) {
             self.0.insert(field.name().into(), value.into());
         }
     }
@@ -119,9 +123,31 @@ impl Visit for SafeFields {
                         | "timed_out"
                         | "cancelled"
                 )
-        ) {
+        ) || sign_code(field.name(), value)
+        {
             self.0.insert(field.name().into(), value.into());
         }
+    }
+}
+
+/// S08-02 Maktab Sign events (`pki.attrs`, `tsa.check`, `dss.merge`, `verify.revision`,
+/// `verify.path` and `archive.renew`) may carry only typed protocol codes. Names, serial
+/// numbers, digests and document bytes never match a code and are dropped.
+fn sign_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::sign::{
+        EvidenceAgeBucket, PadesProfile, SignOutcome, SignatureKind, VerificationReason,
+        VerificationStatus,
+    };
+    match name {
+        "kind" => SignatureKind::from_code(value).is_some(),
+        "profile" => PadesProfile::from_code(value).is_some(),
+        "evidence_age_bucket" => EvidenceAgeBucket::from_code(value).is_some(),
+        "reason" => value == "none" || VerificationReason::from_code(value).is_some(),
+        "outcome" => {
+            VerificationStatus::from_code(value).is_some()
+                || SignOutcome::from_code(value).is_some()
+        }
+        _ => false,
     }
 }
 
