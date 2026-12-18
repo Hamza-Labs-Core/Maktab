@@ -1,6 +1,6 @@
 //! Regional web session suite: host-only cookies, bootstrap, CSRF and Origin guards,
 //! fixation, rotation, timeouts, logout during provider outages, WebSocket admission,
-//! telemetry secret canaries and the identity migration.
+//! and the identity migration.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -17,7 +17,7 @@ use maktab_server::http::origin::{
     validate_set_cookie, OriginError, SocketGate, SESSION_COOKIE, SOCKET_TICKET_TTL_SECS,
 };
 use maktab_server::http::{Method, RequestHead, ResponseHead};
-use support::{random_token, set_cookie_value, Harness, LoggedIn};
+use support::{random_token, Harness, LoggedIn};
 
 const LOGOUT_PATH: &str = "/auth/logout";
 
