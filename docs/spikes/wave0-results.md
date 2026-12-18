@@ -2,7 +2,9 @@
 
 - **Story:** [S00-03 — Validation Spikes](../stories/epic-00-wave0-foundations/S00-03-wave0-validation-spikes.md)
 - **Workflow:** `.github/workflows/spikes.yml`
-- **Measured CI Run:** GitHub Actions run `50265211015` (`CI` `50265211038`, `CodeQL` `50265211101`) on commit `2562d0bc413acdb32df4be378b8c36e7f5337bdd` (`13/13` checks green across `ubuntu-latest`, `macos-latest`, `windows-latest`, Rust stable, Apple Swift `6.3.3`, Android NDK `aarch64-linux-android`).
+- **Measured CI Runs:**
+  - Spikes 1 & 2 (`spikes/crdt-bench/`, `spikes/uniffi-swift6/`): GitHub Actions run `50265211015` (`CI` `50265211038`, `CodeQL` `50265211101`) on commit `2562d0bc413acdb32df4be378b8c36e7f5337bdd` (`13/13` checks green across `ubuntu-latest`, `macos-latest`, `windows-latest`, Rust stable, Apple Swift `6.3.3`, Android NDK `aarch64-linux-android`).
+  - Spike 3 (`spikes/cranl-ops/` loopback drill): GitHub Actions run `50267073875` (`CI` `50267073947`, `CodeQL` `50267073734`) on commit `84375d5268349c4dda3064d1e13e70d0e8af2f5d` (`13/13` checks green; `7/7` `cranl-ops-drill` tests passed).
 
 ---
 
@@ -52,10 +54,13 @@
 ## Spike 3 — CranL `riyadh-1` & `germany-1` Operational Spike
 
 - **Harness:** `spikes/cranl-ops/`
-- **CI Loopback Verification (`cranl-ops-drill` on `2562d0b`, Run `50265211015`):** **PASS** (`4/4` tests, `clippy -D warnings`, and `CodeQL` `50265211101` clean):
+- **CI Loopback Verification (`cranl-ops-drill` on `84375d5`, Run `50267073875`):** **PASS** (`7/7` tests, `clippy -D warnings`, and `CodeQL` `50267073734` clean):
   - `collab_v1_header_matches_independent_s05_02_byte_fixture`: verifies exact 36-byte `S05-02` wire layout (`MK`, v1, kind `0x04`, flags `0`, header_len `36`, `doc_id`, `epoch`, `seq`, `payload_len`) and rejects invalid magic/version.
   - `pipelined_ws_probe_negotiates_subprotocol_handles_server_pings_and_drops_zero`: negotiates `Sec-WebSocket-Protocol: maktab.collab.v1`, runs idle ping/pong + 250-frame pipelined burst (`max_in_flight = 32`) with intervening server `Ping` frames -> `0` dropped frames, 100% byte-identical payloads.
   - `pipelined_ws_probe_detects_dropped_frame`: proves dropping a single pipelined frame (`seq = 17`) fails the probe loudly.
+  - `pipelined_ws_probe_times_out_despite_unsolicited_pongs_when_final_frame_dropped`: proves continuous unsolicited `Pong` control frames cannot postpone the absolute binary-progress deadline when the final frame is dropped.
+  - `idle_phase_answers_server_ping_between_client_heartbeats`: proves a server `Ping` arriving mid-idle-sleep is answered immediately without resetting the client heartbeat timer.
+  - `burst_mode_with_zero_idle_cycles_reports_delayed_binary_rtt`: proves per-sequence burst send timestamps report delayed binary echo RTTs in `max_rtt_ms` even when `idle_cycles == 0`.
   - `encrypted_backup_roundtrip_and_ciphertext_tag_and_region_tamper_fail_closed`: verifies fresh `OsRng` 96-bit nonces across seals, region-bound AAD (`region=me-ksa;target=jeddah-1`), round-trip restore, cross-region AAD rejection, ciphertext body bit-flip (`sealed[12]`) rejection, and GCM authentication tag bit-flip (`sealed[last]`) rejection.
 - **Live Cluster Acceptance Status:** **OPEN / PENDING — Live CranL Staging Credentials Required (`riyadh-1`, `germany-1`, `jeddah-1`).**
 - **Live Runbook & Required Measurements (must be completed and recorded before Wave 3 `S03-02` production cutover):**
