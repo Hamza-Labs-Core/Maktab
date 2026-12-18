@@ -1,0 +1,26 @@
+[package]
+name = "maktab-telemetry"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+maktab-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing = { workspace = true, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+uuid.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tracing-appender = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["console"] }

@@ -1,0 +1,127 @@
+use crate::{InitError, TelemetryConfig};
+use serde_json::{Map, Value};
+use tracing::{
+    field::{Field, Visit},
+    span::{Attributes, Id},
+    Event,
+};
+use tracing_subscriber::{layer::Context, Layer, Registry};
+use uuid::Uuid;
+
+#[cfg(not(target_arch = "wasm32"))]
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
+
+/// Never format arbitrary Debug/Display values, including the implicit message.
+/// Only typed correlation data and fixed diagnostic categories cross this boundary.
+#[derive(Default)]
+struct SafeFields(Map<String, Value>);
+
+impl Visit for SafeFields {
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        if matches!(
+            field.name(),
+            "request_id" | "tenant_id" | "workspace_id" | "doc_id" | "actor_id" | "op_id"
+        ) {
+            self.0.insert(
+                field.name().into(),
+                Uuid::from_u128(value).to_string().into(),
+            );
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if matches!(
+            (field.name(), value),
+            ("region", "me-ksa" | "eu" | "us" | "ae")
+                | ("service", "storage" | "backup" | "telemetry")
+        ) {
+            self.0.insert(field.name().into(), value.into());
+        }
+    }
+}
+
+pub(crate) struct JsonLayer {
+    #[cfg(not(target_arch = "wasm32"))]
+    file: std::sync::Mutex<RollingFileAppender>,
+}
+
+impl JsonLayer {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn new(config: TelemetryConfig) -> Result<Self, InitError> {
+        let file = RollingFileAppender::builder()
+            .rotation(Rotation::DAILY)
+            .filename_prefix("maktab")
+            .filename_suffix("json")
+            .build(config.log_dir)?;
+        Ok(Self {
+            file: std::sync::Mutex::new(file),
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn new(_: TelemetryConfig) -> Result<Self, InitError> {
+        Ok(Self {})
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write(&self, line: &str) {
+        use std::io::Write;
+        let mut file = self.file.lock().unwrap_or_else(|err| err.into_inner());
+        if writeln!(file, "{line}").is_err() {
+            eprintln!("maktab telemetry write failed");
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn write(&self, line: &str) {
+        web_sys::console::log_1(&line.into());
+    }
+}
+
+fn timestamp_ms() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u64
+    }
+}
+
+impl Layer<Registry> for JsonLayer {
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, Registry>) {
+        let mut fields = SafeFields::default();
+        attrs.record(&mut fields);
+        if let Some(span) = ctx.span(id) {
+            span.extensions_mut().insert(fields);
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, Registry>) {
+        let mut fields = SafeFields::default();
+        event.record(&mut fields);
+        // The enclosing request is authoritative over child spans and events.
+        if let Some(scope) = ctx.event_scope(event) {
+            for span in scope {
+                if let Some(parent) = span.extensions().get::<SafeFields>() {
+                    fields.0.extend(parent.0.clone());
+                }
+            }
+        }
+        let meta = event.metadata();
+        fields
+            .0
+            .insert("timestamp_ms".into(), timestamp_ms().into());
+        fields
+            .0
+            .insert("level".into(), meta.level().as_str().into());
+        fields.0.insert("event".into(), meta.name().into());
+        self.write(&Value::Object(fields.0).to_string());
+    }
+}
