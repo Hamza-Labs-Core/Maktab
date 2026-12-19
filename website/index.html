@@ -271,6 +271,7 @@
       font-weight: 500;
     }
 
+
     .theme-toggle {
       width: 34px;
       height: 34px;
@@ -1651,6 +1652,105 @@
     .ui-frame{padding:0!important;background:transparent!important;border-radius:14px;overflow:hidden;box-shadow:0 30px 80px -20px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.06)}
     .ui-shot{display:block;width:100%;height:auto}
     .ui-stage{object-fit:contain!important;background:transparent!important;padding:0!important}
+    /* Icons with tooltips (owner rule) */
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border-radius: 8px;
+      display: inline-grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .icon-btn svg,
+    .state-icon svg {
+      width: 17px;
+      height: 17px;
+      display: block;
+    }
+
+    .state-icon {
+      display: inline-grid;
+      place-items: center;
+      cursor: default;
+    }
+
+    .tip {
+      position: fixed;
+      left: 0;
+      top: 0;
+      z-index: 1000;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 300px;
+      padding: 5px 9px;
+      border-radius: 6px;
+      background: var(--tip-bg, #23272f);
+      border: 1px solid var(--tip-border, rgba(255, 255, 255, 0.14));
+      color: var(--tip-ink, #f5f7fa);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.4;
+      white-space: nowrap;
+      pointer-events: none;
+      visibility: hidden;
+      opacity: 0;
+      transition: opacity 120ms ease, visibility 0s linear 120ms;
+    }
+
+    .tip.open {
+      visibility: visible;
+      opacity: 1;
+      transition: opacity 120ms ease 250ms, visibility 0s linear 0s;
+    }
+
+    .tip-kbd {
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--tip-border, rgba(255, 255, 255, 0.14));
+      direction: ltr;
+      unicode-bidi: isolate;
+    }
+
+    html[data-theme="light"] .tip {
+      --tip-bg: #ffffff;
+      --tip-border: rgba(17, 24, 39, 0.14);
+      --tip-ink: #111827;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .tip, .tip.open { transition: none; }
+    }
+
+    .os-tab.icon-btn {
+      width: 52px;
+      height: 42px;
+    }
+
+    .os-tab.icon-btn svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    .sub-tab-btn.icon-btn,
+    .mode-btn.icon-btn {
+      width: 32px;
+      height: 30px;
+    }
+
+    .window-badge.state-icon {
+      padding: 2px 6px;
+    }
+
+    .window-badge.state-icon svg,
+    .sha-badge .state-icon svg {
+      width: 14px;
+      height: 14px;
+    }
   </style>
 </head>
 <body>
@@ -1676,17 +1776,12 @@
       </div>
 
       <div class="header-controls">
-        <div class="lang-pill" role="group" aria-label="تبديل اللغة">
-          <button type="button" class="lang-btn active" id="btn-ar">العربية</button>
-          <button type="button" class="lang-btn" id="btn-en">English</button>
-        </div>
-        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="تبديل المظهر">
-          <svg id="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>
-          </svg>
-          <svg id="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
+        <button type="button" class="theme-toggle icon-btn" id="lang-toggle" data-label="lang_switch" aria-label="التبديل إلى الإنجليزية (English)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 5h9"/><path d="M8.5 3v2"/><path d="M11 5c-1 4-3.5 7-7 9"/><path d="M6 9c1.2 2 3 3.6 5 4.5"/><path d="M13 21l4-9 4 9"/><path d="M14.5 18h5"/></svg>
+        </button>
+        <button type="button" class="theme-toggle icon-btn" id="theme-toggle" data-label="theme_to_light" aria-label="التبديل إلى المظهر الفاتح">
+          <span id="icon-sun"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></span>
+          <span id="icon-moon" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span>
         </button>
         <a href="#downloads" class="btn-header-dl" data-i18n="nav_get_maktab">تحميل مكتب</a>
       </div>
@@ -1728,13 +1823,11 @@
 
             <!-- Desktop vs Web Mode Toggle -->
             <div class="mode-switcher" role="group" aria-label="وضع العرض">
-              <button type="button" class="mode-btn active" id="mode-desktop" data-mode="desktop">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                <span data-i18n="mode_desktop">نوافذ سطح المكتب</span>
+              <button type="button" class="mode-btn icon-btn active" id="mode-desktop" data-mode="desktop" data-label="mode_desktop" aria-label="نوافذ سطح المكتب" aria-pressed="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
               </button>
-              <button type="button" class="mode-btn" id="mode-web" data-mode="web">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                <span data-i18n="mode_web">عرض الويب</span>
+              <button type="button" class="mode-btn icon-btn" id="mode-web" data-mode="web" data-label="mode_web" aria-label="عرض الويب" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
               </button>
             </div>
           </div>
@@ -1755,7 +1848,7 @@
                     <span>maktab.hamzalabs.dev</span>
                   </div>
                   <div class="window-chrome-end">
-                    <span class="window-badge mono" id="stage-window-badge">سطح المكتب</span>
+                    <span class="window-badge state-icon" id="stage-window-badge" role="img" data-label="badge_desktop" aria-label="سطح المكتب"><span class="badge-desktop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></span><span class="badge-web" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg></span></span>
                     <div class="win-controls" aria-hidden="true">
                       <span class="win-ctrl"></span>
                       <span class="win-ctrl"></span>
@@ -1830,8 +1923,8 @@
             </div>
             <div class="showcase-visual">
               <div class="sub-tabs" role="group" aria-label="نصوص">
-                <button type="button" class="sub-tab-btn active" data-shot-target="nosos-shot" data-shot-src="assets/ui/nosos-dark.png" data-i18n="shot_dark">الوضع الداكن</button>
-                <button type="button" class="sub-tab-btn" data-shot-target="nosos-shot" data-shot-src="assets/ui/nosos-light.png" data-i18n="shot_light">الوضع الفاتح</button>
+                <button type="button" class="sub-tab-btn icon-btn active" data-shot-target="nosos-shot" data-shot-src="assets/ui/nosos-dark.png" data-label="shot_dark" aria-label="الوضع الداكن" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+                <button type="button" class="sub-tab-btn icon-btn" data-shot-target="nosos-shot" data-shot-src="assets/ui/nosos-light.png" data-label="shot_light" aria-label="الوضع الفاتح" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
               </div>
               <div class="showcase-frame ui-frame">
                 <img id="nosos-shot" class="ui-shot" src="assets/ui/nosos-dark.png" alt="نصوص — تقرير المبيعات" loading="lazy" />
@@ -1874,8 +1967,8 @@
             </div>
             <div class="showcase-visual">
               <div class="sub-tabs" role="group" aria-label="جداول">
-                <button type="button" class="sub-tab-btn active" data-shot-target="jadawel-shot" data-shot-src="assets/ui/jadawel-dark.png" data-i18n="shot_dark">الوضع الداكن</button>
-                <button type="button" class="sub-tab-btn" data-shot-target="jadawel-shot" data-shot-src="assets/ui/jadawel-light.png" data-i18n="shot_light">الوضع الفاتح</button>
+                <button type="button" class="sub-tab-btn icon-btn active" data-shot-target="jadawel-shot" data-shot-src="assets/ui/jadawel-dark.png" data-label="shot_dark" aria-label="الوضع الداكن" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+                <button type="button" class="sub-tab-btn icon-btn" data-shot-target="jadawel-shot" data-shot-src="assets/ui/jadawel-light.png" data-label="shot_light" aria-label="الوضع الفاتح" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
               </div>
               <div class="showcase-frame ui-frame">
                 <img id="jadawel-shot" class="ui-shot" src="assets/ui/jadawel-dark.png" alt="جداول — ملخص مبيعات الفروع" loading="lazy" />
@@ -1918,8 +2011,8 @@
             </div>
             <div class="showcase-visual">
               <div class="sub-tabs" role="group" aria-label="شرائح">
-                <button type="button" class="sub-tab-btn active" data-shot-target="shara2e7-shot" data-shot-src="assets/ui/shara2e7-dark.png" data-i18n="shot_dark">الوضع الداكن</button>
-                <button type="button" class="sub-tab-btn" data-shot-target="shara2e7-shot" data-shot-src="assets/ui/shara2e7-light.png" data-i18n="shot_light">الوضع الفاتح</button>
+                <button type="button" class="sub-tab-btn icon-btn active" data-shot-target="shara2e7-shot" data-shot-src="assets/ui/shara2e7-dark.png" data-label="shot_dark" aria-label="الوضع الداكن" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+                <button type="button" class="sub-tab-btn icon-btn" data-shot-target="shara2e7-shot" data-shot-src="assets/ui/shara2e7-light.png" data-label="shot_light" aria-label="الوضع الفاتح" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
               </div>
               <div class="showcase-frame ui-frame">
                 <img id="shara2e7-shot" class="ui-shot" src="assets/ui/shara2e7-dark.png" alt="شرائح — نتائج الربع الثالث" loading="lazy" />
@@ -1962,8 +2055,8 @@
             </div>
             <div class="showcase-visual">
               <div class="sub-tabs" role="group" aria-label="وثائق">
-                <button type="button" class="sub-tab-btn active" data-shot-target="wathaeq-shot" data-shot-src="assets/ui/wathaeq-dark.png" data-i18n="shot_dark">الوضع الداكن</button>
-                <button type="button" class="sub-tab-btn" data-shot-target="wathaeq-shot" data-shot-src="assets/ui/wathaeq-light.png" data-i18n="shot_light">الوضع الفاتح</button>
+                <button type="button" class="sub-tab-btn icon-btn active" data-shot-target="wathaeq-shot" data-shot-src="assets/ui/wathaeq-dark.png" data-label="shot_dark" aria-label="الوضع الداكن" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+                <button type="button" class="sub-tab-btn icon-btn" data-shot-target="wathaeq-shot" data-shot-src="assets/ui/wathaeq-light.png" data-label="shot_light" aria-label="الوضع الفاتح" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
               </div>
               <div class="showcase-frame ui-frame">
                 <img id="wathaeq-shot" class="ui-shot" src="assets/ui/wathaeq-dark.png" alt="وثائق — عقد توريد موقّع" loading="lazy" />
@@ -2006,8 +2099,8 @@
             </div>
             <div class="showcase-visual">
               <div class="sub-tabs" role="group" aria-label="رسوم">
-                <button type="button" class="sub-tab-btn active" data-shot-target="rosoom-shot" data-shot-src="assets/ui/rosoom-dark.png" data-i18n="shot_dark">الوضع الداكن</button>
-                <button type="button" class="sub-tab-btn" data-shot-target="rosoom-shot" data-shot-src="assets/ui/rosoom-light.png" data-i18n="shot_light">الوضع الفاتح</button>
+                <button type="button" class="sub-tab-btn icon-btn active" data-shot-target="rosoom-shot" data-shot-src="assets/ui/rosoom-dark.png" data-label="shot_dark" aria-label="الوضع الداكن" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+                <button type="button" class="sub-tab-btn icon-btn" data-shot-target="rosoom-shot" data-shot-src="assets/ui/rosoom-light.png" data-label="shot_light" aria-label="الوضع الفاتح" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
               </div>
               <div class="showcase-frame ui-frame">
                 <img id="rosoom-shot" class="ui-shot" src="assets/ui/rosoom-dark.png" alt="رسوم — مسار اعتماد العقود" loading="lazy" />
@@ -2051,10 +2144,10 @@
             </div>
             <div class="showcase-visual">
               <div class="sub-tabs" role="group" aria-label="شاشات بريد">
-                <button type="button" class="sub-tab-btn active" data-bareed-view="inbox" data-i18n="bareed_tab_inbox">البريد الوارد</button>
-                <button type="button" class="sub-tab-btn" data-bareed-view="calendar" data-i18n="bareed_tab_cal">التقويم</button>
-                <button type="button" class="sub-tab-btn" data-bareed-view="rules" data-i18n="bareed_tab_rules">القواعد والفلاتر</button>
-                <button type="button" class="sub-tab-btn" data-bareed-view="light">الوضع الفاتح</button>
+                <button type="button" class="sub-tab-btn icon-btn active" data-bareed-view="inbox" data-label="bareed_tab_inbox" aria-label="البريد الوارد" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></button>
+                <button type="button" class="sub-tab-btn icon-btn" data-bareed-view="calendar" data-label="bareed_tab_cal" aria-label="التقويم" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></button>
+                <button type="button" class="sub-tab-btn icon-btn" data-bareed-view="rules" data-label="bareed_tab_rules" aria-label="القواعد والفلاتر" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></button>
+                <button type="button" class="sub-tab-btn icon-btn" data-bareed-view="light" data-label="shot_light" aria-label="الوضع الفاتح" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
               </div>
               <div class="showcase-frame">
                 <div class="window-chrome">
@@ -2167,10 +2260,10 @@
         <div class="download-center">
           <!-- OS Tabs -->
           <div class="os-tabs" role="tablist" aria-label="أنظمة التشغيل">
-            <button type="button" class="os-tab active" data-os="windows">Windows</button>
-            <button type="button" class="os-tab" data-os="macos">macOS</button>
-            <button type="button" class="os-tab" data-os="linux">Linux</button>
-            <button type="button" class="os-tab" data-os="web" data-i18n="os_web">تطبيق الويب</button>
+            <button type="button" class="os-tab icon-btn active" role="tab" aria-selected="true" data-os="windows" data-label="os_windows" aria-label="Windows"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg></button>
+            <button type="button" class="os-tab icon-btn" role="tab" aria-selected="false" data-os="macos" data-label="os_macos" aria-label="macOS"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 7.5c-1.4-1.2-4.2-1.5-5.8.3C4 10.2 4.8 15 7 18.2c1 1.5 2.2 2.6 3.4 2.1.8-.3 1.2-.6 1.6-.6s.8.3 1.6.6c1.2.5 2.4-.6 3.4-2.1 2.2-3.2 3-8-.8-10.4-1.6-1.8-4.4-1.5-5.2-.3z"/><path d="M12 7.5c0-2 1-3.8 3-4.5"/></svg></button>
+            <button type="button" class="os-tab icon-btn" role="tab" aria-selected="false" data-os="linux" data-label="os_linux" aria-label="Linux"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.5c-2.2 0-3.5 1.9-3.5 4.2 0 1.6-.6 2.6-1.6 4C5.6 12.6 5 14.6 5 16.5c0 2.8 3 4.5 7 4.5s7-1.7 7-4.5c0-1.9-.6-3.9-1.9-5.8-1-1.4-1.6-2.4-1.6-4 0-2.3-1.3-4.2-3.5-4.2z"/><path d="M9.5 12.5c0-1.1 1.1-2 2.5-2s2.5.9 2.5 2v3c0 1.4-1.1 2.5-2.5 2.5s-2.5-1.1-2.5-2.5z"/><circle cx="10.6" cy="6.6" r=".5" fill="currentColor"/><circle cx="13.4" cy="6.6" r=".5" fill="currentColor"/><path d="M11 8.6h2l-1 1z"/></svg></button>
+            <button type="button" class="os-tab icon-btn" role="tab" aria-selected="false" data-os="web" data-label="os_web" aria-label="تطبيق الويب"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg></button>
           </div>
 
           <!-- Full Suite Bundle -->
@@ -2179,7 +2272,7 @@
               <h3 class="bundle-title" id="bundle-title" data-i18n="bundle_title">حزمة مكتب الكاملة (6 تطبيقات)</h3>
               <p class="bundle-meta" id="bundle-meta">Windows x64 &amp; ARM64 — مثبّت .msi أو نسخة محمولة .exe</p>
               <div class="sha-badge">
-                <span>✓ SHA-256 Verified</span>
+                <span class="state-icon" role="img" data-label="sha_verified" aria-label="تم التحقق عبر SHA-256"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span>
                 <span id="bundle-sha">SHA256SUMS.txt · Signed</span>
               </div>
             </div>
@@ -2303,6 +2396,15 @@
           hero_line2_pre: "الأداء ",
           hero_line2_accent: "أولاً",
           shot_dark: "الوضع الداكن",
+          lang_switch: "التبديل إلى الإنجليزية (English)",
+          theme_to_light: "التبديل إلى المظهر الفاتح",
+          theme_to_dark: "التبديل إلى المظهر الداكن",
+          badge_desktop: "يُعرض كنافذة سطح المكتب",
+          badge_web: "يُعرض في المتصفح",
+          os_windows: "Windows",
+          os_macos: "macOS",
+          os_linux: "Linux",
+          sha_verified: "تم التحقق عبر SHA-256",
           shot_light: "الوضع الفاتح",
           hero_intro: "حزمة مكتبية أصلية من مختبرات حمزة: ستة تطبيقات سريعة للمستندات والجداول والشرائح وملفات PDF والرسوم والبريد الإلكتروني، بالعربية والإنجليزية، صُمّمت والأداء أولويتها.",
           hero_cta_dl: "تحميل حزمة مكتب",
@@ -2390,6 +2492,15 @@
           hero_line1: "Your Arabic office,",
           hero_line2_pre: "built for ",
           hero_line2_accent: "speed",
+          lang_switch: "Switch to Arabic (العربية)",
+          theme_to_light: "Switch to light theme",
+          theme_to_dark: "Switch to dark theme",
+          badge_desktop: "Shown as a desktop window",
+          badge_web: "Shown in the browser",
+          os_windows: "Windows",
+          os_macos: "macOS",
+          os_linux: "Linux",
+          sha_verified: "SHA-256 verified",
           shot_dark: "Dark mode",
           shot_light: "Light mode",
           hero_intro: "An office suite by Hamza Labs built with performance as the priority: six fast apps for documents, spreadsheets, presentations, PDFs, diagrams, and email, in Arabic and English—built with performance as the priority.",
@@ -2528,13 +2639,73 @@
       const stageRig = document.getElementById("stage-rig");
       const stageArena = document.getElementById("stage-arena");
 
+      // Icons with tooltips (owner rule). An icon-only control or state icon carries
+      // data-label (an i18n key) and optionally data-shortcut. Its accessible name and its
+      // role="tooltip" text are the same words; the tooltip shows on hover and on keyboard
+      // focus, hides on leave, blur, scroll and Escape, and lives in one body-level layer
+      // so transformed parents never move or clip it.
+      const tipLayer = document.createElement("div");
+      tipLayer.className = "tip-layer";
+      document.body.appendChild(tipLayer);
+      let tipCount = 0;
+      function labelTips(dict) {
+        document.querySelectorAll("[data-label]").forEach((el) => {
+          let tip = el.tipEl;
+          if (!tip) {
+            tip = document.createElement("span");
+            tip.className = "tip";
+            tip.setAttribute("role", "tooltip");
+            tip.id = "tip-" + ++tipCount;
+            tip.innerHTML = '<span class="tip-text"></span>';
+            if (el.dataset.shortcut) {
+              const kbd = document.createElement("kbd");
+              kbd.className = "tip-kbd";
+              kbd.textContent = el.dataset.shortcut;
+              tip.appendChild(kbd);
+            }
+            tipLayer.appendChild(tip);
+            el.tipEl = tip;
+            el.setAttribute("aria-describedby", tip.id);
+          }
+          const text = dict[el.dataset.label] ?? el.getAttribute("aria-label") ?? "";
+          el.setAttribute("aria-label", text);
+          tip.firstChild.textContent = text;
+        });
+      }
+      function hideTips() {
+        tipLayer.querySelectorAll(".tip.open").forEach((t) => t.classList.remove("open"));
+      }
+      function showTip(el) {
+        const tip = el.tipEl;
+        if (!tip) return;
+        hideTips();
+        tip.classList.add("open");
+        const r = el.getBoundingClientRect();
+        const w = tip.offsetWidth, h = tip.offsetHeight;
+        const left = Math.min(Math.max(4, r.left + r.width / 2 - w / 2), Math.max(4, innerWidth - w - 4));
+        const below = r.bottom + 6;
+        tip.style.left = left + "px";
+        tip.style.top = (below + h > innerHeight - 4 ? Math.max(4, r.top - 6 - h) : below) + "px";
+      }
+      const tipAnchor = (node) => (node instanceof Element ? node.closest("[data-label]") : null);
+      addEventListener("pointerover", (e) => { const a = tipAnchor(e.target); if (a) showTip(a); });
+      addEventListener("pointerout", (e) => {
+        const from = tipAnchor(e.target);
+        if (from && from !== tipAnchor(e.relatedTarget)) hideTips();
+      });
+      addEventListener("focusin", (e) => {
+        const a = tipAnchor(e.target);
+        if (a && a.matches(":focus-visible")) showTip(a); else hideTips();
+      });
+      addEventListener("focusout", hideTips);
+      addEventListener("scroll", hideTips, { passive: true });
+      addEventListener("keydown", (e) => { if (e.key === "Escape") hideTips(); });
+
       // Language Switcher
       function applyLanguage(lang) {
         currentLang = lang;
         htmlEl.lang = lang;
         htmlEl.dir = lang === "ar" ? "rtl" : "ltr";
-        document.getElementById("btn-ar").classList.toggle("active", lang === "ar");
-        document.getElementById("btn-en").classList.toggle("active", lang === "en");
 
         const dict = i18n[lang];
         document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -2542,21 +2713,24 @@
           if (dict[key] !== undefined) el.textContent = dict[key];
         });
 
+        labelTips(dict);
+
         const scene = stageScenes[currentTab];
         if (scene) stageTitle.textContent = lang === "ar" ? scene.titleAr : scene.titleEn;
         updateDownloadPlatform(currentOS);
       }
 
-      document.getElementById("btn-ar").addEventListener("click", () => applyLanguage("ar"));
-      document.getElementById("btn-en").addEventListener("click", () => applyLanguage("en"));
+      document.getElementById("lang-toggle").addEventListener("click", () => applyLanguage(currentLang === "ar" ? "en" : "ar"));
 
       // Theme Toggle
       const iconSun = document.getElementById("icon-sun");
       const iconMoon = document.getElementById("icon-moon");
       function syncThemeIcons() {
         const isLight = htmlEl.getAttribute("data-theme") === "light";
-        iconSun.style.display = isLight ? "none" : "block";
-        iconMoon.style.display = isLight ? "block" : "none";
+        iconSun.hidden = isLight;
+        iconMoon.hidden = !isLight;
+        document.getElementById("theme-toggle").dataset.label = isLight ? "theme_to_dark" : "theme_to_light";
+        labelTips(i18n[currentLang]);
       }
       document.getElementById("theme-toggle").addEventListener("click", () => {
         const isLight = htmlEl.getAttribute("data-theme") === "light";
@@ -2591,8 +2765,13 @@
       function setStageMode(mode) {
         modeDesktop.classList.toggle("active", mode === "desktop");
         modeWeb.classList.toggle("active", mode === "web");
+        modeDesktop.setAttribute("aria-pressed", String(mode === "desktop"));
+        modeWeb.setAttribute("aria-pressed", String(mode === "web"));
         stageWindow.setAttribute("data-view-mode", mode);
-        stageBadge.textContent = mode === "desktop" ? "سطح المكتب" : "الويب";
+        stageBadge.dataset.label = mode === "desktop" ? "badge_desktop" : "badge_web";
+        stageBadge.querySelector(".badge-desktop").hidden = mode !== "desktop";
+        stageBadge.querySelector(".badge-web").hidden = mode === "desktop";
+        labelTips(i18n[currentLang]);
       }
       modeDesktop.addEventListener("click", () => setStageMode("desktop"));
       modeWeb.addEventListener("click", () => setStageMode("web"));
@@ -2650,7 +2829,10 @@
       document.querySelectorAll("[data-bareed-view]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const v = btn.getAttribute("data-bareed-view");
-          document.querySelectorAll("[data-bareed-view]").forEach((b) => b.classList.toggle("active", b === btn));
+          document.querySelectorAll("[data-bareed-view]").forEach((b) => {
+            b.classList.toggle("active", b === btn);
+            b.setAttribute("aria-pressed", String(b === btn));
+          });
           bareedTitle.textContent = currentLang === "ar" ? bareedViews[v].titleAr : bareedViews[v].titleEn;
           bareedBody.innerHTML = bareedViews[v].html;
         });
@@ -2694,7 +2876,10 @@
 
       function updateDownloadPlatform(os) {
         currentOS = os;
-        document.querySelectorAll(".os-tab").forEach((t) => t.classList.toggle("active", t.getAttribute("data-os") === os));
+        document.querySelectorAll(".os-tab").forEach((t) => {
+          t.classList.toggle("active", t.getAttribute("data-os") === os);
+          t.setAttribute("aria-selected", String(t.getAttribute("data-os") === os));
+        });
         const d = osData[os];
         const isAr = currentLang === "ar";
         document.getElementById("bundle-meta").textContent = isAr ? d.metaAr : d.metaEn;
@@ -2728,9 +2913,13 @@
           const img = document.getElementById(targetId);
           const src = SHOT_SRC[btn.getAttribute("data-shot-src")];
           if (img && src) img.src = src;
-          btn.parentElement.querySelectorAll("[data-shot-target]").forEach((b) => b.classList.toggle("active", b === btn));
+          btn.parentElement.querySelectorAll("[data-shot-target]").forEach((b) => {
+            b.classList.toggle("active", b === btn);
+            b.setAttribute("aria-pressed", String(b === btn));
+          });
         });
       });
+      labelTips(i18n[currentLang]);
     })();
   </script>
 </body>
