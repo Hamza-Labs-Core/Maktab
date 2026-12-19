@@ -35,12 +35,10 @@ export function stageRelease(build: string, dir = output) {
     return path;
   }
 
-  // @fontsource-variable/{noto-naskh-arabic,gelasio}@5.3.1 and inter@5.3.2,
-  // normal wght subsets with their original SIL OFL notices.
+  // Alexandria v5.100 (SIL OFL 1.1, Arabic + Latin, variable wght 100-900),
+  // the Hamza Labs UI typeface, converted losslessly from the upstream TTF.
   const fonts = [
-    ["noto-naskh-arabic", "Noto Naskh Arabic", "ui-ar-en", "400 700"],
-    ["gelasio", "Gelasio", "gelasio", "400 700"],
-    ["inter", "Inter", "inter", "100 900"],
+    ["alexandria", "Alexandria", "ui-ar-en", "100 900"],
   ];
   let css = "";
   for (const [file, family, stem, weights] of fonts) {

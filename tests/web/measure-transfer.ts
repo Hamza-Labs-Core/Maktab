@@ -100,7 +100,7 @@ export function gzipSizeOfFile(filePath: string): number {
 export function stagedLauncher(dir: string): TransferAsset[] {
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
   const expected = new Set(["style.css", "maktab-web.js", "launcher.js", "maktab-web_bg.wasm",
-    "ui-ar-en.woff2", "gelasio.woff2", "inter.woff2"]);
+    "ui-ar-en.woff2"]);
   const results: TransferAsset[] = [
     { path: "/", encodedBytes: gzipSizeOfFile(join(dir, "index.html")), kind: "launcher" },
     { path: "/manifest.json", encodedBytes: gzipSizeOfFile(join(dir, "manifest.json")), kind: "launcher" },
