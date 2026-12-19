@@ -53,6 +53,12 @@ impl ShellState {
         self.rev != self.saved
     }
 
+    /// True only when the current edits were confirmed written to a file on this device.
+    /// A download offer is never counted, because the browser may not have kept it.
+    pub const fn saved_on_device(self) -> bool {
+        self.saved > 0 && self.rev == self.saved
+    }
+
     pub const fn active_engine(self) -> Option<WebEngine> {
         match self.route {
             Route::Local(engine) => Some(engine),

@@ -17,6 +17,8 @@ pub enum CommandId {
     LaunchEngine(WebEngine),
     RestartSession,
     SaveRecoveryCopy,
+    OpenCommandPalette,
+    ToggleTheme,
 }
 
 /// Keyboard shortcut descriptor (display label stays isolated LTR).
@@ -53,7 +55,7 @@ pub struct CommandContext {
 }
 
 /// Static shortcut binding table for the anonymous web shell.
-pub const SHORTCUT_BINDINGS: [(CommandId, Shortcut); 9] = [
+pub const SHORTCUT_BINDINGS: [(CommandId, Shortcut); 10] = [
     (
         CommandId::OpenFile,
         Shortcut {
@@ -87,6 +89,15 @@ pub const SHORTCUT_BINDINGS: [(CommandId, Shortcut); 9] = [
             require_primary_mod: true,
             key: "l",
             display_label: "⌘L",
+            allow_inside_editor: true,
+        },
+    ),
+    (
+        CommandId::OpenCommandPalette,
+        Shortcut {
+            require_primary_mod: true,
+            key: "k",
+            display_label: "Ctrl+K",
             allow_inside_editor: true,
         },
     ),
@@ -152,7 +163,8 @@ pub const fn is_command_enabled(cmd: CommandId, ctx: CommandContext) -> bool {
                 && !ctx.modal_open
         }
         CommandId::KeepEditing => !ctx.is_saving && !ctx.modal_open,
-        CommandId::SwitchLanguage => true,
+        CommandId::SwitchLanguage | CommandId::ToggleTheme => true,
+        CommandId::OpenCommandPalette => !ctx.modal_open,
         CommandId::BackToLauncher => ctx.has_document && !ctx.is_saving && !ctx.modal_open,
         CommandId::LaunchEngine(_) => !ctx.is_saving && !ctx.modal_open,
         CommandId::RestartSession | CommandId::SaveRecoveryCopy => {
@@ -202,4 +214,19 @@ pub fn verify_no_duplicate_shortcuts() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Display label of a command's keyboard shortcut, if it has one.
+pub fn shortcut_label(cmd: CommandId) -> Option<&'static str> {
+    SHORTCUT_BINDINGS
+        .iter()
+        .find(|(bound, _)| *bound == cmd)
+        .map(|(_, binding)| binding.display_label)
+}
+
+/// Whether a command-palette entry matches the typed query (case-insensitive substring,
+/// ignoring surrounding whitespace; an empty query matches everything).
+pub fn palette_matches(label: &str, query: &str) -> bool {
+    let query = query.trim();
+    query.is_empty() || label.to_lowercase().contains(&query.to_lowercase())
 }

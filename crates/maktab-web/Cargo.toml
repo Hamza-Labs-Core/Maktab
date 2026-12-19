@@ -29,6 +29,7 @@ web-sys = { version = "0.3", features = [
     "Crypto",
     "DataTransfer",
     "Document",
+    "DomTokenList",
     "DragEvent",
     "Element",
     "Event",
@@ -40,7 +41,10 @@ web-sys = { version = "0.3", features = [
     "HtmlInputElement",
     "HtmlTextAreaElement",
     "KeyboardEvent",
+    "MediaQueryList",
     "Navigator",
+    "PointerEvent",
+    "Storage",
     "Url",
     "Window",
 ] }

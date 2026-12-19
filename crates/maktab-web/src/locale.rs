@@ -225,6 +225,19 @@ pub struct LocaleStrings {
     pub dirty_prompt_cancel: String,
     pub words_label: String,
     pub placeholder: String,
+    pub app_bareed: String,
+    pub suite_switcher_label: String,
+    pub suite_heading: String,
+    pub suite_current: String,
+    pub new_tab_hint: String,
+    pub command_placeholder: String,
+    pub command_palette_label: String,
+    pub command_no_results: String,
+    pub theme_label: String,
+    pub theme_to_light: String,
+    pub theme_to_dark: String,
+    pub saved_on_device: String,
+    pub titlebar_label: String,
 }
 
 impl LocaleStrings {

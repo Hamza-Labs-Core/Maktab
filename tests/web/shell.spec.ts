@@ -64,9 +64,14 @@ describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () 
     // Verify self-hosted visual tokens, logical properties, bidi isolation, and noopener links.
     assert.ok(html.includes('lang="ar" dir="rtl"'));
     assert.ok(html.includes('name="referrer" content="no-referrer"'));
-    assert.ok(css.includes("--bg-paper: #f8f5f8"));
-    assert.ok(css.includes("--ink: #381424"));
-    assert.ok(css.includes("--accent-rose: #bc7599"));
+    // Maktab design-language tokens: dark by default, light on data-theme, Maktab accent.
+    assert.ok(css.includes("--bg-page: #1a1d23"));
+    assert.ok(css.includes("--ink-primary: #f5f7fa"));
+    assert.ok(css.includes("--accent-maktab: #6d8ef0"));
+    assert.ok(css.includes("--radius: 6px"));
+    assert.match(css, /html\[data-theme="light"\] \{[^}]*--bg-page: #f5f7fa[^}]*--ink-primary: #111827/);
+    assert.match(css, /\.titlebar \{[^}]*height: 40px/);
+    assert.doesNotMatch(css, /margin-left|margin-right|padding-left|padding-right/);
     assert.ok(css.includes(".skip-link"));
     assert.ok(appRs.includes("<bdi>"));
     assert.ok(appRs.includes('rel="noopener noreferrer"'));
