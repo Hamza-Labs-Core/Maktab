@@ -233,7 +233,6 @@ pub struct LocaleStrings {
     pub command_placeholder: String,
     pub command_palette_label: String,
     pub command_no_results: String,
-    pub theme_label: String,
     pub theme_to_light: String,
     pub theme_to_dark: String,
     pub saved_on_device: String,

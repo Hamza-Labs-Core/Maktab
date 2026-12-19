@@ -15,6 +15,53 @@ const sentinel = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 const original = Buffer.from("PK\x03\x04" + sentinel);
 const textFile = (name: string, text: string) => ({ name, mimeType: "text/plain", buffer: Buffer.from(text) });
 
+// The language switch is one icon button that toggles to the other language.
+async function setLang(page: Page, lang: string) {
+  if (await page.evaluate(() => document.documentElement.lang) !== lang) {
+    await page.locator('#langToggle[data-lang="' + lang + '"]').click();
+  }
+  await page.waitForFunction(l => document.documentElement.lang === l, lang);
+}
+
+// Every icon-only control and state icon has an accessible name and a tooltip that
+// shows that name (plus any shortcut), on hover and on keyboard focus.
+async function auditIcons(page: Page, lang: string) {
+  const report = await page.evaluate(() => {
+    // Visible words, not counting decorative (aria-hidden) parts such as key hints.
+    const words = (node: Node): string => node.nodeType === Node.TEXT_NODE ? node.textContent ?? ""
+      : (node as Element).getAttribute?.("aria-hidden") === "true" || (node as Element).getAttribute?.("role") === "tooltip" ? ""
+      : [...node.childNodes].map(words).join("");
+    const anchors = [...document.querySelectorAll("button, a[href], [role=img]")].filter(el => {
+      const box = (el as HTMLElement).getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && !words(el).trim();
+    });
+    return anchors.map(el => {
+      const tipId = el.getAttribute("data-tip");
+      const tip = tipId ? document.getElementById(tipId) : null;
+      return {
+        id: el.id || el.getAttribute("data-app") || el.className,
+        label: el.getAttribute("aria-label") ?? "",
+        title: el.hasAttribute("title"),
+        describedBy: el.getAttribute("aria-describedby"),
+        tipId,
+        tipRole: tip?.getAttribute("role") ?? null,
+        tipText: tip?.querySelector(".tip-text")?.textContent ?? null,
+      };
+    });
+  });
+  assert.ok(report.length >= 8, "expected icon-only controls, found " + report.length);
+  for (const item of report) {
+    assert.ok(item.label.trim(), "accessible name missing on " + item.id);
+    assert.equal(item.title, false, "bare title attribute on " + item.id);
+    assert.ok(item.tipId, "tooltip missing on " + item.id);
+    assert.equal(item.describedBy, item.tipId, "aria-describedby must name the tooltip on " + item.id);
+    assert.equal(item.tipRole, "tooltip", item.id);
+    assert.equal(item.tipText, item.label, "tooltip text must match the accessible name on " + item.id);
+    assert.equal(/[\u0600-\u06FF]/.test(item.label), lang === "ar", lang + " label on " + item.id + ": " + item.label);
+  }
+  return report;
+}
+
 async function download(page: Page, selector: string) {
   const [result] = await Promise.all([page.waitForEvent("download"), page.locator(selector).click()]);
   assert.equal(await result.failure(), null);
@@ -112,6 +159,26 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Tab");
     await page.locator(".skip-link:focus-visible").waitFor();
     assert.notEqual(await page.locator(".skip-link").evaluate(el => getComputedStyle(el).outlineStyle), "none");
+    for (const lang of ["ar", "en"]) {
+      await setLang(page, lang);
+      const icons = (await auditIcons(page, lang)).map(item => item.id);
+      for (const id of ["themeToggle", "langToggle", "btnSaveTop", "btnKeepTop", "btnKeepMain", "stateNoSignIn", "stateNotUploaded", "nosos"]) {
+        assert.ok(icons.includes(id), id + " should be an icon with a tooltip");
+      }
+      // Hover shows the tooltip, with the shortcut.
+      await page.locator("#btnKeepTop").hover();
+      await page.locator("#tip-keep-top.open").waitFor();
+      assert.match(await page.locator("#tip-keep-top").textContent() ?? "", /⌘E/);
+      await page.mouse.move(1, 1000);
+      await page.locator("#tip-keep-top:not(.open)").waitFor({ state: "attached" });
+      // Keyboard focus shows it too, and Escape dismisses it.
+      await page.locator("#btnOpenTop").focus();
+      await page.keyboard.press("Tab");
+      await page.locator("#btnKeepTop:focus").waitFor();
+      await page.locator("#tip-keep-top.open").waitFor({ state: "visible" });
+      await page.keyboard.press("Escape");
+      await page.locator("#tip-keep-top:not(.open)").waitFor({ state: "attached" });
+    }
     await page.locator("#fileInput").setInputFiles([
       { name: mixed, mimeType: "application/octet-stream", buffer: original },
       textFile("SECRET_991.txt", "draft"), textFile("third.txt", "third"), textFile("fourth.txt", "fourth"),
@@ -122,7 +189,11 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await editor.evaluate(el => el.readOnly), true);
     assert.deepEqual(await page.evaluate(() => window.audit.reads), [mixed]);
     for (const lang of ["ar", "en"]) {
-      await page.locator('[data-lang="' + lang + '"]').click();
+      await setLang(page, lang);
+      const icons = (await auditIcons(page, lang)).map(item => item.id);
+      for (const id of ["btnSaveTop", "btnCloseDoc", "modeChip", "nextFile", "queueState"]) {
+        assert.ok(icons.includes(id), id + " should be an icon with a tooltip");
+      }
       const dir = lang === "ar" ? "rtl" : "ltr";
       await page.locator('html[lang="' + lang + '"][dir="' + dir + '"]').waitFor();
       for (const zoom of [1, 2]) {
@@ -168,8 +239,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#modeChip.dirty").waitFor();
     await editor.dispatchEvent("input");
     for (const lang of ["ar", "en"]) {
-      await page.locator('[data-lang="' + lang + '"]').click();
-      await page.waitForFunction(l => document.documentElement.lang === l, lang);
+      await setLang(page, lang);
       assert.equal(await editor.inputValue(), "تَقْرِير");
     }
     assert.deepEqual(await download(page, "#btnSaveDoc"), Buffer.from("تَقْرِير"));
@@ -178,13 +248,13 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const trigger of ["#btnCloseDoc", ".brand"]) {
       await page.locator(trigger).click();
       await dialog.locator("button:focus").waitFor();
-      assert.equal(await dialog.locator("button:focus").innerText(), "Stay on current file");
+      assert.equal(await dialog.locator("button:focus").getAttribute("aria-label"), "Stay on current file");
       await page.keyboard.press("Enter");
       await page.locator(trigger + ":focus").waitFor();
       assert.equal(await editor.inputValue(), "تَقْرِير");
     }
     await page.locator("#nextFile").click();
-    await dialog.getByText("Stay on current file").click();
+    await dialog.getByRole("button", { name: "Stay on current file", exact: true }).click();
     await page.locator("#nextFile:focus").waitFor();
     assert.equal(await editor.inputValue(), "تَقْرِير");
     const queued = page.getByRole("button", { name: "third.txt", exact: true });
@@ -382,7 +452,8 @@ async function exercisePickerErrors(page: Page, log: string[]) {
     for (const [name, code] of [["AbortError", ""], ["SecurityError", "permission"],
       ["NotAllowedError", "permission"], ["TypeError", "unsupported"], ["UnknownError", "conflict"]]) {
       // Reset the live status using the current session's last announcement.
-      await page.locator('[data-lang="en"]').click();
+      await setLang(page, "ar");
+      await setLang(page, "en");
       await status.getByText("Download offered", { exact: true }).waitFor();
       const start = log.length;
       await page.evaluate(({ method, name, sentinel }) => {

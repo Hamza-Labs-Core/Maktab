@@ -15,11 +15,13 @@ use crate::commands::{
     KeyEventInput,
 };
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
+use crate::icons;
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::regions::REGIONAL_TARGETS;
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::suite::{SuiteApp, SUITE_APPS};
 use crate::theme::{Theme, THEME_STORAGE_KEY};
+use crate::tooltip::{self, tip};
 use js_sys::Array;
 use leptos::ev;
 use leptos::html::{Button, Input, Textarea};
@@ -167,6 +169,7 @@ pub fn AppShell() -> impl IntoView {
     let recovery_save_ref = NodeRef::<Button>::new();
     let invoker = StoredValue::new_local(None::<web_sys::HtmlElement>);
 
+    tooltip::install();
     Effect::new(move |_| apply_document_locale(locale.get()));
     Effect::new(move |_| apply_document_theme(theme.get()));
     Effect::new(move |_| {
@@ -912,6 +915,28 @@ pub fn AppShell() -> impl IntoView {
         format!("{} {}", format_localized_count(loc, words), s.words_label)
     };
 
+    let mode_label = move || {
+        if is_dirty.get() {
+            strings.get().status_dirty
+        } else {
+            strings.get().local_only
+        }
+    };
+    let queue_label = move || {
+        format!(
+            "{} ({})",
+            strings.get().queued_files,
+            format_localized_count(locale.get(), queued.get().len())
+        )
+    };
+    let theme_label = move || {
+        if theme.get() == Theme::Dark {
+            strings.get().theme_to_light
+        } else {
+            strings.get().theme_to_dark
+        }
+    };
+
     view! {
         <a class="skip-link" href="#main-workspace">
             {move || strings.get().skip_to_main}
@@ -937,9 +962,10 @@ pub fn AppShell() -> impl IntoView {
                         node_ref=switcher_button_ref
                         aria-haspopup="true"
                         aria-controls="suiteMenu"
-                        attr:aria-expanded=move || if switcher_open.get() { "true" } else { "false" }
+                        aria-expanded=move || if switcher_open.get() { "true" } else { "false" }
                         aria-label=move || strings.get().suite_switcher_label
-                        title=move || strings.get().suite_switcher_label
+                        aria-describedby="tip-suite"
+                        data-tip="tip-suite"
                         on:click=move |_| switcher_open.update(|open| *open = !*open)
                     >
                         <span class="tb-app-icon" inner_html=SuiteApp::Maktab.icon_svg()></span>
@@ -947,6 +973,7 @@ pub fn AppShell() -> impl IntoView {
                             <polyline points="6 9 12 15 18 9"/>
                         </svg>
                     </button>
+                    {tip("tip-suite", move || strings.get().suite_switcher_label, None)}
                     <Show when=move || switcher_open.get()>
                         <nav class="tb-dropdown" id="suiteMenu" aria-label=move || strings.get().suite_heading>
                             <div class="tb-dropdown-label">{move || strings.get().suite_heading}</div>
@@ -961,11 +988,13 @@ pub fn AppShell() -> impl IntoView {
                                 };
                                 match app.page_url() {
                                     None => view! {
-                                        <span class="tb-dropdown-item active" data-suite=app.slug() aria-current="page" title=move || strings.get().suite_current>
+                                        <span class="tb-dropdown-item active" data-suite=app.slug() aria-current="page">
                                             {body}
+                                            <span class="dd-state" role="img" aria-label=move || strings.get().suite_current inner_html=icons::CHECK></span>
                                         </span>
                                     }.into_any(),
                                     Some(url) => view! {
+                                        <span class="tipw">
                                         <a
                                             class="tb-dropdown-item"
                                             data-suite=app.slug()
@@ -973,29 +1002,39 @@ pub fn AppShell() -> impl IntoView {
                                             target="_blank"
                                             rel="noopener noreferrer"
                                             referrerpolicy="no-referrer"
-                                            title=move || format!("{} · {}", name(), strings.get().new_tab_hint)
+                                            aria-describedby=format!("tip-suite-{}", app.slug())
+                                            data-tip=format!("tip-suite-{}", app.slug())
                                             on:click=move |_| switcher_open.set(false)
                                         >
                                             {body}
                                         </a>
+                                        {tip(format!("tip-suite-{}", app.slug()), move || format!("{} · {}", name(), strings.get().new_tab_hint), None)}
+                                        </span>
                                     }.into_any(),
                                 }
                             }).collect_view()}
                         </nav>
                     </Show>
                 </div>
-                <a class="brand" href="/" on:click=on_back_to_launcher title=move || strings.get().host_tag>
+                <a class="brand" href="/" on:click=on_back_to_launcher aria-describedby="tip-brand" data-tip="tip-brand">
                     <span class="wordmark">{move || strings.get().brand}</span>
                 </a>
+                {tip("tip-brand", move || strings.get().host_tag, None)}
                 <span class="tb-divider" aria-hidden="true"></span>
                 <span class="tb-doc-title" class:has-file=is_editor_open id="tbDocTitle">
                     <bdi>{move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}</bdi>
                 </span>
                 <Show when=move || saved_on_device.get() && !is_dirty.get()>
-                    <span class="tb-saved-badge" id="tbSaved">
-                        <span class="tb-saved-dot" aria-hidden="true"></span>
-                        <span>{move || strings.get().saved_on_device}</span>
-                    </span>
+                    <span
+                        class="state-icon state-ok"
+                        id="tbSaved"
+                        role="img"
+                        aria-label=move || strings.get().saved_on_device
+                        aria-describedby="tip-saved"
+                        data-tip="tip-saved"
+                        inner_html=icons::SAVED_DEVICE
+                    ></span>
+                    {tip("tip-saved", move || strings.get().saved_on_device, None)}
                 </Show>
             </div>
 
@@ -1007,7 +1046,7 @@ pub fn AppShell() -> impl IntoView {
                     node_ref=command_field_ref
                     aria-haspopup="dialog"
                     aria-keyshortcuts="Control+K Meta+K"
-                    attr:aria-expanded=move || if palette_open.get() { "true" } else { "false" }
+                    aria-expanded=move || if palette_open.get() { "true" } else { "false" }
                     on:click=move |_| open_palette()
                 >
                     <span class="tb-command-left">
@@ -1024,42 +1063,28 @@ pub fn AppShell() -> impl IntoView {
             <div class="tb-end">
                 <button
                     type="button"
-                    class="tb-pill-btn"
+                    class="icon-btn tb-icon-btn"
                     id="themeToggle"
-                    aria-label=move || if theme.get() == Theme::Dark { strings.get().theme_to_light } else { strings.get().theme_to_dark }
-                    title=move || if theme.get() == Theme::Dark { strings.get().theme_to_light } else { strings.get().theme_to_dark }
+                    aria-label=theme_label
+                    aria-describedby="tip-theme"
+                    data-tip="tip-theme"
+                    inner_html=icons::THEME
                     on:click=move |_| toggle_theme()
-                >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="8"/>
-                        <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>
-                    </svg>
-                    <span class="tb-pill-text">{move || strings.get().theme_label}</span>
-                </button>
-                <div class="lang-pill" role="group" aria-label=move || strings.get().lang_switcher_label>
-                    <button
-                        type="button"
-                        class="lang-btn"
-                        class:active=move || locale.get() == Locale::Ar
-                        data-lang="ar"
-                        lang="ar"
-                        attr:aria-pressed=move || if locale.get() == Locale::Ar { "true" } else { "false" }
-                        on:click=move |_| toggle_locale_action(Locale::Ar)
-                    >
-                        "العربية"
-                    </button>
-                    <button
-                        type="button"
-                        class="lang-btn"
-                        class:active=move || locale.get() == Locale::En
-                        data-lang="en"
-                        lang="en"
-                        attr:aria-pressed=move || if locale.get() == Locale::En { "true" } else { "false" }
-                        on:click=move |_| toggle_locale_action(Locale::En)
-                    >
-                        "English"
-                    </button>
-                </div>
+                ></button>
+                {tip("tip-theme", theme_label, None)}
+                <button
+                    type="button"
+                    class="icon-btn tb-icon-btn"
+                    id="langToggle"
+                    data-lang=move || locale.get().toggle().as_str()
+                    aria-label=move || strings.get().switch_lang
+                    aria-keyshortcuts="Control+L Meta+L"
+                    aria-describedby="tip-lang"
+                    data-tip="tip-lang"
+                    inner_html=icons::LANGUAGE
+                    on:click=move |_| toggle_locale_action(locale.get_untracked().toggle())
+                ></button>
+                {tip("tip-lang", move || strings.get().switch_lang, shortcut_label(CommandId::SwitchLanguage))}
             </div>
         </header>
 
@@ -1076,23 +1101,30 @@ pub fn AppShell() -> impl IntoView {
 
             <button
                 type="button"
-                class="btn btn-secondary"
+                class="icon-btn"
                 id="btnSaveTop"
                 disabled=move || !save_enabled.get()
+                aria-label=move || strings.get().save_copy
+                aria-keyshortcuts="Control+S Meta+S"
+                aria-describedby="tip-save-top"
+                data-tip="tip-save-top"
+                inner_html=icons::SAVE
                 on:click=move |_| trigger_save_copy()
-            >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-                    <polyline points="17 21 17 13 7 13 7 21"/>
-                    <polyline points="7 3 7 8 15 8"/>
-                </svg>
-                <span>{move || strings.get().save_copy}</span>
-                <kbd class="kbd hide-sm">"⌘S"</kbd>
-            </button>
+            ></button>
+            {tip("tip-save-top", move || strings.get().save_copy, shortcut_label(CommandId::SaveCopy))}
 
-            <button type="button" class="btn btn-ghost" id="btnKeepTop" on:click=move |_| keep_editing_action()>
-                <span>{move || strings.get().keep_editing}</span>
-            </button>
+            <button
+                type="button"
+                class="icon-btn"
+                id="btnKeepTop"
+                aria-label=move || strings.get().keep_editing
+                aria-keyshortcuts="Control+E Meta+E"
+                aria-describedby="tip-keep-top"
+                data-tip="tip-keep-top"
+                inner_html=icons::EDIT
+                on:click=move |_| keep_editing_action()
+            ></button>
+            {tip("tip-keep-top", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
         </nav>
 
         <Show when=move || palette_open.get()>
@@ -1126,7 +1158,7 @@ pub fn AppShell() -> impl IntoView {
                             aria-autocomplete="list"
                             autocomplete="off"
                             spellcheck="false"
-                            attr:aria-activedescendant=move || {
+                            aria-activedescendant=move || {
                                 let count = palette_items.with(Vec::len);
                                 (count > 0).then(|| format!("cmd-opt-{}", palette_index.get().min(count - 1)))
                             }
@@ -1158,7 +1190,7 @@ pub fn AppShell() -> impl IntoView {
                                         class:active=index == current
                                         id=format!("cmd-opt-{index}")
                                         role="option"
-                                        attr:aria-selected=if index == current { "true" } else { "false" }
+                                        aria-selected=if index == current { "true" } else { "false" }
                                         on:pointermove=move |_| {
                                             if palette_index.get_untracked() != index {
                                                 palette_index.set(index);
@@ -1191,28 +1223,62 @@ pub fn AppShell() -> impl IntoView {
                             </span>
                         </div>
                         <div class="toolbar-right">
-                            <span class="mode-chip" class:dirty=move || is_dirty.get() id="modeChip">
-                                {move || if is_dirty.get() {
-                                    strings.get().status_dirty
-                                } else {
-                                    strings.get().local_only
-                                }}
-                            </span>
+                            <span
+                                class="state-icon mode-chip"
+                                class:dirty=move || is_dirty.get()
+                                id="modeChip"
+                                role="img"
+                                aria-label=mode_label
+                                aria-describedby="tip-mode"
+                                data-tip="tip-mode"
+                                inner_html=move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER }
+                            ></span>
+                            {tip("tip-mode", mode_label, None)}
                         </div>
                     </div>
 
                     <Show when=move || downloads.available.get()>
-                        <a id="retryDownload" href="#" class="btn btn-ghost" on:click=move |ev: ev::MouseEvent| {
-                            ev.prevent_default();
-                            let _ = downloads.click();
-                        }>{move || strings.get().retry_download}</a>
+                        <a
+                            id="retryDownload"
+                            href="#"
+                            class="icon-btn"
+                            role="button"
+                            aria-label=move || strings.get().retry_download
+                            aria-describedby="tip-retry"
+                            data-tip="tip-retry"
+                            inner_html=icons::RETRY_DOWNLOAD
+                            on:click=move |ev: ev::MouseEvent| {
+                                ev.prevent_default();
+                                let _ = downloads.click();
+                            }
+                        ></a>
+                        {tip("tip-retry", move || strings.get().retry_download, None)}
                     </Show>
                     <Show when=move || !queued.get().is_empty()>
                         <div class="toolbar-right" id="queuedFiles">
-                            <span role="status">{move || format!("{} ({})", strings.get().queued_files, format_localized_count(locale.get(), queued.get().len()))}</span>
-                            <button type="button" id="nextFile" class="btn btn-secondary" on:click=move |ev| { remember_button(&ev); activate(0); }>
-                                {move || strings.get().next_file}
-                            </button>
+                            <span
+                                class="state-icon state-count"
+                                id="queueState"
+                                role="img"
+                                aria-label=queue_label
+                                aria-describedby="tip-queue"
+                                data-tip="tip-queue"
+                            >
+                                <span class="state-glyph" inner_html=icons::QUEUE></span>
+                                <span class="state-num" aria-hidden="true">{move || format_localized_count(locale.get(), queued.get().len())}</span>
+                            </span>
+                            {tip("tip-queue", queue_label, None)}
+                            <button
+                                type="button"
+                                id="nextFile"
+                                class="icon-btn"
+                                aria-label=move || strings.get().next_file
+                                aria-describedby="tip-next"
+                                data-tip="tip-next"
+                                inner_html=icons::NEXT
+                                on:click=move |ev| { remember_button(&ev); activate(0); }
+                            ></button>
+                            {tip("tip-next", move || strings.get().next_file, None)}
                             {move || queued.get().into_iter().enumerate().map(|(index, name)| view! {
                                 <button type="button" class="btn btn-ghost" on:click=move |ev| { remember_button(&ev); activate(index); }><bdi>{name}</bdi></button>
                             }).collect_view()}
@@ -1229,9 +1295,19 @@ pub fn AppShell() -> impl IntoView {
                                 <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=move |_| on_restart_recovery()>
                                     {move || strings.get().recovery_restart}
                                 </button>
-                                <button type="button" class="btn btn-secondary" node_ref=recovery_save_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=move |_| save_recovery()>
-                                    {move || strings.get().recovery_save}
-                                </button>
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    id="btnRecoverySave"
+                                    node_ref=recovery_save_ref
+                                    disabled=move || busy.get() || has_dirty_prompt.get()
+                                    aria-label=move || strings.get().recovery_save
+                                    aria-describedby="tip-recovery-save"
+                                    data-tip="tip-recovery-save"
+                                    inner_html=icons::DOWNLOAD
+                                    on:click=move |_| save_recovery()
+                                ></button>
+                                {tip("tip-recovery-save", move || strings.get().recovery_save, None)}
                             </div>
                         </div>
                     </Show>
@@ -1243,9 +1319,18 @@ pub fn AppShell() -> impl IntoView {
                                 <span class="recovery-hint">{move || if closing.get() { strings.get().close_prompt } else { strings.get().dirty_prompt_body }}</span>
                             </div>
                             <div class="toolbar-right">
-                                <button type="button" class="btn btn-secondary" node_ref=cancel_ref on:click=on_cancel_replace>
-                                    {move || strings.get().dirty_prompt_cancel}
-                                </button>
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    id="btnStay"
+                                    node_ref=cancel_ref
+                                    aria-label=move || strings.get().dirty_prompt_cancel
+                                    aria-describedby="tip-stay"
+                                    data-tip="tip-stay"
+                                    inner_html=icons::CANCEL
+                                    on:click=on_cancel_replace
+                                ></button>
+                                {tip("tip-stay", move || strings.get().dirty_prompt_cancel, None)}
                                 <button type="button" class="btn btn-primary" on:click=on_confirm_replace>
                                     {move || if closing.get() { strings.get().discard_edits } else { strings.get().dirty_prompt_discard }}
                                 </button>
@@ -1297,9 +1382,18 @@ pub fn AppShell() -> impl IntoView {
                                 </svg>
                                 <span>{move || strings.get().open_file}</span>
                             </button>
-                            <button type="button" class="btn btn-secondary" id="btnKeepMain" on:click=move |_| keep_editing_action()>
-                                <span>{move || strings.get().keep_editing}</span>
-                            </button>
+                            <button
+                                type="button"
+                                class="icon-btn icon-btn-lg"
+                                id="btnKeepMain"
+                                aria-label=move || strings.get().keep_editing
+                                aria-keyshortcuts="Control+E Meta+E"
+                                aria-describedby="tip-keep-main"
+                                data-tip="tip-keep-main"
+                                inner_html=icons::EDIT
+                                on:click=move |_| keep_editing_action()
+                            ></button>
+                            {tip("tip-keep-main", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
                         </div>
                         <p class="drop-formats">".pdf · .docx · .xlsx · .pptx · .mktb · .txt"</p>
                     </div>
@@ -1323,9 +1417,17 @@ pub fn AppShell() -> impl IntoView {
                         <div class="editor-footer-bar">
                             <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
                             <div class="toolbar-right">
-                                <button type="button" class="btn btn-ghost" id="btnCloseDoc" on:click=on_back_to_launcher>
-                                    {move || strings.get().back_to_launcher}
-                                </button>
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    id="btnCloseDoc"
+                                    aria-label=move || strings.get().back_to_launcher
+                                    aria-describedby="tip-close-doc"
+                                    data-tip="tip-close-doc"
+                                    inner_html=icons::LAUNCHER
+                                    on:click=on_back_to_launcher
+                                ></button>
+                                {tip("tip-close-doc", move || strings.get().back_to_launcher, None)}
                                 <button
                                     type="button"
                                     class="btn btn-primary"
@@ -1345,139 +1447,149 @@ pub fn AppShell() -> impl IntoView {
                         <span class="section-label">{move || strings.get().apps_heading}</span>
                     </div>
                     <div class="app-grid" role="list">
-                        <button
-                            type="button"
-                            class="app-card"
-                            class:active-app=move || active_app_key() == Some(WebEngine::Wathaeq)
-                            data-app="wathaeq"
-                            role="listitem"
-                            on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
-                        >
-                            <span class="app-badge" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                                    <polyline points="14 2 14 8 20 8"/>
-                                    <path d="M9 15l6-6"/>
-                                </svg>
-                            </span>
-                            <span class="app-info">
-                                <span class="app-name">{move || strings.get().app_wathaeq}</span>
-                                <span class="app-type">{move || strings.get().type_wathaeq}</span>
-                            </span>
-                            <span class="app-key">"1"</span>
-                        </button>
+                        <span class="app-cell" role="listitem">
+                            <button
+                                type="button"
+                                class="app-card"
+                                class:active-app=move || active_app_key() == Some(WebEngine::Wathaeq)
+                                data-app="wathaeq"
+                                aria-label=move || format!("{} · {}", strings.get().app_wathaeq, strings.get().type_wathaeq)
+                                aria-describedby="tip-app-wathaeq"
+                                data-tip="tip-app-wathaeq"
+                                aria-keyshortcuts="1"
+                                on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
+                            >
+                                <span class="app-badge" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                                        <polyline points="14 2 14 8 20 8"/>
+                                        <path d="M9 15l6-6"/>
+                                    </svg>
+                                </span>
+                                <span class="app-key" aria-hidden="true">"1"</span>
+                            </button>
+                            {tip("tip-app-wathaeq", move || format!("{} · {}", strings.get().app_wathaeq, strings.get().type_wathaeq), Some("1"))}
+                        </span>
 
-                        <button
-                            type="button"
-                            class="app-card"
-                            class:active-app=move || active_app_key() == Some(WebEngine::Nosos)
-                            data-app="nosos"
-                            role="listitem"
-                            on:click=move |_| launch_engine_action(WebEngine::Nosos)
-                        >
-                            <span class="app-badge" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                                    <polyline points="14 2 14 8 20 8"/>
-                                    <line x1="8" y1="13" x2="16" y2="13"/>
-                                    <line x1="8" y1="17" x2="13" y2="17"/>
-                                </svg>
-                            </span>
-                            <span class="app-info">
-                                <span class="app-name">{move || strings.get().app_nosos}</span>
-                                <span class="app-type">{move || strings.get().type_nosos}</span>
-                            </span>
-                            <span class="app-key">"2"</span>
-                        </button>
+                        <span class="app-cell" role="listitem">
+                            <button
+                                type="button"
+                                class="app-card"
+                                class:active-app=move || active_app_key() == Some(WebEngine::Nosos)
+                                data-app="nosos"
+                                aria-label=move || format!("{} · {}", strings.get().app_nosos, strings.get().type_nosos)
+                                aria-describedby="tip-app-nosos"
+                                data-tip="tip-app-nosos"
+                                aria-keyshortcuts="2"
+                                on:click=move |_| launch_engine_action(WebEngine::Nosos)
+                            >
+                                <span class="app-badge" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                                        <polyline points="14 2 14 8 20 8"/>
+                                        <line x1="8" y1="13" x2="16" y2="13"/>
+                                        <line x1="8" y1="17" x2="13" y2="17"/>
+                                    </svg>
+                                </span>
+                                <span class="app-key" aria-hidden="true">"2"</span>
+                            </button>
+                            {tip("tip-app-nosos", move || format!("{} · {}", strings.get().app_nosos, strings.get().type_nosos), Some("2"))}
+                        </span>
 
-                        <button
-                            type="button"
-                            class="app-card"
-                            class:active-app=move || active_app_key() == Some(WebEngine::Jadawel)
-                            data-app="jadawel"
-                            role="listitem"
-                            on:click=move |_| launch_engine_action(WebEngine::Jadawel)
-                        >
-                            <span class="app-badge" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                    <rect x="3" y="4" width="18" height="16" rx="2"/>
-                                    <line x1="3" y1="10" x2="21" y2="10"/>
-                                    <line x1="3" y1="15" x2="21" y2="15"/>
-                                    <line x1="9" y1="4" x2="9" y2="20"/>
-                                    <line x1="15" y1="4" x2="15" y2="20"/>
-                                </svg>
-                            </span>
-                            <span class="app-info">
-                                <span class="app-name">{move || strings.get().app_jadawel}</span>
-                                <span class="app-type">{move || strings.get().type_jadawel}</span>
-                            </span>
-                            <span class="app-key">"3"</span>
-                        </button>
+                        <span class="app-cell" role="listitem">
+                            <button
+                                type="button"
+                                class="app-card"
+                                class:active-app=move || active_app_key() == Some(WebEngine::Jadawel)
+                                data-app="jadawel"
+                                aria-label=move || format!("{} · {}", strings.get().app_jadawel, strings.get().type_jadawel)
+                                aria-describedby="tip-app-jadawel"
+                                data-tip="tip-app-jadawel"
+                                aria-keyshortcuts="3"
+                                on:click=move |_| launch_engine_action(WebEngine::Jadawel)
+                            >
+                                <span class="app-badge" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3" y="4" width="18" height="16" rx="2"/>
+                                        <line x1="3" y1="10" x2="21" y2="10"/>
+                                        <line x1="3" y1="15" x2="21" y2="15"/>
+                                        <line x1="9" y1="4" x2="9" y2="20"/>
+                                        <line x1="15" y1="4" x2="15" y2="20"/>
+                                    </svg>
+                                </span>
+                                <span class="app-key" aria-hidden="true">"3"</span>
+                            </button>
+                            {tip("tip-app-jadawel", move || format!("{} · {}", strings.get().app_jadawel, strings.get().type_jadawel), Some("3"))}
+                        </span>
 
-                        <button
-                            type="button"
-                            class="app-card"
-                            class:active-app=move || active_app_key() == Some(WebEngine::Shara2e7)
-                            data-app="shara2e7"
-                            role="listitem"
-                            on:click=move |_| launch_engine_action(WebEngine::Shara2e7)
-                        >
-                            <span class="app-badge" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                    <rect x="3" y="4" width="18" height="13" rx="2"/>
-                                    <polygon points="10 8 15 10.5 10 13 10 8"/>
-                                    <line x1="12" y1="17" x2="12" y2="21"/>
-                                    <line x1="8" y1="21" x2="16" y2="21"/>
-                                </svg>
-                            </span>
-                            <span class="app-info">
-                                <span class="app-name">{move || strings.get().app_shara2e7}</span>
-                                <span class="app-type">{move || strings.get().type_shara2e7}</span>
-                            </span>
-                            <span class="app-key">"4"</span>
-                        </button>
+                        <span class="app-cell" role="listitem">
+                            <button
+                                type="button"
+                                class="app-card"
+                                class:active-app=move || active_app_key() == Some(WebEngine::Shara2e7)
+                                data-app="shara2e7"
+                                aria-label=move || format!("{} · {}", strings.get().app_shara2e7, strings.get().type_shara2e7)
+                                aria-describedby="tip-app-shara2e7"
+                                data-tip="tip-app-shara2e7"
+                                aria-keyshortcuts="4"
+                                on:click=move |_| launch_engine_action(WebEngine::Shara2e7)
+                            >
+                                <span class="app-badge" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3" y="4" width="18" height="13" rx="2"/>
+                                        <polygon points="10 8 15 10.5 10 13 10 8"/>
+                                        <line x1="12" y1="17" x2="12" y2="21"/>
+                                        <line x1="8" y1="21" x2="16" y2="21"/>
+                                    </svg>
+                                </span>
+                                <span class="app-key" aria-hidden="true">"4"</span>
+                            </button>
+                            {tip("tip-app-shara2e7", move || format!("{} · {}", strings.get().app_shara2e7, strings.get().type_shara2e7), Some("4"))}
+                        </span>
 
-                        <button
-                            type="button"
-                            class="app-card"
-                            class:active-app=move || active_app_key() == Some(WebEngine::Rosoom)
-                            data-app="rosoom"
-                            role="listitem"
-                            on:click=move |_| launch_engine_action(WebEngine::Rosoom)
-                        >
-                            <span class="app-badge" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                    <rect x="3" y="4" width="7" height="6" rx="1.5"/>
-                                    <rect x="14" y="14" width="7" height="6" rx="1.5"/>
-                                    <path d="M10 7h4a3 3 0 0 1 3 3v4"/>
-                                </svg>
-                            </span>
-                            <span class="app-info">
-                                <span class="app-name">{move || strings.get().app_rosoom}</span>
-                                <span class="app-type">{move || strings.get().type_rosoom}</span>
-                            </span>
-                            <span class="app-key">"5"</span>
-                        </button>
+                        <span class="app-cell" role="listitem">
+                            <button
+                                type="button"
+                                class="app-card"
+                                class:active-app=move || active_app_key() == Some(WebEngine::Rosoom)
+                                data-app="rosoom"
+                                aria-label=move || format!("{} · {}", strings.get().app_rosoom, strings.get().type_rosoom)
+                                aria-describedby="tip-app-rosoom"
+                                data-tip="tip-app-rosoom"
+                                aria-keyshortcuts="5"
+                                on:click=move |_| launch_engine_action(WebEngine::Rosoom)
+                            >
+                                <span class="app-badge" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3" y="4" width="7" height="6" rx="1.5"/>
+                                        <rect x="14" y="14" width="7" height="6" rx="1.5"/>
+                                        <path d="M10 7h4a3 3 0 0 1 3 3v4"/>
+                                    </svg>
+                                </span>
+                                <span class="app-key" aria-hidden="true">"5"</span>
+                            </button>
+                            {tip("tip-app-rosoom", move || format!("{} · {}", strings.get().app_rosoom, strings.get().type_rosoom), Some("5"))}
+                        </span>
 
-                        <button
-                            type="button"
-                            class="app-card"
-                            data-app="sign"
-                            role="listitem"
-                            on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
-                        >
-                            <span class="app-badge" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M3 17c3-6 5-10 7-10 1.5 0 1 6 3 6 1.5 0 3-4 4.5-4 1 0 1.5 2 3.5 2"/>
-                                    <line x1="3" y1="20" x2="21" y2="20"/>
-                                </svg>
-                            </span>
-                            <span class="app-info">
-                                <span class="app-name">{move || strings.get().app_sign}</span>
-                                <span class="app-type">{move || strings.get().type_sign}</span>
-                            </span>
-                            <span class="app-key">"6"</span>
-                        </button>
+                        <span class="app-cell" role="listitem">
+                            <button
+                                type="button"
+                                class="app-card"
+                                data-app="sign"
+                                aria-label=move || format!("{} · {}", strings.get().app_sign, strings.get().type_sign)
+                                aria-describedby="tip-app-sign"
+                                data-tip="tip-app-sign"
+                                on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
+                            >
+                                <span class="app-badge" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M3 17c3-6 5-10 7-10 1.5 0 1 6 3 6 1.5 0 3-4 4.5-4 1 0 1.5 2 3.5 2"/>
+                                        <line x1="3" y1="20" x2="21" y2="20"/>
+                                    </svg>
+                                </span>
+                            </button>
+                            {tip("tip-app-sign", move || format!("{} · {}", strings.get().app_sign, strings.get().type_sign), None)}
+                        </span>
                     </div>
                 </div>
             </section>
@@ -1523,7 +1635,15 @@ pub fn AppShell() -> impl IntoView {
                                             <span class="region-name">{label}</span>
                                             <span class="region-host">{entry.host}</span>
                                         </span>
-                                        <span class="soon-pill">{move || strings.get().coming_soon}</span>
+                                        <span
+                                            class="state-icon soon-pill"
+                                            role="img"
+                                            aria-label=move || strings.get().coming_soon
+                                            aria-describedby=format!("tip-soon-{}", entry.host)
+                                            data-tip=format!("tip-soon-{}", entry.host)
+                                            inner_html=icons::CLOCK
+                                        ></span>
+                                        {tip(format!("tip-soon-{}", entry.host), move || strings.get().coming_soon, None)}
                                     </div>
                                 }.into_any()
                             }
@@ -1562,10 +1682,16 @@ pub fn AppShell() -> impl IntoView {
             aria-live=move || if status_assertive.get() { "assertive" } else { "polite" }
         >
             <div class="status-group">
-                <span class="status-pill">
-                    <span class="status-dot" aria-hidden="true"></span>
-                    <span>{move || strings.get().status_local}</span>
-                </span>
+                <span
+                    class="state-icon state-ok"
+                    id="stateNoSignIn"
+                    role="img"
+                    aria-label=move || strings.get().status_local
+                    aria-describedby="tip-no-sign-in"
+                    data-tip="tip-no-sign-in"
+                    inner_html=icons::UNLOCKED
+                ></span>
+                {tip("tip-no-sign-in", move || strings.get().status_local, None)}
                 <span class="status-divider hide-sm">"|"</span>
                 <span class="status-file hide-sm" id="statusFile">
                     <bdi>
@@ -1581,7 +1707,16 @@ pub fn AppShell() -> impl IntoView {
                 </span>
             </div>
             <div class="status-group">
-                <span>{move || strings.get().status_offline}</span>
+                <span
+                    class="state-icon"
+                    id="stateNotUploaded"
+                    role="img"
+                    aria-label=move || strings.get().status_offline
+                    aria-describedby="tip-not-uploaded"
+                    data-tip="tip-not-uploaded"
+                    inner_html=icons::CLOUD_OFF
+                ></span>
+                {tip("tip-not-uploaded", move || strings.get().status_offline, None)}
                 <span class="status-divider">"·"</span>
                 <span>"Hamza Labs"</span>
             </div>

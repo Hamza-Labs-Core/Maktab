@@ -372,23 +372,6 @@ a.tb-dropdown-item:hover {
   color: var(--ink-primary);
 }
 
-.tb-saved-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--ink-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.tb-saved-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--status-valid-ink);
-}
-
 .tb-center {
   display: flex;
   justify-content: center;
@@ -457,68 +440,6 @@ a.tb-dropdown-item:hover {
   justify-content: flex-end;
   gap: 6px;
   min-width: 0;
-}
-
-.tb-pill-btn {
-  height: 26px;
-  padding-inline: 8px;
-  border-radius: 5px;
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-card);
-  font-size: 11px;
-  color: var(--ink-secondary);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color 150ms ease, color 150ms ease;
-}
-
-.tb-pill-btn:hover {
-  border-color: var(--border-strong);
-  color: var(--ink-primary);
-}
-
-.tb-pill-btn svg {
-  width: 12px;
-  height: 12px;
-}
-
-/* Language toggle (segmented) */
-.lang-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  padding: 2px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-card);
-  border-radius: var(--radius);
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.lang-btn {
-  height: 20px;
-  padding-inline: 8px;
-  border-radius: 4px;
-  border: none;
-  background: transparent;
-  color: var(--ink-body);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 20px;
-  cursor: pointer;
-  transition: background-color 160ms ease, color 160ms ease;
-}
-
-.lang-btn:hover {
-  color: var(--ink-primary);
-}
-
-.lang-btn.active {
-  background: var(--bg-control);
-  color: var(--ink-primary);
 }
 
 /* Document toolbar row, kept below the title bar */
@@ -788,15 +709,12 @@ html[data-theme="light"] .cmd-overlay {
 }
 
 .mode-chip {
-  font-size: 11.5px;
-  padding-block: 2px;
-  padding-inline: 8px;
-  border-radius: var(--radius);
+  color: var(--status-valid-ink);
   background: var(--status-valid-bg);
   border: 1px solid var(--status-valid-border);
-  color: var(--status-valid-ink);
-  font-weight: 500;
-  white-space: nowrap;
+  border-radius: var(--radius);
+  width: 26px;
+  height: 24px;
 }
 
 .mode-chip.dirty {
@@ -989,18 +907,23 @@ html[dir="rtl"] .drop-title {
 
 .app-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px;
+}
+
+.app-cell {
+  display: grid;
+  min-width: 0;
 }
 
 .app-card {
   background: var(--bg-app-card);
   border: 1px solid var(--border-card);
   border-radius: 10px;
-  padding: 16px;
+  padding: 18px 12px;
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: center;
   text-align: start;
   color: var(--ink-primary);
   cursor: pointer;
@@ -1009,12 +932,12 @@ html[dir="rtl"] .drop-title {
   animation: riseIn 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.app-card:nth-child(1) { animation-delay: 60ms; }
-.app-card:nth-child(2) { animation-delay: 100ms; }
-.app-card:nth-child(3) { animation-delay: 140ms; }
-.app-card:nth-child(4) { animation-delay: 180ms; }
-.app-card:nth-child(5) { animation-delay: 220ms; }
-.app-card:nth-child(6) { animation-delay: 260ms; }
+.app-cell:nth-child(1) .app-card { animation-delay: 60ms; }
+.app-cell:nth-child(2) .app-card { animation-delay: 100ms; }
+.app-cell:nth-child(3) .app-card { animation-delay: 140ms; }
+.app-cell:nth-child(4) .app-card { animation-delay: 180ms; }
+.app-cell:nth-child(5) .app-card { animation-delay: 220ms; }
+.app-cell:nth-child(6) .app-card { animation-delay: 260ms; }
 
 .app-card:hover {
   border-color: var(--border-strong);
@@ -1053,29 +976,6 @@ html[dir="rtl"] .drop-title {
   width: 24px;
   height: 24px;
   transition: transform 200ms ease;
-}
-
-.app-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.app-name,
-.app-type {
-  display: block;
-}
-
-.app-name {
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--ink-primary);
-  line-height: 1.35;
-}
-
-.app-type {
-  font-size: 12.5px;
-  color: var(--ink-body);
-  margin-block-start: 2px;
 }
 
 .app-key {
@@ -1199,15 +1099,7 @@ html[dir="rtl"] .region-arrow {
 }
 
 .soon-pill {
-  font-size: 11px;
-  font-weight: 500;
-  padding-block: 2px;
-  padding-inline: 8px;
-  border-radius: var(--radius);
-  background: var(--bg-control);
-  color: var(--ink-body);
-  white-space: nowrap;
-  flex-shrink: 0;
+  color: var(--ink-muted);
 }
 
 /* Shortcuts Card */
@@ -1261,24 +1153,6 @@ html[dir="rtl"] .region-arrow {
   min-width: 0;
 }
 
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ink-secondary);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--status-valid-ink);
-  box-shadow: 0 0 0 3px var(--status-valid-bg);
-  flex-shrink: 0;
-}
-
 .status-divider {
   color: var(--border-strong);
 }
@@ -1287,6 +1161,150 @@ html[dir="rtl"] .region-arrow {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Icon-only controls and state icons (owner rule: icons with tooltips) */
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-card);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  text-decoration: none;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.icon-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.icon-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.tb-icon-btn {
+  width: 28px;
+  height: 26px;
+  border-radius: 5px;
+}
+
+.tb-icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.icon-btn-lg {
+  width: 40px;
+  height: 40px;
+}
+
+.icon-btn-lg svg {
+  width: 19px;
+  height: 19px;
+}
+
+.state-icon {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  justify-items: center;
+  gap: 4px;
+  color: var(--ink-body);
+  flex-shrink: 0;
+  cursor: default;
+}
+
+.state-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.state-ok {
+  color: var(--status-valid-ink);
+}
+
+.state-glyph {
+  display: inline-grid;
+}
+
+.state-num {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dd-state {
+  display: inline-grid;
+  color: var(--accent-maktab);
+}
+
+.dd-state svg {
+  width: 14px;
+  height: 14px;
+}
+
+.tipw {
+  display: contents;
+}
+
+html[dir="rtl"] .icon-dir {
+  transform: scaleX(-1);
+}
+
+.tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 280px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--bg-popover);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 120ms ease, visibility 0s linear 120ms;
+}
+
+.tip.open {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 120ms ease 250ms, visibility 0s linear 0s;
+}
+
+.tip-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-card);
+  color: var(--ink-body);
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 /* Toast */
@@ -1330,16 +1348,12 @@ html[dir="rtl"] .region-arrow {
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 /* Responsive */
 @media (max-width: 1100px) {
-  .tb-pill-text,
-  .tb-saved-badge span:last-child {
-    display: none;
-  }
   .titlebar {
     grid-template-columns: minmax(0, 1fr) minmax(200px, 320px) auto;
   }
@@ -1369,14 +1383,14 @@ html[dir="rtl"] .region-arrow {
   .tb-command-text,
   .tb-command-bar .kbd-chip,
   .tb-divider,
-  .tb-saved-badge {
+  #tbSaved {
     display: none;
   }
   .toolbar-row {
     padding-inline: 10px;
   }
   .app-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .side-rail {
     grid-template-columns: 1fr;

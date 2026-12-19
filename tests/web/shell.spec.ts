@@ -182,3 +182,30 @@ it("runs the lockfile-matched web build, complete transfer gate and browser suit
   assert.equal(evaluateLauncherBudget([{ path: "/", kind: "launcher", encodedBytes: LAUNCHER_BUDGET_BYTES }]).ok, true);
   assert.equal(evaluateLauncherBudget([{ path: "/", kind: "launcher", encodedBytes: LAUNCHER_BUDGET_BYTES + 1 }]).ok, false);
 });
+
+it("draws controls and states as icons with one accessible tooltip pattern", () => {
+  const app = source("crates/maktab-web/src/app.rs");
+  const icons = source("crates/maktab-web/src/icons.rs");
+  // No bare title attributes: every hint is a role="tooltip" element.
+  assert.doesNotMatch(app, /\stitle=/);
+  // Each anchor names its tooltip in both data-tip and aria-describedby, and the
+  // tooltip with that id is rendered beside it.
+  const anchors = [...app.matchAll(/data-tip="([a-z-]+)"/g)].map(m => m[1]);
+  assert.ok(anchors.length >= 15, "expected icon anchors, found " + anchors.length);
+  for (const id of anchors) {
+    assert.ok(app.includes('aria-describedby="' + id + '"'), id);
+    assert.ok(app.includes('tip("' + id + '"'), id);
+  }
+  // Former text buttons and state text are icons now; primary actions keep labels.
+  for (const id of ["btnSaveTop", "btnKeepTop", "btnKeepMain", "btnCloseDoc", "nextFile", "btnStay",
+    "btnRecoverySave", "retryDownload", "themeToggle", "langToggle", "modeChip", "tbSaved"]) {
+    assert.match(app, new RegExp('id="' + id + '"[\\s\\S]{0,700}?inner_html=(move \\|\\| [^\\n]*)?icons::'), id);
+  }
+  assert.match(app, /id="btnOpenTop"[\s\S]{0,1200}?strings\.get\(\)\.open_file/);
+  // Vector icons only, decorative to assistive technology; only directional icons mirror.
+  assert.doesNotMatch(icons, /<text|font-family/);
+  assert.equal(icons.match(/icon!\(dir/g)?.length, 1);
+  const css = source("crates/maktab-web/style.css");
+  assert.match(css, /\.tip\.open \{[^}]*visibility: visible/);
+  assert.match(css, /html\[dir="rtl"\] \.icon-dir \{[^}]*scaleX\(-1\)/);
+});
