@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="Maktab logo" width="64" height="64">
+
 # Maktab Platform (`maktab.hamzalabs.dev`)
 
 > Unified Arabic-first, bilingual (RTL/LTR), Rust-powered productivity, collaboration, and e-signature platform across **Web (WASM)**, **Desktop (Windows/macOS/Linux)**, and **Mobile (iOS/Android)** — uniting **Wathaeq** (PDF), **Nosos** (Docs), **Jadawel** (Sheets), **Shara2e7** (Slides), **Rosoom** (Diagrams), **Maktab Sign / توقيع** (DocuSign parity), and **Bareed** email integration.
