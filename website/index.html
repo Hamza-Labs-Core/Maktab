@@ -2710,11 +2710,24 @@
         tab.addEventListener("click", () => updateDownloadPlatform(tab.getAttribute("data-os")));
       });
 
+      const SHOT_SRC = {
+        "assets/ui/nosos-dark.png": "assets/ui/nosos-dark.png",
+        "assets/ui/nosos-light.png": "assets/ui/nosos-light.png",
+        "assets/ui/jadawel-dark.png": "assets/ui/jadawel-dark.png",
+        "assets/ui/jadawel-light.png": "assets/ui/jadawel-light.png",
+        "assets/ui/shara2e7-dark.png": "assets/ui/shara2e7-dark.png",
+        "assets/ui/shara2e7-light.png": "assets/ui/shara2e7-light.png",
+        "assets/ui/wathaeq-dark.png": "assets/ui/wathaeq-dark.png",
+        "assets/ui/wathaeq-light.png": "assets/ui/wathaeq-light.png",
+        "assets/ui/rosoom-dark.png": "assets/ui/rosoom-dark.png",
+        "assets/ui/rosoom-light.png": "assets/ui/rosoom-light.png",
+      };
       document.querySelectorAll("[data-shot-target]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const targetId = btn.getAttribute("data-shot-target");
           const img = document.getElementById(targetId);
-          if (img) img.src = btn.getAttribute("data-shot-src");
+          const src = SHOT_SRC[btn.getAttribute("data-shot-src")];
+          if (img && src) img.src = src;
           btn.parentElement.querySelectorAll("[data-shot-target]").forEach((b) => b.classList.toggle("active", b === btn));
         });
       });
