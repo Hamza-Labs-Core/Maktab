@@ -1,4 +1,6 @@
-//! Leptos 0.8 CSR bilingual shell faithfully implementing the Maktab local-first workspace.
+//! Leptos 0.8 CSR bilingual shell for the Maktab workspace, in the Maktab design language:
+//! a 40px title bar (suite switcher, Ctrl+K command field, theme and language toggles)
+//! over the document toolbar, workspace and status bar.
 //!
 //! Zero engine crates are linked here: the shell owns locale, accessibility landmarks,
 //! keyboard/IME dispatch, local file picking/saving, and crash-recovery UX.
@@ -8,11 +10,16 @@ use crate::browser::{
     picker, picker_error, picker_result, save_to_handle, suggested_name, Candidate, Downloads,
     MAX_QUEUE,
 };
-use crate::commands::{dispatch_keyboard_shortcut, is_command_enabled, CommandId, KeyEventInput};
+use crate::commands::{
+    dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_label, CommandId,
+    KeyEventInput,
+};
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::regions::REGIONAL_TARGETS;
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
+use crate::suite::{SuiteApp, SUITE_APPS};
+use crate::theme::{Theme, THEME_STORAGE_KEY};
 use js_sys::Array;
 use leptos::ev;
 use leptos::html::{Button, Input, Textarea};
@@ -42,6 +49,57 @@ fn apply_document_locale(locale: Locale) {
             let _ = root.set_attribute("dir", locale.dir().as_str());
         }
     }
+}
+
+/// Read the stored theme choice and the system preference, then resolve the start theme.
+fn initial_theme() -> Theme {
+    let Some(win) = web_sys::window() else {
+        return Theme::default();
+    };
+    let stored = win
+        .local_storage()
+        .ok()
+        .flatten()
+        .and_then(|store| store.get_item(THEME_STORAGE_KEY).ok().flatten());
+    let prefers_light = win
+        .match_media("(prefers-color-scheme: light)")
+        .ok()
+        .flatten()
+        .is_some_and(|query| query.matches());
+    Theme::resolve(stored.as_deref(), prefers_light)
+}
+
+/// Apply the chrome theme to `<html data-theme>`.
+fn apply_document_theme(theme: Theme) {
+    if let Some(root) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    {
+        let _ = root.set_attribute("data-theme", theme.as_str());
+    }
+}
+
+/// Remember an explicit theme choice for the next visit (best effort).
+fn store_theme(theme: Theme) {
+    if let Some(store) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = store.set_item(THEME_STORAGE_KEY, theme.as_str());
+    }
+}
+
+/// What a command-palette entry runs. Every entry maps to an existing shell action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PaletteAction {
+    Command(CommandId),
+    LaunchSign,
+    NextQueuedFile,
+    RetryDownload,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PaletteItem {
+    action: PaletteAction,
+    label: String,
+    shortcut: Option<&'static str>,
 }
 
 fn default_app_filename(engine: WebEngine) -> &'static str {
@@ -90,6 +148,17 @@ pub fn AppShell() -> impl IntoView {
     let (toast_message, set_toast_message) = signal(Option::<String>::None);
     let (status_live, set_status_live) = signal(String::new());
     let (status_assertive, set_status_assertive) = signal(false);
+    let saved_on_device = RwSignal::new(false);
+    let initial_theme = initial_theme();
+    apply_document_theme(initial_theme);
+    let theme = RwSignal::new(initial_theme);
+    let switcher_open = RwSignal::new(false);
+    let palette_open = RwSignal::new(false);
+    let palette_query = RwSignal::new(String::new());
+    let palette_index = RwSignal::new(0_usize);
+    let palette_input_ref = NodeRef::<Input>::new();
+    let command_field_ref = NodeRef::<Button>::new();
+    let switcher_button_ref = NodeRef::<Button>::new();
     let strings = Memo::new(move |_| LocaleStrings::load(locale.get()));
     let file_input_ref = NodeRef::<Input>::new();
     let editor_ref = NodeRef::<Textarea>::new();
@@ -99,6 +168,16 @@ pub fn AppShell() -> impl IntoView {
     let invoker = StoredValue::new_local(None::<web_sys::HtmlElement>);
 
     Effect::new(move |_| apply_document_locale(locale.get()));
+    Effect::new(move |_| apply_document_theme(theme.get()));
+    Effect::new(move |_| {
+        if palette_open.get() {
+            request_animation_frame(move || {
+                if let Some(input) = palette_input_ref.get_untracked() {
+                    let _ = input.focus();
+                }
+            });
+        }
+    });
     Effect::new(move |_| {
         if has_dirty_prompt.get() {
             if let Some(button) = cancel_ref.get() {
@@ -169,6 +248,7 @@ pub fn AppShell() -> impl IntoView {
         set_phase.set(st.phase);
         set_route.set(st.route);
         set_is_dirty.set(st.is_dirty());
+        saved_on_device.set(st.saved_on_device());
         set_filename.set(sup.active_source().map(|s| s.display_name.clone()));
         closing.set(sup.pending_close());
         set_has_dirty_prompt.set(sup.pending_close() || sup.pending_replace().is_some());
@@ -457,45 +537,6 @@ pub fn AppShell() -> impl IntoView {
         sync();
     };
 
-    // Global keyboard shortcut listener respecting IME `isComposing`.
-    {
-        let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
-            let composing = ev.is_composing() || is_composing.get_untracked();
-            let in_editor = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.active_element())
-                .map(|el| el.id() == "editorSurface")
-                .unwrap_or(false);
-            let ctx = supervisor.read_value().command_context(composing);
-            let key_str = ev.key();
-            let input = KeyEventInput {
-                key: &key_str,
-                ctrl: ev.ctrl_key(),
-                meta: ev.meta_key(),
-                alt: ev.alt_key(),
-                shift: ev.shift_key(),
-                is_composing: composing,
-                in_editor,
-            };
-            if let Some(cmd) = dispatch_keyboard_shortcut(input, ctx) {
-                ev.prevent_default();
-                match cmd {
-                    CommandId::OpenFile => trigger_open_picker(),
-                    CommandId::SaveCopy => trigger_save_copy(),
-                    CommandId::KeepEditing => keep_editing_action(),
-                    CommandId::SwitchLanguage => {
-                        toggle_locale_action(locale.get_untracked().toggle())
-                    }
-                    CommandId::LaunchEngine(engine) => launch_engine_action(engine),
-                    CommandId::BackToLauncher
-                    | CommandId::RestartSession
-                    | CommandId::SaveRecoveryCopy => {}
-                }
-            }
-        });
-        on_cleanup(move || handle.remove());
-    }
-
     let on_file_input_change = move |ev: ev::Event| {
         if let Some(input) = ev
             .target()
@@ -562,12 +603,7 @@ pub fn AppShell() -> impl IntoView {
         sync();
         restore_focus();
     };
-    let on_back_to_launcher = move |ev: ev::MouseEvent| {
-        ev.prevent_default();
-        if !enabled(CommandId::BackToLauncher) {
-            return;
-        }
-        remember_button(&ev);
+    let close_to_launcher = move || {
         let requested = supervisor.write_value().request_close();
         if requested.is_ok() && !supervisor.read_value().pending_close() {
             changed_document(None);
@@ -576,7 +612,15 @@ pub fn AppShell() -> impl IntoView {
         }
         sync();
     };
-    let on_restart_recovery = move |_: ev::MouseEvent| {
+    let on_back_to_launcher = move |ev: ev::MouseEvent| {
+        ev.prevent_default();
+        if !enabled(CommandId::BackToLauncher) {
+            return;
+        }
+        remember_button(&ev);
+        close_to_launcher();
+    };
+    let on_restart_recovery = move || {
         if !enabled(CommandId::RestartSession) {
             return;
         }
@@ -603,6 +647,256 @@ pub fn AppShell() -> impl IntoView {
             }
         }
     };
+
+    let toggle_theme = move || {
+        let next = theme.get_untracked().toggle();
+        theme.set(next);
+        store_theme(next);
+    };
+    let open_palette = move || {
+        if !enabled(CommandId::OpenCommandPalette) {
+            return;
+        }
+        switcher_open.set(false);
+        palette_query.set(String::new());
+        palette_index.set(0);
+        palette_open.set(true);
+    };
+    // Closing returns focus to the command field so actions remember a live invoker.
+    let close_palette = move || {
+        palette_open.set(false);
+        if let Some(field) = command_field_ref.get_untracked() {
+            let _ = field.focus();
+        }
+    };
+    let palette_items = Memo::new(move |_| {
+        // Track everything that changes which commands are enabled.
+        phase.track();
+        filename.track();
+        has_dirty_prompt.track();
+        busy.track();
+        queued.track();
+        palette_open.track();
+        let s = strings.get();
+        let query = palette_query.get();
+        let mut items = Vec::new();
+        let mut push = |action: PaletteAction, label: String| {
+            let cmd = match action {
+                PaletteAction::Command(cmd) => Some(cmd),
+                PaletteAction::LaunchSign => Some(CommandId::LaunchEngine(WebEngine::Wathaeq)),
+                PaletteAction::NextQueuedFile => Some(CommandId::OpenFile),
+                PaletteAction::RetryDownload => None,
+            };
+            if cmd.is_some_and(|cmd| !enabled(cmd)) || !palette_matches(&label, &query) {
+                return;
+            }
+            let shortcut = match action {
+                PaletteAction::Command(cmd) => shortcut_label(cmd),
+                _ => None,
+            };
+            items.push(PaletteItem {
+                action,
+                label,
+                shortcut,
+            });
+        };
+        push(
+            PaletteAction::Command(CommandId::OpenFile),
+            s.open_file.clone(),
+        );
+        push(
+            PaletteAction::Command(CommandId::SaveCopy),
+            s.save_copy.clone(),
+        );
+        push(
+            PaletteAction::Command(CommandId::KeepEditing),
+            s.keep_editing.clone(),
+        );
+        if !queued.get().is_empty() {
+            push(PaletteAction::NextQueuedFile, s.next_file.clone());
+        }
+        if downloads.available.get() {
+            push(PaletteAction::RetryDownload, s.retry_download.clone());
+        }
+        if filename.get().is_some() {
+            push(
+                PaletteAction::Command(CommandId::BackToLauncher),
+                s.back_to_launcher.clone(),
+            );
+        }
+        for (engine, name, kind) in [
+            (WebEngine::Wathaeq, &s.app_wathaeq, &s.type_wathaeq),
+            (WebEngine::Nosos, &s.app_nosos, &s.type_nosos),
+            (WebEngine::Jadawel, &s.app_jadawel, &s.type_jadawel),
+            (WebEngine::Shara2e7, &s.app_shara2e7, &s.type_shara2e7),
+            (WebEngine::Rosoom, &s.app_rosoom, &s.type_rosoom),
+        ] {
+            push(
+                PaletteAction::Command(CommandId::LaunchEngine(engine)),
+                format!("{name} · {kind}"),
+            );
+        }
+        push(
+            PaletteAction::LaunchSign,
+            format!("{} · {}", s.app_sign, s.type_sign),
+        );
+        push(
+            PaletteAction::Command(CommandId::RestartSession),
+            s.recovery_restart.clone(),
+        );
+        push(
+            PaletteAction::Command(CommandId::SaveRecoveryCopy),
+            s.recovery_save.clone(),
+        );
+        push(
+            PaletteAction::Command(CommandId::SwitchLanguage),
+            s.switch_lang.clone(),
+        );
+        let theme_label = if theme.get() == Theme::Dark {
+            s.theme_to_light.clone()
+        } else {
+            s.theme_to_dark.clone()
+        };
+        push(PaletteAction::Command(CommandId::ToggleTheme), theme_label);
+        items
+    });
+    let run_palette_action = move |action: PaletteAction| {
+        close_palette();
+        match action {
+            PaletteAction::Command(CommandId::OpenFile) => trigger_open_picker(),
+            PaletteAction::Command(CommandId::SaveCopy) => trigger_save_copy(),
+            PaletteAction::Command(CommandId::KeepEditing) => keep_editing_action(),
+            PaletteAction::Command(CommandId::SwitchLanguage) => {
+                toggle_locale_action(locale.get_untracked().toggle())
+            }
+            PaletteAction::Command(CommandId::ToggleTheme) => toggle_theme(),
+            PaletteAction::Command(CommandId::BackToLauncher) => {
+                if enabled(CommandId::BackToLauncher) {
+                    remember_focus();
+                    close_to_launcher();
+                }
+            }
+            PaletteAction::Command(CommandId::LaunchEngine(engine)) => launch_engine_action(engine),
+            PaletteAction::LaunchSign => launch_engine_action(WebEngine::Wathaeq),
+            PaletteAction::Command(CommandId::RestartSession) => on_restart_recovery(),
+            PaletteAction::Command(CommandId::SaveRecoveryCopy) => save_recovery(),
+            PaletteAction::Command(CommandId::OpenCommandPalette) => {}
+            PaletteAction::NextQueuedFile => {
+                remember_focus();
+                activate(0);
+            }
+            PaletteAction::RetryDownload => {
+                let _ = downloads.click();
+            }
+        }
+    };
+    let on_palette_keydown = move |ev: ev::KeyboardEvent| {
+        if ev.is_composing() {
+            return;
+        }
+        let count = palette_items.with_untracked(Vec::len);
+        match ev.key().as_str() {
+            "Escape" => {
+                ev.prevent_default();
+                close_palette();
+            }
+            "ArrowDown" if count > 0 => {
+                ev.prevent_default();
+                palette_index.update(|i| *i = (*i + 1) % count);
+            }
+            "ArrowUp" if count > 0 => {
+                ev.prevent_default();
+                palette_index.update(|i| *i = (*i + count - 1) % count);
+            }
+            "Enter" => {
+                ev.prevent_default();
+                let chosen = palette_items.with_untracked(|items| {
+                    items
+                        .get(palette_index.get_untracked().min(count.saturating_sub(1)))
+                        .map(|item| item.action)
+                });
+                if let Some(action) = chosen {
+                    run_palette_action(action);
+                }
+            }
+            "Tab" => {
+                // Keep keyboard focus inside the modal palette.
+                ev.prevent_default();
+            }
+            _ => {}
+        }
+    };
+    // Close the suite switcher when the pointer goes down anywhere outside it.
+    {
+        let handle = window_event_listener(ev::pointerdown, move |ev: ev::PointerEvent| {
+            if !switcher_open.get_untracked() {
+                return;
+            }
+            let inside = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .and_then(|el| el.closest(".tb-switcher").ok().flatten())
+                .is_some();
+            if !inside {
+                switcher_open.set(false);
+            }
+        });
+        on_cleanup(move || handle.remove());
+    }
+    let on_switcher_keydown = move |ev: ev::KeyboardEvent| {
+        if ev.key() == "Escape" && switcher_open.get_untracked() {
+            ev.prevent_default();
+            switcher_open.set(false);
+            if let Some(button) = switcher_button_ref.get_untracked() {
+                let _ = button.focus();
+            }
+        }
+    };
+
+    // Global keyboard shortcut listener respecting IME `isComposing`.
+    {
+        let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
+            // The open palette owns the keyboard: its field handles keys itself.
+            if palette_open.get_untracked() {
+                return;
+            }
+            let composing = ev.is_composing() || is_composing.get_untracked();
+            let in_editor = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.active_element())
+                .map(|el| el.id() == "editorSurface")
+                .unwrap_or(false);
+            let ctx = supervisor.read_value().command_context(composing);
+            let key_str = ev.key();
+            let input = KeyEventInput {
+                key: &key_str,
+                ctrl: ev.ctrl_key(),
+                meta: ev.meta_key(),
+                alt: ev.alt_key(),
+                shift: ev.shift_key(),
+                is_composing: composing,
+                in_editor,
+            };
+            if let Some(cmd) = dispatch_keyboard_shortcut(input, ctx) {
+                ev.prevent_default();
+                match cmd {
+                    CommandId::OpenFile => trigger_open_picker(),
+                    CommandId::SaveCopy => trigger_save_copy(),
+                    CommandId::KeepEditing => keep_editing_action(),
+                    CommandId::SwitchLanguage => {
+                        toggle_locale_action(locale.get_untracked().toggle())
+                    }
+                    CommandId::LaunchEngine(engine) => launch_engine_action(engine),
+                    CommandId::OpenCommandPalette => open_palette(),
+                    CommandId::ToggleTheme
+                    | CommandId::BackToLauncher
+                    | CommandId::RestartSession
+                    | CommandId::SaveRecoveryCopy => {}
+                }
+            }
+        });
+        on_cleanup(move || handle.remove());
+    }
 
     let active_app_key = move || match route.get() {
         Route::Local(engine) => Some(engine),
@@ -633,76 +927,256 @@ pub fn AppShell() -> impl IntoView {
             on:change=on_file_input_change
         />
 
-        <header class="topbar" role="banner" aria-label=move || strings.get().brand>
-            <a class="brand" href="/" on:click=on_back_to_launcher aria-label=move || strings.get().brand>
-                <span class="logo-square" aria-hidden="true">
-                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#381424" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M6 3h8l5 5v12a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4.5A1.5 1.5 0 0 1 6.5 3Z"/>
-                        <polyline points="14 3 14 8 19 8"/>
-                        <line x1="9" y1="14" x2="9" y2="18"/>
-                    </svg>
-                </span>
-                <span class="brand-text">
+        <header class="titlebar" role="banner" aria-label=move || strings.get().titlebar_label>
+            <div class="tb-start">
+                <div class="tb-switcher" on:keydown=on_switcher_keydown>
+                    <button
+                        type="button"
+                        class="tb-app-btn"
+                        id="suiteSwitcher"
+                        node_ref=switcher_button_ref
+                        aria-haspopup="true"
+                        aria-controls="suiteMenu"
+                        attr:aria-expanded=move || if switcher_open.get() { "true" } else { "false" }
+                        aria-label=move || strings.get().suite_switcher_label
+                        title=move || strings.get().suite_switcher_label
+                        on:click=move |_| switcher_open.update(|open| *open = !*open)
+                    >
+                        <span class="tb-app-icon" inner_html=SuiteApp::Maktab.icon_svg()></span>
+                        <svg class="tb-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="6 9 12 15 18 9"/>
+                        </svg>
+                    </button>
+                    <Show when=move || switcher_open.get()>
+                        <nav class="tb-dropdown" id="suiteMenu" aria-label=move || strings.get().suite_heading>
+                            <div class="tb-dropdown-label">{move || strings.get().suite_heading}</div>
+                            {SUITE_APPS.into_iter().map(|app| {
+                                let name = move || app.name(&strings.get());
+                                let body = view! {
+                                    <span class="tb-dropdown-start">
+                                        <span class="dd-icon" inner_html=app.icon_svg()></span>
+                                        <span class="dd-name">{name}</span>
+                                    </span>
+                                    <span class="dd-tag">{app.tag()}</span>
+                                };
+                                match app.page_url() {
+                                    None => view! {
+                                        <span class="tb-dropdown-item active" data-suite=app.slug() aria-current="page" title=move || strings.get().suite_current>
+                                            {body}
+                                        </span>
+                                    }.into_any(),
+                                    Some(url) => view! {
+                                        <a
+                                            class="tb-dropdown-item"
+                                            data-suite=app.slug()
+                                            href=url
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            referrerpolicy="no-referrer"
+                                            title=move || format!("{} · {}", name(), strings.get().new_tab_hint)
+                                            on:click=move |_| switcher_open.set(false)
+                                        >
+                                            {body}
+                                        </a>
+                                    }.into_any(),
+                                }
+                            }).collect_view()}
+                        </nav>
+                    </Show>
+                </div>
+                <a class="brand" href="/" on:click=on_back_to_launcher title=move || strings.get().host_tag>
                     <span class="wordmark">{move || strings.get().brand}</span>
-                    <span class="host-tag">{move || strings.get().host_tag}</span>
+                </a>
+                <span class="tb-divider" aria-hidden="true"></span>
+                <span class="tb-doc-title" class:has-file=is_editor_open id="tbDocTitle">
+                    <bdi>{move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}</bdi>
                 </span>
-            </a>
+                <Show when=move || saved_on_device.get() && !is_dirty.get()>
+                    <span class="tb-saved-badge" id="tbSaved">
+                        <span class="tb-saved-dot" aria-hidden="true"></span>
+                        <span>{move || strings.get().saved_on_device}</span>
+                    </span>
+                </Show>
+            </div>
 
-            <nav class="topbar-actions" role="toolbar" aria-label=move || strings.get().toolbar_label>
-                <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
-                    <svg class="icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                        <polyline points="17 8 12 3 7 8"/>
-                        <line x1="12" y1="3" x2="12" y2="15"/>
-                    </svg>
-                    <span>{move || strings.get().open_file}</span>
-                    <kbd class="kbd hide-sm">"⌘O"</kbd>
-                </button>
-
+            <div class="tb-center">
                 <button
                     type="button"
-                    class="btn btn-secondary"
-                    id="btnSaveTop"
-                    disabled=move || !save_enabled.get()
-                    on:click=move |_| trigger_save_copy()
+                    class="tb-command-bar"
+                    id="commandField"
+                    node_ref=command_field_ref
+                    aria-haspopup="dialog"
+                    aria-keyshortcuts="Control+K Meta+K"
+                    attr:aria-expanded=move || if palette_open.get() { "true" } else { "false" }
+                    on:click=move |_| open_palette()
                 >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-                        <polyline points="17 21 17 13 7 13 7 21"/>
-                        <polyline points="7 3 7 8 15 8"/>
-                    </svg>
-                    <span>{move || strings.get().save_copy}</span>
-                    <kbd class="kbd hide-sm">"⌘S"</kbd>
-                </button>
-
-                <button type="button" class="btn btn-ghost" id="btnKeepTop" on:click=move |_| keep_editing_action()>
-                    <span>{move || strings.get().keep_editing}</span>
-                </button>
-            </nav>
-
-            <div class="lang-pill" role="group" aria-label=move || strings.get().lang_switcher_label>
-                <button
-                    type="button"
-                    class="lang-btn"
-                    class:active=move || locale.get() == Locale::Ar
-                    data-lang="ar"
-                    attr:aria-pressed=move || if locale.get() == Locale::Ar { "true" } else { "false" }
-                    on:click=move |_| toggle_locale_action(Locale::Ar)
-                >
-                    "العربية"
-                </button>
-                <button
-                    type="button"
-                    class="lang-btn"
-                    class:active=move || locale.get() == Locale::En
-                    data-lang="en"
-                    attr:aria-pressed=move || if locale.get() == Locale::En { "true" } else { "false" }
-                    on:click=move |_| toggle_locale_action(Locale::En)
-                >
-                    "English"
+                    <span class="tb-command-left">
+                        <svg class="tb-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="11" cy="11" r="7"/>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                        </svg>
+                        <span class="tb-command-text">{move || strings.get().command_placeholder}</span>
+                    </span>
+                    <kbd class="kbd-chip">"Ctrl+K"</kbd>
                 </button>
             </div>
+
+            <div class="tb-end">
+                <button
+                    type="button"
+                    class="tb-pill-btn"
+                    id="themeToggle"
+                    aria-label=move || if theme.get() == Theme::Dark { strings.get().theme_to_light } else { strings.get().theme_to_dark }
+                    title=move || if theme.get() == Theme::Dark { strings.get().theme_to_light } else { strings.get().theme_to_dark }
+                    on:click=move |_| toggle_theme()
+                >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8"/>
+                        <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>
+                    </svg>
+                    <span class="tb-pill-text">{move || strings.get().theme_label}</span>
+                </button>
+                <div class="lang-pill" role="group" aria-label=move || strings.get().lang_switcher_label>
+                    <button
+                        type="button"
+                        class="lang-btn"
+                        class:active=move || locale.get() == Locale::Ar
+                        data-lang="ar"
+                        lang="ar"
+                        attr:aria-pressed=move || if locale.get() == Locale::Ar { "true" } else { "false" }
+                        on:click=move |_| toggle_locale_action(Locale::Ar)
+                    >
+                        "العربية"
+                    </button>
+                    <button
+                        type="button"
+                        class="lang-btn"
+                        class:active=move || locale.get() == Locale::En
+                        data-lang="en"
+                        lang="en"
+                        attr:aria-pressed=move || if locale.get() == Locale::En { "true" } else { "false" }
+                        on:click=move |_| toggle_locale_action(Locale::En)
+                    >
+                        "English"
+                    </button>
+                </div>
+            </div>
         </header>
+
+        <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
+            <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
+                <svg class="icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                <span>{move || strings.get().open_file}</span>
+                <kbd class="kbd hide-sm">"⌘O"</kbd>
+            </button>
+
+            <button
+                type="button"
+                class="btn btn-secondary"
+                id="btnSaveTop"
+                disabled=move || !save_enabled.get()
+                on:click=move |_| trigger_save_copy()
+            >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                    <polyline points="17 21 17 13 7 13 7 21"/>
+                    <polyline points="7 3 7 8 15 8"/>
+                </svg>
+                <span>{move || strings.get().save_copy}</span>
+                <kbd class="kbd hide-sm">"⌘S"</kbd>
+            </button>
+
+            <button type="button" class="btn btn-ghost" id="btnKeepTop" on:click=move |_| keep_editing_action()>
+                <span>{move || strings.get().keep_editing}</span>
+            </button>
+        </nav>
+
+        <Show when=move || palette_open.get()>
+            <div
+                class="cmd-overlay"
+                on:pointerdown=move |ev: ev::PointerEvent| {
+                    let on_backdrop = ev
+                        .target()
+                        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                        .is_some_and(|el| el.class_list().contains("cmd-overlay"));
+                    if on_backdrop {
+                        ev.prevent_default();
+                        close_palette();
+                    }
+                }
+            >
+                <div class="cmd-modal" role="dialog" aria-modal="true" aria-label=move || strings.get().command_palette_label>
+                    <div class="cmd-input-row">
+                        <svg class="tb-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="11" cy="11" r="7"/>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                        </svg>
+                        <input
+                            type="text"
+                            class="cmd-input"
+                            id="commandInput"
+                            node_ref=palette_input_ref
+                            role="combobox"
+                            aria-expanded="true"
+                            aria-controls="commandList"
+                            aria-autocomplete="list"
+                            autocomplete="off"
+                            spellcheck="false"
+                            attr:aria-activedescendant=move || {
+                                let count = palette_items.with(Vec::len);
+                                (count > 0).then(|| format!("cmd-opt-{}", palette_index.get().min(count - 1)))
+                            }
+                            aria-label=move || strings.get().command_palette_label
+                            placeholder=move || strings.get().command_placeholder
+                            prop:value=move || palette_query.get()
+                            on:input=move |ev| {
+                                palette_query.set(event_target_value(&ev));
+                                palette_index.set(0);
+                            }
+                            on:keydown=on_palette_keydown
+                        />
+                        <kbd class="kbd-chip">"Esc"</kbd>
+                    </div>
+                    <ul class="cmd-list" id="commandList" role="listbox" aria-label=move || strings.get().command_palette_label>
+                        {move || {
+                            let items = palette_items.get();
+                            if items.is_empty() {
+                                return view! {
+                                    <li class="cmd-empty" role="presentation">{strings.get().command_no_results}</li>
+                                }.into_any();
+                            }
+                            let current = palette_index.get().min(items.len() - 1);
+                            items.into_iter().enumerate().map(|(index, item)| {
+                                let action = item.action;
+                                view! {
+                                    <li
+                                        class="cmd-item"
+                                        class:active=index == current
+                                        id=format!("cmd-opt-{index}")
+                                        role="option"
+                                        attr:aria-selected=if index == current { "true" } else { "false" }
+                                        on:pointermove=move |_| {
+                                            if palette_index.get_untracked() != index {
+                                                palette_index.set(index);
+                                            }
+                                        }
+                                        on:pointerdown=move |ev: ev::PointerEvent| ev.prevent_default()
+                                        on:click=move |_| run_palette_action(action)
+                                    >
+                                        <span class="cmd-label"><bdi>{item.label}</bdi></span>
+                                        {item.shortcut.map(|label| view! { <kbd class="kbd-chip">{label}</kbd> })}
+                                    </li>
+                                }
+                            }).collect_view().into_any()
+                        }}
+                    </ul>
+                </div>
+            </div>
+        </Show>
 
         <main class="shell" id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
             <section class="main-col" aria-label=move || strings.get().workspace_label>
@@ -752,7 +1226,7 @@ pub fn AppShell() -> impl IntoView {
                                 <span class="recovery-hint">{move || if restart_failed.get() { strings.get().restart_failed } else { strings.get().recovery_hint }}</span>
                             </div>
                             <div class="toolbar-right">
-                                <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=on_restart_recovery>
+                                <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=move |_| on_restart_recovery()>
                                     {move || strings.get().recovery_restart}
                                 </button>
                                 <button type="button" class="btn btn-secondary" node_ref=recovery_save_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=move |_| save_recovery()>

@@ -397,3 +397,175 @@ fn save_requires_an_open_document_and_duplicate_ime_input_commits_once() {
         assert_eq!(sup.record_edit("تَقْرِير".as_bytes().to_vec()), Ok(1));
     }
 }
+
+#[test]
+fn command_palette_opens_with_ctrl_k_and_filters_existing_commands() {
+    use maktab_web::commands::{palette_matches, shortcut_label};
+
+    verify_no_duplicate_shortcuts().expect("Ctrl+K must not collide with another shortcut");
+    let ctx = CommandContext {
+        has_document: false,
+        can_export: false,
+        is_dirty: false,
+        is_saving: false,
+        is_recovering: false,
+        is_composing: false,
+        modal_open: false,
+    };
+    for (ctrl, meta) in [(true, false), (false, true)] {
+        assert_eq!(
+            dispatch_keyboard_shortcut(
+                KeyEventInput {
+                    key: "K",
+                    ctrl,
+                    meta,
+                    alt: false,
+                    shift: false,
+                    is_composing: false,
+                    in_editor: true,
+                },
+                ctx
+            ),
+            Some(CommandId::OpenCommandPalette)
+        );
+    }
+    // Never while composing (Arabic IME preedit) or while a confirmation is open.
+    for blocked in [
+        CommandContext {
+            is_composing: true,
+            ..ctx
+        },
+        CommandContext {
+            modal_open: true,
+            ..ctx
+        },
+    ] {
+        assert!(!is_command_enabled(CommandId::OpenCommandPalette, blocked));
+    }
+    assert!(is_command_enabled(CommandId::ToggleTheme, ctx));
+    assert_eq!(
+        shortcut_label(CommandId::OpenCommandPalette),
+        Some("Ctrl+K")
+    );
+    assert_eq!(shortcut_label(CommandId::SaveCopy), Some("⌘S"));
+    assert_eq!(shortcut_label(CommandId::ToggleTheme), None);
+
+    assert!(palette_matches("Save a copy", ""));
+    assert!(palette_matches("Save a copy", "  SAVE "));
+    assert!(palette_matches("حفظ نسخة", "نسخة"));
+    assert!(!palette_matches("Open file", "save"));
+}
+
+#[test]
+fn theme_resolves_stored_choice_then_system_preference_then_dark() {
+    use maktab_web::theme::Theme;
+
+    assert_eq!(Theme::default(), Theme::Dark);
+    assert_eq!(Theme::resolve(None, false), Theme::Dark);
+    assert_eq!(Theme::resolve(None, true), Theme::Light);
+    assert_eq!(Theme::resolve(Some("dark"), true), Theme::Dark);
+    assert_eq!(Theme::resolve(Some("light"), false), Theme::Light);
+    assert_eq!(Theme::resolve(Some("sepia"), true), Theme::Light);
+    assert_eq!(Theme::Dark.toggle(), Theme::Light);
+    assert_eq!(Theme::Light.toggle().as_str(), "dark");
+}
+
+#[test]
+fn suite_switcher_lists_seven_apps_and_links_siblings_to_the_maktab_site() {
+    use maktab_web::suite::{SuiteApp, SUITE_APPS, SUITE_SITE};
+
+    let slugs: Vec<_> = SUITE_APPS.iter().map(|app| app.slug()).collect();
+    assert_eq!(
+        slugs,
+        ["maktab", "nosos", "jadawel", "shara2e7", "wathaeq", "rosoom", "bareed"]
+    );
+    let tags: Vec<_> = SUITE_APPS.iter().map(|app| app.tag()).collect();
+    assert_eq!(tags, ["HUB", "DOCX", "XLSX", "PPTX", "PDF", "SVG", "IMAP"]);
+    assert_eq!(SuiteApp::Maktab.page_url(), None);
+    for app in &SUITE_APPS[1..] {
+        let url = app.page_url().expect("siblings link to their page");
+        assert_eq!(url, format!("{SUITE_SITE}/#app-{}", app.slug()));
+    }
+    for locale in [Locale::Ar, Locale::En] {
+        let strings = LocaleStrings::load(locale);
+        for app in SUITE_APPS {
+            assert!(!app.name(&strings).trim().is_empty());
+        }
+    }
+    // Icons are static inline markup with unique gradient ids and no external fetches.
+    let mut ids = std::collections::BTreeSet::new();
+    for app in SUITE_APPS {
+        let svg = app.icon_svg();
+        assert!(svg.starts_with("<svg aria-hidden=\"true\""));
+        assert!(!svg.contains("http") && !svg.contains("<script") && !svg.contains("href"));
+        for part in svg.split("id=\"").skip(1) {
+            let id = part.split('"').next().unwrap();
+            assert!(ids.insert(id.to_owned()), "duplicate svg id {id}");
+        }
+    }
+}
+
+#[test]
+fn ui_copy_drops_local_first_claims_and_technology_names() {
+    for raw in [maktab_web::locale::AR_JSON, maktab_web::locale::EN_JSON] {
+        let lowered = raw.to_lowercase();
+        for banned in [
+            "local-first",
+            "local first",
+            "محلي أولاً",
+            "arabic first",
+            "rust",
+            "wasm",
+            "webassembly",
+            "leptos",
+        ] {
+            assert!(!lowered.contains(banned), "UI copy contains `{banned}`");
+        }
+    }
+}
+
+#[test]
+fn saved_badge_shows_only_after_a_confirmed_write_of_the_current_edits() {
+    use maktab_web::files::{SaveDestination, SaveOutcome};
+    use maktab_web::session::PreparedSave;
+
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+    sup.launch_engine(WebEngine::Nosos, "Untitled.txt").unwrap();
+    assert!(!sup.state().saved_on_device());
+    sup.record_edit(b"draft".to_vec()).unwrap();
+    assert!(!sup.state().saved_on_device());
+
+    // A download offer is not proof the file was kept.
+    if let PreparedSave::DownloadOffered {
+        ticket,
+        filename,
+        mime_type,
+        bytes,
+    } = sup.prepare_save(SaveDestination::DownloadFallback)
+    {
+        sup.complete_save(
+            ticket,
+            SaveOutcome::DownloadOffered {
+                filename,
+                mime_type,
+                byte_len: bytes.len(),
+            },
+        );
+    } else {
+        panic!("download fallback must be offered");
+    }
+    assert!(!sup.state().saved_on_device());
+
+    // A confirmed write of the current revision is; a newer edit clears it again.
+    let PreparedSave::ReadyToWrite { ticket, bytes } = sup.prepare_save(SaveDestination::SaveCopy)
+    else {
+        panic!("save copy must be ready to write");
+    };
+    sup.complete_save(
+        ticket,
+        SaveOutcome::Written(maktab_web::files::FileStamp::from_bytes(&bytes, 1)),
+    );
+    assert!(sup.state().saved_on_device());
+    sup.record_edit(b"draft 2".to_vec()).unwrap();
+    assert!(!sup.state().saved_on_device());
+}

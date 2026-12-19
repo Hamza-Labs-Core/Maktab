@@ -1,4 +1,4 @@
-//! Maktab local-first bilingual web shell.
+//! Maktab bilingual web shell.
 //!
 //! Keeps all engine workers decoupled from the initial launcher so the cold shell stays
 //! lightweight and anonymous while the main thread owns locale, accessibility, file
@@ -15,3 +15,5 @@ pub mod files;
 pub mod locale;
 pub mod regions;
 pub mod session;
+pub mod suite;
+pub mod theme;
