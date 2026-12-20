@@ -75,6 +75,10 @@ pub struct DriveError {
     pub retry_after_secs: Option<u64>,
 }
 
+/// How long a caller waits before retrying in a workspace whose restore reconcile is
+/// pending.
+pub const RESTORE_PENDING_RETRY_SECS: u64 = 30;
+
 impl DriveError {
     pub const fn new(code: DriveErrorCode) -> Self {
         Self {
@@ -87,6 +91,16 @@ impl DriveError {
         Self {
             code: DriveErrorCode::RateLimited,
             retry_after_secs: Some(retry_after_secs),
+        }
+    }
+
+    /// The workspace's database was restored and the restore reconcile has not finished
+    /// (`workspaces.reconcile_pending`): every access decision and every access change
+    /// in it is refused until it has. Retryable.
+    pub const fn restore_pending() -> Self {
+        Self {
+            code: DriveErrorCode::Unavailable,
+            retry_after_secs: Some(RESTORE_PENDING_RETRY_SECS),
         }
     }
 

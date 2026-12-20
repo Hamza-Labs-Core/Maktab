@@ -180,12 +180,15 @@ impl<'a> PgStorageTx<'a> {
         let row = self
             .tx
             .query_opt(
-                "SELECT acl_epoch, ceiling_bits, legal_hold FROM workspaces \
+                "SELECT acl_epoch, ceiling_bits, legal_hold, reconcile_pending FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2",
                 &[&self.scope.tenant_id.0, &self.scope.workspace_id.0],
             )
             .map_err(map_pg_err)?
             .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
+        if row.get::<_, bool>(3) {
+            return Err(DriveError::restore_pending());
+        }
         Ok(WorkspacePolicy {
             acl_epoch: AclEpoch(row.get(0)),
             ceiling: permissions(row.get(1))?,

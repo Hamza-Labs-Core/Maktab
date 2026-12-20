@@ -506,6 +506,7 @@ impl LinkService {
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
         if narrows {
             self.authority.ledger_revocation(
+                tx,
                 scope,
                 AclRevocation::LinkChanged {
                     item_id,
@@ -575,6 +576,7 @@ impl LinkService {
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
         // Kept across a restore: the reconcile revokes the link again.
         self.authority.ledger_revocation(
+            tx,
             scope,
             AclRevocation::LinkRevoked {
                 item_id,

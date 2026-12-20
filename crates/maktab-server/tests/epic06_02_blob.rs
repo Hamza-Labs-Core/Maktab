@@ -13,7 +13,7 @@ use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{grant_token_hash, Es256KeyPair};
 use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::acl::Permissions;
-use maktab_protocol::drive::{BlobPurpose, ItemId};
+use maktab_protocol::drive::{BlobPurpose, DriveErrorCode, ItemId};
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobDenyReason, BlobMethod, BlobProofClaims,
     BlobRegion, BlobRepresentation, ByteInterval, RolloutMode, CHANNEL_AUTH_HEADER,
@@ -767,6 +767,7 @@ fn a_ledger_entry_that_cannot_be_applied_does_not_stop_the_others() {
     };
     let before = epoch();
     let entry = |region: BlobRegion| RevocationLedgerEntry {
+        entry_id: Uuid::from_u128(0xE1),
         region,
         tenant_id: w.sc.tenant_id,
         workspace_id: w.sc.workspace_id,
@@ -905,6 +906,7 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
     .expect("link in the second workspace");
     let entry = |scope: maktab_protocol::drive::DriveScope, doc: ItemId, link: LinkId| {
         RevocationLedgerEntry {
+            entry_id: w.fresh(),
             region: BlobRegion::Eu,
             tenant_id: scope.tenant_id,
             workspace_id: scope.workspace_id,
@@ -984,7 +986,7 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
 }
 
 /// The tables a restore from an older backup takes back to that backup.
-const RESTORED_TABLES: [&str; 9] = [
+const RESTORED_TABLES: [&str; 10] = [
     "workspaces",
     "drive_items",
     "workspace_members",
@@ -994,6 +996,7 @@ const RESTORED_TABLES: [&str; 9] = [
     "share_links",
     "link_sessions",
     "drive_access_grants",
+    "drive_ledger_applied",
 ];
 
 /// Take a backup of the ACL, the links and the blob gateway's access rows.
@@ -1034,6 +1037,14 @@ fn restore(w: &World) {
         .expect("restore a table");
     }
     tx.commit().expect("restore");
+}
+
+/// What a restart does: fence every workspace whose database has not applied all of its
+/// ledgered changes. Returns the number of workspaces fenced.
+fn startup(w: &World, blob: &BlobSide) -> usize {
+    blob.store
+        .fence_unreconciled_workspaces(&w.ledger.read_all().expect("ledger"))
+        .expect("fence")
 }
 
 fn reconcile(w: &World, blob: &BlobSide) {
@@ -1117,11 +1128,21 @@ fn revocation_survives_a_restore(
             .get(0);
     assert_eq!(entry.min_generation, epoch as u64, "at the epoch it raised");
 
-    // The database goes back to before the revocation. Unreconciled, it grants again.
+    // The database goes back to before the revocation. Unfenced, it grants again.
     restore(&w);
     assert!(
         blob.issue(&blob.account(&who), &tile).is_ok(),
         "the restored ACL grants what was revoked"
+    );
+    // Startup finds a ledgered change the database has not applied and fences the
+    // workspace: nothing in it is decided until the reconcile has run.
+    startup(&w, &blob);
+    assert!(blob.issue(&blob.account(&who), &tile).is_err());
+    assert!(blob.issue(&blob.account(&w.owner), &native).is_err());
+    assert_eq!(
+        w.permissions(&w.owner, folder).err().map(|err| err.code),
+        Some(DriveErrorCode::Unavailable),
+        "the Drive API refuses in a fenced workspace"
     );
 
     // The reconcile corrects the restored database: refused again, everywhere.
@@ -1131,6 +1152,11 @@ fn revocation_survives_a_restore(
         "the revocation is back after the restore"
     );
     assert_eq!(w.role_of(&who, folder), None, "the Drive API agrees");
+    assert_eq!(
+        w.role_of(&w.owner, folder),
+        Some(ShareRole::Owner),
+        "the reconcile lifts the fence"
+    );
     assert!(blob.issue(&blob.account(&w.owner), &native).is_ok());
     let chain = blob
         .store
@@ -1730,8 +1756,13 @@ fn a_reconcile_that_only_raises_a_revoked_row_writes_its_record() {
             ],
         )
         .expect("an old revoked row");
+    // An entry this database has not applied (its id is fresh), whose link and epoch
+    // the database already carry.
     let ledger = w.ledger.read_all().expect("ledger");
-    let entry = ledger.last().expect("the link's entry").clone();
+    let entry = RevocationLedgerEntry {
+        entry_id: w.fresh(),
+        ..ledger.last().expect("the link's entry").clone()
+    };
     blob.authorizer
         .reconcile_after_restore(std::slice::from_ref(&entry), w.owner.actor_id)
         .expect("reconcile");
@@ -1845,4 +1876,196 @@ fn a_revoked_account_sees_nothing_through_the_drive_api() {
         None,
         "the revoked account still resolves a role through the Drive API"
     );
+}
+
+// Follow-up review: a change made between the restore and the reconcile must not
+// re-open a revocation the backup does not have.
+
+/// Retryable refusal of a fenced workspace.
+fn assert_fenced<T: std::fmt::Debug>(result: Result<T, maktab_server::drive::DriveError>) {
+    let err = result.expect_err("refused while the restore reconcile is pending");
+    assert_eq!(err.code, DriveErrorCode::Unavailable, "a retryable refusal");
+}
+
+#[test]
+fn changes_between_the_restore_and_the_reconcile_are_refused() {
+    let Some(w) = World::new("restorefence") else {
+        return;
+    };
+    let folder = w.folder(w.root, "مسيج");
+    let file = w.file(folder, "سياج.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let who = viewer_on(&w, folder, 0xFE7C);
+    let request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    let (link, _) = w.link(file, &request);
+    let colleague = w.add_member(0xFE7D).actor_id;
+    backup(&w);
+    w.try_app(|tx| {
+        w.perms
+            .delete(tx, &w.owner, w.op(), folder, AclSubject::User(who.actor_id))
+    })
+    .expect("remove the grant");
+    // Every ledgered change is applied: a restart fences nothing.
+    assert_eq!(startup(&w, &blob), 0);
+    restore(&w);
+    // The restore path marks every workspace the ledger names.
+    let ledger = w.ledger.read_all().expect("ledger");
+    assert_eq!(blob.store.mark_reconcile_pending(&ledger).expect("mark"), 1);
+    assert_eq!(startup(&w, &blob), 0, "already fenced");
+
+    // Sharing, link and membership changes are refused, revocations included.
+    assert_fenced(w.try_app(|tx| {
+        w.perms.put(
+            tx,
+            &w.owner,
+            w.op(),
+            w.root,
+            AclSubject::User(colleague),
+            PutPermissionRequest {
+                role: ShareRole::Viewer,
+                signer: false,
+            },
+        )
+    }));
+    assert_fenced(w.try_app(|tx| {
+        w.perms
+            .delete(tx, &w.owner, w.op(), folder, AclSubject::User(who.actor_id))
+    }));
+    assert_fenced(w.try_app(|tx| {
+        w.links
+            .create(tx, &w.owner, w.op(), file, LinkId(w.fresh()), &request)
+    }));
+    assert_fenced(w.try_app(|tx| w.links.revoke(tx, &w.owner, w.op(), file, link)));
+    assert_fenced(w.try_admin(|tx| IdentityFence::remove_member(tx, &w.authority, who.actor_id)));
+    // Reads are refused too, through the Drive API and the blob gateway alike.
+    assert_fenced(w.permissions(&w.owner, folder));
+    assert_fenced(w.permissions(&who, folder));
+    assert!(blob.issue(&blob.account(&who), &tile).is_err());
+    assert!(blob.issue(&blob.account(&w.owner), &tile).is_err());
+
+    reconcile(&w, &blob);
+    assert!(blob.issue(&blob.account(&who), &tile).is_err());
+    assert_eq!(w.role_of(&who, folder), None);
+    assert!(blob.issue(&blob.account(&w.owner), &tile).is_ok());
+    // Retried after the reconcile, the refused change goes through, and the revoked
+    // account stays refused.
+    w.grant(
+        w.root,
+        AclSubject::User(colleague),
+        ShareRole::Viewer,
+        false,
+    );
+    assert!(blob.issue(&blob.account(&who), &tile).is_err());
+    assert_eq!(startup(&w, &blob), 0, "nothing left to apply");
+}
+
+/// The failure the epoch comparison allowed: a change slips in between the restore and
+/// the reconcile (here: no fence was set) and raises the restored epoch to the
+/// revocation's generation, so the revocation looked like part of the backup.
+#[test]
+fn a_change_before_the_reconcile_does_not_hide_a_revocation() {
+    let Some(w) = World::new("restoreslip") else {
+        return;
+    };
+    let folder = w.folder(w.root, "منزلق");
+    let file = w.file(folder, "ج.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let who = viewer_on(&w, folder, 0x5119);
+    let bystander = w.add_member(0x5120);
+    let other = w.file(w.root, "آخر.docx");
+    backup(&w);
+    let epoch = |w: &World| -> i64 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT acl_epoch FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&w.sc.tenant_id.0, &w.sc.workspace_id.0],
+            )
+            .expect("epoch")
+            .get(0)
+    };
+    let restored = epoch(&w);
+    w.try_app(|tx| {
+        w.perms
+            .delete(tx, &w.owner, w.op(), folder, AclSubject::User(who.actor_id))
+    })
+    .expect("remove the grant");
+    let entry = w.ledger.read_all().expect("ledger").pop().expect("entry");
+    restore(&w);
+    // One unrelated change, with no fence in the way.
+    w.grant(
+        other,
+        AclSubject::User(bystander.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+    assert!(
+        epoch(&w) >= entry.min_generation as i64 && (entry.min_generation as i64) > restored,
+        "the change raised the restored epoch to the revocation's"
+    );
+    reconcile(&w, &blob);
+    assert!(
+        blob.issue(&blob.account(&who), &tile).is_err(),
+        "the revocation the backup lacks is made again"
+    );
+    assert_eq!(w.role_of(&who, folder), None);
+    share_something_else(&w, 0x5121);
+    assert!(blob.issue(&blob.account(&who), &tile).is_err());
+}
+
+/// A ledger entry whose change never committed (the append succeeded, the commit did
+/// not) fences the workspace at startup, and the reconcile makes the change: fails
+/// closed.
+#[test]
+fn a_phantom_ledger_entry_fences_and_is_made_by_the_reconcile() {
+    let Some(w) = World::new("restorephantom") else {
+        return;
+    };
+    let folder = w.folder(w.root, "شبح");
+    let file = w.file(folder, "د.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let who = viewer_on(&w, folder, 0xF4A7);
+    let epoch: i64 =
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT acl_epoch FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&w.sc.tenant_id.0, &w.sc.workspace_id.0],
+            )
+            .expect("epoch")
+            .get(0);
+    w.ledger
+        .append_locked(&RevocationLedgerEntry {
+            entry_id: w.fresh(),
+            region: BlobRegion::Eu,
+            tenant_id: w.sc.tenant_id,
+            workspace_id: w.sc.workspace_id,
+            doc_id: doc_of(folder),
+            subject_id: user_subject(who.actor_id),
+            min_generation: epoch as u64 + 1,
+            revoked_at: w.clock.now(),
+            acl: Some(AclRevocation::Grant {
+                item_id: folder,
+                subject: AclSubject::User(who.actor_id),
+                kept: None,
+            }),
+        })
+        .expect("append");
+    assert_eq!(startup(&w, &blob), 1);
+    assert!(blob.issue(&blob.account(&who), &tile).is_err());
+    reconcile(&w, &blob);
+    assert_eq!(w.role_of(&who, folder), None);
+    assert_eq!(w.role_of(&w.owner, folder), Some(ShareRole::Owner));
+    assert_eq!(startup(&w, &blob), 0);
+}
+
+fn doc_of(item: ItemId) -> DocumentId {
+    DocumentId(item.0)
 }

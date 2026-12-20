@@ -863,6 +863,10 @@ pub enum AttemptSlot {
 /// Database operations behind the single authority, invitations, links and the gateway.
 /// Every method runs inside the caller's scoped transaction on the regional primary.
 pub trait AclTxBackend {
+    /// Record, in the caller's transaction, that a revocation-ledger entry is applied to
+    /// this database, and return the entry's new id. A database restored from a backup
+    /// then holds the ids of exactly the ledgered changes the backup has.
+    fn ledger_entry_applied(&mut self, scope: DriveScope) -> Result<Uuid, DriveError>;
     /// Closure path of an item: itself at depth 0, then ancestors by ascending depth.
     fn acl_path(&mut self, scope: DriveScope, item_id: ItemId)
         -> Result<Vec<PathNode>, DriveError>;
@@ -1282,19 +1286,24 @@ impl AclAuthority {
     /// inside the revoking transaction, after the epoch bump and before the commit: a
     /// failed append fails the change.
     ///
+    /// The entry's id is recorded in `drive_ledger_applied` in the same transaction, so a
+    /// database restored from a backup holds the ids of exactly the ledgered changes the
+    /// backup has, and the reconcile makes every other one again.
+    ///
     /// The append runs under the workspace lock on purpose. The entry's generation is the
-    /// epoch the change raised, which is known, and belongs to this change alone, only
-    /// under that lock. The reconcile compares it with the restored epoch to tell whether
-    /// a backup already has the change, so a generation picked before the lock could name
-    /// the epoch of a concurrent change and be skipped wrongly. An append whose
-    /// transaction then fails to commit leaves an entry for a change that never happened;
-    /// a restore from before it makes that change anyway (fails closed, see the DR
-    /// runbook).
+    /// epoch the change raised, which belongs to this change alone only under that lock,
+    /// and the reconcile raises the restored epoch to it. Appending after the commit would
+    /// leave a window in which the change is committed without an entry: a restore in
+    /// that window would bring the access back. An append whose transaction then fails to
+    /// commit leaves an entry for a change that never happened, with no applied record;
+    /// the next startup fences the workspace and the reconcile makes that change anyway
+    /// (fails closed, see the DR runbook).
     ///
     /// A home region without a blob gateway (ME-KSA, AE) has no restore reconcile of its
     /// own, so nothing is written there.
     pub(crate) fn ledger_revocation(
         &self,
+        tx: &mut ScopedTx<'_>,
         scope: DriveScope,
         revocation: AclRevocation,
         epoch: AclEpoch,
@@ -1313,8 +1322,11 @@ impl AclAuthority {
             .ok()
             .filter(|generation| *generation >= 1)
             .ok_or_else(|| DriveError::new(DriveErrorCode::Unavailable))?;
+        // Recorded before the append: a failed record leaves nothing in the ledger.
+        let entry_id = tx.backend().ledger_entry_applied(scope)?;
         ledger
             .append_locked(&RevocationLedgerEntry {
+                entry_id,
                 region,
                 tenant_id: scope.tenant_id,
                 workspace_id: scope.workspace_id,
@@ -2158,6 +2170,7 @@ impl PermissionsService {
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
         if lowers {
             self.authority.ledger_revocation(
+                tx,
                 scope,
                 AclRevocation::Grant {
                     item_id,
@@ -2210,6 +2223,7 @@ impl PermissionsService {
         let now = self.authority.now();
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
         self.authority.ledger_revocation(
+            tx,
             scope,
             AclRevocation::Grant {
                 item_id,
@@ -2265,6 +2279,7 @@ impl PermissionsService {
         // Restricting an item cuts what was inherited through it, for everyone.
         if boundary == AccessBoundary::Restricted && item.boundary != AccessBoundary::Restricted {
             self.authority.ledger_revocation(
+                tx,
                 scope,
                 AclRevocation::Restricted { item_id },
                 epoch,
@@ -2466,6 +2481,7 @@ impl PermissionsService {
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
         // The former owner loses ownership: kept across a restore.
         self.authority.ledger_revocation(
+            tx,
             scope,
             AclRevocation::OwnerTransferred {
                 item_id,
@@ -2562,7 +2578,7 @@ impl IdentityFence {
             _ => None,
         };
         if let Some(revocation) = revocation {
-            authority.ledger_revocation(scope, revocation, epoch)?;
+            authority.ledger_revocation(tx, scope, revocation, epoch)?;
         }
         Ok(epoch)
     }
@@ -2578,6 +2594,7 @@ impl IdentityFence {
         let epoch = tx.backend().bump_acl_epoch(scope)?;
         if removed {
             authority.ledger_revocation(
+                tx,
                 scope,
                 AclRevocation::MemberRemoved { member: principal },
                 epoch,
@@ -2603,7 +2620,7 @@ impl IdentityFence {
         let removed = tx.backend().acl_remove_group(scope, group)?;
         let epoch = tx.backend().bump_acl_epoch(scope)?;
         if removed {
-            authority.ledger_revocation(scope, AclRevocation::GroupRemoved { group }, epoch)?;
+            authority.ledger_revocation(tx, scope, AclRevocation::GroupRemoved { group }, epoch)?;
         }
         Ok(epoch)
     }
@@ -2633,6 +2650,7 @@ impl IdentityFence {
         let epoch = tx.backend().bump_acl_epoch(scope)?;
         if removed {
             authority.ledger_revocation(
+                tx,
                 scope,
                 AclRevocation::GroupMemberRemoved {
                     group,

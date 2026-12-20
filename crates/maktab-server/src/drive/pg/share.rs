@@ -170,6 +170,18 @@ fn row_to_session(row: &Row) -> Result<SessionRow, DriveError> {
 }
 
 impl AclTxBackend for PgDriveTx<'_> {
+    fn ledger_entry_applied(&mut self, scope: DriveScope) -> Result<Uuid, DriveError> {
+        let row = self
+            .tx
+            .query_one(
+                "INSERT INTO drive_ledger_applied (tenant_id, workspace_id) \
+                 VALUES ($1, $2) RETURNING entry_id",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(map_pg_err)?;
+        Ok(row.get(0))
+    }
+
     fn acl_path(
         &mut self,
         scope: DriveScope,

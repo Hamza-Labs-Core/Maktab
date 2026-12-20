@@ -581,6 +581,16 @@ impl World {
     }
 
     /// One identity-projection transaction under `maktab_drive_admin`.
+    /// One identity-projection transaction: committed on `Ok`, rolled back on `Err`.
+    pub fn try_admin<T>(
+        &self,
+        f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>,
+    ) -> Result<T, DriveError> {
+        let mut guard = self.admin.lock().unwrap_or_else(|e| e.into_inner());
+        let (client, verified) = &mut *guard;
+        try_tx(client, verified, self.sc, f)
+    }
+
     pub fn admin<T>(&self, f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>) -> T {
         let mut guard = self.admin.lock().unwrap_or_else(|e| e.into_inner());
         let (client, verified) = &mut *guard;

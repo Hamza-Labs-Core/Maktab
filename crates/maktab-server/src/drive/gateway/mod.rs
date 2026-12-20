@@ -41,6 +41,7 @@ use maktab_protocol::drive_gateway::{
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
+use uuid::Uuid;
 
 /// Canonical opaque workspace handle carried in signed grants (UUID string, never PII).
 pub fn workspace_handle_for(workspace_id: WorkspaceId) -> String {
@@ -131,6 +132,10 @@ pub struct PendingFinalizeRecord {
 /// cannot roll back revocations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevocationLedgerEntry {
+    /// The entry's id. A Drive database records the ids of the entries it has applied
+    /// (`drive_ledger_applied`) in the transaction of each change, so a restored database
+    /// names exactly the ledgered changes it already has.
+    pub entry_id: Uuid,
     pub region: BlobRegion,
     pub tenant_id: TenantId,
     pub workspace_id: WorkspaceId,
@@ -1327,6 +1332,8 @@ impl DriveStore for InMemoryDriveStore {
 
         // 1. Write to external object-locked regional WORM ledger FIRST (survives DB restore!).
         self.ledger.append_locked(&RevocationLedgerEntry {
+            // This store keeps no database to restore: any distinct id will do.
+            entry_id: Uuid::from_u128((u128::from(now.secs()) << 64) | u128::from(next_gen)),
             region: self.region,
             tenant_id: scope.tenant_id,
             workspace_id: scope.workspace_id,

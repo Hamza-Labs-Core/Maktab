@@ -7,7 +7,7 @@
 //! Runtime posture verified:
 //! - Applies all migrations strictly via `maktab_server::drive::pg::apply_all_migrations`
 //!   (in `MIGRATIONS` order: `0401 -> 0402 -> 0601 -> 0602 -> 0603 -> 0301 -> 0802 -> 0604_share_audit_regions ->
-//!   0605_storage`).
+//!   0605_storage -> 0607_restore_reconcile_fence`).
 //! - Provisions a `NOINHERIT NOSUPERUSER NOBYPASSRLS` runtime login granted ONLY
 //!   `maktab_drive_app WITH INHERIT FALSE, SET TRUE` (platform single-role rule).
 //! - Rejects privileged/invalid logins via `RolePosture::verify(DRIVE_APP_SERVICE_ROLE)`.

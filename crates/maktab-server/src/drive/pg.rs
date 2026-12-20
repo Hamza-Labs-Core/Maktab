@@ -261,6 +261,8 @@ pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
             "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
             "MK404" => return DriveError::new(DriveErrorCode::NotFound),
             "MK409" => return DriveError::new(DriveErrorCode::Conflict),
+            // The restore fence of 0607_restore_reconcile_fence.sql.
+            "MK503" => return DriveError::restore_pending(),
             _ => {}
         }
         if *state == SqlState::UNIQUE_VIOLATION
@@ -314,7 +316,12 @@ fn parse_bytes32(slice: &[u8]) -> Result<[u8; 32], DriveError> {
     <[u8; 32]>::try_from(slice).map_err(|_| DriveError::new(DriveErrorCode::Unavailable))
 }
 
+/// A workspace row, refused while the workspace's restore reconcile is pending: until
+/// then its ACL may still grant what the revocation ledger took away.
 fn row_to_workspace(row: &Row) -> Result<WorkspaceRow, DriveError> {
+    if row.get::<_, bool>(8) {
+        return Err(DriveError::restore_pending());
+    }
     let tenant: Uuid = row.get(0);
     let workspace: Uuid = row.get(1);
     let region_str: String = row.get(2);
@@ -469,7 +476,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits, reconcile_pending \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2 \
                   FOR UPDATE",
@@ -484,7 +491,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits, reconcile_pending \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2",
                 &[&scope.tenant_id.0, &scope.workspace_id.0],
