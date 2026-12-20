@@ -139,7 +139,7 @@ pub fn plan_tiles(view: Viewport, max_px: u32) -> Vec<Viewport> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use dom::{dispose, draw, supports_bitmap};
+pub use dom::{dispose, draw, draw_and_retain, draw_cached, supports_bitmap, CachedTile};
 
 #[cfg(target_arch = "wasm32")]
 mod dom {
@@ -148,6 +148,21 @@ mod dom {
     use maktab_protocol::web::WebErrorCode;
     use wasm_bindgen::{Clamped, JsCast, JsValue};
     use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, ImageData};
+
+    /// Owned rendered tile pixels stored in the 32 MiB LRU tile cache.
+    /// Dropping a `Bitmap` closes the underlying `ImageBitmap` immediately.
+    pub enum CachedTile {
+        Bitmap(ImageBitmap),
+        Rgba { w: u32, h: u32, data: Vec<u8> },
+    }
+
+    impl Drop for CachedTile {
+        fn drop(&mut self) {
+            if let Self::Bitmap(bitmap) = self {
+                bitmap.close();
+            }
+        }
+    }
 
     /// Whether this realm can receive and draw a transferred bitmap.
     pub fn supports_bitmap() -> bool {
@@ -163,6 +178,110 @@ mod dom {
     pub fn dispose(payload: &JsValue) {
         if let Some(bitmap) = payload.dyn_ref::<ImageBitmap>() {
             bitmap.close();
+        }
+    }
+
+    /// Draw a cached tile directly onto the 2D canvas without asking the worker.
+    pub fn draw_cached(
+        canvas: &HtmlCanvasElement,
+        tile: &CachedTile,
+        dx: i32,
+        dy: i32,
+    ) -> Result<(), WebErrorCode> {
+        let context = canvas
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|context| context.dyn_into::<CanvasRenderingContext2d>().ok())
+            .ok_or(WebErrorCode::Unsupported)?;
+        match tile {
+            CachedTile::Bitmap(bitmap) => context
+                .draw_image_with_image_bitmap(bitmap, f64::from(dx), f64::from(dy))
+                .map_err(|_| WebErrorCode::Unsupported),
+            CachedTile::Rgba { w, h, data } => {
+                let image = ImageData::new_with_u8_clamped_array_and_sh(
+                    Clamped(data.as_slice()),
+                    *w,
+                    *h,
+                )
+                .map_err(|_| WebErrorCode::BadFrame)?;
+                context
+                    .put_image_data(&image, f64::from(dx), f64::from(dy))
+                    .map_err(|_| WebErrorCode::Unsupported)
+            }
+        }
+    }
+
+    /// Draw one PDF tile frame and return an owned [`CachedTile`] for LRU caching.
+    /// On failure, any transferred `ImageBitmap` is closed immediately.
+    pub fn draw_and_retain(
+        canvas: &HtmlCanvasElement,
+        frame: &FrameMeta,
+        payload: &JsValue,
+        dx: i32,
+        dy: i32,
+    ) -> Result<CachedTile, WebErrorCode> {
+        let context = canvas
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|context| context.dyn_into::<CanvasRenderingContext2d>().ok())
+            .ok_or(WebErrorCode::Unsupported);
+        match frame.mode {
+            PixelMode::Bitmap => {
+                let bitmap = payload
+                    .dyn_ref::<ImageBitmap>()
+                    .ok_or(WebErrorCode::BadFrame);
+                match (&context, bitmap) {
+                    (Ok(context), Ok(bitmap))
+                        if bitmap.width() == frame.w && bitmap.height() == frame.h =>
+                    {
+                        if context
+                            .draw_image_with_image_bitmap(bitmap, f64::from(dx), f64::from(dy))
+                            .is_err()
+                        {
+                            bitmap.close();
+                            return Err(WebErrorCode::Unsupported);
+                        }
+                        Ok(CachedTile::Bitmap(bitmap.clone()))
+                    }
+                    (Err(code), _) => {
+                        dispose(payload);
+                        Err(*code)
+                    }
+                    (_, Err(code)) => {
+                        dispose(payload);
+                        Err(code)
+                    }
+                    _ => {
+                        dispose(payload);
+                        Err(WebErrorCode::BadFrame)
+                    }
+                }
+            }
+            PixelMode::StraightRgba8 => {
+                let buffer = payload
+                    .dyn_ref::<ArrayBuffer>()
+                    .ok_or(WebErrorCode::BadFrame)?;
+                let bytes = Uint8Array::new(buffer).to_vec();
+                if bytes.len() as u64 != u64::from(frame.stride) * u64::from(frame.h) {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                let image = ImageData::new_with_u8_clamped_array_and_sh(
+                    Clamped(bytes.as_slice()),
+                    frame.w,
+                    frame.h,
+                )
+                .map_err(|_| WebErrorCode::BadFrame)?;
+                context?
+                    .put_image_data(&image, f64::from(dx), f64::from(dy))
+                    .map_err(|_| WebErrorCode::Unsupported)?;
+                Ok(CachedTile::Rgba {
+                    w: frame.w,
+                    h: frame.h,
+                    data: bytes,
+                })
+            }
         }
     }
 

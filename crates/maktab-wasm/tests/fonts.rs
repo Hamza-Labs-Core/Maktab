@@ -501,12 +501,19 @@ fn worker_sources_respect_the_platform_guardrails() {
             wathaeq_crates += 1;
             for needle in [
                 "git = \"https://github.com/Hamza-Labs-Core/Wathaeq\"",
-                "tag = \"v",
                 "default-features = false",
                 "optional = true",
             ] {
                 assert!(line.contains(needle), "{line}");
             }
+            let rev = line
+                .split("rev = \"")
+                .nth(1)
+                .and_then(|tail| tail.split('"').next());
+            assert!(
+                rev.is_some_and(|rev| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{line}"
+            );
         } else if line.starts_with("wathaeq = [") {
             assert_eq!(
                 line,

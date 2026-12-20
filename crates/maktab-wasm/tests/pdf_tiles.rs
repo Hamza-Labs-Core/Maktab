@@ -522,3 +522,109 @@ fn objstm_and_xref_stream_pdf_opens_renders_and_reads_page_labels() {
         .unwrap();
     assert_eq!(hits.matches.len(), 1);
 }
+
+#[test]
+fn session_cancel_token_cancels_preflight_tile_paint_and_search_without_poisoning_cache() {
+    use maktab_protocol::web::frame::Viewport;
+    use maktab_protocol::web::pdf::{PdfTileRequest, TileKey};
+    use maktab_protocol::web::WebEngine;
+    use maktab_wasm::fonts::FontStore;
+    use maktab_wasm::limits::Limits;
+
+    let pdf_bytes = build_flate_pdf(
+        &[
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "",
+                content: ascii_text_ops(40.0, 700.0, 14.0, "Cancel Page 1"),
+                inherit_media_box: false,
+            },
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "",
+                content: ascii_text_ops(40.0, 700.0, 14.0, "Cancel Page 2"),
+                inherit_media_box: false,
+            },
+        ],
+        "",
+        &[],
+        "",
+        "",
+    );
+
+    let mut sess = WathaeqSession::new();
+    sess.open(LocalFormat::Pdf, &pdf_bytes).unwrap();
+    let summary = sess.pdf_inspect().unwrap();
+    let page2 = &summary.pages[1];
+    let fonts = FontStore::new();
+    let limits = Limits::for_engine(WebEngine::Wathaeq);
+    let tile_req = PdfTileRequest {
+        key: TileKey {
+            slot: page2.slot,
+            rev: 0,
+            scale_q: Viewport::UNIT_SCALE,
+            rotation: page2.initial_rotation,
+            crop: page2.crop,
+            x: 0,
+            y: 0,
+            options: 0,
+            font_epoch: 1,
+        },
+        region: RegionPx {
+            left: 0,
+            top: 0,
+            width: 128,
+            height: 128,
+            bleed: 1,
+        },
+        view_rotation: 0,
+        canvas_x: 0,
+        canvas_y: 0,
+        thumbnail: false,
+    };
+
+    // Flipping the session cancel token cancels search, paint, preflight and tile rendering.
+    let cancel = sess.cancel_token();
+    cancel.store(true, Ordering::SeqCst);
+
+    assert_eq!(
+        sess.pdf_search(&PdfSearchQuery {
+            query: "Cancel".into(),
+            max_matches: 10,
+            ignore_diacritics: true,
+        }),
+        Err(WebErrorCode::Cancelled)
+    );
+    assert_eq!(
+        sess.paint(
+            Viewport {
+                x: 0,
+                y: 0,
+                w: 128,
+                h: 128,
+                scale: Viewport::UNIT_SCALE,
+                font_epoch: 1,
+            },
+            &limits,
+            &fonts
+        ),
+        Err(WebErrorCode::Cancelled)
+    );
+    assert_eq!(
+        sess.pdf_render_tile(&tile_req, &limits, &fonts),
+        Err(WebErrorCode::Cancelled)
+    );
+
+    // Clearing the cancel token allows page 2 preflight and tile render to succeed (no cache poison).
+    cancel.store(false, Ordering::SeqCst);
+    let surface = sess.pdf_render_tile(&tile_req, &limits, &fonts).unwrap();
+    assert_eq!((surface.w, surface.h), (128, 128));
+    let hits = sess
+        .pdf_search(&PdfSearchQuery {
+            query: "Cancel Page 2".into(),
+            max_matches: 5,
+            ignore_diacritics: true,
+        })
+        .unwrap();
+    assert_eq!(hits.matches.len(), 1);
+}

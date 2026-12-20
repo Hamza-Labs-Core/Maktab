@@ -371,6 +371,7 @@ impl SlotRect {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PdfEdit {
     Reorder(Vec<PageSlotId>),
+    Move { slot: PageSlotId, to: u32 },
     Rotate(Vec<PageSlotId>, i16),
     Delete(Vec<PageSlotId>),
     Undo,
@@ -383,7 +384,7 @@ impl PdfEdit {
             Self::Reorder(slots) | Self::Rotate(slots, _) | Self::Delete(slots) => slots
                 .capacity()
                 .saturating_mul(core::mem::size_of::<PageSlotId>()),
-            Self::Undo | Self::Redo => 0,
+            Self::Move { .. } | Self::Undo | Self::Redo => 0,
         }
     }
 
@@ -397,13 +398,13 @@ impl PdfEdit {
                     && slots.len() <= MAX_PDF_EDIT_SLOTS
                     && valid_rotation_delta(*delta)
             }
-            Self::Undo | Self::Redo => true,
+            Self::Move { .. } | Self::Undo | Self::Redo => true,
         }
     }
 
     pub const fn op_kind(&self) -> PdfOpKind {
         match self {
-            Self::Reorder(_) => PdfOpKind::Reorder,
+            Self::Reorder(_) | Self::Move { .. } => PdfOpKind::Reorder,
             Self::Rotate(_, _) => PdfOpKind::Rotate,
             Self::Delete(_) => PdfOpKind::Delete,
             Self::Undo => PdfOpKind::Undo,
@@ -428,6 +429,11 @@ impl PdfEdit {
             }
             Self::Undo => w.u8(4),
             Self::Redo => w.u8(5),
+            Self::Move { slot, to } => {
+                w.u8(6);
+                slot.write(w);
+                w.u32(*to);
+            }
         }
     }
 
@@ -445,6 +451,10 @@ impl PdfEdit {
             3 => Self::Delete(read_slots(r)?),
             4 => Self::Undo,
             5 => Self::Redo,
+            6 => Self::Move {
+                slot: PageSlotId::read(r)?,
+                to: r.u32()?,
+            },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -840,6 +850,12 @@ pub struct PageSummary {
     pub source_page: u32,
     pub label: String,
     pub crop: CropKey,
+    /// Authoritative page width in points from the worker's `page_info` (after inherent
+    /// `/Rotate`), encoded as IEEE-754 `f32::to_bits()` so shell tile grids match the worker.
+    pub width_pt_bits: u32,
+    /// Authoritative page height in points from the worker's `page_info` (after inherent
+    /// `/Rotate`), encoded as IEEE-754 `f32::to_bits()`.
+    pub height_pt_bits: u32,
     pub initial_rotation: u16,
     pub organizer_rotation: u16,
     pub image_only: bool,
@@ -853,11 +869,23 @@ impl PageSummary {
         (self.initial_rotation + self.organizer_rotation) % 360
     }
 
+    /// Worker-computed page width in points (after inherent `/Rotate`).
+    pub fn width_pt(&self) -> f32 {
+        f32::from_bits(self.width_pt_bits)
+    }
+
+    /// Worker-computed page height in points (after inherent `/Rotate`).
+    pub fn height_pt(&self) -> f32 {
+        f32::from_bits(self.height_pt_bits)
+    }
+
     pub(crate) fn write(&self, w: &mut Writer) {
         self.slot.write(w);
         w.u32(self.source_page);
         w.str(&self.label);
         self.crop.write(w);
+        w.u32(self.width_pt_bits);
+        w.u32(self.height_pt_bits);
         w.u16(self.initial_rotation);
         w.u16(self.organizer_rotation);
         w.bool(self.image_only);
@@ -866,11 +894,24 @@ impl PageSummary {
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let slot = PageSlotId::read(r)?;
+        let source_page = r.u32()?;
+        let label = r.string(MAX_PAGE_LABEL_BYTES)?;
+        let crop = CropKey::read(r)?;
+        let width_pt_bits = r.u32()?;
+        let height_pt_bits = r.u32()?;
+        let w = f32::from_bits(width_pt_bits);
+        let h = f32::from_bits(height_pt_bits);
+        if !w.is_finite() || w <= 0.0 || !h.is_finite() || h <= 0.0 {
+            return Err(WebErrorCode::BadFrame);
+        }
         Ok(Self {
-            slot: PageSlotId::read(r)?,
-            source_page: r.u32()?,
-            label: r.string(MAX_PAGE_LABEL_BYTES)?,
-            crop: CropKey::read(r)?,
+            slot,
+            source_page,
+            label,
+            crop,
+            width_pt_bits,
+            height_pt_bits,
             initial_rotation: read_quarter_rotation(r)?,
             organizer_rotation: read_quarter_rotation(r)?,
             image_only: r.bool()?,
@@ -1276,6 +1317,7 @@ pub enum PdfRequest {
     Unlock(UnlockInput),
     Search(PdfSearchQuery),
     RenderTile(PdfTileRequest),
+    PageMeta { index: u32 },
 }
 
 impl PdfRequest {
@@ -1294,6 +1336,10 @@ impl PdfRequest {
                 w.u8(4);
                 tile.write(w);
             }
+            Self::PageMeta { index } => {
+                w.u8(5);
+                w.u32(*index);
+            }
         }
     }
 
@@ -1303,6 +1349,7 @@ impl PdfRequest {
             2 => Self::Unlock(UnlockInput(r.string(MAX_UNLOCK_INPUT_BYTES)?)),
             3 => Self::Search(PdfSearchQuery::read(r)?),
             4 => Self::RenderTile(PdfTileRequest::read(r)?),
+            5 => Self::PageMeta { index: r.u32()? },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1313,6 +1360,7 @@ impl PdfRequest {
 pub enum PdfReply {
     Document(PdfDocumentSummary),
     SearchResults(PdfSearchResults),
+    PageMeta { index: u32, page: PageSummary },
 }
 
 impl PdfReply {
@@ -1326,6 +1374,11 @@ impl PdfReply {
                 w.u8(2);
                 results.write(w);
             }
+            Self::PageMeta { index, page } => {
+                w.u8(3);
+                w.u32(*index);
+                page.write(w);
+            }
         }
     }
 
@@ -1333,6 +1386,10 @@ impl PdfReply {
         Ok(match r.u8()? {
             1 => Self::Document(PdfDocumentSummary::read(r)?),
             2 => Self::SearchResults(PdfSearchResults::read(r)?),
+            3 => Self::PageMeta {
+                index: r.u32()?,
+                page: PageSummary::read(r)?,
+            },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }

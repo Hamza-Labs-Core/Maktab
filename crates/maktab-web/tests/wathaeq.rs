@@ -23,11 +23,11 @@ use maktab_web::locale::{Locale, LocaleStrings};
 use maktab_web::recovery::DocSource;
 use maktab_web::supervisor::{Arrived, Fault, HostAction, Stage, WorkerSupervisor};
 use maktab_web::wathaeq::organizer::{
-    delete_slot, handle_organizer_key, move_slot_earlier, move_slot_later, reorder_slot_to_index,
-    OrganizerIntent,
+    delete_slot, handle_organizer_key, move_slot_earlier, move_slot_later, move_slot_later_at,
+    reorder_slot_to_index, OrganizerIntent,
 };
 use maktab_web::wathaeq::semantics::{format_page_position, format_partial_reason};
-use maktab_web::wathaeq::viewer::{LinkActivation, WathaeqViewerState};
+use maktab_web::wathaeq::viewer::{LinkActivation, PageNavOutcome, WathaeqViewerState};
 use maktab_web::wathaeq::{
     classify_viewer_link, parse_page_jump, plan_viewport_tiles, sanitize_viewer_link, TileCache,
     TileCacheKey, MAX_LIVE_TILE_CACHE_BYTES,
@@ -48,7 +48,9 @@ struct PdfRig {
     hold: bool,
     held: VecDeque<HostAction>,
     trap_on_tile: Option<usize>,
+    conflict_on_tile: Option<usize>,
     tile_requests: usize,
+    paint_requests: usize,
     spawned: Vec<u32>,
     drawn: Vec<FrameMeta>,
     discarded: usize,
@@ -75,7 +77,9 @@ impl PdfRig {
             hold: false,
             held: VecDeque::new(),
             trap_on_tile: None,
+            conflict_on_tile: None,
             tile_requests: 0,
+            paint_requests: 0,
             spawned: Vec::new(),
             drawn: Vec::new(),
             discarded: 0,
@@ -124,6 +128,12 @@ impl PdfRig {
                     assert!(payload.take().is_some());
                     self.drawn.push(frame);
                 }
+                HostAction::DrawPdfTile { frame, .. } => {
+                    assert!(payload.take().is_some());
+                    self.drawn.push(frame);
+                    let bytes = (frame.stride as usize).saturating_mul(frame.h as usize);
+                    self.viewer.record_cache_stats(bytes, bytes, 0, 1);
+                }
                 HostAction::Discard => {
                     assert!(payload.take().is_some());
                     self.discarded += 1;
@@ -135,13 +145,13 @@ impl PdfRig {
                 }
                 HostAction::ExportFailed(code) => self.export_failed.push(code),
                 HostAction::PdfDocument(summary) => {
-                    self.viewer.on_summary(summary.clone());
+                    let _ = self.viewer.on_summary(summary.clone());
                     self.summaries.push(summary);
                 }
-                HostAction::PdfSearch(res) => self.searches.push(res),
-                HostAction::PdfTilePresented { key, region, bytes } => {
-                    self.viewer.record_tile_admitted(key, region, bytes);
+                HostAction::PdfPageMeta { index, page } => {
+                    let _ = self.viewer.on_page_meta(index as usize, page);
                 }
+                HostAction::PdfSearch(res) => self.searches.push(res),
                 HostAction::PdfTileDiscarded => {
                     self.viewer.record_stale_tile_discarded();
                 }
@@ -165,6 +175,9 @@ impl PdfRig {
 
     fn deliver(&mut self, generation: u32, header: &[u8], attachment: Option<&[u8]>) {
         let req = Envelope::<Request>::decode(header).unwrap();
+        if matches!(req.body, Request::Paint(_)) {
+            self.paint_requests += 1;
+        }
         if matches!(
             req.body,
             Request::Pdf(maktab_protocol::web::pdf::PdfRequest::RenderTile(_))
@@ -173,6 +186,20 @@ impl PdfRig {
             if self.trap_on_tile == Some(self.tile_requests) {
                 self.trap_on_tile = None;
                 let actions = self.sup.fault(generation, Fault::WorkerError);
+                return self.run(actions);
+            }
+            if self.conflict_on_tile == Some(self.tile_requests) {
+                self.conflict_on_tile = None;
+                // Advance the worker's monotonic last_request via a no-op Cancel, then reply Conflict.
+                let reply = req
+                    .head()
+                    .with(maktab_protocol::web::frame::Reply::Failed {
+                        code: WebErrorCode::Conflict,
+                        retryable: true,
+                    })
+                    .encode()
+                    .unwrap();
+                let actions = self.sup.reply(generation, &reply, Arrived::None);
                 return self.run(actions);
             }
         }
@@ -207,7 +234,7 @@ impl PdfRig {
 
 #[test]
 fn lru_tile_cache_evicts_before_admission_stays_within_32_mib_and_tracks_scratch_separately() {
-    let mut cache = TileCache::new(3 * 1024 * 1024, 1024 * 1024);
+    let mut cache = TileCache::<Vec<u8>>::new(3 * 1024 * 1024, 1024 * 1024);
     let tile_bytes = TILE_SIZE_PX as usize * TILE_SIZE_PX as usize * 4; // 1 MiB
     let make_key = |x: u32| {
         TileCacheKey::new(
@@ -275,15 +302,27 @@ fn lru_tile_cache_evicts_before_admission_stays_within_32_mib_and_tracks_scratch
         assert_ne!(base_k, variant);
     }
 
-    assert!(cache.admit(make_key(0), tile_bytes).unwrap().is_empty());
-    assert!(cache.admit(make_key(1), tile_bytes).unwrap().is_empty());
-    assert!(cache.admit(make_key(2), tile_bytes).unwrap().is_empty());
-    // Touch tile 0 so tile 1 becomes LRU.
-    assert!(cache.touch(&make_key(0)));
-    let evicted = cache.admit(make_key(3), tile_bytes).unwrap();
+    assert!(cache
+        .admit_value(make_key(0), tile_bytes, vec![10; 16])
+        .unwrap()
+        .is_empty());
+    assert!(cache
+        .admit_value(make_key(1), tile_bytes, vec![20; 16])
+        .unwrap()
+        .is_empty());
+    assert!(cache
+        .admit_value(make_key(2), tile_bytes, vec![30; 16])
+        .unwrap()
+        .is_empty());
+    // Look up tile 0 (returns stored pixels and promotes to MRU so tile 1 becomes LRU).
+    assert_eq!(cache.get_mut(&make_key(0)).map(Vec::as_slice), Some(&[10u8; 16][..]));
+    let evicted = cache
+        .admit_value(make_key(3), tile_bytes, vec![40; 16])
+        .unwrap();
     assert_eq!(evicted, vec![make_key(1)]);
     assert_eq!(cache.live_bytes(), 3 * tile_bytes);
     assert_eq!(cache.evictions(), 1);
+    assert_eq!(cache.hits(), 1);
 
     // Separate decode scratch accounting does not consume live tile cache.
     cache.reserve_scratch(512 * 1024).unwrap();
@@ -309,6 +348,8 @@ fn viewport_tile_planner_orders_visible_tiles_center_first_then_one_margin_ring(
         source_page: 0,
         label: "1".into(),
         crop: CropKey::from_points(0.0, 0.0, 8000.0, 4000.0).unwrap(), // 32 MP at 1x
+        width_pt_bits: 8000.0f32.to_bits(),
+        height_pt_bits: 4000.0f32.to_bits(),
         initial_rotation: 0,
         organizer_rotation: 0,
         image_only: false,
@@ -396,6 +437,8 @@ fn arabic_indic_page_jump_link_sanitization_keyboard_organizer_and_bilingual_str
                 x1_q: 61_200,
                 y1_q: 79_200,
             },
+            width_pt_bits: 612.0f32.to_bits(),
+            height_pt_bits: 792.0f32.to_bits(),
             initial_rotation: 0,
             organizer_rotation: 0,
             image_only: false,
@@ -580,4 +623,63 @@ fn worker_crash_recovery_mid_tile_after_reorder_during_save_and_reprompting_encr
     assert_eq!(enc_rig.spawned, [1, 2]);
     assert!(enc_rig.viewer.is_locked());
     assert!(enc_rig.viewer.needs_password_prompt());
+}
+
+#[test]
+fn wathaeq_never_sends_full_paint_retries_conflict_tiles_and_navigates_600_pages() {
+    let specs: Vec<PageSpec<'static>> = (0..600)
+        .map(|i| PageSpec {
+            extra_dict: "",
+            extra_resources: "",
+            content: ascii_text_ops(50.0, 700.0, 14.0, &format!("Rig Page {:03}", i + 1)),
+            inherit_media_box: true,
+        })
+        .collect();
+    let pdf = build_flate_pdf(&specs, "/MediaBox [0 0 612 792]", &[], "", "");
+    let mut rig = PdfRig::new();
+    rig.open_pdf(&pdf);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.viewer.total_pages(), 600);
+    assert_eq!(rig.paint_requests, 0);
+
+    // Setting a viewport on Wathaeq must NEVER trigger full-view Request::Paint.
+    let vp_actions = rig.sup.set_viewport(Viewport {
+        x: 0,
+        y: 0,
+        w: 640,
+        h: 480,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 1,
+    });
+    rig.run(vp_actions);
+    assert_eq!(rig.paint_requests, 0);
+
+    // Move page 3 (index 2 -> index 3) via O(1) PdfEdit::Move.
+    let slot_p3 = rig.viewer.pages()[2].slot;
+    let edit = move_slot_later_at(slot_p3, 2, rig.viewer.total_pages() as usize).unwrap();
+    let actions = rig.sup.edit(Command::Pdf(edit)).unwrap();
+    rig.run(actions);
+    assert_eq!(rig.paint_requests, 0);
+    assert_eq!(rig.viewer.pages()[3].slot, slot_p3);
+
+    // Jump to page 590 (past 512): triggers NeedPageMeta(589), then renders tiles.
+    assert_eq!(
+        rig.viewer.jump_to_input("590"),
+        PageNavOutcome::NeedPageMeta(589)
+    );
+    let meta_actions = rig.sup.pdf_page_meta(589);
+    rig.run(meta_actions);
+    assert_eq!(rig.viewer.active_page_index(), Some(589));
+    assert_eq!(rig.viewer.active_page().unwrap().source_page, 589);
+
+    // Inject a transient Conflict on the first tile of page 590: supervisor must retry and draw it.
+    rig.conflict_on_tile = Some(1);
+    let tiles = rig.viewer.plan_active_tiles();
+    let expected_tiles = tiles.len();
+    assert!(expected_tiles > 0);
+    let tile_actions = rig.sup.set_pdf_tiles(tiles);
+    rig.run(tile_actions);
+    assert_eq!(rig.drawn.len(), expected_tiles);
+    assert_eq!(rig.paint_requests, 0);
+    assert_eq!(rig.sup.ledger().live(), 0);
 }

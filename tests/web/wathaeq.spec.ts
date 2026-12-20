@@ -410,9 +410,42 @@ function make32MpPdf(): Buffer {
   ]);
 }
 
+/** 6-page PDF with solid red page 1 and solid green page 5 for canvas pixel assertions. */
+function makeColorPagesPdf(): Buffer {
+  const pages: FlatePageSpec[] = [];
+  for (let i = 1; i <= 6; i++) {
+    const fill =
+      i === 1
+        ? "0.9 0.1 0.1 rg 0 0 612 792 re f"
+        : i === 5
+          ? "0.1 0.75 0.2 rg 0 0 612 792 re f"
+          : "0.85 0.85 0.85 rg 0 0 612 792 re f";
+    pages.push({
+      inheritMediaBox: true,
+      content: `${fill}\n${asciiTextOps(40, 700, 14, `Color Page ${i}`)}`,
+    });
+  }
+  return makeFlatePdf(pages, [], "", "/MediaBox [0 0 612 792]");
+}
+
+/** 600-page PDF exceeding MAX_PDF_SUMMARY_PAGES (512) with blue page 590. */
+function make600PagePdf(): Buffer {
+  const pages: FlatePageSpec[] = [];
+  for (let i = 1; i <= 600; i++) {
+    const content =
+      i === 590
+        ? `0.1 0.25 0.85 rg 0 0 612 792 re f\n${asciiTextOps(40, 700, 14, "Page 590 Body")}`
+        : asciiTextOps(40, 700, 14, `Bulk Page ${i}`);
+    pages.push({ inheritMediaBox: true, content });
+  }
+  return makeFlatePdf(pages, [], "", "/MediaBox [0 0 612 792]");
+}
+
 const arabicRotatedPdf = makeArabicRotated12PagePdf();
 const partialPdf = makePartialPdf();
 const signedPdf = makeSignedObjStmPdf();
+const colorPagesPdf = makeColorPagesPdf();
+const sixHundredPagePdf = make600PagePdf();
 
 async function serve(t: TestContext) {
   const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
@@ -496,7 +529,7 @@ function assertPdfTelemetryRedacted(log: string[]) {
   const joined = log.join("\n");
   assert.doesNotMatch(
     joined,
-    /الْعَقْد|Page Two Review|Partial readable content|Signed agreement|Encrypted body|Owner restricted view|example\.org\/maktab-review|review@hamzalabs\.dev|arabic-rotated\.pdf|partial\.pdf|signed\.pdf|maktab-pass-42/,
+    /الْعَقْد|Page Two Review|Partial readable content|Signed agreement|Encrypted body|Owner restricted view|Color Page 5|Page 590 Body|example\.org\/maktab-review|review@hamzalabs\.dev|arabic-rotated\.pdf|partial\.pdf|signed\.pdf|color-pages\.pdf|large-600\.pdf|maktab-pass-42/,
   );
   const telemetry = log.filter(line => line.startsWith("{") && line.includes('"event"'));
   assert.ok(telemetry.length > 0, "expected structured telemetry lines");
@@ -769,7 +802,7 @@ for (const engine of [chromium, firefox, webkit]) {
     t.after(() => browser.close());
     const { page, log, external, errors } = await openApp(browser, origin, false);
 
-    // Startup messages for Wathaeq: Hello(1), Install(2), Open(3), Describe(4), Inspect(5), Paint(6), Release(7), RenderTile(8)...
+    // Startup messages for Wathaeq (no Request::Paint): Hello(1), Install(2), Open(3), Describe(4), Inspect(5), RenderTile...
     // Trap after message 12 (during tile render after reorder).
     state.traps = [12];
 
@@ -781,7 +814,7 @@ for (const engine of [chromium, firefox, webkit]) {
     // Move page 1 later -> becomes index 1, then zoom in to trigger tile messages & hit the trap.
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-move-later').click();
     await page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="1"][data-slot-id="${originalSlot0}"]`).waitFor();
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       if ((await page.locator("#enginePanel").getAttribute("data-engine-generation")) === "2") break;
       await page.locator("#pdfZoomIn").click();
       await page.waitForTimeout(100);
@@ -797,6 +830,78 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-slot"), originalSlot0);
     assert.match(log.join("\n"), /worker\.trap/);
     assert.match(log.join("\n"), /worker\.replay/);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
+    assertPdfTelemetryRedacted(log);
+  });
+
+  test(name + " Wathaeq page 5 zoom/rotate canvas pixels, real tile cache hits, and 600-page organizer/jump", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log, external, errors } = await openApp(browser, origin, false);
+
+    // 1. Page 5 (green) vs Page 1 (red): select page 5, zoom, rotate -> canvas shows green page 5 (never red page 1).
+    await openPdf(page, "color-pages.pdf", colorPagesPdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="6"]:not([data-pdf-tiles="0"])').waitFor();
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="4"] .pdf-page-select').click();
+    await page.locator('#wathaeqViewer[data-pdf-page="5"]').waitFor();
+    await page.locator("#pdfZoomIn").click();
+    await page.locator('#wathaeqViewer[data-pdf-zoom="125"]').waitFor();
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="4"] .pdf-rotate-cw').click();
+    await page.locator('#wathaeqViewer[data-pdf-rev="1"][data-pdf-page="5"][data-pdf-rotation="90"]').waitFor();
+
+    await page.waitForFunction(() => {
+      const c = document.querySelector("#engineCanvas") as HTMLCanvasElement | null;
+      if (!c || c.width < 150 || c.height < 150) return false;
+      const ctx = c.getContext("2d");
+      if (!ctx) return false;
+      const d = ctx.getImageData(120, 120, 1, 1).data;
+      return d[1] > 140 && d[0] < 80 && d[3] > 200;
+    });
+
+    // Switch to page 1 (red) and back to page 5 (green) -> real pixel cache hit restores green page 5.
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-page-select').click();
+    await page.locator('#wathaeqViewer[data-pdf-page="1"]').waitFor();
+    await page.waitForFunction(() => {
+      const c = document.querySelector("#engineCanvas") as HTMLCanvasElement | null;
+      const ctx = c?.getContext("2d");
+      if (!ctx) return false;
+      const d = ctx.getImageData(120, 120, 1, 1).data;
+      return d[0] > 170 && d[1] < 80 && d[3] > 200;
+    });
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="4"] .pdf-page-select').click();
+    await page.locator('#wathaeqViewer[data-pdf-page="5"]:not([data-pdf-cache-hits="0"])').waitFor();
+    await page.waitForFunction(() => {
+      const c = document.querySelector("#engineCanvas") as HTMLCanvasElement | null;
+      const ctx = c?.getContext("2d");
+      if (!ctx) return false;
+      const d = ctx.getImageData(120, 120, 1, 1).data;
+      return d[1] > 140 && d[0] < 80 && d[3] > 200;
+    });
+    await closeDoc(page);
+
+    // 2. 600-page PDF (past MAX_PDF_SUMMARY_PAGES = 512): O(1) move page 3, jump to page 590 (blue).
+    await openPdf(page, "large-600.pdf", sixHundredPagePdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="600"]:not([data-pdf-tiles="0"])').waitFor();
+    const slotPage3 = await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"]').getAttribute("data-slot-id");
+    assert.ok(slotPage3);
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] .pdf-move-later').click();
+    await page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="3"][data-slot-id="${slotPage3}"]`).waitFor();
+    await page.locator('#wathaeqViewer[data-pdf-rev="1"][data-pdf-pages="600"]').waitFor();
+
+    await page.locator("#pdfPageInput").fill("590");
+    await page.locator("#pdfPageInput").press("Enter");
+    await page.locator('#wathaeqViewer[data-pdf-page="590"]').waitFor();
+    await page.waitForFunction(() => {
+      const c = document.querySelector("#engineCanvas") as HTMLCanvasElement | null;
+      if (!c || c.width < 150 || c.height < 150) return false;
+      const ctx = c.getContext("2d");
+      if (!ctx) return false;
+      const d = ctx.getImageData(120, 120, 1, 1).data;
+      return d[2] > 150 && d[0] < 80 && d[3] > 200;
+    });
+
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assertPdfTelemetryRedacted(log);

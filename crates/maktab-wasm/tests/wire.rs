@@ -126,6 +126,13 @@ fn every_request() -> Vec<Request> {
             ])),
         }),
         Request::Apply(Op {
+            id: [15; 16],
+            command: Command::Pdf(PdfEdit::Move {
+                slot: PageSlotId([2; 16]),
+                to: 589,
+            }),
+        }),
+        Request::Apply(Op {
             id: [12; 16],
             command: Command::Pdf(PdfEdit::Delete(vec![PageSlotId([3; 16])])),
         }),
@@ -209,6 +216,7 @@ fn every_request() -> Vec<Request> {
             canvas_y: 0,
             thumbnail: false,
         })),
+        Request::Pdf(PdfRequest::PageMeta { index: 589 }),
     ]
 }
 
@@ -290,6 +298,8 @@ fn every_reply() -> Vec<Reply> {
                     x1_q: 61_200,
                     y1_q: 79_200,
                 },
+                width_pt_bits: 792.0f32.to_bits(),
+                height_pt_bits: 612.0f32.to_bits(),
                 initial_rotation: 90,
                 organizer_rotation: 0,
                 image_only: false,
@@ -332,6 +342,27 @@ fn every_reply() -> Vec<Reply> {
                 snippet: "الْعَقْد".into(),
             }],
         })),
+        Reply::Pdf(PdfReply::PageMeta {
+            index: 589,
+            page: PageSummary {
+                slot: PageSlotId([9; 16]),
+                source_page: 589,
+                label: "590".into(),
+                crop: CropKey {
+                    x0_q: 0,
+                    y0_q: 0,
+                    x1_q: 61_200,
+                    y1_q: 79_200,
+                },
+                width_pt_bits: 612.0f32.to_bits(),
+                height_pt_bits: 792.0f32.to_bits(),
+                initial_rotation: 0,
+                organizer_rotation: 0,
+                image_only: false,
+                partial_reasons: vec![],
+                link_count: 0,
+            },
+        }),
     ]
 }
 

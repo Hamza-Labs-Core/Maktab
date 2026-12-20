@@ -353,3 +353,134 @@ fn unlock_input_redacts_debug_and_rejects_oversized_buffers() {
     let oversized = "x".repeat(MAX_UNLOCK_INPUT_BYTES + 1);
     assert_eq!(UnlockInput::new(oversized), Err(WebErrorCode::Limit));
 }
+
+#[test]
+fn six_hundred_page_pdf_supports_o1_move_and_on_demand_page_meta_past_512() {
+    use maktab_protocol::web::frame::{Envelope, Request, Viewport, PROTOCOL_VERSION};
+    use maktab_protocol::web::pdf::{PdfTileRequest, RegionPx, TileKey, MAX_PDF_SUMMARY_PAGES};
+    use maktab_protocol::web::WebEngine;
+    use maktab_wasm::limits::Limits;
+
+    let specs: Vec<PageSpec<'static>> = (0..600)
+        .map(|i| PageSpec {
+            extra_dict: "",
+            extra_resources: "",
+            content: ascii_text_ops(50.0, 700.0, 14.0, &format!("BigDoc Page {:03}", i + 1)),
+            inherit_media_box: true,
+        })
+        .collect();
+    let original = build_flate_pdf(&specs, "/MediaBox [0 0 612 792]", &[], "", "");
+    let fonts = FontStore::new();
+    let mut sess = WathaeqSession::new();
+    sess.open(LocalFormat::Pdf, &original).unwrap();
+
+    let summary = sess.pdf_inspect().unwrap();
+    assert_eq!(summary.page_count, 600);
+    assert_eq!(summary.pages.len(), MAX_PDF_SUMMARY_PAGES);
+
+    // O(1) Move edit for page 3 (index 2 -> index 3) has a tiny fixed-size wire frame.
+    let page3_slot = summary.pages[2].slot;
+    let move_edit = PdfEdit::Move {
+        slot: page3_slot,
+        to: 3,
+    };
+    let encoded = Envelope {
+        v: PROTOCOL_VERSION,
+        session: [0; 16],
+        generation: 1,
+        request: 1,
+        rev: 0,
+        view: 0,
+        body: Request::Apply(Op {
+            id: [7; 16],
+            command: Command::Pdf(move_edit.clone()),
+        }),
+    }
+    .encode()
+    .unwrap();
+    assert!(
+        encoded.len() < 128,
+        "Move edit should be O(1) wire size, got {}",
+        encoded.len()
+    );
+
+    sess.apply(
+        &Op {
+            id: [7; 16],
+            command: Command::Pdf(move_edit.clone()),
+        },
+        &fonts,
+    )
+    .unwrap();
+    let after = sess.pdf_inspect().unwrap();
+    assert_eq!(after.page_count, 600);
+    assert_eq!(after.pages[3].slot, page3_slot);
+
+    // Repeating the identical move now that the slot is already at index 3 is rejected (no-op guard).
+    assert_eq!(
+        sess.apply(
+            &Op {
+                id: [8; 16],
+                command: Command::Pdf(move_edit),
+            },
+            &fonts
+        ),
+        Err(WebErrorCode::Conflict)
+    );
+
+    // On-demand PageMeta fetches page 590 (index 589 > 512) with authoritative page_info dims.
+    let page590 = sess.pdf_page_meta(589).unwrap();
+    assert_eq!(page590.source_page, 589);
+    assert_eq!(page590.label, "590");
+    assert_eq!(page590.width_pt(), 612.0);
+    assert_eq!(page590.height_pt(), 792.0);
+
+    // Render a tile on page 590 directly via its fetched PageSummary.
+    let tile = sess
+        .pdf_render_tile(
+            &PdfTileRequest {
+                key: TileKey {
+                    slot: page590.slot,
+                    rev: 1,
+                    scale_q: Viewport::UNIT_SCALE,
+                    rotation: page590.effective_rotation(),
+                    crop: page590.crop,
+                    x: 0,
+                    y: 0,
+                    options: 0,
+                    font_epoch: 1,
+                },
+                region: RegionPx {
+                    left: 0,
+                    top: 0,
+                    width: 128,
+                    height: 128,
+                    bleed: 1,
+                },
+                view_rotation: 0,
+                canvas_x: 0,
+                canvas_y: 0,
+                thumbnail: false,
+            },
+            &Limits::for_engine(WebEngine::Wathaeq),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!((tile.w, tile.h), (128, 128));
+
+    // Incremental save and reopen preserves all 600 pages and the moved page 3.
+    let saved = sess.export(LocalFormat::Pdf).unwrap();
+    let mut reopened = WathaeqSession::new();
+    reopened.open(LocalFormat::Pdf, &saved).unwrap();
+    let reopened_sum = reopened.pdf_inspect().unwrap();
+    assert_eq!(reopened_sum.page_count, 600);
+    let hits = reopened
+        .pdf_search(&PdfSearchQuery {
+            query: "BigDoc Page 003".into(),
+            max_matches: 5,
+            ignore_diacritics: true,
+        })
+        .unwrap();
+    assert_eq!(hits.matches.len(), 1);
+    assert_eq!(hits.matches[0].page_index, 3);
+}

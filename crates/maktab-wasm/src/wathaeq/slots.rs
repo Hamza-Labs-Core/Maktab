@@ -107,6 +107,18 @@ impl SlotTable {
                 self.redo_stack.clear();
                 Ok(())
             }
+            PdfEdit::Move { slot, to } => {
+                let from = self.position_of(*slot).ok_or(WebErrorCode::Conflict)?;
+                let target = *to as usize;
+                if target >= self.live.len() || from == target {
+                    return Err(WebErrorCode::Conflict);
+                }
+                self.push_undo();
+                let moved = self.live.remove(from);
+                self.live.insert(target, moved);
+                self.redo_stack.clear();
+                Ok(())
+            }
             PdfEdit::Rotate(targets, delta) => {
                 if targets.is_empty() || !valid_rotation_delta(*delta) {
                     return Err(WebErrorCode::BadFrame);

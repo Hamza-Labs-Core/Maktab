@@ -325,6 +325,10 @@ impl EngineSession for TestAdapter {
                         let turns = (i32::from(*delta) / 90).rem_euclid(4) as u8;
                         (page, turns)
                     }
+                    PdfEdit::Move { slot, .. } => {
+                        let page = u32::from_le_bytes([slot.0[0], slot.0[1], slot.0[2], slot.0[3]]);
+                        (page, 1)
+                    }
                     PdfEdit::Reorder(slots) | PdfEdit::Delete(slots) => {
                         let page = slots
                             .first()

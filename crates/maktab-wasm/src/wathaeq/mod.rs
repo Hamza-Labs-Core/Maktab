@@ -27,7 +27,7 @@ use maktab_protocol::web::pdf::{
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use slots::SlotTable;
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tiles::{
     map_preflight_violation, map_wathaeq_error, rendered_rect_to_slot_rect, RenderOptions,
@@ -86,6 +86,7 @@ pub struct WathaeqSession {
     page_image_only: Vec<OnceLock<bool>>,
     rev: u32,
     clock: fn() -> u64,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Default for WathaeqSession {
@@ -107,7 +108,14 @@ impl WathaeqSession {
             page_image_only: Vec::new(),
             rev: 0,
             clock: default_clock_ms,
+            cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Cooperative cancellation flag shared with `region_preflight`, `render_region_with_preflight`,
+    /// `paint`, and `find_matches_bounded`.
+    pub fn cancel_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
     }
 
     pub fn fingerprint(&self) -> Option<[u8; 32]> {
@@ -229,37 +237,42 @@ impl WathaeqSession {
 
     /// Lazily run `wathaeq_render::region_preflight` once for `source_page` and cache both
     /// the upstream `PreflightReport` (reused across every tile of that page) and its mapped
-    /// allowlisted partial reasons.
-    fn cached_preflight(&self, source_page: usize) -> Option<&CachedPagePreflight> {
-        let cell = self.page_preflight.get(source_page)?;
-        Some(cell.get_or_init(|| {
-            let Some(doc) = self.base_document() else {
-                return CachedPagePreflight {
-                    report: None,
-                    reasons: Vec::new(),
-                };
-            };
-            let cancel = AtomicBool::new(false);
-            let mut reasons = Vec::new();
-            match region_preflight(doc, source_page, &cancel) {
-                Ok(report) => {
-                    for &v in &report.violations {
-                        push_reason(&mut reasons, map_preflight_violation(v));
-                    }
-                    CachedPagePreflight {
-                        report: Some(report),
-                        reasons,
-                    }
+    /// allowlisted partial reasons. A cancelled preflight returns `Err(WebErrorCode::Cancelled)`
+    /// without poisoning the per-page cache.
+    fn cached_preflight(&self, source_page: usize) -> Result<&CachedPagePreflight, WebErrorCode> {
+        let cell = self
+            .page_preflight
+            .get(source_page)
+            .ok_or(WebErrorCode::Conflict)?;
+        if let Some(entry) = cell.get() {
+            return Ok(entry);
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(WebErrorCode::Cancelled);
+        }
+        let doc = self.base_document().ok_or(WebErrorCode::Conflict)?;
+        let mut reasons = Vec::new();
+        let entry = match region_preflight(doc, source_page, self.cancel.as_ref()) {
+            Ok(report) => {
+                for &v in &report.violations {
+                    push_reason(&mut reasons, map_preflight_violation(v));
                 }
-                Err(_) => {
-                    push_reason(&mut reasons, PartialReason::ResourceLimit);
-                    CachedPagePreflight {
-                        report: None,
-                        reasons,
-                    }
+                CachedPagePreflight {
+                    report: Some(report),
+                    reasons,
                 }
             }
-        }))
+            Err(WathaeqError::Cancelled) => return Err(WebErrorCode::Cancelled),
+            Err(_) => {
+                push_reason(&mut reasons, PartialReason::ResourceLimit);
+                CachedPagePreflight {
+                    report: None,
+                    reasons,
+                }
+            }
+        };
+        let _ = cell.set(entry);
+        cell.get().ok_or(WebErrorCode::Limit)
     }
 
     fn preflight_page_lazy(&self, source_page: usize) -> &[PartialReason] {
@@ -439,6 +452,8 @@ impl WathaeqSession {
                     source_page: slot.source_page,
                     label,
                     crop,
+                    width_pt_bits: info.width.to_bits(),
+                    height_pt_bits: info.height.to_bits(),
                     initial_rotation: info.rotation,
                     organizer_rotation: slot.rotation,
                     image_only,
@@ -567,6 +582,24 @@ impl WathaeqSession {
                     return Err(code);
                 }
             }
+            PdfEdit::Move { slot, to } => {
+                let from = slots.position_of(*slot).ok_or(WebErrorCode::Conflict)?;
+                let target = *to as usize;
+                let count = slots.live().len();
+                if target >= count || from == target {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let mut perm: Vec<usize> = (0..count).collect();
+                let moved = perm.remove(from);
+                perm.insert(target, moved);
+                session
+                    .reorder_pages(&perm)
+                    .map_err(|e| map_wathaeq_error(&e))?;
+                if let Err(code) = slots.apply(edit) {
+                    let _ = session.undo();
+                    return Err(code);
+                }
+            }
             PdfEdit::Rotate(targets, delta) => {
                 if targets.is_empty() || !maktab_protocol::web::pdf::valid_rotation_delta(*delta) {
                     return Err(WebErrorCode::BadFrame);
@@ -644,7 +677,16 @@ impl EngineSession for WathaeqSession {
         self.clock = clock;
     }
 
+    fn cancel_work(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    fn reset_cancel(&mut self) {
+        self.cancel.store(false, Ordering::SeqCst);
+    }
+
     fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
+        self.cancel.store(false, Ordering::SeqCst);
         let started = (self.clock)();
         if format != LocalFormat::Pdf {
             return Err(WebErrorCode::Unsupported);
@@ -857,9 +899,13 @@ impl EngineSession for WathaeqSession {
 
         let slot = slots.live()[0];
         let src = slot.source_page as usize;
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(WebErrorCode::Cancelled);
+        }
         let preflight = self
-            .cached_preflight(src)
-            .and_then(|entry| entry.report.as_ref())
+            .cached_preflight(src)?
+            .report
+            .as_ref()
             .ok_or(WebErrorCode::Limit)?;
         let doc = self.base_document().ok_or(WebErrorCode::Conflict)?;
         let scale = (f64::from(view.scale) / f64::from(Viewport::UNIT_SCALE)) as f32;
@@ -871,13 +917,15 @@ impl EngineSession for WathaeqSession {
             .map_err(|_| WebErrorCode::Limit)?;
         out.resize(len, 245);
 
-        let cancel = AtomicBool::new(false);
         let renderer = WathaeqRegionRenderer;
         // Share one RenderCache across all tiles of this page and zoom level.
         let cache = RenderCache::new();
         let mut any_partial = false;
         let mut ty = 0u32;
         while ty < view.h {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(WebErrorCode::Cancelled);
+            }
             let tile_h = TILE_SIZE_PX.min(view.h - ty);
             let mut tx = 0u32;
             while tx < view.w {
@@ -907,7 +955,7 @@ impl EngineSession for WathaeqSession {
                         },
                         region,
                         preflight,
-                        &cancel,
+                        self.cancel.as_ref(),
                         &cache,
                     )?;
                     any_partial |= rendered.partial;
@@ -1044,6 +1092,7 @@ impl EngineSession for WathaeqSession {
     }
 
     fn close(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
         self.original_bytes.clear();
         self.digest = [0; 32];
         self.locked = false;
@@ -1057,6 +1106,49 @@ impl EngineSession for WathaeqSession {
 
     fn pdf_inspect(&self) -> Result<PdfDocumentSummary, WebErrorCode> {
         self.build_summary()
+    }
+
+    fn pdf_page_meta(&self, index: u32) -> Result<PageSummary, WebErrorCode> {
+        let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
+        if self.locked {
+            return Err(WebErrorCode::Permission);
+        }
+        let session = self.edit_session.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let live_idx = index as usize;
+        let slot = slots.live().get(live_idx).ok_or(WebErrorCode::Conflict)?;
+        let src = slot.source_page as usize;
+        let doc = session.base_document();
+        let info = doc.page_info(src).map_err(|e| map_wathaeq_error(&e))?;
+        let crop = Self::effective_crop_key(doc, src);
+        let link_count = doc
+            .page_links(src)
+            .map(|links| links.len().min(u16::MAX as usize) as u16)
+            .unwrap_or(0);
+        let partial_reasons = self.preflight_page_lazy(src).to_vec();
+        let image_only = self.page_is_image_only_lazy(src);
+        let edit_summaries = session.page_summaries();
+        let raw_label = edit_summaries
+            .get(live_idx)
+            .map(|s| s.label.as_str())
+            .unwrap_or("");
+        let label = if raw_label.is_empty() {
+            (live_idx + 1).to_string()
+        } else {
+            truncate_utf8(raw_label, MAX_PAGE_LABEL_BYTES)
+        };
+        Ok(PageSummary {
+            slot: slot.id,
+            source_page: slot.source_page,
+            label,
+            crop,
+            width_pt_bits: info.width.to_bits(),
+            height_pt_bits: info.height.to_bits(),
+            initial_rotation: info.rotation,
+            organizer_rotation: slot.rotation,
+            image_only,
+            partial_reasons,
+            link_count,
+        })
     }
 
     fn pdf_unlock(&mut self, input: &UnlockInput) -> Result<PdfDocumentSummary, WebErrorCode> {
@@ -1119,12 +1211,17 @@ impl EngineSession for WathaeqSession {
             });
         }
 
-        let cancel = AtomicBool::new(false);
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(WebErrorCode::Cancelled);
+        }
         let mut out = Vec::new();
         let mut capped = false;
         let strict_needle = (!query.ignore_diacritics).then(|| trimmed.to_lowercase());
 
         for (live_idx, slot) in slots.live().iter().enumerate() {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(WebErrorCode::Cancelled);
+            }
             let src = slot.source_page as usize;
             let Ok(pt) = doc.page_text(src) else {
                 continue;
@@ -1138,10 +1235,16 @@ impl EngineSession for WathaeqSession {
             } else {
                 remaining
             };
-            let Ok((page_matches, page_capped)) =
-                find_matches_bounded(live_idx, &pt.text, trimmed, page_cap, Some(&cancel))
-            else {
-                continue;
+            let (page_matches, page_capped) = match find_matches_bounded(
+                live_idx,
+                &pt.text,
+                trimmed,
+                page_cap,
+                Some(self.cancel.as_ref()),
+            ) {
+                Ok(res) => res,
+                Err(WathaeqError::Cancelled) => return Err(WebErrorCode::Cancelled),
+                Err(_) => continue,
             };
 
             for m in page_matches {
@@ -1200,9 +1303,13 @@ impl EngineSession for WathaeqSession {
             .slot_by_id(req.key.slot)
             .ok_or(WebErrorCode::Conflict)?;
         let src = slot.source_page as usize;
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(WebErrorCode::Cancelled);
+        }
         let preflight = self
-            .cached_preflight(src)
-            .and_then(|entry| entry.report.as_ref())
+            .cached_preflight(src)?
+            .report
+            .as_ref()
             .ok_or(WebErrorCode::Limit)?;
         let doc = self.base_document().ok_or(WebErrorCode::Conflict)?;
         let info = doc.page_info(src).map_err(|e| map_wathaeq_error(&e))?;
@@ -1213,7 +1320,6 @@ impl EngineSession for WathaeqSession {
             return Err(WebErrorCode::Conflict);
         }
         let scale = (f64::from(req.key.scale_q) / f64::from(Viewport::UNIT_SCALE)) as f32;
-        let cancel = AtomicBool::new(false);
         let renderer = WathaeqRegionRenderer;
         let cache = RenderCache::new();
         let rendered = renderer.render_region_with_preflight(
@@ -1228,7 +1334,7 @@ impl EngineSession for WathaeqSession {
             ),
             req.region,
             preflight,
-            &cancel,
+            self.cancel.as_ref(),
             &cache,
         )?;
         checked_len(rendered.width, rendered.height, limits.max_surface_px)?;

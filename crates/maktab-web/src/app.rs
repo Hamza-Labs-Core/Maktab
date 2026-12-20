@@ -27,12 +27,12 @@ use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
 use crate::wathaeq::organizer::{
-    delete_slot, handle_organizer_key, move_slot_earlier, move_slot_later, redo_edit,
-    reorder_slot_to_index, rotate_slot_cw, undo_edit, OrganizerIntent,
+    delete_slot_count, handle_organizer_key_at, move_slot_earlier_at, move_slot_later_at,
+    move_slot_to, redo_edit, rotate_slot_cw, undo_edit, OrganizerIntent,
 };
 use crate::wathaeq::search::WathaeqSearchState;
 use crate::wathaeq::semantics::{format_page_position, format_partial_reason, PdfSemanticsStore};
-use crate::wathaeq::viewer::{LinkActivation, WathaeqViewerState};
+use crate::wathaeq::viewer::{LinkActivation, PageNavOutcome, WathaeqViewerState};
 use crate::worker_host::{EngineHost, EngineView, PdfHostEvent, CANVAS_ID, SEMANTICS_ID};
 use js_sys::Array;
 use leptos::ev;
@@ -189,6 +189,7 @@ pub fn AppShell() -> impl IntoView {
         });
     };
     let pdf_dragged_slot = StoredValue::new_local(None::<PageSlotId>);
+    let pdf_edit_pending = StoredValue::new_local(false);
     let initial_theme = initial_theme();
     apply_document_theme(initial_theme);
     let theme = RwSignal::new(initial_theme);
@@ -292,7 +293,7 @@ pub fn AppShell() -> impl IntoView {
             viewer.dpr = web_sys::window()
                 .map_or(1.0, |w| w.device_pixel_ratio())
                 .clamp(1.0, 3.0);
-            if viewer.is_locked() || viewer.pages().is_empty() {
+            if viewer.is_locked() || viewer.total_pages() == 0 {
                 return;
             }
             let (pw, ph) = viewer.active_page_device_size();
@@ -303,7 +304,7 @@ pub fn AppShell() -> impl IntoView {
                 announcement = Some(format_page_position(
                     loc,
                     (idx + 1) as u32,
-                    viewer.pages().len() as u32,
+                    viewer.total_pages(),
                     &page.label,
                 ));
             }
@@ -315,29 +316,72 @@ pub fn AppShell() -> impl IntoView {
             engine_host.get_value().pdf_render_tiles(tiles, cw, ch);
         }
     };
+    let handle_page_nav = move |outcome: PageNavOutcome| match outcome {
+        PageNavOutcome::Selected(idx) => {
+            pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
+            render_pdf_tiles();
+        }
+        PageNavOutcome::NeedPageMeta(idx) => {
+            engine_host.get_value().pdf_page_meta(idx as u32);
+        }
+        PageNavOutcome::Unchanged => {}
+    };
     engine_host
         .get_value()
         .set_pdf_listener(move |event| match event {
             PdfHostEvent::Document(summary) => {
-                pdf_viewer.update(|viewer| viewer.on_summary(summary));
-                if let Some(idx) = pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
-                {
-                    pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
+                pdf_edit_pending.set_value(false);
+                let need_meta = pdf_viewer
+                    .try_update(|viewer| viewer.on_summary(summary))
+                    .flatten();
+                if let Some(idx) = need_meta {
+                    engine_host.get_value().pdf_page_meta(idx);
+                } else {
+                    if let Some(idx) =
+                        pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
+                    {
+                        pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
+                    }
+                    if is_pdf_document.get_untracked() {
+                        render_pdf_tiles();
+                    }
                 }
-                if is_pdf_document.get_untracked() {
-                    render_pdf_tiles();
+            }
+            PdfHostEvent::PageMeta { index, page } => {
+                let selected = pdf_viewer
+                    .try_update(|viewer| viewer.on_page_meta(index as usize, page))
+                    .unwrap_or(false);
+                if selected {
+                    pdf_page_input.set(format_localized_count(
+                        locale.get_untracked(),
+                        index as usize + 1,
+                    ));
+                    if is_pdf_document.get_untracked() {
+                        render_pdf_tiles();
+                    }
                 }
             }
             PdfHostEvent::Search(results) => {
-                let first_slot = results.matches.first().map(|m| m.slot);
+                let first_match = results
+                    .matches
+                    .first()
+                    .map(|m| (m.slot, m.page_index as usize));
                 pdf_search.update(|s| s.on_results(results));
-                if let Some(slot) = first_slot {
+                if let Some((slot, page_idx)) = first_match {
                     let changed = pdf_viewer.with_untracked(|v| v.active_slot != Some(slot));
                     if changed {
-                        pdf_viewer.update(|v| {
-                            let _ = v.select_slot(slot);
-                        });
-                        render_pdf_tiles();
+                        let outcome = pdf_viewer
+                            .try_update(|v| {
+                                if v.select_slot(slot) {
+                                    PageNavOutcome::Selected(
+                                        v.active_page_index().unwrap_or(page_idx),
+                                    )
+                                } else {
+                                    v.select_page_index(page_idx)
+                                }
+                            })
+                            .unwrap_or(PageNavOutcome::Unchanged);
+                        handle_page_nav(outcome);
                     }
                 }
             }
@@ -346,12 +390,24 @@ pub fn AppShell() -> impl IntoView {
                     pdf_semantics.update(|store| store.apply_patch(&patch));
                 }
             }
+            PdfHostEvent::EditRejected(code) => {
+                pdf_edit_pending.set_value(false);
+                if code == WebErrorCode::Permission {
+                    announce_error(strings.get_untracked().pdf_save_refused);
+                }
+            }
             PdfHostEvent::UnlockFailed(_) => {
                 pdf_viewer.update(|v| v.password_error = true);
                 announce_error(strings.get_untracked().pdf_password_wrong);
             }
-            PdfHostEvent::TilePresented { key, region, bytes } => {
-                pdf_viewer.update(|v| v.record_tile_admitted(key, region, bytes));
+            PdfHostEvent::TileCacheStats {
+                live_bytes,
+                peak_bytes,
+                hits,
+                tiles_drawn,
+            } => {
+                pdf_viewer
+                    .update(|v| v.record_cache_stats(live_bytes, peak_bytes, hits, tiles_drawn));
             }
             PdfHostEvent::TileDiscarded => {
                 pdf_viewer.update(WathaeqViewerState::record_stale_tile_discarded);
@@ -381,18 +437,23 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::WorkerRestarted => {
+                pdf_edit_pending.set_value(false);
                 pdf_viewer.update(WathaeqViewerState::on_worker_restarted);
                 scrub_pdf_unlock_value();
             }
         });
     let apply_pdf_edit = move |edit: PdfEdit| {
-        if !pdf_viewer.with_untracked(WathaeqViewerState::can_organize) {
+        if pdf_edit_pending.get_value()
+            || !pdf_viewer.with_untracked(WathaeqViewerState::can_organize)
+        {
             return;
         }
-        if let Err(code) = engine_host.get_value().pdf_edit(edit) {
-            if code == WebErrorCode::Permission {
+        match engine_host.get_value().pdf_edit(edit) {
+            Ok(()) => pdf_edit_pending.set_value(true),
+            Err(WebErrorCode::Permission) => {
                 announce_error(strings.get_untracked().pdf_save_refused);
             }
+            Err(_) => {}
         }
     };
     let run_pdf_search = move |raw_query: String| {
@@ -458,6 +519,7 @@ pub fn AppShell() -> impl IntoView {
                     && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
                 if engine_session.get_value() != Some(st.session) {
                     engine_session.set_value(Some(st.session));
+                    pdf_edit_pending.set_value(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
                     pdf_semantics.update(PdfSemanticsStore::clear);
@@ -491,6 +553,7 @@ pub fn AppShell() -> impl IntoView {
                 }
                 if engine_session.get_value().is_some() {
                     engine_session.set_value(None);
+                    pdf_edit_pending.set_value(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
                     pdf_semantics.update(PdfSemanticsStore::clear);
@@ -1743,7 +1806,7 @@ pub fn AppShell() -> impl IntoView {
                                 class="pdf-viewer"
                                 id="wathaeqViewer"
                                 aria-label=move || strings.get().pdf_viewer_label
-                                data-pdf-pages=move || pdf_viewer.with(|v| v.pages().len().to_string())
+                                data-pdf-pages=move || pdf_viewer.with(|v| v.total_pages().to_string())
                                 data-pdf-page=move || pdf_viewer.with(|v| v.active_page_index().map_or(0, |i| i + 1).to_string())
                                 data-pdf-slot=move || pdf_viewer.with(|v| v.active_slot.map_or_else(String::new, PageSlotId::to_hex))
                                 data-pdf-label=move || pdf_viewer.with(|v| v.active_page().map_or_else(String::new, |p| p.label.clone()))
@@ -1751,8 +1814,9 @@ pub fn AppShell() -> impl IntoView {
                                 data-pdf-zoom=move || pdf_viewer.with(|v| (v.zoom * 100.0).round().to_string())
                                 data-pdf-tiles=move || pdf_viewer.with(|v| v.tiles_rendered.to_string())
                                 data-pdf-stale-discarded=move || pdf_viewer.with(|v| v.stale_tiles_discarded.to_string())
-                                data-pdf-cache-bytes=move || pdf_viewer.with(|v| v.cache.live_bytes().to_string())
-                                data-pdf-peak-cache-bytes=move || pdf_viewer.with(|v| v.cache.peak_live_bytes().to_string())
+                                data-pdf-cache-bytes=move || pdf_viewer.with(|v| v.cache_live_bytes.to_string())
+                                data-pdf-peak-cache-bytes=move || pdf_viewer.with(|v| v.cache_peak_bytes.to_string())
+                                data-pdf-cache-hits=move || pdf_viewer.with(|v| v.cache_hits.to_string())
                                 data-pdf-partial=move || pdf_viewer.with(|v| v.has_partial_warning().to_string())
                                 data-pdf-signature=move || pdf_viewer.with(|v| if v.summary.as_ref().is_some_and(|s| s.security.has_signatures) { "unverified" } else { "none" })
                                 data-pdf-encrypted=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.security.encrypted).to_string())
@@ -1771,13 +1835,10 @@ pub fn AppShell() -> impl IntoView {
                                             id="pdfPrevPage"
                                             disabled=move || pdf_viewer.with(|v| v.active_page_index().unwrap_or(0) == 0)
                                             on:click=move |_| {
-                                                let moved = pdf_viewer.try_update(WathaeqViewerState::prev_page).unwrap_or(false);
-                                                if moved {
-                                                    if let Some(idx) = pdf_viewer.with_untracked(WathaeqViewerState::active_page_index) {
-                                                        pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
-                                                    }
-                                                    render_pdf_tiles();
-                                                }
+                                                let outcome = pdf_viewer
+                                                    .try_update(WathaeqViewerState::prev_page)
+                                                    .unwrap_or(PageNavOutcome::Unchanged);
+                                                handle_page_nav(outcome);
                                             }
                                         >
                                             {move || strings.get().pdf_prev_page}
@@ -1788,11 +1849,10 @@ pub fn AppShell() -> impl IntoView {
                                             on:submit=move |ev: ev::SubmitEvent| {
                                                 ev.prevent_default();
                                                 let raw = pdf_page_input.get_untracked();
-                                                let jumped = pdf_viewer.try_update(|v| v.jump_to_input(&raw)).flatten();
-                                                if let Some(idx) = jumped {
-                                                    pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
-                                                    render_pdf_tiles();
-                                                }
+                                                let outcome = pdf_viewer
+                                                    .try_update(|v| v.jump_to_input(&raw))
+                                                    .unwrap_or(PageNavOutcome::Unchanged);
+                                                handle_page_nav(outcome);
                                             }
                                         >
                                             <input
@@ -1807,24 +1867,21 @@ pub fn AppShell() -> impl IntoView {
                                             />
                                         </form>
                                         <span class="pdf-meta-chip" id="pdfPageCount">
-                                            {move || format_localized_count(locale.get(), pdf_viewer.with(|v| v.pages().len()))}
+                                            {move || format_localized_count(locale.get(), pdf_viewer.with(|v| v.total_pages() as usize))}
                                         </span>
                                         <button
                                             type="button"
                                             class="btn btn-secondary btn-xs"
                                             id="pdfNextPage"
                                             disabled=move || pdf_viewer.with(|v| {
-                                                let len = v.pages().len();
+                                                let len = v.total_pages() as usize;
                                                 len == 0 || v.active_page_index().unwrap_or(0) + 1 >= len
                                             })
                                             on:click=move |_| {
-                                                let moved = pdf_viewer.try_update(WathaeqViewerState::next_page).unwrap_or(false);
-                                                if moved {
-                                                    if let Some(idx) = pdf_viewer.with_untracked(WathaeqViewerState::active_page_index) {
-                                                        pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
-                                                    }
-                                                    render_pdf_tiles();
-                                                }
+                                                let outcome = pdf_viewer
+                                                    .try_update(WathaeqViewerState::next_page)
+                                                    .unwrap_or(PageNavOutcome::Unchanged);
+                                                handle_page_nav(outcome);
                                             }
                                         >
                                             {move || strings.get().pdf_next_page}
@@ -1898,10 +1955,22 @@ pub fn AppShell() -> impl IntoView {
                                             id="pdfSearchPrev"
                                             disabled=move || pdf_search.with(|s| s.results.matches.is_empty())
                                             on:click=move |_| {
-                                                let target = pdf_search.try_update(|s| s.prev_match().map(|m| m.slot)).flatten();
-                                                if let Some(slot) = target {
-                                                    pdf_viewer.update(|v| { let _ = v.select_slot(slot); });
-                                                    render_pdf_tiles();
+                                                let target = pdf_search
+                                                    .try_update(|s| s.prev_match().map(|m| (m.slot, m.page_index as usize)))
+                                                    .flatten();
+                                                if let Some((slot, page_idx)) = target {
+                                                    let outcome = pdf_viewer
+                                                        .try_update(|v| {
+                                                            if v.select_slot(slot) {
+                                                                PageNavOutcome::Selected(
+                                                                    v.active_page_index().unwrap_or(page_idx),
+                                                                )
+                                                            } else {
+                                                                v.select_page_index(page_idx)
+                                                            }
+                                                        })
+                                                        .unwrap_or(PageNavOutcome::Unchanged);
+                                                    handle_page_nav(outcome);
                                                 }
                                             }
                                         >
@@ -1913,10 +1982,22 @@ pub fn AppShell() -> impl IntoView {
                                             id="pdfSearchNext"
                                             disabled=move || pdf_search.with(|s| s.results.matches.is_empty())
                                             on:click=move |_| {
-                                                let target = pdf_search.try_update(|s| s.next_match().map(|m| m.slot)).flatten();
-                                                if let Some(slot) = target {
-                                                    pdf_viewer.update(|v| { let _ = v.select_slot(slot); });
-                                                    render_pdf_tiles();
+                                                let target = pdf_search
+                                                    .try_update(|s| s.next_match().map(|m| (m.slot, m.page_index as usize)))
+                                                    .flatten();
+                                                if let Some((slot, page_idx)) = target {
+                                                    let outcome = pdf_viewer
+                                                        .try_update(|v| {
+                                                            if v.select_slot(slot) {
+                                                                PageNavOutcome::Selected(
+                                                                    v.active_page_index().unwrap_or(page_idx),
+                                                                )
+                                                            } else {
+                                                                v.select_page_index(page_idx)
+                                                            }
+                                                        })
+                                                        .unwrap_or(PageNavOutcome::Unchanged);
+                                                    handle_page_nav(outcome);
                                                 }
                                             }
                                         >
@@ -2119,8 +2200,9 @@ pub fn AppShell() -> impl IntoView {
                                                 id="pdfDeleteConfirmBtn"
                                                 on:click=move |_| {
                                                     let edit = pdf_viewer.with_untracked(|v| {
-                                                        v.pending_delete_slot
-                                                            .and_then(|slot| delete_slot(v.pages(), slot))
+                                                        v.pending_delete_slot.and_then(|slot| {
+                                                            delete_slot_count(slot, v.total_pages() as usize)
+                                                        })
                                                     });
                                                     pdf_viewer.update(|v| v.pending_delete_slot = None);
                                                     if let Some(edit) = edit {
@@ -2181,16 +2263,18 @@ pub fn AppShell() -> impl IntoView {
                                             }
                                             let intent = pdf_viewer.with_untracked(|v| {
                                                 let active = v.active_slot?;
+                                                let active_idx = v.active_page_index()?;
                                                 let can_undo = v.summary.as_ref().is_some_and(|s| s.can_undo);
                                                 let can_redo = v.summary.as_ref().is_some_and(|s| s.can_redo);
-                                                handle_organizer_key(
+                                                handle_organizer_key_at(
                                                     &ev.key(),
                                                     ev.alt_key(),
                                                     ev.ctrl_key() || ev.meta_key(),
                                                     ev.shift_key(),
                                                     ev.is_composing(),
-                                                    v.pages(),
                                                     active,
+                                                    active_idx,
+                                                    v.total_pages() as usize,
                                                     can_undo,
                                                     can_redo,
                                                 )
@@ -2214,7 +2298,7 @@ pub fn AppShell() -> impl IntoView {
                                                 let can_org = pdf_viewer.with(WathaeqViewerState::can_organize);
                                                 let active_slot = pdf_viewer.with(|v| v.active_slot);
                                                 let pages = pdf_viewer.with(|v| v.pages().to_vec());
-                                                let total = pages.len();
+                                                let total = pdf_viewer.with(|v| v.total_pages() as usize);
                                                 pages.into_iter().enumerate().map(|(index, page)| {
                                                     let slot = page.slot;
                                                     let slot_hex = slot.to_hex();
@@ -2249,7 +2333,8 @@ pub fn AppShell() -> impl IntoView {
                                                                 ev.prevent_default();
                                                                 if let Some(dragged) = pdf_dragged_slot.write_value().take() {
                                                                     let edit = pdf_viewer.with_untracked(|v| {
-                                                                        reorder_slot_to_index(v.pages(), dragged, index)
+                                                                        let from = v.pages().iter().position(|p| p.slot == dragged)?;
+                                                                        move_slot_to(dragged, from, index, v.total_pages() as usize)
                                                                     });
                                                                     if let Some(edit) = edit {
                                                                         apply_pdf_edit(edit);
@@ -2277,7 +2362,9 @@ pub fn AppShell() -> impl IntoView {
                                                                     class="btn btn-secondary btn-xs pdf-move-earlier"
                                                                     disabled=disable_up
                                                                     on:click=move |_| {
-                                                                        let edit = pdf_viewer.with_untracked(|v| move_slot_earlier(v.pages(), slot));
+                                                                        let edit = pdf_viewer.with_untracked(|v| {
+                                                                            move_slot_earlier_at(slot, index, v.total_pages() as usize)
+                                                                        });
                                                                         if let Some(edit) = edit {
                                                                             apply_pdf_edit(edit);
                                                                         }
@@ -2290,7 +2377,9 @@ pub fn AppShell() -> impl IntoView {
                                                                     class="btn btn-secondary btn-xs pdf-move-later"
                                                                     disabled=disable_down
                                                                     on:click=move |_| {
-                                                                        let edit = pdf_viewer.with_untracked(|v| move_slot_later(v.pages(), slot));
+                                                                        let edit = pdf_viewer.with_untracked(|v| {
+                                                                            move_slot_later_at(slot, index, v.total_pages() as usize)
+                                                                        });
                                                                         if let Some(edit) = edit {
                                                                             apply_pdf_edit(edit);
                                                                         }
@@ -2485,11 +2574,18 @@ pub fn AppShell() -> impl IntoView {
                                                                 style:width=width
                                                                 style:height=height
                                                                 on:click=move |_| {
-                                                                    let jumped = pdf_viewer
+                                                                    let act = pdf_viewer
                                                                         .try_update(|v| v.activate_link(&link_clone))
-                                                                        .is_some_and(|act| matches!(act, LinkActivation::NavigatedPage(_)));
-                                                                    if jumped {
-                                                                        render_pdf_tiles();
+                                                                        .unwrap_or(LinkActivation::Blocked);
+                                                                    match act {
+                                                                        LinkActivation::NavigatedPage(idx) => {
+                                                                            handle_page_nav(PageNavOutcome::Selected(idx));
+                                                                        }
+                                                                        LinkActivation::NeedPageMeta(idx) => {
+                                                                            handle_page_nav(PageNavOutcome::NeedPageMeta(idx));
+                                                                        }
+                                                                        LinkActivation::Blocked
+                                                                        | LinkActivation::ConfirmExternal(_) => {}
                                                                     }
                                                                 }
                                                             >

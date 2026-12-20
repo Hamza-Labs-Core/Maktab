@@ -42,7 +42,7 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# The Nosos and Wathaeq engines are pinned in `crates/maktab-wasm/Cargo.toml`.
+# The Nosos and Wathaeq engines are pinned by commit in `crates/maktab-wasm/Cargo.toml`.
 allow-git = [
     "https://github.com/Hamza-Labs-Core/Nosos",
     "https://github.com/Hamza-Labs-Core/Wathaeq",

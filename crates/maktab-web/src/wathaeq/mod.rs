@@ -73,12 +73,15 @@ pub fn classify_viewer_link(target: &str) -> LinkKind {
 }
 
 /// Checked rotated page dimensions in device pixels (geometry only, never allocated).
-/// Matches `wathaeq_render::region_page_dimensions` rounding so tile edges never drift.
-pub fn page_device_dimensions(crop: CropKey, total_rotation: u16, scale_q: u32) -> (u32, u32) {
-    let requested = (f64::from(scale_q.max(1)) / f64::from(Viewport::UNIT_SCALE)).max(1e-4);
-    let (rot_w, rot_h) = match total_rotation % 360 {
-        90 | 270 => (crop.height_pt(), crop.width_pt()),
-        _ => (crop.width_pt(), crop.height_pt()),
+/// Uses the worker-computed `page_info` width/height and identical arithmetic to
+/// `wathaeq_render::region_page_dimensions` so tile grid edges match without rounding drift.
+pub fn page_device_dimensions(page: &PageSummary, view_rotation: u16, scale_q: u32) -> (u32, u32) {
+    let scale_f32 = (f64::from(scale_q.max(1)) / f64::from(Viewport::UNIT_SCALE)) as f32;
+    let requested = f64::from(scale_f32).max(1e-4);
+    let extra_rot = (u32::from(page.organizer_rotation) + u32::from(view_rotation)) % 360;
+    let (rot_w, rot_h) = match extra_rot {
+        90 | 270 => (f64::from(page.height_pt()), f64::from(page.width_pt())),
+        _ => (f64::from(page.width_pt()), f64::from(page.height_pt())),
     };
     let max_axis = f64::from(MAX_PAGE_AXIS_PX);
     let mut eff = requested.min(32.0);
@@ -127,7 +130,7 @@ pub fn plan_viewport_tiles(
         + u32::from(page.organizer_rotation)
         + u32::from(view_rotation))
         % 360) as u16;
-    let (full_w, full_h) = page_device_dimensions(page.crop, total_rotation, scale_q);
+    let (full_w, full_h) = page_device_dimensions(page, view_rotation, scale_q);
     let cols = full_w.div_ceil(TILE_SIZE_PX);
     let rows = full_h.div_ceil(TILE_SIZE_PX);
     if cols == 0 || rows == 0 {
@@ -248,32 +251,36 @@ impl TileCacheKey {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct CacheEntry {
+struct CacheEntry<V> {
     key: TileCacheKey,
     bytes: usize,
+    value: V,
 }
 
 /// Bounded LRU tile cache enforcing `<= 32 MiB` live frames and separate decode scratch.
+///
+/// Evicting or clearing an entry drops its stored `V`, releasing owned browser surfaces
+/// such as `ImageBitmap` immediately.
 #[derive(Clone, Debug)]
-pub struct TileCache {
+pub struct TileCache<V = ()> {
     max_live_bytes: usize,
     max_scratch_bytes: usize,
     live_bytes: usize,
     scratch_bytes: usize,
     peak_live_bytes: usize,
-    entries: VecDeque<CacheEntry>,
+    entries: VecDeque<CacheEntry<V>>,
     hits: u64,
     misses: u64,
     evictions: u64,
 }
 
-impl Default for TileCache {
+impl<V> Default for TileCache<V> {
     fn default() -> Self {
         Self::new(MAX_LIVE_TILE_CACHE_BYTES, MAX_DECODE_SCRATCH_BYTES)
     }
 }
 
-impl TileCache {
+impl<V> TileCache<V> {
     pub fn new(max_live_bytes: usize, max_scratch_bytes: usize) -> Self {
         Self {
             max_live_bytes,
@@ -320,8 +327,8 @@ impl TileCache {
         self.evictions
     }
 
-    /// Touch an existing cached tile, promoting it to MRU.
-    pub fn touch(&mut self, key: &TileCacheKey) -> bool {
+    /// Look up a cached tile, promoting it to MRU and emitting hit telemetry on hit.
+    pub fn get_mut(&mut self, key: &TileCacheKey) -> Option<&V> {
         if let Some(pos) = self.entries.iter().position(|e| &e.key == key) {
             if let Some(entry) = self.entries.remove(pos) {
                 self.entries.push_back(entry);
@@ -335,11 +342,16 @@ impl TileCache {
                 outcome = "ok",
                 "pdf tile cache hit"
             );
-            true
+            self.entries.back().map(|e| &e.value)
         } else {
             self.misses = self.misses.saturating_add(1);
-            false
+            None
         }
+    }
+
+    /// Touch an existing cached tile, promoting it to MRU.
+    pub fn touch(&mut self, key: &TileCacheKey) -> bool {
+        self.get_mut(key).is_some()
     }
 
     /// Account for transient decode scratch separately from the live tile cache.
@@ -359,12 +371,13 @@ impl TileCache {
         self.scratch_bytes = self.scratch_bytes.saturating_sub(bytes);
     }
 
-    /// Evict LRU entries BEFORE admitting a new tile so `live_bytes <= max_live_bytes`
-    /// always holds. Returns evicted keys so callers can release their surfaces.
-    pub fn admit(
+    /// Evict LRU entries (dropping their surfaces) BEFORE admitting a new tile so
+    /// `live_bytes <= max_live_bytes` always holds.
+    pub fn admit_value(
         &mut self,
         key: TileCacheKey,
         bytes: usize,
+        value: V,
     ) -> Result<Vec<TileCacheKey>, WebErrorCode> {
         if bytes == 0 || bytes > self.max_live_bytes {
             return Err(WebErrorCode::Limit);
@@ -395,7 +408,7 @@ impl TileCache {
         }
         self.live_bytes = self.live_bytes.saturating_add(bytes);
         self.peak_live_bytes = self.peak_live_bytes.max(self.live_bytes);
-        self.entries.push_back(CacheEntry { key, bytes });
+        self.entries.push_back(CacheEntry { key, bytes, value });
         Ok(evicted)
     }
 
@@ -421,5 +434,16 @@ impl TileCache {
         self.live_bytes = 0;
         self.scratch_bytes = 0;
         count
+    }
+}
+
+impl TileCache<()> {
+    /// Admit a byte-accounted tile entry when no pixel payload is stored in this cache.
+    pub fn admit(
+        &mut self,
+        key: TileCacheKey,
+        bytes: usize,
+    ) -> Result<Vec<TileCacheKey>, WebErrorCode> {
+        self.admit_value(key, bytes, ())
     }
 }

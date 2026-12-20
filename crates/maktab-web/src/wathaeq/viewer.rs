@@ -3,24 +3,37 @@
 //! prompt lifecycle and safe external link confirmation.
 
 use super::{
-    page_device_dimensions, parse_page_jump, plan_viewport_tiles, sanitize_viewer_link, TileCache,
-    TileCacheKey, DEFAULT_MAX_QUEUED_TILES,
+    page_device_dimensions, parse_page_jump, plan_viewport_tiles, sanitize_viewer_link,
+    DEFAULT_MAX_QUEUED_TILES,
 };
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::pdf::{
     LinkKind, PageSlotId, PageSummary, PartialReason, PdfDocumentSummary, PdfLink,
-    PdfReadOnlyReason, PdfTileRequest, RegionPx, TileKey,
+    PdfReadOnlyReason, PdfTileRequest,
 };
+use std::collections::BTreeMap;
 
 /// Minimum and maximum viewer zoom factors.
 pub const MIN_ZOOM: f64 = 0.25;
 pub const MAX_ZOOM: f64 = 8.0;
+
+/// Maximum on-demand page metadata entries retained for pages beyond the initial summary window.
+const MAX_EXTRA_PAGE_META: usize = 64;
+
+/// Outcome of navigating to a page index (`0..total_pages`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageNavOutcome {
+    Unchanged,
+    Selected(usize),
+    NeedPageMeta(usize),
+}
 
 /// Outcome of activating a PDF link annotation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LinkActivation {
     Blocked,
     NavigatedPage(usize),
+    NeedPageMeta(usize),
     ConfirmExternal(String),
 }
 
@@ -29,6 +42,9 @@ pub enum LinkActivation {
 pub struct WathaeqViewerState {
     pub summary: Option<PdfDocumentSummary>,
     pub active_slot: Option<PageSlotId>,
+    pub active_index: Option<usize>,
+    pub pending_page_index: Option<usize>,
+    pub extra_pages: BTreeMap<usize, PageSummary>,
     pub zoom: f64,
     pub dpr: f64,
     pub view_rotation: u16,
@@ -37,7 +53,9 @@ pub struct WathaeqViewerState {
     pub viewport_w: u32,
     pub viewport_h: u32,
     pub font_epoch: u32,
-    pub cache: TileCache,
+    pub cache_live_bytes: usize,
+    pub cache_peak_bytes: usize,
+    pub cache_hits: u64,
     pub password_cancelled: bool,
     pub password_error: bool,
     pub pending_external_link: Option<String>,
@@ -52,6 +70,9 @@ impl Default for WathaeqViewerState {
         Self {
             summary: None,
             active_slot: None,
+            active_index: None,
+            pending_page_index: None,
+            extra_pages: BTreeMap::new(),
             zoom: 1.0,
             dpr: 1.0,
             view_rotation: 0,
@@ -60,7 +81,9 @@ impl Default for WathaeqViewerState {
             viewport_w: 640,
             viewport_h: 480,
             font_epoch: 1,
-            cache: TileCache::default(),
+            cache_live_bytes: 0,
+            cache_peak_bytes: 0,
+            cache_hits: 0,
             password_cancelled: false,
             password_error: false,
             pending_external_link: None,
@@ -78,35 +101,81 @@ impl WathaeqViewerState {
     }
 
     /// Apply a freshly inspected document summary. Preserves the active page by
-    /// `PageSlotId` across organizer edits and worker crash recoveries.
-    pub fn on_summary(&mut self, summary: PdfDocumentSummary) {
+    /// `PageSlotId` across organizer edits and worker crash recoveries. Returns `Some(index)`
+    /// if the active page lies past the initial summary window and requires `PageMeta`.
+    pub fn on_summary(&mut self, summary: PdfDocumentSummary) -> Option<u32> {
         let rev_changed = self
             .summary
             .as_ref()
             .is_some_and(|old| old.rev != summary.rev);
         if rev_changed {
-            self.cache.clear();
+            self.cache_live_bytes = 0;
+            self.extra_pages.clear();
         }
         if !summary.security.password_required {
             self.password_cancelled = false;
             self.password_error = false;
         }
+        let mut need_meta = None;
         if let Some(current) = self.active_slot {
-            if !summary.pages.iter().any(|p| p.slot == current) {
+            if let Some(pos) = summary.pages.iter().position(|p| p.slot == current) {
+                self.active_index = Some(pos);
+                self.pending_page_index = None;
+            } else if (summary.page_count as usize) > summary.pages.len() {
+                let target = self
+                    .active_index
+                    .unwrap_or(0)
+                    .min((summary.page_count as usize).saturating_sub(1));
+                if target >= summary.pages.len() {
+                    self.active_index = Some(target);
+                    self.pending_page_index = Some(target);
+                    need_meta = Some(target as u32);
+                } else {
+                    self.active_slot = summary.pages.first().map(|p| p.slot);
+                    self.active_index = (!summary.pages.is_empty()).then_some(0);
+                    self.pending_page_index = None;
+                }
+            } else {
                 self.active_slot = summary.pages.first().map(|p| p.slot);
+                self.active_index = (!summary.pages.is_empty()).then_some(0);
+                self.pending_page_index = None;
             }
         } else {
             self.active_slot = summary.pages.first().map(|p| p.slot);
+            self.active_index = (!summary.pages.is_empty()).then_some(0);
+            self.pending_page_index = None;
         }
         self.pending_delete_slot = None;
         self.save_refused = false;
         self.summary = Some(summary);
+        need_meta
+    }
+
+    /// Apply on-demand page metadata for a page beyond the initial summary window.
+    /// Returns `true` if this metadata satisfied the pending active page jump.
+    pub fn on_page_meta(&mut self, index: usize, page: PageSummary) -> bool {
+        if self.extra_pages.len() >= MAX_EXTRA_PAGE_META && !self.extra_pages.contains_key(&index) {
+            self.extra_pages.clear();
+        }
+        let slot = page.slot;
+        self.extra_pages.insert(index, page);
+        if self.pending_page_index == Some(index) || self.active_slot == Some(slot) {
+            self.active_slot = Some(slot);
+            self.active_index = Some(index);
+            self.pending_page_index = None;
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+            true
+        } else {
+            false
+        }
     }
 
     /// Worker restarted after a trap: drop cached tile accounting, keep active slot and
     /// viewport, and re-arm the password prompt if the document requires unlock.
     pub fn on_worker_restarted(&mut self) {
-        self.cache.clear();
+        self.cache_live_bytes = 0;
+        self.extra_pages.clear();
         self.password_cancelled = false;
         self.password_error = false;
         self.pending_delete_slot = None;
@@ -118,27 +187,67 @@ impl WathaeqViewerState {
             .map_or(&[], |summary| summary.pages.as_slice())
     }
 
+    /// Total live page count in the document (may exceed `pages().len()` past 512 pages).
+    pub fn total_pages(&self) -> u32 {
+        self.summary.as_ref().map_or(0, |s| s.page_count)
+    }
+
+    pub fn page_at(&self, index: usize) -> Option<&PageSummary> {
+        self.pages()
+            .get(index)
+            .or_else(|| self.extra_pages.get(&index))
+    }
+
     pub fn active_page_index(&self) -> Option<usize> {
-        let slot = self.active_slot?;
-        self.pages().iter().position(|p| p.slot == slot)
+        if let Some(slot) = self.active_slot {
+            if let Some(pos) = self.pages().iter().position(|p| p.slot == slot) {
+                return Some(pos);
+            }
+            if let Some(idx) = self.active_index {
+                if self.extra_pages.get(&idx).is_some_and(|p| p.slot == slot) {
+                    return Some(idx);
+                }
+            }
+        }
+        self.active_index
+            .filter(|&i| i < self.total_pages() as usize)
     }
 
     pub fn active_page(&self) -> Option<&PageSummary> {
         let idx = self.active_page_index()?;
-        self.pages().get(idx)
+        self.page_at(idx)
     }
 
-    pub fn select_page_index(&mut self, index: usize) -> Option<PageSlotId> {
-        let slot = self.pages().get(index)?.slot;
-        self.active_slot = Some(slot);
-        self.scroll_x = 0;
-        self.scroll_y = 0;
-        Some(slot)
+    pub fn select_page_index(&mut self, index: usize) -> PageNavOutcome {
+        let total = self.total_pages() as usize;
+        if index >= total {
+            return PageNavOutcome::Unchanged;
+        }
+        if let Some(slot) = self.page_at(index).map(|p| p.slot) {
+            self.active_slot = Some(slot);
+            self.active_index = Some(index);
+            self.pending_page_index = None;
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+            PageNavOutcome::Selected(index)
+        } else {
+            self.pending_page_index = Some(index);
+            PageNavOutcome::NeedPageMeta(index)
+        }
     }
 
     pub fn select_slot(&mut self, slot: PageSlotId) -> bool {
-        if self.pages().iter().any(|p| p.slot == slot) {
+        if let Some(pos) = self.pages().iter().position(|p| p.slot == slot) {
             self.active_slot = Some(slot);
+            self.active_index = Some(pos);
+            self.pending_page_index = None;
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+            true
+        } else if let Some((&idx, _)) = self.extra_pages.iter().find(|(_, p)| p.slot == slot) {
+            self.active_slot = Some(slot);
+            self.active_index = Some(idx);
+            self.pending_page_index = None;
             self.scroll_x = 0;
             self.scroll_y = 0;
             true
@@ -147,35 +256,35 @@ impl WathaeqViewerState {
         }
     }
 
-    pub fn prev_page(&mut self) -> bool {
+    pub fn prev_page(&mut self) -> PageNavOutcome {
         let Some(idx) = self.active_page_index() else {
-            return false;
+            return PageNavOutcome::Unchanged;
         };
         if idx > 0 {
-            self.select_page_index(idx - 1).is_some()
+            self.select_page_index(idx - 1)
         } else {
-            false
+            PageNavOutcome::Unchanged
         }
     }
 
-    pub fn next_page(&mut self) -> bool {
+    pub fn next_page(&mut self) -> PageNavOutcome {
         let Some(idx) = self.active_page_index() else {
-            return false;
+            return PageNavOutcome::Unchanged;
         };
-        if idx + 1 < self.pages().len() {
-            self.select_page_index(idx + 1).is_some()
+        if idx + 1 < self.total_pages() as usize {
+            self.select_page_index(idx + 1)
         } else {
-            false
+            PageNavOutcome::Unchanged
         }
     }
 
-    /// Jump to a page entered with ASCII (`12`) or Arabic-Indic (`١٢`) digits.
-    pub fn jump_to_input(&mut self, raw: &str) -> Option<usize> {
-        let total = self.pages().len() as u32;
-        let one_based = parse_page_jump(raw, total)?;
-        let idx = (one_based - 1) as usize;
-        self.select_page_index(idx)?;
-        Some(idx)
+    /// Jump to any page `1..=total_pages()` entered with ASCII (`12`) or Arabic-Indic (`١٢`) digits.
+    pub fn jump_to_input(&mut self, raw: &str) -> PageNavOutcome {
+        let total = self.total_pages();
+        let Some(one_based) = parse_page_jump(raw, total) else {
+            return PageNavOutcome::Unchanged;
+        };
+        self.select_page_index((one_based - 1) as usize)
     }
 
     pub fn set_zoom(&mut self, zoom: f64) {
@@ -215,11 +324,7 @@ impl WathaeqViewerState {
         let Some(page) = self.active_page() else {
             return (self.viewport_w, self.viewport_h);
         };
-        let total_rot = ((u32::from(page.initial_rotation)
-            + u32::from(page.organizer_rotation)
-            + u32::from(self.view_rotation))
-            % 360) as u16;
-        page_device_dimensions(page.crop, total_rot, self.effective_scale_q())
+        page_device_dimensions(page, self.view_rotation, self.effective_scale_q())
     }
 
     pub fn max_scroll(&self) -> (u32, u32) {
@@ -255,10 +360,18 @@ impl WathaeqViewerState {
         )
     }
 
-    /// Admit a rendered tile into the bounded 32 MiB LRU cache.
-    pub fn record_tile_admitted(&mut self, key: TileKey, region: RegionPx, bytes: usize) {
-        let _ = self.cache.admit(TileCacheKey::new(key, region), bytes);
-        self.tiles_rendered = self.tiles_rendered.saturating_add(1);
+    /// Record real pixel-cache statistics after presenting or hitting cached tiles.
+    pub fn record_cache_stats(
+        &mut self,
+        live_bytes: usize,
+        peak_bytes: usize,
+        hits: u64,
+        tiles_drawn: u64,
+    ) {
+        self.cache_live_bytes = live_bytes;
+        self.cache_peak_bytes = self.cache_peak_bytes.max(peak_bytes);
+        self.cache_hits = hits;
+        self.tiles_rendered = self.tiles_rendered.saturating_add(tiles_drawn);
     }
 
     pub fn record_stale_tile_discarded(&mut self) {
@@ -345,10 +458,10 @@ impl WathaeqViewerState {
         match link.kind {
             LinkKind::BlockedAction => LinkActivation::Blocked,
             LinkKind::InternalPage(target_idx) => {
-                if self.select_page_index(target_idx as usize).is_some() {
-                    LinkActivation::NavigatedPage(target_idx as usize)
-                } else {
-                    LinkActivation::Blocked
+                match self.select_page_index(target_idx as usize) {
+                    PageNavOutcome::Selected(idx) => LinkActivation::NavigatedPage(idx),
+                    PageNavOutcome::NeedPageMeta(idx) => LinkActivation::NeedPageMeta(idx),
+                    PageNavOutcome::Unchanged => LinkActivation::Blocked,
                 }
             }
             LinkKind::SafeExternal => {

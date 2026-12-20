@@ -14,8 +14,8 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection};
 use maktab_protocol::web::pdf::{
-    PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
-    UnlockInput,
+    PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery, PdfSearchResults,
+    PdfTileRequest, UnlockInput,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
@@ -46,7 +46,17 @@ pub trait EngineSession {
     /// Millisecond clock shared with the dispatcher for duration buckets.
     fn set_clock(&mut self, _clock: fn() -> u64) {}
 
+    /// Signal cooperative cancellation for in-flight or superseded work.
+    fn cancel_work(&mut self) {}
+
+    /// Clear cooperative cancellation before starting fresh work.
+    fn reset_cancel(&mut self) {}
+
     fn pdf_inspect(&self) -> Result<PdfDocumentSummary, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn pdf_page_meta(&self, _index: u32) -> Result<PageSummary, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 
@@ -126,6 +136,7 @@ pub struct Dispatcher<E: EngineSession> {
     applied: VecDeque<AppliedOp>,
     leases: Vec<(u32, usize)>,
     next_lease: u32,
+    latest_pdf_view: u32,
 }
 
 fn no_clock() -> u64 {
@@ -164,6 +175,7 @@ impl<E: EngineSession> Dispatcher<E> {
             applied: VecDeque::new(),
             leases: Vec::new(),
             next_lease: 1,
+            latest_pdf_view: 0,
         }
     }
 
@@ -361,9 +373,11 @@ impl<E: EngineSession> Dispatcher<E> {
                 let len = u32::try_from(bytes.len()).map_err(|_| WebErrorCode::Limit)?;
                 Ok((Reply::Bytes { len }, Payload::Bytes(bytes)))
             }),
-            // Synchronous WASM cannot be interrupted. A cancel that arrives after the
-            // work finished has nothing left to stop.
-            Request::Cancel(_) => return None,
+            // Signal cooperative cancellation for any superseded render or search work.
+            Request::Cancel(_) => {
+                self.document.cancel_work();
+                return None;
+            }
             Request::Release(lease) => {
                 let Some(index) = self.leases.iter().position(|(id, _)| *id == lease) else {
                     return Some(self.fail(head, WebErrorCode::BadFrame, false));
@@ -372,10 +386,12 @@ impl<E: EngineSession> Dispatcher<E> {
                 return None;
             }
             Request::Close => {
+                self.document.cancel_work();
                 self.document.close();
                 self.link = None;
                 self.open = false;
                 self.rev = 0;
+                self.latest_pdf_view = 0;
                 self.applied.clear();
                 self.leases.clear();
                 Ok((Reply::Closed, Payload::None))
@@ -458,6 +474,7 @@ impl<E: EngineSession> Dispatcher<E> {
         let meta = open(&mut self.document)?;
         self.open = true;
         self.rev = 0;
+        self.latest_pdf_view = 0;
         Ok((Reply::Opened(meta), Payload::None))
     }
 
@@ -608,15 +625,28 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .pdf_inspect()
                 .map(|doc| (Reply::Pdf(PdfReply::Document(doc)), Payload::None)),
+            PdfRequest::PageMeta { index } => self.document.pdf_page_meta(index).map(|page| {
+                (
+                    Reply::Pdf(PdfReply::PageMeta { index, page }),
+                    Payload::None,
+                )
+            }),
             PdfRequest::Unlock(input) => self
                 .document
                 .pdf_unlock(&input)
                 .map(|doc| (Reply::Pdf(PdfReply::Document(doc)), Payload::None)),
-            PdfRequest::Search(query) => self
-                .document
-                .pdf_search(&query)
-                .map(|res| (Reply::Pdf(PdfReply::SearchResults(res)), Payload::None)),
+            PdfRequest::Search(query) => {
+                self.document.reset_cancel();
+                self.document
+                    .pdf_search(&query)
+                    .map(|res| (Reply::Pdf(PdfReply::SearchResults(res)), Payload::None))
+            }
             PdfRequest::RenderTile(req) => {
+                if head.view < self.latest_pdf_view {
+                    return Err(WebErrorCode::Cancelled);
+                }
+                self.latest_pdf_view = head.view;
+                self.document.reset_cancel();
                 if !self.fonts.has(PackId::Base) {
                     return Ok((Reply::NeedPack(PackId::Base), Payload::None));
                 }
