@@ -6,13 +6,15 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_crypto::blob::{
-    DekContext, InMemoryKmsBroker, KmsKeyBroker, WorkspaceBlobKeys, DEK_LEN,
-};
+#[path = "support/drive_keys.rs"]
+mod drive_keys;
+
+use drive_keys::TestWorkspaceKeys;
+use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::{OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    BlobPurpose, DekId, DriveScope, ItemId, ItemKind, Revision, VersionId, VersionKind,
+    BlobPurpose, DriveScope, ItemId, ItemKind, Revision, VersionId, VersionKind,
 };
 use maktab_protocol::{ActorId, HomeRegion, OperationId, TenantId, WorkspaceId};
 use maktab_server::clock::ManualClock;
@@ -39,36 +41,6 @@ use uuid::Uuid;
 const TEST_APP_LOGIN: &str = "maktab_test_telem_app_login";
 const TEST_PURGE_LOGIN: &str = "maktab_test_telem_purge_login";
 const TEST_ADMIN_LOGIN: &str = "maktab_test_telem_admin_login";
-
-/// Test-only: every new workspace gets an active key generation with the `dek_id` of the
-/// test blob service (`Uuid::from_u128(99)`), so Standard blobs satisfy `blobs_key_fk`.
-/// The key reference is a name only and the wrapped bytes are synthetic.
-const TEST_WORKSPACE_KEY_SQL: &str = r#"
-CREATE FUNCTION test_register_workspace_key() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, public, pg_temp
-AS $f$
-BEGIN
-    INSERT INTO public.workspace_keys
-        (tenant_id, workspace_id, dek_id, generation, kek_ref, kek_version, wrapped_dek)
-    VALUES (
-        NEW.tenant_id,
-        NEW.workspace_id,
-        '00000000-0000-0000-0000-000000000063'::uuid,
-        1,
-        CASE NEW.home_region
-            WHEN 'me-ksa' THEN 'kms://me-ksa/cranl-ksa/test-workspace-key'
-            WHEN 'eu' THEN 'kms://eu/cranl-eu/test-workspace-key'
-            ELSE 'kms://us/cranl-us/test-workspace-key'
-        END,
-        1,
-        decode(repeat('ab', 60), 'hex'));
-    RETURN NULL;
-END
-$f$;
-CREATE TRIGGER test_register_workspace_key AFTER INSERT ON workspaces
-    FOR EACH ROW EXECUTE FUNCTION test_register_workspace_key();
-"#;
 
 fn test_role_pass() -> &'static str {
     static PASS: OnceLock<String> = OnceLock::new();
@@ -154,7 +126,6 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
         let db_url = format!("{prefix}/{db_name}");
         let mut migrator = Client::connect(&db_url, NoTls).unwrap();
         apply_all_migrations(&mut migrator).unwrap();
-        migrator.batch_execute(TEST_WORKSPACE_KEY_SQL).unwrap();
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} TO {TEST_APP_LOGIN}, {TEST_PURGE_LOGIN}, {TEST_ADMIN_LOGIN};"
@@ -197,28 +168,19 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
             &root_secret,
         )
         .unwrap();
-        let kms = Arc::new(
-            InMemoryKmsBroker::new(
-                sc.region,
-                SecretBytes::from_slice(&[0x11; DEK_LEN]),
-                Box::new(OsRandom),
-            )
-            .unwrap(),
-        );
-        let dek_id = DekId(Uuid::from_u128(99));
-        let dek = SecretBytes::random(&OsRandom, DEK_LEN).unwrap();
-        let wrapped = kms
-            .wrap_dek(
-                &DekContext {
-                    region: sc.region,
-                    tenant_id: sc.tenant_id,
-                    workspace_id: sc.workspace_id,
-                    dek_id,
-                    key_version: 1,
-                },
-                &dek,
-            )
-            .unwrap();
+        // Real key rows and the real key broker, on their own connections.
+        let connect = |login: &str, role: DriveDbRole| {
+            let mut client =
+                Client::connect(&role_url(&base_url, login, pass, db_name), NoTls).unwrap();
+            let verified = verify_runtime_login_role(&mut client, role).unwrap();
+            (client, verified)
+        };
+        let workspace_keys = Arc::new(TestWorkspaceKeys::new(
+            sc.region,
+            connect(TEST_APP_LOGIN, DriveDbRole::App),
+            connect(TEST_ADMIN_LOGIN, DriveDbRole::Admin),
+            clock.clone(),
+        ));
 
         let tree = DriveTreeService::new(
             auth.clone(),
@@ -231,12 +193,11 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
         let blobs = DriveBlobService::new(
             auth.clone(),
             holds.clone(),
-            kms,
+            workspace_keys,
             storage,
             clock.clone(),
             Arc::new(OsRandom),
             keys.clone(),
-            wrapped,
             64 * 1024 * 1024,
         );
         let trash = DriveTrashService::new(auth, holds, clock.clone(), Arc::new(OsRandom), keys);

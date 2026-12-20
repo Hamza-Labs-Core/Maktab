@@ -21,7 +21,7 @@ use maktab_protocol::{
     ActorId, EncryptionMode, HomeRegion, KeyId, ObjectId, TenantId, WorkspaceId,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
 /// Folder inheritance never walks further than this many ancestors.
@@ -296,6 +296,45 @@ pub trait StorageStore: Send + Sync {
         tx: &TxScope,
         workspace: WorkspaceId,
     ) -> Result<HashSet<BlobName>, StoreError>;
+}
+
+/// Read access to workspace key generations: everything the key broker needs from the
+/// regional database. [`StoreKeys`] adapts any [`StorageStore`]; on PostgreSQL it is
+/// `storage::pg::PgKeyDirectory`.
+pub trait KeyDirectory: Send + Sync {
+    fn key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+        dek_id: KeyId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError>;
+    fn active_key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError>;
+}
+
+/// The key rows of a [`StorageStore`].
+pub struct StoreKeys(pub Arc<dyn StorageStore>);
+
+impl KeyDirectory for StoreKeys {
+    fn key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+        dek_id: KeyId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError> {
+        self.0.key(tx, workspace, dek_id)
+    }
+
+    fn active_key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError> {
+        self.0.active_key(tx, workspace)
+    }
 }
 
 type ObjectKey = (TenantId, WorkspaceId, ObjectId);

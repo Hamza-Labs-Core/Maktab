@@ -6,14 +6,16 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_crypto::blob::{
-    DekContext, InMemoryKmsBroker, KmsKeyBroker, WorkspaceBlobKeys, DEK_LEN,
-};
+#[path = "support/drive_keys.rs"]
+mod drive_keys;
+
+use drive_keys::TestWorkspaceKeys;
+use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::{OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    BlobPurpose, BlobState, DekId, DriveErrorCode, DriveScope, HoldResult, ItemId, ItemKind,
-    Revision, VersionId, VersionKind, TRASH_RETENTION_SECS,
+    BlobPurpose, BlobState, DriveErrorCode, DriveScope, HoldResult, ItemId, ItemKind, Revision,
+    VersionId, VersionKind, TRASH_RETENTION_SECS,
 };
 use maktab_protocol::{ActorId, HomeRegion, OperationId, TenantId, WorkspaceId};
 use maktab_server::clock::{Clock, ManualClock};
@@ -130,46 +132,6 @@ fn ensure_cluster_roles(base_url: &str) {
     });
 }
 
-/// Test-only: every new workspace gets an active key generation whose `dek_id` is the one
-/// the test blob service uses, so Standard blobs satisfy `blobs_key_fk`. The key reference
-/// is a name only and the wrapped bytes are synthetic.
-const TEST_WORKSPACE_KEY_SQL: &str = r#"
-CREATE FUNCTION test_register_workspace_key() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, public, pg_temp
-AS $f$
-BEGIN
-    INSERT INTO public.workspace_keys
-        (tenant_id, workspace_id, dek_id, generation, kek_ref, kek_version, wrapped_dek)
-    VALUES (
-        NEW.tenant_id,
-        NEW.workspace_id,
-        (right(replace(NEW.tenant_id::text, '-', ''), 16)
-            || lpad(to_hex(('x' || right(replace(NEW.workspace_id::text, '-', ''), 16))::bit(64)::bigint
-                           + 9000), 16, '0'))::uuid,
-        1,
-        CASE NEW.home_region
-            WHEN 'me-ksa' THEN 'kms://me-ksa/cranl-ksa/test-workspace-key'
-            WHEN 'eu' THEN 'kms://eu/cranl-eu/test-workspace-key'
-            ELSE 'kms://us/cranl-us/test-workspace-key'
-        END,
-        1,
-        decode(repeat('ab', 60), 'hex'));
-    RETURN NULL;
-END
-$f$;
-CREATE TRIGGER test_register_workspace_key AFTER INSERT ON workspaces
-    FOR EACH ROW EXECUTE FUNCTION test_register_workspace_key();
-"#;
-
-/// `dek_id` registered by [`TEST_WORKSPACE_KEY_SQL`] for a workspace.
-fn test_dek_id(scope: DriveScope) -> DekId {
-    let mask = u128::from(u64::MAX);
-    let tenant = scope.tenant_id.0.as_u128() & mask;
-    let workspace = (scope.workspace_id.0.as_u128() & mask) + 9_000;
-    DekId(Uuid::from_u128((tenant << 64) | (workspace & mask)))
-}
-
 struct TestDb {
     _role_guard: RwLockReadGuard<'static, ()>,
     admin_url: String,
@@ -207,9 +169,6 @@ impl TestDb {
         let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
         if all_migrations {
             apply_all_migrations(&mut migrator).expect("apply all ordered migrations");
-            migrator
-                .batch_execute(TEST_WORKSPACE_KEY_SQL)
-                .expect("install the test workspace key trigger");
         } else {
             apply_drive_migration(&mut migrator).expect("apply 0601_drive.sql");
         }
@@ -279,6 +238,7 @@ fn scope(tenant: u128, ws: u128, region: HomeRegion) -> DriveScope {
 }
 
 fn new_blob_service(
+    db: &TestDb,
     scope: DriveScope,
     auth: Arc<TestAuthorizer>,
     holds: Arc<InMemoryRetentionHolds>,
@@ -293,31 +253,22 @@ fn new_blob_service(
         root_secret,
     )
     .unwrap();
-    let kek = SecretBytes::from_slice(&[0x42; DEK_LEN]);
-    let kms = Arc::new(InMemoryKmsBroker::new(scope.region, kek, Box::new(OsRandom)).unwrap());
-    let dek = SecretBytes::random(&OsRandom, DEK_LEN).unwrap();
-    let dek_id = test_dek_id(scope);
-    let wrapped = kms
-        .wrap_dek(
-            &DekContext {
-                region: scope.region,
-                tenant_id: scope.tenant_id,
-                workspace_id: scope.workspace_id,
-                dek_id,
-                key_version: 1,
-            },
-            &dek,
-        )
-        .unwrap();
+    // Real key rows and the real key broker: the first generation of a workspace is
+    // installed through the admin role when that workspace first seals a blob.
+    let workspace_keys = Arc::new(TestWorkspaceKeys::new(
+        scope.region,
+        db.connect_app(),
+        db.connect_admin_role(),
+        clock.clone(),
+    ));
     DriveBlobService::new(
         auth,
         holds,
-        kms,
+        workspace_keys,
         storage,
         clock,
         Arc::new(OsRandom),
         keys,
-        wrapped,
         64 * 1024 * 1024,
     )
     .with_chunk_size(64)
@@ -1033,6 +984,7 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
         64 * 1024 * 1024,
     );
     let blob_svc = new_blob_service(
+        &db,
         sc_t1_w1,
         auth.clone(),
         holds.clone(),
@@ -2280,6 +2232,7 @@ fn trash_719_720_holds_nested_tombstones_and_restore_purge_race() {
     );
     let quota = DriveQuotaService::new(auth.clone(), clock.clone(), keys, 64 * 1024 * 1024);
     let blobs = new_blob_service(
+        &db,
         sc,
         auth.clone(),
         holds.clone(),
@@ -2966,6 +2919,7 @@ fn blobs_concurrent_dedup_cross_workspace_macs_corruption_replay_and_gc() {
     }
 
     let svc1 = Arc::new(new_blob_service(
+        &db,
         sc1,
         auth.clone(),
         holds.clone(),
@@ -2974,6 +2928,7 @@ fn blobs_concurrent_dedup_cross_workspace_macs_corruption_replay_and_gc() {
         &secret,
     ));
     let svc2 = new_blob_service(
+        &db,
         sc2,
         auth.clone(),
         holds.clone(),
@@ -2982,6 +2937,7 @@ fn blobs_concurrent_dedup_cross_workspace_macs_corruption_replay_and_gc() {
         &secret,
     );
     let svc3 = new_blob_service(
+        &db,
         sc3,
         auth.clone(),
         holds.clone(),

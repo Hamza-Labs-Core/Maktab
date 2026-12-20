@@ -19,7 +19,7 @@ use maktab_protocol::{ActorId, HomeRegion, TenantId, WorkspaceId};
 use maktab_server::drive::pg::{
     apply_all_migrations, verify_runtime_login_role, PgDriveTx, VerifiedLogin,
 };
-use maktab_server::drive::{BlobReservation, BlobRow, DriveDbRole, DriveTxBackend};
+use maktab_server::drive::{BlobRow, DriveDbRole, DriveTxBackend};
 use maktab_server::storage::pg::{NewEnvelope, NewKey, NewReservation, PgStorageTx};
 use postgres::{Client, NoTls};
 use std::sync::OnceLock;
@@ -443,8 +443,9 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         assert_eq!(err.code, DriveErrorCode::InvalidInput, "vault reservation");
     }
 
-    // 5. Blobs through the Drive backend: a Standard blob reserves its salt and takes the
-    //    mode of its item; the other mode is refused by the database.
+    // 5. Blobs through the Drive backend: a Standard blob needs the salt that was reserved
+    //    for exactly its envelope and takes the mode of its item; the other mode is
+    //    refused by the database.
     let blob_id = BlobId::from_bytes([0x41; 32]);
     let standard_blob = |vault: bool, item: ItemId| BlobRow {
         blob_id,
@@ -462,30 +463,45 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         schema_ver: 1,
         sealed_digest: [0x43; 32],
     };
-    let dims = BlobReservation {
-        chunk_count: 1,
-        total_len: 10,
-    };
     {
         // A Vault-shaped blob for a Standard item.
         let mut tx = PgDriveTx::begin(&mut db.app, &db.app_v, sc, true).unwrap();
         let err = tx
-            .insert_blob_ready(sc, &standard_blob(true, file), &dims)
+            .insert_blob_ready(sc, &standard_blob(true, file))
             .unwrap_err();
         assert_eq!(err.code, DriveErrorCode::InvalidInput);
     }
     {
-        // A Standard blob for a Vault item: the reservation is refused first.
+        // A Standard blob for a Vault item: it can have no reservation.
         let mut tx = PgDriveTx::begin(&mut db.app, &db.app_v, sc, true).unwrap();
         let err = tx
-            .insert_blob_ready(sc, &standard_blob(false, vault_file), &dims)
+            .insert_blob_ready(sc, &standard_blob(false, vault_file))
             .unwrap_err();
         assert_eq!(err.code, DriveErrorCode::InvalidInput);
+    }
+    {
+        // A Standard blob whose salt was never reserved is refused.
+        let mut tx = PgDriveTx::begin(&mut db.app, &db.app_v, sc, true).unwrap();
+        let err = tx
+            .insert_blob_ready(sc, &standard_blob(false, file))
+            .unwrap_err();
+        assert_eq!(err.code, DriveErrorCode::InvalidInput, "unreserved salt");
+    }
+    {
+        // The reservation is made, and committed, before anything is sealed.
+        let mut tx = db.app(sc, Some(owner));
+        tx.reserve_write(&NewReservation {
+            object_id: ObjectId(id(0x302)),
+            salt: [3; 32],
+            ..reservation(3, dek1, file)
+        })
+        .unwrap();
+        tx.commit().unwrap();
     }
     {
         let mut tx = PgDriveTx::begin(&mut db.app, &db.app_v, sc, true).unwrap();
         assert!(tx
-            .insert_blob_ready(sc, &standard_blob(false, file), &dims)
+            .insert_blob_ready(sc, &standard_blob(false, file))
             .unwrap());
         let stored = tx.get_blob(sc, blob_id).unwrap().unwrap();
         assert_eq!(stored, standard_blob(false, file));
@@ -613,7 +629,7 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         row.object_id = ObjectId(id(0x303));
         row.storage_mac = StorageMac::from_bytes([0x45; 32]);
         row.salt = Some([7; 32]);
-        let err = tx.insert_blob_ready(sc, &row, &dims).unwrap_err();
+        let err = tx.insert_blob_ready(sc, &row).unwrap_err();
         assert_eq!(err.code, DriveErrorCode::Conflict);
     }
 

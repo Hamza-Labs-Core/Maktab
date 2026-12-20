@@ -24,7 +24,8 @@ use crate::authz::policy::{
 use crate::storage::blobs::{BlobError, BlobNamespace, VaultCiphertext};
 use crate::storage::kms::{KeyBroker, KeyError, StandardKeyBroker};
 use crate::storage::store::{
-    BlobName, EnvelopePointer, Inserted, ObjectRow, StoreError, VersionRow, WriteReservation,
+    BlobName, EnvelopePointer, Inserted, ObjectRow, StoreError, StoreKeys, VersionRow,
+    WriteReservation,
 };
 use crate::storage::telemetry::{self, Trace};
 use crate::storage::{StorageConfigError, StorageRuntime};
@@ -96,7 +97,7 @@ impl DriveService {
         let authz = Authorizer::new(rt.region, rt.store.clone(), rt.clock.clone());
         let broker = Arc::new(StandardKeyBroker::new(
             rt.region,
-            rt.store.clone(),
+            Arc::new(StoreKeys(rt.store.clone())),
             rt.kms.clone(),
             rt.clock.clone(),
         ));

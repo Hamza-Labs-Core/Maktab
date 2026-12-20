@@ -27,6 +27,7 @@ use crate::storage::store::{ObjectRow, StorageStore, StoreError, TxScope, Worksp
 use crate::storage::telemetry::{self, Trace};
 use maktab_protocol::acl::{AclEntry, Permissions, PrincipalType};
 use maktab_protocol::auth::{Assurance, UnixTime};
+use maktab_protocol::drive::{DekId, DriveScope};
 use maktab_protocol::objects::{
     KeyGeneration, ObjectScope, Purpose, StorageErrorCode, StorageOutcome, StorageReason,
     STANDARD_SCHEMA_VER,
@@ -253,6 +254,63 @@ impl CreateGrant {
 
     pub(crate) fn tx(&self) -> TxScope {
         self.holder.tx()
+    }
+}
+
+/// Use of one workspace key generation by the Drive blob path (`drive::blobs`). Only this
+/// crate can build one, and the blob service builds it after its own checks: a read after
+/// the Drive authorizer allowed the caller on the primary, a write for the holder of a
+/// live upload reservation. It names one tenant, workspace and generation, so the key
+/// broker never shares a cached key across workspaces.
+#[derive(Clone, Copy, Debug)]
+pub struct BlobKeyUse {
+    region: HomeRegion,
+    tenant: TenantId,
+    workspace: WorkspaceId,
+    actor: ActorId,
+    dek_id: KeyId,
+    encrypt: bool,
+}
+
+impl BlobKeyUse {
+    pub(crate) fn new(scope: DriveScope, actor: ActorId, dek_id: DekId, encrypt: bool) -> Self {
+        Self {
+            region: scope.region,
+            tenant: scope.tenant_id,
+            workspace: scope.workspace_id,
+            actor,
+            dek_id: KeyId(dek_id.0),
+            encrypt,
+        }
+    }
+
+    pub fn workspace(&self) -> WorkspaceId {
+        self.workspace
+    }
+
+    pub fn dek_id(&self) -> KeyId {
+        self.dek_id
+    }
+
+    /// A write needs the active generation; a read accepts a retiring one.
+    pub fn encrypts(&self) -> bool {
+        self.encrypt
+    }
+
+    pub(crate) fn tx(&self) -> TxScope {
+        TxScope::bound(self.tenant, self.actor)
+    }
+
+    pub(crate) fn trace(&self) -> Trace {
+        Trace {
+            region: self.region,
+            tenant: Some(self.tenant),
+            workspace: Some(self.workspace),
+            object: None,
+            actor: Some(self.actor),
+            request_id: None,
+            op_id: None,
+        }
     }
 }
 
