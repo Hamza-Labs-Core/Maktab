@@ -118,7 +118,10 @@ struct YrsResolvedCache {
     raw_winner: BTreeMap<EntityId, PlacementRecord>,
     raw_children: BTreeMap<EntityId, BTreeSet<EntityId>>,
     resolved_nodes: BTreeMap<EntityId, (Option<EntityId>, String)>,
-    detached_nodes: BTreeSet<EntityId>,
+    /// Detached (cycle-broken or orphan) nodes indexed by their raw parent so a delta only
+    /// re-seeds detached nodes whose parent was touched, rather than scanning all detached nodes.
+    detached_parent: BTreeMap<EntityId, EntityId>,
+    detached_by_parent: BTreeMap<EntityId, BTreeSet<EntityId>>,
     list_claims_by_list: BTreeMap<EntityId, BTreeMap<String, ListClaim>>,
     resolved_lists: BTreeMap<EntityId, Vec<(EntityId, String, String)>>,
 }
@@ -187,10 +190,13 @@ impl YrsResolvedCache {
         let mut created_or_deleted = BTreeSet::new();
 
         if !touched_entities.is_empty() {
-            // Update `raw_winner` and `raw_children` for touched entities only.
-            let mut visibility_changed = Vec::new();
+            // 1. Update `raw_winner` and `raw_children` for touched entities first, capturing
+            //    each touched entity's prior resolved liveness and prior raw parent.
+            let mut touched_prev: Vec<(EntityId, bool, Option<EntityId>)> =
+                Vec::with_capacity(touched_entities.len());
             for &entity in &touched_entities {
                 let was_live = self.resolved_nodes.contains_key(&entity);
+                let prev_raw_parent = self.raw_winner.get(&entity).and_then(|r| r.parent);
                 if let Some(prev) = self.raw_winner.remove(&entity) {
                     if !prev.deleted {
                         if let Some(p) = prev.parent {
@@ -209,7 +215,6 @@ impl YrsResolvedCache {
                         .max_by_key(|r| (r.rank, r.peer, r.counter))
                         .cloned()
                 });
-                let now_own_live = best.as_ref().is_some_and(|r| !r.deleted);
                 if let Some(ref rec) = best {
                     if !rec.deleted {
                         if let Some(p) = rec.parent {
@@ -218,105 +223,116 @@ impl YrsResolvedCache {
                     }
                     self.raw_winner.insert(entity, rec.clone());
                 }
-                if was_live != now_own_live {
-                    visibility_changed.push(entity);
+                touched_prev.push((entity, was_live, prev_raw_parent));
+            }
+
+            // 2. Compare prior liveness against EFFECTIVE liveness (including deleted ancestors)
+            //    and detect any raw parent change so subtrees moved under/out of a deleted parent
+            //    are always included in `component`.
+            let mut deleted_memo: BTreeMap<EntityId, bool> = BTreeMap::new();
+            let mut desc_stack: Vec<EntityId> = Vec::new();
+            for (entity, was_live, prev_raw_parent) in touched_prev {
+                let now_effective_live = self.raw_winner.contains_key(&entity)
+                    && !is_deleted_or_under_deleted_memo(
+                        entity,
+                        &self.raw_winner,
+                        &mut deleted_memo,
+                    );
+                let new_raw_parent = self.raw_winner.get(&entity).and_then(|r| r.parent);
+                if was_live != now_effective_live || prev_raw_parent != new_raw_parent {
+                    desc_stack.push(entity);
                 }
             }
 
-            // Build the O(touched) affected component:
-            // - touched entities + currently detached cycle/orphan nodes;
-            // - ancestors along both `raw_winner` and previous `resolved_nodes` (catches all cycles);
-            // - descendants of any node whose existence/deleted status changed (subtree hide/revive/orphan).
-            let mut component = BTreeSet::new();
-            for &id in &touched_entities {
-                component.insert(id);
-            }
-            for &id in &self.detached_nodes {
-                component.insert(id);
-            }
+            // 3. Build the O(touched) affected component:
+            //    - touched entities;
+            //    - ancestors along both `raw_winner` and previous `resolved_nodes` (shared visited
+            //      sets keep ancestor traversal O(|component|) even on deep chains);
+            //    - descendants of any touched entity whose effective liveness or raw parent changed;
+            //    - detached (cycle/orphan) nodes ONLY when their raw parent enters `component`.
+            let mut component: BTreeSet<EntityId> = touched_entities.clone();
+            let mut anc_queue: Vec<EntityId> = touched_entities.iter().copied().collect();
+            let mut seen_raw_anc: BTreeSet<EntityId> = BTreeSet::new();
+            let mut seen_old_anc: BTreeSet<EntityId> = BTreeSet::new();
+            let mut checked_detached_parents: BTreeSet<EntityId> = BTreeSet::new();
 
-            // Walk ancestors along `raw_winner` and previous `resolved_nodes`.
-            let seeds: Vec<EntityId> = component.iter().copied().collect();
-            for start in seeds {
-                let mut cur = self.raw_winner.get(&start).and_then(|r| r.parent);
-                let mut seen_walk = BTreeSet::new();
-                seen_walk.insert(start);
-                while let Some(anc) = cur {
-                    component.insert(anc);
-                    if !seen_walk.insert(anc) {
-                        break;
+            loop {
+                let mut added_any = false;
+
+                while let Some(start) = anc_queue.pop() {
+                    if seen_raw_anc.insert(start) {
+                        let mut cur = self.raw_winner.get(&start).and_then(|r| r.parent);
+                        while let Some(anc) = cur {
+                            if component.insert(anc) {
+                                added_any = true;
+                            }
+                            if !seen_raw_anc.insert(anc) {
+                                break;
+                            }
+                            cur = self.raw_winner.get(&anc).and_then(|r| r.parent);
+                        }
                     }
-                    cur = self.raw_winner.get(&anc).and_then(|r| r.parent);
-                }
 
-                let mut cur_old = self.resolved_nodes.get(&start).and_then(|(p, _)| *p);
-                let mut seen_old = BTreeSet::new();
-                seen_old.insert(start);
-                while let Some(anc) = cur_old {
-                    component.insert(anc);
-                    if !seen_old.insert(anc) {
-                        break;
-                    }
-                    cur_old = self.resolved_nodes.get(&anc).and_then(|(p, _)| *p);
-                }
-            }
-
-            // Walk descendants along `raw_children` for entities whose live/deleted state changed.
-            let mut desc_stack = visibility_changed;
-            while let Some(node) = desc_stack.pop() {
-                if let Some(children) = self.raw_children.get(&node) {
-                    for &child in children {
-                        if component.insert(child) {
-                            desc_stack.push(child);
+                    if seen_old_anc.insert(start) {
+                        let mut cur_old = self.resolved_nodes.get(&start).and_then(|(p, _)| *p);
+                        while let Some(anc) = cur_old {
+                            if component.insert(anc) {
+                                added_any = true;
+                            }
+                            if !seen_old_anc.insert(anc) {
+                                break;
+                            }
+                            cur_old = self.resolved_nodes.get(&anc).and_then(|(p, _)| *p);
                         }
                     }
                 }
+
+                while let Some(node) = desc_stack.pop() {
+                    if let Some(children) = self.raw_children.get(&node) {
+                        for &child in children {
+                            if component.insert(child) {
+                                added_any = true;
+                                desc_stack.push(child);
+                            }
+                        }
+                    }
+                }
+
+                // Only re-seed detached nodes whose raw parent is in `component`.
+                let parents_to_check: Vec<EntityId> = component
+                    .iter()
+                    .copied()
+                    .filter(|id| checked_detached_parents.insert(*id))
+                    .collect();
+                for parent_id in parents_to_check {
+                    if let Some(detached_children) = self.detached_by_parent.get(&parent_id) {
+                        for &det in detached_children {
+                            if component.insert(det) {
+                                added_any = true;
+                                anc_queue.push(det);
+                                desc_stack.push(det);
+                            }
+                        }
+                    }
+                }
+
+                if !added_any && anc_queue.is_empty() && desc_stack.is_empty() {
+                    break;
+                }
             }
 
-            // Resolve ONLY `component` using the exact same rules as `resolve_placements`.
+            // 4. Resolve ONLY `component` using the exact same O(|component|) rules as `resolve_placements`.
             let mut after_live: BTreeMap<EntityId, PlacementRecord> = BTreeMap::new();
             for &id in &component {
                 if let Some(rec) = self.raw_winner.get(&id) {
-                    if !is_deleted_or_under_deleted(id, &self.raw_winner) {
+                    if !is_deleted_or_under_deleted_memo(id, &self.raw_winner, &mut deleted_memo) {
                         after_live.insert(id, rec.clone());
                     }
                 }
             }
 
-            let mut newly_detached = BTreeSet::new();
-            // Break cycles deterministically by detaching the lowest-ranked cycle edge.
-            loop {
-                let mut cycle_edge: Option<EntityId> = None;
-                let ids: Vec<EntityId> = after_live.keys().copied().collect();
-                for start in ids {
-                    let mut path: Vec<EntityId> = Vec::new();
-                    let mut cur = Some(start);
-                    while let Some(node) = cur {
-                        if let Some(pos) = path.iter().position(|&x| x == node) {
-                            let cycle_nodes = &path[pos..];
-                            cycle_edge = cycle_nodes.iter().copied().min_by_key(|id| {
-                                let r = &after_live[id];
-                                (r.rank, r.peer, r.counter, r.entity)
-                            });
-                            break;
-                        }
-                        path.push(node);
-                        cur = after_live.get(&node).and_then(|r| r.parent);
-                    }
-                    if cycle_edge.is_some() {
-                        break;
-                    }
-                }
-                match cycle_edge {
-                    Some(detach_id) => {
-                        if let Some(rec) = after_live.get_mut(&detach_id) {
-                            rec.parent = None;
-                            newly_detached.insert(detach_id);
-                        }
-                    }
-                    None => break,
-                }
-            }
+            // Single-pass white/grey/black DFS cycle resolution (O(|component|), Kleppmann parity).
+            let mut newly_detached = break_cycles_in_place(&mut after_live);
 
             // Detach orphans whose parent does not exist or is not live.
             let live_in_component: BTreeSet<EntityId> = after_live.keys().copied().collect();
@@ -367,10 +383,21 @@ impl YrsResolvedCache {
                     }
                     (None, None) => {}
                 }
+
+                // Update detached-by-parent index for `id`.
+                if let Some(old_raw_p) = self.detached_parent.remove(&id) {
+                    if let Some(set) = self.detached_by_parent.get_mut(&old_raw_p) {
+                        set.remove(&id);
+                        if set.is_empty() {
+                            self.detached_by_parent.remove(&old_raw_p);
+                        }
+                    }
+                }
                 if newly_detached.contains(&id) {
-                    self.detached_nodes.insert(id);
-                } else {
-                    self.detached_nodes.remove(&id);
+                    if let Some(raw_p) = self.raw_winner.get(&id).and_then(|r| r.parent) {
+                        self.detached_parent.insert(id, raw_p);
+                        self.detached_by_parent.entry(raw_p).or_default().insert(id);
+                    }
                 }
             }
         }
@@ -426,25 +453,95 @@ impl YrsResolvedCache {
     }
 }
 
-fn is_deleted_or_under_deleted(
+/// Memoized O(N) check for whether `start` is deleted or descends from a deleted node.
+fn is_deleted_or_under_deleted_memo(
     start: EntityId,
     raw_winner: &BTreeMap<EntityId, PlacementRecord>,
+    memo: &mut BTreeMap<EntityId, bool>,
 ) -> bool {
+    if let Some(&cached) = memo.get(&start) {
+        return cached;
+    }
+    let mut path: Vec<EntityId> = Vec::new();
+    let mut in_path: BTreeSet<EntityId> = BTreeSet::new();
     let mut cur = Some(start);
-    let mut visited = BTreeSet::new();
-    while let Some(id) = cur {
-        if !visited.insert(id) {
-            return false;
+    let result = loop {
+        let Some(id) = cur else {
+            break false;
+        };
+        if let Some(&cached) = memo.get(&id) {
+            break cached;
         }
+        if !in_path.insert(id) {
+            // Reached a cycle without encountering any deleted node.
+            break false;
+        }
+        path.push(id);
         let Some(rec) = raw_winner.get(&id) else {
-            return false;
+            break false;
         };
         if rec.deleted {
-            return true;
+            break true;
         }
         cur = rec.parent;
+    };
+    for id in path {
+        memo.insert(id, result);
     }
-    false
+    result
+}
+
+/// Break all containment cycles in `live` in a single O(|live|) white/grey/black DFS pass.
+///
+/// Since each node has at most one parent (`out-degree <= 1`), every connected component has at
+/// most one cycle and all cycles are vertex-disjoint. Detaching the highest-ranked `(rank, peer,
+/// counter, entity)` edge in each cycle matches Kleppmann/Loro cycle resolution (earlier-ordered
+/// move wins; the cycle-closing move is detached) and runs in linear time even on deep chains.
+fn break_cycles_in_place(live: &mut BTreeMap<EntityId, PlacementRecord>) -> BTreeSet<EntityId> {
+    let mut visited: BTreeSet<EntityId> = BTreeSet::new();
+    let mut to_detach: Vec<EntityId> = Vec::new();
+    let mut path: Vec<EntityId> = Vec::new();
+    let mut path_pos: BTreeMap<EntityId, usize> = BTreeMap::new();
+
+    let ids: Vec<EntityId> = live.keys().copied().collect();
+    for start in ids {
+        if visited.contains(&start) {
+            continue;
+        }
+        path.clear();
+        path_pos.clear();
+        let mut cur = Some(start);
+        while let Some(node) = cur {
+            if visited.contains(&node) {
+                break;
+            }
+            if let Some(&pos) = path_pos.get(&node) {
+                if let Some(detach_id) = path[pos..].iter().copied().max_by_key(|id| {
+                    let r = &live[id];
+                    (r.rank, r.peer, r.counter, r.entity)
+                }) {
+                    to_detach.push(detach_id);
+                }
+                break;
+            }
+            path_pos.insert(node, path.len());
+            path.push(node);
+            cur = live
+                .get(&node)
+                .and_then(|r| r.parent)
+                .filter(|p| live.contains_key(p));
+        }
+        visited.extend(path.iter().copied());
+    }
+
+    let mut detached = BTreeSet::new();
+    for detach_id in to_detach {
+        if let Some(rec) = live.get_mut(&detach_id) {
+            rec.parent = None;
+            detached.insert(detach_id);
+        }
+    }
+    detached
 }
 
 fn resolve_single_list(
@@ -488,7 +585,6 @@ struct YrsTxShadow {
 /// Committed-history shadow for `prepare_undo` / `prepare_redo`. Never mutated by
 /// `prepare_transact`, so an aborted transact write leaves committed undo stacks intact.
 struct YrsUndoShadow {
-    claim_counter: u64,
     scoped_texts: BTreeSet<EntityId>,
     // Declared BEFORE `doc` so `undo_mgr` drops while `doc` is still alive.
     undo_mgr: UndoManager<()>,
@@ -557,7 +653,6 @@ impl YrsEngine {
                 staged: None,
             },
             undo_shadow: YrsUndoShadow {
-                claim_counter: 0,
                 scoped_texts: BTreeSet::new(),
                 undo_mgr: undo_shadow_mgr,
                 doc: undo_shadow_doc,
@@ -683,7 +778,6 @@ impl YrsEngine {
         self.undo_shadow.undo_mgr = fresh_undo;
         self.undo_shadow.doc = fresh_doc;
         self.undo_shadow.scoped_texts = scoped_texts;
-        self.undo_shadow.claim_counter = self.claim_counter;
         self.undo_shadow.dirty = false;
         self.undo_shadow.staged = None;
         self.undo_tracker.reset_for_epoch(self.epoch);
@@ -964,7 +1058,13 @@ impl CollabEngine for YrsEngine {
     ) -> Result<PreparedTransaction> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
-        validate_intent_read_only(&YrsIntentQuery { doc: &self.doc }, &intent)?;
+        validate_intent_read_only(
+            &YrsIntentQuery {
+                doc: &self.doc,
+                cache: &self.resolved_cache,
+            },
+            &intent,
+        )?;
         self.ensure_tx_shadow_synced()?;
 
         let base_stamp = self.stamp();
@@ -1205,7 +1305,13 @@ impl CollabEngine for YrsEngine {
             PreparedKind::Transact => {
                 let intent = prepared.batch.intent.clone();
                 // Validate completely BEFORE opening any Yrs TransactionMut or touching undo state.
-                validate_intent_read_only(&YrsIntentQuery { doc: &self.doc }, &intent)?;
+                validate_intent_read_only(
+                    &YrsIntentQuery {
+                        doc: &self.doc,
+                        cache: &self.resolved_cache,
+                    },
+                    &intent,
+                )?;
 
                 // Pre-verify prepared `(clock, update)` on `tx_shadow` BEFORE mutating live
                 // `self.doc` so a tampered or mismatched PreparedTransaction never mutates state.
@@ -1280,7 +1386,9 @@ impl CollabEngine for YrsEngine {
                 }
 
                 // Mirror the committed edit onto `undo_shadow` (the single authoritative
-                // UndoManager) in O(edit) lockstep.
+                // UndoManager) by applying the ALREADY VERIFIED `prepared.batch.raw` with
+                // `txn_origin` so `undo_shadow` stays bit-for-bit identical to `self.doc`
+                // without duplicating `claim_counter` bookkeeping.
                 for &target in &text_targets {
                     self.ensure_undo_shadow_text_scoped(target);
                 }
@@ -1294,14 +1402,16 @@ impl CollabEngine for YrsEngine {
                 } else {
                     self.undo_shadow.undo_mgr.reset();
                 }
-                let undo_shadow_err = apply_yrs_intent_atomic(
-                    &self.undo_shadow.doc,
-                    self.peer,
-                    &mut self.undo_shadow.claim_counter,
-                    txn_origin,
-                    &intent,
-                )
-                .is_err();
+                let undo_shadow_err =
+                    Update::decode_v1(&prepared.batch.raw)
+                        .ok()
+                        .is_none_or(|upd| {
+                            self.undo_shadow
+                                .doc
+                                .transact_mut_with(txn_origin)
+                                .apply_update(upd)
+                                .is_err()
+                        });
                 self.undo_shadow.dirty = undo_shadow_err
                     || self.undo_shadow.doc.transact().state_vector()
                         != self.doc.transact().state_vector();
@@ -1516,6 +1626,11 @@ impl CollabEngine for YrsEngine {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
                 self.flush_local_cache_delta();
+                self.tx_shadow.dirty = true;
+                self.tx_shadow.staged = None;
+                self.undo_shadow.dirty = true;
+                self.undo_shadow.staged = None;
+                self.last_prepared = None;
                 return Err(CollabError::CorruptInput {
                     code: CorruptInputCode::InvalidUpdateBytes,
                 });
@@ -1821,7 +1936,6 @@ impl CollabEngine for YrsEngine {
             staged: None,
         };
         self.undo_shadow = YrsUndoShadow {
-            claim_counter: self.claim_counter,
             scoped_texts,
             undo_mgr: undo_shadow_mgr,
             doc: undo_shadow_doc,
@@ -1864,16 +1978,15 @@ impl CollabEngine for YrsEngine {
 
 struct YrsIntentQuery<'a> {
     doc: &'a Doc,
+    cache: &'a YrsResolvedCache,
 }
 
 impl IntentQuery for YrsIntentQuery<'_> {
     fn load_live_nodes(&self) -> BTreeMap<EntityId, Option<EntityId>> {
-        let tree_placements = self.doc.get_or_insert_map("tree_placements");
-        let txn = self.doc.transact();
-        let all = read_placements(&tree_placements, &txn);
-        resolve_placements(&all)
-            .into_iter()
-            .map(|(id, rec)| (id, rec.parent))
+        self.cache
+            .resolved_nodes
+            .iter()
+            .map(|(&id, (parent, _))| (id, *parent))
             .collect()
     }
 
@@ -1892,10 +2005,7 @@ impl IntentQuery for YrsIntentQuery<'_> {
     }
 
     fn list_len(&self, list_id: EntityId) -> usize {
-        let list_claims = self.doc.get_or_insert_map("list_claims");
-        let txn = self.doc.transact();
-        let claims = read_list_claims(&list_claims, &txn);
-        resolve_lists(&claims).get(&list_id).map_or(0, Vec::len)
+        self.cache.resolved_lists.get(&list_id).map_or(0, Vec::len)
     }
 }
 
@@ -2480,62 +2590,17 @@ fn resolve_placements(records: &[PlacementRecord]) -> BTreeMap<EntityId, Placeme
         }
     }
 
-    // 2. Track explicitly deleted nodes and hide their entire descendant subtrees (matching Loro).
-    let mut deleted_ids: BTreeSet<EntityId> = winners
-        .iter()
-        .filter_map(|(id, rec)| rec.deleted.then_some(*id))
+    // 2. Hide explicitly deleted nodes and their entire descendant subtrees in O(N) (matching Loro).
+    let mut deleted_memo: BTreeMap<EntityId, bool> = BTreeMap::new();
+    let all_ids: Vec<EntityId> = winners.keys().copied().collect();
+    let hidden_ids: BTreeSet<EntityId> = all_ids
+        .into_iter()
+        .filter(|&id| is_deleted_or_under_deleted_memo(id, &winners, &mut deleted_memo))
         .collect();
-    winners.retain(|_, rec| !rec.deleted);
+    winners.retain(|id, _| !hidden_ids.contains(id));
 
-    loop {
-        let hidden: Vec<EntityId> = winners
-            .iter()
-            .filter_map(|(id, rec)| {
-                rec.parent
-                    .and_then(|p| deleted_ids.contains(&p).then_some(*id))
-            })
-            .collect();
-        if hidden.is_empty() {
-            break;
-        }
-        for id in hidden {
-            winners.remove(&id);
-            deleted_ids.insert(id);
-        }
-    }
-
-    // 3. Break containment cycles deterministically by detaching the lowest-ranked cycle edge.
-    loop {
-        let mut cycle_edge: Option<EntityId> = None;
-        let ids: Vec<EntityId> = winners.keys().copied().collect();
-        for start in ids {
-            let mut path: Vec<EntityId> = Vec::new();
-            let mut cur = Some(start);
-            while let Some(node) = cur {
-                if let Some(pos) = path.iter().position(|&x| x == node) {
-                    let cycle_nodes = &path[pos..];
-                    cycle_edge = cycle_nodes.iter().copied().min_by_key(|id| {
-                        let r = &winners[id];
-                        (r.rank, r.peer, r.counter, r.entity)
-                    });
-                    break;
-                }
-                path.push(node);
-                cur = winners.get(&node).and_then(|r| r.parent);
-            }
-            if cycle_edge.is_some() {
-                break;
-            }
-        }
-        match cycle_edge {
-            Some(detach_id) => {
-                if let Some(rec) = winners.get_mut(&detach_id) {
-                    rec.parent = None;
-                }
-            }
-            None => break,
-        }
-    }
+    // 3. Break containment cycles in one O(N) white/grey/black DFS pass (Kleppmann parity).
+    let _ = break_cycles_in_place(&mut winners);
 
     // 4. Detach any orphan whose parent was never created (not deleted).
     let live_ids: BTreeSet<EntityId> = winners.keys().copied().collect();
@@ -3631,6 +3696,116 @@ mod tests {
             Err(CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes
             })
+        );
+    }
+
+    #[test]
+    fn yrs_resolved_cache_deep_chain_2000_move_and_cycle_finishes_fast() {
+        const DEPTH: usize = 2_000;
+        let start = std::time::Instant::now();
+
+        let ids: Vec<EntityId> = (0..DEPTH)
+            .map(|i| EntityId(Uuid::from_u128(0x9000_0000 + i as u128)))
+            .collect();
+
+        let mut cache = YrsResolvedCache::default();
+        let mut all_records = Vec::with_capacity(DEPTH + 2);
+        let mut init_delta = YrsCacheDelta::default();
+        for (i, &entity) in ids.iter().enumerate() {
+            let parent = if i == 0 { None } else { Some(ids[i - 1]) };
+            let rec = PlacementRecord {
+                entity,
+                parent,
+                order_key: String::from("m"),
+                rank: (i + 1) as u64,
+                peer: 10,
+                counter: (i + 1) as u64,
+                deleted: false,
+            };
+            all_records.push(rec.clone());
+            init_delta.placements.push(PlacementChange {
+                key: format!(
+                    "{}:{:016x}:{:016x}:{:016x}",
+                    entity.0, rec.rank, 10u64, rec.counter
+                ),
+                old: None,
+                new: Some(rec),
+            });
+        }
+        let init_effects = cache.apply_delta(init_delta);
+        assert_eq!(init_effects.tree_effects.len(), DEPTH);
+        assert_eq!(cache.resolved_nodes.len(), DEPTH);
+
+        // Move the leaf at depth 1999 to sit under depth 1997 (exercises ancestor walk + DFS).
+        let leaf = ids[DEPTH - 1];
+        let leaf_move = PlacementRecord {
+            entity: leaf,
+            parent: Some(ids[DEPTH - 3]),
+            order_key: String::from("n"),
+            rank: (DEPTH + 1) as u64,
+            peer: 10,
+            counter: (DEPTH + 1) as u64,
+            deleted: false,
+        };
+        all_records.push(leaf_move.clone());
+        let move_effects = cache.apply_delta(YrsCacheDelta {
+            placements: vec![PlacementChange {
+                key: format!(
+                    "{}:{:016x}:{:016x}:{:016x}",
+                    leaf.0, leaf_move.rank, 10u64, leaf_move.counter
+                ),
+                old: None,
+                new: Some(leaf_move),
+            }],
+            list_claims: Vec::new(),
+        });
+        assert_eq!(
+            move_effects.tree_effects,
+            vec![(leaf, EffectKind::NodeMove)]
+        );
+
+        // Close a 1999-node cycle by moving root `ids[0]` under `leaf` (highest rank, so
+        // Kleppmann-parity cycle resolution detaches `ids[0]` back to root in one DFS pass).
+        let cycle_move = PlacementRecord {
+            entity: ids[0],
+            parent: Some(leaf),
+            order_key: String::from("z"),
+            rank: (DEPTH + 2) as u64,
+            peer: 20,
+            counter: 1,
+            deleted: false,
+        };
+        all_records.push(cycle_move.clone());
+        let _ = cache.apply_delta(YrsCacheDelta {
+            placements: vec![PlacementChange {
+                key: format!(
+                    "{}:{:016x}:{:016x}:{:016x}",
+                    ids[0].0, cycle_move.rank, 20u64, 1u64
+                ),
+                old: None,
+                new: Some(cycle_move),
+            }],
+            list_claims: Vec::new(),
+        });
+        assert_eq!(
+            cache.resolved_nodes.get(&ids[0]).map(|(p, _)| *p),
+            Some(None)
+        );
+
+        // Full `resolve_placements` must agree with the incremental cache and stay O(N).
+        let full = resolve_placements(&all_records);
+        assert_eq!(full.len(), cache.resolved_nodes.len());
+        for (&id, rec) in &full {
+            assert_eq!(
+                cache.resolved_nodes.get(&id).map(|(p, o)| (*p, o.as_str())),
+                Some((rec.parent, rec.order_key.as_str()))
+            );
+        }
+
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "2000-deep chain resolution + cycle detection took {elapsed:?} (expected O(N))"
         );
     }
 }

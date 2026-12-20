@@ -1937,7 +1937,9 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
             p20.import(&s.raw).unwrap();
         }
 
-        // Concurrent cycle: Peer 10 moves A under B, Peer 20 moves B under A (Peer 20 wins).
+        // Concurrent cycle: Peer 10 moves A under B, Peer 20 moves B under A.
+        // Under Kleppmann cycle resolution (matched by both Loro and Yrs), Peer 10's
+        // earlier-ordered move wins and Peer 20's cycle-closing move is detached/shadowed.
         let move_a_under_b = p10
             .transact(
                 origin(doc, actor_id(1), PeerId(10), 10),
@@ -1959,16 +1961,16 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
             )
             .unwrap();
 
-        let e_winner = import_and_check_oracle(
-            "cycle_loser_imports_winner",
+        let e_p10 = import_and_check_oracle(
+            "cycle_winner_imports_loser",
             codec,
             p10.as_mut(),
             &move_b_under_a.raw,
         );
         let d_p10 = p10.project().unwrap().canonical_digest();
 
-        let e_loser = import_and_check_oracle(
-            "cycle_winner_imports_loser",
+        let e_p20 = import_and_check_oracle(
+            "cycle_loser_imports_winner",
             codec,
             p20.as_mut(),
             &move_a_under_b.raw,
@@ -1977,8 +1979,8 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
         assert_eq!(d_p10, d_p20, "cycle resolution must converge on {codec:?}");
 
         vec![
-            step("cycle_loser_imports_winner", e_winner, d_p10),
-            step("cycle_winner_imports_loser", e_loser, d_p20),
+            step("cycle_winner_imports_loser", e_p10, d_p10),
+            step("cycle_loser_imports_winner", e_p20, d_p20),
         ]
     }
 
@@ -2054,6 +2056,170 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
         ]
     }
 
+    fn run_move_under_deleted_parent_delete_grandchild_and_revive(codec: Codec) -> Vec<StepRecord> {
+        let setup = |base_id: u128| {
+            let doc = doc_id(base_id);
+            let d = entity(base_id * 10 + 1);
+            let x = entity(base_id * 10 + 2);
+            let c = entity(base_id * 10 + 3);
+            let g = entity(base_id * 10 + 4);
+            let mut a = make_engine(codec, doc, PeerId(10), 1);
+            let mut b = make_engine(codec, doc, PeerId(20), 1);
+            let mut c_peer = make_engine(codec, doc, PeerId(30), 1);
+            let items = [
+                (d, None, 0u32),
+                (x, None, 1u32),
+                (c, Some(x), 0u32),
+                (g, Some(c), 0u32),
+            ];
+            for (step_idx, (id, parent, idx)) in items.into_iter().enumerate() {
+                let batch = a
+                    .transact(
+                        origin(doc, actor_id(1), PeerId(10), step_idx as u128 + 1),
+                        Intent::CreateNode {
+                            id,
+                            parent,
+                            index: Some(idx),
+                            node_kind: String::from("section"),
+                            attrs: BTreeMap::new(),
+                        },
+                    )
+                    .unwrap();
+                b.import(&batch.raw).unwrap();
+                c_peer.import(&batch.raw).unwrap();
+            }
+            (doc, d, x, c, g, a, b, c_peer)
+        };
+
+        // Order 1: B deletes D first, then imports A's concurrent move of X(C->G) under D,
+        // then imports C's concurrent delete of grandchild G, then imports A's undo moving X back out.
+        let (doc1, d1, x1, _c1, g1, mut a1, mut b1, mut c1_peer) = setup(209);
+        let o_a1 = origin(doc1, actor_id(1), PeerId(10), 20);
+        let _del_d1 = b1
+            .transact(
+                origin(doc1, actor_id(2), PeerId(20), 21),
+                Intent::DeleteNode { id: d1 },
+            )
+            .unwrap();
+        let move_x1 = a1
+            .transact(
+                o_a1,
+                Intent::MoveNode {
+                    id: x1,
+                    new_parent: Some(d1),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let del_g1 = c1_peer
+            .transact(
+                origin(doc1, actor_id(3), PeerId(30), 22),
+                Intent::DeleteNode { id: g1 },
+            )
+            .unwrap();
+
+        let e1_move = import_and_check_oracle(
+            "order1_move_x_under_deleted_d",
+            codec,
+            b1.as_mut(),
+            &move_x1.raw,
+        );
+        let d1_move = b1.project().unwrap().canonical_digest();
+
+        let e1_del_g = import_and_check_oracle(
+            "order1_delete_hidden_grandchild_g",
+            codec,
+            b1.as_mut(),
+            &del_g1.raw,
+        );
+        let d1_del_g = b1.project().unwrap().canonical_digest();
+
+        let undo_move_x1 = a1
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(23),
+                ..o_a1
+            })
+            .unwrap();
+        let e1_revive = import_and_check_oracle(
+            "order1_undo_move_x_revives_x_and_c_not_g",
+            codec,
+            b1.as_mut(),
+            &undo_move_x1.raw,
+        );
+        let d1_revive = b1.project().unwrap().canonical_digest();
+
+        // Order 2: A moves X(C->G) under D first, then imports B's concurrent delete of D,
+        // then imports C's concurrent delete of grandchild G, then imports B's undo reviving D.
+        let (doc2, d2, x2, _c2, g2, mut a2, mut b2, mut c2_peer) = setup(210);
+        let o_b2 = origin(doc2, actor_id(2), PeerId(20), 31);
+        let _move_x2 = a2
+            .transact(
+                origin(doc2, actor_id(1), PeerId(10), 30),
+                Intent::MoveNode {
+                    id: x2,
+                    new_parent: Some(d2),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let del_d2 = b2.transact(o_b2, Intent::DeleteNode { id: d2 }).unwrap();
+        let del_g2 = c2_peer
+            .transact(
+                origin(doc2, actor_id(3), PeerId(30), 32),
+                Intent::DeleteNode { id: g2 },
+            )
+            .unwrap();
+
+        let e2_del_d = import_and_check_oracle(
+            "order2_delete_d_hides_moved_subtree",
+            codec,
+            a2.as_mut(),
+            &del_d2.raw,
+        );
+        let d2_del_d = a2.project().unwrap().canonical_digest();
+
+        let e2_del_g = import_and_check_oracle(
+            "order2_delete_hidden_grandchild_g",
+            codec,
+            a2.as_mut(),
+            &del_g2.raw,
+        );
+        let d2_del_g = a2.project().unwrap().canonical_digest();
+
+        let undo_del_d2 = b2
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(33),
+                ..o_b2
+            })
+            .unwrap();
+        let e2_revive = import_and_check_oracle(
+            "order2_undo_delete_d_revives_d_x_c_not_g",
+            codec,
+            a2.as_mut(),
+            &undo_del_d2.raw,
+        );
+        let d2_revive = a2.project().unwrap().canonical_digest();
+
+        vec![
+            step("order1_move_x_under_deleted_d", e1_move, d1_move),
+            step("order1_delete_hidden_grandchild_g", e1_del_g, d1_del_g),
+            step(
+                "order1_undo_move_x_revives_x_and_c_not_g",
+                e1_revive,
+                d1_revive,
+            ),
+            step("order2_delete_d_hides_moved_subtree", e2_del_d, d2_del_d),
+            step("order2_delete_hidden_grandchild_g", e2_del_g, d2_del_g),
+            step(
+                "order2_undo_delete_d_revives_d_x_c_not_g",
+                e2_revive,
+                d2_revive,
+            ),
+        ]
+    }
+
     let scenarios: &[(&str, ScenarioFn)] = &[
         ("create_undo_redo", run_create_undo_redo),
         ("attr_undo_redo", run_attr_undo_redo),
@@ -2064,6 +2230,10 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
         ("subtree_delete_undo_redo", run_subtree_delete_undo_redo),
         ("cycle_resolution", run_cycle_resolution),
         ("losing_concurrent_move", run_losing_concurrent_move),
+        (
+            "move_under_deleted_parent_delete_grandchild_and_revive",
+            run_move_under_deleted_parent_delete_grandchild_and_revive,
+        ),
     ];
 
     for &(name, scenario) in scenarios {

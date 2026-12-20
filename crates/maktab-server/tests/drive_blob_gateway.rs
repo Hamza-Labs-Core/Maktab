@@ -258,6 +258,7 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
         vec![
             "0401_identity",
             "0402_devices",
+            "0501_collab_genesis",
             "0601_drive",
             "0301_drive_blob_grants",
             "0802_sign_report",

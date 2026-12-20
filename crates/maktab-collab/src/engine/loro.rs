@@ -1640,20 +1640,47 @@ fn build_loro_import_effects(
     let mut seen: BTreeSet<(EntityId, EffectKind)> = BTreeSet::new();
     let mut created_or_deleted = BTreeSet::new();
 
+    // Fold tree events per TreeID into a net `(first_before, last_after)` transition so
+    // no-op moves emitted during Kleppmann cycle replay (`before == after`) never produce
+    // spurious visible `NodeMove` effects or pollute `changed`.
+    type NetTreePos = Option<(TreeParentId, usize)>;
+    let mut net_tree: BTreeMap<TreeID, (NetTreePos, NetTreePos)> = BTreeMap::new();
     for (tid, action) in captured.tree_items {
+        let (step_before, step_after) = match action {
+            TreeExternalDiff::Create { parent, index, .. } => (None, Some((parent, index))),
+            TreeExternalDiff::Delete {
+                old_parent,
+                old_index,
+            } => (Some((old_parent, old_index)), None),
+            TreeExternalDiff::Move {
+                parent,
+                index,
+                old_parent,
+                old_index,
+                ..
+            } => (Some((old_parent, old_index)), Some((parent, index))),
+        };
+        net_tree
+            .entry(tid)
+            .and_modify(|(_, after)| *after = step_after)
+            .or_insert((step_before, step_after));
+    }
+
+    for (tid, (before_pos, after_pos)) in net_tree {
         let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
-        let kind = match action {
-            TreeExternalDiff::Create { .. } => {
+        let kind = match (before_pos, after_pos) {
+            (None, Some(_)) => {
                 created_or_deleted.insert(entity);
                 EffectKind::NodeCreate
             }
-            TreeExternalDiff::Delete { .. } => {
+            (Some(_), None) => {
                 created_or_deleted.insert(entity);
                 EffectKind::NodeDelete
             }
-            TreeExternalDiff::Move { .. } => EffectKind::NodeMove,
+            (Some(b), Some(a)) if b != a => EffectKind::NodeMove,
+            _ => continue,
         };
         changed.insert(entity);
         if seen.insert((entity, kind)) {
