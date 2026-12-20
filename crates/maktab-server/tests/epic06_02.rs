@@ -1536,7 +1536,6 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     assert_eq!(socket.release(b"frame-2"), Err(Denied::Hidden));
     assert_eq!(range.release(b"chunk-4"), Err(Denied::Hidden));
     assert_eq!((range.released(), socket.released()), (2, 1));
-    drop((range, socket, partitioned));
 
     // Revoked for good: no session, no code, no second revocation, no restoring.
     assert_eq!(
