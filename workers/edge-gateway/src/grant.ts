@@ -33,6 +33,12 @@ export const PENDING_FINALIZE_PER_PART_TTL_SECS = 2;
 export const PENDING_FINALIZE_MAX_TTL_SECS = 900;
 export const BLOB_GRANT_TTL_SECS = 30;
 export const MAX_GRANT_CLOCK_SKEW_SECS = 5;
+/**
+ * Minimum grace period (seconds) before an unreferenced published object may be swept for GC
+ * (`PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS` = 905 s).
+ */
+export const ORPHAN_SWEEP_MIN_GRACE_SECS =
+  PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS;
 export const MAX_COMPACT_JWS_BYTES = 16 * 1024;
 export const MAX_KID_BYTES = 256;
 export const BLOB_GRANT_TYP = "maktab-blob-grant+jwt";

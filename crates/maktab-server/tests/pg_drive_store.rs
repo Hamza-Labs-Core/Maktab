@@ -48,8 +48,8 @@ use maktab_server::drive::gateway::{
 use maktab_server::drive::pg::apply_all_migrations;
 use maktab_server::http::{Method, RequestHead};
 use postgres::{Client, NoTls};
-use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{mpsc, Arc, OnceLock, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 fn now_unix_secs() -> u64 {
@@ -236,10 +236,11 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         .unwrap();
     assert_eq!(pg_store.grant_epoch(), Ok(1));
 
-    // Anchor clock 120 s before wall-clock `now()` so early grants/nonces expire naturally in
-    // PostgreSQL wall-clock time while fresh grants at `now()` remain live.
+    // Anchor clock 1200 s (20 min) before wall-clock `now()` so early grants/nonces expire
+    // naturally AND early orphan published objects exceed `ORPHAN_SWEEP_MIN_GRACE_SECS` (905 s)
+    // in PostgreSQL wall-clock time while fresh grants at `now()` remain live.
     let base_wall = now_unix_secs();
-    let clock = Arc::new(ManualClock::new(UnixTime(base_wall.saturating_sub(120))));
+    let clock = Arc::new(ManualClock::new(UnixTime(base_wall.saturating_sub(1200))));
     let signing = Es256KeyPair::generate(&OsRandom, "pg-eu-k1").unwrap();
     let keys = Arc::new(RwLock::new(GrantKeyRing::new(signing)));
     let channel_secret = base64url_encode(&OsRandom.generate(32).unwrap());
@@ -651,21 +652,418 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     );
 
     // Committed part MUST NOT expire; only the 2 uncommitted parts (`pg-up-abandoned` +
-    // uncommitted `pg-up-orphan-pub`) expire! And the orphaned published key is swept while
-    // the live committed `published_key` is preserved.
+    // uncommitted `pg-up-orphan-pub`) expire!
+    // Before 905 s grace elapses relative to `clock.now()`, sweep MUST return empty even with grace=0.
+    assert!(authorizer
+        .sweep_orphaned_published_objects(&scope_a, 0, 100)
+        .unwrap()
+        .is_empty());
+
     clock.advance(16 * 60);
     let expired = pg_store
         .expire_abandoned_parts_for_scope(&scope_a, clock.now())
         .unwrap();
     assert_eq!(expired.len(), 2);
+
+    // Stage 1: sweep marks ONLY `orphan_pub_key` with `pending_delete_at` (row STILL exists until
+    // Worker confirms R2 DELETE!), while preserving live committed `published_key`.
     let swept = authorizer
         .sweep_orphaned_published_objects(&scope_a, 0, 100)
         .unwrap();
-    assert_eq!(swept, vec![orphan_pub_key]);
+    assert_eq!(swept, vec![orphan_pub_key.clone()]);
     assert!(authorizer
         .sweep_orphaned_published_objects(&scope_a, 0, 100)
         .unwrap()
         .is_empty());
+
+    // Confirm row still exists in `drive_published_objects` with `pending_delete_at IS NOT NULL`,
+    // and verify column-scoped `GRANT UPDATE (pending_delete_at)` denies UPDATE on `created_at`.
+    {
+        let mut chk = Client::connect(&runtime_dsn, NoTls).unwrap();
+        let mut tx = chk.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        let t_s = tenant_a.0.to_string();
+        let w_s = ws_a.0.to_string();
+        tx.query_one(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                    pg_catalog.set_config('maktab.region', 'eu', true)",
+            &[&t_s, &w_s],
+        )
+        .unwrap();
+        let marked: bool = tx
+            .query_one(
+                "SELECT pending_delete_at IS NOT NULL FROM drive_published_objects WHERE storage_key = $1",
+                &[&orphan_pub_key],
+            )
+            .unwrap()
+            .get(0);
+        assert!(marked);
+        assert!(tx
+            .execute(
+                "UPDATE drive_published_objects SET created_at = now() WHERE storage_key = $1",
+                &[&orphan_pub_key],
+            )
+            .is_err());
+    }
+
+    // Stage 2: confirm deletes ONLY the marked orphan row after R2 DELETE succeeds;
+    // unmarked live `published_key` returns false and remains intact.
+    assert!(!authorizer
+        .confirm_published_object_deleted(&scope_a, &published_key)
+        .unwrap());
+    assert!(authorizer
+        .confirm_published_object_deleted(&scope_a, &orphan_pub_key)
+        .unwrap());
+    assert!(!authorizer
+        .confirm_published_object_deleted(&scope_a, &orphan_pub_key)
+        .unwrap());
+
+    // 2b. Two-session PostgreSQL concurrency tests for sweep vs concurrent finalize of same content.
+    let bind_scope = |tx: &mut postgres::Transaction<'_>| {
+        tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        let t_s = tenant_a.0.to_string();
+        let w_s = ws_a.0.to_string();
+        tx.query_one(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                    pg_catalog.set_config('maktab.region', 'eu', true)",
+            &[&t_s, &w_s],
+        )
+        .unwrap();
+    };
+    let wait_for_blocked_lock = |admin_dsn: &str| {
+        let mut admin = Client::connect(admin_dsn, NoTls).unwrap();
+        for _ in 0..100 {
+            let blocked: bool = admin
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)",
+                    &[],
+                )
+                .unwrap()
+                .get(0);
+            if blocked {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    // Race A: Session 1 (Finalize) acquires `FOR KEY SHARE` on existing old row -> Session 2
+    // (Sweep) skips it via `FOR UPDATE SKIP LOCKED`, and after Session 1 inserts
+    // `drive_pending_finalizes` and commits, Session 2's re-check still skips it.
+    let race_mac_a = ws_keys.compute_storage_mac(b"pg-race-a-key-share");
+    let race_blob_a = ws_keys.compute_blob_id(BlobPurpose::Original, b"pg-race-a-key-share");
+    let race_key_a = ws_keys.storage_object_key(&race_mac_a);
+    let race_mac_a_bytes = race_mac_a.as_bytes().as_slice();
+    let race_blob_a_bytes = race_blob_a.as_bytes().as_slice();
+    {
+        let mut s1 = Client::connect(&runtime_dsn, NoTls).unwrap();
+        let mut s2 = Client::connect(&runtime_dsn, NoTls).unwrap();
+        {
+            let mut tx = s1.transaction().unwrap();
+            bind_scope(&mut tx);
+            tx.execute(
+                "INSERT INTO drive_published_objects \
+                 (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
+                 VALUES ($1, $2, $3, $4, now() - interval '1 hour')",
+                &[&tenant_a.0, &ws_a.0, &race_mac_a_bytes, &race_key_a],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        // Session 1 locks existing row with `FOR KEY SHARE` (uncommitted).
+        let mut tx1 = s1.transaction().unwrap();
+        bind_scope(&mut tx1);
+        let pending_del: bool = tx1
+            .query_one(
+                "SELECT pending_delete_at IS NOT NULL FROM drive_published_objects \
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND storage_mac = $3 \
+                 FOR KEY SHARE",
+                &[&tenant_a.0, &ws_a.0, &race_mac_a_bytes],
+            )
+            .unwrap()
+            .get(0);
+        assert!(!pending_del);
+
+        // Session 2 runs sweep concurrently while Session 1 holds `FOR KEY SHARE`.
+        {
+            let mut tx2 = s2.transaction().unwrap();
+            bind_scope(&mut tx2);
+            let rows = tx2
+                .query(
+                    "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
+                    &[],
+                )
+                .unwrap();
+            let keys: Vec<String> = rows.into_iter().map(|r| r.get(0)).collect();
+            assert!(!keys.contains(&race_key_a));
+            tx2.commit().unwrap();
+        }
+
+        // Session 1 inserts `drive_pending_finalizes` referencing `race_mac_a` and commits.
+        let race_manifest = sha256_hex(b"pg-race-a-manifest");
+        tx1.execute(
+            "INSERT INTO drive_pending_finalizes \
+             (decision_id, region, tenant_id, workspace_id, doc_id, subject_id, actor_id, \
+              upload_id, target_version, manifest_sha256, blob_id, storage_mac, \
+              published_key, total_bytes, expected_generation, expected_epoch, expires_at) \
+             VALUES ($1, 'eu', $2, $3, $4, 'owner:pg-1', $5, 'up-race-a', 'ver-race-a', $6, \
+                     $7, $8, $9, 1024, 1, 1, now() + interval '120 seconds')",
+            &[
+                &Uuid::from_u128(192).to_string(),
+                &tenant_a.0,
+                &ws_a.0,
+                &doc_a.0,
+                &owner_a.0,
+                &race_manifest,
+                &race_blob_a_bytes,
+                &race_mac_a_bytes,
+                &race_key_a,
+            ],
+        )
+        .unwrap();
+        tx1.commit().unwrap();
+
+        // Session 2 sweeps again after commit -> re-check sees live pending_finalize -> skips `race_key_a`.
+        {
+            let mut tx2 = s2.transaction().unwrap();
+            bind_scope(&mut tx2);
+            let rows = tx2
+                .query(
+                    "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
+                    &[],
+                )
+                .unwrap();
+            let keys: Vec<String> = rows.into_iter().map(|r| r.get(0)).collect();
+            assert!(!keys.contains(&race_key_a));
+            tx2.commit().unwrap();
+        }
+    }
+
+    // Race B: Session 1 (Confirm DELETE) deletes a marked row inside an uncommitted tx while
+    // Session 2 (Finalize) blocks on `FOR KEY SHARE`; once Session 1 commits, Session 2 sees 0
+    // rows, re-inserts a fresh row with `pending_delete_at IS NULL`, and acquires `FOR KEY SHARE`.
+    let race_mac_b = ws_keys.compute_storage_mac(b"pg-race-b-confirm-vs-finalize");
+    let race_key_b = ws_keys.storage_object_key(&race_mac_b);
+    let race_mac_b_bytes = race_mac_b.as_bytes().to_vec();
+    {
+        let mut s1 = Client::connect(&runtime_dsn, NoTls).unwrap();
+        {
+            let mut tx = s1.transaction().unwrap();
+            bind_scope(&mut tx);
+            tx.execute(
+                "INSERT INTO drive_published_objects \
+                 (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
+                 VALUES ($1, $2, $3, $4, now() - interval '1 hour')",
+                &[
+                    &tenant_a.0,
+                    &ws_a.0,
+                    &race_mac_b_bytes.as_slice(),
+                    &race_key_b,
+                ],
+            )
+            .unwrap();
+            let marked: Vec<String> = tx
+                .query(
+                    "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
+                    &[],
+                )
+                .unwrap()
+                .into_iter()
+                .map(|r| r.get(0))
+                .collect();
+            assert!(marked.contains(&race_key_b));
+            tx.commit().unwrap();
+        }
+
+        // Orchestrate the exact P2 race window:
+        // 1. Session 2 runs `INSERT ... ON CONFLICT DO NOTHING` (takes no lock on existing row).
+        // 2. Session 1 deletes `race_key_b` via `drive_confirm_published_object_deleted` (uncommitted).
+        // 3. Session 2 runs `SELECT ... FOR KEY SHARE` -> blocks on Session 1's DELETE lock.
+        // 4. Session 1 commits -> Session 2 unblocks with 0 rows, retries (attempt 2), re-inserts
+        //    a fresh row with `pending_delete_at IS NULL`, and acquires `FOR KEY SHARE`!
+        let (inserted_tx, inserted_rx) = mpsc::channel();
+        let (deleted_tx, deleted_rx) = mpsc::channel();
+        let dsn_b = runtime_dsn.clone();
+        let mac_b = race_mac_b_bytes.clone();
+        let key_b = race_key_b.clone();
+        let t_b = tenant_a.0;
+        let w_b = ws_a.0;
+        let handle = std::thread::spawn(move || -> Result<usize, BlobDenyReason> {
+            let mut s2 = Client::connect(&dsn_b, NoTls).unwrap();
+            let mut tx2 = s2.transaction().unwrap();
+            tx2.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+            tx2.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+            let t_s = t_b.to_string();
+            let w_s = w_b.to_string();
+            tx2.query_one(
+                "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                        pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                        pg_catalog.set_config('maktab.region', 'eu', true)",
+                &[&t_s, &w_s],
+            )
+            .unwrap();
+            let mac_slice = mac_b.as_slice();
+            for attempt in 1..=4 {
+                tx2.execute(
+                    "INSERT INTO drive_published_objects \
+                     (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
+                     VALUES ($1, $2, $3, $4, now()) \
+                     ON CONFLICT (tenant_id, workspace_id, storage_mac) DO NOTHING",
+                    &[&t_b, &w_b, &mac_slice, &key_b],
+                )
+                .unwrap();
+                if attempt == 1 {
+                    inserted_tx.send(()).unwrap();
+                    deleted_rx.recv().unwrap();
+                }
+                if let Some(row) = tx2
+                    .query_opt(
+                        "SELECT pending_delete_at IS NOT NULL FROM drive_published_objects \
+                         WHERE tenant_id = $1 AND workspace_id = $2 AND storage_mac = $3 \
+                         FOR KEY SHARE",
+                        &[&t_b, &w_b, &mac_slice],
+                    )
+                    .unwrap()
+                {
+                    let pending_del: bool = row.get(0);
+                    if pending_del {
+                        return Err(BlobDenyReason::StorageUnavailable);
+                    }
+                    tx2.commit().unwrap();
+                    return Ok(attempt);
+                }
+            }
+            Err(BlobDenyReason::StorageUnavailable)
+        });
+
+        inserted_rx.recv().unwrap();
+        let mut tx1 = s1.transaction().unwrap();
+        bind_scope(&mut tx1);
+        let deleted: bool = tx1
+            .query_one(
+                "SELECT drive_confirm_published_object_deleted($1)",
+                &[&race_key_b],
+            )
+            .unwrap()
+            .get(0);
+        assert!(deleted);
+        deleted_tx.send(()).unwrap();
+
+        wait_for_blocked_lock(&db_url);
+        // Commit Session 1's DELETE -> Session 2 unblocks with 0 rows, retries, and re-inserts!
+        tx1.commit().unwrap();
+        let attempts = handle.join().unwrap().unwrap();
+        assert_eq!(attempts, 2);
+
+        // Verify fresh row exists with `pending_delete_at IS NULL`.
+        let mut tx_chk = s1.transaction().unwrap();
+        bind_scope(&mut tx_chk);
+        let is_pending: bool = tx_chk
+            .query_one(
+                "SELECT pending_delete_at IS NOT NULL FROM drive_published_objects WHERE storage_key = $1",
+                &[&race_key_b],
+            )
+            .unwrap()
+            .get(0);
+        assert!(!is_pending);
+    }
+
+    // Race C: Session 1 (Sweep) locks old row `FOR UPDATE` and marks `pending_delete_at = now()`
+    // (uncommitted) while Session 2 (Finalize) blocks on `FOR KEY SHARE`; once Session 1 commits,
+    // Session 2 sees `pending_delete_at IS NOT NULL` and fails closed (`StorageUnavailable`).
+    let race_mac_c = ws_keys.compute_storage_mac(b"pg-race-c-sweep-vs-finalize");
+    let race_key_c = ws_keys.storage_object_key(&race_mac_c);
+    let race_mac_c_bytes = race_mac_c.as_bytes().to_vec();
+    {
+        let mut s1 = Client::connect(&runtime_dsn, NoTls).unwrap();
+        {
+            let mut tx = s1.transaction().unwrap();
+            bind_scope(&mut tx);
+            tx.execute(
+                "INSERT INTO drive_published_objects \
+                 (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
+                 VALUES ($1, $2, $3, $4, now() - interval '1 hour')",
+                &[
+                    &tenant_a.0,
+                    &ws_a.0,
+                    &race_mac_c_bytes.as_slice(),
+                    &race_key_c,
+                ],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let mut tx1 = s1.transaction().unwrap();
+        bind_scope(&mut tx1);
+        let marked: Vec<String> = tx1
+            .query(
+                "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert!(marked.contains(&race_key_c));
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let dsn_c = runtime_dsn.clone();
+        let mac_c = race_mac_c_bytes.clone();
+        let key_c = race_key_c.clone();
+        let t_c = tenant_a.0;
+        let w_c = ws_a.0;
+        let handle = std::thread::spawn(move || -> Result<(), BlobDenyReason> {
+            let mut s2 = Client::connect(&dsn_c, NoTls).unwrap();
+            let mut tx2 = s2.transaction().unwrap();
+            tx2.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+            tx2.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+            let t_s = t_c.to_string();
+            let w_s = w_c.to_string();
+            tx2.query_one(
+                "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                        pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                        pg_catalog.set_config('maktab.region', 'eu', true)",
+                &[&t_s, &w_s],
+            )
+            .unwrap();
+            ready_tx.send(()).unwrap();
+            let mac_slice = mac_c.as_slice();
+            tx2.execute(
+                "INSERT INTO drive_published_objects \
+                 (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
+                 VALUES ($1, $2, $3, $4, now()) \
+                 ON CONFLICT (tenant_id, workspace_id, storage_mac) DO NOTHING",
+                &[&t_c, &w_c, &mac_slice, &key_c],
+            )
+            .unwrap();
+            let pending_del: bool = tx2
+                .query_one(
+                    "SELECT pending_delete_at IS NOT NULL FROM drive_published_objects \
+                     WHERE tenant_id = $1 AND workspace_id = $2 AND storage_mac = $3 \
+                     FOR KEY SHARE",
+                    &[&t_c, &w_c, &mac_slice],
+                )
+                .unwrap()
+                .get(0);
+            if pending_del {
+                return Err(BlobDenyReason::StorageUnavailable);
+            }
+            tx2.commit().unwrap();
+            Ok(())
+        });
+
+        ready_rx.recv().unwrap();
+        wait_for_blocked_lock(&db_url);
+        tx1.commit().unwrap();
+        assert_eq!(
+            handle.join().unwrap(),
+            Err(BlobDenyReason::StorageUnavailable)
+        );
+    }
 
     // 3. Per-share revocation blocks share link while owner keeps access, and writes WORM ledger.
     authorizer

@@ -351,6 +351,7 @@ export class MockR2Bucket implements R2BucketBinding {
 
   async delete(key: string): Promise<void> {
     this.calls.push({ op: "delete", key });
+    if (this.failAll) throw new Error("bucket unavailable");
     this.objects.delete(key);
   }
 }

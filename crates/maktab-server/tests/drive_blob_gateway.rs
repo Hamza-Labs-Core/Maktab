@@ -276,7 +276,10 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("UNIQUE (tenant_id, prev_hash)"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_audit_immutable"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_published_objects"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("pending_delete_at"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("GRANT UPDATE (pending_delete_at)"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_sweep_orphaned_published_objects"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_confirm_published_object_deleted"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_prune_expired_nonces"));
     assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL
         .contains("GRANT SELECT, INSERT, DELETE ON drive_blob_nonces"));
@@ -806,7 +809,7 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         &CommitBlobRequest {
             decision_id: fin_decision,
             region: BlobRegion::Us,
-            storage_key: published_key,
+            storage_key: published_key.clone(),
             total_bytes: 1024,
             manifest_sha256: server_manifest_sha,
         },
@@ -906,7 +909,16 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
     );
     assert!(orphan_prep.allowed);
     let orphan_pub_key = orphan_prep.storage_key.unwrap();
-    // While pending finalize is still unexpired, GC MUST NOT sweep the orphan key.
+    // While pending finalize is still unexpired (and within ORPHAN_SWEEP_MIN_GRACE_SECS = 905 s),
+    // GC MUST NOT sweep the orphan key even when caller passes grace_secs = 0.
+    assert!(h
+        .authorizer
+        .sweep_orphaned_published_objects(&h.scope, 0, 100)
+        .unwrap()
+        .is_empty());
+
+    // Even after the 62s pending finalize TTL expires, < 905s grace floor still protects it.
+    h.clock.advance(120);
     assert!(h
         .authorizer
         .sweep_orphaned_published_objects(&h.scope, 0, 100)
@@ -916,17 +928,33 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
     h.clock.advance(16 * 60);
     let expired = h.store.expire_abandoned_parts(h.clock.now());
     assert_eq!(expired.len(), 2); // `up-abandoned` + uncommitted `up-orphan-pub`
-                                  // After expiry, GC sweeps ONLY the unreferenced `orphan_pub_key`, never live `published_key`.
+                                  // Stage 1: after >= 905 s grace, GC marks ONLY the unreferenced `orphan_pub_key`
+                                  // with `pending_delete_at` (never live `published_key`).
     let swept = h
         .authorizer
         .sweep_orphaned_published_objects(&h.scope, 60, 100)
         .unwrap();
-    assert_eq!(swept, vec![orphan_pub_key]);
+    assert_eq!(swept, vec![orphan_pub_key.clone()]);
+    // Already marked `pending_delete_at`, so an immediate repeat sweep returns empty.
     assert!(h
         .authorizer
         .sweep_orphaned_published_objects(&h.scope, 60, 100)
         .unwrap()
         .is_empty());
+    // Stage 2: live unmarked key cannot be confirmed deleted; marked orphan key deletes cleanly
+    // ONLY once confirmed after R2 DELETE succeeds, and a second confirm returns false.
+    assert!(!h
+        .authorizer
+        .confirm_published_object_deleted(&h.scope, &published_key)
+        .unwrap());
+    assert!(h
+        .authorizer
+        .confirm_published_object_deleted(&h.scope, &orphan_pub_key)
+        .unwrap());
+    assert!(!h
+        .authorizer
+        .confirm_published_object_deleted(&h.scope, &orphan_pub_key)
+        .unwrap());
 
     // 3. DR older DB restore: external WORM ledger survives restore -> reconcile + rotate epoch.
     let stale_grant = h

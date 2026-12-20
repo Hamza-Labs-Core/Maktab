@@ -10,11 +10,14 @@ import {
   BLOB_DIGEST_HEADER,
   BLOB_GRANT_HEADER,
   BLOB_PROOF_HEADER,
+  deleteOrphanedPublishedObject,
   handleBlobRequest,
 } from "../src/blob.ts";
 import {
   MAX_BLOB_CHUNK_BYTES,
+  MAX_GRANT_CLOCK_SKEW_SECS,
   MAX_STAGED_PARTS,
+  ORPHAN_SWEEP_MIN_GRACE_SECS,
   R2_MIN_MULTIPART_PART_BYTES,
   R2_STAGED_PARTS_PER_MULTIPART,
   computePartsManifestSha256,
@@ -721,9 +724,10 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     const completesBefore = ctx.bucket.multipartCompletes;
     const abortsBefore = ctx.bucket.multipartAborts;
     const expiredDenialsBefore = ctx.metrics.denialsByReason.expired_grant ?? 0;
-    // Simulate finalize taking longer than pendingFinalizeTtlSecs(1) while reading the staged part.
+    // Simulate clock approaching finalizeDeadline within MAX_GRANT_CLOCK_SKEW_SECS (3 s left < 5 s skew):
+    // Worker must abort BEFORE complete() even while strictly < finalizeDeadline.
     ctx.bucket.getHook = async () => {
-      ctx.clock.advance(pendingFinalizeTtlSecs(1) + 5);
+      ctx.clock.advance(pendingFinalizeTtlSecs(1) - (MAX_GRANT_CLOCK_SKEW_SECS - 2));
     };
     const expFinRes = await handleBlobRequest(
       new Request(finalizeUrl, {
@@ -743,5 +747,29 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     assert.equal(ctx.bucket.multipartAborts, abortsBefore + 1);
     assert.equal(ctx.metrics.denialsByReason.expired_grant, expiredDenialsBefore + 1);
     assert.equal(ctx.authorizer.row.objectVersion, "ver-9mib");
+
+    // 4. Verify minimum GC grace constant >= 900 s + clock skew and two-stage Worker R2 delete -> confirm:
+    //    if R2 DELETE fails, confirmDeleted MUST NOT be called; once R2 DELETE succeeds, confirm runs.
+    assert.ok(ORPHAN_SWEEP_MIN_GRACE_SECS >= 900 + MAX_GRANT_CLOCK_SKEW_SECS);
+    const orphanKey = `workspaces/ws-opaque-01/blobs/${"a".repeat(64)}`;
+    ctx.bucket.setObject(orphanKey, new Uint8Array([1, 2, 3, 4]));
+    let confirmedKeys: string[] = [];
+    ctx.bucket.failAll = true;
+    const failedDel = await deleteOrphanedPublishedObject(orphanKey, ctx.env, async (k) => {
+      confirmedKeys.push(k);
+      return true;
+    });
+    ctx.bucket.failAll = false;
+    assert.equal(failedDel, false);
+    assert.deepEqual(confirmedKeys, []);
+    assert.ok(ctx.bucket.objects.has(orphanKey));
+
+    const okDel = await deleteOrphanedPublishedObject(orphanKey, ctx.env, async (k) => {
+      confirmedKeys.push(k);
+      return true;
+    });
+    assert.equal(okDel, true);
+    assert.deepEqual(confirmedKeys, [orphanKey]);
+    assert.equal(ctx.bucket.objects.has(orphanKey), false);
   });
 });

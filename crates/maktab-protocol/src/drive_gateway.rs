@@ -49,6 +49,10 @@ pub const fn pending_finalize_ttl_secs(part_count: usize) -> u64 {
 pub const BLOB_GRANT_TTL_SECS: u64 = 30;
 /// Bounded clock skew tolerated for short-lived grants and proofs.
 pub const MAX_GRANT_CLOCK_SKEW_SECS: u64 = 5;
+/// Minimum grace period (seconds) before an unreferenced published object may be swept for GC
+/// (`PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS` = 905 s).
+pub const ORPHAN_SWEEP_MIN_GRACE_SECS: u64 =
+    PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS;
 /// Hard deadline for Worker -> Regional API `POST /internal/blob/authorize`.
 pub const AUTHORIZE_DEADLINE_MS: u64 = 2_000;
 /// Exact JOSE `typ` for signed blob grants.
@@ -972,6 +976,10 @@ mod tests {
         assert_eq!(
             pending_finalize_ttl_secs(MAX_STAGED_PARTS as usize),
             PENDING_FINALIZE_MAX_TTL_SECS
+        );
+        assert_eq!(
+            ORPHAN_SWEEP_MIN_GRACE_SECS,
+            PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS
         );
 
         for invalid in [

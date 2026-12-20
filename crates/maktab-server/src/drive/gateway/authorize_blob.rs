@@ -376,9 +376,11 @@ impl BlobAuthorizer {
         self.store.prune_expired_nonces(self.clock.now())
     }
 
-    /// Background GC sweep hook: returns published R2 object keys in `scope` older than
-    /// `grace_secs` that are referenced by neither a live authorization nor an unexpired
-    /// pending finalize (e.g. multipart uploads completed before a failed Phase-2 commit).
+    /// Stage-1 background GC sweep hook: marks published R2 object keys in `scope` older than
+    /// `max(grace_secs, ORPHAN_SWEEP_MIN_GRACE_SECS)` (`>= 905 s`) with `pending_delete_at`
+    /// when referenced by neither a live authorization nor an unexpired pending finalize,
+    /// returning the keys for the Worker to delete from R2. Rows are only deleted once
+    /// [`Self::confirm_published_object_deleted`] is called after R2 confirms deletion.
     pub fn sweep_orphaned_published_objects(
         &self,
         scope: &RlsScope,
@@ -386,9 +388,23 @@ impl BlobAuthorizer {
         limit: usize,
     ) -> Result<Vec<String>, BlobDenyReason> {
         let now = self.clock.now();
-        let older_than = maktab_protocol::auth::UnixTime(now.secs().saturating_sub(grace_secs));
+        let effective_grace =
+            grace_secs.max(maktab_protocol::drive_gateway::ORPHAN_SWEEP_MIN_GRACE_SECS);
+        let older_than =
+            maktab_protocol::auth::UnixTime(now.secs().saturating_sub(effective_grace));
         self.store
             .sweep_orphaned_published_objects(scope, older_than, now, limit)
+    }
+
+    /// Stage-2 background GC confirmation hook: deletes a `pending_delete_at`-marked
+    /// `drive_published_objects` row ONLY after the Worker confirms R2 `DELETE` succeeded.
+    pub fn confirm_published_object_deleted(
+        &self,
+        scope: &RlsScope,
+        storage_key: &str,
+    ) -> Result<bool, BlobDenyReason> {
+        self.store
+            .confirm_published_object_deleted(scope, storage_key, self.clock.now())
     }
 
     fn denied(

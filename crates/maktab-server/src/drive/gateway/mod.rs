@@ -35,7 +35,7 @@ use maktab_protocol::drive::{BlobId, BlobPurpose, StorageMac};
 use maktab_protocol::drive_gateway::{
     pending_finalize_ttl_secs, BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation,
     ByteInterval, R2CostCounters, RolloutMode, StagedPartRef, MAX_BLOB_OBJECT_BYTES,
-    MAX_STAGED_PARTS,
+    MAX_STAGED_PARTS, ORPHAN_SWEEP_MIN_GRACE_SECS,
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -451,8 +451,8 @@ pub trait DriveStore: Send + Sync {
     fn expire_abandoned_parts(&self, now: UnixTime) -> Vec<String>;
     /// Prune consumed nonces and bindings past `expires_at`.
     fn prune_expired_nonces(&self, now: UnixTime) -> usize;
-    /// Sweep orphaned published R2 keys older than `older_than` that are not referenced by any
-    /// live authorization or unexpired pending finalize (safe for content-derived keys).
+    /// Stage-1 GC sweep: mark orphaned published R2 keys older than `older_than` (clamped by
+    /// `ORPHAN_SWEEP_MIN_GRACE_SECS`) with `pending_delete_at` and return them for R2 deletion.
     fn sweep_orphaned_published_objects(
         &self,
         scope: &RlsScope,
@@ -460,6 +460,14 @@ pub trait DriveStore: Send + Sync {
         now: UnixTime,
         limit: usize,
     ) -> Result<Vec<String>, BlobDenyReason>;
+    /// Stage-2 GC confirmation: remove a `pending_delete_at`-marked published object row ONLY
+    /// after the Worker confirms the R2 DELETE succeeded.
+    fn confirm_published_object_deleted(
+        &self,
+        scope: &RlsScope,
+        storage_key: &str,
+        now: UnixTime,
+    ) -> Result<bool, BlobDenyReason>;
     fn record_grant_issued(&self);
     fn record_authorize_metric(
         &self,
@@ -481,6 +489,7 @@ type NonceKey = (&'static str, String);
 struct PublishedObjectRecord {
     storage_key: String,
     created_at: UnixTime,
+    pending_delete_at: Option<UnixTime>,
 }
 
 struct StoreState {
@@ -1098,17 +1107,25 @@ impl DriveStore for InMemoryDriveStore {
                 let finalize_expires_at = params
                     .now
                     .plus(pending_finalize_ttl_secs(requested_parts.len()));
-                state
-                    .published_objects
-                    .entry((
-                        binding.scope.tenant_id,
-                        binding.scope.workspace_id,
-                        published_storage_mac,
-                    ))
-                    .or_insert_with(|| PublishedObjectRecord {
-                        storage_key: published_key.clone(),
-                        created_at: params.now,
-                    });
+                let pub_key = (
+                    binding.scope.tenant_id,
+                    binding.scope.workspace_id,
+                    published_storage_mac,
+                );
+                if let Some(existing) = state.published_objects.get(&pub_key) {
+                    if existing.pending_delete_at.is_some() {
+                        return Err(BlobDenyReason::StorageUnavailable);
+                    }
+                } else {
+                    state.published_objects.insert(
+                        pub_key,
+                        PublishedObjectRecord {
+                            storage_key: published_key.clone(),
+                            created_at: params.now,
+                            pending_delete_at: None,
+                        },
+                    );
+                }
                 state.pending_finalizes.insert(
                     params.decision_id.to_owned(),
                     PendingFinalizeRecord {
@@ -1392,7 +1409,8 @@ impl DriveStore for InMemoryDriveStore {
         if scope.region != self.region.home_region() {
             return Err(BlobDenyReason::ResidencyViolation);
         }
-        let cutoff = older_than.secs().min(now.secs());
+        let min_cutoff = now.secs().saturating_sub(ORPHAN_SWEEP_MIN_GRACE_SECS);
+        let cutoff = older_than.secs().min(min_cutoff);
         let cap = limit.clamp(1, 1000);
         let mut state = self.lock();
         let mut live_macs: HashSet<StorageMac> = HashSet::new();
@@ -1412,26 +1430,74 @@ impl DriveStore for InMemoryDriveStore {
                 live_macs.insert(pending.storage_mac);
             }
         }
-        let mut to_remove: Vec<(PublishedObjectKey, u64)> = state
+        let mut candidates: Vec<(PublishedObjectKey, u64)> = state
             .published_objects
             .iter()
             .filter(|((t, w, mac), rec)| {
                 *t == scope.tenant_id
                     && *w == scope.workspace_id
                     && rec.created_at.secs() < cutoff
+                    && rec.pending_delete_at.is_none_or(|ts| ts.secs() < cutoff)
                     && !live_macs.contains(mac)
             })
             .map(|(k, rec)| (*k, rec.created_at.secs()))
             .collect();
-        to_remove.sort_by_key(|(_, ts)| *ts);
-        to_remove.truncate(cap);
-        let mut swept = Vec::with_capacity(to_remove.len());
-        for (key, _) in to_remove {
-            if let Some(rec) = state.published_objects.remove(&key) {
-                swept.push(rec.storage_key);
+        candidates.sort_by_key(|(_, ts)| *ts);
+        candidates.truncate(cap);
+        let mut marked = Vec::with_capacity(candidates.len());
+        for (key, _) in candidates {
+            if let Some(rec) = state.published_objects.get_mut(&key) {
+                rec.pending_delete_at = Some(now);
+                marked.push(rec.storage_key.clone());
             }
         }
-        Ok(swept)
+        Ok(marked)
+    }
+
+    fn confirm_published_object_deleted(
+        &self,
+        scope: &RlsScope,
+        storage_key: &str,
+        now: UnixTime,
+    ) -> Result<bool, BlobDenyReason> {
+        if scope.region != self.region.home_region() {
+            return Err(BlobDenyReason::ResidencyViolation);
+        }
+        let mut state = self.lock();
+        let mut live_macs: HashSet<StorageMac> = HashSet::new();
+        for doc in state.docs.values() {
+            if doc.tenant_id == scope.tenant_id && doc.workspace_id == scope.workspace_id {
+                live_macs.insert(doc.storage_mac);
+                if let Some(tile_mac) = doc.watermarked_tile_storage_mac {
+                    live_macs.insert(tile_mac);
+                }
+            }
+        }
+        for pending in state.pending_finalizes.values() {
+            if pending.scope.tenant_id == scope.tenant_id
+                && pending.scope.workspace_id == scope.workspace_id
+                && pending.expires_at.secs() >= now.secs()
+            {
+                live_macs.insert(pending.storage_mac);
+            }
+        }
+        let target_key = state
+            .published_objects
+            .iter()
+            .find(|((t, w, mac), rec)| {
+                *t == scope.tenant_id
+                    && *w == scope.workspace_id
+                    && rec.storage_key == storage_key
+                    && rec.pending_delete_at.is_some()
+                    && !live_macs.contains(mac)
+            })
+            .map(|(k, _)| *k);
+        if let Some(key) = target_key {
+            state.published_objects.remove(&key);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     fn record_grant_issued(&self) {

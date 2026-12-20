@@ -1068,20 +1068,56 @@ impl DriveStore for PgDriveStore {
                 let created_f64 = params.now.secs() as f64;
                 let blob_id_bytes = published_blob_id.as_bytes().as_slice();
                 let storage_mac_bytes = published_storage_mac.as_bytes().as_slice();
-                tx.execute(
-                    "INSERT INTO drive_published_objects \
-                     (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
-                     VALUES ($1, $2, $3, $4, to_timestamp($5::double precision)) \
-                     ON CONFLICT (tenant_id, workspace_id, storage_mac) DO NOTHING",
-                    &[
-                        &scope.tenant_id.0,
-                        &scope.workspace_id.0,
-                        &storage_mac_bytes,
-                        &published_key,
-                        &created_f64,
-                    ],
-                )
-                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+                // Coordinate with concurrent orphan GC sweeps/confirmations on the same
+                // content-derived `(tenant_id, workspace_id, storage_mac)`:
+                // 1. Insert the tracking row if absent (`ON CONFLICT DO NOTHING`).
+                // 2. Acquire `FOR KEY SHARE` so a concurrent sweep (`FOR UPDATE`) cannot mark
+                //    or delete it before our `drive_pending_finalizes` row commits.
+                // 3. If a concurrent `drive_confirm_published_object_deleted` deleted the row
+                //    between step 1 and step 2, 0 rows return -> re-insert and retry.
+                // 4. If `pending_delete_at IS NOT NULL`, an R2 DELETE is already in flight for
+                //    this content-derived key -> fail closed with retryable `StorageUnavailable`.
+                let mut locked_published = false;
+                for _ in 0..4 {
+                    tx.execute(
+                        "INSERT INTO drive_published_objects \
+                         (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
+                         VALUES ($1, $2, $3, $4, to_timestamp($5::double precision)) \
+                         ON CONFLICT (tenant_id, workspace_id, storage_mac) DO NOTHING",
+                        &[
+                            &scope.tenant_id.0,
+                            &scope.workspace_id.0,
+                            &storage_mac_bytes,
+                            &published_key,
+                            &created_f64,
+                        ],
+                    )
+                    .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+                    if let Some(pub_row) = tx
+                        .query_opt(
+                            "SELECT pending_delete_at IS NOT NULL \
+                             FROM drive_published_objects \
+                             WHERE tenant_id = $1 AND workspace_id = $2 AND storage_mac = $3 \
+                             FOR KEY SHARE",
+                            &[
+                                &scope.tenant_id.0,
+                                &scope.workspace_id.0,
+                                &storage_mac_bytes,
+                            ],
+                        )
+                        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+                    {
+                        let pending_delete: bool = pub_row.get(0);
+                        if pending_delete {
+                            return Err(BlobDenyReason::StorageUnavailable);
+                        }
+                        locked_published = true;
+                        break;
+                    }
+                }
+                if !locked_published {
+                    return Err(BlobDenyReason::StorageUnavailable);
+                }
                 tx.execute(
                     "INSERT INTO drive_pending_finalizes \
                      (decision_id, region, tenant_id, workspace_id, doc_id, subject_id, actor_id, \
@@ -1494,6 +1530,29 @@ impl DriveStore for PgDriveStore {
         tx.commit()
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
         Ok(rows.into_iter().map(|r| r.get(0)).collect())
+    }
+
+    fn confirm_published_object_deleted(
+        &self,
+        scope: &RlsScope,
+        storage_key: &str,
+        _now: UnixTime,
+    ) -> Result<bool, BlobDenyReason> {
+        if scope.region != self.region.home_region() {
+            return Err(BlobDenyReason::ResidencyViolation);
+        }
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let deleted: bool = tx
+            .query_one(
+                "SELECT drive_confirm_published_object_deleted($1)",
+                &[&storage_key],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+            .get(0);
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(deleted)
     }
 
     fn record_grant_issued(&self) {
