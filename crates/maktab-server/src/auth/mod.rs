@@ -1,7 +1,9 @@
-//! Hamza Labs OIDC relying party, login transactions, CSRF and regional web sessions.
+//! Hamza Labs OIDC relying party, login transactions, CSRF and regional web sessions, plus
+//! S04-02 native (desktop/mobile) PKCE, DPoP-bound regional tokens and device revocation.
 
 pub mod csrf;
 pub mod discovery;
+pub mod native;
 pub mod oidc;
 pub mod session;
 pub mod store;

@@ -209,10 +209,14 @@ pub enum KeyPurpose {
     SocketTicket,
     VerifierBox,
     UpstreamBox,
+    NativeState,
+    RefreshHandle,
+    DpopNonce,
+    DeviceCodeBox,
 }
 
 impl KeyPurpose {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::LoginState,
         Self::BrowserBinding,
         Self::SessionHandle,
@@ -222,6 +226,10 @@ impl KeyPurpose {
         Self::SocketTicket,
         Self::VerifierBox,
         Self::UpstreamBox,
+        Self::NativeState,
+        Self::RefreshHandle,
+        Self::DpopNonce,
+        Self::DeviceCodeBox,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -235,12 +243,19 @@ impl KeyPurpose {
             Self::SocketTicket => "maktab.auth.ws_ticket.v1",
             Self::VerifierBox => "maktab.auth.verifier_box.v1",
             Self::UpstreamBox => "maktab.auth.upstream_box.v1",
+            Self::NativeState => "maktab.auth.native_state.v1",
+            Self::RefreshHandle => "maktab.auth.refresh_mac.v1",
+            Self::DpopNonce => "maktab.auth.dpop_nonce.v1",
+            Self::DeviceCodeBox => "maktab.auth.device_code_box.v1",
         }
     }
 
     /// Purposes used for AES-256-GCM sealing rather than HMAC handles.
     pub const fn is_aead(self) -> bool {
-        matches!(self, Self::VerifierBox | Self::UpstreamBox)
+        matches!(
+            self,
+            Self::VerifierBox | Self::UpstreamBox | Self::DeviceCodeBox
+        )
     }
 
     const fn index(self) -> usize {
@@ -254,6 +269,10 @@ impl KeyPurpose {
             Self::SocketTicket => 6,
             Self::VerifierBox => 7,
             Self::UpstreamBox => 8,
+            Self::NativeState => 9,
+            Self::RefreshHandle => 10,
+            Self::DpopNonce => 11,
+            Self::DeviceCodeBox => 12,
         }
     }
 }
