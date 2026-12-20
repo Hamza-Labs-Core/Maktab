@@ -522,11 +522,14 @@ for (const engine of [chromium, firefox, webkit]) {
 
     // TEMP probes: where one edit's round trip spends its time inside the page.
     await page.evaluate(() => {
-      const probe = { input: 0, post: [] as number[], reply: [] as number[], rev: 0, longtask: 0, longest: 0 };
+      const probe = { input: 0, post: [] as number[], reply: [] as number[], rev: 0, longtask: 0, longest: 0,
+        postAbs: [] as number[], replyAbs: [] as { at: number; bitmap: boolean }[] };
+      const abs = () => performance.timeOrigin + performance.now();
       Object.assign(window, { probe });
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (...args: unknown[]) {
         probe.post.push(performance.now());
+        probe.postAbs.push(abs());
         return (post as (...a: unknown[]) => void).apply(this, args);
       };
       const slot = Object.getOwnPropertyDescriptor(Worker.prototype, "onmessage")!;
@@ -536,6 +539,7 @@ for (const engine of [chromium, firefox, webkit]) {
         set(fn) {
           slot.set!.call(this, fn && function (this: Worker, ev: MessageEvent) {
             probe.reply.push(performance.now());
+            probe.replyAbs.push({ at: abs(), bitmap: ev.data?.payload instanceof ImageBitmap });
             return fn.call(this, ev);
           });
         },
@@ -564,7 +568,9 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(engineWorker, "engine worker");
     await engineWorker.evaluate(() => {
       const g = self as unknown as Record<string, any>;
-      const p = { n: 0, queued: 0, handler: 0, paint: 0, post: 0, worst: 0, first: [] as number[], last: [] as number[] };
+      const p = { n: 0, queued: 0, handler: 0, paint: 0, post: 0, worst: 0, first: [] as number[], last: [] as number[],
+        since: performance.timeOrigin + performance.now(), recv: [] as number[], sent: [] as { at: number; bitmap: boolean }[] };
+      const abs = () => performance.timeOrigin + performance.now();
       g.workerProbe = p;
       const time = (target: any, key: string, bucket: "paint" | "post") => {
         const original = target[key];
@@ -577,8 +583,14 @@ for (const engine of [chromium, firefox, webkit]) {
       time(OffscreenCanvas.prototype, "transferToImageBitmap", "paint");
       time(OffscreenCanvas.prototype, "getContext", "paint");
       time(g, "postMessage", "post");
+      const send = g.postMessage;
+      g.postMessage = function (this: unknown, message: any, ...rest: unknown[]) {
+        p.sent.push({ at: abs(), bitmap: message?.payload instanceof ImageBitmap });
+        return send.call(this, message, ...rest);
+      };
       const handler = g.onmessage;
       g.onmessage = function (this: unknown, ev: MessageEvent) {
+        p.recv.push(abs());
         const t = performance.now();
         p.queued += Math.max(0, t - ev.timeStamp);
         try { return handler.call(this, ev); } finally {
@@ -596,6 +608,24 @@ for (const engine of [chromium, firefox, webkit]) {
     {
       const w = await engineWorker.evaluate(() => (self as unknown as Record<string, any>).workerProbe);
       const r = (x: number) => Math.round(x);
+      // Cross-context transit on one clock: page post -> worker receive, worker post -> page receive.
+      const pg = await page.evaluate(() => {
+        const p = (window as unknown as { probe: { postAbs: number[]; replyAbs: { at: number; bitmap: boolean }[] } }).probe;
+        return { postAbs: p.postAbs, replyAbs: p.replyAbs, visibility: document.visibilityState, focus: document.hasFocus() };
+      });
+      const posts = pg.postAbs.filter(t => t >= w.since);
+      const replies = pg.replyAbs.filter(x => x.at >= w.sent[0]?.at);
+      const med = (xs: number[]) => xs.length ? Math.round([...xs].sort((a, b) => a - b)[xs.length >> 1]) : NaN;
+      const toWorker = w.recv.slice(0, posts.length).map((t: number, i: number) => t - posts[i]);
+      const back = { bitmap: [] as number[], other: [] as number[] };
+      w.sent.slice(0, replies.length).forEach((x: { at: number; bitmap: boolean }, i: number) => {
+        back[x.bitmap ? "bitmap" : "other"].push(replies[i].at - x.at);
+      });
+      const sum = (xs: number[]) => Math.round(xs.reduce((a, b) => a + b, 0));
+      console.error("[timing] " + name + " transit: page->worker " + toWorker.length + " msgs sum " + sum(toWorker)
+        + " ms median " + med(toWorker) + "; worker->page bitmap " + back.bitmap.length + " msgs sum " + sum(back.bitmap)
+        + " ms median " + med(back.bitmap) + ", other " + back.other.length + " msgs sum " + sum(back.other)
+        + " ms median " + med(back.other) + "; visibility " + pg.visibility + ", focus " + pg.focus);
       console.error("[timing] " + name + " in worker over " + w.n + " messages: queued " + r(w.queued)
         + " ms, handler " + r(w.handler) + " ms (paint " + r(w.paint) + ", post " + r(w.post)
         + ", wasm and copies " + r(w.handler - w.paint - w.post) + "), slowest " + r(w.worst)
