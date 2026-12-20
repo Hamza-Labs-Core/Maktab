@@ -10,7 +10,7 @@ workspace = true
 # Exactly one engine feature is selected per wasm32 worker build. Unions are rejected
 # at compile time, so no worker can carry a sibling engine.
 [features]
-nosos = []
+nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text"]
 wathaeq = []
 jadawel = []
 rosoom = []
@@ -18,6 +18,11 @@ shara2e7 = []
 
 [dependencies]
 brotli-decompressor = "5"
+# The Nosos engine, without its bundled fonts: faces come from verified packs only.
+# The revision is the one the Base pack fonts are fetched at.
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "229abceffacce06389451bd773f9b46de0964c91", default-features = false, optional = true }
+nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "229abceffacce06389451bd773f9b46de0964c91", default-features = false, optional = true }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "229abceffacce06389451bd773f9b46de0964c91", default-features = false, optional = true }
 maktab-protocol.workspace = true
 maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }

@@ -174,6 +174,13 @@ fn worker_code(name: &str, value: &str, pack_verify: bool) -> bool {
             "worker_error" | "message_error" | "bootstrap" | "decode" | "watchdog" | "transfer"
         ),
         "outcome" => matches!(value, "evicted" | "diverged" | "stopped"),
+        // S01-03 text events (`nosos.open`, `nosos.layout`, `nosos.export`, `ime.commit`
+        // and `ime.conflict`) name the paragraph direction and the kind of operation.
+        "direction" => matches!(value, "rtl" | "ltr"),
+        "op_kind" => matches!(
+            value,
+            "open" | "new" | "layout" | "export" | "replace" | "merge" | "undo" | "redo"
+        ),
         // Only the public release manifest digest, which is the same for every visitor,
         // and only on the event that reports a pack check. Anywhere else a 64-digit
         // value could be a document or key digest.

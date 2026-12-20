@@ -1,0 +1,759 @@
+//! The Nosos engine behind the worker session (`S01-03`).
+//!
+//! Built only with the `nosos` feature. The engine links no font, so these tests
+//! install the real Base pack faces: CI points `MAKTAB_BASE_FONTS_DIR` at the pinned
+//! `nosos-text` fonts. Every document here is synthetic and built in the test.
+#![cfg(all(feature = "nosos", not(target_arch = "wasm32")))]
+
+mod support;
+
+use maktab_protocol::web::frame::{Command, Op, Point, TextEdit, Viewport, Window};
+use maktab_protocol::web::pack::{FaceFamily, PackId};
+use maktab_protocol::web::patch::{PatchStatus, Role};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use maktab_wasm::dispatch::EngineSession;
+use maktab_wasm::fonts::FontStore;
+use maktab_wasm::limits::Limits;
+use maktab_wasm::nosos::NososAdapter;
+use std::path::Path;
+use support::{face, pack};
+
+const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
+/// "Muhammadun ABC 123" with Arabic-Indic digits and an emoji, as the story types it.
+const MIXED: &str =
+    "\u{645}\u{64F}\u{62D}\u{64E}\u{645}\u{651}\u{64E}\u{62F}\u{64C} ABC \u{661}\u{662}3 \u{1F600}";
+
+fn clock() -> u64 {
+    0
+}
+
+/// The real Base pack faces, installed the way the worker installs a pack.
+fn fonts() -> FontStore {
+    let dir = std::env::var_os("MAKTAB_BASE_FONTS_DIR")
+        .expect("set MAKTAB_BASE_FONTS_DIR to the pinned nosos-text fonts");
+    let read = |name: &str| {
+        std::fs::read(Path::new(&dir).join(name)).unwrap_or_else(|_| panic!("missing {name}"))
+    };
+    let built = pack(
+        PackId::Base,
+        1,
+        &[
+            face(FaceFamily::Carlito, read("Carlito-Regular.ttf")),
+            face(FaceFamily::NotoNaskhArabic, read("NotoNaskhArabic.ttf")),
+        ],
+    );
+    let mut store = FontStore::new();
+    store.install(&built.key, &built.compressed).unwrap();
+    store
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (!(crc & 1)).wrapping_add(1));
+        }
+    }
+    !crc
+}
+
+/// A ZIP archive of stored entries. `claim` overrides the size the directory declares
+/// for an entry, to build an archive that lies about how far it expands.
+fn zip_with(entries: &[(&str, &[u8])], claim: Option<u32>) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut directory = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let size = data.len() as u32;
+        let declared = claim.unwrap_or(size);
+        let crc = crc32(data);
+        let fields = |out: &mut Vec<u8>| {
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // stored
+            out.extend_from_slice(&0u32.to_le_bytes()); // time and date
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&declared.to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        };
+        out.extend_from_slice(b"PK\x03\x04");
+        fields(&mut out);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+
+        directory.extend_from_slice(b"PK\x01\x02");
+        directory.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        fields(&mut directory);
+        directory.extend_from_slice(&0u16.to_le_bytes()); // comment
+        directory.extend_from_slice(&0u16.to_le_bytes()); // disk
+        directory.extend_from_slice(&0u16.to_le_bytes()); // internal attributes
+        directory.extend_from_slice(&0u32.to_le_bytes()); // external attributes
+        directory.extend_from_slice(&offset.to_le_bytes());
+        directory.extend_from_slice(name.as_bytes());
+    }
+    let start = out.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&directory);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&[0; 4]); // disk numbers
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&(directory.len() as u32).to_le_bytes());
+    out.extend_from_slice(&start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment
+    out
+}
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+/// A DOCX package around the given body XML.
+fn docx(body: &str) -> Vec<u8> {
+    docx_with(body, &[])
+}
+
+/// A DOCX package around the given body XML, with further parts.
+fn docx_with(body: &str, extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let document = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:document xmlns:w=\"{W}\"><w:body>{body}</w:body></w:document>"
+    );
+    let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+        <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+        <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+        <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+        </Types>";
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+        <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\
+        </Relationships>";
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+    ];
+    entries.extend_from_slice(extra);
+    zip_with(&entries, None)
+}
+
+/// A PNG that declares its size and carries no usable pixels. A reader that checks
+/// the size first never decodes it.
+fn png_declaring(width: u32, height: u32) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc32(&body).to_be_bytes());
+    }
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    // Eight bits, truecolour, no interlace.
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    chunk(
+        &mut out,
+        b"IDAT",
+        &[0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01],
+    );
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// One paragraph of text and one inline picture wider than the renderer decodes.
+fn oversized_picture() -> Vec<u8> {
+    let drawing = "<w:p><w:r><w:drawing>\
+        <wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">\
+        <wp:extent cx=\"914400\" cy=\"914400\"/>\
+        <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+        <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+        <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+        <pic:blipFill><a:blip r:embed=\"rId5\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"/></pic:blipFill>\
+        </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>";
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+        <Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image1.png\"/>\
+        </Relationships>";
+    docx_with(
+        &format!("{}{drawing}", paragraph("Text above a picture", false)),
+        &[
+            ("word/_rels/document.xml.rels", rels.as_bytes()),
+            ("word/media/image1.png", png_declaring(4097, 1).as_slice()),
+        ],
+    )
+}
+
+fn paragraph(text: &str, rtl: bool) -> String {
+    let (ppr, rpr) = if rtl {
+        ("<w:pPr><w:bidi/></w:pPr>", "<w:rPr><w:rtl/></w:rPr>")
+    } else {
+        ("", "")
+    };
+    format!("<w:p>{ppr}<w:r>{rpr}<w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
+}
+
+/// Two pages: an Arabic paragraph, a Latin one, then enough lines to pass one page.
+fn two_pages() -> Vec<u8> {
+    let mut body = paragraph(MIXED, true);
+    body.push_str(&paragraph("Second paragraph in English.", false));
+    for index in 0..70 {
+        body.push_str(&paragraph(&format!("Line {index}"), false));
+    }
+    docx(&body)
+}
+
+fn opened(bytes: &[u8]) -> (NososAdapter, FontStore) {
+    let mut adapter = NososAdapter::new(clock);
+    adapter.open(LocalFormat::Docx, bytes).unwrap();
+    (adapter, fonts())
+}
+
+fn replace(id: u8, block: u32, start: u32, end: u32, text: &str) -> Op {
+    Op {
+        id: [id; 16],
+        command: Command::Text(TextEdit {
+            block,
+            start,
+            end,
+            text: text.to_owned(),
+        }),
+    }
+}
+
+fn view(y: i32, scale: u32) -> Viewport {
+    Viewport {
+        x: 0,
+        y,
+        w: 400,
+        h: 300,
+        scale: scale * Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    }
+}
+
+fn all(count: u32) -> Window {
+    Window {
+        start: 0,
+        len: count,
+    }
+}
+
+#[test]
+fn a_two_page_docx_opens_editable_with_paragraph_semantics_in_reading_order() {
+    let bytes = two_pages();
+    let mut adapter = NososAdapter::new(clock);
+    let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
+    assert_eq!(meta.format, LocalFormat::Docx);
+    assert_eq!(meta.blocks, 72);
+    assert!(meta.editable);
+    assert_eq!(Some(meta.fingerprint), adapter.fingerprint());
+    let fonts = fonts();
+    assert!(adapter.page_count(&fonts).unwrap() >= 2);
+
+    let patch = adapter.describe(all(256), &fonts).unwrap();
+    assert_eq!(patch.status, PatchStatus::Complete);
+    assert_eq!(patch.upserts.len(), 72);
+    assert_eq!(patch.upserts[0].text, MIXED);
+    assert!(patch.upserts[0].rtl);
+    assert_eq!(patch.upserts[0].role, Role::Paragraph);
+    assert_eq!(patch.upserts[1].text, "Second paragraph in English.");
+    assert!(!patch.upserts[1].rtl);
+    let ids: Vec<u64> = patch.upserts.iter().map(|node| node.id).collect();
+    assert_eq!(ids, (0..72).collect::<Vec<u64>>());
+
+    // A bounded window says that more follows.
+    let first = adapter
+        .describe(Window { start: 0, len: 10 }, &fonts)
+        .unwrap();
+    assert_eq!(first.upserts.len(), 10);
+    assert_eq!(first.status, PatchStatus::Partial);
+    let tail = adapter
+        .describe(Window { start: 70, len: 10 }, &fonts)
+        .unwrap();
+    assert_eq!(tail.upserts.len(), 2);
+    assert_eq!(tail.status, PatchStatus::Complete);
+}
+
+#[test]
+fn pages_are_rasterized_at_both_pixel_ratios_with_ink_from_the_installed_faces() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    for scale in [1, 2] {
+        let surface = adapter.paint(view(0, scale), &limits, &fonts).unwrap();
+        assert_eq!((surface.w, surface.h, surface.stride), (400, 300, 1600));
+        assert_eq!(surface.data.len(), 400 * 300 * 4);
+        assert!(!surface.partial);
+        let pixels: Vec<[u8; 4]> = surface
+            .data
+            .chunks_exact(4)
+            .map(|px| [px[0], px[1], px[2], px[3]])
+            .collect();
+        // Opaque everywhere, white paper, and dark glyph ink somewhere on it.
+        assert!(pixels.iter().all(|px| px[3] == 255));
+        assert!(pixels.contains(&[255, 255, 255, 255]));
+        assert!(pixels
+            .iter()
+            .any(|px| px[0] < 96 && px[1] < 96 && px[2] < 96));
+    }
+    // The same request paints the same pixels.
+    let again = adapter.paint(view(0, 1), &limits, &fonts).unwrap();
+    assert_eq!(again, adapter.paint(view(0, 1), &limits, &fonts).unwrap());
+    // Between two pages the workspace shows, and the second page follows it.
+    let tall = Viewport {
+        x: 0,
+        y: 1000,
+        w: 200,
+        h: 400,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    };
+    let seam = adapter.paint(tall, &limits, &fonts).unwrap();
+    let seam: Vec<&[u8]> = seam.data.chunks_exact(4).collect();
+    assert!(seam.contains(&&[229u8, 231, 235, 255][..]));
+    assert!(seam.contains(&&[255u8, 255, 255, 255][..]));
+    // An empty or oversized surface is refused before anything is allocated.
+    let empty = Viewport { w: 0, ..view(0, 1) };
+    assert_eq!(
+        adapter.paint(empty, &limits, &fonts).err(),
+        Some(WebErrorCode::Limit)
+    );
+    let huge = Viewport {
+        w: 4096,
+        h: 4096,
+        ..view(0, 1)
+    };
+    assert_eq!(
+        adapter.paint(huge, &limits, &fonts).err(),
+        Some(WebErrorCode::Limit)
+    );
+}
+
+#[test]
+fn a_hit_lands_on_a_grapheme_stop_of_a_body_paragraph() {
+    let (adapter, fonts) = opened(&two_pages());
+    let text = adapter.paragraph_text(0).unwrap();
+    let english = adapter.paragraph_text(1).unwrap();
+    // Sweep across the first line. Every caret is a legal stop of a body paragraph.
+    let mut bytes = std::collections::BTreeSet::new();
+    for x in (0..816).step_by(4) {
+        let hit = adapter.hit(Point { x, y: 80 }, &fonts).unwrap();
+        assert_eq!(hit.anchor, hit.focus);
+        let byte = hit.focus.byte as usize;
+        match hit.focus.block {
+            0 => {
+                assert!(text.is_char_boundary(byte));
+                // Never between a letter and its marks: bytes 2, 6, 10, 12 and 16.
+                assert!(
+                    ![2, 6, 10, 12, 16].contains(&byte),
+                    "split a cluster at {byte}"
+                );
+                bytes.insert(byte);
+            }
+            1 => assert!(english.is_char_boundary(byte)),
+            block => panic!("the first line belongs to no later block, got {block}"),
+        }
+    }
+    // The sweep crossed the Arabic word, the Latin letters and the digits.
+    assert!(bytes.len() > 4, "{bytes:?}");
+    // Far below the last line of the last page still resolves to body text.
+    let last = adapter
+        .hit(
+            Point {
+                x: 100,
+                y: 1_000_000,
+            },
+            &fonts,
+        )
+        .unwrap();
+    assert!(last.focus.block >= 1);
+}
+
+#[test]
+fn one_operation_is_one_edit_one_undo_step_and_one_cluster() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let before = adapter.fingerprint().unwrap();
+    let english = adapter.paragraph_text(1).unwrap();
+
+    // Replace a word in the English paragraph.
+    let patch = adapter
+        .apply(&replace(1, 1, 0, 6, "Edited"), &fonts)
+        .unwrap();
+    assert_eq!(patch.status, PatchStatus::Complete);
+    assert_eq!(patch.focus, Some(1));
+    assert_eq!(patch.upserts.len(), 1);
+    assert_eq!(patch.upserts[0].text, "Edited paragraph in English.");
+    assert_eq!(Some(patch.fingerprint), adapter.fingerprint());
+    assert_ne!(patch.fingerprint, before);
+
+    // A kasra goes in as a replacement of its whole cluster: the letter is kept.
+    let arabic = adapter.paragraph_text(0).unwrap();
+    // The last letter of the word, dal with its tanwin, is bytes 14..18.
+    let cluster = &arabic[14..18];
+    let with_kasra = format!("{cluster}\u{650}");
+    adapter
+        .apply(&replace(2, 0, 14, 18, &with_kasra), &fonts)
+        .unwrap();
+    let marked = adapter.paragraph_text(0).unwrap();
+    assert_eq!(&marked[..14], &arabic[..14]);
+    assert!(marked[14..].starts_with(&with_kasra));
+    assert_eq!(marked.len(), arabic.len() + 2);
+
+    // One undo per operation, in reverse order, back to the opened state.
+    assert!(adapter.undo());
+    assert_eq!(adapter.paragraph_text(0).unwrap(), arabic);
+    assert_eq!(
+        adapter.paragraph_text(1).unwrap(),
+        "Edited paragraph in English."
+    );
+    assert!(adapter.undo());
+    assert_eq!(adapter.paragraph_text(1).unwrap(), english);
+    assert_eq!(adapter.fingerprint(), Some(before));
+    assert!(!adapter.undo());
+    assert!(adapter.redo());
+    assert_eq!(
+        adapter.paragraph_text(1).unwrap(),
+        "Edited paragraph in English."
+    );
+}
+
+#[test]
+fn a_line_ending_splits_the_paragraph_and_the_patch_says_later_blocks_moved() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let patch = adapter
+        .apply(&replace(1, 1, 6, 6, " one\r\ntwo"), &fonts)
+        .unwrap();
+    assert_eq!(adapter.block_count(), 73);
+    assert_eq!(patch.status, PatchStatus::Partial);
+    assert_eq!(patch.focus, Some(2));
+    let texts: Vec<&str> = patch
+        .upserts
+        .iter()
+        .map(|node| node.text.as_str())
+        .collect();
+    assert_eq!(texts, ["Second one", "two paragraph in English."]);
+    assert_eq!(adapter.paragraph_text(3).unwrap(), "Line 0");
+    // The split is one step.
+    assert!(adapter.undo());
+    assert_eq!(adapter.block_count(), 72);
+}
+
+#[test]
+fn offsets_inside_a_cluster_and_stale_targets_are_refused_without_a_change() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let before = adapter.fingerprint().unwrap();
+    let refused = |adapter: &mut NososAdapter, op: Op| adapter.apply(&op, &fonts).err();
+    // Between a letter and its vowel mark, at either end of the range.
+    assert_eq!(
+        refused(&mut adapter, replace(1, 0, 2, 2, "x")),
+        Some(WebErrorCode::Conflict)
+    );
+    assert_eq!(
+        refused(&mut adapter, replace(2, 0, 0, 2, "")),
+        Some(WebErrorCode::Conflict)
+    );
+    // Inside a character, backward, past the end and in a block that is not there.
+    for (block, start, end) in [(0, 1, 1), (0, 8, 4), (1, 0, 10_000), (500, 0, 0)] {
+        assert_eq!(
+            refused(&mut adapter, replace(3, block, start, end, "x")),
+            Some(WebErrorCode::Conflict)
+        );
+    }
+    // Controls a paragraph cannot carry, and more text than one edit may insert.
+    for text in ["a\u{0}b", "a\u{C}b", "a\u{1B}b", "a\u{FFFF}b"] {
+        assert_eq!(
+            refused(&mut adapter, replace(4, 1, 0, 0, text)),
+            Some(WebErrorCode::Conflict)
+        );
+    }
+    let oversized = "a".repeat(128 * 1024 + 1);
+    assert_eq!(
+        refused(&mut adapter, replace(5, 1, 0, 0, &oversized)),
+        Some(WebErrorCode::Limit)
+    );
+    assert_eq!(adapter.fingerprint(), Some(before));
+    assert!(!adapter.undo());
+}
+
+#[test]
+fn pasted_markup_stays_inert_text_through_save_and_reopen() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let markup = "<w:t>&amp;</w:t><script>alert(1)</script> ]]> \"q\"";
+    adapter.apply(&replace(1, 1, 0, 0, markup), &fonts).unwrap();
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    let mut reopened = NososAdapter::new(clock);
+    let meta = reopened.open(LocalFormat::Docx, &saved).unwrap();
+    assert!(meta.editable);
+    assert_eq!(meta.blocks, 72);
+    assert_eq!(
+        reopened.paragraph_text(1).unwrap(),
+        format!("{markup}Second paragraph in English.")
+    );
+    assert_eq!(reopened.paragraph_text(0).unwrap(), MIXED);
+    for block in 0..72 {
+        assert_eq!(
+            reopened.paragraph_text(block),
+            adapter.paragraph_text(block)
+        );
+    }
+}
+
+#[test]
+fn an_untouched_file_exports_its_original_bytes_and_other_formats_are_refused() {
+    let bytes = two_pages();
+    let (mut adapter, fonts) = opened(&bytes);
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    // A conversion is never a silent save.
+    for format in [LocalFormat::Odt, LocalFormat::PlainText, LocalFormat::Pdf] {
+        assert_eq!(adapter.export(format), Err(WebErrorCode::UnsafeExport));
+    }
+    // An edit taken back leaves the file untouched again.
+    adapter.apply(&replace(1, 1, 0, 0, "x"), &fonts).unwrap();
+    assert_ne!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    assert!(adapter.undo());
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+}
+
+#[test]
+fn tracked_changes_open_in_reading_mode_and_are_never_flattened() {
+    let body = format!(
+        "{}<w:p><w:r><w:t>kept </w:t></w:r>\
+         <w:ins w:id=\"1\" w:author=\"a\" w:date=\"2026-01-01T00:00:00Z\"><w:r><w:t>inserted</w:t></w:r></w:ins>\
+         <w:del w:id=\"2\" w:author=\"a\" w:date=\"2026-01-01T00:00:00Z\"><w:r><w:delText>deleted</w:delText></w:r></w:del>\
+         </w:p>",
+        paragraph("First", false)
+    );
+    let bytes = docx(&body);
+    let mut adapter = NososAdapter::new(clock);
+    let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
+    assert!(!meta.editable);
+    let fonts = fonts();
+    let before = adapter.fingerprint();
+    assert_eq!(
+        adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).err(),
+        Some(WebErrorCode::Unsupported)
+    );
+    assert_eq!(adapter.fingerprint(), before);
+    // It still reads and paints, and it says that it is read only.
+    let patch = adapter.describe(all(256), &fonts).unwrap();
+    assert_eq!(patch.status, PatchStatus::ReadOnly);
+    assert_eq!(patch.upserts[0].text, "First");
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    assert!(adapter.paint(view(0, 1), &limits, &fonts).is_ok());
+    // The only export is the file as it came.
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+}
+
+#[test]
+fn a_floating_picture_and_a_table_are_not_edited_as_body_text() {
+    // A table: its cells are described as cells and refuse a body edit.
+    let table = "<w:tbl><w:tr>\
+        <w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc>\
+        <w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc>\
+        </w:tr></w:tbl>";
+    let bytes = docx(&format!(
+        "{}{table}{}",
+        paragraph("Before", false),
+        paragraph("After", false)
+    ));
+    let (mut adapter, fonts) = opened(&bytes);
+    let patch = adapter.describe(all(256), &fonts).unwrap();
+    let cells: Vec<&str> = patch
+        .upserts
+        .iter()
+        .filter(|node| node.role == Role::Cell)
+        .map(|node| node.text.as_str())
+        .collect();
+    assert_eq!(cells, ["A1", "B1"]);
+    let table_block = (0..adapter.block_count() as u32)
+        .find(|block| adapter.paragraph_text(*block).is_none())
+        .expect("the table is a block");
+    assert_eq!(
+        adapter
+            .apply(&replace(1, table_block, 0, 0, "x"), &fonts)
+            .err(),
+        Some(WebErrorCode::Unsupported)
+    );
+
+    // A floating picture has no body offset: the document is read only.
+    let anchored = "<w:p><w:r><w:drawing>\
+        <wp:anchor xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">\
+        <wp:extent cx=\"914400\" cy=\"914400\"/>\
+        <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+        <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+        <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+        <pic:blipFill><a:blip r:embed=\"rId9\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"/></pic:blipFill>\
+        </pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>";
+    let bytes = docx(&format!("{}{anchored}", paragraph("Text", false)));
+    let mut adapter = NososAdapter::new(clock);
+    match adapter.open(LocalFormat::Docx, &bytes) {
+        // Either the picture is read and the document is read only, or it is refused.
+        Ok(meta) => {
+            if !meta.editable {
+                assert_eq!(
+                    adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).err(),
+                    Some(WebErrorCode::Unsupported)
+                );
+            }
+            assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+        }
+        Err(code) => assert!(matches!(
+            code,
+            WebErrorCode::Unsupported | WebErrorCode::Limit
+        )),
+    }
+}
+
+#[test]
+fn hostile_packages_are_controlled_errors() {
+    let mut adapter = NososAdapter::new(clock);
+    let refused = |adapter: &mut NososAdapter, bytes: &[u8]| {
+        let code = adapter.open(LocalFormat::Docx, bytes).err();
+        // Nothing stays open after a refusal.
+        assert_eq!(adapter.fingerprint(), None);
+        assert_eq!(adapter.block_count(), 0);
+        code
+    };
+    // Not a package, an empty one, and one without a document part.
+    for bytes in [
+        &b"PK\x03\x04 not a zip"[..],
+        &[][..],
+        &zip_with(&[("word/other.xml", b"<a/>".as_slice())], None)[..],
+    ] {
+        assert_eq!(
+            refused(&mut adapter, bytes),
+            Some(WebErrorCode::Unsupported)
+        );
+    }
+    // An entry that declares a gigabyte for a few stored bytes.
+    let bomb = zip_with(&[("word/document.xml", b"<a/>".as_slice())], Some(1 << 30));
+    assert!(matches!(
+        refused(&mut adapter, &bomb),
+        Some(WebErrorCode::Limit | WebErrorCode::Unsupported)
+    ));
+    // A DTD, which could carry an entity expansion.
+    let dtd = zip_with(
+        &[(
+            "word/document.xml",
+            b"<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>".as_slice(),
+        )],
+        None,
+    );
+    assert!(refused(&mut adapter, &dtd).is_some());
+    // The wrong root element.
+    let wrong = zip_with(
+        &[("word/document.xml", b"<html><body/></html>".as_slice())],
+        None,
+    );
+    assert_eq!(
+        refused(&mut adapter, &wrong),
+        Some(WebErrorCode::Unsupported)
+    );
+    // More bytes than the engine admits.
+    let oversized = vec![0u8; 32 * 1024 * 1024 + 1];
+    assert_eq!(refused(&mut adapter, &oversized), Some(WebErrorCode::Limit));
+}
+
+#[test]
+fn an_oversized_paragraph_is_refused_as_a_limit_and_leaves_the_text_alone() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let chunk = "a".repeat(100 * 1024);
+    adapter.apply(&replace(1, 1, 0, 0, &chunk), &fonts).unwrap();
+    let before = adapter.fingerprint();
+    // A second 100 KiB would pass the 128 KiB paragraph limit.
+    assert_eq!(
+        adapter.apply(&replace(2, 1, 0, 0, &chunk), &fonts).err(),
+        Some(WebErrorCode::Limit)
+    );
+    assert_eq!(adapter.fingerprint(), before);
+    // Its node text is cut between clusters and the patch says so.
+    let patch = adapter
+        .describe(Window { start: 1, len: 1 }, &fonts)
+        .unwrap();
+    assert_eq!(patch.status, PatchStatus::Partial);
+    assert_eq!(patch.upserts[0].text.len(), 4096);
+}
+
+#[test]
+fn plain_text_and_new_documents_keep_the_single_block_session() {
+    let fonts = fonts();
+    let mut adapter = NososAdapter::new(clock);
+    let meta = adapter
+        .open(LocalFormat::PlainText, "one\ntwo".as_bytes())
+        .unwrap();
+    assert_eq!((meta.format, meta.blocks), (LocalFormat::PlainText, 1));
+    adapter.apply(&replace(1, 0, 3, 3, "!"), &fonts).unwrap();
+    assert_eq!(
+        adapter.export(LocalFormat::PlainText).unwrap(),
+        b"one!\ntwo"
+    );
+    // Opening a DOCX replaces it, and closing drops both.
+    adapter.open(LocalFormat::Docx, &two_pages()).unwrap();
+    assert_eq!(adapter.block_count(), 72);
+    adapter.close();
+    assert_eq!(adapter.fingerprint(), None);
+    let meta = adapter.create(true).unwrap();
+    assert!(meta.rtl && meta.editable);
+    assert_eq!(adapter.block_count(), 0);
+    // Another engine's format is not this worker's.
+    assert_eq!(
+        adapter.open(LocalFormat::Pdf, b"%PDF-1.7").err(),
+        Some(WebErrorCode::Unsupported)
+    );
+}
+
+#[test]
+fn the_same_edits_replay_to_the_same_fingerprint_and_export() {
+    let ops = [
+        replace(1, 1, 0, 6, "Edited"),
+        replace(2, 0, 14, 18, "\u{62F}\u{64C}\u{650}"),
+        replace(3, 5, 0, 0, "new\nline"),
+        replace(4, 2, 4, 4, SENTINEL),
+    ];
+    let run = || {
+        let (mut adapter, fonts) = opened(&two_pages());
+        for op in &ops {
+            adapter.apply(op, &fonts).unwrap();
+        }
+        let saved = adapter.export(LocalFormat::Docx).unwrap();
+        let mut reopened = NososAdapter::new(clock);
+        reopened.open(LocalFormat::Docx, &saved).unwrap();
+        (
+            adapter.fingerprint().unwrap(),
+            reopened.fingerprint().unwrap(),
+            reopened.paragraph_text(2),
+        )
+    };
+    let (first, second) = (run(), run());
+    assert_eq!(first, second);
+    assert_eq!(first.2, Some(format!("Line{SENTINEL} 0")));
+}
+
+#[test]
+fn a_picture_the_renderer_leaves_out_makes_the_frame_partial() {
+    let bytes = oversized_picture();
+    let mut adapter = NososAdapter::new(clock);
+    let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
+    // A picture cannot be written back yet, so the document is read only.
+    assert!(!meta.editable);
+    let fonts = fonts();
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    let surface = adapter.paint(view(0, 1), &limits, &fonts).unwrap();
+    assert!(surface.partial);
+    // The text around it is still drawn and read.
+    assert!(surface
+        .data
+        .chunks_exact(4)
+        .any(|px| px[0] < 96 && px[1] < 96 && px[2] < 96));
+    let patch = adapter.describe(all(256), &fonts).unwrap();
+    assert_eq!(patch.status, PatchStatus::ReadOnly);
+    assert_eq!(patch.upserts[0].text, "Text above a picture");
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    // A whole document paints whole.
+    let (mut whole, fonts) = opened(&two_pages());
+    assert!(!whole.paint(view(0, 1), &limits, &fonts).unwrap().partial);
+}

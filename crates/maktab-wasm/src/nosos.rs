@@ -1,0 +1,720 @@
+//! The Nosos engine behind the `nosos` worker.
+//!
+//! A DOCX or ODT file is opened with `nosos-core`, laid out with the faces of the
+//! installed font packs and rasterized with `nosos-render`. Nothing is embedded: the
+//! engine crates are built without their bundled fonts, and layout only ever sees the
+//! faces a verified pack registered.
+//!
+//! Text is addressed per body paragraph: a block index and UTF-8 bytes on extended
+//! grapheme boundaries. A table cell, a header or a note is never edited as a body
+//! offset. A document the engine cannot write back without loss opens in reading mode,
+//! and an export returns the original bytes until something changed. A writer error is
+//! reported as it is. A document is never flattened to get past it.
+//!
+//! Plain text keeps the deterministic single-block adapter, which is also what a new
+//! blank document uses until the shell edits DOCX through its native input surface.
+
+use crate::adapter::TestAdapter;
+use crate::dispatch::EngineSession;
+use crate::fonts::{sha256, FontStore};
+use crate::limits::{duration_bucket, Limits};
+use crate::pixels::{checked_len, Surface};
+use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::patch::{
+    Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
+    MAX_PATCH_NODES,
+};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use nosos_core::edit::{DocPos, DocRange, EditSession, MAX_INSERT_BYTES};
+use nosos_core::{Block, BodyLine, Document, Page, Paragraph};
+use std::cell::{Ref, RefCell};
+use std::sync::atomic::AtomicBool;
+
+/// Document pixels per point: pages are laid out in points and shown at 96 dpi.
+const PX_PER_PT: f32 = 96.0 / 72.0;
+
+/// Space between stacked pages, in document pixels.
+const PAGE_GAP: i64 = 16;
+
+/// Workspace colour around the pages. Opaque, so nothing shows through a frame.
+const BACKDROP: [u8; 4] = [229, 231, 235, 255];
+
+/// Marks the identifier of a table cell node, which is never a body block index.
+const CELL_NODE: u64 = 1 << 62;
+
+struct Laid {
+    revision: u64,
+    epoch: u32,
+    pages: Vec<Page>,
+    lines: Vec<BodyLine>,
+}
+
+struct Open {
+    format: LocalFormat,
+    session: EditSession,
+    /// The file as it was opened, returned by an export until something changes.
+    original: Vec<u8>,
+    editable: bool,
+    layout: RefCell<Option<Laid>>,
+}
+
+/// One Nosos session: at most one open document.
+pub struct NososAdapter {
+    plain: TestAdapter,
+    max_input_bytes: usize,
+    max_export_bytes: usize,
+    clock: fn() -> u64,
+    rich: Option<Open>,
+}
+
+fn is_rtl(ch: char) -> bool {
+    matches!(ch as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+fn direction(rtl: bool) -> &'static str {
+    if rtl {
+        "rtl"
+    } else {
+        "ltr"
+    }
+}
+
+fn paragraph_text(paragraph: &Paragraph) -> String {
+    paragraph.runs.iter().map(|run| run.text.as_str()).collect()
+}
+
+fn paragraph_rtl(paragraph: &Paragraph, text: &str) -> bool {
+    paragraph.format.bidi.unwrap_or(false)
+        || paragraph.format.rtl
+        || text
+            .chars()
+            .find(|ch| ch.is_alphabetic())
+            .is_some_and(is_rtl)
+}
+
+/// True when a caret may rest at byte `at`, by the segmentation layout shapes with.
+fn is_stop(text: &str, at: usize) -> bool {
+    at <= text.len()
+        && text.is_char_boundary(at)
+        && nosos_text::clamp_grapheme_boundary(text, at) == at
+}
+
+/// Characters a paragraph cannot carry: controls other than tab and line endings,
+/// the page break marker and the two noncharacters XML forbids.
+fn forbidden(ch: char) -> bool {
+    (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')) || matches!(ch, '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// Engine errors are fixed phrases. Only their class crosses the boundary.
+fn error_code(message: &str) -> WebErrorCode {
+    if message.contains("limit") || message.contains("exceeds") {
+        WebErrorCode::Limit
+    } else {
+        WebErrorCode::Unsupported
+    }
+}
+
+fn document_rtl(doc: &Document) -> bool {
+    doc.section.rtl.unwrap_or_else(|| {
+        doc.blocks.iter().any(|block| match block {
+            Block::Paragraph(paragraph) => paragraph_rtl(paragraph, &paragraph_text(paragraph)),
+            _ => false,
+        })
+    })
+}
+
+/// Canonical state of the document: its blocks in order with their text and the
+/// character formatting an edit can change. Local only, never logged.
+fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
+    fn paragraph(bytes: &mut Vec<u8>, paragraph: &Paragraph) {
+        bytes.extend_from_slice(&(paragraph.runs.len() as u64).to_le_bytes());
+        for run in &paragraph.runs {
+            bytes.extend_from_slice(&(run.text.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(run.text.as_bytes());
+            let format = &run.format;
+            bytes.push(
+                u8::from(format.bold)
+                    | (u8::from(format.italic) << 1)
+                    | (u8::from(format.underline) << 2)
+                    | (u8::from(format.strike) << 3)
+                    | (u8::from(format.rtl) << 4),
+            );
+            bytes.extend_from_slice(&format.size.unwrap_or(0.0).to_bits().to_le_bytes());
+            bytes.extend_from_slice(&(format.font.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(format.font.as_bytes());
+        }
+    }
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(format.as_str().as_bytes());
+    bytes.extend_from_slice(&(doc.blocks.len() as u64).to_le_bytes());
+    for block in &doc.blocks {
+        match block {
+            Block::Paragraph(p) => {
+                bytes.push(1);
+                paragraph(&mut bytes, p);
+            }
+            Block::Table(rows) => {
+                bytes.push(2);
+                bytes.extend_from_slice(&(rows.len() as u64).to_le_bytes());
+                for row in rows {
+                    bytes.extend_from_slice(&(row.len() as u64).to_le_bytes());
+                    for cell in row {
+                        bytes.extend_from_slice(&(cell.paragraphs.len() as u64).to_le_bytes());
+                        for p in &cell.paragraphs {
+                            paragraph(&mut bytes, p);
+                        }
+                    }
+                }
+            }
+            Block::Break => bytes.push(3),
+        }
+    }
+    sha256(&bytes)
+}
+
+/// Node text within the per-node bound, cut between clusters. True when cut.
+fn clip(mut text: String) -> (String, bool) {
+    if text.len() <= MAX_NODE_TEXT_BYTES {
+        return (text, false);
+    }
+    let cut = nosos_text::clamp_grapheme_boundary(&text, MAX_NODE_TEXT_BYTES);
+    text.truncate(cut);
+    (text, true)
+}
+
+fn paragraph_node(id: u64, role: Role, paragraphs: &[&Paragraph], clipped: &mut bool) -> Node {
+    let mut text = String::new();
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        text.push_str(&paragraph_text(paragraph));
+    }
+    let rtl = paragraphs
+        .first()
+        .is_some_and(|paragraph| paragraph_rtl(paragraph, &text));
+    let (text, cut) = clip(text);
+    *clipped |= cut;
+    Node {
+        id,
+        role,
+        rtl,
+        text,
+    }
+}
+
+/// Register every installed face with the text engine. Registration is keyed by
+/// family, weight and style, so repeating it after another pack arrives is harmless.
+fn register_fonts(fonts: &FontStore) {
+    let registry = nosos_text::FontRegistry::default();
+    for face in fonts.faces() {
+        let _ = registry.register(
+            face.family.name(),
+            face.weight,
+            face.italic,
+            face.data(),
+            face.index,
+        );
+    }
+}
+
+/// Copy the part of a page raster that falls inside the surface.
+fn blit(surface: &mut [u8], size: (i64, i64), page: &[u8], page_size: (i64, i64), at: (i64, i64)) {
+    let (w, h) = size;
+    let (pw, ph) = page_size;
+    let (x0, y0) = at;
+    let (left, right) = (x0.max(0), (x0 + pw).min(w));
+    if left >= right {
+        return;
+    }
+    for y in y0.max(0)..(y0 + ph).min(h) {
+        let from = (((y - y0) * pw + (left - x0)) * 4) as usize;
+        let to = ((y * w + left) * 4) as usize;
+        let len = ((right - left) * 4) as usize;
+        if let (Some(src), Some(dst)) = (page.get(from..from + len), surface.get_mut(to..to + len))
+        {
+            dst.copy_from_slice(src);
+        }
+    }
+}
+
+impl Open {
+    fn doc(&self) -> &Document {
+        self.session.document()
+    }
+
+    fn meta(&self) -> Meta {
+        Meta {
+            format: self.format,
+            blocks: self.session.block_count().min(u32::MAX as usize) as u32,
+            editable: self.editable,
+            rtl: document_rtl(self.doc()),
+            fingerprint: fingerprint(self.format, self.doc()),
+        }
+    }
+
+    /// The layout of the current revision with the current faces, computed once.
+    fn laid(&self, fonts: &FontStore, clock: fn() -> u64) -> Result<Ref<'_, Laid>, WebErrorCode> {
+        let (revision, epoch) = (self.session.revision(), fonts.epoch());
+        let fresh = self
+            .layout
+            .borrow()
+            .as_ref()
+            .is_some_and(|laid| laid.revision == revision && laid.epoch == epoch);
+        if !fresh {
+            let started = clock();
+            register_fonts(fonts);
+            let result = if self.editable {
+                nosos_core::layout_for_editing(self.doc())
+            } else {
+                // Reading mode: pages only, with no source positions to edit by.
+                nosos_core::layout(self.doc()).map(|pages| (pages, Vec::new()))
+            };
+            let bucket = duration_bucket(clock().saturating_sub(started));
+            let rtl = direction(document_rtl(self.doc()));
+            match result {
+                Ok((pages, lines)) => {
+                    tracing::info!(
+                        name: "nosos.layout",
+                        engine = "nosos",
+                        op_kind = "layout",
+                        direction = rtl,
+                        duration_bucket = bucket,
+                        outcome = "ok",
+                        "document laid out"
+                    );
+                    *self.layout.borrow_mut() = Some(Laid {
+                        revision,
+                        epoch,
+                        pages,
+                        lines,
+                    });
+                }
+                Err(message) => {
+                    let code = error_code(message);
+                    tracing::warn!(
+                        name: "nosos.layout",
+                        engine = "nosos",
+                        op_kind = "layout",
+                        direction = rtl,
+                        duration_bucket = bucket,
+                        outcome = "failed",
+                        code = code.as_str(),
+                        "layout failed"
+                    );
+                    return Err(code);
+                }
+            }
+        }
+        Ref::filter_map(self.layout.borrow(), Option::as_ref).map_err(|_| WebErrorCode::Conflict)
+    }
+}
+
+impl NososAdapter {
+    /// `clock` gives milliseconds for coarse duration buckets only.
+    pub fn new(clock: fn() -> u64) -> Self {
+        let limits = Limits::for_engine(WebEngine::Nosos);
+        Self {
+            plain: TestAdapter::new(WebEngine::Nosos),
+            max_input_bytes: limits.max_input_bytes as usize,
+            max_export_bytes: limits.max_export_bytes,
+            clock,
+            rich: None,
+        }
+    }
+
+    /// Canonical state fingerprint of the open document.
+    pub fn fingerprint(&self) -> Option<[u8; 32]> {
+        match &self.rich {
+            Some(open) => Some(fingerprint(open.format, open.doc())),
+            None => self.plain.fingerprint(),
+        }
+    }
+
+    /// Text of body paragraph `block`, if it is one.
+    pub fn paragraph_text(&self, block: u32) -> Option<String> {
+        self.rich.as_ref()?.session.paragraph_text(block as usize)
+    }
+
+    /// Blocks of the open DOCX or ODT document.
+    pub fn block_count(&self) -> usize {
+        self.rich
+            .as_ref()
+            .map_or(0, |open| open.session.block_count())
+    }
+
+    /// Pages of the current layout.
+    pub fn page_count(&self, fonts: &FontStore) -> Result<usize, WebErrorCode> {
+        let open = self.rich.as_ref().ok_or(WebErrorCode::Conflict)?;
+        Ok(open.laid(fonts, self.clock)?.pages.len())
+    }
+
+    /// Take back the last applied edit. Every applied operation is its own step.
+    /// The shell does not send this yet: it has no wire command until DOCX editing
+    /// reaches the browser.
+    pub fn undo(&mut self) -> bool {
+        self.rich.as_mut().is_some_and(|open| open.session.undo())
+    }
+
+    /// Apply again the edit `undo` took back.
+    pub fn redo(&mut self) -> bool {
+        self.rich.as_mut().is_some_and(|open| open.session.redo())
+    }
+
+    fn open_rich(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
+        if bytes.len() > self.max_input_bytes {
+            return Err(WebErrorCode::Limit);
+        }
+        let session = EditSession::open(bytes).map_err(error_code)?;
+        // Edit only what can be written back whole: no truncated import, no floating
+        // picture, and nothing the writer would have to drop, such as tracked changes.
+        let editable = format == LocalFormat::Docx
+            && session.ensure_editable().is_ok()
+            && nosos_core::write::write_docx(session.document()).is_ok();
+        let open = Open {
+            format,
+            session,
+            original: bytes.to_vec(),
+            editable,
+            layout: RefCell::new(None),
+        };
+        let meta = open.meta();
+        self.rich = Some(open);
+        Ok(meta)
+    }
+}
+
+impl EngineSession for NososAdapter {
+    fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
+        self.close();
+        if !matches!(format, LocalFormat::Docx | LocalFormat::Odt) {
+            return self.plain.open(format, bytes);
+        }
+        let started = (self.clock)();
+        let result = self.open_rich(format, bytes);
+        let bucket = duration_bucket((self.clock)().saturating_sub(started));
+        match &result {
+            Ok(meta) => tracing::info!(
+                name: "nosos.open",
+                engine = "nosos",
+                op_kind = "open",
+                direction = direction(meta.rtl),
+                duration_bucket = bucket,
+                outcome = "ok",
+                "document opened"
+            ),
+            Err(code) => tracing::warn!(
+                name: "nosos.open",
+                engine = "nosos",
+                op_kind = "open",
+                duration_bucket = bucket,
+                outcome = "failed",
+                code = code.as_str(),
+                "document refused"
+            ),
+        }
+        result
+    }
+
+    fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
+        self.close();
+        self.plain.create(rtl)
+    }
+
+    fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        let Some(open) = self.rich.as_mut() else {
+            return self.plain.apply(op, fonts);
+        };
+        let Command::Text(edit) = &op.command else {
+            return Err(WebErrorCode::Unsupported);
+        };
+        if !open.editable {
+            // Reading mode takes no edits.
+            return Err(WebErrorCode::Unsupported);
+        }
+        let block = edit.block as usize;
+        // Validate everything first. A refused edit leaves the document untouched.
+        let text = match open.doc().blocks.get(block) {
+            Some(Block::Paragraph(paragraph)) => paragraph_text(paragraph),
+            // A table or a page break is not a body paragraph.
+            Some(_) => return Err(WebErrorCode::Unsupported),
+            None => return Err(WebErrorCode::Conflict),
+        };
+        let (start, end) = (edit.start as usize, edit.end as usize);
+        if start > end || !is_stop(&text, start) || !is_stop(&text, end) {
+            return Err(WebErrorCode::Conflict);
+        }
+        if edit.text.len() > MAX_INSERT_BYTES {
+            return Err(WebErrorCode::Limit);
+        }
+        if edit.text.chars().any(forbidden) {
+            return Err(WebErrorCode::Conflict);
+        }
+        let before = open.session.block_count();
+        // Each operation is one undo step: typing never merges across operations.
+        open.session.break_typing_coalesce();
+        let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
+        let caret = open
+            .session
+            .replace_selection(range, &edit.text, None)
+            .map_err(error_code)?;
+        open.session.break_typing_coalesce();
+
+        let doc = open.doc();
+        let added = doc.blocks.len().saturating_sub(before);
+        let mut clipped = false;
+        let upserts: Vec<Node> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .skip(block)
+            .take((added + 1).min(MAX_PATCH_NODES))
+            .filter_map(|(index, block)| match block {
+                Block::Paragraph(paragraph) => Some(paragraph_node(
+                    index as u64,
+                    Role::Paragraph,
+                    &[&**paragraph],
+                    &mut clipped,
+                )),
+                _ => None,
+            })
+            .collect();
+        // New paragraphs move every later block: the shell describes them again.
+        let status = if clipped || added > 0 {
+            PatchStatus::Partial
+        } else {
+            PatchStatus::Complete
+        };
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: fingerprint(open.format, doc),
+            upserts,
+            removed: Vec::new(),
+            focus: Some(caret.block as u64),
+            status,
+        })
+    }
+
+    fn paint(
+        &mut self,
+        view: Viewport,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        let Some(open) = self.rich.as_ref() else {
+            return self.plain.paint(view, limits, fonts);
+        };
+        let len = checked_len(view.w, view.h, limits.max_surface_px)?;
+        let scale = view.scale as f32 / Viewport::UNIT_SCALE as f32;
+        let laid = open.laid(fonts, self.clock)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(len)
+            .map_err(|_| WebErrorCode::Limit)?;
+        for _ in 0..len / 4 {
+            data.extend_from_slice(&BACKDROP);
+        }
+        let size = (i64::from(view.w), i64::from(view.h));
+        let render_scale = scale * PX_PER_PT;
+        let gap = (PAGE_GAP as f32 * scale).round() as i64;
+        let mut partial = false;
+        let mut top = 0i64;
+        for page in &laid.pages {
+            let page_size = (
+                (page.width * render_scale).ceil() as i64,
+                (page.height * render_scale).ceil() as i64,
+            );
+            let at = (-i64::from(view.x), top - i64::from(view.y));
+            if at.1 >= size.1 {
+                break;
+            }
+            if at.1 + page_size.1 > 0 && at.0 < size.0 && at.0 + page_size.0 > 0 {
+                match nosos_render::render_checked(page, render_scale, &AtomicBool::new(false)) {
+                    Ok(rendered) => {
+                        partial |= rendered.partial || page.truncated;
+                        let raster = (
+                            i64::from(rendered.pixmap.width()),
+                            i64::from(rendered.pixmap.height()),
+                        );
+                        blit(&mut data, size, rendered.pixmap.data(), raster, at);
+                    }
+                    // A page over the raster limits is left out, and the frame says so.
+                    Err(_) => partial = true,
+                }
+            }
+            top += page_size.1 + gap;
+        }
+        Ok(Surface {
+            w: view.w,
+            h: view.h,
+            stride: view.w * 4,
+            // Pages are opaque, so premultiplied and straight pixels are the same.
+            premultiplied: true,
+            partial,
+            data,
+        })
+    }
+
+    fn describe(&self, window: Window, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        let Some(open) = self.rich.as_ref() else {
+            return self.plain.describe(window, fonts);
+        };
+        let doc = open.doc();
+        let start = window.start as usize;
+        let len = (window.len as usize).min(MAX_PATCH_NODES);
+        let mut clipped = false;
+        let mut upserts = Vec::new();
+        'blocks: for (index, block) in doc.blocks.iter().enumerate().skip(start).take(len) {
+            match block {
+                Block::Paragraph(paragraph) => {
+                    if upserts.len() == MAX_PATCH_NODES {
+                        clipped = true;
+                        break 'blocks;
+                    }
+                    upserts.push(paragraph_node(
+                        index as u64,
+                        Role::Paragraph,
+                        &[&**paragraph],
+                        &mut clipped,
+                    ));
+                }
+                Block::Table(rows) => {
+                    // Cells in reading order: rows, then columns.
+                    for (row, cells) in rows.iter().enumerate() {
+                        for (col, cell) in cells.iter().enumerate() {
+                            if upserts.len() == MAX_PATCH_NODES {
+                                clipped = true;
+                                break 'blocks;
+                            }
+                            let id = CELL_NODE
+                                | ((index as u64 & 0xFFFF_FFFF) << 28)
+                                | ((row as u64 & 0x3FFF) << 14)
+                                | (col as u64 & 0x3FFF);
+                            let paragraphs: Vec<&Paragraph> = cell.paragraphs.iter().collect();
+                            upserts.push(paragraph_node(id, Role::Cell, &paragraphs, &mut clipped));
+                        }
+                    }
+                }
+                Block::Break => {}
+            }
+        }
+        let status = if clipped || doc.truncated || start.saturating_add(len) < doc.blocks.len() {
+            PatchStatus::Partial
+        } else if !open.editable {
+            PatchStatus::ReadOnly
+        } else {
+            PatchStatus::Complete
+        };
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: fingerprint(open.format, doc),
+            upserts,
+            removed: Vec::new(),
+            focus: None,
+            status,
+        })
+    }
+
+    fn hit(&self, point: Point, fonts: &FontStore) -> Result<Selection, WebErrorCode> {
+        let Some(open) = self.rich.as_ref() else {
+            return self.plain.hit(point, fonts);
+        };
+        let laid = open.laid(fonts, self.clock)?;
+        // Find the page under the point. Pages are stacked from the top.
+        let (x, y) = (i64::from(point.x), i64::from(point.y));
+        let mut top = 0i64;
+        let mut found = None;
+        for (index, page) in laid.pages.iter().enumerate() {
+            let height = (page.height * PX_PER_PT).ceil() as i64;
+            if y < top + height + PAGE_GAP || index + 1 == laid.pages.len() {
+                found = Some((index, page, top));
+                break;
+            }
+            top += height + PAGE_GAP;
+        }
+        let (index, page, top) = found.ok_or(WebErrorCode::Unsupported)?;
+        let (px, py) = (x as f32 / PX_PER_PT, (y - top) as f32 / PX_PER_PT);
+        // Nearest body line. Cells, headers and notes are not body offsets.
+        let distance = |line: &nosos_core::TextLine| {
+            let b = line.bounds;
+            (b.x - px)
+                .max(px - b.x - b.w)
+                .max(0.0)
+                .hypot((b.y - py).max(py - b.y - b.h).max(0.0))
+        };
+        let (source, line) = laid
+            .lines
+            .iter()
+            .filter(|source| source.page == index && source.cell.is_none())
+            .filter_map(|source| page.lines.get(source.line).map(|line| (source, line)))
+            .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+            .ok_or(WebErrorCode::Unsupported)?;
+        let caret = line.line.hit(px - line.bounds.x);
+        let text = open
+            .session
+            .paragraph_text(source.block)
+            .ok_or(WebErrorCode::Unsupported)?;
+        let byte = nosos_text::clamp_grapheme_boundary(&text, caret.byte.min(text.len()));
+        let point = TextPoint {
+            block: source.block.min(u32::MAX as usize) as u32,
+            byte: byte.min(u32::MAX as usize) as u32,
+            affinity: match caret.affinity {
+                nosos_text::Affinity::Upstream => Affinity::Upstream,
+                nosos_text::Affinity::Downstream => Affinity::Downstream,
+            },
+        };
+        Ok(Selection {
+            anchor: point,
+            focus: point,
+        })
+    }
+
+    fn export(&self, format: LocalFormat) -> Result<Vec<u8>, WebErrorCode> {
+        let Some(open) = self.rich.as_ref() else {
+            return self.plain.export(format);
+        };
+        let started = (self.clock)();
+        let result = if format != open.format {
+            // Another format would be a conversion, which is never a silent save.
+            Err(WebErrorCode::UnsafeExport)
+        } else if !open.session.is_dirty() {
+            Ok(open.original.clone())
+        } else if format != LocalFormat::Docx {
+            Err(WebErrorCode::UnsafeExport)
+        } else {
+            match nosos_core::write::write_docx(open.doc()) {
+                Ok(bytes) if bytes.len() > self.max_export_bytes => Err(WebErrorCode::Limit),
+                Ok(bytes) => Ok(bytes),
+                // The writer refuses what it cannot keep. It is never worked around.
+                Err(_) => Err(WebErrorCode::UnsafeExport),
+            }
+        };
+        let bucket = duration_bucket((self.clock)().saturating_sub(started));
+        match &result {
+            Ok(_) => tracing::info!(
+                name: "nosos.export",
+                engine = "nosos",
+                op_kind = "export",
+                duration_bucket = bucket,
+                outcome = "ok",
+                "document exported"
+            ),
+            Err(code) => tracing::warn!(
+                name: "nosos.export",
+                engine = "nosos",
+                op_kind = "export",
+                duration_bucket = bucket,
+                outcome = "failed",
+                code = code.as_str(),
+                "export refused"
+            ),
+        }
+        result
+    }
+
+    fn close(&mut self) {
+        self.rich = None;
+        self.plain.close();
+    }
+}
