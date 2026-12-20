@@ -8,7 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-maktab-collab.workspace = true
+maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine"] }
 maktab-crypto.workspace = true
 maktab-protocol.workspace = true
 serde_json.workspace = true

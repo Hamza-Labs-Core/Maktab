@@ -26,7 +26,7 @@ unsafe_code = "forbid"
 all = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
-maktab-collab = { path = "crates/maktab-collab" }
+maktab-collab = { path = "crates/maktab-collab", default-features = false }
 maktab-crypto = { path = "crates/maktab-crypto" }
 maktab-protocol = { path = "crates/maktab-protocol" }
 maktab-telemetry = { path = "crates/maktab-telemetry" }

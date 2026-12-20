@@ -382,7 +382,7 @@ fn attach_root_import_observers(
         let Some(ref mut col) = *guard else {
             return;
         };
-        for (_, change) in ev.keys(txn) {
+        for change in ev.keys(txn).values() {
             if let EntryChange::Inserted(Out::Any(Any::String(s))) = change {
                 if let Ok(rec) = serde_json::from_str::<PlacementRecord>(s.as_ref()) {
                     col.placements.push(rec);
@@ -397,7 +397,7 @@ fn attach_root_import_observers(
         let Some(ref mut col) = *guard else {
             return;
         };
-        for (_, change) in ev.keys(txn) {
+        for change in ev.keys(txn).values() {
             if let EntryChange::Inserted(Out::Any(Any::String(s))) = change {
                 if let Ok(claim) = serde_json::from_str::<ListClaim>(s.as_ref()) {
                     col.list_claims.push(claim);
@@ -799,19 +799,14 @@ impl CollabEngine for YrsEngine {
                 } else {
                     self.undo_shadow.undo_mgr.reset();
                 }
-                if apply_yrs_intent_atomic(
+                self.undo_shadow.dirty = apply_yrs_intent_atomic(
                     &self.undo_shadow.doc,
                     self.peer,
                     &mut self.undo_shadow.claim_counter,
                     txn_origin,
                     &intent,
                 )
-                .is_ok()
-                {
-                    self.undo_shadow.dirty = false;
-                } else {
-                    self.undo_shadow.dirty = true;
-                }
+                .is_err();
                 self.undo_shadow.staged = None;
 
                 if origin.source.is_undoable() {
@@ -2830,7 +2825,7 @@ mod tests {
                 ItemContent::Any(vec![
                     Any::Null,
                     Any::Bool(true),
-                    Any::Number(42.0),
+                    Any::Number(yrs::Number::Float(42.0)),
                     Any::String("x".into()),
                 ]),
             ),
