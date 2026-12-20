@@ -14,15 +14,19 @@ use maktab_protocol::drive::{
     BlobId, BlobPurpose, BlobState, DekId, DriveErrorCode, DriveScope, ItemId, ItemKind, ObjectId,
     StorageMac,
 };
+use maktab_protocol::drive_gateway::BlobRegion;
 use maktab_protocol::objects::KeyStatus;
 use maktab_protocol::{ActorId, HomeRegion, TenantId, WorkspaceId};
+use maktab_server::clock::ManualClock;
+use maktab_server::drive::acl::{AclAuthority, ShareOrgPolicy};
+use maktab_server::drive::gateway::ObjectLockedLedgerSink;
 use maktab_server::drive::pg::{
     apply_all_migrations, verify_runtime_login_role, PgDriveTx, VerifiedLogin,
 };
 use maktab_server::drive::{BlobRow, DriveDbRole, DriveTxBackend};
 use maktab_server::storage::pg::{NewEnvelope, NewKey, NewReservation, PgStorageTx};
 use postgres::{Client, NoTls};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 const APP_LOGIN: &str = "maktab_test_storage_app_login";
@@ -60,6 +64,15 @@ const WS_A: u128 = 0x61;
 const WS_B: u128 = 0x62;
 const OWNER: u128 = 0x71;
 const ROOT: u128 = 0x81;
+
+/// The ACL authority a ceiling change records its revocation through.
+fn policy_authority() -> AclAuthority {
+    AclAuthority::new(
+        Arc::new(ManualClock::new(UnixTime(1))),
+        ShareOrgPolicy::default(),
+    )
+    .with_revocation_ledger(Arc::new(ObjectLockedLedgerSink::new(BlobRegion::Eu)))
+}
 
 fn scope(workspace: u128, region: HomeRegion) -> DriveScope {
     DriveScope {
@@ -398,15 +411,17 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
     }
     {
         // Workspace policy belongs to the admin role.
+        let authority = policy_authority();
         let mut tx = db.app(sc, Some(owner));
         let err = tx
-            .set_workspace_policy(Permissions::READ, true)
+            .set_workspace_policy(&authority, Permissions::READ, true)
             .unwrap_err();
         assert_eq!(err.code, DriveErrorCode::Forbidden);
     }
     {
         let mut tx = db.admin(sc);
-        tx.set_workspace_policy(Permissions::READ, true).unwrap();
+        tx.set_workspace_policy(&policy_authority(), Permissions::READ, true)
+            .unwrap();
         let policy = tx.workspace_policy().unwrap();
         assert_eq!(policy.ceiling, Permissions::READ);
         assert!(policy.legal_hold);

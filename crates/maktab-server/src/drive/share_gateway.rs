@@ -716,6 +716,9 @@ impl ShareGateway {
         if tx.role() != DriveDbRole::App || location.scope != scope {
             return Ok(None);
         }
+        // Refused, retryably, while a restore waits for its reconcile: the restored link
+        // may be one that was revoked or narrowed since the backup.
+        tx.backend().get_workspace(scope)?;
         let Some(link) = tx.backend().link_get(scope, location.link_id, lock)? else {
             return Ok(None);
         };
