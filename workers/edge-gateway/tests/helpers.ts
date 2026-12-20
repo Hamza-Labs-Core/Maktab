@@ -296,6 +296,7 @@ export class MockR2Bucket implements R2BucketBinding {
         if (bucket.failAll || closed || uploadedParts.length === 0) {
           throw new Error("multipart complete failed");
         }
+        if (bucket.putHook) await bucket.putHook(key);
         const ordered: Uint8Array[] = [];
         let totalSize = 0;
         for (const ref of uploadedParts) {
