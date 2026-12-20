@@ -31,10 +31,19 @@ pub const MAX_LORO_PENDING_UPDATES: usize = 256;
 /// Hard upper bound on total buffered bytes across pending updates in `LoroEngine` (4 MiB).
 pub const MAX_LORO_PENDING_BYTES: usize = 4 * 1024 * 1024;
 
+/// Imports after which a change still waiting makes [`CollabEngine::take_resync_request`]
+/// true: its past may never come by itself (for example when it builds on a change this engine
+/// had to turn away), so the host fetches what it misses. The change keeps waiting.
+pub const MAX_LORO_PENDING_AGE_IMPORTS: u64 = 1024;
+
 #[derive(Clone)]
 struct PendingFrame {
     spans: Vec<(u64, i32, i32)>,
     bytes: usize,
+    /// `import_seq` when the frame started waiting.
+    buffered_at: u64,
+    /// The host was already asked to resync for it.
+    reported: bool,
 }
 
 /// Disposable staging shadow for `prepare_transact` (no undo manager; aborting a failed
@@ -67,6 +76,8 @@ pub struct LoroEngine {
     /// Waiting changes dropped while restoring, and whether the host still has to be told.
     dropped_waiting: u64,
     resync_needed: bool,
+    /// Imports so far (see [`MAX_LORO_PENDING_AGE_IMPORTS`]).
+    import_seq: u64,
     tid_to_entity: BTreeMap<TreeID, EntityId>,
     undo_tracker: ScopedUndoTracker,
     doc: LoroDoc,
@@ -102,6 +113,7 @@ impl LoroEngine {
             pending_bytes: 0,
             dropped_waiting: 0,
             resync_needed: false,
+            import_seq: 0,
             tid_to_entity: BTreeMap::new(),
             undo_tracker: ScopedUndoTracker::new(config.epoch),
             doc,
@@ -858,6 +870,7 @@ impl CollabEngine for LoroEngine {
         if raw.len() > MAX_UPDATE_FRAME_BYTES {
             return Err(CollabError::BudgetExceeded);
         }
+        self.import_seq = self.import_seq.saturating_add(1);
 
         // Enforce pending count and byte caps BEFORE mutating live `self.doc`.
         // Only forks when the pending buffer is already at capacity (so missing
@@ -946,7 +959,17 @@ impl CollabEngine for LoroEngine {
             self.pending_frames.push(PendingFrame {
                 spans: new_spans,
                 bytes: raw.len(),
+                buffered_at: self.import_seq,
+                reported: false,
             });
+        }
+        for frame in &mut self.pending_frames {
+            if !frame.reported
+                && self.import_seq - frame.buffered_at >= MAX_LORO_PENDING_AGE_IMPORTS
+            {
+                frame.reported = true;
+                self.resync_needed = true;
+            }
         }
 
         // Remote changes always break local undo capture.
@@ -1111,6 +1134,8 @@ impl CollabEngine for LoroEngine {
                 restored_pending_frames.push(PendingFrame {
                     spans,
                     bytes: pending_bytes.len(),
+                    buffered_at: self.import_seq,
+                    reported: false,
                 });
             }
         }

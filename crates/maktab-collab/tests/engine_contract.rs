@@ -1,6 +1,6 @@
 //! S05-01 TDD contract, property, convergence, and cross-codec tests for `CollabEngine`.
 
-use maktab_collab::engine::loro::MAX_LORO_PENDING_UPDATES;
+use maktab_collab::engine::loro::{MAX_LORO_PENDING_AGE_IMPORTS, MAX_LORO_PENDING_UPDATES};
 use maktab_collab::engine::yrs::MAX_YRS_PENDING_PER_WRITER;
 use maktab_collab::engine::{
     utf16_to_scalar_offset, CollabEngine, EngineCapabilities, EngineConfig, S00_03_VERDICT,
@@ -3510,4 +3510,34 @@ fn round15_change_built_on_unmade_edits_does_not_block_its_victim() {
         let meta = again.project().expect("project").metadata;
         assert_eq!(meta.get("mine").map(String::as_str), Some("2"), "{codec:?}");
     }
+}
+
+/// A change that waits too long on Loro asks the host to fetch what is missing, once, and
+/// keeps waiting: it still lands when its past arrives.
+#[test]
+fn round15_loro_change_waiting_too_long_asks_for_a_resync() {
+    let doc = doc_id(1504);
+    let (alice, bob) = (PeerId(41), PeerId(42));
+    let mut b = make_engine(Codec::LoroV1, doc, bob, 1);
+    let first = b
+        .transact(origin(doc, actor_id(2), bob, 1), set_meta("a", "1"))
+        .expect("first")
+        .raw;
+    let second = b
+        .transact(origin(doc, actor_id(2), bob, 2), set_meta("b", "2"))
+        .expect("second")
+        .raw;
+    let mut a = make_engine(Codec::LoroV1, doc, alice, 1);
+    assert!(a.import(&second).expect("waits").pending);
+    for n in 0..MAX_LORO_PENDING_AGE_IMPORTS {
+        assert!(!a.take_resync_request(), "asked after {n} imports");
+        // Imports of nothing new still count.
+        a.import(&second).expect("again");
+    }
+    assert!(a.take_resync_request());
+    a.import(&second).expect("again");
+    assert!(!a.take_resync_request(), "asked once");
+    assert_eq!(a.dropped_waiting_changes(), 0);
+    assert!(!a.import(&first).expect("past").pending);
+    assert_eq!(a.project().expect("project").metadata.len(), 2);
 }

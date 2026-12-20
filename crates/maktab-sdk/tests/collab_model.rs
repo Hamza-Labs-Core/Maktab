@@ -589,6 +589,20 @@ impl Model {
 
     fn finish_forged(&mut self) {
         self.deliver_everything();
+        // Honest changes can build on a hostile one that a writer turned away while its buffer
+        // was full; they would wait forever. A host that is idle with changes still waiting
+        // fetches what it misses.
+        for w in 0..self.writers.len() {
+            if self
+                .actor(w)
+                .checkpoint(Cut::Full)
+                .expect("checkpoint")
+                .pending
+                .is_some()
+            {
+                self.fetch_missing(w);
+            }
+        }
         let honest = |doc: &SemanticDoc| -> BTreeMap<EntityId, Option<String>> {
             doc.nodes
                 .keys()
