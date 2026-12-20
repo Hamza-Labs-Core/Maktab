@@ -227,9 +227,9 @@ impl ScenePoint {
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
-        let x = f32::from_bits(r.u32()?);
-        let y = f32::from_bits(r.u32()?);
-        Self::new(x, y)
+        let x_bits = read_canonical_coord_bits(r)?;
+        let y_bits = read_canonical_coord_bits(r)?;
+        Ok(Self { x_bits, y_bits })
     }
 }
 
@@ -269,9 +269,9 @@ impl SceneDelta {
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
-        let dx = f32::from_bits(r.u32()?);
-        let dy = f32::from_bits(r.u32()?);
-        Self::new(dx, dy)
+        let dx_bits = read_canonical_coord_bits(r)?;
+        let dy_bits = read_canonical_coord_bits(r)?;
+        Ok(Self { dx_bits, dy_bits })
     }
 }
 
@@ -328,11 +328,16 @@ impl SceneRect {
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
-        let x = f32::from_bits(r.u32()?);
-        let y = f32::from_bits(r.u32()?);
-        let w = f32::from_bits(r.u32()?);
-        let h = f32::from_bits(r.u32()?);
-        Self::new(x, y, w, h)
+        let x_bits = read_canonical_coord_bits(r)?;
+        let y_bits = read_canonical_coord_bits(r)?;
+        let w_bits = read_positive_dim_bits(r)?;
+        let h_bits = read_positive_dim_bits(r)?;
+        Ok(Self {
+            x_bits,
+            y_bits,
+            w_bits,
+            h_bits,
+        })
     }
 }
 
@@ -353,7 +358,11 @@ impl SceneAngle {
         if !degrees.is_finite() {
             return Err(WebErrorCode::BadFrame);
         }
-        Ok(Self(canonical_f32_bits(degrees.rem_euclid(360.0))))
+        let mut norm = degrees.rem_euclid(360.0);
+        if norm >= 360.0 || norm == 0.0 {
+            norm = 0.0;
+        }
+        Ok(Self(norm.to_bits()))
     }
 
     pub fn degrees(self) -> f32 {
@@ -365,7 +374,15 @@ impl SceneAngle {
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
-        Self::new(f32::from_bits(r.u32()?))
+        let bits = r.u32()?;
+        let degrees = f32::from_bits(bits);
+        if !degrees.is_finite()
+            || !(0.0..360.0).contains(&degrees)
+            || bits != canonical_f32_bits(degrees)
+        {
+            return Err(WebErrorCode::BadFrame);
+        }
+        Ok(Self(bits))
     }
 }
 
@@ -1474,13 +1491,22 @@ fn read_opt_port(r: &mut Reader<'_>) -> Result<Option<(u64, ScenePort)>, WebErro
     }
 }
 
+fn read_canonical_coord_bits(r: &mut Reader<'_>) -> Result<u32, WebErrorCode> {
+    let bits = r.u32()?;
+    let val = f32::from_bits(bits);
+    if !val.is_finite() || val.abs() > MAX_SCENE_COORD || bits != canonical_f32_bits(val) {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(bits)
+}
+
 fn read_positive_dim_bits(r: &mut Reader<'_>) -> Result<u32, WebErrorCode> {
     let bits = r.u32()?;
     let val = f32::from_bits(bits);
-    if !val.is_finite() || val <= 0.0 || val > MAX_SCENE_COORD {
+    if !val.is_finite() || val <= 0.0 || val > MAX_SCENE_COORD || bits != canonical_f32_bits(val) {
         return Err(WebErrorCode::BadFrame);
     }
-    Ok(canonical_f32_bits(val))
+    Ok(bits)
 }
 
 #[cfg(test)]
@@ -1693,5 +1719,107 @@ mod tests {
             node: 9,
         })));
         assert_eq!(roundtrip_reply(reply.clone()), reply);
+    }
+
+    #[test]
+    fn fuzz_regression_rejects_noncanonical_scene_angles_and_negative_zero_floats() {
+        // Exact crash input from fuzz-smoke (request_envelope): last 4 bytes encode
+        // -5.2683e-25f32 (0x98232802), which previously rounded to 360.0f32 via rem_euclid.
+        let crash: [u8; 70] = [
+            0x01, 0x00, 0x95, 0x2b, 0x15, 0x15, 0x69, 0x0a, 0x6c, 0x69, 0x69, 0xff, 0xa3, 0x06,
+            0x54, 0xb4, 0x15, 0x14, 0x69, 0x0a, 0x6c, 0x69, 0x69, 0x15, 0x15, 0x13, 0x00, 0xb4,
+            0x15, 0x01, 0x00, 0x15, 0x15, 0x15, 0x05, 0x00, 0x00, 0x00, 0x3a, 0x3a, 0x3a, 0x3a,
+            0x00, 0x00, 0x00, 0x00, 0x02, 0x0a, 0x02, 0xbf, 0x02, 0x28, 0x03, 0x02, 0xfe, 0x59,
+            0x01, 0x00, 0x59, 0xff, 0x01, 0x00, 0x2f, 0xff, 0xff, 0xff, 0x02, 0x28, 0x23, 0x98,
+        ];
+        // Wire decode must reject non-canonical angles outright (and never break round-trip).
+        if let Ok(env) = Envelope::<Request>::decode(&crash) {
+            let encoded = env.encode().expect("re-encode");
+            let again = Envelope::<Request>::decode(&encoded).expect("re-decode");
+            assert_eq!(again, env);
+            panic!("non-canonical negative wire angle must be rejected on decode");
+        }
+
+        // Constructor normalizes tiny negative angles strictly into [0.0, 360.0).
+        let tiny_neg = f32::from_bits(0x9823_2802);
+        let norm = SceneAngle::new(tiny_neg).unwrap();
+        assert_eq!(norm.degrees(), 0.0);
+        assert_eq!(norm.0, 0.0f32.to_bits());
+        assert_eq!(SceneAngle::new(-0.0).unwrap().0, 0.0f32.to_bits());
+        assert_eq!(SceneAngle::new(360.0).unwrap().0, 0.0f32.to_bits());
+        assert_eq!(SceneAngle::new(-90.0).unwrap().degrees(), 270.0);
+
+        // Wire decoder rejects -0.0, negative angles, >= 360.0, NaN, and infinity.
+        for bad_bits in [
+            (-0.0f32).to_bits(),
+            (-1.0f32).to_bits(),
+            0x9823_2802,
+            360.0f32.to_bits(),
+            720.0f32.to_bits(),
+            f32::NAN.to_bits(),
+            f32::INFINITY.to_bits(),
+        ] {
+            let raw = bad_bits.to_le_bytes();
+            let mut r = Reader::new(&raw);
+            assert_eq!(SceneAngle::read(&mut r), Err(WebErrorCode::BadFrame));
+        }
+
+        // Wire decoders for ScenePoint, SceneDelta, SceneRect reject -0.0 bits.
+        let neg_zero_pair = [
+            (-0.0f32).to_bits().to_le_bytes(),
+            1.0f32.to_bits().to_le_bytes(),
+        ]
+        .concat();
+        assert_eq!(
+            ScenePoint::read(&mut Reader::new(&neg_zero_pair)),
+            Err(WebErrorCode::BadFrame)
+        );
+        assert_eq!(
+            SceneDelta::read(&mut Reader::new(&neg_zero_pair)),
+            Err(WebErrorCode::BadFrame)
+        );
+        let neg_zero_rect = [
+            (-0.0f32).to_bits().to_le_bytes(),
+            0.0f32.to_bits().to_le_bytes(),
+            10.0f32.to_bits().to_le_bytes(),
+            10.0f32.to_bits().to_le_bytes(),
+        ]
+        .concat();
+        assert_eq!(
+            SceneRect::read(&mut Reader::new(&neg_zero_rect)),
+            Err(WebErrorCode::BadFrame)
+        );
+
+        // Seeded mutation sweep over Request/Reply/AudienceEvent envelopes verifying
+        // decode -> encode -> decode equality and bit-exact canonical encoding.
+        let mut seed: u64 = 0x517c_c1b7_2722_0a95;
+        let mut next_u8 = || -> u8 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 56) as u8
+        };
+        let mut buf = [0u8; 96];
+        for len in [16usize, 32, 64, 70, 88] {
+            for _ in 0..400 {
+                for b in &mut buf[..len] {
+                    *b = next_u8();
+                }
+                let slice = &buf[..len];
+                if let Ok(env) = Envelope::<Request>::decode(slice) {
+                    let encoded = env.encode().expect("re-encode request");
+                    assert_eq!(encoded.as_slice(), slice);
+                    assert_eq!(Envelope::<Request>::decode(&encoded).unwrap(), env);
+                }
+                if let Ok(env) = Envelope::<Reply>::decode(slice) {
+                    let encoded = env.encode().expect("re-encode reply");
+                    assert_eq!(encoded.as_slice(), slice);
+                    assert_eq!(Envelope::<Reply>::decode(&encoded).unwrap(), env);
+                }
+                if let Ok(ev) = AudienceEvent::decode(slice) {
+                    let encoded = ev.encode();
+                    assert_eq!(encoded.as_slice(), slice);
+                    assert_eq!(AudienceEvent::decode(&encoded).unwrap(), ev);
+                }
+            }
+        }
     }
 }
