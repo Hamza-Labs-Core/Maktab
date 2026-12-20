@@ -35,7 +35,9 @@ use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, RequestId, TenantId, WorkspaceId,
 };
 use maktab_server::clock::{Clock, ManualClock};
-use maktab_server::db::{RolePostureError, PIN_DRIVE_SEARCH_PATH_SQL, SET_DRIVE_APP_ROLE_SQL};
+use maktab_server::db::{
+    RolePostureError, PIN_DRIVE_SEARCH_PATH_SQL, SET_DRIVE_ADMIN_ROLE_SQL, SET_DRIVE_APP_ROLE_SQL,
+};
 use maktab_server::drive::gateway::authorize_blob::BlobAuthorizer;
 use maktab_server::drive::gateway::grants::{
     AuthenticatedCaller, BlobGrantIssuer, IssueGrantRequest,
@@ -60,6 +62,7 @@ fn now_unix_secs() -> u64 {
 }
 
 const GATEWAY_LOGIN: &str = "maktab_test_gateway_login";
+const GATEWAY_ADMIN_LOGIN: &str = "maktab_test_gateway_admin_login";
 
 fn base_database_url() -> Option<String> {
     match std::env::var("DATABASE_URL") {
@@ -159,6 +162,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     let db_url = with_db_name(&base_url, db_name);
     let pass = test_login_pass();
     let runtime_dsn = role_url(&base_url, GATEWAY_LOGIN, pass, db_name);
+    let admin_runtime_dsn = role_url(&base_url, GATEWAY_ADMIN_LOGIN, pass, db_name);
 
     {
         let mut admin = Client::connect(&base_url, NoTls).unwrap();
@@ -194,7 +198,16 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                  ALTER ROLE {GATEWAY_LOGIN} NOINHERIT PASSWORD '{pass}' \
                        NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
                  GRANT maktab_drive_app TO {GATEWAY_LOGIN} WITH INHERIT FALSE, SET TRUE; \
-                 GRANT CONNECT ON DATABASE {db_name} TO {GATEWAY_LOGIN};"
+                 GRANT CONNECT ON DATABASE {db_name} TO {GATEWAY_LOGIN}; \
+                 DO $$ BEGIN \
+                    BEGIN CREATE ROLE {GATEWAY_ADMIN_LOGIN} LOGIN NOINHERIT PASSWORD '{pass}' \
+                          NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
+                    EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
+                 END $$; \
+                 ALTER ROLE {GATEWAY_ADMIN_LOGIN} NOINHERIT PASSWORD '{pass}' \
+                       NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
+                 GRANT maktab_drive_admin TO {GATEWAY_ADMIN_LOGIN} WITH INHERIT FALSE, SET TRUE; \
+                 GRANT CONNECT ON DATABASE {db_name} TO {GATEWAY_ADMIN_LOGIN};"
             ))
             .unwrap();
 
@@ -700,12 +713,74 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             .unwrap()
             .get(0);
         assert!(marked);
+        // Column-scoped `GRANT UPDATE (pending_delete_at)` denies UPDATE on `created_at`.
         assert!(tx
             .execute(
                 "UPDATE drive_published_objects SET created_at = now() WHERE storage_key = $1",
                 &[&orphan_pub_key],
             )
             .is_err());
+    }
+    // Direct UPDATE on `pending_delete_at` as `maktab_drive_app` without `maktab.gc_stamp = 'on'`
+    // MUST be rejected by `drive_published_objects_protect_immutable_trg`, AND
+    // `drive_admin_clear_pending_delete` MUST be denied to `maktab_drive_app`.
+    {
+        let mut chk = Client::connect(&runtime_dsn, NoTls).unwrap();
+        let mut tx = chk.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        let t_s = tenant_a.0.to_string();
+        let w_s = ws_a.0.to_string();
+        tx.query_one(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                    pg_catalog.set_config('maktab.region', 'eu', true)",
+            &[&t_s, &w_s],
+        )
+        .unwrap();
+        assert!(tx
+            .execute(
+                "UPDATE drive_published_objects SET pending_delete_at = now() WHERE storage_key = $1",
+                &[&published_key],
+            )
+            .is_err());
+    }
+    {
+        let mut chk = Client::connect(&runtime_dsn, NoTls).unwrap();
+        let mut tx = chk.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        assert!(tx
+            .query_one(
+                "SELECT drive_admin_clear_pending_delete($1)",
+                &[&orphan_pub_key],
+            )
+            .is_err());
+    }
+    // Under `maktab_drive_admin`: clearing an UNREFERENCED marked orphan MUST return false.
+    {
+        let mut adm = Client::connect(&admin_runtime_dsn, NoTls).unwrap();
+        let mut tx = adm.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_ADMIN_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        let t_s = tenant_a.0.to_string();
+        let w_s = ws_a.0.to_string();
+        tx.query_one(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                    pg_catalog.set_config('maktab.region', 'eu', true)",
+            &[&t_s, &w_s],
+        )
+        .unwrap();
+        let cleared: bool = tx
+            .query_one(
+                "SELECT drive_admin_clear_pending_delete($1)",
+                &[&orphan_pub_key],
+            )
+            .unwrap()
+            .get(0);
+        assert!(!cleared);
+        tx.commit().unwrap();
     }
 
     // Stage 2: confirm deletes ONLY the marked orphan row after R2 DELETE succeeds;
@@ -734,34 +809,67 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         )
         .unwrap();
     };
-    let wait_for_blocked_lock = |admin_dsn: &str| {
+    let wait_for_blocked_lock = |admin_dsn: &str, target_pid: i32| {
         let mut admin = Client::connect(admin_dsn, NoTls).unwrap();
-        for _ in 0..100 {
+        for _ in 0..200 {
             let blocked: bool = admin
                 .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)",
-                    &[],
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)",
+                    &[&target_pid],
                 )
                 .unwrap()
                 .get(0);
             if blocked {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(25));
         }
+        panic!("timed out waiting for backend pid {target_pid} to block on a PostgreSQL lock");
     };
 
-    // Race A: Session 1 (Finalize) acquires `FOR KEY SHARE` on existing old row -> Session 2
-    // (Sweep) skips it via `FOR UPDATE SKIP LOCKED`, and after Session 1 inserts
-    // `drive_pending_finalizes` and commits, Session 2's re-check still skips it.
-    let race_mac_a = ws_keys.compute_storage_mac(b"pg-race-a-key-share");
-    let race_blob_a = ws_keys.compute_blob_id(BlobPurpose::Original, b"pg-race-a-key-share");
+    // Race A (P2 exact MVCC pre-commit snapshot interleaving):
+    // 1. Install a test-only restrictive SELECT RLS policy with an advisory-lock barrier on
+    //    `drive_published_objects` (zero test hooks in production migration SQL).
+    // 2. Session 1 holds session advisory lock 99887766, runs Finalize (`FOR KEY SHARE` +
+    //    `INSERT INTO drive_pending_finalizes`), NOT committed yet.
+    // 3. Session 2 starts `drive_sweep_orphaned_published_objects` -> takes Statement 1's MVCC
+    //    snapshot BEFORE Session 1 commits, then blocks on advisory lock 99887766.
+    // 4. Session 1 commits (row is now unlocked and unchanged -> `TM_Ok`, no EPQ) and releases
+    //    advisory lock 99887766.
+    // 5. Session 2 resumes Statement 1 under its stale pre-commit snapshot (passes Statement 1's
+    //    `NOT EXISTS`, acquires `FOR UPDATE` on `race_mac_a`), then enters Statement 2 with a
+    //    FRESH READ COMMITTED snapshot -> sees the committed `drive_pending_finalizes` row ->
+    //    returns empty and leaves `pending_delete_at IS NULL`!
+    let race_mac_a = ws_keys.compute_storage_mac(b"pg-race-a-mvcc-snapshot");
+    let race_blob_a = ws_keys.compute_blob_id(BlobPurpose::Original, b"pg-race-a-mvcc-snapshot");
     let race_key_a = ws_keys.storage_object_key(&race_mac_a);
     let race_mac_a_bytes = race_mac_a.as_bytes().as_slice();
     let race_blob_a_bytes = race_blob_a.as_bytes().as_slice();
+    let race_mac_a_hex: String = race_mac_a
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     {
+        let mut super_conn = Client::connect(&db_url, NoTls).unwrap();
+        super_conn
+            .batch_execute(
+                "CREATE FUNCTION public._test_sweep_barrier(p_mac bytea) RETURNS boolean \
+                 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$ \
+                 BEGIN \
+                     IF pg_catalog.current_setting('maktab.test_barrier_mac', true) = pg_catalog.encode(p_mac, 'hex') THEN \
+                         PERFORM pg_catalog.pg_advisory_xact_lock(99887766); \
+                     END IF; \
+                     RETURN true; \
+                 END; $$; \
+                 GRANT EXECUTE ON FUNCTION public._test_sweep_barrier(bytea) TO maktab_drive_app; \
+                 CREATE POLICY _test_sweep_barrier_pol ON public.drive_published_objects \
+                     AS RESTRICTIVE FOR SELECT TO maktab_drive_app \
+                     USING (public._test_sweep_barrier(storage_mac));",
+            )
+            .unwrap();
+
         let mut s1 = Client::connect(&runtime_dsn, NoTls).unwrap();
-        let mut s2 = Client::connect(&runtime_dsn, NoTls).unwrap();
         {
             let mut tx = s1.transaction().unwrap();
             bind_scope(&mut tx);
@@ -774,7 +882,8 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             .unwrap();
             tx.commit().unwrap();
         }
-        // Session 1 locks existing row with `FOR KEY SHARE` (uncommitted).
+
+        // First verify `FOR KEY SHARE` causes a non-blocked concurrent sweep to skip via SKIP LOCKED.
         let mut tx1 = s1.transaction().unwrap();
         bind_scope(&mut tx1);
         let pending_del: bool = tx1
@@ -787,23 +896,30 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             .unwrap()
             .get(0);
         assert!(!pending_del);
-
-        // Session 2 runs sweep concurrently while Session 1 holds `FOR KEY SHARE`.
         {
-            let mut tx2 = s2.transaction().unwrap();
-            bind_scope(&mut tx2);
-            let rows = tx2
+            let mut s_skip = Client::connect(&runtime_dsn, NoTls).unwrap();
+            let mut tx_skip = s_skip.transaction().unwrap();
+            bind_scope(&mut tx_skip);
+            let skipped: Vec<String> = tx_skip
                 .query(
                     "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
                     &[],
                 )
-                .unwrap();
-            let keys: Vec<String> = rows.into_iter().map(|r| r.get(0)).collect();
-            assert!(!keys.contains(&race_key_a));
-            tx2.commit().unwrap();
+                .unwrap()
+                .into_iter()
+                .map(|r| r.get(0))
+                .collect();
+            assert!(!skipped.contains(&race_key_a));
+            tx_skip.commit().unwrap();
         }
 
-        // Session 1 inserts `drive_pending_finalizes` referencing `race_mac_a` and commits.
+        // Hold session advisory lock 99887766 on `super_conn` so Session 2's sweep takes its
+        // Statement 1 snapshot BEFORE `tx1` commits, then pauses at the barrier.
+        super_conn
+            .execute("SELECT pg_catalog.pg_advisory_lock(99887766)", &[])
+            .unwrap();
+
+        // Session 1 inserts `drive_pending_finalizes` (still uncommitted!).
         let race_manifest = sha256_hex(b"pg-race-a-manifest");
         tx1.execute(
             "INSERT INTO drive_pending_finalizes \
@@ -825,12 +941,29 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             ],
         )
         .unwrap();
-        tx1.commit().unwrap();
 
-        // Session 2 sweeps again after commit -> re-check sees live pending_finalize -> skips `race_key_a`.
-        {
+        let (pid_tx, pid_rx) = mpsc::channel::<i32>();
+        let dsn_a = runtime_dsn.clone();
+        let barrier_hex = race_mac_a_hex.clone();
+        let t_a = tenant_a.0;
+        let w_a = ws_a.0;
+        let sweep_handle = std::thread::spawn(move || -> Vec<String> {
+            let mut s2 = Client::connect(&dsn_a, NoTls).unwrap();
+            let pid: i32 = s2.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
             let mut tx2 = s2.transaction().unwrap();
-            bind_scope(&mut tx2);
+            tx2.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+            tx2.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+            let t_s = t_a.to_string();
+            let w_s = w_a.to_string();
+            tx2.query_one(
+                "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                        pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                        pg_catalog.set_config('maktab.region', 'eu', true), \
+                        pg_catalog.set_config('maktab.test_barrier_mac', $3, true)",
+                &[&t_s, &w_s, &barrier_hex],
+            )
+            .unwrap();
+            pid_tx.send(pid).unwrap();
             let rows = tx2
                 .query(
                     "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
@@ -838,9 +971,42 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                 )
                 .unwrap();
             let keys: Vec<String> = rows.into_iter().map(|r| r.get(0)).collect();
-            assert!(!keys.contains(&race_key_a));
             tx2.commit().unwrap();
-        }
+            keys
+        });
+
+        let sweep_pid = pid_rx.recv().unwrap();
+        // Wait until Session 2 is blocked inside Statement 1's scan (snapshot ALREADY predates tx1 commit!).
+        wait_for_blocked_lock(&db_url, sweep_pid);
+        // Commit Session 1 (`drive_pending_finalizes` committed, `FOR KEY SHARE` released, row unchanged -> TM_Ok).
+        tx1.commit().unwrap();
+        // Release the advisory barrier so Session 2 resumes Statement 1 and proceeds to Statement 2!
+        super_conn
+            .execute("SELECT pg_catalog.pg_advisory_unlock(99887766)", &[])
+            .unwrap();
+
+        let swept_keys = sweep_handle.join().unwrap();
+        assert!(!swept_keys.contains(&race_key_a));
+
+        // Clean up test-only barrier policy and function immediately.
+        super_conn
+            .batch_execute(
+                "DROP POLICY _test_sweep_barrier_pol ON public.drive_published_objects; \
+                 DROP FUNCTION public._test_sweep_barrier(bytea);",
+            )
+            .unwrap();
+
+        // Confirm `race_key_a` was NEVER stamped `pending_delete_at`.
+        let mut tx_chk = s1.transaction().unwrap();
+        bind_scope(&mut tx_chk);
+        let is_pending: bool = tx_chk
+            .query_one(
+                "SELECT pending_delete_at IS NOT NULL FROM drive_published_objects WHERE storage_key = $1",
+                &[&race_key_a],
+            )
+            .unwrap()
+            .get(0);
+        assert!(!is_pending);
     }
 
     // Race B: Session 1 (Confirm DELETE) deletes a marked row inside an uncommitted tx while
@@ -885,7 +1051,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         // 3. Session 2 runs `SELECT ... FOR KEY SHARE` -> blocks on Session 1's DELETE lock.
         // 4. Session 1 commits -> Session 2 unblocks with 0 rows, retries (attempt 2), re-inserts
         //    a fresh row with `pending_delete_at IS NULL`, and acquires `FOR KEY SHARE`!
-        let (inserted_tx, inserted_rx) = mpsc::channel();
+        let (inserted_tx, inserted_rx) = mpsc::channel::<i32>();
         let (deleted_tx, deleted_rx) = mpsc::channel();
         let dsn_b = runtime_dsn.clone();
         let mac_b = race_mac_b_bytes.clone();
@@ -894,6 +1060,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         let w_b = ws_a.0;
         let handle = std::thread::spawn(move || -> Result<usize, BlobDenyReason> {
             let mut s2 = Client::connect(&dsn_b, NoTls).unwrap();
+            let pid: i32 = s2.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
             let mut tx2 = s2.transaction().unwrap();
             tx2.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
             tx2.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
@@ -917,7 +1084,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                 )
                 .unwrap();
                 if attempt == 1 {
-                    inserted_tx.send(()).unwrap();
+                    inserted_tx.send(pid).unwrap();
                     deleted_rx.recv().unwrap();
                 }
                 if let Some(row) = tx2
@@ -940,7 +1107,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             Err(BlobDenyReason::StorageUnavailable)
         });
 
-        inserted_rx.recv().unwrap();
+        let pid_b = inserted_rx.recv().unwrap();
         let mut tx1 = s1.transaction().unwrap();
         bind_scope(&mut tx1);
         let deleted: bool = tx1
@@ -953,7 +1120,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         assert!(deleted);
         deleted_tx.send(()).unwrap();
 
-        wait_for_blocked_lock(&db_url);
+        wait_for_blocked_lock(&db_url, pid_b);
         // Commit Session 1's DELETE -> Session 2 unblocks with 0 rows, retries, and re-inserts!
         tx1.commit().unwrap();
         let attempts = handle.join().unwrap().unwrap();
@@ -973,11 +1140,17 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     }
 
     // Race C: Session 1 (Sweep) locks old row `FOR UPDATE` and marks `pending_delete_at = now()`
-    // (uncommitted) while Session 2 (Finalize) blocks on `FOR KEY SHARE`; once Session 1 commits,
-    // Session 2 sees `pending_delete_at IS NOT NULL` and fails closed (`StorageUnavailable`).
+    // (uncommitted). Session 2 (Finalize) waits on `INSERT ... ON CONFLICT`'s speculative insert
+    // against Session 1's uncommitted UPDATE; once Session 1 commits, Session 2's subsequent
+    // `SELECT ... FOR KEY SHARE` sees `pending_delete_at IS NOT NULL` and fails closed
+    // (`StorageUnavailable`). Also verify admin-only `drive_admin_clear_pending_delete` clears a
+    // mark ONLY when a live reference exists.
     let race_mac_c = ws_keys.compute_storage_mac(b"pg-race-c-sweep-vs-finalize");
+    let race_blob_c =
+        ws_keys.compute_blob_id(BlobPurpose::Original, b"pg-race-c-sweep-vs-finalize");
     let race_key_c = ws_keys.storage_object_key(&race_mac_c);
     let race_mac_c_bytes = race_mac_c.as_bytes().to_vec();
+    let race_blob_c_bytes = race_blob_c.as_bytes().to_vec();
     {
         let mut s1 = Client::connect(&runtime_dsn, NoTls).unwrap();
         {
@@ -1010,7 +1183,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             .collect();
         assert!(marked.contains(&race_key_c));
 
-        let (ready_tx, ready_rx) = mpsc::channel();
+        let (pid_tx, pid_rx) = mpsc::channel::<i32>();
         let dsn_c = runtime_dsn.clone();
         let mac_c = race_mac_c_bytes.clone();
         let key_c = race_key_c.clone();
@@ -1018,6 +1191,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         let w_c = ws_a.0;
         let handle = std::thread::spawn(move || -> Result<(), BlobDenyReason> {
             let mut s2 = Client::connect(&dsn_c, NoTls).unwrap();
+            let pid: i32 = s2.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
             let mut tx2 = s2.transaction().unwrap();
             tx2.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
             tx2.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
@@ -1030,7 +1204,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                 &[&t_s, &w_s],
             )
             .unwrap();
-            ready_tx.send(()).unwrap();
+            pid_tx.send(pid).unwrap();
             let mac_slice = mac_c.as_slice();
             tx2.execute(
                 "INSERT INTO drive_published_objects \
@@ -1056,13 +1230,76 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             Ok(())
         });
 
-        ready_rx.recv().unwrap();
-        wait_for_blocked_lock(&db_url);
+        let pid_c = pid_rx.recv().unwrap();
+        wait_for_blocked_lock(&db_url, pid_c);
         tx1.commit().unwrap();
         assert_eq!(
             handle.join().unwrap(),
             Err(BlobDenyReason::StorageUnavailable)
         );
+
+        // Now attach an active reference (`drive_pending_finalizes`) to `race_mac_c` and prove
+        // `maktab_drive_admin` can recover it via `drive_admin_clear_pending_delete`.
+        {
+            let mut tx_ref = s1.transaction().unwrap();
+            bind_scope(&mut tx_ref);
+            let ref_manifest = sha256_hex(b"pg-race-c-recovery");
+            tx_ref
+                .execute(
+                    "INSERT INTO drive_pending_finalizes \
+                     (decision_id, region, tenant_id, workspace_id, doc_id, subject_id, actor_id, \
+                      upload_id, target_version, manifest_sha256, blob_id, storage_mac, \
+                      published_key, total_bytes, expected_generation, expected_epoch, expires_at) \
+                     VALUES ($1, 'eu', $2, $3, $4, 'owner:pg-1', $5, 'up-race-c', 'ver-race-c', $6, \
+                             $7, $8, $9, 1024, 1, 1, now() + interval '120 seconds')",
+                    &[
+                        &Uuid::from_u128(193).to_string(),
+                        &tenant_a.0,
+                        &ws_a.0,
+                        &doc_a.0,
+                        &owner_a.0,
+                        &ref_manifest,
+                        &race_blob_c_bytes.as_slice(),
+                        &race_mac_c_bytes.as_slice(),
+                        &race_key_c,
+                    ],
+                )
+                .unwrap();
+            tx_ref.commit().unwrap();
+        }
+        {
+            let mut adm = Client::connect(&admin_runtime_dsn, NoTls).unwrap();
+            let mut tx_adm = adm.transaction().unwrap();
+            tx_adm.batch_execute(SET_DRIVE_ADMIN_ROLE_SQL).unwrap();
+            tx_adm.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+            let t_s = tenant_a.0.to_string();
+            let w_s = ws_a.0.to_string();
+            tx_adm
+                .query_one(
+                    "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                            pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                            pg_catalog.set_config('maktab.region', 'eu', true)",
+                    &[&t_s, &w_s],
+                )
+                .unwrap();
+            let cleared: bool = tx_adm
+                .query_one(
+                    "SELECT drive_admin_clear_pending_delete($1)",
+                    &[&race_key_c],
+                )
+                .unwrap()
+                .get(0);
+            assert!(cleared);
+            let still_pending: bool = tx_adm
+                .query_one(
+                    "SELECT pending_delete_at IS NOT NULL FROM drive_published_objects WHERE storage_key = $1",
+                    &[&race_key_c],
+                )
+                .unwrap()
+                .get(0);
+            assert!(!still_pending);
+            tx_adm.commit().unwrap();
+        }
     }
 
     // 3. Per-share revocation blocks share link while owner keeps access, and writes WORM ledger.

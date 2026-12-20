@@ -13,9 +13,9 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::BlobPurpose;
 use maktab_protocol::drive_gateway::{
     pending_finalize_ttl_secs, AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims,
-    BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, RolloutMode, StagedPartRef,
-    CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, MAX_BLOB_CHUNK_BYTES,
-    MAX_STAGED_PARTS,
+    BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, ConfirmDeleteBlobRequest,
+    RolloutMode, StagedPartRef, CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH,
+    INTERNAL_GC_CONFIRM_PATH, MAX_BLOB_CHUNK_BYTES, MAX_STAGED_PARTS,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, MaktabErrorCode, RequestId, TenantId,
@@ -278,8 +278,10 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_published_objects"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("pending_delete_at"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("GRANT UPDATE (pending_delete_at)"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("maktab.gc_stamp"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_sweep_orphaned_published_objects"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_confirm_published_object_deleted"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_admin_clear_pending_delete"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_prune_expired_nonces"));
     assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL
         .contains("GRANT SELECT, INSERT, DELETE ON drive_blob_nonces"));
@@ -941,16 +943,41 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         .sweep_orphaned_published_objects(&h.scope, 60, 100)
         .unwrap()
         .is_empty());
-    // Stage 2: live unmarked key cannot be confirmed deleted; marked orphan key deletes cleanly
-    // ONLY once confirmed after R2 DELETE succeeds, and a second confirm returns false.
+    // Stage 2: live unmarked key cannot be confirmed deleted; channel-authenticated
+    // `POST /internal/blob/gc/confirm` rejects bad auth and deletes the marked orphan key ONLY
+    // once confirmed after R2 DELETE succeeds, and a second confirm returns false.
+    let bad_confirm_head = RequestHead::new(Method::Post, INTERNAL_GC_CONFIRM_PATH)
+        .with_header("host", h.region.home_region().hostname())
+        .with_header(CHANNEL_AUTH_HEADER, "wrong-channel-secret");
+    let bad_confirm = h.authorizer.handle_confirm_delete(
+        &bad_confirm_head,
+        &ConfirmDeleteBlobRequest {
+            decision_id: Uuid::from_u128(27).to_string(),
+            region: BlobRegion::Us,
+            tenant_id: h.scope.tenant_id,
+            workspace_id: h.scope.workspace_id,
+            storage_key: orphan_pub_key.clone(),
+        },
+    );
+    assert!(!bad_confirm.confirmed);
+    assert_eq!(bad_confirm.reason, BlobDenyReason::AccessDenied);
+
     assert!(!h
         .authorizer
         .confirm_published_object_deleted(&h.scope, &published_key)
         .unwrap());
-    assert!(h
-        .authorizer
-        .confirm_published_object_deleted(&h.scope, &orphan_pub_key)
-        .unwrap());
+    let ok_confirm = h.authorizer.handle_confirm_delete(
+        &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
+        &ConfirmDeleteBlobRequest {
+            decision_id: Uuid::from_u128(28).to_string(),
+            region: BlobRegion::Us,
+            tenant_id: h.scope.tenant_id,
+            workspace_id: h.scope.workspace_id,
+            storage_key: orphan_pub_key.clone(),
+        },
+    );
+    assert!(ok_confirm.confirmed);
+    assert_eq!(ok_confirm.reason, BlobDenyReason::Allowed);
     assert!(!h
         .authorizer
         .confirm_published_object_deleted(&h.scope, &orphan_pub_key)

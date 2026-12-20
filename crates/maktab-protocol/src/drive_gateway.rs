@@ -71,12 +71,17 @@ pub const DECISION_ID_HEADER: &str = "x-maktab-decision-id";
 pub const INTERNAL_AUTHORIZE_PATH: &str = "/internal/blob/authorize";
 /// Fixed internal two-phase upload commit path on the regional API (called ONLY after R2 publish).
 pub const INTERNAL_COMMIT_PATH: &str = "/internal/blob/commit";
+/// Fixed internal stage-2 orphan GC confirmation path on the regional API (called ONLY after R2 delete).
+pub const INTERNAL_GC_CONFIRM_PATH: &str = "/internal/blob/gc/confirm";
 /// Fixed authenticated channel header between the regional Worker and regional API.
 pub const CHANNEL_AUTH_HEADER: &str = "x-maktab-channel-auth";
 /// Canonical blob data endpoint on `blobs.{eu,us}.maktab.hamzalabs.dev`.
 pub const BLOB_DATA_PATH: &str = "/v1/blob";
 /// Canonical staged-upload finalization endpoint on `blobs.{eu,us}.maktab.hamzalabs.dev`.
 pub const BLOB_FINALIZE_PATH: &str = "/v1/blob/finalize";
+/// Channel-authenticated internal Worker endpoint that deletes a marked orphan from R2 and calls
+/// [`INTERNAL_GC_CONFIRM_PATH`] only after R2 deletion succeeds.
+pub const BLOB_GC_DELETE_PATH: &str = "/internal/gc/delete";
 
 /// Regions permitted to use the Cloudflare R2 blob gateway (`eu` and `us` ONLY).
 ///
@@ -686,6 +691,46 @@ impl fmt::Debug for CommitBlobResponse {
         f.debug_struct("CommitBlobResponse")
             .field("decision_id", &self.decision_id)
             .field("committed", &self.committed)
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stage-2 orphan GC confirmation request sent by the Worker to
+/// `POST /internal/blob/gc/confirm` ONLY after R2 `DELETE` succeeds.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmDeleteBlobRequest {
+    pub decision_id: String,
+    pub region: BlobRegion,
+    pub tenant_id: crate::TenantId,
+    pub workspace_id: crate::WorkspaceId,
+    pub storage_key: String,
+}
+
+impl fmt::Debug for ConfirmDeleteBlobRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfirmDeleteBlobRequest")
+            .field("decision_id", &self.decision_id)
+            .field("region", &self.region)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stage-2 orphan GC confirmation response returned by `POST /internal/blob/gc/confirm`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmDeleteBlobResponse {
+    pub decision_id: String,
+    pub confirmed: bool,
+    pub reason: BlobDenyReason,
+}
+
+impl fmt::Debug for ConfirmDeleteBlobResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfirmDeleteBlobResponse")
+            .field("decision_id", &self.decision_id)
+            .field("confirmed", &self.confirmed)
             .field("reason", &self.reason)
             .finish_non_exhaustive()
     }

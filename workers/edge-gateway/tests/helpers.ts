@@ -40,12 +40,15 @@ import {
 import {
   CHANNEL_AUTH_HEADER,
   INTERNAL_COMMIT_PATH,
+  INTERNAL_GC_CONFIRM_PATH,
   createGatewayMetrics,
   type AuthorizeBlobRequest,
   type AuthorizeBlobResponse,
   type BlobWorkerEnv,
   type CommitBlobRequest,
   type CommitBlobResponse,
+  type ConfirmDeleteBlobRequest,
+  type ConfirmDeleteBlobResponse,
   type GatewayMetrics,
   type R2BucketBinding,
   type R2HeadResult,
@@ -403,6 +406,8 @@ export class FakePrimaryAuthorizer {
   >();
   readonly audit: ControlPlaneAuditRecord[] = [];
   readonly revocationLedger: Array<{ minGeneration: number; subjectId?: string }> = [];
+  readonly pendingDeleteKeys = new Set<string>();
+  readonly confirmedDeleteKeys: string[] = [];
   outageMode:
     | "none"
     | "timeout"
@@ -529,6 +534,38 @@ export class FakePrimaryAuthorizer {
     const headers = new Headers(init.headers);
     const reqText = typeof init.body === "string" ? init.body : "";
     const authHeader = headers.get(CHANNEL_AUTH_HEADER);
+
+    if (input.endsWith(INTERNAL_GC_CONFIRM_PATH)) {
+      const confirmReq = JSON.parse(reqText) as ConfirmDeleteBlobRequest;
+      const respondConfirm = (resp: ConfirmDeleteBlobResponse): Response => {
+        const respText = JSON.stringify(resp);
+        this.audit.push({ url: input, requestBody: reqText, responseBody: respText });
+        return new Response(respText, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+      if (authHeader !== this.channelSecret) {
+        return respondConfirm({
+          decision_id: confirmReq.decision_id,
+          confirmed: false,
+          reason: "access_denied",
+        });
+      }
+      if (!this.pendingDeleteKeys.delete(confirmReq.storage_key)) {
+        return respondConfirm({
+          decision_id: confirmReq.decision_id,
+          confirmed: false,
+          reason: "access_denied",
+        });
+      }
+      this.confirmedDeleteKeys.push(confirmReq.storage_key);
+      return respondConfirm({
+        decision_id: confirmReq.decision_id,
+        confirmed: true,
+        reason: "allowed",
+      });
+    }
 
     if (input.endsWith(INTERNAL_COMMIT_PATH)) {
       const commitReq = JSON.parse(reqText) as CommitBlobRequest;

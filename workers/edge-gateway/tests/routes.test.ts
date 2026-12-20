@@ -14,6 +14,8 @@ import {
   type AuthorizeBlobResponse,
   type CommitBlobRequest,
   type CommitBlobResponse,
+  type ConfirmDeleteBlobRequest,
+  type ConfirmDeleteBlobResponse,
 } from "../src/blob.ts";
 import {
   isBlobRegion,
@@ -109,6 +111,8 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
       authorize_responses: AuthorizeBlobResponse[];
       commit_requests: CommitBlobRequest[];
       commit_responses: CommitBlobResponse[];
+      confirm_delete_requests: ConfirmDeleteBlobRequest[];
+      confirm_delete_responses: ConfirmDeleteBlobResponse[];
       grant_claims: BlobGrantClaims;
       proof_claims: BlobProofClaims;
     };
@@ -175,6 +179,23 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
       for (const k of Object.keys(resp)) {
         assert.ok(allowedCommitRespKeys.has(k), `unexpected CommitBlobResponse key: ${k}`);
       }
+    }
+
+    const allowedConfirmDeleteReqKeys = new Set([
+      "decision_id",
+      "region",
+      "tenant_id",
+      "workspace_id",
+      "storage_key",
+    ]);
+    for (const req of golden.confirm_delete_requests) {
+      assert.ok(isBlobRegion(req.region));
+      assert.deepEqual(Object.keys(req).sort(), [...allowedConfirmDeleteReqKeys].sort());
+    }
+
+    const allowedConfirmDeleteRespKeys = new Set(["decision_id", "confirmed", "reason"]);
+    for (const resp of golden.confirm_delete_responses) {
+      assert.deepEqual(Object.keys(resp).sort(), [...allowedConfirmDeleteRespKeys].sort());
     }
 
     assert.equal(typeof golden.grant_claims.subject_id, "string");

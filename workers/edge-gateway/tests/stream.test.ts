@@ -8,9 +8,10 @@ import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import {
   BLOB_DIGEST_HEADER,
+  BLOB_GC_DELETE_PATH,
   BLOB_GRANT_HEADER,
   BLOB_PROOF_HEADER,
-  deleteOrphanedPublishedObject,
+  CHANNEL_AUTH_HEADER,
   handleBlobRequest,
 } from "../src/blob.ts";
 import {
@@ -748,28 +749,84 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     assert.equal(ctx.metrics.denialsByReason.expired_grant, expiredDenialsBefore + 1);
     assert.equal(ctx.authorizer.row.objectVersion, "ver-9mib");
 
-    // 4. Verify minimum GC grace constant >= 900 s + clock skew and two-stage Worker R2 delete -> confirm:
-    //    if R2 DELETE fails, confirmDeleted MUST NOT be called; once R2 DELETE succeeds, confirm runs.
+    // 4. Verify minimum GC grace constant >= 900 s + clock skew and the wired Worker stage-2 GC
+    //    route `POST /internal/gc/delete`: rejects browser Origin and invalid channel auth,
+    //    refuses to call `/internal/blob/gc/confirm` if R2 DELETE fails, and confirms ONLY after
+    //    R2 DELETE succeeds.
     assert.ok(ORPHAN_SWEEP_MIN_GRACE_SECS >= 900 + MAX_GRANT_CLOCK_SKEW_SECS);
-    const orphanKey = `workspaces/ws-opaque-01/blobs/${"a".repeat(64)}`;
+    const gcUrl = `https://blobs.eu.maktab.hamzalabs.dev${BLOB_GC_DELETE_PATH}`;
+    const gcTenantId = "00000000-0000-0000-0000-000000001001";
+    const gcWorkspaceId = "00000000-0000-0000-0000-000000002001";
+    const orphanKey = `workspaces/${gcWorkspaceId}/blobs/${"a".repeat(64)}`;
     ctx.bucket.setObject(orphanKey, new Uint8Array([1, 2, 3, 4]));
-    let confirmedKeys: string[] = [];
-    ctx.bucket.failAll = true;
-    const failedDel = await deleteOrphanedPublishedObject(orphanKey, ctx.env, async (k) => {
-      confirmedKeys.push(k);
-      return true;
+    ctx.authorizer.pendingDeleteKeys.add(orphanKey);
+    const gcPayload = JSON.stringify({
+      tenant_id: gcTenantId,
+      workspace_id: gcWorkspaceId,
+      storage_key: orphanKey,
     });
+
+    // Reject browser Origin and missing/wrong channel secret before touching R2.
+    const gcWithOrigin = await handleBlobRequest(
+      new Request(gcUrl, {
+        method: "POST",
+        headers: {
+          Origin: ctx.env.WEB_ORIGIN,
+          "Content-Type": "application/json",
+          [CHANNEL_AUTH_HEADER]: ctx.authorizer.channelSecret,
+        },
+        body: gcPayload,
+      }),
+      ctx.env,
+    );
+    assert.equal(gcWithOrigin.status, 403);
+    const gcBadAuth = await handleBlobRequest(
+      new Request(gcUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [CHANNEL_AUTH_HEADER]: "wrong-channel-secret-0000000000000000",
+        },
+        body: gcPayload,
+      }),
+      ctx.env,
+    );
+    assert.equal(gcBadAuth.status, 403);
+    assert.deepEqual(ctx.authorizer.confirmedDeleteKeys, []);
+
+    // When R2 DELETE fails, `/internal/blob/gc/confirm` MUST NOT be called and route returns 503.
+    ctx.bucket.failAll = true;
+    const gcFailedR2 = await handleBlobRequest(
+      new Request(gcUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [CHANNEL_AUTH_HEADER]: ctx.authorizer.channelSecret,
+        },
+        body: gcPayload,
+      }),
+      ctx.env,
+    );
     ctx.bucket.failAll = false;
-    assert.equal(failedDel, false);
-    assert.deepEqual(confirmedKeys, []);
+    assert.equal(gcFailedR2.status, 503);
+    assert.deepEqual(ctx.authorizer.confirmedDeleteKeys, []);
     assert.ok(ctx.bucket.objects.has(orphanKey));
 
-    const okDel = await deleteOrphanedPublishedObject(orphanKey, ctx.env, async (k) => {
-      confirmedKeys.push(k);
-      return true;
-    });
-    assert.equal(okDel, true);
-    assert.deepEqual(confirmedKeys, [orphanKey]);
+    // When R2 DELETE succeeds, Worker calls `/internal/blob/gc/confirm` and returns 200.
+    const gcOk = await handleBlobRequest(
+      new Request(gcUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [CHANNEL_AUTH_HEADER]: ctx.authorizer.channelSecret,
+        },
+        body: gcPayload,
+      }),
+      ctx.env,
+    );
+    assert.equal(gcOk.status, 200);
+    assert.equal(((await gcOk.json()) as { confirmed: boolean }).confirmed, true);
+    assert.deepEqual(ctx.authorizer.confirmedDeleteKeys, [orphanKey]);
     assert.equal(ctx.bucket.objects.has(orphanKey), false);
   });
 });

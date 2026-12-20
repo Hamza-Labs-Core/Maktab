@@ -17,8 +17,9 @@ use maktab_crypto::blob_grant::{grant_token_hash, verify_blob_grant, verify_blob
 use maktab_crypto::{constant_time_eq, SecretBytes};
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobDenyReason, BlobMethod, BlobRegion,
-    CommitBlobRequest, CommitBlobResponse, CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH,
-    INTERNAL_COMMIT_PATH, MAX_BLOB_CHUNK_BYTES, MAX_GRANT_CLOCK_SKEW_SECS,
+    CommitBlobRequest, CommitBlobResponse, ConfirmDeleteBlobRequest, ConfirmDeleteBlobResponse,
+    CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH,
+    MAX_BLOB_CHUNK_BYTES, MAX_GRANT_CLOCK_SKEW_SECS,
 };
 use maktab_protocol::{ActorId, DocumentId, HomeRegion, MaktabErrorCode};
 use std::sync::{Arc, RwLock};
@@ -405,6 +406,51 @@ impl BlobAuthorizer {
     ) -> Result<bool, BlobDenyReason> {
         self.store
             .confirm_published_object_deleted(scope, storage_key, self.clock.now())
+    }
+
+    /// Channel-authenticated handler for `POST /internal/blob/gc/confirm` invoked by the
+    /// regional Worker ONLY after `BLOBS.delete(storage_key)` succeeds.
+    pub fn handle_confirm_delete(
+        &self,
+        head: &RequestHead,
+        request: &ConfirmDeleteBlobRequest,
+    ) -> ConfirmDeleteBlobResponse {
+        if let Err(reason) = self.verify_channel(head, INTERNAL_GC_CONFIRM_PATH) {
+            return ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: false,
+                reason,
+            };
+        }
+        if request.region != self.region {
+            return ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: false,
+                reason: BlobDenyReason::WrongRegion,
+            };
+        }
+        let scope = RlsScope {
+            tenant_id: request.tenant_id,
+            workspace_id: request.workspace_id,
+            region: self.region.home_region(),
+        };
+        match self.confirm_published_object_deleted(&scope, &request.storage_key) {
+            Ok(true) => ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: true,
+                reason: BlobDenyReason::Allowed,
+            },
+            Ok(false) => ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: false,
+                reason: BlobDenyReason::AccessDenied,
+            },
+            Err(reason) => ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: false,
+                reason,
+            },
+        }
     }
 
     fn denied(

@@ -103,6 +103,27 @@
       "reason": "revoked"
     }
   ],
+  "confirm_delete_requests": [
+    {
+      "decision_id": "66666666-6666-4666-8666-666666666666",
+      "region": "eu",
+      "tenant_id": "00000000-0000-0000-0000-000000001001",
+      "workspace_id": "00000000-0000-0000-0000-000000002001",
+      "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    }
+  ],
+  "confirm_delete_responses": [
+    {
+      "decision_id": "66666666-6666-4666-8666-666666666666",
+      "confirmed": true,
+      "reason": "allowed"
+    },
+    {
+      "decision_id": "66666666-6666-4666-8666-666666666667",
+      "confirmed": false,
+      "reason": "access_denied"
+    }
+  ],
   "grant_claims": {
     "iss": "https://eu.maktab.hamzalabs.dev",
     "aud": "https://blobs.eu.maktab.hamzalabs.dev",

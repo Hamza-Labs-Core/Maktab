@@ -23,6 +23,7 @@ import {
   R2_MIN_MULTIPART_PART_BYTES,
   R2_STAGED_PARTS_PER_MULTIPART,
   computePartsManifestSha256,
+  constantTimeEqual,
   expectedBlobUrl,
   expectedHttpMethod,
   formatContentRange,
@@ -46,8 +47,10 @@ import {
 export const AUTHORIZE_DEADLINE_MS = 2_000;
 export const INTERNAL_AUTHORIZE_PATH = "/internal/blob/authorize";
 export const INTERNAL_COMMIT_PATH = "/internal/blob/commit";
+export const INTERNAL_GC_CONFIRM_PATH = "/internal/blob/gc/confirm";
 export const BLOB_DATA_PATH = "/v1/blob";
 export const BLOB_FINALIZE_PATH = "/v1/blob/finalize";
+export const BLOB_GC_DELETE_PATH = "/internal/gc/delete";
 
 export const BLOB_GRANT_HEADER = "x-maktab-blob-grant";
 export const BLOB_PROOF_HEADER = "x-maktab-blob-proof";
@@ -147,6 +150,20 @@ export interface CommitBlobResponse {
   readonly reason: BlobDenyReason;
   readonly object_version?: string | null;
   readonly total_bytes?: number | null;
+}
+
+export interface ConfirmDeleteBlobRequest {
+  readonly decision_id: string;
+  readonly region: BlobRegion;
+  readonly tenant_id: string;
+  readonly workspace_id: string;
+  readonly storage_key: string;
+}
+
+export interface ConfirmDeleteBlobResponse {
+  readonly decision_id: string;
+  readonly confirmed: boolean;
+  readonly reason: BlobDenyReason;
 }
 
 export interface GatewayMetrics {
@@ -561,6 +578,103 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
   }
 
   const pathname = parsed.pathname;
+  if (pathname === BLOB_GC_DELETE_PATH) {
+    // Channel-authenticated server-to-Worker stage-2 orphan GC delete + confirm route.
+    // Never exposed to browser origins or cookies.
+    if (request.headers.has("origin") || request.headers.has("cookie")) {
+      recordDenial(metrics, "access_denied");
+      return genericError(method, 403, "Forbidden", decisionId, null);
+    }
+    if (method !== "POST") {
+      recordDenial(metrics, "method_mismatch");
+      return genericError(method, 405, "Method Not Allowed", decisionId, null, {
+        Allow: "POST",
+      });
+    }
+    if (!env.AUTHORIZER_CHANNEL_SECRET || env.AUTHORIZER_CHANNEL_SECRET.length < 32) {
+      recordDenial(metrics, "authority_unavailable");
+      return genericError(method, 503, "Service Unavailable", decisionId, null, {
+        "Retry-After": "1",
+      });
+    }
+    const providedAuth = request.headers.get(CHANNEL_AUTH_HEADER);
+    if (!providedAuth || !constantTimeEqual(providedAuth, env.AUTHORIZER_CHANNEL_SECRET)) {
+      recordDenial(metrics, "access_denied");
+      return genericError(method, 403, "Forbidden", decisionId, null);
+    }
+    const rawBody = await readBoundedBody(request, 4096);
+    if (rawBody === null) {
+      recordDenial(metrics, "oversized_body");
+      return genericError(method, 413, "Payload Too Large", decisionId, null);
+    }
+    let gcBody: Record<string, unknown>;
+    try {
+      const parsedBody = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBody));
+      if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+        recordDenial(metrics, "access_denied");
+        return genericError(method, 400, "Bad Request", decisionId, null);
+      }
+      gcBody = parsedBody as Record<string, unknown>;
+    } catch {
+      recordDenial(metrics, "access_denied");
+      return genericError(method, 400, "Bad Request", decisionId, null);
+    }
+    const gcKeys = Object.keys(gcBody);
+    const tenantId = gcBody.tenant_id;
+    const workspaceId = gcBody.workspace_id;
+    const storageKey = gcBody.storage_key;
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (
+      gcKeys.length !== 3 ||
+      typeof tenantId !== "string" ||
+      typeof workspaceId !== "string" ||
+      typeof storageKey !== "string" ||
+      !uuidRe.test(tenantId) ||
+      !uuidRe.test(workspaceId) ||
+      !storageKey.startsWith(`workspaces/${workspaceId}/blobs/`) ||
+      !/^workspaces\/[^/]+\/blobs\/[0-9a-f]{64}$/.test(storageKey)
+    ) {
+      recordDenial(metrics, "access_denied");
+      return genericError(method, 400, "Bad Request", decisionId, null);
+    }
+    const fetcher = env.AUTHORIZER_FETCH ?? fetch;
+    const timeoutMs = env.AUTHORIZE_TIMEOUT_MS ?? AUTHORIZE_DEADLINE_MS;
+    const confirmUrl = `${expected.authOrigin}${INTERNAL_GC_CONFIRM_PATH}`;
+    const confirmed = await deleteOrphanedPublishedObject(storageKey, env, async (deletedKey) => {
+      const confirmPayload: ConfirmDeleteBlobRequest = {
+        decision_id: decisionId,
+        region,
+        tenant_id: tenantId,
+        workspace_id: workspaceId,
+        storage_key: deletedKey,
+      };
+      const confirmResult = await postControlJson<ConfirmDeleteBlobResponse>(
+        confirmUrl,
+        env.AUTHORIZER_CHANNEL_SECRET!,
+        confirmPayload,
+        fetcher,
+        timeoutMs,
+        metrics,
+      );
+      return (
+        confirmResult.ok &&
+        confirmResult.data.decision_id === decisionId &&
+        confirmResult.data.confirmed === true
+      );
+    });
+    if (!confirmed) {
+      recordDenial(metrics, "storage_unavailable");
+      return genericError(method, 503, "Service Unavailable", decisionId, null, {
+        "Retry-After": "1",
+      });
+    }
+    const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+    applyBlobSecurityHeaders(headers, decisionId, null);
+    return new Response(
+      JSON.stringify({ decision_id: decisionId, confirmed: true }),
+      { status: 200, headers },
+    );
+  }
   if (pathname !== BLOB_DATA_PATH && pathname !== BLOB_FINALIZE_PATH) {
     recordDenial(metrics, "access_denied");
     return genericError(method, 404, "Not Found", decisionId, null);
