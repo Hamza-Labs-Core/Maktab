@@ -19,7 +19,7 @@ use maktab_protocol::{EncryptionMode, HomeRegion, WorkspaceId, WorkspaceRole};
 use maktab_server::auth::MemberStatus;
 use maktab_server::authz::RequestScope;
 use maktab_server::http::{Method, RequestHead};
-use maktab_server::storage::store::TxScope;
+use maktab_server::storage::store::{BlobName, TxScope};
 use maktab_server::upload::quarantine::{
     Change, Lease, OutboxEntry, OutboxKind, Reserved, UploadStoreError,
 };
@@ -1321,4 +1321,66 @@ fn the_deployment_policy_files_match_the_code() {
             assert!(!file.contains("kms://"));
         }
     }
+}
+
+#[test]
+fn the_final_reference_of_a_clean_upload_is_written_once() {
+    let (p, owner, ws) = setup();
+    let tx = World::tx(&owner);
+    let object = p.new_object(&owner, ws);
+    let content = body(Engine::Shara2e7, 300);
+    let upload = p.upload(&owner, ws, object, Engine::Shara2e7, &content, 1);
+    let now = p.world.now();
+    let lease = Lease {
+        job_id: id(),
+        until: now.plus(JOB_LEASE_SECS),
+    };
+    let job_id = lease.job_id;
+    p.uploads
+        .apply(&tx, upload, now, Change::Leased(lease))
+        .unwrap();
+    p.uploads
+        .apply(&tx, upload, now, Change::Clean { job_id })
+        .unwrap();
+    let first = BlobName([7; 32]);
+    let other = BlobName([8; 32]);
+    let row = p
+        .uploads
+        .apply(
+            &tx,
+            upload,
+            now,
+            Change::FinalRef {
+                job_id,
+                blob_ref: first,
+            },
+        )
+        .unwrap();
+    assert_eq!(row.final_ref, Some(first));
+    // Confirming the same reference is harmless; a different one is refused.
+    assert!(p
+        .uploads
+        .apply(
+            &tx,
+            upload,
+            now,
+            Change::FinalRef {
+                job_id,
+                blob_ref: first,
+            },
+        )
+        .is_ok());
+    assert_eq!(
+        p.uploads.apply(
+            &tx,
+            upload,
+            now,
+            Change::FinalRef {
+                job_id,
+                blob_ref: other,
+            },
+        ),
+        Err(UploadStoreError::Conflict)
+    );
+    assert_eq!(p.row(&owner, upload).final_ref, Some(first));
 }

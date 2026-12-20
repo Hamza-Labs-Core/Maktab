@@ -6,6 +6,7 @@
 
 pub mod chain;
 pub mod checkpoint;
+pub mod pg;
 
 pub use chain::{
     verify, Appended, AuditChain, AuditError, AuditReader, AuditStore, InMemoryAuditStore,

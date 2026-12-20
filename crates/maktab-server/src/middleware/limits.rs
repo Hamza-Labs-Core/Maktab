@@ -37,6 +37,23 @@ const UNITS_PER_TOKEN: u64 = 60_000;
 /// `Retry-After` when a request can never fit its bucket, and for store outages.
 pub const MAX_RETRY_AFTER_SECS: u64 = 60;
 const SOURCE_KEY_LABEL: &[u8] = b"maktab.limits.source.v1";
+/// Most buckets the in-memory store keeps. A bucket that is full again carries no
+/// information and is dropped, so only subjects seen in the last minute count. At the
+/// cap the store fails closed (`503`) instead of growing.
+pub const MAX_BUCKETS: usize = 100_000;
+
+/// The part of a peer address that is rate limited. An IPv4 address (4 octets, or an
+/// IPv4-mapped IPv6 address) is limited as it is. An IPv6 address is limited by its /64
+/// network: one subscriber holds a whole /64, so limiting single addresses would limit
+/// nobody. Anything else is used unchanged.
+pub fn peer_network(peer: &[u8]) -> &[u8] {
+    const V4_MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+    match peer.len() {
+        16 if peer[..12] == V4_MAPPED => &peer[12..],
+        16 => &peer[..8],
+        _ => peer,
+    }
+}
 
 /// One bucket: a dimension and the keyed digest of who it limits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -185,6 +202,15 @@ impl InMemoryQuotaStore {
     }
 }
 
+/// Store `bucket`, or forget it when it is full again: a missing bucket reads as full.
+fn keep(state: &mut QuotaState, key: BucketKey, bucket: Bucket) {
+    if bucket.level >= capacity(key.dimension) {
+        state.buckets.remove(&key);
+    } else {
+        state.buckets.insert(key, bucket);
+    }
+}
+
 fn current(state: &QuotaState, key: &BucketKey, now_ms: u64) -> Bucket {
     state
         .buckets
@@ -219,7 +245,26 @@ impl QuotaStore for InMemoryQuotaStore {
                 retry_after_secs: wait_ms.div_ceil(1_000).clamp(1, MAX_RETRY_AFTER_SECS),
             });
         }
-        state.buckets.extend(paid);
+        let added = paid
+            .keys()
+            .filter(|key| !state.buckets.contains_key(*key))
+            .count();
+        if state.buckets.len().saturating_add(added) > MAX_BUCKETS {
+            // Drop every bucket that has refilled, then fail closed if that is not enough.
+            state.buckets.retain(|key, bucket| {
+                bucket.refilled(key.dimension, now_ms).level < capacity(key.dimension)
+            });
+            let added = paid
+                .keys()
+                .filter(|key| !state.buckets.contains_key(*key))
+                .count();
+            if state.buckets.len().saturating_add(added) > MAX_BUCKETS {
+                return Err(QuotaError::Unavailable);
+            }
+        }
+        for (key, bucket) in paid {
+            keep(&mut state, key, bucket);
+        }
         Ok(())
     }
 
@@ -232,7 +277,7 @@ impl QuotaStore for InMemoryQuotaStore {
                 .level
                 .saturating_add(charge.cost.saturating_mul(UNITS_PER_TOKEN))
                 .min(capacity(dimension));
-            state.buckets.insert(charge.key, bucket);
+            keep(&mut state, charge.key, bucket);
         }
         Ok(())
     }
@@ -384,13 +429,14 @@ impl Limiter {
         )
     }
 
-    /// One login start. `peer` is the address of the ingress connection and `org` the
-    /// organization hint; both are kept only as keyed digests.
+    /// One login start. `peer` is the address octets of the ingress connection and `org`
+    /// the organization hint; both are kept only as keyed digests. An IPv6 peer is
+    /// limited by its /64 network ([`peer_network`]).
     pub fn login_start(&self, peer: &[u8], org: &[u8]) -> Result<(), QuotaError> {
         self.charge(
             None,
             &[
-                self.one(LimitDimension::LoginStartSource, peer, 1),
+                self.one(LimitDimension::LoginStartSource, peer_network(peer), 1),
                 self.one(LimitDimension::LoginStartOrg, org, 1),
             ],
             false,

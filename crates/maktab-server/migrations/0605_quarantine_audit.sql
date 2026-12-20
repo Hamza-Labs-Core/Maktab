@@ -517,6 +517,20 @@ AS $$
      WHERE j.tenant_id = p_tenant AND j.released_at IS NULL;
 $$;
 
+-- Live job leases of the bound tenant, for the service that reports them. It answers
+-- for the bound tenant only.
+CREATE FUNCTION quarantine_active_jobs()
+RETURNS bigint
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT count(*)
+      FROM parse_jobs j
+     WHERE j.tenant_id = public.storage_tenant()
+       AND j.released_at IS NULL
+       AND j.lease_until > pg_catalog.clock_timestamp();
+$$;
+
 -- An opaque pointer on the Drive outbox, which carries the leases, attempts and
 -- dead-letter handling. One row per upload and topic; the payload is the upload
 -- identifier and nothing else.
@@ -659,12 +673,13 @@ BEGIN
         RAISE EXCEPTION 'idempotency key reused with a different request'
             USING ERRCODE = 'MK409';
     END IF;
-    -- The Drive upload of this operation: open, unexpired, of this actor and item.
+    -- The Drive upload of this operation: open, of this actor and item. Drive stamps and
+    -- enforces the lifetime of its own lease; an upload it reaped is `expired`.
     PERFORM 1
        FROM uploads up
       WHERE up.tenant_id = v_tenant AND up.workspace_id = v_workspace AND up.op_id = p_op_id
         AND up.actor_id = v_actor AND up.item_id = p_item
-        AND up.state = 'open' AND up.expires_at > v_now;
+        AND up.state = 'open';
     IF NOT FOUND THEN
         RAISE EXCEPTION 'no open Drive upload for this operation' USING ERRCODE = 'MK404';
     END IF;
@@ -1103,7 +1118,7 @@ BEGIN
     SELECT up.reserved INTO v_reserved
       FROM uploads up
      WHERE up.tenant_id = v_tenant AND up.workspace_id = v_workspace
-       AND up.op_id = v_upload.op_id AND up.state = 'open' AND up.expires_at > v_now
+       AND up.op_id = v_upload.op_id AND up.state = 'open'
        FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'the Drive upload is no longer open' USING ERRCODE = 'MK409';
@@ -1157,9 +1172,9 @@ BEGIN
 END
 $$;
 
--- Take back publications whose Drive version never committed: the Drive upload expired
--- or is gone from open, and no version of the item carries the published original at
--- that sequence number. The upload becomes withdrawn, so the head of the item falls back
+-- Take back publications whose Drive version never committed: Drive reaped the upload
+-- (`uploads.state = 'expired'`), and no version of the item carries the published
+-- original at that sequence number. The upload becomes withdrawn, so the head of the item falls back
 -- and the next upload can take the version. A blob that nothing else refers to is marked
 -- for deletion; Drive's blob collection then removes the object and gives the bytes
 -- back. Returns the blobs marked.
@@ -1171,7 +1186,6 @@ AS $$
 DECLARE
     v_tenant uuid;
     v_workspace uuid;
-    v_now timestamptz;
     r record;
 BEGIN
     SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
@@ -1180,7 +1194,6 @@ BEGIN
        FROM workspaces w
       WHERE w.tenant_id = v_tenant AND w.workspace_id = v_workspace
         FOR UPDATE;
-    v_now := pg_catalog.clock_timestamp();
     FOR r IN
         SELECT u.upload_id, u.item_id, u.final_ref, u.actor_id, u.op_id
           FROM quarantine_uploads u
@@ -1189,7 +1202,7 @@ BEGIN
            AND up.op_id = u.op_id
          WHERE u.tenant_id = v_tenant AND u.workspace_id = v_workspace
            AND u.state = 'published'
-           AND (up.state = 'expired' OR (up.state = 'open' AND up.expires_at <= v_now))
+           AND up.state = 'expired'
            AND NOT EXISTS (
                SELECT 1
                  FROM versions v
@@ -1937,6 +1950,7 @@ REVOKE ALL ON FUNCTION
     quarantine_tenant_lock(uuid, text),
     quarantine_unfinished(uuid),
     quarantine_live_jobs(uuid),
+    quarantine_active_jobs(),
     quarantine_enqueue(uuid, uuid, text, uuid),
     quarantine_settle(uuid, uuid, uuid, text),
     quarantine_holds_lease(uuid, uuid, uuid, timestamptz),
@@ -1982,6 +1996,7 @@ ALTER FUNCTION
         bigint)
     OWNER TO maktab_intake_definer;
 ALTER FUNCTION quarantine_withdraw_orphans(integer) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_active_jobs() OWNER TO maktab_intake_definer;
 ALTER FUNCTION quota_charge(text, bytea, bigint, bigint, bigint) OWNER TO maktab_intake_definer;
 ALTER FUNCTION quota_refund(text, bytea, bigint, bigint) OWNER TO maktab_intake_definer;
 
@@ -2048,6 +2063,8 @@ GRANT EXECUTE ON FUNCTION
     quarantine_publish(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea, bytea,
         bigint),
     quarantine_withdraw_orphans(integer),
+    quarantine_active_jobs(),
+    quarantine_head(uuid, uuid, uuid),
     quota_charge(text, bytea, bigint, bigint, bigint),
     quota_refund(text, bytea, bigint, bigint),
     audit_append(uuid, uuid, text, uuid, text, integer, uuid),

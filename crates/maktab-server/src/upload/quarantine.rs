@@ -82,7 +82,7 @@ pub enum OutboxKind {
     Derive,
 }
 
-/// `upload_outbox` row: opaque pointers only.
+/// Outbox row (`outbox` in PostgreSQL): opaque pointers only.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutboxEntry {
     pub tenant: TenantId,
@@ -130,7 +130,8 @@ pub enum Reserved {
     Replayed(UploadRow),
 }
 
-/// Regional upload tables (`quarantine_uploads`, `parse_jobs`, `upload_outbox`) with forced tenant scope.
+/// Regional upload tables (`quarantine_uploads`, `parse_jobs` and the scan and derive
+/// entries of the Drive `outbox`) with forced tenant scope.
 pub trait UploadStore: Send + Sync {
     /// The reservation a key already made, if any.
     fn find_key(
@@ -277,6 +278,10 @@ fn transition(
         }
         Change::FinalRef { job_id, blob_ref } => {
             if !holds(row, job_id) || row.state != Intake::Clean {
+                return conflict;
+            }
+            // Written once: a second job can only confirm the reference already there.
+            if row.final_ref.is_some_and(|existing| existing != blob_ref) {
                 return conflict;
             }
             next.final_ref = Some(blob_ref);

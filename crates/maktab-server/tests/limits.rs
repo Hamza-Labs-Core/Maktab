@@ -15,7 +15,8 @@ use maktab_protocol::{ActorId, HomeRegion, TenantId};
 use maktab_server::clock::{Clock, ManualClock};
 use maktab_server::http::{Method, RequestHead};
 use maktab_server::middleware::limits::{
-    InMemoryQuotaStore, Limiter, QuotaError, MAX_RETRY_AFTER_SECS,
+    peer_network, BucketKey, Charge, InMemoryQuotaStore, Limiter, QuotaError, QuotaStore,
+    MAX_BUCKETS, MAX_RETRY_AFTER_SECS,
 };
 use maktab_server::upload::handle;
 use serde_json::Value;
@@ -400,4 +401,73 @@ fn concurrent_jobs_are_limited_per_tenant_and_stranded_leases_expire() {
         Err(QuotaError::Unavailable)
     );
     assert_eq!(p.limiter.active_jobs(tenant), Err(QuotaError::Unavailable));
+}
+
+#[test]
+fn the_in_memory_store_forgets_full_buckets_and_fails_closed_at_its_cap() {
+    let store = InMemoryQuotaStore::new();
+    let one = |subject: u64| {
+        let mut bytes = [0u8; 32];
+        bytes[..8].copy_from_slice(&subject.to_be_bytes());
+        [Charge {
+            key: BucketKey {
+                dimension: LimitDimension::ApiActor,
+                subject: bytes,
+            },
+            cost: 1,
+        }]
+    };
+    // A bucket that is full again carries no information and is not kept.
+    assert_eq!(store.charge(0, &one(0), false), Ok(()));
+    assert_eq!(store.bucket_count(), 1);
+    assert_eq!(store.refund(0, &one(0)), Ok(()));
+    assert_eq!(store.bucket_count(), 0);
+
+    // The store keeps at most MAX_BUCKETS subjects and then refuses new ones (503); it
+    // never grows without bound and never lets an unknown subject through uncharged.
+    for subject in 0..MAX_BUCKETS as u64 {
+        assert_eq!(store.charge(0, &one(subject), false), Ok(()));
+    }
+    assert_eq!(store.bucket_count(), MAX_BUCKETS);
+    assert_eq!(
+        store.charge(0, &one(u64::MAX), false),
+        Err(QuotaError::Unavailable)
+    );
+    assert_eq!(QuotaError::Unavailable.code().http_status(), 503);
+    // A subject that already has a bucket is still served.
+    assert_eq!(store.charge(0, &one(1), false), Ok(()));
+    assert_eq!(store.bucket_count(), MAX_BUCKETS);
+
+    // A minute later every bucket has refilled: they are dropped and new subjects fit.
+    assert_eq!(store.charge(60_000, &one(u64::MAX), false), Ok(()));
+    assert_eq!(store.bucket_count(), 1);
+}
+
+#[test]
+fn ipv6_sources_are_limited_by_their_64_network() {
+    let v6 = |network: u8, host: u8| {
+        let mut address = [0u8; 16];
+        address[..4].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8]);
+        address[7] = network;
+        address[15] = host;
+        address
+    };
+    assert_eq!(peer_network(&v6(1, 1)), &v6(1, 1)[..8]);
+    assert_eq!(peer_network(&v6(1, 1)), peer_network(&v6(1, 200)));
+    assert_ne!(peer_network(&v6(1, 1)), peer_network(&v6(2, 1)));
+    // IPv4, also when it arrives mapped into IPv6, is limited per address.
+    let mut mapped = [0u8; 16];
+    mapped[10] = 0xff;
+    mapped[11] = 0xff;
+    mapped[12..].copy_from_slice(&[203, 0, 113, 9]);
+    assert_eq!(peer_network(&mapped), &[203, 0, 113, 9]);
+    assert_eq!(peer_network(&[203, 0, 113, 9]), &[203, 0, 113, 9]);
+
+    // One subscriber cannot dodge the login limit by walking through its own /64.
+    let p = pipeline();
+    for host in 0..10 {
+        assert_eq!(p.limiter.login_start(&v6(1, host), b"org-a"), Ok(()));
+    }
+    assert_eq!(p.limiter.login_start(&v6(1, 99), b"org-a"), throttled(6));
+    assert_eq!(p.limiter.login_start(&v6(2, 1), b"org-a"), Ok(()));
 }

@@ -185,6 +185,33 @@ impl<'a> PgDriveTx<'a> {
         Ok(Self { scope, role, tx })
     }
 
+    /// The same transaction with the acting user bound as `maktab.actor_id`, which the
+    /// restricted upload functions read. The workspace must exist in this region.
+    pub fn begin_as(
+        client: &'a mut Client,
+        verified: &VerifiedLogin,
+        scope: DriveScope,
+        actor: ActorId,
+    ) -> Result<Self, DriveError> {
+        let role = verified.role();
+        let mut tx = begin_scoped(client, verified, scope, Some(actor))?;
+        let exists = tx
+            .query_opt(
+                "SELECT 1 FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(map_pg_err)?;
+        if exists.is_none() {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        }
+        Ok(Self { scope, role, tx })
+    }
+
+    /// The underlying transaction, for the restricted functions of other modules.
+    pub(crate) fn raw(&mut self) -> &mut Transaction<'a> {
+        &mut self.tx
+    }
+
     /// Borrow as a domain [`ScopedTx`] for Drive service calls.
     pub fn scoped(&mut self) -> ScopedTx<'_> {
         ScopedTx::new(self.scope, self.role, self)
@@ -228,6 +255,7 @@ pub(crate) fn begin_scoped<'a>(
         DriveDbRole::App => "SET LOCAL ROLE maktab_drive_app",
         DriveDbRole::Purge => "SET LOCAL ROLE maktab_drive_purge",
         DriveDbRole::Admin => "SET LOCAL ROLE maktab_drive_admin",
+        DriveDbRole::AuditSigner => "SET LOCAL ROLE maktab_audit_signer",
     };
     tx.batch_execute(role_stmt).map_err(map_pg_err)?;
 
@@ -255,6 +283,10 @@ pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
             "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
             "MK404" => return DriveError::new(DriveErrorCode::NotFound),
             "MK409" => return DriveError::new(DriveErrorCode::Conflict),
+            // Upload intake guards of 0605_quarantine_audit.sql.
+            "MK412" => return DriveError::new(DriveErrorCode::RevisionConflict),
+            "MK422" => return DriveError::new(DriveErrorCode::InvalidInput),
+            "MK429" => return DriveError::new(DriveErrorCode::RateLimited),
             _ => {}
         }
         if *state == SqlState::UNIQUE_VIOLATION

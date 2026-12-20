@@ -17,6 +17,7 @@
 //! failed validation, `429` with `Retry-After` when throttled and `503` with
 //! `Retry-After` when a regional dependency is down.
 
+pub mod pg;
 pub mod quarantine;
 pub(crate) mod telemetry;
 
