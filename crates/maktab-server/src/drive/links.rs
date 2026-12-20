@@ -560,6 +560,13 @@ impl LinkService {
             .challenges_invalidate(scope, link_id, None, now)?;
         tx.backend().sessions_revoke(scope, link_id, now)?;
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
+        // Kept across a restore: the reconcile revokes the link again.
+        self.authority.ledger_revocation(
+            scope,
+            crate::drive::share_blob::link_subject(link_id),
+            Some(item_id),
+            epoch,
+        )?;
         self.disconnect(tx, &link, now)?;
         self.outbox.audit(
             tx,

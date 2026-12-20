@@ -102,11 +102,12 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         "0602_acl",
         "0603_share_hardening",
         "0604_share_audit_regions",
+        "0607_acl_revocation_holds",
     ] {
         assert_eq!(ids.iter().filter(|listed| **listed == id).count(), 1);
     }
     // The audit regions migration widens a table of 0301_drive_blob_grants, so it runs
-    // after it, and it is last.
+    // after it. The revocation holds come last.
     let blob = ids
         .iter()
         .position(|id| *id == "0301_drive_blob_grants")
@@ -115,8 +116,13 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         .iter()
         .position(|id| *id == "0604_share_audit_regions")
         .expect("0604_share_audit_regions is listed");
+    let holds = ids
+        .iter()
+        .position(|id| *id == "0607_acl_revocation_holds")
+        .expect("0607_acl_revocation_holds is listed");
     assert!(blob < regions);
-    assert_eq!(regions, ids.len() - 1);
+    assert_eq!(regions, ids.len() - 2);
+    assert_eq!(holds, ids.len() - 1);
     assert_eq!(
         ids,
         [
@@ -128,6 +134,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0301_drive_blob_grants",
             "0802_sign_report",
             "0604_share_audit_regions",
+            "0607_acl_revocation_holds",
         ]
     );
 }
@@ -375,7 +382,7 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
     // message is never delivered here: the epoch read from the primary is the fence.
     assert_eq!(w.role_of(&editor, file), Some(ShareRole::Editor));
     assert!(!w.cache.is_empty());
-    w.admin(|tx| IdentityFence::remove_group_member(tx, group, editor.actor_id));
+    w.admin(|tx| IdentityFence::remove_group_member(tx, &w.authority, group, editor.actor_id));
     assert_eq!(w.role_of(&editor, file), None);
     assert_eq!(
         can(&w, &editor, file, ShareAction::View),
@@ -406,6 +413,7 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
     w.admin(|tx| {
         IdentityFence::put_member(
             tx,
+            &w.authority,
             viewer.actor_id,
             MemberRow {
                 standing: Standing::Member,
@@ -422,6 +430,7 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
     w.admin(|tx| {
         IdentityFence::put_member(
             tx,
+            &w.authority,
             editor.actor_id,
             MemberRow {
                 active: false,
@@ -430,12 +439,17 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
         )
     });
     assert_eq!(w.role_of(&editor, file), None);
-    w.admin(|tx| IdentityFence::remove_member(tx, signer.actor_id));
+    w.admin(|tx| IdentityFence::remove_member(tx, &w.authority, signer.actor_id));
     assert!(can(&w, &signer, file, ShareAction::OpenSignCeremony).is_err());
 
     // The identity projection is not writable by the application role.
     assert_eq!(
-        code_of(w.try_app(|tx| IdentityFence::put_member(tx, guest.actor_id, member_row()))),
+        code_of(w.try_app(|tx| IdentityFence::put_member(
+            tx,
+            &w.authority,
+            guest.actor_id,
+            member_row()
+        ))),
         Some(DriveErrorCode::Forbidden)
     );
 }
@@ -705,7 +719,7 @@ fn invites_need_the_intended_verified_identity_and_a_scanner_get_changes_nothing
         ShareRole::Viewer,
         3600,
     );
-    w.admin(|tx| IdentityFence::remove_member(tx, co_owner.actor_id));
+    w.admin(|tx| IdentityFence::remove_member(tx, &w.authority, co_owner.actor_id));
     assert_eq!(
         accept(&w, &from_co_owner, &actor(0xF41E), "friend@example.com"),
         Err(DriveErrorCode::NotFound)
@@ -1207,7 +1221,7 @@ fn link_audiences_are_checked_at_redemption_and_again_on_every_release() {
         check(&w, location, member.cookie(), file, ShareAction::Edit).err(),
         Some(Denied::Forbidden)
     );
-    w.admin(|tx| IdentityFence::remove_member(tx, stranger.actor_id));
+    w.admin(|tx| IdentityFence::remove_member(tx, &w.authority, stranger.actor_id));
     assert_eq!(
         check(&w, location, member.cookie(), file, ShareAction::Comment).err(),
         Some(Denied::Hidden)
@@ -2484,7 +2498,7 @@ fn a_retried_mutation_replays_its_receipt_and_never_repeats_its_effect() {
     };
     theirs_create().expect("co-owner link");
     assert!(theirs_create().expect("retried").url.is_some());
-    w.admin(|tx| IdentityFence::remove_member(tx, co_owner.actor_id));
+    w.admin(|tx| IdentityFence::remove_member(tx, &w.authority, co_owner.actor_id));
     assert_eq!(code_of(theirs_create()), Some(DriveErrorCode::NotFound));
 
     // The sweeper retires receipts after seven days, and only the sweeper can. Until
@@ -3570,7 +3584,7 @@ fn mail_workers_check_again_before_sending() {
     );
     let theirs = w.folder_by(&co_owner, w.root, "مشترك");
     let orphaned = queue(&co_owner, theirs, "friend@example.com");
-    w.admin(|tx| IdentityFence::remove_member(tx, co_owner.actor_id));
+    w.admin(|tx| IdentityFence::remove_member(tx, &w.authority, co_owner.actor_id));
     assert!(!deliver(orphaned));
 
     // The item was trashed while the invitation waited.

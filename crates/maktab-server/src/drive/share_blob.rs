@@ -49,16 +49,106 @@ pub(crate) fn link_subject_of(link: Uuid) -> String {
     format!("{LINK_SUBJECT_PREFIX}{link}")
 }
 
+/// Ledger subject of a group: `group:<group id>`.
+pub const GROUP_SUBJECT_PREFIX: &str = "group:";
+/// Ledger subject of everyone in a workspace: `workspace:<workspace id>`.
+pub const WORKSPACE_SUBJECT_PREFIX: &str = "workspace:";
+/// Ledger subject of an account that left the workspace: `member:<actor id>`.
+pub const MEMBER_SUBJECT_PREFIX: &str = "member:";
+
+/// Who an account revocation in the revocation ledger took access from.
+///
+/// The Drive permissions service and the identity fence append one ledger entry per
+/// revocation. After a restore the reconcile turns each into a hold
+/// (`drive_access_holds`): the blob projection refuses the held accounts until the
+/// workspace ACL changes after the restore.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum HoldSubject {
+    /// One account lost a grant (`user:`). What it owns is not held.
+    User(Uuid),
+    /// One account left the workspace (`member:`). Nothing of it is kept.
+    Member(Uuid),
+    /// Every account in a group lost a grant (`group:`). What they own is not held.
+    Group(Uuid),
+    /// Every account in the workspace lost what came through an item (`workspace:`),
+    /// such as inherited access cut by a restricted boundary. What they own is not held.
+    Workspace(Uuid),
+}
+
+impl HoldSubject {
+    const ALL_PREFIXES: [&'static str; 4] = [
+        USER_SUBJECT_PREFIX,
+        MEMBER_SUBJECT_PREFIX,
+        GROUP_SUBJECT_PREFIX,
+        WORKSPACE_SUBJECT_PREFIX,
+    ];
+
+    /// The stored kind (`drive_access_holds.subject_kind`).
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::User(_) => "user",
+            Self::Member(_) => "member",
+            Self::Group(_) => "group",
+            Self::Workspace(_) => "workspace",
+        }
+    }
+
+    pub const fn id(self) -> Uuid {
+        match self {
+            Self::User(id) | Self::Member(id) | Self::Group(id) | Self::Workspace(id) => id,
+        }
+    }
+
+    /// Whether what the account owns stays reachable under the hold.
+    pub const fn keeps_ownership(self) -> bool {
+        !matches!(self, Self::Member(_))
+    }
+
+    /// The ledger subject, such as `group:<id>`.
+    pub fn subject_id(self) -> String {
+        let prefix = match self {
+            Self::User(_) => USER_SUBJECT_PREFIX,
+            Self::Member(_) => MEMBER_SUBJECT_PREFIX,
+            Self::Group(_) => GROUP_SUBJECT_PREFIX,
+            Self::Workspace(_) => WORKSPACE_SUBJECT_PREFIX,
+        };
+        format!("{prefix}{}", self.id())
+    }
+
+    /// Parse a ledger subject in its canonical spelling. `share:` subjects are not holds.
+    pub fn parse(subject: &str) -> Option<Self> {
+        let (prefix, rest) = Self::ALL_PREFIXES
+            .iter()
+            .find_map(|prefix| subject.strip_prefix(prefix).map(|rest| (*prefix, rest)))?;
+        let id = Uuid::parse_str(rest).ok()?;
+        if format!("{prefix}{id}") != subject {
+            return None;
+        }
+        Self::from_kind(prefix.trim_end_matches(':'), id)
+    }
+
+    /// Rebuild from the stored kind and id.
+    pub fn from_kind(kind: &str, id: Uuid) -> Option<Self> {
+        match kind {
+            "user" => Some(Self::User(id)),
+            "member" => Some(Self::Member(id)),
+            "group" => Some(Self::Group(id)),
+            "workspace" => Some(Self::Workspace(id)),
+            _ => None,
+        }
+    }
+}
+
 /// Deciding a subject's access and writing it as the blob gateway's row. Needs the
 /// PostgreSQL primary, so it is not built for the browser.
 #[cfg(not(target_arch = "wasm32"))]
 mod projection {
-    use super::{LINK_SUBJECT_PREFIX, USER_SUBJECT_PREFIX};
-    use crate::drive::acl::{AclAuthority, BlobAccess, Denied, RowLock};
+    use super::{HoldSubject, LINK_SUBJECT_PREFIX, USER_SUBJECT_PREFIX};
+    use crate::drive::acl::{AclAuthority, BlobAccess, Denied, Effective, RowLock};
     use crate::drive::share_gateway::link_scope_allows;
     use crate::drive::{DriveError, ScopedTx};
     use maktab_protocol::drive::{DriveErrorCode, ItemId};
-    use maktab_protocol::sharing::{LinkId, ShareRole};
+    use maktab_protocol::sharing::{GrantSource, GroupId, LinkId, ShareRole};
     use maktab_protocol::ActorId;
     use uuid::Uuid;
 
@@ -87,17 +177,23 @@ mod projection {
     ) -> Result<Option<BlobAccess>, DriveError> {
         let scope = tx.scope();
         if let Some(actor) = canonical_id(USER_SUBJECT_PREFIX, subject) {
-            return match authority.resolve_in(tx.backend(), scope, ActorId(actor), item_id, false) {
-                Ok(effective) if effective.role != ShareRole::None => Ok(Some(BlobAccess {
-                    actor,
-                    role: effective.role,
-                    view_only: false,
-                    generation: u64::try_from(effective.epoch.0).map_err(|_| unavailable())?,
-                    expires_at: None,
-                })),
-                Ok(_) | Err(Denied::Hidden | Denied::Forbidden) => Ok(None),
-                Err(Denied::Unavailable) => Err(unavailable()),
-            };
+            let effective =
+                match authority.resolve_in(tx.backend(), scope, ActorId(actor), item_id, false) {
+                    Ok(effective) if effective.role != ShareRole::None => effective,
+                    Ok(_) | Err(Denied::Hidden | Denied::Forbidden) => return Ok(None),
+                    Err(Denied::Unavailable) => return Err(unavailable()),
+                };
+            let generation = u64::try_from(effective.epoch.0).map_err(|_| unavailable())?;
+            if held(tx, ActorId(actor), item_id, &effective, generation)? {
+                return Ok(None);
+            }
+            return Ok(Some(BlobAccess {
+                actor,
+                role: effective.role,
+                view_only: false,
+                generation,
+                expires_at: None,
+            }));
         }
         let Some(link_id) = link_of_subject(subject) else {
             return Ok(None);
@@ -126,6 +222,42 @@ mod projection {
             view_only: link.tiles_only,
             generation: epoch,
             expires_at: Some(link.expires_at),
+        }))
+    }
+
+    /// Whether a hold left by a restore reconcile covers `actor` on `item_id` at ACL epoch
+    /// `epoch`. The restored ACL may still grant what the revocation ledger says was taken
+    /// away, so the hold refuses it until the ACL changes after the restore (any change
+    /// raises the epoch past the hold). What the account owns is kept, except for an
+    /// account that left the workspace.
+    fn held(
+        tx: &mut ScopedTx<'_>,
+        actor: ActorId,
+        item_id: ItemId,
+        effective: &Effective,
+        epoch: u64,
+    ) -> Result<bool, DriveError> {
+        let scope = tx.scope();
+        let holds = tx.backend().blob_holds(scope, epoch)?;
+        if holds.is_empty() {
+            return Ok(false);
+        }
+        let owned = matches!(
+            effective.source,
+            GrantSource::Owner | GrantSource::InheritedOwner
+        );
+        let path = tx.backend().acl_path(scope, item_id)?;
+        let groups = tx.backend().acl_groups_of(scope, actor)?;
+        Ok(holds.iter().any(|hold| {
+            let reaches = hold
+                .root
+                .is_none_or(|root| path.iter().any(|node| node.item_id == root));
+            let covers = match hold.subject {
+                HoldSubject::User(id) | HoldSubject::Member(id) => id == actor.0,
+                HoldSubject::Group(group) => groups.contains(&GroupId(group)),
+                HoldSubject::Workspace(_) => true,
+            };
+            reaches && covers && !(owned && hold.subject.keeps_ownership())
         }))
     }
 

@@ -11,6 +11,15 @@ To prevent revocation rollback:
 
 1. Every revocation call (`DriveStore::revoke_subject`) appends an immutable `RevocationLedgerEntry` (`tenant_id`, `workspace_id`, `doc_id`, `subject_id`, `min_generation`, `revoked_at`) to a **separate, in-region, append-only object-locked (WORM) store** (`RevocationLedgerSink` / `ObjectLockedLedgerSink`) BEFORE the revoke API returns success.
 2. The WORM store is never restored or truncated during a PostgreSQL DR recovery and stays strictly inside the same regional boundary (`eu` or `us`).
+3. With the Drive ACL wired (`PgDriveStoreBuilder::with_acl_authority`), account access is never revoked on the blob side. The sharing side appends the entry instead, in the transaction of the change, before it commits (`AclAuthority::with_revocation_ledger`):
+   - `user:<actor>` on an item: a direct grant removed or lowered below read (signer only).
+   - `group:<group>` on an item: a group's grant removed. On the nil document: the group removed.
+   - `workspace:<workspace>` on an item: the item made restricted, cutting what was inherited through it.
+   - `user:<actor>` on the nil document: the account removed from a group, or turned from member into guest.
+   - `member:<actor>` on the nil document: the account removed from the workspace or deactivated.
+   - `share:<link>` on the linked item: the link revoked.
+
+   `min_generation` is the workspace ACL epoch the change raised. A failed append fails the change.
 
 ## Mandatory Restore Sequence (Before Re-Opening Traffic)
 
@@ -22,11 +31,15 @@ To prevent revocation rollback:
    - Replay every entry into PostgreSQL via `DriveStore::reconcile_revocation_ledger_and_rotate_epoch`:
      - Marks `(tenant_id, workspace_id, doc_id, subject_id)` revoked with `generation = GREATEST(generation, entry.min_generation)` (and inserts a tombstoned `drive_access_grants` row if the snapshot predates the grant).
      - Monotonically increments `drive_grant_epochs.epoch` (enforced by the `drive_enforce_monotonic_epoch` SQL trigger).
+   - For each workspace named in the ledger, raises `workspaces.acl_epoch` to the highest `min_generation` of that workspace's entries, and revokes at that epoch. A `share:` entry revokes its link again. Every account entry (`user:`, `member:`, `group:`, `workspace:`) writes a hold in `drive_access_holds` (migration `0607_acl_revocation_holds`) on the entry's item and below, or on the whole workspace for the nil document. The blob projection refuses the accounts a hold covers while the workspace epoch is at most the hold's epoch. Holds keep what an account owns, except a `member:` hold.
+   - A revocation holds until **any** ACL change in that workspace after the restore, for the same account or not. The change raises the epoch past the hold, and from then on the restored ACL decides again. If the restored ACL still grants what the ledger revoked, repeat the revocation through the permissions service once the region is open; the ledger keeps both entries.
+   - A workspace the restored database does not have is logged as `drive.blob_reconcile_missing_workspace` and skipped.
+   - **A grant made between the restore and the reconcile is swallowed until the next ACL edit.** It raises the epoch, but the reconcile then raises it again to the ledger's floor and holds the ledgered accounts at that epoch, so the grant gives a held account nothing until someone changes the ACL again. This fails closed. Keep the region in `deny_first` until the reconcile finishes, and make no sharing changes in between. If one was made, make any ACL change in the workspace after the reconcile (for example, save the same grant again) to have the ACL decide again.
 4. **Update the regional Worker's `MIN_GRANT_EPOCH` binding** to the new epoch returned by step 3.
    - Note: `MIN_GRANT_EPOCH` is validated strictly as a positive base-10 integer; any malformed value fails closed with HTTP `503`.
 5. **Rotate signing keys if compromise is suspected** (`GRANT_VERIFY_KEYS_JSON` + regional signer key), keeping `ROLLOUT_MODE = "deny_first"` until verification succeeds.
 6. **Verify via canary workspace (`ROLLOUT_MODE = "canary"`):**
-   - Confirm revoked subjects receive `403` with zero R2 calls.
+   - Confirm revoked subjects receive `403` with zero R2 calls, including accounts whose grant, group or membership was removed after the snapshot.
    - Confirm pre-restore grants with the old epoch receive `403` with zero R2 calls.
    - Confirm non-revoked owners can read and write normally.
 7. **Restore normal traffic (`ROLLOUT_MODE = "enabled"`).**

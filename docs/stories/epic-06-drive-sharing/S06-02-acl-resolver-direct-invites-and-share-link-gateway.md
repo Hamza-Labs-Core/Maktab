@@ -182,6 +182,12 @@ Emit structured `tracing` spans with `request_id, tenant_id, workspace_id, doc_i
 
 - `Gate::settle` is not called by any HTTP handler yet, because the `/v1/share/challenge` and `/v1/share/redeem` routes are not mounted. When they are, each handler must end its gateway transaction through `Gate::settle` and commit on a refusal too. A rollback would erase the counted failed attempt, the back-off and the audit record. The integration test `a_refused_gateway_step_persists_only_when_it_is_settled` pins this behaviour.
 
+## Revocations across a database restore
+
+Every account revocation appends an entry to the regional object-locked revocation ledger (`RevocationLedgerSink`) inside its own transaction, after the epoch bump and before the commit. A failed append fails the change. The entries are written by `PermissionsService::delete`, `PermissionsService::put` when it lowers a read grant to signer-only, `PermissionsService::set_boundary` when it restricts an item, `LinkService::revoke`, and `IdentityFence::remove_member`, `remove_group`, `remove_group_member` and `put_member` when it deactivates a member or turns one into a guest. ME-KSA and AE have no blob gateway and write none.
+
+After a restore, the blob gateway's reconcile (`reconcile_after_restore`) revokes ledgered links again and turns every account entry into a hold (`drive_access_holds`, migration `0607`). The blob projection refuses the held accounts on the entry's item and below (or the whole workspace) until the next ACL change in the workspace. Holds keep what an account owns, except for an account that left the workspace. See `docs/runbooks/r2-blob-gateway-dr-restore.md`.
+
 ## Acceptance Criteria
 
 - [ ] Direct, inherited, restricted and signer-only decisions match the role matrix.

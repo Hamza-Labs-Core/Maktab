@@ -1,8 +1,8 @@
 //! Shared PostgreSQL harness for the S06-02 sharing tests.
 //!
 //! Each [`World`] owns a fresh database with `0601_drive`, `0602_acl`,
-//! `0603_share_hardening`, `0301_drive_blob_grants` and `0604_share_audit_regions` applied
-//! (the order of `MIGRATIONS`),
+//! `0603_share_hardening`, `0301_drive_blob_grants`, `0604_share_audit_regions` and
+//! `0607_acl_revocation_holds` applied (the order of `MIGRATIONS`),
 //! one bootstrapped workspace, and the real services wired to the real backend. Connections
 //! use non-superuser, `NOINHERIT` logins that are members of exactly one service role.
 
@@ -13,6 +13,7 @@ use maktab_crypto::share::{PasscodeProfile, ShareKeys, ShareToken};
 use maktab_crypto::{OsRandom, SecretBytes, SecretString, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{DriveScope, ItemId, ItemKind, VersionId};
+use maktab_protocol::drive_gateway::BlobRegion;
 use maktab_protocol::sharing::{
     ChallengeId, CreateLinkRequest, GateErrorCode, GroupId, LinkAudience, LinkId,
     PermissionsResponse, PutPermissionRequest, ShareRole,
@@ -23,6 +24,7 @@ use maktab_server::drive::acl::{
     AclAuthority, AclSubject, Actor, IdentityFence, MemberRow, PermissionCache, PermissionsService,
     ShareAuditRecord, ShareOrgPolicy, ShareOutbox, Standing, TOPIC_CODE_MAIL, TOPIC_SHARE_AUDIT,
 };
+use maktab_server::drive::gateway::ObjectLockedLedgerSink;
 use maktab_server::drive::invites::{
     BasicMailboxCanonicalizer, InMemoryMailer, InviteService, VerifiedIdentity,
 };
@@ -190,6 +192,9 @@ impl TestDb {
             .batch_execute(maktab_server::SHARE_AUDIT_REGIONS_MIGRATION_SQL)
             .expect("apply 0604_share_audit_regions.sql");
         migrator
+            .batch_execute(maktab_server::ACL_REVOCATION_HOLDS_MIGRATION_SQL)
+            .expect("apply 0607_acl_revocation_holds.sql");
+        migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} \
                  TO {APP_LOGIN}, {ADMIN_LOGIN}, {LOCATOR_LOGIN}, {PURGE_LOGIN};"
@@ -340,6 +345,8 @@ pub struct World {
     pub clock: Arc<ManualClock>,
     pub cache: Arc<PermissionCache>,
     pub authority: Arc<AclAuthority>,
+    /// The region's object-locked revocation ledger, shared with the blob gateway.
+    pub ledger: Arc<ObjectLockedLedgerSink>,
     pub keys: ShareKeys,
     pub mailer: Arc<InMemoryMailer>,
     pub tree: DriveTreeService,
@@ -370,8 +377,12 @@ impl World {
         let sc = scope(0x7E57_0001, 0x0000_0101);
         let clock = Arc::new(ManualClock::new(now_unix()));
         let cache = Arc::new(PermissionCache::new());
-        let authority =
-            Arc::new(AclAuthority::new(clock.clone(), policy).with_cache(cache.clone()));
+        let ledger = Arc::new(ObjectLockedLedgerSink::new(BlobRegion::Eu));
+        let authority = Arc::new(
+            AclAuthority::new(clock.clone(), policy)
+                .with_cache(cache.clone())
+                .with_revocation_ledger(ledger.clone()),
+        );
         let root_secret = SecretBytes::random(&OsRandom, 32).expect("regional root");
         let keys = ShareKeys::from_regional_root(sc.region, &root_secret).expect("share keys");
         let mailer = Arc::new(InMemoryMailer::new());
@@ -405,6 +416,7 @@ impl World {
             clock,
             cache,
             authority,
+            ledger,
             keys,
             mailer,
             root,
@@ -476,8 +488,13 @@ impl World {
             },
         )
         .expect("bootstrap workspace");
-        IdentityFence::put_member(&mut tx.scoped(), owner.actor_id, member_row())
-            .expect("owner membership");
+        IdentityFence::put_member(
+            &mut tx.scoped(),
+            &self.authority,
+            owner.actor_id,
+            member_row(),
+        )
+        .expect("owner membership");
         tx.commit().expect("commit bootstrap");
     }
 
@@ -567,13 +584,13 @@ impl World {
 
     pub fn add_member(&self, id: u128) -> Actor {
         let who = actor(id);
-        self.admin(|tx| IdentityFence::put_member(tx, who.actor_id, member_row()));
+        self.admin(|tx| IdentityFence::put_member(tx, &self.authority, who.actor_id, member_row()));
         who
     }
 
     pub fn add_guest(&self, id: u128) -> Actor {
         let who = actor(id);
-        self.admin(|tx| IdentityFence::put_member(tx, who.actor_id, guest_row()));
+        self.admin(|tx| IdentityFence::put_member(tx, &self.authority, who.actor_id, guest_row()));
         who
     }
 
