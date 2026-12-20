@@ -11,22 +11,28 @@
 //! and an export returns the original bytes until something changed. A writer error is
 //! reported as it is. A document is never flattened to get past it.
 //!
-//! Plain text keeps the deterministic single-block adapter, which is also what a new
-//! blank document uses until the shell edits DOCX through its native input surface.
+//! Plain text keeps the deterministic single-block adapter. A blank DOCX is a real
+//! engine session from its first keystroke.
 
 use crate::adapter::TestAdapter;
 use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
-use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::frame::{
+    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, Meta, Op, Point, TextEdit, Typed,
+    Viewport, Window, MAX_LIST_LEVEL,
+};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
 };
+use maktab_protocol::web::text::MAX_WINDOW_TEXT_BYTES;
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use nosos_core::edit::{DocPos, DocRange, EditSession, MAX_INSERT_BYTES};
-use nosos_core::{Block, BodyLine, Document, Page, Paragraph};
+use nosos_core::edit::{
+    DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
+};
+use nosos_core::{Block, BodyLine, Document, Format, Page, Paragraph};
 use std::cell::{Ref, RefCell};
 use std::sync::atomic::AtomicBool;
 
@@ -49,6 +55,23 @@ struct Laid {
     lines: Vec<BodyLine>,
 }
 
+/// Most the kept page rasters may hold together. Two pages at twice the pixel ratio
+/// fit; a larger raster is painted and not kept.
+const MAX_RASTER_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+/// One page as it was last rasterized. Scrolling and repaints of an unchanged
+/// document copy from it instead of rasterizing the page again.
+struct Raster {
+    page: usize,
+    /// Bits of the render scale.
+    scale: u32,
+    revision: u64,
+    epoch: u32,
+    size: (i64, i64),
+    partial: bool,
+    data: Vec<u8>,
+}
+
 struct Open {
     format: LocalFormat,
     session: EditSession,
@@ -56,6 +79,8 @@ struct Open {
     original: Vec<u8>,
     editable: bool,
     layout: RefCell<Option<Laid>>,
+    /// Rasters of the pages last in view, oldest first.
+    rasters: RefCell<Vec<Raster>>,
 }
 
 /// One Nosos session: at most one open document.
@@ -83,6 +108,89 @@ fn paragraph_text(paragraph: &Paragraph) -> String {
     paragraph.runs.iter().map(|run| run.text.as_str()).collect()
 }
 
+/// The list level of a paragraph that is a list item. `0` is a DOCX list id that
+/// switches a list off.
+fn list_level(paragraph: &Paragraph) -> Option<u8> {
+    let list = paragraph.format.list.as_ref();
+    (!list.is_empty() && !list.bytes().all(|b| b == b'0'))
+        .then_some(paragraph.format.level.min(usize::from(MAX_LIST_LEVEL)) as u8)
+}
+
+/// The paragraph's character formatting, stretch by stretch, with neighbours that
+/// look the same joined. A list marker the reader drew is marked as one.
+fn mark_runs(paragraph: &Paragraph) -> Vec<MarkRun> {
+    let mut runs: Vec<MarkRun> = Vec::new();
+    let mut end = 0usize;
+    for run in &paragraph.runs {
+        if run.text.is_empty() {
+            continue;
+        }
+        end += run.text.len();
+        let f = &run.format;
+        // Complex script text, such as Arabic, has its own bold and italic.
+        let complex = run.text.chars().any(is_rtl);
+        let bold = if complex {
+            f.cs_bold.unwrap_or(f.bold)
+        } else {
+            f.bold
+        };
+        let italic = if complex {
+            f.cs_italic.unwrap_or(f.italic)
+        } else {
+            f.italic
+        };
+        let mut bits = 0;
+        if bold {
+            bits |= marks::BOLD;
+        }
+        if italic {
+            bits |= marks::ITALIC;
+        }
+        if f.underline {
+            bits |= marks::UNDERLINE;
+        }
+        if f.generated_marker {
+            bits |= marks::MARKER;
+        }
+        let end = end.min(u32::MAX as usize) as u32;
+        match runs.last_mut() {
+            Some(last) if last.marks == bits => last.end = end,
+            _ => runs.push(MarkRun { end, marks: bits }),
+        }
+    }
+    runs
+}
+
+/// The format text typed at `offset` takes: the format it would inherit, as the
+/// engine inherits it, with the switches set for the next typed text on top.
+fn typing_format(paragraph: &Paragraph, offset: usize, patch: FormatPatch) -> Format {
+    let mut start = 0;
+    let mut before = None;
+    let mut after = None;
+    for run in &paragraph.runs {
+        let end = start + run.text.len();
+        // A list marker is not text: what is typed after it does not look like it.
+        if !run.format.generated_marker {
+            if start < offset {
+                before = Some(&run.format);
+            } else if after.is_none() {
+                after = Some(&run.format);
+            }
+        }
+        start = end;
+    }
+    let mut format = before.or(after).unwrap_or(&paragraph.format).clone();
+    RunFormatPatch {
+        bold: patch.bold,
+        italic: patch.italic,
+        underline: patch.underline,
+        ..RunFormatPatch::default()
+    }
+    .apply_to(&mut format);
+    format.generated_marker = false;
+    format
+}
+
 fn paragraph_rtl(paragraph: &Paragraph, text: &str) -> bool {
     paragraph.format.bidi.unwrap_or(false)
         || paragraph.format.rtl
@@ -105,12 +213,12 @@ fn forbidden(ch: char) -> bool {
     (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')) || matches!(ch, '\u{FFFE}' | '\u{FFFF}')
 }
 
-/// Engine errors are fixed phrases. Only their class crosses the boundary.
+/// Engine errors are fixed phrases. Only their class crosses the boundary, and
+/// the engine's own table names it.
 fn error_code(message: &str) -> WebErrorCode {
-    if message.contains("limit") || message.contains("exceeds") {
-        WebErrorCode::Limit
-    } else {
-        WebErrorCode::Unsupported
+    match nosos_core::error_kind(message) {
+        nosos_core::ErrorKind::Limit => WebErrorCode::Limit,
+        _ => WebErrorCode::Unsupported,
     }
 }
 
@@ -182,6 +290,49 @@ fn clip(mut text: String) -> (String, bool) {
     (text, true)
 }
 
+/// The nodes of one block: a paragraph, or each cell of a table in reading order,
+/// rows then columns. False, with `clipped` set, once the patch holds as many
+/// nodes as it may.
+fn push_block_nodes(
+    index: usize,
+    block: &Block,
+    upserts: &mut Vec<Node>,
+    clipped: &mut bool,
+) -> bool {
+    match block {
+        Block::Paragraph(paragraph) => {
+            if upserts.len() == MAX_PATCH_NODES {
+                *clipped = true;
+                return false;
+            }
+            upserts.push(paragraph_node(
+                index as u64,
+                Role::Paragraph,
+                &[&**paragraph],
+                clipped,
+            ));
+        }
+        Block::Table(rows) => {
+            for (row, cells) in rows.iter().enumerate() {
+                for (col, cell) in cells.iter().enumerate() {
+                    if upserts.len() == MAX_PATCH_NODES {
+                        *clipped = true;
+                        return false;
+                    }
+                    let id = CELL_NODE
+                        | ((index as u64 & 0xFFFF_FFFF) << 28)
+                        | ((row as u64 & 0x3FFF) << 14)
+                        | (col as u64 & 0x3FFF);
+                    let paragraphs: Vec<&Paragraph> = cell.paragraphs.iter().collect();
+                    upserts.push(paragraph_node(id, Role::Cell, &paragraphs, clipped));
+                }
+            }
+        }
+        Block::Break => {}
+    }
+    true
+}
+
 fn paragraph_node(id: u64, role: Role, paragraphs: &[&Paragraph], clipped: &mut bool) -> Node {
     let mut text = String::new();
     for (index, paragraph) in paragraphs.iter().enumerate() {
@@ -219,6 +370,22 @@ fn register_fonts(fonts: &FontStore) {
 }
 
 /// Copy the part of a page raster that falls inside the surface.
+/// Keep a page raster for the next paint, dropping the oldest ones to stay inside
+/// the budget. One that does not fit, or cannot be allocated, is simply not kept.
+fn keep_raster(rasters: &mut Vec<Raster>, mut raster: Raster, pixels: &[u8]) {
+    if pixels.len() > MAX_RASTER_CACHE_BYTES {
+        return;
+    }
+    let mut held: usize = rasters.iter().map(|kept| kept.data.len()).sum();
+    while held + pixels.len() > MAX_RASTER_CACHE_BYTES && !rasters.is_empty() {
+        held -= rasters.remove(0).data.len();
+    }
+    if raster.data.try_reserve_exact(pixels.len()).is_ok() {
+        raster.data.extend_from_slice(pixels);
+        rasters.push(raster);
+    }
+}
+
 fn blit(surface: &mut [u8], size: (i64, i64), page: &[u8], page_size: (i64, i64), at: (i64, i64)) {
     let (w, h) = size;
     let (pw, ph) = page_size;
@@ -241,6 +408,264 @@ fn blit(surface: &mut [u8], size: (i64, i64), page: &[u8], page_size: (i64, i64)
 impl Open {
     fn doc(&self) -> &Document {
         self.session.document()
+    }
+
+    /// Text of body paragraph `block`. A table or a page break is not one.
+    fn paragraph(&self, block: usize) -> Result<String, WebErrorCode> {
+        match self.doc().blocks.get(block) {
+            Some(Block::Paragraph(paragraph)) => Ok(paragraph_text(paragraph)),
+            Some(_) => Err(WebErrorCode::Unsupported),
+            None => Err(WebErrorCode::Conflict),
+        }
+    }
+
+    /// Replace a byte range of one body paragraph. Everything is validated first: a
+    /// refused edit leaves the document untouched.
+    /// `join` lets one inserted character join the undo step of the character typed
+    /// right before it. Anything else is an undo step of its own. `format` is set on
+    /// the inserted text, over what it would inherit.
+    fn replace(
+        &mut self,
+        edit: &TextEdit,
+        join: bool,
+        format: FormatPatch,
+    ) -> Result<Patch, WebErrorCode> {
+        let block = edit.block as usize;
+        let text = self.paragraph(block)?;
+        let (start, end) = (edit.start as usize, edit.end as usize);
+        if start > end || !is_stop(&text, start) || !is_stop(&text, end) {
+            return Err(WebErrorCode::Conflict);
+        }
+        if edit.text.len() > MAX_INSERT_BYTES {
+            return Err(WebErrorCode::Limit);
+        }
+        if edit.text.chars().any(forbidden) {
+            return Err(WebErrorCode::Conflict);
+        }
+        let before = self.session.block_count();
+        // One character typed at the caret starts a typing run, or continues the run
+        // when the shell says so. Anything else stands alone.
+        let typed = start == end
+            && nosos_text::is_single_grapheme(&edit.text)
+            && !edit.text.contains(['\n', '\r']);
+        if !join {
+            self.session.break_typing_coalesce();
+        }
+        let explicit = match (format.is_empty(), self.doc().blocks.get(block)) {
+            (false, Some(Block::Paragraph(paragraph))) => {
+                Some(typing_format(paragraph, start, format))
+            }
+            _ => None,
+        };
+        let caret = if typed {
+            self.session
+                .insert_text(
+                    DocPos::new(block, start),
+                    &edit.text,
+                    explicit.as_ref(),
+                    true,
+                )
+                .map_err(error_code)?
+        } else {
+            self.session.break_typing_coalesce();
+            let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
+            let caret = self
+                .session
+                .replace_selection(range, &edit.text, explicit.as_ref())
+                .map_err(error_code)?;
+            self.session.break_typing_coalesce();
+            caret
+        };
+
+        let doc = self.doc();
+        let added = doc.blocks.len().saturating_sub(before);
+        let mut clipped = false;
+        let upserts: Vec<Node> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .skip(block)
+            .take((added + 1).min(MAX_PATCH_NODES))
+            .filter_map(|(index, block)| match block {
+                Block::Paragraph(paragraph) => Some(paragraph_node(
+                    index as u64,
+                    Role::Paragraph,
+                    &[&**paragraph],
+                    &mut clipped,
+                )),
+                _ => None,
+            })
+            .collect();
+        // New paragraphs move every later block: the shell describes them again.
+        let status = if clipped || added > 0 {
+            PatchStatus::Partial
+        } else {
+            PatchStatus::Complete
+        };
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: fingerprint(self.format, doc),
+            upserts,
+            removed: Vec::new(),
+            focus: Some(caret.block as u64),
+            status,
+        })
+    }
+
+    /// Split, join, format, undo or redo. Each one is a single undo step.
+    fn restructure(&mut self, edit: DocEdit) -> Result<Patch, WebErrorCode> {
+        let before = self.session.block_count();
+        let stop = |text: &str, at: u32| is_stop(text, at as usize);
+        self.session.break_typing_coalesce();
+        // First changed block, how many blocks to describe again, and the focus.
+        let (from, count, focus) = match edit {
+            DocEdit::Split { block, offset } => {
+                let text = self.paragraph(block as usize)?;
+                if !stop(&text, offset) {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let caret = self
+                    .session
+                    .split_paragraph(DocPos::new(block as usize, offset as usize))
+                    .map_err(error_code)?;
+                (block as usize, 2, Some(caret.block))
+            }
+            DocEdit::MergePrevious { block } => {
+                let block = block as usize;
+                if block == 0 {
+                    return Err(WebErrorCode::Conflict);
+                }
+                self.paragraph(block)?;
+                let caret = self
+                    .session
+                    .merge_with_previous(block)
+                    .map_err(error_code)?;
+                (caret.block, 1, Some(caret.block))
+            }
+            DocEdit::Format {
+                block,
+                start,
+                end,
+                patch,
+            } => {
+                let text = self.paragraph(block as usize)?;
+                if start > end || !stop(&text, start) || !stop(&text, end) || patch.is_empty() {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let block = block as usize;
+                let range = DocRange::new(
+                    DocPos::new(block, start as usize),
+                    DocPos::new(block, end as usize),
+                );
+                let patch = RunFormatPatch {
+                    bold: patch.bold,
+                    italic: patch.italic,
+                    underline: patch.underline,
+                    ..RunFormatPatch::default()
+                };
+                self.session
+                    .apply_run_format(range, &patch)
+                    .map_err(error_code)?;
+                (block, 1, Some(block))
+            }
+            DocEdit::Undo => {
+                if !self.session.undo() {
+                    // Nothing to take back. The operation is refused, not recorded.
+                    return Err(WebErrorCode::Conflict);
+                }
+                (0, 0, None)
+            }
+            DocEdit::Redo => {
+                if !self.session.redo() {
+                    return Err(WebErrorCode::Conflict);
+                }
+                (0, 0, None)
+            }
+            DocEdit::List { block, level } => {
+                let index = block as usize;
+                self.paragraph(index)?;
+                let (current, list) = match self.doc().blocks.get(index) {
+                    Some(Block::Paragraph(paragraph)) => {
+                        (list_level(paragraph), paragraph.format.list.clone())
+                    }
+                    _ => (None, "".into()),
+                };
+                // Only a list item changes: to another level, or out of its list.
+                let patch = match (current, level) {
+                    (Some(_), None) => ParaFormatPatch {
+                        list: Some("".into()),
+                        level: Some(0),
+                        ..ParaFormatPatch::default()
+                    },
+                    (Some(now), Some(level)) if now != level => ParaFormatPatch {
+                        level: Some(usize::from(level)),
+                        ..ParaFormatPatch::default()
+                    },
+                    _ => return Err(WebErrorCode::Conflict),
+                };
+                self.session
+                    .apply_paragraph_format(index, index, &patch)
+                    .map_err(error_code)?;
+                // The engine numbers the list again: every item of it may read
+                // differently now, so all of them are described again.
+                let holds = |p: &Paragraph| p.format.list == list;
+                let items = self
+                    .doc()
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, block)| {
+                        let item = match block {
+                            Block::Paragraph(p) => holds(p),
+                            // Items in a table count on from the ones around it.
+                            Block::Table(rows) => rows
+                                .iter()
+                                .flatten()
+                                .any(|cell| cell.paragraphs.iter().any(holds)),
+                            Block::Break => false,
+                        };
+                        item.then_some(at)
+                    });
+                let (first, last) = items.fold((index, index), |(low, high), at| {
+                    (low.min(at), high.max(at))
+                });
+                (first, last - first + 1, Some(index))
+            }
+        };
+        self.session.break_typing_coalesce();
+
+        let doc = self.doc();
+        let after = doc.blocks.len();
+        let mut clipped = false;
+        let mut upserts: Vec<Node> = Vec::new();
+        for (index, block) in doc.blocks.iter().enumerate().skip(from).take(count) {
+            if !push_block_nodes(index, block, &mut upserts, &mut clipped) {
+                break;
+            }
+        }
+        // Blocks past the new end no longer exist. Everything between moved, so the
+        // shell describes the document again.
+        let removed: Vec<u64> = (after..before)
+            .take(MAX_PATCH_NODES)
+            .map(|index| index as u64)
+            .collect();
+        let moved = after != before
+            || matches!(edit, DocEdit::Undo | DocEdit::Redo)
+            || count > MAX_PATCH_NODES;
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: fingerprint(self.format, doc),
+            upserts,
+            removed,
+            focus: focus.map(|block| block as u64),
+            status: if clipped || moved {
+                PatchStatus::Partial
+            } else {
+                PatchStatus::Complete
+            },
+        })
     }
 
     fn meta(&self) -> Meta {
@@ -350,8 +775,7 @@ impl NososAdapter {
     }
 
     /// Take back the last applied edit. Every applied operation is its own step.
-    /// The shell does not send this yet: it has no wire command until DOCX editing
-    /// reaches the browser.
+    /// The shell sends `DocEdit::Undo`, which is journaled like any other operation.
     pub fn undo(&mut self) -> bool {
         self.rich.as_mut().is_some_and(|open| open.session.undo())
     }
@@ -377,6 +801,7 @@ impl NososAdapter {
             original: bytes.to_vec(),
             editable,
             layout: RefCell::new(None),
+            rasters: RefCell::new(Vec::new()),
         };
         let meta = open.meta();
         self.rich = Some(open);
@@ -421,78 +846,153 @@ impl EngineSession for NososAdapter {
         self.plain.create(rtl)
     }
 
+    fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        self.close();
+        // Only DOCX is written back, so only DOCX starts blank.
+        if format != LocalFormat::Docx {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let session = EditSession::new_blank(rtl);
+        let editable = session.ensure_editable().is_ok()
+            && nosos_core::write::write_docx(session.document()).is_ok();
+        let open = Open {
+            format,
+            session,
+            original: Vec::new(),
+            editable,
+            layout: RefCell::new(None),
+            rasters: RefCell::new(Vec::new()),
+        };
+        let meta = open.meta();
+        tracing::info!(
+            name: "nosos.open",
+            engine = "nosos",
+            op_kind = "new",
+            direction = direction(meta.rtl),
+            outcome = "ok",
+            "blank document created"
+        );
+        self.rich = Some(open);
+        Ok(meta)
+    }
+
     fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
         let Some(open) = self.rich.as_mut() else {
             return self.plain.apply(op, fonts);
         };
-        let Command::Text(edit) = &op.command else {
+        if !matches!(
+            op.command,
+            Command::Text(_) | Command::Type(_) | Command::Doc(_)
+        ) {
             return Err(WebErrorCode::Unsupported);
-        };
+        }
         if !open.editable {
             // Reading mode takes no edits.
             return Err(WebErrorCode::Unsupported);
         }
-        let block = edit.block as usize;
-        // Validate everything first. A refused edit leaves the document untouched.
-        let text = match open.doc().blocks.get(block) {
-            Some(Block::Paragraph(paragraph)) => paragraph_text(paragraph),
-            // A table or a page break is not a body paragraph.
-            Some(_) => return Err(WebErrorCode::Unsupported),
-            None => return Err(WebErrorCode::Conflict),
-        };
-        let (start, end) = (edit.start as usize, edit.end as usize);
-        if start > end || !is_stop(&text, start) || !is_stop(&text, end) {
-            return Err(WebErrorCode::Conflict);
+        match &op.command {
+            Command::Text(edit) => open.replace(edit, false, FormatPatch::default()),
+            Command::Type(Typed { edit, join, format }) => open.replace(edit, *join, *format),
+            Command::Doc(edit) => open.restructure(*edit),
+            _ => Err(WebErrorCode::Unsupported),
         }
-        if edit.text.len() > MAX_INSERT_BYTES {
+    }
+
+    fn locate(&self, point: TextPoint, fonts: &FontStore) -> Result<Caret, WebErrorCode> {
+        let open = self.rich.as_ref().ok_or(WebErrorCode::Unsupported)?;
+        if !open.editable {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let block = point.block as usize;
+        let text = open.paragraph(block)?;
+        if text.len() > MAX_WINDOW_TEXT_BYTES {
+            // Too long to edit in place. It is still read and painted.
             return Err(WebErrorCode::Limit);
         }
-        if edit.text.chars().any(forbidden) {
-            return Err(WebErrorCode::Conflict);
-        }
-        let before = open.session.block_count();
-        // Each operation is one undo step: typing never merges across operations.
-        open.session.break_typing_coalesce();
-        let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
-        let caret = open
-            .session
-            .replace_selection(range, &edit.text, None)
-            .map_err(error_code)?;
-        open.session.break_typing_coalesce();
-
-        let doc = open.doc();
-        let added = doc.blocks.len().saturating_sub(before);
-        let mut clipped = false;
-        let upserts: Vec<Node> = doc
-            .blocks
-            .iter()
-            .enumerate()
-            .skip(block)
-            .take((added + 1).min(MAX_PATCH_NODES))
-            .filter_map(|(index, block)| match block {
-                Block::Paragraph(paragraph) => Some(paragraph_node(
-                    index as u64,
-                    Role::Paragraph,
-                    &[&**paragraph],
-                    &mut clipped,
-                )),
-                _ => None,
-            })
-            .collect();
-        // New paragraphs move every later block: the shell describes them again.
-        let status = if clipped || added > 0 {
-            PatchStatus::Partial
-        } else {
-            PatchStatus::Complete
+        let byte =
+            nosos_text::clamp_grapheme_boundary(&text, (point.byte as usize).min(text.len()));
+        let (rtl, runs, list) = match open.doc().blocks.get(block) {
+            Some(Block::Paragraph(paragraph)) => (
+                paragraph_rtl(paragraph, &text),
+                mark_runs(paragraph),
+                list_level(paragraph),
+            ),
+            _ => (false, Vec::new(), None),
         };
-        Ok(Patch {
-            rev: 0,
-            view: 0,
-            fingerprint: fingerprint(open.format, doc),
-            upserts,
-            removed: Vec::new(),
-            focus: Some(caret.block as u64),
-            status,
+        let laid = open.laid(fonts, self.clock)?;
+        // Pages are stacked from the top, in document pixels at scale one.
+        let mut tops = Vec::with_capacity(laid.pages.len());
+        let mut top = 0i64;
+        for page in &laid.pages {
+            tops.push(top);
+            top += (page.height * PX_PER_PT).ceil() as i64 + PAGE_GAP;
+        }
+        let px = |value: f32| (value * PX_PER_PT).round() as i64;
+        let wanted = match point.affinity {
+            Affinity::Upstream => nosos_text::Affinity::Upstream,
+            Affinity::Downstream => nosos_text::Affinity::Downstream,
+        };
+        let mut bounds: Option<[i64; 4]> = None;
+        let mut caret: Option<[i64; 4]> = None;
+        for source in laid
+            .lines
+            .iter()
+            .filter(|source| source.block == block && source.cell.is_none())
+        {
+            let (Some(page), Some(top)) = (laid.pages.get(source.page), tops.get(source.page))
+            else {
+                continue;
+            };
+            let Some(line) = page.lines.get(source.line) else {
+                continue;
+            };
+            let b = line.bounds;
+            let rect = [px(b.x), top + px(b.y), px(b.w).max(1), px(b.h).max(1)];
+            bounds = Some(match bounds {
+                None => rect,
+                Some(old) => {
+                    let left = old[0].min(rect[0]);
+                    let upper = old[1].min(rect[1]);
+                    let right = (old[0] + old[2]).max(rect[0] + rect[2]);
+                    let lower = (old[1] + old[3]).max(rect[1] + rect[3]);
+                    [left, upper, right - left, lower - upper]
+                }
+            });
+            // The line that holds the byte. At a line break the later line wins.
+            let range = &line.line.range;
+            if byte < range.start || byte > range.end {
+                continue;
+            }
+            let stop = line
+                .line
+                .carets
+                .iter()
+                .find(|c| c.byte == byte && c.affinity == wanted)
+                .or_else(|| line.line.carets.iter().find(|c| c.byte == byte));
+            let x = match stop {
+                Some(stop) => stop.x,
+                // An empty line: the caret rests at its start edge.
+                None if rtl => b.w,
+                None => 0.0,
+            };
+            caret = Some([px(b.x + x), top + px(b.y), 1, px(b.h).max(1)]);
+        }
+        let bounds = bounds.ok_or(WebErrorCode::Conflict)?;
+        let caret = caret.unwrap_or([bounds[0], bounds[1], 1, bounds[3]]);
+        let narrow = |rect: [i64; 4]| rect.map(|v| v.clamp(0, i64::from(i32::MAX)) as i32);
+        Ok(Caret {
+            point: TextPoint {
+                block: point.block,
+                byte: byte.min(u32::MAX as usize) as u32,
+                affinity: point.affinity,
+            },
+            rtl,
+            text,
+            bounds: narrow(bounds),
+            caret: narrow(caret),
+            blocks: open.doc().blocks.len().min(u32::MAX as usize) as u32,
+            runs,
+            list,
         })
     }
 
@@ -519,7 +1019,11 @@ impl EngineSession for NososAdapter {
         let gap = (PAGE_GAP as f32 * scale).round() as i64;
         let mut partial = false;
         let mut top = 0i64;
-        for page in &laid.pages {
+        let mut rasters = open.rasters.borrow_mut();
+        // A raster of another revision, of other faces or at another scale is void.
+        let key = (render_scale.to_bits(), laid.revision, laid.epoch);
+        rasters.retain(|kept| (kept.scale, kept.revision, kept.epoch) == key);
+        for (index, page) in laid.pages.iter().enumerate() {
             let page_size = (
                 (page.width * render_scale).ceil() as i64,
                 (page.height * render_scale).ceil() as i64,
@@ -529,17 +1033,40 @@ impl EngineSession for NososAdapter {
                 break;
             }
             if at.1 + page_size.1 > 0 && at.0 < size.0 && at.0 + page_size.0 > 0 {
-                match nosos_render::render_checked(page, render_scale, &AtomicBool::new(false)) {
-                    Ok(rendered) => {
-                        partial |= rendered.partial || page.truncated;
-                        let raster = (
-                            i64::from(rendered.pixmap.width()),
-                            i64::from(rendered.pixmap.height()),
-                        );
-                        blit(&mut data, size, rendered.pixmap.data(), raster, at);
+                let cached = rasters.iter().position(|kept| kept.page == index);
+                if let Some(cached) = cached {
+                    let kept = &rasters[cached];
+                    partial |= kept.partial;
+                    blit(&mut data, size, &kept.data, kept.size, at);
+                } else {
+                    match nosos_render::render_checked(page, render_scale, &AtomicBool::new(false))
+                    {
+                        Ok(rendered) => {
+                            let page_partial = rendered.partial || page.truncated;
+                            partial |= page_partial;
+                            let raster = (
+                                i64::from(rendered.pixmap.width()),
+                                i64::from(rendered.pixmap.height()),
+                            );
+                            let pixels = rendered.pixmap.data();
+                            blit(&mut data, size, pixels, raster, at);
+                            keep_raster(
+                                &mut rasters,
+                                Raster {
+                                    page: index,
+                                    scale: key.0,
+                                    revision: key.1,
+                                    epoch: key.2,
+                                    size: raster,
+                                    partial: page_partial,
+                                    data: Vec::new(),
+                                },
+                                pixels,
+                            );
+                        }
+                        // A page over the raster limits is left out, and the frame says so.
+                        Err(_) => partial = true,
                     }
-                    // A page over the raster limits is left out, and the frame says so.
-                    Err(_) => partial = true,
                 }
             }
             top += page_size.1 + gap;
@@ -564,44 +1091,20 @@ impl EngineSession for NososAdapter {
         let len = (window.len as usize).min(MAX_PATCH_NODES);
         let mut clipped = false;
         let mut upserts = Vec::new();
-        'blocks: for (index, block) in doc.blocks.iter().enumerate().skip(start).take(len) {
-            match block {
-                Block::Paragraph(paragraph) => {
-                    if upserts.len() == MAX_PATCH_NODES {
-                        clipped = true;
-                        break 'blocks;
-                    }
-                    upserts.push(paragraph_node(
-                        index as u64,
-                        Role::Paragraph,
-                        &[&**paragraph],
-                        &mut clipped,
-                    ));
-                }
-                Block::Table(rows) => {
-                    // Cells in reading order: rows, then columns.
-                    for (row, cells) in rows.iter().enumerate() {
-                        for (col, cell) in cells.iter().enumerate() {
-                            if upserts.len() == MAX_PATCH_NODES {
-                                clipped = true;
-                                break 'blocks;
-                            }
-                            let id = CELL_NODE
-                                | ((index as u64 & 0xFFFF_FFFF) << 28)
-                                | ((row as u64 & 0x3FFF) << 14)
-                                | (col as u64 & 0x3FFF);
-                            let paragraphs: Vec<&Paragraph> = cell.paragraphs.iter().collect();
-                            upserts.push(paragraph_node(id, Role::Cell, &paragraphs, &mut clipped));
-                        }
-                    }
-                }
-                Block::Break => {}
+        for (index, block) in doc.blocks.iter().enumerate().skip(start).take(len) {
+            if !push_block_nodes(index, block, &mut upserts, &mut clipped) {
+                break;
             }
         }
-        let status = if clipped || doc.truncated || start.saturating_add(len) < doc.blocks.len() {
+        // Content that is missing comes first. A document that is only read says so
+        // for every window of it, also one that stops before the last block: the two
+        // are different facts, and a window is not missing content.
+        let status = if clipped || doc.truncated {
             PatchStatus::Partial
         } else if !open.editable {
             PatchStatus::ReadOnly
+        } else if start.saturating_add(len) < doc.blocks.len() {
+            PatchStatus::Partial
         } else {
             PatchStatus::Complete
         };
@@ -678,7 +1181,7 @@ impl EngineSession for NososAdapter {
         let result = if format != open.format {
             // Another format would be a conversion, which is never a silent save.
             Err(WebErrorCode::UnsafeExport)
-        } else if !open.session.is_dirty() {
+        } else if !open.session.is_dirty() && !open.original.is_empty() {
             Ok(open.original.clone())
         } else if format != LocalFormat::Docx {
             Err(WebErrorCode::UnsafeExport)

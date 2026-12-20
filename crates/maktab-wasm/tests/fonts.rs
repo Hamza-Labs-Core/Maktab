@@ -472,11 +472,12 @@ fn worker_sources_respect_the_platform_guardrails() {
     // excluded from the forbidden-pattern scan below.
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     let mut rest = String::new();
-    let mut nosos_crates = 0;
+    let mut engine_crates = Vec::new();
+    let mut revs = Vec::new();
     let mut wathaeq_crates = 0;
     for line in manifest.lines() {
         if line.starts_with("nosos-") {
-            nosos_crates += 1;
+            engine_crates.push(line.split([' ', '=']).next().unwrap_or_default());
             for needle in [
                 "git = \"https://github.com/Hamza-Labs-Core/Nosos\"",
                 "default-features = false",
@@ -492,6 +493,7 @@ fn worker_sources_respect_the_platform_guardrails() {
                 rev.is_some_and(|rev| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
                 "{line}"
             );
+            revs.extend(rev);
         } else if line.starts_with("nosos = [") {
             assert_eq!(
                 line,
@@ -524,7 +526,20 @@ fn worker_sources_respect_the_platform_guardrails() {
             rest.push('\n');
         }
     }
-    assert_eq!(nosos_crates, 3);
+    // Exactly the three engine crates, all from one commit.
+    assert_eq!(engine_crates, ["nosos-core", "nosos-render", "nosos-text"]);
+    assert_eq!(revs.len(), 3);
+    assert!(revs.iter().all(|rev| *rev == revs[0]), "{revs:?}");
+    // The document fonts the browser tests fetch come from that same commit.
+    let workflow = std::fs::read_to_string(root.join("../../.github/workflows/web.yml")).unwrap();
+    let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
+    let font_refs: Vec<&str> = lines
+        .windows(2)
+        .filter(|pair| pair[0] == "repository: Hamza-Labs-Core/Nosos")
+        .map(|pair| pair[1].strip_prefix("ref: ").unwrap_or(pair[1]))
+        .collect();
+    assert!(!font_refs.is_empty());
+    assert!(font_refs.iter().all(|at| *at == revs[0]), "{font_refs:?}");
     assert_eq!(wathaeq_crates, 2);
 
     let mut source_files = Vec::new();

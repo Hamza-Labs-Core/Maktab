@@ -428,3 +428,34 @@ fn seeded_texts_round_trip_through_stops_windows_selections_and_edits() {
         }
     }
 }
+
+#[test]
+fn a_window_adopts_only_the_stops_of_its_own_text() {
+    let mut view = window("ab", Target::Body { block: 0 }, 1, 0, caret(0, 0));
+    assert!(GraphemeIndex::of_window(&view).is_ok());
+    // Well formed on their own, but coarser than the text: "ab" is two clusters.
+    view.stops.remove(1);
+    view.validate().unwrap();
+    assert_eq!(
+        GraphemeIndex::of_window(&view).err(),
+        Some(WebErrorCode::BadFrame)
+    );
+}
+
+#[test]
+fn a_cluster_longer_than_a_window_is_kept_whole_and_never_empty() {
+    // One letter with ten thousand marks: a single cluster of 20 KiB.
+    let cluster = format!("{BA}{}", KASRA.to_string().repeat(10_000));
+    assert!(cluster.len() > MAX_WINDOW_TEXT_BYTES);
+    let paragraph = format!("{}{cluster}{}", "x".repeat(100), "y".repeat(100));
+    for focus in [101, 10_000, 100 + cluster.len() - 1] {
+        let cut = window(&paragraph, Target::Body { block: 0 }, 1, focus, caret(0, 0));
+        assert!(!cut.text.is_empty(), "focus {focus}");
+        assert!(cut.text.contains(&cluster), "focus {focus}");
+        assert!(is_boundary(&paragraph, cut.start_byte as usize));
+        assert!(is_boundary(
+            &paragraph,
+            cut.start_byte as usize + cut.text.len()
+        ));
+    }
+}
