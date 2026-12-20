@@ -276,7 +276,10 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         )
         .unwrap()
         .with_gc_connection(&purge_runtime_dsn)
-        .unwrap(),
+        .unwrap()
+        // This suite drives the gateway's own access rows by hand. Every other store gets
+        // them from the Drive ACL (`with_acl_authority`).
+        .standalone(),
     );
     // Before the region row exists, `grant_epoch()` MUST fail closed (`AuthorityUnavailable`),
     // never silently fall back to epoch 1!

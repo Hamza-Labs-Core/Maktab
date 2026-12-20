@@ -49,6 +49,11 @@ pub const SHARE_HARDENING_MIGRATION_SQL: &str =
 pub const DRIVE_BLOB_GRANTS_MIGRATION_SQL: &str =
     include_str!("../migrations/0301_drive_blob_grants.sql");
 
+/// Every home region, ME-KSA and AE included, appends to the tenant audit hash chain
+/// (S06-02 review round 4).
+pub const SHARE_AUDIT_REGIONS_MIGRATION_SQL: &str =
+    include_str!("../migrations/0604_share_audit_regions.sql");
+
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
 
@@ -69,7 +74,8 @@ pub struct Migration {
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
 /// (`0501_*` collab when merged) -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
-/// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_storage`.
+/// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
+/// `0604_storage`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`, and new migrations are appended, never inserted.
 pub const MIGRATIONS: &[Migration] = &[
@@ -101,6 +107,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0802_sign_report",
         sql: SIGN_REPORT_MIGRATION_SQL,
+    },
+    // Needs `drive_audit_events` from `0301_drive_blob_grants`.
+    Migration {
+        id: "0604_share_audit_regions",
+        sql: SHARE_AUDIT_REGIONS_MIGRATION_SQL,
     },
     Migration {
         id: "0604_storage",
