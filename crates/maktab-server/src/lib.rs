@@ -31,6 +31,11 @@ pub const DRIVE_MIGRATION_SQL: &str = include_str!("../migrations/0601_drive.sql
 /// Regional ACL entries, invitations, share links and the share gateway (S06-02).
 pub const ACL_MIGRATION_SQL: &str = include_str!("../migrations/0602_acl.sql");
 
+/// Sharing idempotency receipts, pending ownership transfers, shared link failure counters
+/// and the Vault insert rule (S06-02 review hardening).
+pub const SHARE_HARDENING_MIGRATION_SQL: &str =
+    include_str!("../migrations/0603_share_hardening.sql");
+
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
 
@@ -45,7 +50,8 @@ pub struct Migration {
 ///
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` -> `0601_drive`
-/// -> `0602_acl` -> `0301_*` gateway migration (#12) -> `0802_sign_report`.
+/// -> `0602_acl` -> `0603_share_hardening` -> `0301_*` gateway migration (#12) ->
+/// `0802_sign_report`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0401_identity",
@@ -63,7 +69,11 @@ pub const MIGRATIONS: &[Migration] = &[
         id: "0602_acl",
         sql: ACL_MIGRATION_SQL,
     },
-    // Future `0301_*` gateway migration (#12) inserts here (after `0602_acl`).
+    Migration {
+        id: "0603_share_hardening",
+        sql: SHARE_HARDENING_MIGRATION_SQL,
+    },
+    // Future `0301_*` gateway migration (#12) inserts here (after `0603_share_hardening`).
     Migration {
         id: "0802_sign_report",
         sql: SIGN_REPORT_MIGRATION_SQL,

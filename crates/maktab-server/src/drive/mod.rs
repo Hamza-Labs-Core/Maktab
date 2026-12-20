@@ -2,7 +2,8 @@
 //! 30-day Trash with retention holds, workspace quota reservations and workspace-HMAC MKS1 blobs.
 //!
 //! S06-02 adds the single authority for effective permissions ([`acl`]), direct invitations
-//! ([`invites`]), share links ([`links`]), the regional `/s/:token` gateway ([`gateway`])
+//! ([`invites`]), share links ([`links`]), the regional `/s/:token` gateway
+//! ([`share_gateway`])
 //! and watermarked tiles for tiles-only sessions ([`tiles`]).
 //!
 //! All mutating operations serialize under a short regional transaction locked workspace-first,
@@ -13,13 +14,13 @@
 
 pub mod acl;
 pub mod blobs;
-pub mod gateway;
 pub mod http;
 pub mod invites;
 pub mod links;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg;
 pub mod quota;
+pub mod share_gateway;
 pub mod tiles;
 pub mod trash;
 pub mod tree;

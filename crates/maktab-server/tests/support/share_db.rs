@@ -1,7 +1,7 @@
 //! Shared PostgreSQL harness for the S06-02 sharing tests.
 //!
-//! Each [`World`] owns a fresh database with `0601_drive` and `0602_acl` applied, one
-//! bootstrapped workspace, and the real services wired to the real backend. Connections
+//! Each [`World`] owns a fresh database with `0601_drive`, `0602_acl` and
+//! `0603_share_hardening` applied, one bootstrapped workspace, and the real services wired to the real backend. Connections
 //! use non-superuser, `NOINHERIT` logins that are members of exactly one service role.
 
 #![allow(dead_code)]
@@ -10,7 +10,7 @@ use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::share::{PasscodeProfile, ShareKeys, ShareToken};
 use maktab_crypto::{OsRandom, SecretBytes, SecretString, SecureRandom};
 use maktab_protocol::auth::UnixTime;
-use maktab_protocol::drive::{DriveScope, ItemId, ItemKind};
+use maktab_protocol::drive::{DriveScope, ItemId, ItemKind, VersionId};
 use maktab_protocol::sharing::{
     ChallengeId, CreateLinkRequest, GateErrorCode, GroupId, LinkAudience, LinkId,
     PermissionsResponse, PutPermissionRequest, ShareRole,
@@ -19,19 +19,20 @@ use maktab_protocol::{ActorId, HomeRegion, OperationId, TenantId, WorkspaceId};
 use maktab_server::clock::{Clock, ManualClock};
 use maktab_server::drive::acl::{
     AclAuthority, AclSubject, Actor, IdentityFence, MemberRow, PermissionCache, PermissionsService,
-    ShareOrgPolicy, ShareOutbox, Standing,
-};
-use maktab_server::drive::gateway::{
-    ChallengeInput, FixedWindowLimiter, Gate, GateRequest, LinkLocation, NetworkKey, OpaqueSession,
-    PasscodeLanes, Redemption, ShareGateway, ShareLocator,
+    ShareAuditRecord, ShareOrgPolicy, ShareOutbox, Standing, TOPIC_CODE_MAIL, TOPIC_SHARE_AUDIT,
 };
 use maktab_server::drive::invites::{
     BasicMailboxCanonicalizer, InMemoryMailer, InviteService, VerifiedIdentity,
 };
 use maktab_server::drive::links::LinkService;
 use maktab_server::drive::pg::{
-    apply_acl_migration, apply_drive_migration, verify_locator_login, verify_runtime_login_role,
-    PgDriveTx, PgShareLocator, VerifiedLocator, VerifiedLogin,
+    apply_acl_migration, apply_drive_migration, apply_share_hardening_migration,
+    verify_locator_login, verify_runtime_login_role, PgDriveTx, PgShareLocator, VerifiedLocator,
+    VerifiedLogin,
+};
+use maktab_server::drive::share_gateway::{
+    ChallengeInput, FixedWindowLimiter, Gate, GateRequest, LinkLocation, NetworkKey, OpaqueSession,
+    PasscodeLanes, Redemption, ShareGateway, ShareLocator,
 };
 use maktab_server::drive::tree::{BootstrapWorkspace, CreateItem, DriveTreeService};
 use maktab_server::drive::{DriveDbRole, DriveError, ScopedTx};
@@ -175,6 +176,7 @@ impl TestDb {
         let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
         apply_drive_migration(&mut migrator).expect("apply 0601_drive.sql");
         apply_acl_migration(&mut migrator).expect("apply 0602_acl.sql");
+        apply_share_hardening_migration(&mut migrator).expect("apply 0603_share_hardening.sql");
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} TO {APP_LOGIN}, {ADMIN_LOGIN}, {LOCATOR_LOGIN};"
@@ -319,6 +321,8 @@ pub struct World {
     pub invites: InviteService,
     pub links: LinkService,
     pub gateway: ShareGateway,
+    /// Opens the outbox messages the services queued.
+    pub outbox: ShareOutbox,
     pub root: ItemId,
     pub owner: Actor,
     root_secret: SecretBytes,
@@ -350,19 +354,27 @@ impl World {
         let owner = actor(0xA11CE);
         let root = ItemId(Uuid::from_u128(0x1000));
 
+        let lanes = Arc::new(PasscodeLanes::new(8));
         let world = Self {
             sc,
+            outbox: outbox(),
             tree: Self::tree_for(&authority, &clock, sc, &root_secret),
             perms: PermissionsService::new(authority.clone(), outbox()),
             invites: InviteService::new(authority.clone(), outbox(), mailer.clone(), canon.clone()),
-            links: LinkService::new(authority.clone(), outbox(), TEST_PROFILE, ORIGIN),
+            links: LinkService::new(
+                authority.clone(),
+                outbox(),
+                TEST_PROFILE,
+                ORIGIN,
+                lanes.clone(),
+            ),
             gateway: ShareGateway::new(
                 authority.clone(),
                 outbox(),
                 mailer.clone(),
                 canon,
                 Arc::new(FixedWindowLimiter::new(60, 100_000, 100_000, 100_000)),
-                Arc::new(PasscodeLanes::new(8)),
+                lanes,
             ),
             clock,
             cache,
@@ -428,6 +440,11 @@ impl World {
         Uuid::from_u128(0x5_0000 + u128::from(self.next_id.fetch_add(1, Ordering::SeqCst)))
     }
 
+    /// A fresh `Idempotency-Key`.
+    pub fn op(&self) -> OperationId {
+        OperationId(self.fresh())
+    }
+
     /// One application transaction, always committed.
     pub fn app<T>(&self, f: impl FnOnce(&mut ScopedTx<'_>) -> T) -> T {
         self.app_in(self.sc, f)
@@ -485,6 +502,19 @@ impl World {
     }
 
     fn create(&self, by: &Actor, parent: ItemId, kind: ItemKind, name: &str) -> ItemId {
+        self.try_create(by, parent, kind, name, false)
+            .expect("create item")
+    }
+
+    /// Create an item through the tree service, in the Private Vault when `vault`.
+    pub fn try_create(
+        &self,
+        by: &Actor,
+        parent: ItemId,
+        kind: ItemKind,
+        name: &str,
+        vault: bool,
+    ) -> Result<ItemId, DriveError> {
         let item_id = ItemId(self.fresh());
         let op_id = OperationId(self.fresh());
         self.try_app(|tx| {
@@ -497,12 +527,139 @@ impl World {
                     parent_id: parent,
                     kind,
                     name: String::from(name),
-                    vault: false,
+                    vault,
                 },
             )
-        })
-        .expect("create item");
-        item_id
+        })?;
+        Ok(item_id)
+    }
+
+    /// Give `item` one more stored version and make it the current one. Written as the
+    /// superuser: uploads are another story's surface.
+    pub fn add_version(&self, item: ItemId) -> VersionId {
+        let version = VersionId(self.fresh());
+        let blob: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("blob id");
+        let salt: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("salt");
+        let storage_mac: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("mac");
+        let mut superuser = self.db.connect_superuser();
+        let mut tx = superuser.transaction().expect("transaction");
+        tx.execute(
+            "INSERT INTO blobs (tenant_id, workspace_id, blob_id, object_id, dek_id, \
+                                key_version, salt, purpose, object_version, storage_mac, \
+                                size_bytes, state) \
+             VALUES ($1, $2, $3, $4, $5, 1, $6, 'original', 1, $7, 1, 'ready')",
+            &[
+                &self.sc.tenant_id.0,
+                &self.sc.workspace_id.0,
+                &blob.as_slice(),
+                &self.fresh(),
+                &self.fresh(),
+                &salt.as_slice(),
+                &storage_mac.as_slice(),
+            ],
+        )
+        .expect("blob row");
+        tx.execute(
+            "INSERT INTO versions (tenant_id, workspace_id, item_id, version_id, seq, \
+                                   author_id, op_id, frontier, kind, original, snapshot, \
+                                   manifest, projection) \
+             SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid, count(*) + 1, $5::uuid, \
+                    $6::uuid, $7::bytea, \
+                    CASE WHEN count(*) = 0 THEN 'import' ELSE 'auto' END, \
+                    $8::bytea, $8::bytea, $8::bytea, $8::bytea \
+               FROM versions \
+              WHERE tenant_id = $1::uuid AND workspace_id = $2::uuid AND item_id = $3::uuid",
+            &[
+                &self.sc.tenant_id.0,
+                &self.sc.workspace_id.0,
+                &item.0,
+                &version.0,
+                &self.owner.actor_id.0,
+                &self.fresh(),
+                &[0u8; 8].as_slice(),
+                &blob.as_slice(),
+            ],
+        )
+        .expect("version row");
+        let moved = tx
+            .execute(
+                "UPDATE drive_items SET head_id = $4 \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+                &[
+                    &self.sc.tenant_id.0,
+                    &self.sc.workspace_id.0,
+                    &item.0,
+                    &version.0,
+                ],
+            )
+            .expect("head");
+        assert_eq!(moved, 1);
+        tx.commit().expect("commit version");
+        version
+    }
+
+    pub fn vault_folder(&self, parent: ItemId, name: &str) -> ItemId {
+        self.try_create(&self.owner, parent, ItemKind::Folder, name, true)
+            .expect("create vault folder")
+    }
+
+    pub fn vault_file(&self, parent: ItemId, name: &str) -> ItemId {
+        self.try_create(&self.owner, parent, ItemKind::Nosos, name, true)
+            .expect("create vault file")
+    }
+
+    /// Every sharing audit record queued so far, oldest first.
+    pub fn audit_events(&self) -> Vec<ShareAuditRecord> {
+        let mut records: Vec<ShareAuditRecord> = self
+            .db
+            .connect_superuser()
+            .query(
+                "SELECT payload_cipher FROM outbox \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND topic = $3",
+                &[
+                    &self.sc.tenant_id.0,
+                    &self.sc.workspace_id.0,
+                    &TOPIC_SHARE_AUDIT,
+                ],
+            )
+            .expect("audit outbox")
+            .iter()
+            .map(|row| {
+                let cipher: Vec<u8> = row.get(0);
+                let plain = self
+                    .outbox
+                    .open(self.sc, TOPIC_SHARE_AUDIT, &cipher)
+                    .expect("open audit record");
+                ShareAuditRecord::decode(&plain).expect("audit record shape")
+            })
+            .collect();
+        records.sort_by_key(|record| record.at.secs());
+        records
+    }
+
+    /// The mail worker's step for one challenge: read its queued message and deliver it.
+    /// `false` when nothing was mailed.
+    pub fn deliver_code(&self, challenge_id: ChallengeId) -> Result<bool, DriveError> {
+        let row = self
+            .db
+            .connect_superuser()
+            .query_opt(
+                "SELECT payload_cipher FROM outbox \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND topic = $3 AND dedupe = $4",
+                &[
+                    &self.sc.tenant_id.0,
+                    &self.sc.workspace_id.0,
+                    &TOPIC_CODE_MAIL,
+                    &challenge_id.0.as_bytes().as_slice(),
+                ],
+            )
+            .expect("code mail outbox");
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let cipher: Vec<u8> = row.get(0);
+        let mail = self.gateway.open_code_mail(self.sc, &cipher)?;
+        self.try_app(|tx| self.gateway.deliver_code(tx, &mail))
     }
 
     pub fn folder(&self, parent: ItemId, name: &str) -> ItemId {
@@ -523,6 +680,7 @@ impl World {
             self.perms.put(
                 tx,
                 &self.owner,
+                self.op(),
                 item,
                 subject,
                 PutPermissionRequest { role, signer },
@@ -557,10 +715,17 @@ impl World {
     /// Owner creates a link and the visitor's secret is taken from the one-time URL.
     pub fn link(&self, item: ItemId, request: &CreateLinkRequest) -> (LinkId, ShareToken) {
         let link_id = LinkId(self.fresh());
+        let op_id = self.op();
         let created = self
-            .try_app(|tx| self.links.create(tx, &self.owner, item, link_id, request))
+            .try_app(|tx| {
+                self.links
+                    .create(tx, &self.owner, op_id, item, link_id, request)
+            })
             .expect("create link");
-        (link_id, token_of(&created.url))
+        (
+            link_id,
+            token_of(&created.url.expect("a new link returns its URL once")),
+        )
     }
 
     pub fn locate_link(&self, token: &ShareToken) -> Option<LinkLocation> {
@@ -583,7 +748,8 @@ impl World {
             .expect("redeem")
     }
 
-    /// Ask for a one-time code. Returns the challenge, the mailed code and its mailbox.
+    /// Ask for a one-time code and run the mail worker for it. Returns the challenge, the
+    /// mailed code and its mailbox.
     pub fn challenge(
         &self,
         location: LinkLocation,
@@ -602,6 +768,9 @@ impl World {
         match outcome {
             Gate::Granted(issued) => {
                 assert_eq!(issued.challenge_id, challenge_id);
+                // Nothing is mailed, and no code exists, until the worker delivers.
+                assert_eq!(self.mailer.delivered_count(), 0);
+                assert!(self.deliver_code(challenge_id).expect("deliver code"));
                 let mail = self.mailer.take().pop().expect("one-time code mail");
                 assert!(mail.is_code);
                 Ok((challenge_id, mail.secret, mail.mailbox))

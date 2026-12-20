@@ -7,8 +7,10 @@
 //!
 //! [`TileService::serve`] consumes a [`Permit`] for [`ShareAction::Tile`]. The caller gets
 //! that permit from a fresh primary check for this one tile, so a warm cache entry is never
-//! served to a revoked session. The cache is private to the region and keyed by session,
-//! link generation, item, version and tile.
+//! served to a revoked session. The same check reads the item's current version from the
+//! primary and carries it in the permit, so the caller never chooses which version is
+//! rendered. The cache is private to the region and keyed by tenant, workspace, region,
+//! session, link generation, item, version and tile.
 
 use crate::clock::Clock;
 use crate::drive::acl::{Denied, Permit};
@@ -237,6 +239,7 @@ pub struct TileViewer {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct TileKey {
+    scope: DriveScope,
     session_mac: Mac32,
     link_id: Uuid,
     generation: u64,
@@ -281,14 +284,30 @@ impl TileService {
         }
     }
 
-    /// Serve one encoded, watermarked tile. The permit must come from a fresh primary
-    /// check for this tile and is consumed here.
+    /// Serve one tile of exactly the version the client asked for. Only the item's
+    /// current version is served: any other version, older ones included, is hidden.
+    pub fn serve_version(
+        &self,
+        permit: Permit,
+        scope: DriveScope,
+        viewer: &TileViewer,
+        requested: VersionId,
+        coord: TileCoord,
+    ) -> Result<Vec<u8>, Denied> {
+        if permit.version() != Some(requested) {
+            return Err(Denied::Hidden);
+        }
+        self.serve(permit, scope, viewer, coord)
+    }
+
+    /// Serve one encoded, watermarked tile of the item's current version. The permit must
+    /// come from a fresh primary check for this tile and is consumed here. The version is
+    /// the one that check read for `permit.item_id()`, never a caller-supplied one.
     pub fn serve(
         &self,
         permit: Permit,
         scope: DriveScope,
         viewer: &TileViewer,
-        version: VersionId,
         coord: TileCoord,
     ) -> Result<Vec<u8>, Denied> {
         if permit.action() != ShareAction::Tile {
@@ -301,7 +320,12 @@ impl TileService {
         if !coord.is_valid() {
             return Err(Denied::Hidden);
         }
+        // An item without content has no tiles.
+        let Some(version) = permit.version() else {
+            return Err(Denied::Hidden);
+        };
         let key = TileKey {
+            scope,
             session_mac: viewer.session_mac,
             link_id: viewer.link_id.0,
             generation,

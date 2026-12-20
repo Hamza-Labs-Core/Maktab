@@ -15,7 +15,7 @@ use maktab_crypto::SecretString;
 use maktab_protocol::sharing::{
     CreateInviteRequest, InviteId, LinkAudience, ShareAction, ShareChannel, ShareRole,
 };
-use maktab_server::drive::gateway::{GateRequest, Redemption};
+use maktab_server::drive::share_gateway::{GateRequest, Redemption};
 use maktab_telemetry::TelemetryConfig;
 use serde_json::Value;
 use share_db::{actor, identity, World};
@@ -40,8 +40,11 @@ fn real_flow(w: &World) -> Vec<String> {
         signer: false,
         expires_at: w.now().plus(3600),
     };
-    w.try_app(|tx| w.invites.create(tx, &w.owner, file, invite_id, &request))
-        .expect("create invite");
+    w.try_app(|tx| {
+        w.invites
+            .create(tx, &w.owner, w.op(), file, invite_id, &request)
+    })
+    .expect("create invite");
     assert!(w
         .try_app(|tx| w.invites.deliver(tx, invite_id))
         .expect("deliver invite"));
@@ -56,6 +59,7 @@ fn real_flow(w: &World) -> Vec<String> {
         .try_app(|tx| {
             w.invites.accept(
                 tx,
+                w.op(),
                 location,
                 &identity(&guest, VISITOR_CANARY),
                 &invite_token,
@@ -65,6 +69,7 @@ fn real_flow(w: &World) -> Vec<String> {
     w.try_app(|tx| {
         w.invites.accept(
             tx,
+            w.op(),
             location,
             &identity(&guest, MAILBOX_CANARY),
             &invite_token,
@@ -130,7 +135,7 @@ fn real_flow(w: &World) -> Vec<String> {
     };
     assert!(check(ShareAction::Range).is_ok());
     assert!(check(ShareAction::Edit).is_err());
-    w.try_app(|tx| w.links.revoke(tx, &w.owner, file, link_id))
+    w.try_app(|tx| w.links.revoke(tx, &w.owner, w.op(), file, link_id))
         .expect("revoke");
     assert!(check(ShareAction::Range).is_err());
 

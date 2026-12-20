@@ -6,10 +6,14 @@
 //! digest and rotates it on every new send. `GET /invite/{token}` is inert: it serves a
 //! static shell and touches no state, so mail scanners cannot consume an invitation.
 //! Acceptance is an authenticated `POST /v1/invites/accept` with the secret in the body.
+//!
+//! Create, accept and cancel take the caller's `Idempotency-Key`; the receipt, and the
+//! audit record of an acceptance or cancellation, commit with the change. Before any mail
+//! leaves, the worker checks again that the item is live and the issuer may still share it.
 
 use crate::drive::acl::{
     AclAuthority, AclEntryRow, AclSubject, Actor, Authority, Authorizer, InviteRow, RowLock,
-    ShareOutbox, TOPIC_INVITE_MAIL,
+    ShareAuditEvent, ShareOutbox, Unwire, Wire, TOPIC_INVITE_MAIL,
 };
 use crate::drive::{DriveDbRole, DriveError, ScopedTx};
 use crate::http::origin::with_auth_security_headers;
@@ -17,12 +21,12 @@ use crate::http::ResponseHead;
 use maktab_crypto::share::ShareToken;
 use maktab_crypto::{SealedBox, SecretString};
 use maktab_protocol::auth::UnixTime;
-use maktab_protocol::drive::{DriveErrorCode, DriveScope, ItemId};
+use maktab_protocol::drive::{AclEpoch, DriveErrorCode, DriveScope, ItemId};
 use maktab_protocol::sharing::{
     AcceptInviteResponse, CreateInviteRequest, CreateInviteResponse, InviteId, ShareAction,
     ShareDecision, ShareRole, MAX_EMAIL_BYTES,
 };
-use maktab_protocol::HomeRegion;
+use maktab_protocol::{ActorId, HomeRegion, OperationId};
 use std::sync::{Arc, Mutex};
 
 /// The identity service's mailbox canonicalization.
@@ -253,6 +257,7 @@ impl InviteService {
         &self,
         tx: &mut ScopedTx<'_>,
         actor: &Actor,
+        op_id: OperationId,
         item_id: ItemId,
         invite_id: InviteId,
         request: &CreateInviteRequest,
@@ -276,6 +281,29 @@ impl InviteService {
         self.authority
             .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
         let scope = tx.scope();
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            actor.actor_id,
+            "share.invite.create.v1",
+            item_id.0,
+            &[
+                invite_id.0.as_bytes(),
+                &request.role.rank().to_be_bytes(),
+                &[u8::from(request.signer)],
+                &request.expires_at.secs().to_be_bytes(),
+                mailbox.as_bytes(),
+            ],
+        );
+        if let Some(stored) = self.outbox.replay(tx, &receipt)? {
+            let mut wire = Unwire::new(&stored);
+            let expires_at = UnixTime(wire.u64()?);
+            wire.finish()?;
+            return Ok(CreateInviteResponse {
+                invite_id,
+                expires_at,
+            });
+        }
         let keys = self.outbox.keys();
         let context = invite_context(scope, invite_id);
         let sealed = keys
@@ -305,15 +333,36 @@ impl InviteService {
         let reference = invite_id.0.as_bytes().to_vec();
         self.outbox
             .publish(tx, TOPIC_INVITE_MAIL, reference.clone(), &reference, now)?;
+        self.outbox.record(
+            tx,
+            &receipt,
+            &Wire::new().u64(request.expires_at.secs()).done(),
+            now,
+        )?;
         Ok(CreateInviteResponse {
             invite_id,
             expires_at: request.expires_at,
         })
     }
 
+    /// Whether `issuer` may still manage access on the live item.
+    fn issuer_may_share(&self, tx: &mut ScopedTx<'_>, issuer: ActorId, item_id: ItemId) -> bool {
+        self.authority
+            .resolve(tx, &Actor::bound(issuer), item_id)
+            .is_ok_and(|effective| {
+                crate::drive::acl::decide(
+                    &Authority::Account { item_id, effective },
+                    ShareAction::ManageAccess,
+                    self.authority.policy(),
+                )
+                .is_ok()
+            })
+    }
+
     /// Mail worker step: mint a fresh one-time secret, store only its digest (replacing
     /// any earlier one) and deliver it. A failed delivery rolls the rotation back with the
-    /// caller's transaction. Returns `false` when the invitation is no longer pending.
+    /// caller's transaction. Returns `false`, and mails nothing, when the invitation is no
+    /// longer pending, its item is no longer live or its issuer may no longer share it.
     pub fn deliver(&self, tx: &mut ScopedTx<'_>, invite_id: InviteId) -> Result<bool, DriveError> {
         if tx.role() != DriveDbRole::App {
             return Err(DriveError::new(DriveErrorCode::Forbidden));
@@ -329,6 +378,13 @@ impl InviteService {
         if invite.accepted_by.is_some()
             || invite.revoked_at.is_some()
             || now.secs() >= invite.expires_at.secs()
+        {
+            return Ok(false);
+        }
+        // Checked again here, after the outbox delay: trashing the item or removing the
+        // issuer in the meantime stops the mail.
+        if !tx.backend().is_item_live(scope, invite.item_id)?
+            || !self.issuer_may_share(tx, invite.issuer_id, invite.item_id)
         {
             return Ok(false);
         }
@@ -360,6 +416,7 @@ impl InviteService {
     pub fn accept(
         &self,
         tx: &mut ScopedTx<'_>,
+        op_id: OperationId,
         location: InviteLocation,
         identity: &VerifiedIdentity,
         token: &ShareToken,
@@ -383,17 +440,9 @@ impl InviteService {
             return Err(refuse(None, ShareDecision::Invalid));
         };
         let item_id = invite.item_id;
-        if keys.invite_token_mac(token) != invite.token_mac {
+        let token_mac = keys.invite_token_mac(token);
+        if token_mac != invite.token_mac {
             return Err(refuse(Some(item_id), ShareDecision::Invalid));
-        }
-        if invite.revoked_at.is_some() {
-            return Err(refuse(Some(item_id), ShareDecision::Revoked));
-        }
-        if invite.accepted_by.is_some() {
-            return Err(refuse(Some(item_id), ShareDecision::AlreadyUsed));
-        }
-        if now.secs() >= invite.expires_at.secs() {
-            return Err(refuse(Some(item_id), ShareDecision::Expired));
         }
         let mailbox_matches = identity.actor.tenant_bound
             && self
@@ -405,6 +454,39 @@ impl InviteService {
         if !mailbox_matches {
             return Err(refuse(Some(item_id), ShareDecision::IdentityMismatch));
         }
+        // The caller is the invited identity holding the current secret. A retry of the
+        // request that accepted gets the stored result, not "already used".
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            identity.actor.actor_id,
+            "share.invite.accept.v1",
+            invite.invite_id.0,
+            &[token_mac.as_bytes()],
+        );
+        if let Some(stored) = self.outbox.replay(tx, &receipt)? {
+            let mut wire = Unwire::new(&stored);
+            let role = ShareRole::from_rank(i16::from_be_bytes([wire.byte()?, wire.byte()?]))
+                .ok_or_else(unavailable)?;
+            let signer = wire.byte()? != 0;
+            let epoch = AclEpoch(wire.i64()?);
+            wire.finish()?;
+            return Ok(AcceptInviteResponse {
+                item_id,
+                role,
+                signer,
+                epoch,
+            });
+        }
+        if invite.revoked_at.is_some() {
+            return Err(refuse(Some(item_id), ShareDecision::Revoked));
+        }
+        if invite.accepted_by.is_some() {
+            return Err(refuse(Some(item_id), ShareDecision::AlreadyUsed));
+        }
+        if now.secs() >= invite.expires_at.secs() {
+            return Err(refuse(Some(item_id), ShareDecision::Expired));
+        }
 
         if tx
             .backend()
@@ -414,18 +496,7 @@ impl InviteService {
             return Err(refuse(Some(item_id), ShareDecision::Hidden));
         }
         // The issuer must still be able to manage access on the live item.
-        let issuer_ok = self
-            .authority
-            .resolve(tx, &Actor::bound(invite.issuer_id), item_id)
-            .is_ok_and(|effective| {
-                crate::drive::acl::decide(
-                    &Authority::Account { item_id, effective },
-                    ShareAction::ManageAccess,
-                    self.authority.policy(),
-                )
-                .is_ok()
-            });
-        if !issuer_ok {
+        if !self.issuer_may_share(tx, invite.issuer_id, item_id) {
             return Err(refuse(Some(item_id), ShareDecision::IssuerRevoked));
         }
 
@@ -454,6 +525,24 @@ impl InviteService {
             .authority
             .resolve(tx, &identity.actor, item_id)
             .map_err(|_| unavailable())?;
+        self.outbox.audit(
+            tx,
+            ShareAuditEvent::InviteAccept,
+            Some(acceptor),
+            Some(item_id),
+            Some(invite.invite_id.0),
+            now,
+        )?;
+        self.outbox.record(
+            tx,
+            &receipt,
+            &Wire::new()
+                .bytes(&held.role.rank().to_be_bytes())
+                .byte(u8::from(held.signer))
+                .i64(epoch.0)
+                .done(),
+            now,
+        )?;
         Self::emit(
             scope,
             Some(item_id),
@@ -474,12 +563,25 @@ impl InviteService {
         &self,
         tx: &mut ScopedTx<'_>,
         actor: &Actor,
+        op_id: OperationId,
         item_id: ItemId,
         invite_id: InviteId,
     ) -> Result<(), DriveError> {
         self.authority
             .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
         let scope = tx.scope();
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            actor.actor_id,
+            "share.invite.cancel.v1",
+            item_id.0,
+            &[invite_id.0.as_bytes()],
+        );
+        if self.outbox.replay(tx, &receipt)?.is_some() {
+            return Ok(());
+        }
+        let now = self.authority.now();
         let invite = tx
             .backend()
             .invite_get(scope, invite_id, RowLock::Exclusive)?
@@ -489,10 +591,17 @@ impl InviteService {
             return Err(DriveError::new(DriveErrorCode::Conflict));
         }
         if invite.revoked_at.is_none() {
-            tx.backend()
-                .invite_mark_revoked(scope, invite_id, self.authority.now())?;
+            tx.backend().invite_mark_revoked(scope, invite_id, now)?;
+            self.outbox.audit(
+                tx,
+                ShareAuditEvent::InviteCancel,
+                Some(actor.actor_id),
+                Some(item_id),
+                Some(invite_id.0),
+                now,
+            )?;
         }
-        Ok(())
+        self.outbox.record(tx, &receipt, &[], now)
     }
 }
 

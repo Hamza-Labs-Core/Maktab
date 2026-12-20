@@ -490,11 +490,14 @@ impl fmt::Debug for CreateLinkRequest {
     }
 }
 
-/// `POST I/links` 201 response. The regional URL is returned exactly once.
+/// `POST I/links` 201 response. The regional URL is returned exactly once: a retry under
+/// the same `Idempotency-Key` returns the same link without it, because the server keeps
+/// only the secret's keyed digest. A caller that lost the URL rotates the secret.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CreateLinkResponse {
     pub link_id: LinkId,
-    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub generation: u64,
     pub epoch: AclEpoch,
 }
@@ -766,7 +769,7 @@ mod tests {
 
         let created = CreateLinkResponse {
             link_id: LinkId(Uuid::from_u128(1)),
-            url: String::from("https://eu.maktab.hamzalabs.dev/s/CANARYURL"),
+            url: Some(String::from("https://eu.maktab.hamzalabs.dev/s/CANARYURL")),
             generation: 1,
             epoch: AclEpoch(2),
         };
