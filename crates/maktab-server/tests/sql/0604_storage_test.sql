@@ -673,4 +673,17 @@ RESET ROLE;
 SELECT t_assert((SELECT count(*) = 2 AND bool_and(generation = 3) FROM drive_access_grants),
     'a ceiling change fences every gateway grant of the workspace');
 
+-- 16. A revoked gateway row keeps its generation through an epoch move: it grants
+--     nothing, and a restore reconcile revokes at the epoch from which only a newer ACL
+--     change may grant again.
+UPDATE drive_access_grants SET revoked = true, generation = 50 WHERE subject_id = 'link:b';
+SET LOCAL ROLE maktab_drive_admin;
+SELECT t_scope(tid(1), tid(20), 'me-ksa', tid(11));
+UPDATE workspaces SET acl_epoch = acl_epoch + 1 WHERE workspace_id = tid(20);
+RESET ROLE;
+SELECT t_assert((SELECT generation = 50 AND revoked FROM drive_access_grants
+                  WHERE subject_id = 'link:b'), 'a revoked row is not moved');
+SELECT t_assert((SELECT generation = 4 AND NOT revoked FROM drive_access_grants
+                  WHERE subject_id = 'owner:a'), 'a live row still is');
+
 ROLLBACK;
