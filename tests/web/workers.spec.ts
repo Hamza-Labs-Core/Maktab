@@ -453,19 +453,37 @@ for (const engine of [chromium, firefox, webkit]) {
     const texts = [body("a"), body("b")];
     const rev = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-rev"));
     /** Commit until an edit is refused. Returns the refused text and the last accepted one. */
+    // Per-edit timings, split into committing the text and waiting for the worker's answer,
+    // so a slow engine shows which half costs the time.
+    const timings: { commit: number; wait: number }[] = [];
+    const report = () => {
+      const sum = (key: "commit" | "wait") => Math.round(timings.reduce((t, x) => t + x[key], 0));
+      const worst = Math.round(Math.max(...timings.map(x => x.commit + x.wait)));
+      console.error("[timing] " + name + " journal fill: " + timings.length + " edits, commit "
+        + sum("commit") + " ms, wait " + sum("wait") + " ms, slowest edit " + worst + " ms");
+      timings.length = 0;
+    };
     const fill = async (from: number) => {
       let accepted = "";
       for (let i = from; i < from + 80; i++) {
         const before = await rev();
+        const start = performance.now();
         await commit(texts[i % 2]);
+        const committed = performance.now();
+        // Poll on a timer, not on animation frames, which headless browsers may throttle.
         const refused = await page.waitForFunction(before => {
           const state = document.querySelector("#enginePanel")!;
           if (state.getAttribute("data-engine-sync") === "false") return "refused";
           return Number(state.getAttribute("data-engine-rev")) > before ? "accepted" : false;
-        }, before).then(handle => handle.jsonValue());
-        if (refused === "refused") return { refused: texts[i % 2], accepted, next: i + 1 };
+        }, before, { polling: 50 }).then(handle => handle.jsonValue());
+        timings.push({ commit: committed - start, wait: performance.now() - committed });
+        if (refused === "refused") {
+          report();
+          return { refused: texts[i % 2], accepted, next: i + 1 };
+        }
         accepted = texts[i % 2];
       }
+      report();
       throw new Error("The edit journal never filled");
     };
 
