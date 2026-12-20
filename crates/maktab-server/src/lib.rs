@@ -17,12 +17,14 @@
 //! `migrations/0405_quarantine_audit.sql`.
 //!
 //! Diagnostics use static event names (`auth.start`, `oidc.keys`, `auth.callback`,
-//! `session.end`, `archive.renew`) with allowlisted outcome and reason codes only.
+//! `session.end`, `archive.renew`, and the S04-02 `native.*` events) with allowlisted
+//! outcome and reason codes only.
 
 pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod clock;
+pub mod db;
 pub mod drive;
 pub mod http;
 pub mod middleware;
@@ -33,6 +35,9 @@ pub mod worker;
 
 /// Regional identity schema applied by the deployment migration runner.
 pub const IDENTITY_MIGRATION_SQL: &str = include_str!("../migrations/0401_identity.sql");
+
+/// Regional native devices, grant families, refresh digests and DPoP replay (S04-02).
+pub const NATIVE_MIGRATION_SQL: &str = include_str!("../migrations/0402_devices.sql");
 
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");

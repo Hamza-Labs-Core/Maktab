@@ -12,6 +12,10 @@
 -- * Tenant-scoped tables ENABLE and FORCE row-level security. The application binds
 --   `SET LOCAL maktab.tenant_id = '<uuid>'` inside each transaction, so pooled connections
 --   start every transaction without tenant scope. Missing scope matches no rows.
+-- * Runtime login roles are LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS, own nothing and are
+--   granted only maktab_app WITH INHERIT FALSE, SET TRUE. Each transaction begins with
+--   SET LOCAL ROLE maktab_app, then a transaction-local search_path of pg_catalog, public;
+--   connections are checked before pooling (maktab_server::db).
 -- * Pre-authentication access (before a tenant is known) goes only through the restricted
 --   SECURITY DEFINER functions at the end of this file, owned by maktab_preauth, which has
 --   narrowly scoped policies instead of BYPASSRLS or table ownership.

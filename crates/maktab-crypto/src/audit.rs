@@ -99,10 +99,11 @@ pub fn verify_checkpoint(
     let Ok(key) = VerifyingKey::from_bytes(public_key) else {
         return false;
     };
-    let Ok(signature) = Signature::from_slice(signature) else {
+    let Ok(signature) = <[u8; SIGNATURE_BYTES]>::try_from(signature) else {
         return false;
     };
-    key.verify_strict(message, &signature).is_ok()
+    key.verify_strict(message, &Signature::from_bytes(&signature))
+        .is_ok()
 }
 
 #[cfg(test)]

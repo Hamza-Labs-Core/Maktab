@@ -4,6 +4,9 @@
 //!   AES-256-GCM sealing with authenticated context, PKCE `S256` and constant-time equality.
 //! - [`jose`]: a bounded compact JWS parser that accepts only ES256 over P-256, with
 //!   strict header and JWK validation and signature verification before any claim is read.
+//! - [`dpop`]: RFC 9449 DPoP proofs (ES256 over P-256), RFC 7638 thumbprints and the
+//!   [`dpop::ProofKey`] abstraction for OS-protected installation keys.
+//! - [`access_jwt`]: regional Ed25519 `at+jwt` access tokens bound to a proof key.
 //! - [`sign`]: SHA-256 digests and verification-only ECDSA P-256 checks for Maktab Sign.
 //!   RSA and unknown algorithms are reported as unsupported, never valid.
 //! - [`wire`]: the strict deterministic CBOR subset used for authenticated contexts.
@@ -15,7 +18,9 @@
 //! Randomness is always injected through [`SecureRandom`]. Native hosts may use
 //! [`OsRandom`]; browser builds supply their own source, so wasm32 needs no `getrandom`.
 
+pub mod access_jwt;
 pub mod audit;
+pub mod dpop;
 pub mod envelope;
 pub mod jose;
 pub mod kdf;

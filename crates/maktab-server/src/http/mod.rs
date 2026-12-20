@@ -9,6 +9,19 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Delete,
+}
+
+impl Method {
+    /// Upper-case token as used in DPoP `htm`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Delete => "DELETE",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

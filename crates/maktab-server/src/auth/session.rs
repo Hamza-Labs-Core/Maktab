@@ -12,7 +12,7 @@
 use super::csrf::CsrfGuard;
 use super::discovery::{DiscoveryCache, MAX_DOCUMENT_BYTES};
 use super::oidc::RelyingPartyConfig;
-use super::store::WebSessionRecord;
+use super::store::{StoreError, WebSessionRecord};
 use super::AuthRuntime;
 use crate::http::origin::{
     decode_handle, expired_host_cookie, host_cookie, read_cookie, with_auth_security_headers,
@@ -27,7 +27,7 @@ use maktab_protocol::auth::{
 };
 use maktab_protocol::{ActorId, TenantId};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use uuid::Uuid;
 
 /// Upstream `/token/revoke` attempts after local revocation has already committed.
@@ -234,11 +234,19 @@ fn emit_end(record: &WebSessionRecord, outcome: &'static str, reason: &'static s
     );
 }
 
+/// Other grants bound to an upstream session (S04-02 native grant families). Upstream
+/// back-channel logout revokes them together with web sessions.
+pub trait UpstreamSidRevocation: Send + Sync {
+    /// Revoke every grant bound to `sid_mac` and return the stream ids to close.
+    fn revoke_for_sid(&self, sid_mac: &Mac32, now: UnixTime) -> Result<Vec<Uuid>, StoreError>;
+}
+
 pub struct SessionManager {
     config: RelyingPartyConfig,
     runtime: AuthRuntime,
     csrf: CsrfGuard,
     discovery: Arc<DiscoveryCache>,
+    sid_revocations: RwLock<Vec<Arc<dyn UpstreamSidRevocation>>>,
 }
 
 impl SessionManager {
@@ -252,7 +260,16 @@ impl SessionManager {
             config,
             runtime,
             discovery,
+            sid_revocations: RwLock::new(Vec::new()),
         }
+    }
+
+    /// Register grants that upstream `sid` logout must also revoke.
+    pub fn add_sid_revocation(&self, revocation: Arc<dyn UpstreamSidRevocation>) {
+        self.sid_revocations
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(revocation);
     }
 
     pub fn csrf(&self) -> &CsrfGuard {
@@ -661,7 +678,22 @@ impl SessionManager {
                 .close_session_streams(record.session_id);
             emit_end(record, "revoked", "upstream_logout");
         }
-        Ok(revoked.len())
+        let mut total = revoked.len();
+        let revocations = self
+            .sid_revocations
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        for revocation in revocations {
+            let streams = revocation
+                .revoke_for_sid(&sid_mac, now)
+                .map_err(|_| SessionError::Unavailable)?;
+            for stream in &streams {
+                self.runtime.streams.close_session_streams(*stream);
+            }
+            total += streams.len();
+        }
+        Ok(total)
     }
 
     /// Authorized back-channel `/token/introspect` for an authenticated session. An

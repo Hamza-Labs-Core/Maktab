@@ -25,10 +25,27 @@ jobs:
 
   test-linux:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: maktab_ci
+          POSTGRES_PASSWORD: maktab_ci_test_password
+          POSTGRES_DB: maktab_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U maktab_ci -d maktab_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: cargo test --workspace
+        env:
+          DATABASE_URL: postgres://maktab_ci:maktab_ci_test_password@127.0.0.1:5432/maktab_test
+          MAKTAB_REQUIRE_POSTGRES: "1"
 
   test-windows:
     runs-on: windows-latest
