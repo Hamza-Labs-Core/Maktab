@@ -143,8 +143,14 @@ impl DriveQuotaService {
         if !tx.backend().is_item_live(scope, item.item_id)? {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
-        if !self.authorizer.can_edit(scope, cmd.actor_id, &item) {
-            let code = if self.authorizer.can_read(scope, cmd.actor_id, &item) {
+        if !self
+            .authorizer
+            .can_edit_in(tx.backend(), scope, cmd.actor_id, &item)
+        {
+            let code = if self
+                .authorizer
+                .can_read_in(tx.backend(), scope, cmd.actor_id, &item)
+            {
                 DriveErrorCode::Forbidden
             } else {
                 DriveErrorCode::NotFound

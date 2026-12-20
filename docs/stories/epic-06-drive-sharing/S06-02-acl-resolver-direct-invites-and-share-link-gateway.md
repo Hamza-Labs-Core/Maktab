@@ -178,6 +178,10 @@ Instrument `acl.resolve`, `invite.accept`, `link.redeem`, `gateway.check`. Allow
 
 Emit structured `tracing` spans with `request_id, tenant_id, workspace_id, doc_id, region, op_id` (opaque IDs, absent fields null), outcome and latency. On native/server use a nonblocking rotating daily JSON file sink with restricted permissions, bounded retention and shutdown flush. Gate the dependency and sink with `cfg(not(target_arch = "wasm32"))`. WASM uses sanitized in-memory events only. Exclude request bodies, content, names, queries, addresses, raw URLs, tokens, cookies, passwords, OTPs, share capabilities, keys and Vault material including in errors, SQL binds and proxy logs. Inject canaries and inspect rotated files in CI. Keep security decisions in a separate regional hash-chained audit trail for at least 12 months per policy.
 
+## Open wiring
+
+- `Gate::settle` is not called by any HTTP handler yet, because the `/v1/share/challenge` and `/v1/share/redeem` routes are not mounted. When they are, each handler must end its gateway transaction through `Gate::settle` and commit on a refusal too. A rollback would erase the counted failed attempt, the back-off and the audit record. The integration test `a_refused_gateway_step_persists_only_when_it_is_settled` pins this behaviour.
+
 ## Acceptance Criteria
 
 - [ ] Direct, inherited, restricted and signer-only decisions match the role matrix.
