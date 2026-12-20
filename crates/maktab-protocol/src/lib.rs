@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 pub mod acl;
 pub mod auth;
+pub mod native;
 pub mod objects;
 mod region;
 pub mod sign;
@@ -31,7 +32,8 @@ ids!(
     ActorId,
     OperationId,
     ObjectId,
-    KeyId
+    KeyId,
+    DeviceId
 );
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

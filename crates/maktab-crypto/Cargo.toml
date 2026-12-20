@@ -12,6 +12,9 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # DER signature encoding for detached CMS (S08-02). Feature-unified with p256's ecdsa.
 ecdsa = { version = "0.17", default-features = false, features = ["der"] }
+# Regional Ed25519 access-token signing (S04-02). Strict verification, no RNG feature:
+# keys come from regional secret storage, so wasm32 still needs no `getrandom`.
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
 hkdf = "0.12"
 hmac = "0.12"
 maktab-protocol.workspace = true
@@ -20,10 +23,8 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 subtle = { version = "2", default-features = false }
-zeroize = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
 uuid.workspace = true
+zeroize = { version = "1", features = ["derive"] }
 
 # Native hosts read the OS CSPRNG directly. Browser and worker builds inject their own
 # `SecureRandom`, so wasm32 never pulls `getrandom`.

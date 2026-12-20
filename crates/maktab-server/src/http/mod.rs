@@ -8,6 +8,18 @@ use core::fmt;
 pub enum Method {
     Get,
     Post,
+    Delete,
+}
+
+impl Method {
+    /// Upper-case token as used in DPoP `htm`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Delete => "DELETE",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
