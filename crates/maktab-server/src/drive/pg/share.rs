@@ -136,7 +136,7 @@ fn row_to_link(row: &Row) -> Result<LinkRow, DriveError> {
 
 const CHALLENGE_COLS: &str = "challenge_id, link_id, generation, browser_mac, email_mac, \
      code_mac, attempts, EXTRACT(EPOCH FROM expires_at)::bigint, \
-     EXTRACT(EPOCH FROM consumed_at)::bigint";
+     EXTRACT(EPOCH FROM consumed_at)::bigint, passcode_checked";
 
 fn row_to_challenge(row: &Row) -> Result<ChallengeRow, DriveError> {
     let attempts: i16 = row.get(6);
@@ -150,6 +150,7 @@ fn row_to_challenge(row: &Row) -> Result<ChallengeRow, DriveError> {
         attempts: u32::try_from(attempts).map_err(|_| corrupt())?,
         expires_at: time(row.get(7)),
         consumed_at: opt_time(row.get(8)),
+        passcode_checked: row.get(9),
     })
 }
 
@@ -780,9 +781,10 @@ impl AclTxBackend for PgDriveTx<'_> {
             .execute(
                 "INSERT INTO link_challenges \
                     (tenant_id, workspace_id, challenge_id, link_id, generation, browser_mac, \
-                     email_mac, code_mac, attempts, expires_at, consumed_at) \
+                     email_mac, code_mac, attempts, expires_at, consumed_at, \
+                     passcode_checked) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, to_timestamp($10::float8), \
-                         to_timestamp($11::float8))",
+                         to_timestamp($11::float8), $12)",
                 &[
                     &scope.tenant_id.0,
                     &scope.workspace_id.0,
@@ -795,6 +797,7 @@ impl AclTxBackend for PgDriveTx<'_> {
                     &attempts,
                     &secs(challenge.expires_at),
                     &consumed,
+                    &challenge.passcode_checked,
                 ],
             )
             .map_err(map_pg_err)?;
@@ -1313,7 +1316,13 @@ impl AclTxBackend for PgDriveTx<'_> {
                     SET actor_id = EXCLUDED.actor_id, role = EXCLUDED.role, \
                         view_only = EXCLUDED.view_only, generation = EXCLUDED.generation, \
                         revoked = false, share_expires_at = EXCLUDED.share_expires_at, \
-                        updated_at = now()",
+                        updated_at = now() \
+                  WHERE (drive_access_grants.actor_id, drive_access_grants.role, \
+                         drive_access_grants.view_only, drive_access_grants.generation, \
+                         drive_access_grants.revoked, drive_access_grants.share_expires_at) \
+                        IS DISTINCT FROM \
+                        (EXCLUDED.actor_id, EXCLUDED.role, EXCLUDED.view_only, \
+                         EXCLUDED.generation, false, EXCLUDED.share_expires_at)",
                 &[
                     &scope.tenant_id.0,
                     &scope.workspace_id.0,

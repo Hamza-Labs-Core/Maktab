@@ -98,9 +98,42 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         .expect("0601_drive is listed");
     assert_eq!(ids.get(drive + 1), Some(&"0602_acl"));
     assert_eq!(ids.get(drive + 2), Some(&"0603_share_hardening"));
-    for id in ["0602_acl", "0603_share_hardening"] {
+    for id in [
+        "0602_acl",
+        "0603_share_hardening",
+        "0604_share_audit_regions",
+    ] {
         assert_eq!(ids.iter().filter(|listed| **listed == id).count(), 1);
     }
+    // The audit regions migration widens a table of 0301_drive_blob_grants, so it runs
+    // after it; only the storage migrations, appended later, follow it.
+    let blob = ids
+        .iter()
+        .position(|id| *id == "0301_drive_blob_grants")
+        .expect("0301_drive_blob_grants is listed");
+    let regions = ids
+        .iter()
+        .position(|id| *id == "0604_share_audit_regions")
+        .expect("0604_share_audit_regions is listed");
+    assert!(blob < regions);
+    assert!(ids[regions + 1..]
+        .iter()
+        .all(|id| id.starts_with("0604_storage") || id.starts_with("0605_")));
+    assert_eq!(
+        ids,
+        [
+            "0401_identity",
+            "0402_devices",
+            "0601_drive",
+            "0602_acl",
+            "0603_share_hardening",
+            "0301_drive_blob_grants",
+            "0802_sign_report",
+            "0604_share_audit_regions",
+            "0604_storage",
+            "0605_quarantine_audit",
+        ]
+    );
 }
 
 #[test]
@@ -3215,7 +3248,9 @@ fn a_lesser_grant_is_backed_off_and_every_failure_counts_toward_the_ceiling() {
         );
     }
     assert!(as_editor(&right).granted().is_some());
-    assert_eq!(sources(), 1);
+    // The editor has no back-off counter, only the one that caps their share of the
+    // ceiling, which these few failures are far below.
+    assert_eq!(sources(), 2);
     assert_eq!(pressure(), i64::from(2 * LINK_FREE_FAILURES + 5));
 }
 
@@ -3617,4 +3652,377 @@ fn mail_workers_check_again_before_sending() {
         .expect("revoke");
     assert!(!w.deliver_code(doomed_challenge).expect("revoked delivery"));
     assert_eq!((challenge_rows(), w.mailer.delivered_count()), (1, 0));
+}
+
+/// Advance `w`'s clock to `secs_before` seconds before the next UTC midnight.
+fn to_before_midnight(w: &World, secs_before: u64) {
+    let into_day = w.now().secs() % 86_400;
+    let target = 86_400 - secs_before;
+    if into_day <= target {
+        w.clock.advance(target - into_day);
+    } else {
+        w.clock.advance(86_400 - into_day + target);
+    }
+}
+
+#[test]
+fn a_code_asked_for_at_the_ceiling_before_midnight_still_needs_the_passcode_after_it() {
+    let Some(w) = World::new("midnight") else {
+        return;
+    };
+    // 23:50 UTC. The link's ceiling is counted per UTC day.
+    to_before_midnight(&w, 600);
+    let file = w.file(w.root, "منتصف الليل.docx");
+    let mut request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    request.passcode = Some(String::from("open sesame"));
+    request.otp_required = true;
+    request.expires_at = w.now().plus(3 * 24 * 3600);
+    let (link_id, token) = w.link(file, &request);
+    let location = w.locate_link(&token).expect("routable");
+    let right = SecretString::new("open sesame");
+    let wrong = SecretString::new("battery staple");
+    let mailbox = SecretString::new("visitor@example.com");
+    // A gateway whose links reach their ceiling at the first failure, for the test.
+    let pressed = w.gateway_with_ceiling(1);
+    let checked = |challenge: ChallengeId| -> bool {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT passcode_checked FROM link_challenges WHERE challenge_id = $1",
+                &[&challenge.0],
+            )
+            .expect("challenge row")
+            .get(0)
+    };
+
+    // One wrong passcode brings the link to its ceiling for the rest of the day.
+    let first = share_db::browser_nonce();
+    let guess = GateRequest {
+        passcode: Some(&wrong),
+        ..w.gate(&token, &first)
+    };
+    assert_eq!(
+        w.challenge_on(&pressed, location, guess, Some(&mailbox))
+            .err(),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+
+    // At 23:55 two browsers ask for codes. At the ceiling they are mailed without a
+    // passcode check, and the challenges say so.
+    w.clock.advance(300);
+    let browser_a = share_db::browser_nonce();
+    let gate_a = GateRequest {
+        passcode: Some(&wrong),
+        ..w.gate(&token, &browser_a)
+    };
+    let (challenge_a, code_a, _) = w
+        .challenge_on(&pressed, location, gate_a, Some(&mailbox))
+        .expect("a code is mailed at the ceiling");
+    let browser_b = share_db::browser_nonce();
+    let gate_b = w.gate(&token, &browser_b);
+    let (challenge_b, code_b, _) = w
+        .challenge_on(&pressed, location, gate_b, Some(&mailbox))
+        .expect("a code is mailed at the ceiling");
+    assert!(!checked(challenge_a));
+    assert!(!checked(challenge_b));
+
+    // 00:01 the next day: the link is below its ceiling again, but these codes were
+    // mailed without a passcode check, so redeeming them checks it.
+    w.clock.advance(360);
+    assert!(w.now().secs() % 86_400 < 120);
+    let redeem = |gate: GateRequest<'_>, otp: (ChallengeId, &SecretString)| {
+        let input = Redemption {
+            gate,
+            otp: Some(otp),
+        };
+        w.try_app(|tx| pressed.redeem(tx, location, &input))
+            .expect("redeem")
+    };
+    assert_eq!(
+        refused(redeem(gate_a, (challenge_a, &code_a))),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    // The wrong passcode was looked at, so the code is spent.
+    let retry_a = GateRequest {
+        passcode: Some(&right),
+        ..gate_a
+    };
+    assert_eq!(
+        refused(redeem(retry_a, (challenge_a, &code_a))),
+        Some(GateErrorCode::OtpRejected)
+    );
+    // No passcode at all looks at nothing and leaves the code for the right one.
+    assert_eq!(
+        refused(redeem(gate_b, (challenge_b, &code_b))),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    let with_b = GateRequest {
+        passcode: Some(&right),
+        ..gate_b
+    };
+    assert!(redeem(with_b, (challenge_b, &code_b)).granted().is_some());
+
+    // Below the ceiling a challenge checks the passcode first, records it, and the code
+    // alone then completes the redemption. (A gateway with the standard ceiling, which
+    // the failures above do not reach.)
+    let browser_c = share_db::browser_nonce();
+    let gate_c = GateRequest {
+        passcode: Some(&wrong),
+        ..w.gate(&token, &browser_c)
+    };
+    assert_eq!(
+        w.challenge_on(&w.gateway, location, gate_c, Some(&mailbox))
+            .err(),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    let gate_c = GateRequest {
+        passcode: Some(&right),
+        ..gate_c
+    };
+    let (challenge_c, code_c, _) = w
+        .challenge_on(&w.gateway, location, gate_c, Some(&mailbox))
+        .expect("code after the passcode");
+    assert!(checked(challenge_c));
+    assert!(redeem(w.gate(&token, &browser_c), (challenge_c, &code_c))
+        .granted()
+        .is_some());
+    assert_eq!(location.link_id, link_id);
+}
+
+#[test]
+fn a_full_slow_lane_does_not_spend_a_visitors_code() {
+    let Some(w) = World::new("lane") else {
+        return;
+    };
+    // Start a minute well inside the day: the slow lane is counted per minute.
+    to_before_midnight(&w, 3600);
+    let into_minute = w.now().secs() % 60;
+    w.clock.advance(60 - into_minute);
+    let file = w.file(w.root, "مسار.docx");
+    let mut request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    request.passcode = Some(String::from("open sesame"));
+    request.expires_at = w.now().plus(3 * 24 * 3600);
+    let (link_id, token) = w.link(file, &request);
+    let location = w.locate_link(&token).expect("routable");
+    let right = SecretString::new("open sesame");
+    let wrong = SecretString::new("battery staple");
+    let pressed = w.gateway_with_ceiling(1);
+    let consumed = |challenge: ChallengeId| -> bool {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT consumed_at IS NOT NULL FROM link_challenges WHERE challenge_id = $1",
+                &[&challenge.0],
+            )
+            .expect("challenge row")
+            .get(0)
+    };
+    let attempt = |gate: GateRequest<'_>, otp: (ChallengeId, &SecretString)| {
+        let input = Redemption {
+            gate,
+            otp: Some(otp),
+        };
+        w.try_app(|tx| pressed.redeem(tx, location, &input))
+            .expect("redeem")
+    };
+
+    // One failure brings the link to its ceiling.
+    let first = share_db::browser_nonce();
+    assert_eq!(
+        refused(try_passcode(
+            &w,
+            &pressed,
+            location,
+            w.gate(&token, &first),
+            &wrong
+        )),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+
+    // Someone fills the minute's slow lane with codes of their own and wrong passcodes.
+    for n in 0..LINK_SLOW_LANE_PER_MINUTE {
+        let nonce = share_db::browser_nonce();
+        let mailbox = SecretString::new(format!("filler{n}@example.com"));
+        let gate = GateRequest {
+            passcode: Some(&wrong),
+            ..w.gate(&token, &nonce)
+        };
+        let (challenge, code, _) = w
+            .challenge_on(&pressed, location, gate, Some(&mailbox))
+            .expect("filler code");
+        assert_eq!(
+            refused(attempt(gate, (challenge, &code))),
+            Some(GateErrorCode::PasscodeRequired)
+        );
+    }
+
+    // A visitor with the right passcode and a good code finds the lane full. Their code
+    // is not spent, because no passcode was looked at.
+    let visitor = share_db::browser_nonce();
+    let mailbox = SecretString::new("visitor@example.com");
+    let gate = GateRequest {
+        passcode: Some(&right),
+        ..w.gate(&token, &visitor)
+    };
+    let (challenge, code, _) = w
+        .challenge_on(&pressed, location, gate, Some(&mailbox))
+        .expect("visitor code");
+    let slowed = attempt(gate, (challenge, &code))
+        .refusal()
+        .expect("the lane is full");
+    assert_eq!(slowed.code, GateErrorCode::RateLimited);
+    assert!(!consumed(challenge));
+
+    // In the next minute the same code gets them in, once.
+    w.clock.advance(60);
+    assert!(attempt(gate, (challenge, &code)).granted().is_some());
+    assert!(consumed(challenge));
+    assert_eq!(
+        refused(attempt(gate, (challenge, &code))),
+        Some(GateErrorCode::OtpRejected)
+    );
+    assert_eq!(location.link_id, link_id);
+}
+
+#[test]
+fn one_unslowed_account_cannot_bring_a_link_to_its_ceiling_alone() {
+    let Some(w) = World::new("exemptcap") else {
+        return;
+    };
+    to_before_midnight(&w, 3600);
+    let file = w.file(w.root, "سقف.docx");
+    let mut request = w.link_request(LinkAudience::Workspace, ShareRole::Viewer);
+    request.passcode = Some(String::from("open sesame"));
+    let (link_id, token) = w.link(file, &request);
+    let location = w.locate_link(&token).expect("routable");
+    let right = SecretString::new("open sesame");
+    let wrong = SecretString::new("battery staple");
+    // A ceiling of three failed attempts a day, for the test.
+    let pressed = w.gateway_with_ceiling(3);
+    let pressure = || -> i64 {
+        w.db.connect_superuser()
+            .query_opt(
+                "SELECT day_failures::bigint FROM link_pressure WHERE link_id = $1",
+                &[&link_id.0],
+            )
+            .expect("pressure")
+            .map_or(0, |row| row.get(0))
+    };
+    let ceilings = || {
+        w.audit_events()
+            .into_iter()
+            .filter(|record| record.event == ShareAuditEvent::LinkCeiling)
+            .count()
+    };
+
+    // A direct Editor is not slowed on a Viewer link. However often they fail, fewer of
+    // their failures count than the ceiling.
+    let editor = w.add_member(0xED17);
+    w.grant(
+        file,
+        AclSubject::User(editor.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    let editor_id = identity(&editor, "editor@example.com");
+    let as_editor = |passcode: &SecretString| {
+        let nonce = share_db::browser_nonce();
+        let gate = GateRequest {
+            visitor: Some(&editor_id),
+            ..w.gate(&token, &nonce)
+        };
+        try_passcode(&w, &pressed, location, gate, passcode)
+    };
+    for _ in 0..10 {
+        assert_eq!(
+            refused(as_editor(&wrong)),
+            Some(GateErrorCode::PasscodeRequired)
+        );
+    }
+    assert_eq!(pressure(), 2);
+    assert_eq!(ceilings(), 0);
+    assert_eq!(w.queued(TOPIC_LINK_ALERT), 0);
+    // The link still takes a passcode alone.
+    assert!(as_editor(&right).granted().is_some());
+
+    // Anyone else's failure still counts, and brings the link to its ceiling.
+    let member = w.add_member(0x3E3B);
+    let member_id = identity(&member, "member@example.com");
+    let nonce = share_db::browser_nonce();
+    let gate = GateRequest {
+        visitor: Some(&member_id),
+        ..w.gate(&token, &nonce)
+    };
+    assert_eq!(
+        refused(try_passcode(&w, &pressed, location, gate, &wrong)),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    assert_eq!(pressure(), 3);
+    assert_eq!(ceilings(), 1);
+    assert_eq!(w.queued(TOPIC_LINK_ALERT), 1);
+}
+
+#[test]
+fn sharing_records_join_the_hash_chain_in_every_region() {
+    let Some(w) = World::new("regions") else {
+        return;
+    };
+    for (n, region, code) in [
+        (2_u128, maktab_protocol::HomeRegion::MeKsa, "me-ksa"),
+        (3, maktab_protocol::HomeRegion::Ae, "ae"),
+        (4, maktab_protocol::HomeRegion::Us, "us"),
+    ] {
+        let sc = DriveScope {
+            region,
+            ..scope(0x7E57_0000 + n, 0x0000_0100 + n)
+        };
+        let root = ItemId(Uuid::from_u128(0x2000 + n));
+        w.bootstrap(sc, root, w.owner);
+        w.app_in(sc, |tx| {
+            w.perms.put(
+                tx,
+                &w.owner,
+                w.op(),
+                root,
+                AclSubject::Workspace,
+                PutPermissionRequest {
+                    role: ShareRole::Viewer,
+                    signer: false,
+                },
+            )
+        })
+        .expect("grant in the region");
+        // The record is a link of the tenant's chain, which the database verifies on
+        // insert, in the workspace's own region.
+        let rows: Vec<(String, String)> =
+            w.db.connect_superuser()
+                .query(
+                    "SELECT region, event_code FROM drive_audit_events \
+                      WHERE tenant_id = $1 ORDER BY seq",
+                    &[&sc.tenant_id.0],
+                )
+                .expect("audit chain")
+                .iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+        assert_eq!(
+            rows,
+            vec![(String::from(code), String::from("share.grant.put"))]
+        );
+    }
+    // The sweeper writes no sharing records, so it cannot leave one outside the chain.
+    assert_eq!(
+        code_of(w.purge(|tx| {
+            w.perms.put(
+                tx,
+                &w.owner,
+                w.op(),
+                w.root,
+                AclSubject::Workspace,
+                PutPermissionRequest {
+                    role: ShareRole::Viewer,
+                    signer: false,
+                },
+            )
+        })),
+        Some(DriveErrorCode::Forbidden)
+    );
 }
