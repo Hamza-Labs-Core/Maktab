@@ -1880,7 +1880,14 @@ pub fn AppShell() -> impl IntoView {
                                     class="btn btn-primary"
                                     id="btnSaveDoc"
                                     disabled=move || !save_enabled.get()
-                                    on:click=move |_| trigger_save_copy()
+                                    on:click=move |_| {
+                                        trigger_save_copy();
+                                        // Saving by pointer leaves the caret where it was,
+                                        // so the next key goes to the document.
+                                        if engine_view.get_untracked().rich {
+                                            rich.focus();
+                                        }
+                                    }
                                 >
                                     {move || strings.get().save_copy}
                                 </button>
