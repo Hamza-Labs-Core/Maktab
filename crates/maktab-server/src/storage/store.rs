@@ -1,7 +1,7 @@
 //! Regional storage contract and an atomic in-memory implementation.
 //!
 //! This is the unit-test model of the storage rules. The PostgreSQL path is
-//! [`crate::storage::pg::PgStorageTx`] on `migrations/0604_storage.sql`, which keeps
+//! [`crate::storage::pg::PgStorageTx`] on `migrations/0605_storage.sql`, which keeps
 //! those rules in the Drive tables: `workspaces` (policy and `acl_epoch`), `drive_items`
 //! (the mode), `item_ancestors`, `blobs` and `versions` (envelope pointers), plus
 //! `workspace_keys` and `write_reservations`, with sharing in `acl_entries` (S06-02). There the scope is bound with

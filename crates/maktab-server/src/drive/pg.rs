@@ -250,7 +250,7 @@ pub(crate) fn begin_scoped<'a>(
 pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
     if let Some(db_err) = err.as_db_error() {
         let state = db_err.code();
-        // Storage guards of 0604_storage.sql.
+        // Storage guards of 0605_storage.sql.
         match state.code() {
             "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
             "MK404" => return DriveError::new(DriveErrorCode::NotFound),
