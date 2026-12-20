@@ -118,10 +118,12 @@ REVOKE ALL ON FUNCTION validate_vault_insert() FROM PUBLIC;
 REVOKE ALL ON share_receipts, ownership_transfers, link_failures FROM PUBLIC;
 
 -- Runtime application role. A receipt is written once and never changed. A pending
--- transfer is replaced by deleting and inserting it. Failure counters only move through
--- the listed columns.
+-- transfer is replaced by deleting and inserting it: the one updatable column exists so
+-- that acceptance may read the row FOR UPDATE, and it cannot change who the transfer
+-- names. Failure counters only move through the listed columns.
 GRANT SELECT, INSERT ON share_receipts TO maktab_drive_app;
 GRANT SELECT, INSERT, DELETE ON ownership_transfers TO maktab_drive_app;
+GRANT UPDATE (expires_at) ON ownership_transfers TO maktab_drive_app;
 GRANT SELECT, INSERT ON link_failures TO maktab_drive_app;
 GRANT UPDATE (failures, day, day_failures, blocked_until) ON link_failures TO maktab_drive_app;
 

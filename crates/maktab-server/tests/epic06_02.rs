@@ -1929,6 +1929,8 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
         "UPDATE share_receipts SET result = result",
         "DELETE FROM share_receipts",
         "UPDATE ownership_transfers SET successor = successor",
+        "UPDATE ownership_transfers SET from_owner = from_owner",
+        "UPDATE ownership_transfers SET item_id = item_id",
         "DELETE FROM link_failures",
         "UPDATE link_failures SET link_id = link_id",
     ] {
@@ -2229,7 +2231,12 @@ fn a_link_never_reaches_private_vault_content() {
         raw_insert(ordinary).as_deref(),
         Some("vault boundary violation")
     );
-    assert_eq!(raw_insert(vault), None);
+    // Under a Vault parent the same INSERT gets past the Vault rule. (It still lacks its
+    // closure rows, which the tree service writes, so the table refuses it for that.)
+    assert_ne!(
+        raw_insert(vault).as_deref(),
+        Some("vault boundary violation")
+    );
 }
 
 #[test]
