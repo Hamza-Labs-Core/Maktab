@@ -288,11 +288,7 @@ fn pages_are_rasterized_at_both_pixel_ratios_with_ink_from_the_installed_faces()
         assert_eq!((surface.w, surface.h, surface.stride), (400, 300, 1600));
         assert_eq!(surface.data.len(), 400 * 300 * 4);
         assert!(!surface.partial);
-        let pixels: Vec<[u8; 4]> = surface
-            .data
-            .chunks_exact(4)
-            .map(|px| [px[0], px[1], px[2], px[3]])
-            .collect();
+        let pixels: Vec<[u8; 4]> = surface.data.as_chunks::<4>().0.to_vec();
         // Opaque everywhere, white paper, and dark glyph ink somewhere on it.
         assert!(pixels.iter().all(|px| px[3] == 255));
         assert!(pixels.contains(&[255, 255, 255, 255]));
@@ -313,9 +309,9 @@ fn pages_are_rasterized_at_both_pixel_ratios_with_ink_from_the_installed_faces()
         font_epoch: 0,
     };
     let seam = adapter.paint(tall, &limits, &fonts).unwrap();
-    let seam: Vec<&[u8]> = seam.data.chunks_exact(4).collect();
-    assert!(seam.contains(&&[229u8, 231, 235, 255][..]));
-    assert!(seam.contains(&&[255u8, 255, 255, 255][..]));
+    let seam = seam.data.as_chunks::<4>().0;
+    assert!(seam.contains(&[229, 231, 235, 255]));
+    assert!(seam.contains(&[255, 255, 255, 255]));
     // An empty or oversized surface is refused before anything is allocated.
     let empty = Viewport { w: 0, ..view(0, 1) };
     assert_eq!(
@@ -747,7 +743,9 @@ fn a_picture_the_renderer_leaves_out_makes_the_frame_partial() {
     // The text around it is still drawn and read.
     assert!(surface
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|px| px[0] < 96 && px[1] < 96 && px[2] < 96));
     let patch = adapter.describe(all(256), &fonts).unwrap();
     assert_eq!(patch.status, PatchStatus::ReadOnly);
