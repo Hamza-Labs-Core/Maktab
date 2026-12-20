@@ -19,11 +19,18 @@ As a tenant security administrator, I need untrusted uploads isolated until vali
 
 > Implementation note (PR #18). The schema is `migrations/0605_quarantine_audit.sql`, applied
 > after `0601_drive.sql` and `0604_storage.sql` (the `0405` name above predates the single
-> storage schema). An upload references its `drive_items` row including the Standard mode,
-> runs under the Drive request role `maktab_drive_app`, and publishing promotes the
-> validated original into `blobs`. Drive commits the version with its derived parts; until
-> then the published upload is the intake head, and one item and version is published at
-> most once. Its SQL assertions are `tests/sql/0605_quarantine_audit_test.sql`.
+> storage schema). A `quarantine_uploads` row belongs to one open Drive upload (`uploads`,
+> which holds the quota reservation) and to its `drive_items` row including the Standard
+> mode. Scan and derive work is queued on the Drive `outbox`. The states, the verdict, the
+> job leases and the publication run only through restricted functions under the Drive
+> request role `maktab_drive_app`; no runtime role can write the upload tables. Publishing
+> promotes the validated original into `blobs` and moves its bytes from the reservation to
+> used bytes. A trigger on `versions` admits a version of a Standard item only when its
+> original is the final reference of a published upload of that item and version, and
+> `uploads.state = 'committed'` needs that version, so Drive cannot commit an upload that
+> did not leave quarantine. The Postgres adapters are `upload/pg.rs`, `middleware/pg.rs`
+> and `audit/pg.rs`. Its SQL assertions are `tests/sql/0605_quarantine_audit_test.sql` and
+> `tests/quarantine_pg.rs`.
 - `crates/maktab-crypto/src/audit.rs`, `deploy/cranl/worker/` and `deploy/enterprise-gcc/worker/` sandbox, KMS and WORM policies.
 
 ## Concrete Technical Design
