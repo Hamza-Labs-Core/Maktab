@@ -127,14 +127,12 @@ fn forbidden(ch: char) -> bool {
     (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')) || matches!(ch, '\u{FFFE}' | '\u{FFFF}')
 }
 
-/// Engine errors are fixed phrases. Only their class crosses the boundary.
-// Nosos is getting a typed `error_kind` for this; until that is released, every
-// budget phrase of the engine names a "limit" or says it "exceeds" one.
+/// Engine errors are fixed phrases. Only their class crosses the boundary, and
+/// the engine's own table names it.
 fn error_code(message: &str) -> WebErrorCode {
-    if message.contains("limit") || message.contains("exceeds") {
-        WebErrorCode::Limit
-    } else {
-        WebErrorCode::Unsupported
+    match nosos_core::error_kind(message) {
+        nosos_core::ErrorKind::Limit => WebErrorCode::Limit,
+        _ => WebErrorCode::Unsupported,
     }
 }
 

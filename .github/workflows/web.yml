@@ -89,7 +89,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: 7c711e1824c8392f459d7e8879f23f80a1a4a063
+          ref: a3deb8be11e22ff02d478244e6b9074cdde30881
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
@@ -124,7 +124,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: 7c711e1824c8392f459d7e8879f23f80a1a4a063
+          ref: a3deb8be11e22ff02d478244e6b9074cdde30881
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
