@@ -678,9 +678,16 @@ fn failed_transact_write_preserves_undo_history_for_previous_edit() {
 struct FailCommitEngine {
     inner: Box<dyn CollabEngine>,
     fail_next_commit: bool,
+    /// The next import succeeds but leaves the engine poisoned, as a diverged integration of a
+    /// buffered frame does.
+    poison_on_import: bool,
+    poisoned: bool,
 }
 
 impl CollabEngine for FailCommitEngine {
+    fn is_poisoned(&self) -> bool {
+        self.poisoned || self.inner.is_poisoned()
+    }
     fn stamp(&self) -> Stamp {
         self.inner.stamp()
     }
@@ -688,7 +695,9 @@ impl CollabEngine for FailCommitEngine {
         self.inner.transact(origin, intent)
     }
     fn import(&mut self, raw: &[u8]) -> Result<Applied, CollabError> {
-        self.inner.import(raw)
+        let applied = self.inner.import(raw)?;
+        self.poisoned |= self.poison_on_import;
+        Ok(applied)
     }
     fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>, CollabError> {
         self.inner.delta(since)
@@ -762,6 +771,8 @@ fn commit_error_after_journal_append_poisons_actor_and_reopen_recovers_from_jour
     let fault_engine = Box::new(FailCommitEngine {
         inner,
         fail_next_commit: true,
+        poison_on_import: false,
+        poisoned: false,
     });
     let mut actor = DocumentActor::open_with_engine(
         cfg,
@@ -826,6 +837,116 @@ fn commit_error_after_journal_append_poisons_actor_and_reopen_recovers_from_jour
     let recovered = DocumentActor::open(cfg, caps, lease2, store).unwrap();
     assert!(!recovered.is_poisoned());
     assert!(recovered.project().unwrap().nodes.contains_key(&n1));
+}
+
+fn yrs_fixture(doc_seed: u128, peer: PeerId) -> (EngineConfig, EngineCapabilities, LocalOrigin) {
+    let doc_id = DocumentId(Uuid::from_u128(doc_seed));
+    let cfg = EngineConfig {
+        doc_id,
+        codec: Codec::YrsV1,
+        schema: COLLAB_SCHEMA_VERSION,
+        epoch: 1,
+        peer,
+        manifest: Digest([0x67; 32]),
+    };
+    let caps = EngineCapabilities {
+        loro_enabled: false,
+        yrs_enabled: true,
+    };
+    let origin = LocalOrigin {
+        doc_id,
+        account_id: ActorId(Uuid::from_u128(0xAD00_0021)),
+        peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Owner,
+    };
+    (cfg, caps, origin)
+}
+
+fn set_meta(key: &str) -> Intent {
+    Intent::SetMetadata {
+        key: String::from(key),
+        value: Some(String::from("v")),
+    }
+}
+
+/// A poisoned engine poisons its actor, even when the import that broke it returned `Ok`, and
+/// reopening recovers the journaled edits.
+#[test]
+fn engine_poisoned_by_an_import_poisons_the_actor_until_reopen() {
+    let mut reg = PeerRegistry::new();
+    let doc_id = DocumentId(Uuid::from_u128(0x5D00_0021));
+    let lease = reg.allocate_exclusive(doc_id, "poison-import").unwrap();
+    let (cfg, caps, origin) = yrs_fixture(0x5D00_0021, lease.peer());
+    let engine = Box::new(FailCommitEngine {
+        inner: open_engine(cfg, caps).unwrap(),
+        fail_next_commit: false,
+        poison_on_import: true,
+        poisoned: false,
+    });
+    let mut actor =
+        DocumentActor::open_with_engine(cfg, caps, lease, InMemoryJournalStore::new(), engine)
+            .unwrap();
+    actor.transact(origin, set_meta("mine")).unwrap();
+    assert!(!actor.is_poisoned());
+
+    let (remote_cfg, _, remote_origin) = yrs_fixture(0x5D00_0021, PeerId(77));
+    let mut remote = open_engine(remote_cfg, caps).unwrap();
+    let frame = remote.transact(remote_origin, set_meta("theirs")).unwrap();
+    actor.import(&frame.raw).expect("the import itself is fine");
+
+    assert!(actor.is_poisoned());
+    assert!(!actor.has_pending_replay());
+    assert_eq!(actor.project().err(), Some(CollabError::MissingBase));
+    assert_eq!(
+        actor.import(&frame.raw).err(),
+        Some(CollabError::MissingBase)
+    );
+    assert_eq!(
+        actor.transact(origin, set_meta("lost")).err(),
+        Some(CollabError::MissingBase)
+    );
+
+    let store = actor.close(&mut reg);
+    let persisted = store.load_peer_state(doc_id).unwrap();
+    let lease = reg
+        .claim_existing(doc_id, persisted.peer, persisted.counter, "poison-import")
+        .unwrap();
+    let recovered = DocumentActor::open(cfg, caps, lease, store).unwrap();
+    assert!(!recovered.is_poisoned());
+    assert!(recovered.project().unwrap().metadata.contains_key("mine"));
+}
+
+/// Journaled edits built on remote work that was never checkpointed cannot be replayed. Open
+/// reports that as `ReusedPeer`, never as a corrupt journal.
+#[test]
+fn reopen_without_the_remote_base_of_journaled_edits_reports_reused_peer() {
+    let mut reg = PeerRegistry::new();
+    let doc_id = DocumentId(Uuid::from_u128(0x5D00_0022));
+    let lease = reg.allocate_exclusive(doc_id, "lost-base").unwrap();
+    let peer = lease.peer();
+    let (cfg, caps, origin) = yrs_fixture(0x5D00_0022, peer);
+    let mut actor = DocumentActor::open(cfg, caps, lease, InMemoryJournalStore::new()).unwrap();
+
+    let (remote_cfg, _, remote_origin) = yrs_fixture(0x5D00_0022, PeerId(77));
+    let mut remote = open_engine(remote_cfg, caps).unwrap();
+    let base = remote.transact(remote_origin, set_meta("k")).unwrap();
+    actor.import(&base.raw).unwrap();
+    // Both edits overwrite the remote value, so the second builds on the first.
+    for _ in 0..2 {
+        actor.transact(origin, set_meta("k")).unwrap();
+    }
+
+    let store = actor.close(&mut reg);
+    let persisted = store.load_peer_state(doc_id).unwrap();
+    let lease = reg
+        .claim_existing(doc_id, persisted.peer, persisted.counter, "lost-base")
+        .unwrap();
+    assert_eq!(
+        DocumentActor::open(cfg, caps, lease, store).err(),
+        Some(CollabError::ReusedPeer { peer })
+    );
 }
 
 /// Wraps a real engine and pretends each import leaves `steps_per_import` slices of replay

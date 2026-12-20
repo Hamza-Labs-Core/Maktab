@@ -540,6 +540,31 @@ fn yrs_pending_buffer_enforces_per_writer_cap() {
         replica.import(&overflow.raw),
         Err(CollabError::BudgetExceeded)
     );
+
+    // The first writer's full share leaves room for a second writer's out-of-order frames.
+    let mut second = make_engine(Codec::YrsV1, doc, PeerId(11), 1);
+    second.import(&genesis.raw).unwrap();
+    let mut second_frames = ["s0", "s1"].into_iter().zip(1u128..).map(|(key, group)| {
+        second
+            .transact(
+                origin(doc, a, PeerId(11), group),
+                Intent::SetMetadata {
+                    key: String::from(key),
+                    value: Some(String::from("v")),
+                },
+            )
+            .unwrap()
+    });
+    let (s0, s1) = (second_frames.next().unwrap(), second_frames.next().unwrap());
+    assert!(
+        replica
+            .import(&s1.raw)
+            .expect("second writer still buffers")
+            .pending
+    );
+    replica.import(&s0.raw).expect("its past arrives");
+    let metadata = replica.project().unwrap().metadata;
+    assert!(metadata.contains_key("s0") && metadata.contains_key("s1"));
 }
 
 #[test]

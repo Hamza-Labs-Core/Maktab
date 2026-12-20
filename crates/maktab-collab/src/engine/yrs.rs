@@ -489,6 +489,31 @@ impl FrameScan {
     }
 }
 
+/// `true` iff a frame names clocks of `client` that `client` has not written yet: it needs or
+/// deletes them (`required`), or carries blocks past a gap in them (`covered`).
+fn names_future_clocks(
+    client: u64,
+    required: &[(u64, u32)],
+    covered: &BTreeMap<u64, Vec<(u32, u32)>>,
+    sv: &StateVector,
+) -> bool {
+    let mut reach = sv.get(&ClientID::new(client));
+    if required
+        .iter()
+        .any(|&(c, upto)| c == client && upto > reach)
+    {
+        return true;
+    }
+    // Ranges are sorted and merged.
+    covered.get(&client).is_some_and(|ranges| {
+        ranges.iter().any(|&(start, end)| {
+            let gap = start > reach;
+            reach = reach.max(end);
+            gap
+        })
+    })
+}
+
 fn requirements_met(required: &[(u64, u32)], sv: &StateVector) -> bool {
     required
         .iter()
@@ -3755,14 +3780,11 @@ impl CollabEngine for YrsEngine {
 
         let sv_before = self.doc.transact().state_vector();
         let required: Vec<(u64, u32)> = scan.required_clocks().into_iter().collect();
-        // Only this engine writes the local client's items, so a frame that references or
-        // deletes local clocks beyond what we have written is forged; buffering it would let
-        // it delete our own later edits once they exist.
+        // Only this engine writes the local client's items, so a frame that references,
+        // deletes or skips ahead to local clocks beyond what we have written is forged;
+        // buffering it would let it delete our own later edits once they exist.
         let local = self.doc.client_id().get();
-        if required
-            .iter()
-            .any(|&(c, upto)| c == local && sv_before.get(&ClientID::new(c)) < upto)
-        {
+        if names_future_clocks(local, &required, &scan.covered, &sv_before) {
             return Err(corrupt_update());
         }
         let missing_dep =
@@ -3974,6 +3996,7 @@ impl CollabEngine for YrsEngine {
 
         let mut restored_pending = Vec::new();
         let mut restored_bytes = 0usize;
+        let mut dropped_frames = 0u64;
         if let Some(ref sidecar) = cp.pending {
             for raw in decode_pending_sidecar_v3(sidecar)? {
                 let (upd, scan) = decode_yrs_update_v1_scanned(&raw)?;
@@ -3997,6 +4020,16 @@ impl CollabEngine for YrsEngine {
                 } else {
                     true
                 };
+                let required: Vec<(u64, u32)> = scan.required_clocks().into_iter().collect();
+                if still_unresolved
+                    && names_future_clocks(client_id.get(), &required, &scan.covered, &sv_before)
+                {
+                    // `import` refuses such a frame, but the checkpoint may come from another
+                    // peer, for whom it was an ordinary frame waiting for our edits. Drop it
+                    // instead of failing the restore; an honest sender's next sync resends it.
+                    dropped_frames += 1;
+                    continue;
+                }
                 if still_unresolved {
                     validate_raw_update_in_empty_probe(&raw, &AdmittedRankState::default())?;
                     if restored_pending.len() >= MAX_YRS_PENDING_UPDATES
@@ -4011,7 +4044,7 @@ impl CollabEngine for YrsEngine {
                         upper,
                         max_rank,
                         writers: scan.covered.keys().copied().collect(),
-                        required: scan.required_clocks().into_iter().collect(),
+                        required,
                         buffered_at: self.import_seq,
                     });
                 }
@@ -4113,6 +4146,7 @@ impl CollabEngine for YrsEngine {
         self.import_collector = fresh_collector;
         self.scoped_texts = scoped_texts.clone();
         self.pending_frames = restored_pending;
+        self.quarantined_frames = self.quarantined_frames.saturating_add(dropped_frames);
         self.pending_bytes = restored_bytes;
         self.claim_counter = self.claim_counter.max(restored_claim_counter);
         self.min_op_seq = self.min_op_seq.max(restored_clock);
@@ -8302,6 +8336,79 @@ mod tests {
                 }],
             );
             assert!(is_corrupt(&a.import(&origin_ahead)));
+        }
+
+        /// P1: the forgery can also carry its own block at the local client's future clock, so
+        /// the deleted clock looks covered by the frame itself. It is refused all the same.
+        #[test]
+        fn gap_blocks_of_the_local_client_cannot_delete_its_later_edits() {
+            let mut a = make_test_yrs_engine(0x9410, PeerId(99));
+            let forged = |clock: u32| {
+                with_delete_set(
+                    encode_raw_items(
+                        99,
+                        clock,
+                        vec![RawItem {
+                            origin: None,
+                            right: None,
+                            parent: Some(("content", None)),
+                            content: ItemContent::String("x".into()),
+                        }],
+                    ),
+                    &[(99, &[(clock, 1)])],
+                )
+            };
+            let refused: Vec<bool> = (1..=3).map(|c| is_corrupt(&a.import(&forged(c)))).collect();
+            let n = EntityId(Uuid::from_u128(0x9411));
+            a.transact(test_origin(0x9410, 99, 1), create_node(n, None))
+                .expect("local create");
+            a.import(&single_record_raw(
+                31,
+                EntityId(Uuid::from_u128(0x9412)),
+                1,
+                1,
+            ))
+            .expect("retries buffered frames");
+            let txn = a.doc.transact();
+            let deleted = !txn.snapshot().delete_set.is_empty();
+            drop(txn);
+            assert!(!deleted, "no local item was deleted");
+            assert!(a.project().unwrap().nodes.contains_key(&n));
+            assert_eq!(refused, [true; 3]);
+        }
+
+        /// P1: another peer's checkpoint may hold a buffered frame naming this client's future
+        /// clocks. Restoring it drops that frame and keeps the other buffered ones.
+        #[test]
+        fn restore_drops_buffered_frames_naming_the_local_clients_future_clocks() {
+            let mut b = make_test_yrs_engine(0x9420, PeerId(20));
+            b.import(&single_record_raw(
+                31,
+                EntityId(Uuid::from_u128(0x9421)),
+                1,
+                1,
+            ))
+            .expect("honest");
+            assert!(b.import(&ds_only(&[(99, &[(0, 1)])])).unwrap().pending);
+            assert!(b.import(&ds_only(&[(98, &[(0, 1)])])).unwrap().pending);
+            let cp = b.checkpoint(Cut::Full).expect("checkpoint");
+
+            let mut a = make_test_yrs_engine(0x9420, PeerId(99));
+            a.restore(&cp).expect("restore");
+            assert_eq!(a.pending_frame_count(), 1, "client 98's frame still waits");
+            assert_eq!(a.quarantined_frames(), 1);
+            let n = EntityId(Uuid::from_u128(0x9422));
+            a.transact(test_origin(0x9420, 99, 1), create_node(n, None))
+                .expect("local create");
+            a.import(&single_record_raw(
+                32,
+                EntityId(Uuid::from_u128(0x9423)),
+                1,
+                1,
+            ))
+            .expect("retries buffered frames");
+            assert!(a.doc.transact().snapshot().delete_set.is_empty());
+            assert!(a.project().unwrap().nodes.contains_key(&n));
         }
 
         /// Parent-ID cycles and self parents are refused before any probe.
