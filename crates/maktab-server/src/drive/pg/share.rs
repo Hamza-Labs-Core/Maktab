@@ -1302,7 +1302,9 @@ impl AclTxBackend for PgDriveTx<'_> {
         let generation = generation_param(access.generation)?;
         let expires = access.expires_at.map(secs);
         let role = access.role.as_str();
-        // The row exists only for an item that has blob storage (the SELECT finds it).
+        // The row exists only for an item whose blob storage is servable (the SELECT
+        // finds it): a Standard item only once its original left quarantine and Drive
+        // committed it.
         self.tx
             .execute(
                 "INSERT INTO drive_access_grants \
@@ -1312,6 +1314,8 @@ impl AclTxBackend for PgDriveTx<'_> {
                         $7::boolean, $8::bigint, false, to_timestamp($9::double precision) \
                    FROM drive_blob_authorizations d \
                   WHERE d.tenant_id = $1 AND d.workspace_id = $2 AND d.doc_id = $3 \
+                    AND public.drive_blob_servable(d.tenant_id, d.workspace_id, d.doc_id, \
+                                                   d.blob_id) \
                  ON CONFLICT (tenant_id, workspace_id, doc_id, subject_id) DO UPDATE \
                     SET actor_id = EXCLUDED.actor_id, role = EXCLUDED.role, \
                         view_only = EXCLUDED.view_only, generation = EXCLUDED.generation, \

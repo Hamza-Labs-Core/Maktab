@@ -144,6 +144,89 @@ AS $$
             'import', b32(p_blob), b32(p_blob), b32(p_blob), b32(p_blob));
 $$;
 
+-- The scanner worker's steps. Only `maktab_scanner` may lease, judge and publish, so each
+-- wrapper runs its call as that role, under the scope the caller bound, and returns to
+-- the caller's role. A failing call rolls the role change back with it.
+CREATE FUNCTION s_lease(p_upload uuid, p_profile integer, p_job uuid)
+RETURNS integer
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_role text := current_user;
+    v_result integer;
+BEGIN
+    SET LOCAL ROLE maktab_scanner;
+    v_result := quarantine_lease(p_upload, p_profile, p_job);
+    EXECUTE format('SET LOCAL ROLE %I', v_role);
+    RETURN v_result;
+END
+$$;
+
+CREATE FUNCTION s_complete(p_upload uuid, p_job uuid, p_verdict text, p_reason text)
+RETURNS text
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_role text := current_user;
+    v_result text;
+BEGIN
+    SET LOCAL ROLE maktab_scanner;
+    v_result := quarantine_complete(p_upload, p_job, p_verdict, p_reason);
+    EXECUTE format('SET LOCAL ROLE %I', v_role);
+    RETURN v_result;
+END
+$$;
+
+CREATE FUNCTION s_reject(p_upload uuid, p_job uuid, p_reason text, p_verdict text)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_role text := current_user;
+BEGIN
+    SET LOCAL ROLE maktab_scanner;
+    PERFORM quarantine_reject(p_upload, p_job, p_reason, p_verdict);
+    EXECUTE format('SET LOCAL ROLE %I', v_role);
+END
+$$;
+
+CREATE FUNCTION s_publish(p_upload uuid, p_job uuid, p_schema smallint, p_blob bytea,
+                          p_object uuid, p_dek uuid, p_key_version integer, p_salt bytea,
+                          p_mac bytea, p_digest bytea, p_epoch bigint)
+RETURNS bigint
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_role text := current_user;
+    v_result bigint;
+BEGIN
+    SET LOCAL ROLE maktab_scanner;
+    v_result := quarantine_publish(p_upload, p_job, p_schema, p_blob, p_object, p_dek,
+                                   p_key_version, p_salt, p_mac, p_digest, p_epoch);
+    EXECUTE format('SET LOCAL ROLE %I', v_role);
+    RETURN v_result;
+END
+$$;
+
+-- One row of the gateway's own trail (0301) for tenant 2, chained to `p_prev`.
+CREATE FUNCTION t_gateway_event(p_seq integer, p_region text, p_code text, p_prev text)
+RETURNS text
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_payload text := format('%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s', p_seq, 1800000000000,
+                             p_region, tid(2), tid(20), tid(45), tid(12), p_code, 3, 7, p_prev);
+    v_hash text := encode(sha256(convert_to(v_payload, 'UTF8')), 'hex');
+BEGIN
+    INSERT INTO drive_audit_events (tenant_id, seq, occurred_at, region, workspace_id, doc_id,
+                                    actor_id, event_code, generation, epoch, prev_hash,
+                                    entry_hash)
+    VALUES (tid(2), p_seq, 1800000000000, p_region, tid(20), tid(45), tid(12), p_code, 3, 7,
+            p_prev, v_hash);
+    RETURN v_hash;
+END
+$$;
+
 INSERT INTO org_identity_bindings (tenant_id, org_handle, region, environment, identity_mode,
                                    enabled)
 VALUES (tid(1), 'tenant-a', 'me-ksa', 'qa', 'default_hamza_sso', true),
@@ -190,7 +273,8 @@ SELECT t_assert((
             OR p.proname IN ('storage_tenant', 'storage_region', 'storage_region_bound',
                              'storage_now_ms', 'upload_transition_allowed',
                              'versions_quarantine_gate', 'uploads_commit_gate',
-                             'drive_audit_fold'))
+                             'drive_audit_fold', 'drive_audit_event_code',
+                             'drive_blob_servable', 'drive_blob_authorizations_gate'))
        AND NOT coalesce(p.proconfig, '{}') @> ARRAY['search_path=pg_catalog, public, pg_temp']
 ), 'every function pins pg_catalog, public, pg_temp');
 -- No SECURITY DEFINER function of this migration runs as a superuser: each is owned by
@@ -207,11 +291,57 @@ SELECT t_assert((
             OR p.proname LIKE 'quota\_%' OR p.proname = 'drive_audit_fold')
 ), 'restricted functions are owned by the definer roles');
 SELECT t_assert((
-    SELECT count(*) = 4 AND bool_and(NOT rolcanlogin AND NOT rolbypassrls AND NOT rolsuper)
+    SELECT count(*) = 5 AND bool_and(NOT rolcanlogin AND NOT rolbypassrls AND NOT rolsuper)
       FROM pg_roles
-     WHERE rolname IN ('maktab_auditor', 'maktab_audit_signer', 'maktab_intake_definer',
-                       'maktab_audit_definer')
+     WHERE rolname IN ('maktab_auditor', 'maktab_audit_signer', 'maktab_scanner',
+                       'maktab_intake_definer', 'maktab_audit_definer')
 ), 'the roles of this migration cannot log in or bypass row-level security');
+SELECT t_assert((
+    SELECT count(*) = 2 AND bool_and(NOT rolinherit)
+      FROM pg_roles
+     WHERE rolname IN ('maktab_intake_definer', 'maktab_audit_definer')
+), 'the definer roles inherit nothing');
+-- Only the scanner worker leases, judges and publishes. The application keeps the
+-- uploader's own reject during receiving, and nobody else runs any of the four.
+SELECT t_assert((
+    SELECT bool_and(has_function_privilege('maktab_scanner', f, 'EXECUTE'))
+           AND NOT bool_or(has_function_privilege(r, f, 'EXECUTE'))
+      FROM unnest(ARRAY['quarantine_lease(uuid, integer, uuid)',
+                        'quarantine_complete(uuid, uuid, text, text)',
+                        'quarantine_publish(uuid, uuid, smallint, bytea, uuid, uuid, integer, '
+                        'bytea, bytea, bytea, bigint)']) AS f,
+           unnest(ARRAY['maktab_drive_app', 'maktab_worker', 'maktab_auditor',
+                        'maktab_audit_signer', 'maktab_drive_admin']) AS r
+), 'only the scanner leases, records verdicts and publishes');
+SELECT t_assert(
+    has_function_privilege('maktab_scanner', 'quarantine_reject(uuid, uuid, text, text)',
+                           'EXECUTE')
+    AND has_function_privilege('maktab_drive_app', 'quarantine_reject(uuid, uuid, text, text)',
+                               'EXECUTE'),
+    'the scanner rejects, and the uploader still withdraws a receiving upload');
+SELECT t_assert((
+    SELECT bool_and(NOT has_table_privilege('maktab_scanner', t, 'SELECT')
+                    AND NOT has_table_privilege('maktab_scanner', t, 'INSERT'))
+      FROM unnest(ARRAY['quarantine_uploads', 'parse_jobs', 'blobs', 'versions',
+                        'audit_entries']) AS t
+), 'the scanner reaches the tables only through the restricted functions');
+-- Auditors read the chain only through audit_read_entries, which records the read.
+SELECT t_assert(
+    NOT has_table_privilege('maktab_auditor', 'audit_entries', 'SELECT')
+    AND has_function_privilege('maktab_auditor', 'audit_read_entries(bigint, integer, uuid)',
+                               'EXECUTE')
+    AND NOT has_function_privilege('maktab_drive_app',
+                                   'audit_read_entries(bigint, integer, uuid)', 'EXECUTE'),
+    'auditors read the chain only through the recording function');
+-- The gateway's codes map to chain events by exact value.
+SELECT t_assert(
+    drive_audit_event_code('drive.blob_revoke') = 'revocation'
+    AND drive_audit_event_code('share.passcode.lockout') = 'access_denied'
+    AND drive_audit_event_code('share.grant.put') = 'acl_change'
+    AND drive_audit_event_code('grant.put') IS NULL
+    AND drive_audit_event_code('drive.blob_revoked') IS NULL
+    AND drive_audit_event_code('xshare.link.revoke') IS NULL,
+    'exact codes only');
 -- Row-level security is enabled and forced on every table of this migration.
 SELECT t_assert((
     SELECT count(*) = 9 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
@@ -381,25 +511,25 @@ SELECT test_quarantine(tid(41), 82, 1, 13);
 SELECT test_quarantine(tid(41), 83, 1, 16);
 DO $$
 BEGIN
-    ASSERT quarantine_lease(tid(81), 1, tid(101)) = 1, 'first lease';
+    ASSERT s_lease(tid(81), 1, tid(101)) = 1, 'first lease';
     ASSERT (SELECT state = 'scanning' AND attempts = 1 FROM quarantine_uploads
              WHERE upload_id = tid(81)), 'scanning';
     ASSERT (SELECT lease_until > clock_timestamp() + interval '50 seconds'
                    AND lease_until <= clock_timestamp() + interval '60 seconds'
               FROM parse_jobs WHERE job_id = tid(101)), 'a 60 second lease on the database clock';
-    ASSERT quarantine_lease(tid(82), 1, tid(102)) = 1, 'second lease';
+    ASSERT s_lease(tid(82), 1, tid(102)) = 1, 'second lease';
     ASSERT quarantine_active_jobs() = 2, 'two live jobs';
 END
 $$;
-SELECT storage_test_expect($q$SELECT quarantine_lease(tid(81), 1, tid(109))$q$, 'MK409');
-SELECT storage_test_expect($q$SELECT quarantine_lease(tid(83), 1, tid(103))$q$, 'MK429');
-SELECT storage_test_expect($q$SELECT quarantine_lease(tid(89), 1, tid(103))$q$, 'MK404');
+SELECT storage_test_expect($q$SELECT s_lease(tid(81), 1, tid(109))$q$, 'MK409');
+SELECT storage_test_expect($q$SELECT s_lease(tid(83), 1, tid(103))$q$, 'MK429');
+SELECT storage_test_expect($q$SELECT s_lease(tid(89), 1, tid(103))$q$, 'MK404');
 
 -- 7. The verdict and the state are written together, by the job that holds the lease.
 SELECT storage_test_expect(
-    $q$SELECT quarantine_complete(tid(81), tid(102), 'complete', 'none')$q$, 'MK409');
+    $q$SELECT s_complete(tid(81), tid(102), 'complete', 'none')$q$, 'MK409');
 SELECT storage_test_expect(
-    $q$SELECT quarantine_complete(tid(81), tid(101), 'fine', 'none')$q$, 'MK409');
+    $q$SELECT s_complete(tid(81), tid(101), 'fine', 'none')$q$, 'MK409');
 -- Even the owner of the table cannot turn an upload clean without a completed job.
 RESET ROLE;
 SELECT storage_test_expect(
@@ -415,27 +545,27 @@ SET LOCAL ROLE maktab_drive_app;
 SELECT storage_test_scope(tid(1), tid(11));
 DO $$
 BEGIN
-    ASSERT quarantine_complete(tid(81), tid(101), 'complete', 'none') = 'clean', 'clean';
+    ASSERT s_complete(tid(81), tid(101), 'complete', 'none') = 'clean', 'clean';
     ASSERT (SELECT verdict = 'complete' AND released_at IS NULL FROM parse_jobs
              WHERE job_id = tid(101)), 'the clean job keeps its lease for the publication';
     -- An infrastructure failure keeps the upload private and is retried twice.
-    ASSERT quarantine_complete(tid(82), tid(102), 'unavailable', 'scanner') = 'quarantined',
+    ASSERT s_complete(tid(82), tid(102), 'unavailable', 'scanner') = 'quarantined',
         'first failure';
     ASSERT (SELECT attempts = 1 AND due_at > now() FROM outbox
              WHERE topic = 'upload.scan' AND dedupe = uuid_send(tid(82))), 'scan is due again later';
-    ASSERT quarantine_lease(tid(82), 1, tid(104)) = 2, 'second attempt';
-    ASSERT quarantine_complete(tid(82), tid(104), 'incomplete', 'sandbox') = 'quarantined',
+    ASSERT s_lease(tid(82), 1, tid(104)) = 2, 'second attempt';
+    ASSERT s_complete(tid(82), tid(104), 'incomplete', 'sandbox') = 'quarantined',
         'second failure';
-    ASSERT quarantine_lease(tid(82), 1, tid(105)) = 3, 'third attempt';
-    ASSERT quarantine_complete(tid(82), tid(105), 'unavailable', 'scanner') = 'rejected',
+    ASSERT s_lease(tid(82), 1, tid(105)) = 3, 'third attempt';
+    ASSERT s_complete(tid(82), tid(105), 'unavailable', 'scanner') = 'rejected',
         'no attempt left';
     ASSERT (SELECT state = 'rejected' AND reason = 'retries' AND verdict = 'unavailable'
               FROM quarantine_uploads WHERE upload_id = tid(82)), 'rejected for retries';
     ASSERT (SELECT dead_at IS NOT NULL FROM outbox
              WHERE topic = 'upload.scan' AND dedupe = uuid_send(tid(82))), 'dead-lettered';
     -- Unsafe content is rejected at once.
-    ASSERT quarantine_lease(tid(83), 1, tid(103)) = 1, 'third upload leased';
-    ASSERT quarantine_complete(tid(83), tid(103), 'unsafe', 'unsafe') = 'rejected', 'unsafe';
+    ASSERT s_lease(tid(83), 1, tid(103)) = 1, 'third upload leased';
+    ASSERT s_complete(tid(83), tid(103), 'unsafe', 'unsafe') = 'rejected', 'unsafe';
     ASSERT (SELECT state = 'rejected' AND reason = 'unsafe' AND attempts = 1
               FROM quarantine_uploads WHERE upload_id = tid(83)), 'rejected without retry';
     ASSERT (SELECT count(*) = 0 FROM parse_jobs
@@ -444,7 +574,7 @@ END
 $$;
 -- A released job cannot report again.
 SELECT storage_test_expect(
-    $q$SELECT quarantine_complete(tid(83), tid(103), 'complete', 'none')$q$, 'MK409');
+    $q$SELECT s_complete(tid(83), tid(103), 'complete', 'none')$q$, 'MK409');
 
 -- 8. Publication: the Standard blob, the quota move, the state, the derivative outbox
 --    entry and the audit record in one step.
@@ -452,15 +582,15 @@ SELECT test_reservation(71, 51);
 SELECT acl_epoch AS e0 FROM workspaces \gset
 -- A job that does not hold the lease cannot publish.
 SELECT storage_test_expect(
-    format($q$SELECT quarantine_publish(tid(81), tid(102), 1::smallint, b32(61), tid(71),
+    format($q$SELECT s_publish(tid(81), tid(102), 1::smallint, b32(61), tid(71),
            tid(31), 1, b32(51), b32(71), b32(75), %s)$q$, :e0), 'MK409');
 -- A stale authorization publishes nothing.
 SELECT storage_test_expect(
-    format($q$SELECT quarantine_publish(tid(81), tid(101), 1::smallint, b32(61), tid(71),
+    format($q$SELECT s_publish(tid(81), tid(101), 1::smallint, b32(61), tid(71),
            tid(31), 1, b32(51), b32(71), b32(75), %s)$q$, :e0 + 1), 'MK412');
 -- An envelope that was not reserved for this item, object and salt is refused.
 SELECT storage_test_expect(
-    format($q$SELECT quarantine_publish(tid(81), tid(101), 1::smallint, b32(61), tid(79),
+    format($q$SELECT s_publish(tid(81), tid(101), 1::smallint, b32(61), tid(79),
            tid(31), 1, b32(51), b32(71), b32(75), %s)$q$, :e0), '23503');
 SELECT t_assert((SELECT count(*) = 0 FROM blobs), 'still private');
 SELECT t_assert((SELECT state = 'clean' FROM quarantine_uploads WHERE upload_id = tid(81)),
@@ -478,7 +608,7 @@ SELECT storage_test_expect($q$SELECT test_version(201, 1, 1081, 62)$q$, 'MK409')
 SELECT storage_test_expect(
     $q$UPDATE uploads SET state = 'committed' WHERE op_id = tid(1081)$q$, 'MK409');
 SELECT t_assert(
-    quarantine_publish(tid(81), tid(101), 1::smallint, b32(61), tid(71), tid(31), 1, b32(51),
+    s_publish(tid(81), tid(101), 1::smallint, b32(61), tid(71), tid(31), 1, b32(51),
                        b32(71), b32(75), :e0) = 1, 'published');
 DO $$
 BEGIN
@@ -504,7 +634,7 @@ BEGIN
 END
 $$;
 SELECT storage_test_expect(
-    format($q$SELECT quarantine_publish(tid(81), tid(101), 1::smallint, b32(61), tid(71),
+    format($q$SELECT s_publish(tid(81), tid(101), 1::smallint, b32(61), tid(71),
            tid(31), 1, b32(51), b32(71), b32(75), %s)$q$, :e0), 'MK409');
 -- The gate: only the published original, and only at the version it was published for.
 SELECT storage_test_expect($q$SELECT test_version(201, 1, 1081, 62)$q$, 'MK409');
@@ -515,17 +645,24 @@ UPDATE uploads SET state = 'committed' WHERE op_id = tid(1081);
 SELECT test_version(202, 2, 1089, 61);
 -- A finished upload never changes.
 SELECT storage_test_expect(
-    $q$SELECT quarantine_reject(tid(81), tid(101), 'changed', 'unsafe')$q$, 'MK409');
+    $q$SELECT s_reject(tid(81), tid(101), 'changed', 'unsafe')$q$, 'MK409');
 SELECT storage_test_expect($q$SELECT quarantine_expire(tid(81))$q$, 'MK409');
 
 -- 9. A publication Drive never commits is taken back.
 SELECT test_quarantine(tid(41), 84, 3, 19);
 SELECT test_reservation(73, 53);
+-- The application cannot do the scanner's steps itself.
+SELECT storage_test_expect($q$SELECT quarantine_lease(tid(84), 1, tid(106))$q$, '42501');
+SELECT storage_test_expect(
+    $q$SELECT quarantine_complete(tid(84), tid(106), 'complete', 'none')$q$, '42501');
+SELECT storage_test_expect(
+    $q$SELECT quarantine_publish(tid(84), tid(106), 1::smallint, b32(63), tid(73), tid(31), 1,
+                                 b32(53), b32(73), b32(77), 1)$q$, '42501');
 DO $$
 BEGIN
-    ASSERT quarantine_lease(tid(84), 1, tid(106)) = 1, 'leased';
-    ASSERT quarantine_complete(tid(84), tid(106), 'complete', 'none') = 'clean', 'clean';
-    ASSERT quarantine_publish(tid(84), tid(106), 1::smallint, b32(63), tid(73), tid(31), 1,
+    ASSERT s_lease(tid(84), 1, tid(106)) = 1, 'leased';
+    ASSERT s_complete(tid(84), tid(106), 'complete', 'none') = 'clean', 'clean';
+    ASSERT s_publish(tid(84), tid(106), 1::smallint, b32(63), tid(73), tid(31), 1,
                               b32(53), b32(73), b32(77),
                               (SELECT acl_epoch FROM workspaces)) = 3, 'published as version 3';
     ASSERT quarantine_head(tid(1), tid(20), tid(41)) = 3, 'the publication holds the version';
@@ -533,6 +670,15 @@ BEGIN
         'nothing to withdraw while Drive may still commit';
 END
 $$;
+-- A gateway row that names the published but uncommitted original, written past the
+-- gate as a row from before it would be, must not survive the withdrawal.
+RESET ROLE;
+ALTER TABLE drive_blob_authorizations DISABLE TRIGGER drive_blob_authorizations_gate;
+INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
+                                       object_version, blob_id, storage_mac, total_bytes)
+VALUES (tid(1), tid(20), tid(41), 'eu', 'v3', b32(63), b32(73), 1000);
+ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate;
+SET LOCAL ROLE maktab_drive_app;
 -- Drive reaped the upload without committing a version.
 UPDATE uploads SET state = 'expired' WHERE op_id = tid(1084);
 DO $$
@@ -549,12 +695,50 @@ END
 $$;
 -- A withdrawn original admits no version.
 SELECT storage_test_expect($q$SELECT test_version(203, 3, 1084, 63)$q$, 'MK409');
+RESET ROLE;
+SELECT t_assert((SELECT count(*) = 0 FROM drive_blob_authorizations WHERE doc_id = tid(41)),
+                'the withdrawal took the gateway row of the withdrawn bytes away');
+-- The gateway gate: a Standard item is served only from the original of a committed
+-- version whose blob is ready. Whoever writes the row, the gateway's upload finalize
+-- included, cannot point it at anything else.
+INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
+                                       object_version, blob_id, storage_mac, total_bytes)
+VALUES (tid(1), tid(20), tid(41), 'eu', 'v1', b32(61), b32(71), 1000);
+-- A ready blob that no version carries: written past quarantine.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations SET blob_id = b32(62) WHERE doc_id = tid(41)$q$,
+    'MK409');
+-- The withdrawn original.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations SET blob_id = b32(63) WHERE doc_id = tid(41)$q$,
+    'MK409');
+-- Bytes Drive never saw.
+SELECT storage_test_expect(
+    $q$INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
+                                              object_version, blob_id, storage_mac,
+                                              total_bytes)
+       VALUES (tid(1), tid(20), tid(41), 'eu', 'v9', b32(99), b32(99), 1)
+       ON CONFLICT (tenant_id, workspace_id, doc_id)
+       DO UPDATE SET blob_id = EXCLUDED.blob_id$q$, 'MK409');
+SELECT t_assert((SELECT blob_id = b32(61) FROM drive_blob_authorizations
+                  WHERE doc_id = tid(41)), 'the committed original is still the one served');
+-- A Vault item's ciphertext never passes the scanner: the client sealed it.
+INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
+                                       object_version, blob_id, storage_mac, total_bytes)
+VALUES (tid(1), tid(20), tid(42), 'eu', 'v1', b32(98), b32(98), 10);
+SELECT t_assert(drive_blob_servable(tid(1), tid(20), tid(41), b32(61))
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(62))
+                AND drive_blob_servable(tid(1), tid(20), tid(42), b32(98))
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(49), b32(61)),
+                'servable: committed Standard originals and Vault items only');
+DELETE FROM drive_blob_authorizations;
+SET LOCAL ROLE maktab_drive_app;
 
 -- 10. Expiry and stranded leases run on the database clock.
 SELECT test_quarantine(tid(41), 85, 3, 22);
 SELECT test_quarantine(tid(41), 86, 3, 25);
 SELECT storage_test_expect($q$SELECT quarantine_expire(tid(85))$q$, 'MK409');
-SELECT t_assert(quarantine_lease(tid(86), 1, tid(110)) = 1, 'leased');
+SELECT t_assert(s_lease(tid(86), 1, tid(110)) = 1, 'leased');
 RESET ROLE;
 UPDATE quarantine_uploads SET expires_at = clock_timestamp() - interval '1 second'
  WHERE upload_id = tid(85);
@@ -575,17 +759,17 @@ BEGIN
     ASSERT (SELECT state = 'expired' FROM quarantine_uploads WHERE upload_id = tid(85)),
         'expired';
     -- A stranded lease expires on its own and the upload can be leased again.
-    ASSERT quarantine_lease(tid(86), 1, tid(111)) = 2, 'taken over after expiry';
+    ASSERT s_lease(tid(86), 1, tid(111)) = 2, 'taken over after expiry';
     ASSERT (SELECT count(*) = 1 FROM parse_jobs
              WHERE upload_id = tid(86) AND released_at IS NULL), 'one live lease';
 END
 $$;
 -- The stale job cannot change the upload any more.
 SELECT storage_test_expect(
-    $q$SELECT quarantine_complete(tid(86), tid(110), 'complete', 'none')$q$, 'MK409');
+    $q$SELECT s_complete(tid(86), tid(110), 'complete', 'none')$q$, 'MK409');
 SELECT storage_test_expect(
-    $q$SELECT quarantine_reject(tid(86), tid(110), 'changed', 'unsafe')$q$, 'MK409');
-SELECT quarantine_reject(tid(86), tid(111), 'digest', 'unsafe');
+    $q$SELECT s_reject(tid(86), tid(110), 'changed', 'unsafe')$q$, 'MK409');
+SELECT s_reject(tid(86), tid(111), 'digest', 'unsafe');
 SELECT t_assert((SELECT state = 'rejected' AND reason = 'digest' AND verdict = 'unsafe'
                    FROM quarantine_uploads WHERE upload_id = tid(86)), 'rejected by its job');
 
@@ -730,7 +914,7 @@ BEGIN
     ASSERT quarantine_active_jobs() = 0, 'no live job in the tenant';
 END
 $$;
-SELECT storage_test_expect($q$SELECT quarantine_lease(tid(201), 1, tid(109))$q$, 'MK404');
+SELECT storage_test_expect($q$SELECT s_lease(tid(201), 1, tid(109))$q$, 'MK404');
 SELECT storage_test_scope(tid(2), tid(12));
 DO $$
 BEGIN
@@ -740,7 +924,7 @@ BEGIN
     ASSERT (SELECT count(*) FROM outbox) = 0, 'foreign outbox';
 END
 $$;
-SELECT storage_test_expect($q$SELECT quarantine_lease(tid(201), 1, tid(109))$q$, 'MK404');
+SELECT storage_test_expect($q$SELECT s_lease(tid(201), 1, tid(109))$q$, 'MK404');
 -- The worker role reads the bound workspace and can change nothing.
 RESET ROLE;
 SET LOCAL ROLE maktab_worker;
@@ -906,56 +1090,82 @@ SELECT pg_catalog.set_config('maktab.region', 'eu', true);
 SELECT t_assert(audit_is_stale(), 'stale checkpoint');
 RESET ROLE;
 
--- 18. The R2 gateway's own trail is folded into the same chain.
-DO $$
-DECLARE
-    v_payload text := format('%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s', 1, 1800000000000, 'eu', tid(2),
-                             tid(20), tid(45), tid(12), 'grant_revoked', 3, 7, repeat('0', 64));
-    v_hash text := encode(sha256(convert_to(v_payload, 'UTF8')), 'hex');
-BEGIN
-    INSERT INTO drive_audit_events (tenant_id, seq, occurred_at, region, workspace_id, doc_id,
-                                    actor_id, event_code, generation, epoch, prev_hash,
-                                    entry_hash)
-    VALUES (tid(2), 1, 1800000000000, 'eu', tid(20), tid(45), tid(12), 'grant_revoked', 3, 7,
-            repeat('0', 64), v_hash);
-    ASSERT (SELECT count(*) = 1
-                   AND bool_and(seq = 1 AND event_code = 'revocation' AND outcome = 'success'
-                                AND actor_id = tid(12) AND target_id = tid(45)
-                                AND op_id = substring(v_hash FROM 1 FOR 32)::uuid
-                                AND entry_hash = sha256(event_cbor))
-              FROM audit_entries WHERE region = 'eu' AND tenant_id = tid(2)),
-        'the gateway event is one record of the regional chain';
-    ASSERT (SELECT seq = 1 FROM audit_head WHERE region = 'eu' AND tenant_id = tid(2)),
-        'and it moved the head';
-END
-$$;
+-- 18. The R2 gateway's own trail and Drive sharing's records are folded into the same
+--     chain, in every region, by exact code.
+SELECT t_gateway_event(1, 'eu', 'drive.blob_revoke', repeat('0', 64)) AS g1 \gset
+SELECT t_assert((
+    SELECT count(*) = 1
+           AND bool_and(seq = 1 AND event_code = 'revocation' AND outcome = 'success'
+                        AND actor_id = tid(12) AND target_id = tid(45)
+                        AND op_id = substring(:'g1' FROM 1 FOR 32)::uuid
+                        AND entry_hash = sha256(event_cbor))
+      FROM audit_entries WHERE region = 'eu' AND tenant_id = tid(2)),
+    'the gateway event is one record of the regional chain');
+SELECT t_assert((SELECT seq = 1 FROM audit_head WHERE region = 'eu' AND tenant_id = tid(2)),
+                'and it moved the head');
+SELECT t_gateway_event(2, 'eu', 'share.passcode.lockout', :'g1') AS g2 \gset
+SELECT t_assert((SELECT event_code = 'access_denied' AND outcome = 'denied'
+                   FROM audit_entries WHERE region = 'eu' AND tenant_id = tid(2) AND seq = 2),
+                'a lockout is a denied access');
+-- Sharing in the primary region joins that region's chain.
+SELECT t_gateway_event(3, 'me-ksa', 'share.link.revoke', :'g2') AS g3 \gset
+SELECT t_assert((SELECT count(*) = 1 AND bool_and(event_code = 'revocation')
+                   FROM audit_entries WHERE region = 'me-ksa' AND tenant_id = tid(2)),
+                'a sharing record in me-ksa is folded into the me-ksa chain');
+-- A code with no exact mapping never reaches the chain, and neither does its row.
+SELECT storage_test_expect(
+    format($q$SELECT t_gateway_event(4, 'eu', 'grant_revoked', %L)$q$, :'g3'), 'MK409');
+SELECT storage_test_expect(
+    format($q$SELECT t_gateway_event(4, 'eu', 'share.grant.putx', %L)$q$, :'g3'), 'MK409');
+SELECT t_assert((SELECT count(*) = 3 FROM drive_audit_events WHERE tenant_id = tid(2)),
+                'the refused rows were not written');
 
--- 19. Only approved auditors of the tenant read its chain.
+-- 19. Only approved auditors of the tenant read its chain, and every read is recorded.
 SET LOCAL ROLE maktab_auditor;
 SELECT storage_test_scope(tid(1), tid(11));
-DO $$
-BEGIN
-    ASSERT (SELECT count(*) FROM audit_entries) = 0, 'not an approved auditor';
-    ASSERT (SELECT count(*) FROM audit_checkpoints) = 0, 'no checkpoints either';
-END
-$$;
+SELECT storage_test_expect($q$SELECT count(*) FROM audit_entries$q$, '42501');
+SELECT t_assert((SELECT count(*) = 0 FROM audit_checkpoints), 'no checkpoints either');
+SELECT storage_test_expect(
+    $q$SELECT count(*) FROM audit_read_entries(1, 100, tid(296))$q$, 'MK404');
 SELECT storage_test_expect(
     $q$SELECT audit_append(tid(1), tid(11), 'access', tid(41), 'success', 1, tid(97))$q$,
     '42501');
 RESET ROLE;
+SELECT t_assert((SELECT count(*) = 0 FROM audit_entries
+                  WHERE region = 'me-ksa' AND tenant_id = tid(1)
+                    AND event_code = 'audit_read'),
+                'a refused read records nothing');
+SELECT seq AS head1 FROM audit_head WHERE region = 'me-ksa' AND tenant_id = tid(1) \gset
 INSERT INTO audit_readers (tenant_id, actor_id) VALUES (tid(1), tid(11));
 SET LOCAL ROLE maktab_auditor;
 SELECT storage_test_scope(tid(1), tid(11));
+SELECT storage_test_expect(
+    $q$SELECT count(*) FROM audit_read_entries(1, 100, NULL)$q$, 'MK409');
 DO $$
 BEGIN
-    ASSERT (SELECT count(*) > 0 AND bool_and(tenant_id = tid(1) AND region = 'me-ksa')
-              FROM audit_entries), 'approved auditor reads the chain of the tenant';
+    ASSERT (SELECT count(*) > 1 AND bool_and(seq >= 1)
+              FROM audit_read_entries(1, 1000, tid(296))), 'approved auditor reads the chain';
+    ASSERT (SELECT count(*) = 2 FROM audit_read_entries(2, 2, tid(295))), 'paged by sequence';
+    ASSERT (SELECT count(*) = 0 FROM audit_read_entries(1, -5, tid(294))), 'no negative page';
     ASSERT (SELECT count(*) FROM audit_checkpoints) = 1, 'and its checkpoints';
 END
 $$;
 SELECT storage_test_scope(tid(2), tid(11));
-SELECT t_assert((SELECT count(*) = 0 FROM audit_entries), 'not another tenant');
+SELECT storage_test_expect(
+    $q$SELECT count(*) FROM audit_read_entries(1, 100, tid(293))$q$, 'MK404');
 SELECT storage_test_expect($q$SELECT count(*) FROM quarantine_uploads$q$, '42501');
 RESET ROLE;
+SELECT t_assert((
+    SELECT count(*) = 3
+           AND bool_and(actor_id = tid(11) AND target_id = tid(1)
+                        AND outcome = 'success' AND entry_hash = sha256(event_cbor))
+           AND array_agg(op_id ORDER BY seq) = ARRAY[tid(296), tid(295), tid(294)]
+      FROM audit_entries
+     WHERE region = 'me-ksa' AND tenant_id = tid(1) AND event_code = 'audit_read'),
+    'each approved read is a record of the chain it read');
+SELECT t_assert((SELECT seq = :head1 + 3 FROM audit_head
+                  WHERE region = 'me-ksa' AND tenant_id = tid(1)), 'the reads moved the head');
+SELECT t_assert((SELECT count(*) = 0 FROM audit_entries
+                  WHERE tenant_id = tid(2) AND event_code = 'audit_read'), 'not another tenant');
 
 ROLLBACK;

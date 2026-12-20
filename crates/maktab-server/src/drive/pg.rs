@@ -207,6 +207,24 @@ impl<'a> PgDriveTx<'a> {
         Ok(Self { scope, role, tx })
     }
 
+    /// A transaction of the scanner worker, with the uploader bound as `maktab.actor_id`.
+    /// The scanner reads no table, so the workspace is not looked up here: the restricted
+    /// functions check the bound scope themselves. Only a [`DriveDbRole::Scanner`] login
+    /// may open one.
+    pub fn begin_scanner(
+        client: &'a mut Client,
+        verified: &VerifiedLogin,
+        scope: DriveScope,
+        actor: Option<ActorId>,
+    ) -> Result<Self, DriveError> {
+        let role = verified.role();
+        if role != DriveDbRole::Scanner {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+        let tx = begin_scoped(client, verified, scope, actor)?;
+        Ok(Self { scope, role, tx })
+    }
+
     /// The underlying transaction, for the restricted functions of other modules.
     pub(crate) fn raw(&mut self) -> &mut Transaction<'a> {
         &mut self.tx
@@ -256,6 +274,7 @@ pub(crate) fn begin_scoped<'a>(
         DriveDbRole::Purge => "SET LOCAL ROLE maktab_drive_purge",
         DriveDbRole::Admin => "SET LOCAL ROLE maktab_drive_admin",
         DriveDbRole::AuditSigner => "SET LOCAL ROLE maktab_audit_signer",
+        DriveDbRole::Scanner => "SET LOCAL ROLE maktab_scanner",
     };
     tx.batch_execute(role_stmt).map_err(map_pg_err)?;
 

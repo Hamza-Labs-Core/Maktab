@@ -53,9 +53,15 @@
 
 BEGIN;
 
--- Auditor and checkpoint-signer service roles, verified the same way 0601_drive.sql
--- verifies the Drive roles. Roles are cluster wide, so concurrent migrations may race on
--- creation.
+-- Auditor, checkpoint-signer and scanner service roles, verified the same way
+-- 0601_drive.sql verifies the Drive roles. Roles are cluster wide, so concurrent
+-- migrations may race on creation.
+--
+-- `maktab_scanner` is the scanner worker. It alone records a verdict and publishes:
+-- quarantine_lease, quarantine_complete, quarantine_reject (with a job) and
+-- quarantine_publish. The request role, which receives the untrusted bytes, can no
+-- longer issue its own clean verdict. Its login is NOINHERIT and a member of this one
+-- service role, WITH INHERIT FALSE, SET TRUE.
 DO $$
 DECLARE
     r text;
@@ -67,7 +73,7 @@ DECLARE
     v_createdb boolean;
     v_replication boolean;
 BEGIN
-    FOREACH r IN ARRAY ARRAY['maktab_auditor', 'maktab_audit_signer'] LOOP
+    FOREACH r IN ARRAY ARRAY['maktab_auditor', 'maktab_audit_signer', 'maktab_scanner'] LOOP
         BEGIN
             EXECUTE format(
                 'CREATE ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION',
@@ -86,7 +92,7 @@ BEGIN
 
         IF v_oid IS NULL OR v_super OR v_bypass OR v_login
            OR v_createrole OR v_createdb OR v_replication THEN
-            RAISE EXCEPTION 'audit service role % must be NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION', r;
+            RAISE EXCEPTION 'service role % must be NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION', r;
         END IF;
 
         IF EXISTS (
@@ -94,7 +100,7 @@ BEGIN
               FROM pg_catalog.pg_auth_members m
              WHERE m.member = v_oid
         ) THEN
-            RAISE EXCEPTION 'audit service role % must not belong to other roles', r;
+            RAISE EXCEPTION 'service role % must not belong to other roles', r;
         END IF;
 
         IF EXISTS (
@@ -104,7 +110,7 @@ BEGIN
              WHERE m.roleid = v_oid
                AND (mr.rolsuper OR mr.rolbypassrls OR mr.rolinherit OR m.inherit_option)
         ) THEN
-            RAISE EXCEPTION 'audit service role % has unexpected privileged or inheriting member', r;
+            RAISE EXCEPTION 'service role % has unexpected privileged or inheriting member', r;
         END IF;
 
         IF EXISTS (
@@ -116,9 +122,9 @@ BEGIN
              WHERE m1.roleid = v_oid
                AND g2.rolname IN ('maktab_drive_app', 'maktab_drive_purge', 'maktab_drive_admin',
                                   'maktab_worker', 'maktab_indexer', 'maktab_auditor',
-                                  'maktab_audit_signer')
+                                  'maktab_audit_signer', 'maktab_scanner')
         ) THEN
-            RAISE EXCEPTION 'audit service role % shares a login member with another service role', r;
+            RAISE EXCEPTION 'service role % shares a login member with another service role', r;
         END IF;
 
         IF EXISTS (
@@ -137,7 +143,7 @@ BEGIN
                    )
                )
         ) THEN
-            RAISE EXCEPTION 'audit service role % must not own the database or any object in it', r;
+            RAISE EXCEPTION 'service role % must not own the database or any object in it', r;
         END IF;
     END LOOP;
 END
@@ -162,12 +168,12 @@ BEGIN
             NULL;
         END;
         SELECT oid, NOT (rolsuper OR rolbypassrls OR rolcanlogin OR rolcreaterole OR rolcreatedb
-                         OR rolreplication)
+                         OR rolreplication OR rolinherit)
           INTO v_oid, v_ok
           FROM pg_catalog.pg_roles
          WHERE rolname = r;
         IF v_oid IS NULL OR NOT v_ok THEN
-            RAISE EXCEPTION '% must be NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION', r;
+            RAISE EXCEPTION '% must be NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION NOINHERIT', r;
         END IF;
         IF EXISTS (
             SELECT 1
@@ -188,7 +194,8 @@ END
 $$;
 
 GRANT USAGE ON SCHEMA public
-    TO maktab_auditor, maktab_audit_signer, maktab_intake_definer, maktab_audit_definer;
+    TO maktab_auditor, maktab_audit_signer, maktab_scanner, maktab_intake_definer,
+       maktab_audit_definer;
 
 -- Transaction-local tenant. NULL when unbound.
 CREATE FUNCTION storage_tenant()
@@ -886,6 +893,7 @@ DECLARE
     v_attempts integer;
     v_actor uuid;
     v_op uuid;
+    v_item uuid;
     v_next text;
 BEGIN
     SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
@@ -894,7 +902,7 @@ BEGIN
         'complete', 'unsafe', 'limit_exceeded', 'incomplete', 'unavailable') THEN
         RAISE EXCEPTION 'unknown verdict' USING ERRCODE = 'MK409';
     END IF;
-    SELECT u.attempts, u.actor_id, u.op_id INTO v_attempts, v_actor, v_op
+    SELECT u.attempts, u.actor_id, u.op_id, u.item_id INTO v_attempts, v_actor, v_op, v_item
       FROM quarantine_uploads u
      WHERE u.tenant_id = v_tenant AND u.workspace_id = v_workspace
        AND u.upload_id = p_upload AND u.state = 'scanning'
@@ -926,6 +934,8 @@ BEGIN
         PERFORM public.quarantine_settle(
             v_tenant, v_workspace, p_upload,
             CASE WHEN p_verdict IN ('incomplete', 'unavailable') THEN 'dead' ELSE 'done' END);
+        -- Row locks first, the audit head last (see drive_audit_fold).
+        PERFORM public.quarantine_invalidate_gateway(v_tenant, v_workspace, v_item);
         PERFORM public.audit_append(v_tenant, v_actor, 'upload_rejected', p_upload, 'failed',
                                     1, v_op);
     ELSIF v_next = 'quarantined' THEN
@@ -952,10 +962,11 @@ DECLARE
     v_state text;
     v_uploader uuid;
     v_op uuid;
+    v_item uuid;
 BEGIN
     SELECT s.o_tenant, s.o_workspace, s.o_actor INTO v_tenant, v_workspace, v_actor
       FROM public.quarantine_scope() s;
-    SELECT u.state, u.actor_id, u.op_id INTO v_state, v_uploader, v_op
+    SELECT u.state, u.actor_id, u.op_id, u.item_id INTO v_state, v_uploader, v_op, v_item
       FROM quarantine_uploads u
      WHERE u.tenant_id = v_tenant AND u.workspace_id = v_workspace AND u.upload_id = p_upload
        FOR UPDATE;
@@ -982,6 +993,8 @@ BEGIN
        SET released_at = v_now, verdict = coalesce(p_verdict, verdict)
      WHERE tenant_id = v_tenant AND upload_id = p_upload AND released_at IS NULL;
     PERFORM public.quarantine_settle(v_tenant, v_workspace, p_upload, 'done');
+    -- Row locks first, the audit head last (see drive_audit_fold).
+    PERFORM public.quarantine_invalidate_gateway(v_tenant, v_workspace, v_item);
     PERFORM public.audit_append(v_tenant, v_uploader, 'upload_rejected', p_upload, 'failed', 1,
                                 v_op);
 END
@@ -1187,6 +1200,10 @@ DECLARE
     v_tenant uuid;
     v_workspace uuid;
     r record;
+    -- The withdrawn uploads, audited once every row lock is taken.
+    v_actors uuid[] := '{}';
+    v_uploads uuid[] := '{}';
+    v_ops uuid[] := '{}';
 BEGIN
     SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
       FROM public.quarantine_scope() s;
@@ -1216,8 +1233,9 @@ BEGIN
         UPDATE quarantine_uploads
            SET state = 'withdrawn'
          WHERE tenant_id = v_tenant AND upload_id = r.upload_id;
-        PERFORM public.audit_append(v_tenant, r.actor_id, 'upload_expired', r.upload_id,
-                                    'failed', 1, r.op_id);
+        v_actors := v_actors || r.actor_id;
+        v_uploads := v_uploads || r.upload_id;
+        v_ops := v_ops || r.op_id;
         IF NOT EXISTS (
             SELECT 1
               FROM versions v
@@ -1237,6 +1255,13 @@ BEGIN
                 RETURN NEXT r.final_ref;
             END IF;
         END IF;
+        -- No gateway grant may serve the withdrawn bytes.
+        PERFORM public.quarantine_invalidate_gateway(v_tenant, v_workspace, r.item_id);
+    END LOOP;
+    -- The audit head is taken last, after every row lock (see drive_audit_fold).
+    FOR i IN 1 .. coalesce(array_length(v_uploads, 1), 0) LOOP
+        PERFORM public.audit_append(v_tenant, v_actors[i], 'upload_expired', v_uploads[i],
+                                    'failed', 1, v_ops[i]);
     END LOOP;
     RETURN;
 END
@@ -1324,6 +1349,76 @@ $$;
 
 CREATE TRIGGER uploads_commit_gate BEFORE INSERT OR UPDATE ON uploads
     FOR EACH ROW EXECUTE FUNCTION uploads_commit_gate();
+
+-- The R2 gateway (0301) serves a document from its drive_blob_authorizations row: GET
+-- grants and link visitors read blob_id and storage_mac there and nowhere else. For a
+-- Standard item that row may only name bytes that left quarantine: the original of a
+-- committed version of the same item whose blob is still ready. A withdrawn publication
+-- never has a version, and a blob handed to collection is no longer ready. A Vault item
+-- holds client ciphertext and never enters the pipeline. Runs as the calling role, under
+-- its scope policies: an item it cannot see is never servable.
+CREATE FUNCTION drive_blob_servable(p_tenant uuid, p_workspace uuid, p_doc uuid, p_blob bytea)
+RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT coalesce((
+        SELECT i.encryption_mode = 'vault'
+               OR EXISTS (
+                   SELECT 1
+                     FROM public.versions v
+                     JOIN public.blobs b
+                       ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id
+                      AND b.blob_id = v.original
+                    WHERE v.tenant_id = p_tenant
+                      AND v.workspace_id = p_workspace
+                      AND v.item_id = p_doc
+                      AND v.original = p_blob
+                      AND b.state = 'ready')
+          FROM public.drive_items i
+         WHERE i.tenant_id = p_tenant AND i.workspace_id = p_workspace AND i.item_id = p_doc),
+        false);
+$$;
+
+-- Every write of a gateway row is checked, whoever writes it: the gateway's upload
+-- finalize, a document upsert or a direct statement. The gateway's upload path itself is
+-- refused for Standard items (`PgDriveStore::authorize_locked` and the grant issuer), so a
+-- Standard document can only point at what a committed Drive version carries.
+CREATE FUNCTION drive_blob_authorizations_gate()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NOT public.drive_blob_servable(NEW.tenant_id, NEW.workspace_id, NEW.doc_id,
+                                      NEW.blob_id) THEN
+        RAISE EXCEPTION 'a Standard document is served only from a committed original that left quarantine'
+            USING ERRCODE = 'MK409';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER drive_blob_authorizations_gate BEFORE INSERT OR UPDATE
+    ON drive_blob_authorizations
+    FOR EACH ROW EXECUTE FUNCTION drive_blob_authorizations_gate();
+
+-- Withdrawal and rejection take an item's gateway row away when it no longer names
+-- servable bytes. Deleting the row also removes its access rows (ON DELETE CASCADE), so
+-- no grant, issued or new, can reach those bytes. Called by the restricted functions.
+CREATE FUNCTION quarantine_invalidate_gateway(p_tenant uuid, p_workspace uuid, p_item uuid)
+RETURNS void
+LANGUAGE plpgsql VOLATILE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    DELETE FROM public.drive_blob_authorizations d
+     WHERE d.tenant_id = p_tenant
+       AND d.workspace_id = p_workspace
+       AND d.doc_id = p_item
+       AND NOT public.drive_blob_servable(d.tenant_id, d.workspace_id, d.doc_id, d.blob_id);
+END
+$$;
 
 -- Rate buckets. Subjects are keyed digests; no raw address or identifier is stored.
 
@@ -1769,27 +1864,71 @@ BEGIN
 END
 $$;
 
+-- The chain event of each code the gateway and Drive sharing write to
+-- drive_audit_events: exact values, no pattern. A code missing here is refused, so a new
+-- one cannot reach the chain under a guessed meaning.
+CREATE FUNCTION drive_audit_event_code(p_code text)
+RETURNS text
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT CASE p_code
+        -- The R2 blob gateway (0301).
+        WHEN 'drive.blob_grant' THEN 'access'
+        WHEN 'drive.blob_authorize' THEN 'access'
+        WHEN 'drive.blob_finalize' THEN 'access'
+        WHEN 'drive.blob_commit' THEN 'access'
+        WHEN 'drive.blob_reconcile' THEN 'access'
+        WHEN 'drive.blob_revoke' THEN 'revocation'
+        WHEN 'drive.epoch_reconcile' THEN 'revocation'
+        -- Drive sharing (0602): `share.` and drive::acl::ShareAuditEvent::as_str.
+        WHEN 'share.grant.put' THEN 'acl_change'
+        WHEN 'share.grant.delete' THEN 'acl_change'
+        WHEN 'share.boundary.set' THEN 'acl_change'
+        WHEN 'share.transfer.offer' THEN 'acl_change'
+        WHEN 'share.transfer.accept' THEN 'acl_change'
+        WHEN 'share.transfer.cancel' THEN 'acl_change'
+        WHEN 'share.link.create' THEN 'acl_change'
+        WHEN 'share.link.patch' THEN 'acl_change'
+        WHEN 'share.invite.accept' THEN 'acl_change'
+        WHEN 'share.invite.cancel' THEN 'acl_change'
+        WHEN 'share.link.revoke' THEN 'revocation'
+        WHEN 'share.passcode.lockout' THEN 'access_denied'
+        WHEN 'share.otp.lockout' THEN 'access_denied'
+        WHEN 'share.link.ceiling' THEN 'access_denied'
+    END;
+$$;
+
 -- The R2 gateway (0301_drive_blob_grants.sql) keeps its own trail with the generation
 -- and epoch of every decision. Each of its rows is also appended here, so one chain per
 -- region and tenant covers the whole product and one checkpoint signs it. The gateway
 -- row names its region and tenant, and its own hash identifies the event.
+--
+-- Lock order: the writer of drive_audit_events holds the per-tenant drive advisory lock
+-- (`PgDriveStore::append_audit_tx`) and then this trigger takes the audit head row lock
+-- in audit_append_as. Nothing that holds an audit head lock ever writes
+-- drive_audit_events, takes the drive advisory lock or locks another existing row:
+-- audit_append_as writes only audit_head and audit_entries, no trigger on those tables
+-- writes anywhere else, and every function of this migration that appends does so after
+-- its last row lock.
 CREATE FUNCTION drive_audit_fold()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
+DECLARE
+    v_event text := public.drive_audit_event_code(NEW.event_code);
 BEGIN
+    IF v_event IS NULL THEN
+        RAISE EXCEPTION 'unknown gateway audit code' USING ERRCODE = 'MK409';
+    END IF;
     PERFORM public.audit_append_as(
         NEW.region,
         NEW.tenant_id,
         NEW.actor_id,
-        CASE
-            WHEN NEW.event_code ~ 'revok' THEN 'revocation'
-            WHEN NEW.event_code ~ 'den' THEN 'access_denied'
-            ELSE 'access'
-        END,
+        v_event,
         NEW.doc_id,
-        CASE WHEN NEW.event_code ~ 'den' THEN 'denied' ELSE 'success' END,
+        CASE WHEN v_event = 'access_denied' THEN 'denied' ELSE 'success' END,
         1,
         substring(NEW.entry_hash FROM 1 FOR 32)::uuid);
     RETURN NULL;
@@ -1878,7 +2017,7 @@ AS $$
 $$;
 
 -- An approved auditor of the scoped tenant may read that tenant's chain. The service
--- additionally requires multi-factor authentication and records every read.
+-- additionally requires multi-factor authentication.
 CREATE FUNCTION audit_reader_approved()
 RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
@@ -1889,6 +2028,56 @@ AS $$
           FROM audit_readers r
          WHERE r.tenant_id = public.storage_tenant() AND r.actor_id = public.storage_actor()
     );
+$$;
+
+-- The one way an auditor reads chain records. The read itself is appended to the same
+-- chain first, as `audit_read` by the reading auditor with the caller's operation id,
+-- in the same transaction: a read that is not recorded returns nothing. An auditor has
+-- no direct SELECT on audit_entries. Records from `p_from_seq` on, at most `p_limit`
+-- (1 to 1000), of the bound tenant in the bound region.
+CREATE FUNCTION audit_read_entries(p_from_seq bigint, p_limit integer, p_op_id uuid)
+RETURNS TABLE (
+    seq bigint,
+    prev_hash bytea,
+    entry_hash bytea,
+    event_cbor bytea,
+    time_ms bigint,
+    actor_id uuid,
+    event_code text,
+    target_id uuid,
+    outcome text,
+    policy_ver integer,
+    op_id uuid
+)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_region text := public.storage_region();
+    v_tenant uuid := public.storage_tenant();
+    v_actor uuid := public.storage_actor();
+BEGIN
+    IF v_region IS NULL OR v_tenant IS NULL OR v_actor IS NULL THEN
+        RAISE EXCEPTION 'no audit reader scope' USING ERRCODE = 'MK401';
+    END IF;
+    IF NOT public.audit_reader_approved() THEN
+        RAISE EXCEPTION 'not an approved auditor of this tenant' USING ERRCODE = 'MK404';
+    END IF;
+    IF p_op_id IS NULL THEN
+        RAISE EXCEPTION 'a read needs its operation id' USING ERRCODE = 'MK409';
+    END IF;
+    PERFORM public.audit_append_as(v_region, v_tenant, v_actor, 'audit_read', v_tenant,
+                                   'success', 1, p_op_id);
+    RETURN QUERY
+        SELECT e.seq, e.prev_hash, e.entry_hash, e.event_cbor, e.time_ms, e.actor_id,
+               e.event_code, e.target_id, e.outcome, e.policy_ver, e.op_id
+          FROM audit_entries e
+         WHERE e.region = v_region
+           AND e.tenant_id = v_tenant
+           AND e.seq >= coalesce(p_from_seq, 1)
+         ORDER BY e.seq
+         LIMIT greatest(least(coalesce(p_limit, 0), 1000), 0);
+END
 $$;
 
 DO $$
@@ -1918,9 +2107,7 @@ GRANT SELECT ON audit_signing_keys, audit_readers TO maktab_audit_definer;
 CREATE POLICY audit_head_reader ON audit_head FOR SELECT TO maktab_auditor
     USING (tenant_id = storage_tenant() AND region = storage_region()
            AND audit_reader_approved());
-CREATE POLICY audit_entries_reader ON audit_entries FOR SELECT TO maktab_auditor
-    USING (tenant_id = storage_tenant() AND region = storage_region()
-           AND audit_reader_approved());
+-- Auditors read records only through audit_read_entries, which records the read.
 CREATE POLICY audit_checkpoints_reader ON audit_checkpoints FOR SELECT TO maktab_auditor
     USING (tenant_id = storage_tenant() AND region = storage_region()
            AND audit_reader_approved());
@@ -1934,8 +2121,9 @@ CREATE POLICY audit_checkpoints_signer ON audit_checkpoints FOR SELECT TO maktab
 CREATE POLICY audit_signing_keys_reader ON audit_signing_keys FOR SELECT
     TO maktab_auditor, maktab_audit_signer USING (true);
 
-GRANT SELECT ON audit_head, audit_entries, audit_checkpoints, audit_signing_keys
+GRANT SELECT ON audit_head, audit_checkpoints, audit_signing_keys
     TO maktab_auditor, maktab_audit_signer;
+GRANT SELECT ON audit_entries TO maktab_audit_signer;
 
 -- Grants.
 
@@ -1967,6 +2155,9 @@ REVOKE ALL ON FUNCTION
     quarantine_withdraw_orphans(integer),
     versions_quarantine_gate(),
     uploads_commit_gate(),
+    drive_blob_servable(uuid, uuid, uuid, bytea),
+    drive_blob_authorizations_gate(),
+    quarantine_invalidate_gateway(uuid, uuid, uuid),
     quota_charge(text, bytea, bigint, bigint, bigint),
     quota_refund(text, bytea, bigint, bigint),
     audit_reject_change(),
@@ -1974,10 +2165,12 @@ REVOKE ALL ON FUNCTION
     audit_head_guard(),
     audit_append_as(text, uuid, uuid, text, uuid, text, integer, uuid),
     audit_append(uuid, uuid, text, uuid, text, integer, uuid),
+    drive_audit_event_code(text),
     drive_audit_fold(),
     audit_record_checkpoint(uuid, bigint, bytea, bigint, text, bytea, text),
     audit_is_stale(),
-    audit_reader_approved()
+    audit_reader_approved(),
+    audit_read_entries(bigint, integer, uuid)
 FROM PUBLIC;
 
 -- The restricted functions run as their owner, under the policies written for it.
@@ -2007,6 +2200,7 @@ ALTER FUNCTION audit_record_checkpoint(uuid, bigint, bytea, bigint, text, bytea,
     OWNER TO maktab_audit_definer;
 ALTER FUNCTION audit_is_stale() OWNER TO maktab_audit_definer;
 ALTER FUNCTION audit_reader_approved() OWNER TO maktab_audit_definer;
+ALTER FUNCTION audit_read_entries(bigint, integer, uuid) OWNER TO maktab_audit_definer;
 
 -- What the intake functions read and write on the Drive tables, still filtered by the
 -- Drive scope policies, which apply to every role. Locking a row needs an UPDATE right
@@ -2019,8 +2213,14 @@ GRANT UPDATE (reserved) ON uploads TO maktab_intake_definer;
 GRANT INSERT ON blobs, outbox TO maktab_intake_definer;
 GRANT UPDATE (state) ON blobs TO maktab_intake_definer;
 GRANT UPDATE (attempts, due_at, done_at, dead_at) ON outbox TO maktab_intake_definer;
+-- Withdrawal and rejection remove a gateway row that no longer names servable bytes.
+GRANT SELECT, DELETE ON drive_blob_authorizations TO maktab_intake_definer;
+CREATE POLICY drive_blob_auth_intake ON drive_blob_authorizations TO maktab_intake_definer
+    USING (drive_scope(tenant_id, workspace_id));
 GRANT EXECUTE ON FUNCTION
     drive_scope(uuid, uuid),
+    drive_blob_servable(uuid, uuid, uuid, bytea),
+    quarantine_invalidate_gateway(uuid, uuid, uuid),
     storage_actor(),
     storage_require_scope(),
     storage_tenant(),
@@ -2042,7 +2242,9 @@ GRANT EXECUTE ON FUNCTION
     storage_actor(),
     storage_region(),
     storage_now_ms(),
-    audit_append_as(text, uuid, uuid, text, uuid, text, integer, uuid)
+    audit_append_as(text, uuid, uuid, text, uuid, text, integer, uuid),
+    drive_audit_event_code(text),
+    audit_reader_approved()
 TO maktab_audit_definer;
 
 -- Row-level policies read the bound scope as the calling role.
@@ -2052,24 +2254,35 @@ GRANT EXECUTE ON FUNCTION storage_region_bound() TO maktab_drive_app, maktab_wor
 GRANT EXECUTE ON FUNCTION storage_actor() TO maktab_auditor;
 
 -- The request role drives an upload through the restricted functions and nothing else.
+-- It receives the untrusted bytes, so it never leases, judges or publishes them: those
+-- belong to the scanner worker below. It may still reject its own upload while
+-- receiving (quarantine_reject without a job).
 GRANT EXECUTE ON FUNCTION
     quarantine_reserve(uuid, uuid, text, bigint, bigint, bytea, bytea, bigint, uuid, uuid),
     quarantine_receive(uuid),
     quarantine_stage(uuid, bigint, uuid, bytea, bytea, bytea),
-    quarantine_lease(uuid, integer, uuid),
-    quarantine_complete(uuid, uuid, text, text),
     quarantine_reject(uuid, uuid, text, text),
     quarantine_expire(uuid),
-    quarantine_publish(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea, bytea,
-        bigint),
     quarantine_withdraw_orphans(integer),
     quarantine_active_jobs(),
     quarantine_head(uuid, uuid, uuid),
     quota_charge(text, bytea, bigint, bigint, bigint),
     quota_refund(text, bytea, bigint, bigint),
     audit_append(uuid, uuid, text, uuid, text, integer, uuid),
-    audit_is_stale()
+    audit_is_stale(),
+    drive_blob_servable(uuid, uuid, uuid, bytea)
 TO maktab_drive_app;
+
+-- The scanner worker takes the job lease, records the verdict, rejects and publishes.
+-- Nothing else: every step is a restricted function that checks the bound scope and the
+-- live lease, so it reads and writes no table directly.
+GRANT EXECUTE ON FUNCTION
+    quarantine_lease(uuid, integer, uuid),
+    quarantine_complete(uuid, uuid, text, text),
+    quarantine_reject(uuid, uuid, text, text),
+    quarantine_publish(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea, bytea,
+        bigint)
+TO maktab_scanner;
 
 -- The purge role expires stale uploads and takes back orphaned publications.
 GRANT EXECUTE ON FUNCTION quarantine_expire(uuid), quarantine_withdraw_orphans(integer)
@@ -2079,6 +2292,7 @@ GRANT EXECUTE ON FUNCTION
     audit_record_checkpoint(uuid, bigint, bytea, bigint, text, bytea, text)
 TO maktab_audit_signer;
 
-GRANT EXECUTE ON FUNCTION audit_reader_approved() TO maktab_auditor;
+GRANT EXECUTE ON FUNCTION audit_reader_approved(), audit_read_entries(bigint, integer, uuid)
+    TO maktab_auditor;
 
 COMMIT;

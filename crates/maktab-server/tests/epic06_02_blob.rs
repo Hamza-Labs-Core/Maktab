@@ -13,7 +13,7 @@ use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{grant_token_hash, Es256KeyPair};
 use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::acl::Permissions;
-use maktab_protocol::drive::{BlobPurpose, ItemId};
+use maktab_protocol::drive::{BlobId, BlobPurpose, ItemId, StorageMac};
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobDenyReason, BlobMethod, BlobProofClaims,
     BlobRegion, BlobRepresentation, ByteInterval, RolloutMode, CHANNEL_AUTH_HEADER,
@@ -54,9 +54,11 @@ struct BlobSide {
 }
 
 impl BlobSide {
-    /// Connect the store, make the ACL its authority and give `file` stored bytes: a
-    /// native object and a watermarked tile.
+    /// Connect the store, make the ACL its authority and give `file` stored bytes: the
+    /// original of its latest committed version, and a watermarked tile. A Standard item
+    /// is served only from such an original.
     fn new(w: &World, file: ItemId) -> Self {
+        let (original, original_mac) = committed_original(w, file);
         let root = SecretBytes::random(&OsRandom, 32).expect("regional root");
         let store = Arc::new(
             PgDriveStore::connect(
@@ -86,8 +88,8 @@ impl BlobSide {
                 doc_id: DocumentId(file.0),
                 object_version: String::from("ver-1"),
                 home_region: HomeRegion::Eu,
-                blob_id: blob_keys.compute_blob_id(BlobPurpose::Original, b"native"),
-                storage_mac: blob_keys.compute_storage_mac(b"native"),
+                blob_id: original,
+                storage_mac: original_mac,
                 total_bytes: 2048,
                 watermarked_tile_blob_id: Some(
                     blob_keys.compute_blob_id(BlobPurpose::Projection, b"tile"),
@@ -200,6 +202,121 @@ impl BlobSide {
             },
         )
     }
+}
+
+/// The original of the latest committed version of `item`, and its storage name.
+fn committed_original(w: &World, item: ItemId) -> (BlobId, StorageMac) {
+    let mut raw = w.db.connect_superuser();
+    let row = raw
+        .query_one(
+            "SELECT v.original, b.storage_mac \
+               FROM versions v \
+               JOIN blobs b \
+                 ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id \
+                AND b.blob_id = v.original \
+              WHERE v.tenant_id = $1 AND v.workspace_id = $2 AND v.item_id = $3 \
+              ORDER BY v.seq DESC \
+              LIMIT 1",
+            &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &item.0],
+        )
+        .expect("a committed version");
+    let blob: Vec<u8> = row.get(0);
+    let mac: Vec<u8> = row.get(1);
+    (
+        BlobId::from_bytes(<[u8; 32]>::try_from(blob.as_slice()).expect("blob id")),
+        StorageMac::from_bytes(<[u8; 32]>::try_from(mac.as_slice()).expect("storage mac")),
+    )
+}
+
+/// A direct upload request of the gateway: one staged part, or the finalize.
+fn upload(blob: &BlobSide, doc: DocumentId, method: BlobMethod) -> IssueGrantRequest {
+    IssueGrantRequest {
+        doc_id: doc,
+        method,
+        representation: BlobRepresentation::StagedPart,
+        range: ByteInterval::new(0, 1023).expect("range"),
+        cnf_jkt: blob.client_key.jwk_thumbprint(),
+        expected_sha256: Some("ab".repeat(32)),
+        upload_id: Some(String::from("direct-up-1")),
+        target_version: Some(String::from("ver-direct")),
+    }
+}
+
+#[test]
+fn a_standard_item_is_never_written_or_served_past_quarantine_by_the_gateway() {
+    let Some(w) = World::new("blobquarantine") else {
+        return;
+    };
+    let file = w.file(w.root, "تقرير.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let owner = blob.account(&w.owner);
+
+    // The gateway's direct upload is for Vault ciphertext: a Standard item refuses both
+    // the part and the finalize, even to its owner.
+    assert_eq!(
+        blob.issue(&owner, &upload(&blob, doc, BlobMethod::PutPart))
+            .unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+    assert_eq!(
+        blob.issue(&owner, &upload(&blob, doc, BlobMethod::FinalizeUpload))
+            .unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+
+    // The committed original is served.
+    let native = blob.read(doc, BlobRepresentation::CiphertextChunk);
+    let held = blob.issue(&owner, &native).expect("the committed original");
+
+    // The database refuses to point the document at bytes no committed version carries,
+    // whoever writes the row: here the store's own upsert, as a finalize would.
+    let blob_keys = WorkspaceBlobKeys::derive_from_regional_root(
+        HomeRegion::Eu,
+        w.sc.tenant_id,
+        w.sc.workspace_id,
+        &SecretBytes::random(&OsRandom, 32).expect("root"),
+    )
+    .expect("keys");
+    let unscanned = BlobDocumentRow {
+        tenant_id: w.sc.tenant_id,
+        workspace_id: w.sc.workspace_id,
+        doc_id: doc,
+        object_version: String::from("ver-unscanned"),
+        home_region: HomeRegion::Eu,
+        blob_id: blob_keys.compute_blob_id(BlobPurpose::Original, b"never scanned"),
+        storage_mac: blob_keys.compute_storage_mac(b"never scanned"),
+        total_bytes: 2048,
+        watermarked_tile_blob_id: None,
+        watermarked_tile_storage_mac: None,
+        watermarked_tile_bytes: None,
+    };
+    assert!(blob.store.upsert_document(&unscanned).is_err());
+
+    // A row that already names such bytes (one written before the gate) serves nothing:
+    // a grant held from before is refused at authorize, and no new read is issued.
+    let mut raw = w.db.connect_superuser();
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations DISABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("disable the gate");
+    let blob_id: &[u8] = unscanned.blob_id.as_bytes();
+    raw.execute(
+        "UPDATE drive_blob_authorizations SET blob_id = $4 \
+          WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+        &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &doc.0, &blob_id],
+    )
+    .expect("an old row");
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("enable the gate");
+    assert!(!blob.authorize(&w, &held, 1).allowed);
+    assert_eq!(
+        blob.issue(&owner, &native).unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
 }
 
 /// The gateway check for one blob request of a link session.

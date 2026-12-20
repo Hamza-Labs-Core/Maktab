@@ -143,6 +143,7 @@ fn a_drive_upload_cannot_commit_without_a_clean_published_quarantine_upload() {
     let sc = world.sc;
     let blobs = &world.uploader().blobs;
     let (mut client, verified) = world.db.connect_app();
+    let (mut scanner_db, scanner_login) = intake::connect_scanner(&mut client);
     let mut raw = world.db.connect_superuser();
     let file = world.file(world.root, "report");
     let body = document(b"synthetic report body");
@@ -180,7 +181,14 @@ fn a_drive_upload_cannot_commit_without_a_clean_published_quarantine_upload() {
         rng: &OsRandom,
     };
     match rejecting
-        .run_one(&mut client, &verified, sc, upload)
+        .run_one(
+            &mut client,
+            &verified,
+            &mut scanner_db,
+            &scanner_login,
+            sc,
+            upload,
+        )
         .expect("job")
     {
         JobResult::Rejected(reason) => assert_eq!(reason, UploadReason::Unsafe),
@@ -207,7 +215,14 @@ fn a_drive_upload_cannot_commit_without_a_clean_published_quarantine_upload() {
     };
     let upload = intake::quarantine(blobs, &mut client, &verified, sc, &lease, &body);
     let original = match accepting
-        .run_one(&mut client, &verified, sc, upload)
+        .run_one(
+            &mut client,
+            &verified,
+            &mut scanner_db,
+            &scanner_login,
+            sc,
+            upload,
+        )
         .expect("job")
     {
         JobResult::Published { original, version } => {
@@ -257,6 +272,7 @@ fn a_publication_drive_never_commits_is_withdrawn_and_its_version_is_free_again(
     let sc = world.sc;
     let blobs = &world.uploader().blobs;
     let (mut client, verified) = world.db.connect_app();
+    let (mut scanner_db, scanner_login) = intake::connect_scanner(&mut client);
     let mut raw = world.db.connect_superuser();
     let scanner = CleanScanner(sc.region);
     let sandbox = CleanSandbox(sc.region);
@@ -272,7 +288,14 @@ fn a_publication_drive_never_commits_is_withdrawn_and_its_version_is_free_again(
     let lease = world.lease(file, false);
     let upload = intake::quarantine(blobs, &mut client, &verified, sc, &lease, &body);
     let original = match service
-        .run_one(&mut client, &verified, sc, upload)
+        .run_one(
+            &mut client,
+            &verified,
+            &mut scanner_db,
+            &scanner_login,
+            sc,
+            upload,
+        )
         .expect("job")
     {
         JobResult::Published { original, version } => {
@@ -328,7 +351,14 @@ fn a_publication_drive_never_commits_is_withdrawn_and_its_version_is_free_again(
     let rest = derived(&world, &lease, &next);
     let upload = intake::quarantine(blobs, &mut client, &verified, sc, &lease, &next);
     let original = match service
-        .run_one(&mut client, &verified, sc, upload)
+        .run_one(
+            &mut client,
+            &verified,
+            &mut scanner_db,
+            &scanner_login,
+            sc,
+            upload,
+        )
         .expect("job")
     {
         JobResult::Published { original, version } => {
@@ -371,18 +401,27 @@ fn lease_sql(tx: &mut Transaction<'_>, upload: UploadId) -> Result<i32, postgres
 
 /// Run `waiter` in a second session while `holder` is still open. The second session
 /// must wait for the first (on the per-tenant lock); only then is `holder` committed.
+/// `scanner` runs the second session as the scanner login, for the scanner's steps.
 fn after_the_holder_commits<T: Send>(
     db: &TestDb,
     sc: DriveScope,
     actor: Uuid,
+    scanner: bool,
     holder: Transaction<'_>,
     waiter: impl FnOnce(&mut Transaction<'_>) -> Result<T, postgres::Error> + Send,
 ) -> Result<T, postgres::Error> {
     let mut other = db.connect_app_raw();
+    if scanner {
+        other = intake::connect_scanner_raw(&mut other);
+    }
     let mut watcher = db.connect_superuser();
     std::thread::scope(|threads| {
         let second = threads.spawn(move || {
-            let mut tx = intake::request_tx(&mut other, sc, Some(actor));
+            let mut tx = if scanner {
+                intake::scanner_tx(&mut other, sc, Some(actor))
+            } else {
+                intake::request_tx(&mut other, sc, Some(actor))
+            };
             let result = waiter(&mut tx);
             if result.is_ok() {
                 tx.commit().expect("commit the second session");
@@ -427,6 +466,8 @@ fn two_sessions_cannot_both_take_the_last_job_slot_or_the_last_upload() {
     let owner = world.owner.actor_id.0;
     let (mut client, verified) = world.db.connect_app();
     let mut first = world.db.connect_app_raw();
+    let mut scanner = intake::connect_scanner_raw(&mut client);
+    let mut first_scanner = intake::connect_scanner_raw(&mut client);
     let file = world.file(world.root, "report");
     let body = document(b"limits");
 
@@ -441,16 +482,22 @@ fn two_sessions_cannot_both_take_the_last_job_slot_or_the_last_upload() {
     // 1. Two parse jobs per tenant. One slot is taken; the first session takes the last
     //    one and has not committed when the second session asks.
     {
+        // The application cannot lease: only the scanner worker takes a job.
         let mut tx = intake::request_tx(&mut client, sc, Some(owner));
+        let refused = lease_sql(&mut tx, staged[0]).unwrap_err();
+        assert_eq!(sqlstate(&refused), Some("42501"));
+        drop(tx);
+        let mut tx = intake::scanner_tx(&mut scanner, sc, Some(owner));
         assert_eq!(lease_sql(&mut tx, staged[0]).expect("first job"), 1);
         tx.commit().expect("commit");
     }
-    let mut holder = intake::request_tx(&mut first, sc, Some(owner));
+    let mut holder = intake::scanner_tx(&mut first_scanner, sc, Some(owner));
     assert_eq!(lease_sql(&mut holder, staged[1]).expect("second job"), 1);
     let third = staged[2];
-    let refused =
-        after_the_holder_commits(&world.db, sc, owner, holder, move |tx| lease_sql(tx, third))
-            .unwrap_err();
+    let refused = after_the_holder_commits(&world.db, sc, owner, true, holder, move |tx| {
+        lease_sql(tx, third)
+    })
+    .unwrap_err();
     assert_eq!(sqlstate(&refused), Some("MK429"));
 
     // 2. Thirty-two unfinished uploads per tenant. Thirty-one exist; the first session
@@ -466,7 +513,7 @@ fn two_sessions_cannot_both_take_the_last_job_slot_or_the_last_upload() {
     let mut holder = intake::request_tx(&mut first, sc, Some(owner));
     reserve_sql(&mut holder, file, last.op_id).expect("the last free upload");
     let late_op = late.op_id;
-    let refused = after_the_holder_commits(&world.db, sc, owner, holder, move |tx| {
+    let refused = after_the_holder_commits(&world.db, sc, owner, false, holder, move |tx| {
         reserve_sql(tx, file, late_op)
     })
     .unwrap_err();

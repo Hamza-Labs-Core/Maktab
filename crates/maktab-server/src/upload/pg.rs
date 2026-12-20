@@ -19,9 +19,12 @@
 //!    transaction: the blob row, the quota move, the published state, the derivative
 //!    outbox entry and the audit record commit together.
 //!
-//! Every transaction runs as the verified Drive request role with the Drive preamble
+//! Every transaction runs as a verified service role with the Drive preamble
 //! ([`PgDriveTx`]): `SET LOCAL ROLE`, a pinned `search_path` and parameterized
-//! `maktab.*` settings. Time is the database clock.
+//! `maktab.*` settings. The request steps run as the Drive request role. The lease, the
+//! verdict, a job's rejection and the publication run as the scanner worker's own role
+//! (`maktab_scanner`, [`PgDriveTx::begin_scanner`]), which the request role cannot take.
+//! Time is the database clock.
 
 use crate::drive::blobs::{ByteStream, DriveBlobService, StagedBlob, UploadLease};
 use crate::drive::pg::{map_pg_err, PgDriveTx, VerifiedLogin};
@@ -322,15 +325,26 @@ impl PgIntake<'_> {
 
     /// Run one validation job for `upload`: lease, authenticate, scan, validate, record
     /// the verdict and, when clean, publish. A job whose lease was lost changes nothing.
+    ///
+    /// The lease, the verdict, a rejection and the publication run on `scanner`, the
+    /// scanner worker's own login (`maktab_scanner`): the application role cannot take
+    /// any of those steps. What the job reads (the leased row, whether the uploader may
+    /// still write the item, the workspace epoch) is read on `client`, the application
+    /// login. The publication re-checks that epoch, so nothing read there can go stale.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_one(
         &self,
         client: &mut Client,
         verified: &VerifiedLogin,
+        scanner: &mut Client,
+        scanner_login: &VerifiedLogin,
         scope: DriveScope,
         upload: UploadId,
     ) -> Result<JobResult, DriveError> {
         let job = self.fresh_uuid()?;
-        let Some(leased) = self.lease(client, verified, scope, upload, job)? else {
+        let Some(leased) =
+            self.lease(client, verified, scanner, scanner_login, scope, upload, job)?
+        else {
             return Ok(JobResult::Rejected(UploadReason::Retries));
         };
         let actor = leased.actor;
@@ -347,8 +361,8 @@ impl PgIntake<'_> {
             Ok(plaintext) => plaintext,
             Err(error) if error.code == DriveErrorCode::Conflict => {
                 self.reject(
-                    client,
-                    verified,
+                    scanner,
+                    scanner_login,
                     scope,
                     upload,
                     job,
@@ -367,7 +381,7 @@ impl PgIntake<'_> {
         if leased.state != Intake::Clean {
             let (verdict, reason) = self.validate(scope, leased.engine, plaintext.expose());
             let next = {
-                let mut tx = PgDriveTx::begin_as(client, verified, scope, actor)?;
+                let mut tx = PgDriveTx::begin_scanner(scanner, scanner_login, scope, Some(actor))?;
                 let next: String = tx
                     .raw()
                     .query_one(
@@ -423,8 +437,8 @@ impl PgIntake<'_> {
         {
             tx.rollback()?;
             self.reject(
-                client,
-                verified,
+                scanner,
+                scanner_login,
                 scope,
                 upload,
                 job,
@@ -443,6 +457,8 @@ impl PgIntake<'_> {
             )
             .map_err(map_pg_err)?
             .get(0);
+        tx.commit()?;
+        let mut tx = PgDriveTx::begin_scanner(scanner, scanner_login, scope, Some(actor))?;
         let blob_id: &[u8] = original.blob_id.as_bytes();
         let salt_ref: &[u8] = &salt;
         let storage_mac: &[u8] = original.storage_mac.as_bytes();
@@ -473,8 +489,8 @@ impl PgIntake<'_> {
                 if error.code == DriveErrorCode::RevisionConflict {
                     // Another upload took the version, or the epoch moved under us.
                     self.reject(
-                        client,
-                        verified,
+                        scanner,
+                        scanner_login,
                         scope,
                         upload,
                         job,
@@ -555,16 +571,19 @@ impl PgIntake<'_> {
         judge(engine, bytes.len() as u64, scan, report.as_ref())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lease(
         &self,
         client: &mut Client,
         verified: &VerifiedLogin,
+        scanner: &mut Client,
+        scanner_login: &VerifiedLogin,
         scope: DriveScope,
         upload: UploadId,
         job: Uuid,
     ) -> Result<Option<Leased>, DriveError> {
         // The lease functions do not read the actor; the uploader is read from the row.
-        let mut tx = PgDriveTx::begin(client, verified, scope, true)?;
+        let mut tx = PgDriveTx::begin_scanner(scanner, scanner_login, scope, None)?;
         let attempts: i32 = tx
             .raw()
             .query_one(
@@ -573,11 +592,13 @@ impl PgIntake<'_> {
             )
             .map_err(map_pg_err)?
             .get(0);
+        tx.commit()?;
         if attempts == 0 {
-            // No attempt was left: the upload was rejected in this transaction.
-            tx.commit()?;
+            // No attempt was left: the upload was rejected in that transaction.
             return Ok(None);
         }
+        // The job holds the lease now; the row is read as the application.
+        let mut tx = PgDriveTx::begin(client, verified, scope, true)?;
         let row = tx
             .raw()
             .query_one(
@@ -625,8 +646,8 @@ impl PgIntake<'_> {
     #[allow(clippy::too_many_arguments)]
     fn reject(
         &self,
-        client: &mut Client,
-        verified: &VerifiedLogin,
+        scanner: &mut Client,
+        scanner_login: &VerifiedLogin,
         scope: DriveScope,
         upload: UploadId,
         job: Uuid,
@@ -634,7 +655,9 @@ impl PgIntake<'_> {
         reason: UploadReason,
         verdict: Verdict,
     ) -> Result<(), DriveError> {
-        let mut tx = PgDriveTx::begin_as(client, verified, scope, actor)?;
+        // A rejection by a job is the scanner's step; the uploader's own reject while
+        // receiving is `reject_receiving`.
+        let mut tx = PgDriveTx::begin_scanner(scanner, scanner_login, scope, Some(actor))?;
         tx.raw()
             .execute(
                 "SELECT public.quarantine_reject($1, $2, $3, $4)",
