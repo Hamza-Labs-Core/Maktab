@@ -1264,10 +1264,13 @@ impl CollabEngine for YrsEngine {
 
                 // Apply the ALREADY VERIFIED `prepared_upd` directly to live `self.doc`
                 // so live clocks, blocks, and delete set match the journaled update bit-for-bit.
-                self.doc
+                let applied = self
+                    .doc
                     .transact_mut_with(txn_origin)
-                    .apply_update(prepared_upd)
-                    .map_err(|_| self.poison_on_commit_divergence())?;
+                    .apply_update(prepared_upd);
+                if applied.is_err() {
+                    return Err(self.poison_on_commit_divergence());
+                }
                 self.flush_local_cache_delta();
                 self.claim_counter = self.claim_counter.max(self.tx_shadow.claim_counter);
 
@@ -1335,10 +1338,13 @@ impl CollabEngine for YrsEngine {
                 // Apply the ALREADY VERIFIED `prepared_upd` produced by `undo_shadow.undo_mgr`
                 // directly so live state matches the journaled update bit-for-bit without
                 // re-running Yrs `UndoManager` (whose internal HashMap iteration order is random).
-                self.doc
+                let applied = self
+                    .doc
                     .transact_mut_with(LOCAL_ORIGIN)
-                    .apply_update(prepared_upd)
-                    .map_err(|_| self.poison_on_commit_divergence())?;
+                    .apply_update(prepared_upd);
+                if applied.is_err() {
+                    return Err(self.poison_on_commit_divergence());
+                }
                 self.flush_local_cache_delta();
                 let actual_clock = u64::from(self.doc.transact().state_vector().get(&client_id));
                 if actual_clock != prepared.post_engine_clock {
@@ -1384,10 +1390,13 @@ impl CollabEngine for YrsEngine {
                 // Apply the ALREADY VERIFIED `prepared_upd` produced by `undo_shadow.undo_mgr`
                 // directly so live state matches the journaled update bit-for-bit without
                 // re-running Yrs `UndoManager::redo_blocking` (random HashMap iteration order).
-                self.doc
+                let applied = self
+                    .doc
                     .transact_mut_with(LOCAL_ORIGIN)
-                    .apply_update(prepared_upd)
-                    .map_err(|_| self.poison_on_commit_divergence())?;
+                    .apply_update(prepared_upd);
+                if applied.is_err() {
+                    return Err(self.poison_on_commit_divergence());
+                }
                 self.flush_local_cache_delta();
                 let actual_clock = u64::from(self.doc.transact().state_vector().get(&client_id));
                 if actual_clock != prepared.post_engine_clock {
