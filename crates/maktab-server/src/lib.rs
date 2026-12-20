@@ -54,11 +54,6 @@ pub const DRIVE_BLOB_GRANTS_MIGRATION_SQL: &str =
 pub const SHARE_AUDIT_REGIONS_MIGRATION_SQL: &str =
     include_str!("../migrations/0604_share_audit_regions.sql");
 
-/// Holds that keep account revocations from the revocation ledger in force after a restore
-/// (S06-02 follow-up). EU and US blob regions.
-pub const ACL_REVOCATION_HOLDS_MIGRATION_SQL: &str =
-    include_str!("../migrations/0607_acl_revocation_holds.sql");
-
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
 
@@ -80,10 +75,9 @@ pub struct Migration {
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
 /// (`0501_*` collab when merged) -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
 /// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
-/// `0605_storage` -> `0607_acl_revocation_holds`.
-/// The storage migrations come after `0301_drive_blob_grants`: they change the Drive and
-/// gateway tables. New migrations are appended, never inserted. `0606_*` is reserved for
-/// #18 (`0606_quarantine_audit`); whichever of #18 and this lands second lists both.
+/// `0605_storage`.
+/// The storage migrations come last: they change the Drive and gateway tables, so they
+/// run after `0301_drive_blob_grants`, and new migrations are appended, never inserted.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0401_identity",
@@ -122,10 +116,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0605_storage",
         sql: STORAGE_MIGRATION_SQL,
-    },
-    // Needs `workspaces` (0601) and the `maktab_drive_app` role of `0301_drive_blob_grants`.
-    Migration {
-        id: "0607_acl_revocation_holds",
-        sql: ACL_REVOCATION_HOLDS_MIGRATION_SQL,
     },
 ];

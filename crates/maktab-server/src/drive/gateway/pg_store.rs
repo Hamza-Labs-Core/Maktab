@@ -30,10 +30,10 @@ use crate::db::{
     PIN_DRIVE_SEARCH_PATH_SQL, RESET_ON_RETURN_SQL, RUNTIME_ROLE_POSTURE_SQL,
     SET_DRIVE_APP_ROLE_SQL, SET_DRIVE_PURGE_ROLE_SQL,
 };
-use crate::drive::acl::AclAuthority;
+use crate::drive::acl::{AclAuthority, AclEntryRow, AclRevocation, MemberRow, PathNode, Standing};
 use crate::drive::pg::{verify_runtime_login_role, PgDriveTx, VerifiedLogin};
-use crate::drive::share_blob::{link_of_subject, project_blob_access, HoldSubject};
-use crate::drive::DriveDbRole;
+use crate::drive::share_blob::{link_of_subject, project_blob_access};
+use crate::drive::{DriveDbRole, DriveError, ScopedTx};
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{
     compute_parts_manifest_sha256, derive_staged_part_key as crypto_derive_staged_part_key,
@@ -41,11 +41,14 @@ use maktab_crypto::blob_grant::{
 };
 use maktab_crypto::SecretBytes;
 use maktab_protocol::auth::UnixTime;
-use maktab_protocol::drive::{BlobId, BlobPurpose, DriveErrorCode, DriveScope, ItemId, StorageMac};
+use maktab_protocol::drive::{
+    AccessBoundary, BlobId, BlobPurpose, DriveErrorCode, DriveScope, ItemId, StorageMac,
+};
 use maktab_protocol::drive_gateway::{
     pending_finalize_ttl_secs, BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation,
     ByteInterval, R2CostCounters, RolloutMode, MAX_BLOB_OBJECT_BYTES, MAX_STAGED_PARTS,
 };
+use maktab_protocol::sharing::ShareRole;
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use postgres::{Client, NoTls, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -119,6 +122,9 @@ pub struct PgDriveStore {
     /// Every access row is derived from the Drive ACL and the share links. `None` only in
     /// a standalone store of the gateway's own tests ([`PgDriveStoreBuilder::standalone`]).
     acl: Option<AclProjection>,
+    /// Single-role `NOINHERIT` login bound to `maktab_drive_admin`, for the restore
+    /// reconcile's identity corrections (members, groups and memberships).
+    admin: Option<Mutex<(Client, VerifiedLogin)>>,
     ledger: Arc<dyn RevocationLedgerSink>,
     canary_workspaces: Mutex<HashSet<String>>,
     known_scopes: Mutex<HashSet<(TenantId, WorkspaceId)>>,
@@ -152,6 +158,19 @@ impl PgDriveStoreBuilder {
         let mut gc = Client::connect(gc_dsn, NoTls).map_err(PgGatewayConnectError::Postgres)?;
         verify_service_role_posture(&mut gc, DRIVE_PURGE_SERVICE_ROLE)?;
         self.store.gc_client = Some(Mutex::new(gc));
+        Ok(self)
+    }
+
+    /// Attach a `NOINHERIT` single-role login bound to `maktab_drive_admin`. The restore
+    /// reconcile needs it to remove members, groups and memberships again, or to
+    /// deactivate a member or make one a guest again, on a database restored from before
+    /// that change. Without it such a reconcile fails closed.
+    pub fn with_admin_connection(mut self, admin_dsn: &str) -> Result<Self, PgGatewayConnectError> {
+        let mut admin =
+            Client::connect(admin_dsn, NoTls).map_err(PgGatewayConnectError::Postgres)?;
+        let login = verify_runtime_login_role(&mut admin, DriveDbRole::Admin)
+            .map_err(|_| PgGatewayConnectError::AclLogin)?;
+        self.store.admin = Some(Mutex::new((admin, login)));
         Ok(self)
     }
 
@@ -211,6 +230,7 @@ impl PgDriveStore {
                 client: Mutex::new(client),
                 gc_client: None,
                 acl: None,
+                admin: None,
                 ledger,
                 canary_workspaces: Mutex::new(HashSet::new()),
                 known_scopes: Mutex::new(HashSet::new()),
@@ -391,29 +411,14 @@ impl PgDriveStore {
         Ok(changed > 0)
     }
 
-    /// Apply one revocation ledger entry in a transaction of its own. Lock order as in
-    /// `append_audit_tx`: the link (workspace first), then the access row, then the chain.
+    /// Apply one revocation ledger entry of a store without the Drive ACL (the gateway's
+    /// own tests) in a transaction of its own: revoke the access row at `floor`, the
+    /// highest generation of any entry of the same workspace. Lock order as in
+    /// `append_audit_tx`: the workspace, the access row, then the chain.
     ///
-    /// `floor` is the highest generation of any entry of the same workspace in this
-    /// ledger. Every entry of the workspace raises the ACL epoch to at least that floor
-    /// and revokes at it, so a later entry cannot raise the epoch past an earlier one's
-    /// revocation and lift it.
-    ///
-    /// The restored ACL may still grant what the ledger revoked. The revocation holds
-    /// until the next ACL change in the workspace after the restore: any change, for this
-    /// subject or not, raises the epoch past the revocation, and the ACL decides again.
-    /// - `share:` entries revoke the link and its access row.
-    /// - With the ACL authority wired, `user:`, `member:`, `group:` and `workspace:`
-    ///   entries (written by the Drive permissions service and the identity fence) leave a
-    ///   hold in `drive_access_holds` on the entry's item and below (the nil document: the
-    ///   whole workspace), which the blob projection honors, and revoke the subject's access
-    ///   row on that item.
-    ///
-    /// An entry whose workspace is not in this database (a restore older than the
-    /// workspace) has nothing to undo: it is logged and skipped, so it cannot fail every
-    /// reconcile. An entry that changes nothing, such as one already applied by an
-    /// earlier attempt, writes no audit record, so a retry does not repeat them.
-    fn reconcile_entry(
+    /// An entry that changes nothing, such as one already applied by an earlier attempt,
+    /// writes no audit record, so a retry does not repeat them.
+    fn reconcile_standalone_entry(
         &self,
         entry: &RevocationLedgerEntry,
         floor: u64,
@@ -421,76 +426,43 @@ impl PgDriveStore {
         next_epoch: u64,
         now: UnixTime,
     ) -> Result<(), BlobDenyReason> {
-        if entry.region != self.region {
-            return Err(BlobDenyReason::ResidencyViolation);
-        }
         let scope = RlsScope {
             tenant_id: entry.tenant_id,
             workspace_id: entry.workspace_id,
             region: self.region.home_region(),
         };
-        let link = self.acl.as_ref().and(link_of_subject(&entry.subject_id));
-        let hold = self.acl.as_ref().and(HoldSubject::parse(&entry.subject_id));
         let mut client = self.client();
         let mut tx = begin_drive_tx(&mut client, Some(&scope))?;
-        let mut changed = false;
-        let present = Self::lock_workspace_if_present_tx(&mut tx, &scope)?;
-        let mut revoke_at = i64::try_from(floor.max(entry.min_generation))
+        Self::lock_workspace_if_present_tx(&mut tx, &scope)?;
+        let revoke_at = i64::try_from(floor.max(entry.min_generation))
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
-        if present {
-            let raised = tx
-                .execute(
-                    "UPDATE workspaces SET acl_epoch = $3 \
-                      WHERE tenant_id = $1 AND workspace_id = $2 AND acl_epoch < $3",
-                    &[&scope.tenant_id.0, &scope.workspace_id.0, &revoke_at],
-                )
-                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
-            changed |= raised > 0;
-            let epoch: i64 = tx
-                .query_one(
-                    "SELECT acl_epoch FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
-                    &[&scope.tenant_id.0, &scope.workspace_id.0],
-                )
-                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
-                .get(0);
-            revoke_at = revoke_at.max(epoch);
-        } else if link.is_some() || hold.is_some() {
-            tracing::warn!(
-                name: "drive.blob_reconcile_missing_workspace",
-                region = self.region.as_str(),
-                tenant_id = %entry.tenant_id.0,
-                workspace_id = %entry.workspace_id.0,
-                "revocation ledger names a workspace this database does not have; nothing to undo"
-            );
+        let changed = Self::revoke_row_tx(&mut tx, entry, revoke_at)?;
+        if changed {
+            Self::append_audit_tx(
+                &mut tx,
+                &AuditRecord {
+                    scope: &scope,
+                    doc_id: entry.doc_id,
+                    actor_id,
+                    event: "drive.epoch_reconcile",
+                    generation: entry.min_generation,
+                    epoch: next_epoch,
+                    now,
+                },
+            )?;
         }
-        if present {
-            if let Some(link) = link {
-                changed |= Self::revoke_link_tx(&mut tx, &scope, link, now)?;
-            }
-            if let Some(hold) = hold {
-                let held = tx
-                    .execute(
-                        "INSERT INTO drive_access_holds \
-                           (tenant_id, workspace_id, subject_kind, subject_id, root_item, held_epoch) \
-                         VALUES ($1, $2, $3, $4, $5, $6) \
-                         ON CONFLICT (tenant_id, workspace_id, subject_kind, subject_id, root_item) \
-                         DO UPDATE SET held_epoch = EXCLUDED.held_epoch, updated_at = now() \
-                          WHERE drive_access_holds.held_epoch < EXCLUDED.held_epoch",
-                        &[
-                            &scope.tenant_id.0,
-                            &scope.workspace_id.0,
-                            &hold.kind(),
-                            &hold.id(),
-                            &entry.doc_id.0,
-                            &revoke_at,
-                        ],
-                    )
-                    .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
-                changed |= held > 0;
-            }
-        }
-        // A live row, or one already revoked at a lower generation (raised to `revoke_at`
-        // so the projection cannot lift it at the current epoch), is a change.
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)
+    }
+
+    /// Revoke the access row an entry names at `revoke_at`. A live row, or one already
+    /// revoked at a lower generation (raised so the projection cannot lift it at the
+    /// current epoch), is a change.
+    fn revoke_row_tx(
+        tx: &mut Transaction<'_>,
+        entry: &RevocationLedgerEntry,
+        revoke_at: i64,
+    ) -> Result<bool, BlobDenyReason> {
         let revoked = tx
             .execute(
                 "UPDATE drive_access_grants \
@@ -506,26 +478,182 @@ impl PgDriveStore {
                 ],
             )
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
-        changed |= revoked > 0;
-        if !changed {
-            return tx
-                .commit()
-                .map_err(|_| BlobDenyReason::AuthorityUnavailable);
+        Ok(revoked > 0)
+    }
+
+    /// Reconcile the ledger entries of one workspace against the Drive ACL: make every
+    /// revocation again that the restored database does not have, so the restored state
+    /// itself is right and no later, unrelated change can bring access back.
+    ///
+    /// An entry is applied when the restored workspace ACL epoch is older than its
+    /// generation, the epoch the revocation raised; a restore from after it already has
+    /// it. Entries are applied in the order they were made.
+    ///
+    /// 1. Identity entries (a member, group or membership removed, a member deactivated
+    ///    or made a guest) run first, through the `maktab_drive_admin` connection, in one
+    ///    transaction that changes no epoch: a retry after a later failure still sees the
+    ///    restored epoch and applies them again, which changes nothing the second time.
+    /// 2. One `maktab_drive_app` transaction then removes or lowers ACL entries, restricts
+    ///    boundaries, gives transferred items back to their new owner and revokes links:
+    ///    every `share:` link revoked or blob-side revoked, and every link narrowed or
+    ///    rotated after the restored epoch. It raises the workspace epoch to the highest
+    ///    generation of the workspace's entries, revokes the named access rows at that
+    ///    epoch and writes one `drive.epoch_reconcile` record per entry that changed
+    ///    something, last (lock order of `append_audit_tx`).
+    ///
+    /// A workspace the restored database does not have has nothing to undo: it is logged
+    /// and skipped.
+    fn reconcile_workspace(
+        &self,
+        acl: &AclProjection,
+        entries: &[&RevocationLedgerEntry],
+        actor_id: ActorId,
+        next_epoch: u64,
+        now: UnixTime,
+    ) -> Result<(), BlobDenyReason> {
+        let Some(first) = entries.first() else {
+            return Ok(());
+        };
+        let scope = RlsScope {
+            tenant_id: first.tenant_id,
+            workspace_id: first.workspace_id,
+            region: self.region.home_region(),
+        };
+        let drive_scope = DriveScope {
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            region: scope.region,
+        };
+        let floor = entries
+            .iter()
+            .map(|entry| entry.min_generation)
+            .max()
+            .unwrap_or(0);
+        let floor = i64::try_from(floor).map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        let unavailable = |_| BlobDenyReason::AuthorityUnavailable;
+        let missing = || {
+            tracing::warn!(
+                name: "drive.blob_reconcile_missing_workspace",
+                region = self.region.as_str(),
+                tenant_id = %scope.tenant_id.0,
+                workspace_id = %scope.workspace_id.0,
+                "revocation ledger names a workspace this database does not have; nothing to undo"
+            );
+        };
+        let mut changed = vec![false; entries.len()];
+
+        if entries
+            .iter()
+            .any(|entry| entry.acl.is_some_and(AclRevocation::is_identity))
+        {
+            let admin = self
+                .admin
+                .as_ref()
+                .ok_or(BlobDenyReason::AuthorityUnavailable)?;
+            let mut guard = admin.lock().unwrap_or_else(|p| p.into_inner());
+            let (client, login) = &mut *guard;
+            let mut tx = match PgDriveTx::begin(client, login, drive_scope, true) {
+                Ok(tx) => tx,
+                Err(err) if err.code == DriveErrorCode::NotFound => {
+                    missing();
+                    return Ok(());
+                }
+                Err(_) => return Err(BlobDenyReason::AuthorityUnavailable),
+            };
+            let restored = {
+                let mut scoped = tx.scoped();
+                scoped
+                    .backend()
+                    .lock_workspace(drive_scope)
+                    .map_err(unavailable)?
+                    .acl_epoch
+                    .0
+            };
+            for (index, entry) in entries.iter().enumerate() {
+                let Some(revocation) = entry.acl.filter(|acl| acl.is_identity()) else {
+                    continue;
+                };
+                if !is_newer(entry, restored) {
+                    continue;
+                }
+                changed[index] |=
+                    redo_identity(&mut tx.scoped(), revocation).map_err(unavailable)?;
+            }
+            tx.commit().map_err(unavailable)?;
         }
-        Self::append_audit_tx(
-            &mut tx,
-            &AuditRecord {
-                scope: &scope,
-                doc_id: entry.doc_id,
-                actor_id,
-                event: "drive.epoch_reconcile",
-                generation: entry.min_generation,
-                epoch: next_epoch,
-                now,
-            },
-        )?;
-        tx.commit()
-            .map_err(|_| BlobDenyReason::AuthorityUnavailable)
+
+        let mut client = self.client();
+        let mut tx =
+            PgDriveTx::begin(&mut client, &acl.login, drive_scope, false).map_err(unavailable)?;
+        if !Self::lock_workspace_if_present_tx(tx.raw(), &scope)? {
+            missing();
+            return tx.commit().map_err(unavailable);
+        }
+        let restored: i64 = tx
+            .raw()
+            .query_one(
+                "SELECT acl_epoch FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+            .get(0);
+        for (index, entry) in entries.iter().enumerate() {
+            let newer = is_newer(entry, restored);
+            if let Some(revocation) = entry.acl.filter(|acl| !acl.is_identity()) {
+                if newer {
+                    changed[index] |=
+                        redo_acl(&mut tx.scoped(), revocation).map_err(unavailable)?;
+                }
+            }
+            let link = match entry.acl {
+                Some(AclRevocation::LinkRevoked { link, .. }) => Some(link.0),
+                Some(AclRevocation::LinkChanged { link, .. }) if newer => Some(link.0),
+                Some(_) => None,
+                None => link_of_subject(&entry.subject_id),
+            };
+            if let Some(link) = link {
+                changed[index] |= Self::revoke_link_tx(tx.raw(), &scope, link, now)?;
+            }
+        }
+        let raised = tx
+            .raw()
+            .execute(
+                "UPDATE workspaces SET acl_epoch = $3 \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND acl_epoch < $3",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &floor],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        changed[0] |= raised > 0;
+        let epoch: i64 = tx
+            .raw()
+            .query_one(
+                "SELECT acl_epoch FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+            .get(0);
+        for (index, entry) in entries.iter().enumerate() {
+            changed[index] |= Self::revoke_row_tx(tx.raw(), entry, epoch)?;
+        }
+        // Last: the chain's advisory lock comes after every row lock.
+        for (index, entry) in entries.iter().enumerate() {
+            if !changed[index] {
+                continue;
+            }
+            Self::append_audit_tx(
+                tx.raw(),
+                &AuditRecord {
+                    scope: &scope,
+                    doc_id: entry.doc_id,
+                    actor_id,
+                    event: "drive.epoch_reconcile",
+                    generation: entry.min_generation,
+                    epoch: next_epoch,
+                    now,
+                },
+            )?;
+        }
+        tx.commit().map_err(unavailable)
     }
 
     fn client(&self) -> MutexGuard<'_, Client> {
@@ -1851,6 +1979,7 @@ impl DriveStore for PgDriveStore {
             subject_id: subject_id.to_owned(),
             min_generation: next_gen,
             revoked_at: now,
+            acl: None,
         })?;
 
         let next_gen_i64 = next_gen as i64;
@@ -1912,35 +2041,54 @@ impl DriveStore for PgDriveStore {
             row.get::<_, i64>(0) as u64
         };
 
-        // Each entry is its own transaction, in a fixed order. A transaction ends with
-        // its audit record, so no entry ever holds the tenant's audit lock while it takes
-        // the row locks of the next (see `append_audit_tx`). One that fails is rolled
-        // back alone and the others are still applied.
+        // Each workspace is reconciled on its own (one transaction with the Drive ACL,
+        // one per entry without it), in order of tenant and workspace. A transaction ends
+        // with its audit records, so none holds the tenant's audit lock while it takes
+        // the row locks of the next workspace (see `append_audit_tx`). A workspace that
+        // fails is rolled back alone and the others are still applied. Within a
+        // workspace the entries keep the order they were made in: by generation, then by
+        // their place in the ledger (a stable sort).
         let mut entries: Vec<&RevocationLedgerEntry> = ledger.iter().collect();
         entries.sort_by(|a, b| {
             a.tenant_id
                 .0
                 .cmp(&b.tenant_id.0)
                 .then_with(|| a.workspace_id.0.cmp(&b.workspace_id.0))
-                .then_with(|| a.doc_id.0.cmp(&b.doc_id.0))
-                .then_with(|| a.subject_id.cmp(&b.subject_id))
+                .then_with(|| a.min_generation.cmp(&b.min_generation))
         });
-        let mut floors: HashMap<(TenantId, WorkspaceId), u64> = HashMap::new();
-        for entry in &entries {
-            let floor = floors
-                .entry((entry.tenant_id, entry.workspace_id))
-                .or_default();
-            *floor = (*floor).max(entry.min_generation);
-        }
         let mut first_failure = None;
-        for entry in entries {
-            let floor = floors
-                .get(&(entry.tenant_id, entry.workspace_id))
+        let mut start = 0;
+        while start < entries.len() {
+            let key = (entries[start].tenant_id, entries[start].workspace_id);
+            let end = entries[start..]
+                .iter()
+                .position(|entry| (entry.tenant_id, entry.workspace_id) != key)
+                .map_or(entries.len(), |offset| start + offset);
+            // An entry of another region cannot be applied here; the others still are.
+            let (here, elsewhere): (Vec<&RevocationLedgerEntry>, Vec<_>) = entries[start..end]
+                .iter()
                 .copied()
-                .unwrap_or(entry.min_generation);
-            if let Err(reason) = self.reconcile_entry(entry, floor, actor_id, next_epoch, now) {
+                .partition(|entry| entry.region == self.region);
+            if !elsewhere.is_empty() {
+                first_failure.get_or_insert(BlobDenyReason::ResidencyViolation);
+            }
+            let result = match self.acl.as_ref() {
+                Some(acl) => self.reconcile_workspace(acl, &here, actor_id, next_epoch, now),
+                None => {
+                    let floor = here
+                        .iter()
+                        .map(|entry| entry.min_generation)
+                        .max()
+                        .unwrap_or(0);
+                    here.iter().try_for_each(|entry| {
+                        self.reconcile_standalone_entry(entry, floor, actor_id, next_epoch, now)
+                    })
+                }
+            };
+            if let Err(reason) = result {
                 first_failure.get_or_insert(reason);
             }
+            start = end;
         }
         // The entries that could be applied are. The caller still learns that the ledger
         // is not fully reconciled, and keeps the gateway closed until a retry succeeds.
@@ -2231,5 +2379,131 @@ fn parse_home_region(s: &str) -> Result<HomeRegion, BlobDenyReason> {
         "us" => Ok(HomeRegion::Us),
         "ae" => Ok(HomeRegion::Ae),
         _ => Err(BlobDenyReason::ResidencyViolation),
+    }
+}
+
+/// Whether a ledger entry is newer than the restored workspace ACL `epoch`, so the
+/// restored database does not have its change yet.
+fn is_newer(entry: &RevocationLedgerEntry, epoch: i64) -> bool {
+    u64::try_from(epoch).map_or(true, |epoch| entry.min_generation > epoch)
+}
+
+/// Make an identity revocation again on the restored projection
+/// (`maktab_drive_admin`). Returns whether anything changed.
+fn redo_identity(tx: &mut ScopedTx<'_>, revocation: AclRevocation) -> Result<bool, DriveError> {
+    let scope = tx.scope();
+    let backend = tx.backend();
+    Ok(match revocation {
+        AclRevocation::GroupRemoved { group } => backend.acl_remove_group(scope, group)?,
+        AclRevocation::GroupMemberRemoved { group, member } => {
+            backend.acl_remove_group_member(scope, group, member)?
+        }
+        AclRevocation::MemberRemoved { member } => backend.acl_remove_member(scope, member)?,
+        AclRevocation::MemberDeactivated { member } => match backend.acl_member(scope, member)? {
+            Some(row) if row.active => {
+                let row = MemberRow {
+                    active: false,
+                    ..row
+                };
+                backend.acl_put_member(scope, member, &row)?;
+                true
+            }
+            _ => false,
+        },
+        AclRevocation::MemberToGuest { member } => match backend.acl_member(scope, member)? {
+            Some(row) if row.standing == Standing::Member => {
+                let row = MemberRow {
+                    standing: Standing::Guest,
+                    ..row
+                };
+                backend.acl_put_member(scope, member, &row)?;
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// The closure path of an item, or nothing for an item the restored database does not
+/// have.
+fn path_of(tx: &mut ScopedTx<'_>, item_id: ItemId) -> Result<Vec<PathNode>, DriveError> {
+    let scope = tx.scope();
+    match tx.backend().acl_path(scope, item_id) {
+        Ok(path) => Ok(path),
+        Err(err) if err.code == DriveErrorCode::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Make an ACL, boundary or ownership revocation again on the restored state
+/// (`maktab_drive_app`). Returns whether anything changed. Links are revoked by the
+/// caller.
+fn redo_acl(tx: &mut ScopedTx<'_>, revocation: AclRevocation) -> Result<bool, DriveError> {
+    let scope = tx.scope();
+    match revocation {
+        AclRevocation::Grant {
+            item_id,
+            subject,
+            kept,
+        } => {
+            if path_of(tx, item_id)?.is_empty() {
+                return Ok(false);
+            }
+            let Some(current) = tx
+                .backend()
+                .acl_path_entries(scope, item_id)?
+                .into_iter()
+                .find(|entry| entry.item_id == item_id && entry.subject == subject)
+            else {
+                return Ok(false);
+            };
+            let (role, signer) = match kept {
+                None => (ShareRole::None, false),
+                Some((role, signer)) => (
+                    if role < current.role {
+                        role
+                    } else {
+                        current.role
+                    },
+                    current.signer && signer,
+                ),
+            };
+            if (role, signer) == (current.role, current.signer) {
+                return Ok(false);
+            }
+            if role == ShareRole::None && !signer {
+                return tx.backend().acl_delete_entry(scope, item_id, subject);
+            }
+            tx.backend().acl_upsert_entry(
+                scope,
+                &AclEntryRow {
+                    item_id,
+                    subject,
+                    role,
+                    signer,
+                },
+                false,
+            )?;
+            Ok(true)
+        }
+        AclRevocation::Restricted { item_id } => match path_of(tx, item_id)?.first() {
+            Some(node) if node.boundary != AccessBoundary::Restricted => {
+                tx.backend()
+                    .acl_set_boundary(scope, item_id, AccessBoundary::Restricted)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        },
+        AclRevocation::OwnerTransferred { item_id, from, to } => {
+            match path_of(tx, item_id)?.first() {
+                Some(node) if node.owner_id == from => {
+                    tx.backend().acl_set_owner(scope, item_id, to)?;
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        }
+        _ => Ok(false),
     }
 }

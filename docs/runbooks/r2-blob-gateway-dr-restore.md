@@ -11,15 +11,20 @@ To prevent revocation rollback:
 
 1. Every revocation call (`DriveStore::revoke_subject`) appends an immutable `RevocationLedgerEntry` (`tenant_id`, `workspace_id`, `doc_id`, `subject_id`, `min_generation`, `revoked_at`) to a **separate, in-region, append-only object-locked (WORM) store** (`RevocationLedgerSink` / `ObjectLockedLedgerSink`) BEFORE the revoke API returns success.
 2. The WORM store is never restored or truncated during a PostgreSQL DR recovery and stays strictly inside the same regional boundary (`eu` or `us`).
-3. With the Drive ACL wired (`PgDriveStoreBuilder::with_acl_authority`), account access is never revoked on the blob side. The sharing side appends the entry instead, in the transaction of the change, before it commits (`AclAuthority::with_revocation_ledger`):
-   - `user:<actor>` on an item: a direct grant removed or lowered below read (signer only).
-   - `group:<group>` on an item: a group's grant removed. On the nil document: the group removed.
-   - `workspace:<workspace>` on an item: the item made restricted, cutting what was inherited through it.
+3. With the Drive ACL wired (`PgDriveStoreBuilder::with_acl_authority`), account access is never revoked on the blob side. The sharing side appends the entry instead, in the transaction of the change, before it commits (`AclAuthority::with_revocation_ledger`). Each entry names the change itself (`RevocationLedgerEntry::acl`), so the reconcile can make it again:
+   - `user:<actor>` on an item: a direct grant removed, or lowered (Editor to Viewer, or read to signer only). The entry keeps the role and signer flag that were left.
+   - `group:<group>` on an item: a group's grant removed or lowered. On the nil document: the group removed.
+   - `workspace:<workspace>` on an item: a workspace-wide grant removed or lowered, or the item made restricted.
+   - `user:<actor>` on an item: ownership transferred away from that account (to the new owner).
    - `user:<actor>` on the nil document: the account removed from a group, or turned from member into guest.
    - `member:<actor>` on the nil document: the account removed from the workspace or deactivated.
-   - `share:<link>` on the linked item: the link revoked.
+   - `share:<link>` on the linked item: the link revoked, its secret rotated, or narrowed (passcode set, narrower audience, lower role, earlier expiry, one-time code or tiles-only turned on). A change that only widens a link writes nothing.
 
    `min_generation` is the workspace ACL epoch the change raised. A failed append fails the change.
+
+   The append stays inside the workspace lock. The reconcile decides whether a restored database already has a change by comparing `min_generation` with the restored workspace epoch, so the entry must carry the epoch the change took under that lock. Appending after the commit would leave a window in which the change is committed but has no entry: a restore in that window would bring the access back.
+
+   **Phantom entries fail closed.** If the append succeeds and the transaction then fails to commit, the ledger names a change the database never made. After a restore the reconcile makes it anyway: the account loses that access, and an owner grants it again. That is the safe direction, and it is rare (a commit failure right after a successful append).
 
 ## Mandatory Restore Sequence (Before Re-Opening Traffic)
 
@@ -31,10 +36,20 @@ To prevent revocation rollback:
    - Replay every entry into PostgreSQL via `DriveStore::reconcile_revocation_ledger_and_rotate_epoch`:
      - Marks `(tenant_id, workspace_id, doc_id, subject_id)` revoked with `generation = GREATEST(generation, entry.min_generation)` (and inserts a tombstoned `drive_access_grants` row if the snapshot predates the grant).
      - Monotonically increments `drive_grant_epochs.epoch` (enforced by the `drive_enforce_monotonic_epoch` SQL trigger).
-   - For each workspace named in the ledger, raises `workspaces.acl_epoch` to the highest `min_generation` of that workspace's entries, and revokes at that epoch. A `share:` entry revokes its link again. Every account entry (`user:`, `member:`, `group:`, `workspace:`) writes a hold in `drive_access_holds` (migration `0607_acl_revocation_holds`) on the entry's item and below, or on the whole workspace for the nil document. The blob projection refuses the accounts a hold covers while the workspace epoch is at most the hold's epoch. Holds keep what an account owns, except a `member:` hold.
-   - A revocation holds until **any** ACL change in that workspace after the restore, for the same account or not. The change raises the epoch past the hold, and from then on the restored ACL decides again. If the restored ACL still grants what the ledger revoked, repeat the revocation through the permissions service once the region is open; the ledger keeps both entries.
+   - Corrects the restored ACL itself, per workspace, for every entry whose `min_generation` is newer than the restored workspace epoch (an older entry is already in the backup, and a grant made after it must stand):
+     - grants: deletes the entry, or lowers it to the role and signer flag the ledger kept;
+     - restricted items: restricts the item again;
+     - ownership: gives the item back to the new owner, if the restored owner is still the former one;
+     - identity: removes the member or the group or the group membership, deactivates the member, or turns them into a guest. These run through an admin connection (`PgDriveStoreBuilder::with_admin_connection`, the `maktab_drive_admin` login). Without it the reconcile cannot correct identity changes.
+     - links: revokes the link again (a revoked, rotated or narrowed link is revoked; its owner makes a new one).
+   - Then raises `workspaces.acl_epoch` to the highest `min_generation` of that workspace's entries, revokes the ledgered access rows at that epoch, and writes one `drive.epoch_reconcile` audit record per change, all in one transaction. A retry finds nothing to change and writes nothing.
+   - From then on the corrected ACL decides, as before the restore: a later ACL change in the workspace does not bring a revoked account back. Only granting the same access again does.
    - A workspace the restored database does not have is logged as `drive.blob_reconcile_missing_workspace` and skipped.
-   - **A grant made between the restore and the reconcile is swallowed until the next ACL edit.** It raises the epoch, but the reconcile then raises it again to the ledger's floor and holds the ledgered accounts at that epoch, so the grant gives a held account nothing until someone changes the ACL again. This fails closed. Keep the region in `deny_first` until the reconcile finishes, and make no sharing changes in between. If one was made, make any ACL change in the workspace after the reconcile (for example, save the same grant again) to have the ACL decide again.
+   - **Make no sharing changes between the restore and the reconcile.** The reconcile reads the workspace epoch as the restored state. A change made in between raises that epoch, with two effects:
+     - A ledgered revocation at or below the raised epoch looks like it is already in the backup, so the reconcile skips its ACL correction and only revokes the access row. The restored ACL then still grants that access, and the next ACL change in the workspace re-opens it. **This fails open.**
+     - A grant made in between can be undone by a newer ledgered revocation for the same account. This fails closed; make the grant again after the reconcile.
+
+     Keep the region's Drive sharing API closed (not only the blob Worker in `deny_first`) from the restore until the reconcile finishes. If a sharing change was made anyway, list the ledger entries whose `min_generation` lies between the restored epoch (from the backup) and the epoch at reconcile time, and make each of them again through the permissions service.
 4. **Update the regional Worker's `MIN_GRANT_EPOCH` binding** to the new epoch returned by step 3.
    - Note: `MIN_GRANT_EPOCH` is validated strictly as a positive base-10 integer; any malformed value fails closed with HTTP `503`.
 5. **Rotate signing keys if compromise is suspected** (`GRANT_VERIFY_KEYS_JSON` + regional signer key), keeping `ROLLOUT_MODE = "deny_first"` until verification succeeds.

@@ -19,9 +19,12 @@ use maktab_protocol::drive_gateway::{
     BlobRegion, BlobRepresentation, ByteInterval, RolloutMode, CHANNEL_AUTH_HEADER,
     INTERNAL_AUTHORIZE_PATH,
 };
-use maktab_protocol::sharing::{LinkAudience, LinkId, ShareRole};
+use maktab_protocol::sharing::{
+    LinkAudience, LinkId, PatchLinkRequest, PutPermissionRequest, ShareRole,
+};
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, RequestId};
 use maktab_server::clock::Clock;
+use maktab_server::drive::acl::{AclRevocation, MemberRow, Standing};
 use maktab_server::drive::acl::{AclSubject, Actor, Denied, IdentityFence};
 use maktab_server::drive::gateway::authorize_blob::BlobAuthorizer;
 use maktab_server::drive::gateway::grants::{
@@ -66,6 +69,8 @@ impl BlobSide {
                 w.ledger.clone(),
             )
             .expect("blob store")
+            .with_admin_connection(w.db.admin_role_url())
+            .expect("admin connection")
             .with_acl_authority(w.authority.clone())
             .expect("acl authority"),
         );
@@ -769,6 +774,12 @@ fn a_ledger_entry_that_cannot_be_applied_does_not_stop_the_others() {
         subject_id: user_subject(editor.actor_id),
         min_generation: 1000,
         revoked_at: w.clock.now(),
+        // The owner took the editor's grant away, at an epoch this database never saw.
+        acl: Some(AclRevocation::Grant {
+            item_id: file,
+            subject: AclSubject::User(editor.actor_id),
+            kept: None,
+        }),
     };
 
     // An entry of another region cannot be applied here. The entry of this region is
@@ -808,9 +819,8 @@ fn a_ledger_entry_that_cannot_be_applied_does_not_stop_the_others() {
         1
     );
 
-    // The restored ACL still names the editor, but the revocation holds: asking for a
-    // grant projects the ACL again, the hold the entry left refuses it, and the editor
-    // gets no access at all.
+    // The reconcile took the editor's grant out of the restored ACL: asking for a grant
+    // projects the ACL again and finds no access at all.
     assert_eq!(
         blob.issue(&blob.account(&editor), &native).err(),
         Some(BlobDenyReason::AccessDenied)
@@ -821,6 +831,7 @@ fn a_ledger_entry_that_cannot_be_applied_does_not_stop_the_others() {
     let lost = RevocationLedgerEntry {
         workspace_id: maktab_protocol::WorkspaceId(w.fresh()),
         subject_id: link_subject(LinkId(w.fresh())),
+        acl: None,
         ..entry(BlobRegion::Eu)
     };
     let lost_account = RevocationLedgerEntry {
@@ -846,10 +857,20 @@ fn a_ledger_entry_that_cannot_be_applied_does_not_stop_the_others() {
         blob.issue(&blob.account(&editor), &native).err(),
         Some(BlobDenyReason::AccessDenied)
     );
-    // The revocation holds until any ACL change in the workspace, for this subject or
-    // not: the change raises the epoch past it, and the restored ACL decides again. Here
-    // it still names the editor.
+    // The revocation holds whatever else changes in the workspace afterwards: the ACL
+    // itself was corrected, so an unrelated change decides the same way.
     w.add_member(0x0DD5);
+    assert_eq!(
+        blob.issue(&blob.account(&editor), &native).err(),
+        Some(BlobDenyReason::AccessDenied)
+    );
+    // Only granting the editor again brings access back.
+    w.grant(
+        file,
+        AclSubject::User(editor.actor_id),
+        ShareRole::Editor,
+        false,
+    );
     assert!(blob.issue(&blob.account(&editor), &native).is_ok());
 }
 
@@ -891,6 +912,7 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
             subject_id: link_subject(link),
             min_generation: 1,
             revoked_at: w.clock.now(),
+            acl: None,
         }
     };
     let ledger = [
@@ -994,28 +1016,59 @@ fn restore(w: &World) {
     tx.batch_execute("SET LOCAL session_replication_role = replica")
         .expect("restore without triggers");
     for table in RESTORED_TABLES {
+        // A generated column is computed again, never restored.
+        let columns: String = tx
+            .query_one(
+                "SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) \
+                 FROM pg_attribute \
+                 WHERE attrelid = $1::text::regclass AND attnum > 0 \
+                   AND NOT attisdropped AND attgenerated = ''",
+                &[&table],
+            )
+            .expect("the table's columns")
+            .get(0);
         tx.batch_execute(&format!(
-            "DELETE FROM {table}; INSERT INTO {table} SELECT * FROM backup_{table}"
+            "DELETE FROM {table}; \
+             INSERT INTO {table} ({columns}) SELECT {columns} FROM backup_{table}"
         ))
         .expect("restore a table");
     }
     tx.commit().expect("restore");
 }
 
-/// One account revocation made through the Drive permissions service or the identity
+fn reconcile(w: &World, blob: &BlobSide) {
+    blob.authorizer
+        .reconcile_after_restore(&w.ledger.read_all().expect("ledger"), w.owner.actor_id)
+        .expect("reconcile");
+}
+
+/// An unrelated sharing change: the owner shares another file with another colleague.
+fn share_something_else(w: &World, id: u128) {
+    let other = w.file(w.root, "غير.docx");
+    let colleague = w.add_member(id);
+    w.grant(
+        other,
+        AclSubject::User(colleague.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+}
+
+/// One access revocation made through the Drive permissions service or the identity
 /// fence, checked across a restore from a backup taken before it:
 ///
 /// 1. the revocation appends one ledger entry, for `ledger_subject`, in its transaction;
 /// 2. the restored database grants the account again (the gap this closes);
-/// 3. the reconcile reads the ledger and the account is refused again, while the owner
-///    still reads;
-/// 4. the hold lasts until the ACL changes after the restore; then the restored ACL
-///    decides again.
+/// 3. the reconcile corrects the restored database from the ledger: the account is
+///    refused, through the blob gateway and the Drive API alike, while the owner reads;
+/// 4. an unrelated change afterwards does not bring the access back;
+/// 5. only granting the same account again (`regrant`) does.
 fn revocation_survives_a_restore(
     suffix: &str,
     grant: impl FnOnce(&World, ItemId) -> Actor,
     revoke: impl FnOnce(&World, &Actor, ItemId),
     ledger_subject: impl FnOnce(&World, &Actor) -> String,
+    regrant: impl FnOnce(&World, &Actor, ItemId),
     revoked_on_folder: bool,
 ) {
     let Some(w) = World::new(suffix) else {
@@ -1042,6 +1095,7 @@ fn revocation_survives_a_restore(
     assert_eq!(ledger.len(), before + 1, "one ledger entry per revocation");
     let entry = ledger.last().expect("the new entry");
     assert_eq!(entry.subject_id, ledger_subject(&w, &who));
+    assert!(entry.acl.is_some(), "the entry names the change");
     assert_eq!(entry.region, BlobRegion::Eu);
     assert_eq!(
         (entry.tenant_id, entry.workspace_id),
@@ -1070,35 +1124,47 @@ fn revocation_survives_a_restore(
         "the restored ACL grants what was revoked"
     );
 
-    // The reconcile reads the ledger: the account is refused again, the owner is not.
-    blob.authorizer
-        .reconcile_after_restore(&w.ledger.read_all().expect("ledger"), w.owner.actor_id)
-        .expect("reconcile");
+    // The reconcile corrects the restored database: refused again, everywhere.
+    reconcile(&w, &blob);
     assert!(
         blob.issue(&blob.account(&who), &tile).is_err(),
-        "the revocation holds after the restore"
+        "the revocation is back after the restore"
     );
+    assert_eq!(w.role_of(&who, folder), None, "the Drive API agrees");
     assert!(blob.issue(&blob.account(&w.owner), &native).is_ok());
     let chain = blob
         .store
         .tenant_audit_log(w.sc.tenant_id)
         .expect("audit chain");
     assert!(verify_audit_chain(&chain));
-    assert!(chain
-        .iter()
-        .any(|entry| entry.event == "drive.epoch_reconcile"));
-    // A retry changes nothing and still refuses.
-    blob.authorizer
-        .reconcile_after_restore(&w.ledger.read_all().expect("ledger"), w.owner.actor_id)
-        .expect("reconcile again");
+    let records = |blob: &BlobSide| {
+        blob.store
+            .tenant_audit_log(w.sc.tenant_id)
+            .expect("audit chain")
+            .iter()
+            .filter(|entry| entry.event == "drive.epoch_reconcile")
+            .count()
+    };
+    let reconciled = records(&blob);
+    assert!(reconciled > 0);
+    // A retry changes nothing, writes no record and still refuses.
+    reconcile(&w, &blob);
+    assert_eq!(records(&blob), reconciled);
     assert!(blob.issue(&blob.account(&who), &tile).is_err());
 
-    // Any ACL change in the workspace after the restore lifts the hold, and the restored
-    // ACL decides again.
-    w.add_member(0xC4A9);
+    // An unrelated change in the workspace does not bring the access back.
+    share_something_else(&w, 0xC4A9);
+    assert!(
+        blob.issue(&blob.account(&who), &tile).is_err(),
+        "an unrelated change re-opened the revoked account"
+    );
+    assert_eq!(w.role_of(&who, folder), None);
+
+    // Granting the same account again does.
+    regrant(&w, &who, folder);
     assert!(
         blob.issue(&blob.account(&who), &tile).is_ok(),
-        "an ACL change after the restore decides again"
+        "the account reads once granted again"
     );
 }
 
@@ -1111,6 +1177,34 @@ fn viewer_on(w: &World, item: ItemId, id: u128) -> Actor {
         false,
     );
     who
+}
+
+fn regrant_viewer(w: &World, who: &Actor, folder: ItemId) {
+    w.grant(
+        folder,
+        AclSubject::User(who.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+}
+
+fn member_again(w: &World, who: &Actor) {
+    w.admin(|tx| {
+        IdentityFence::put_member(
+            tx,
+            &w.authority,
+            who.actor_id,
+            MemberRow {
+                standing: Standing::Member,
+                active: true,
+                expires_at: None,
+            },
+        )
+    });
+}
+
+fn group(id: u128) -> maktab_protocol::sharing::GroupId {
+    maktab_protocol::sharing::GroupId(Uuid::from_u128(id))
 }
 
 #[test]
@@ -1126,6 +1220,7 @@ fn a_removed_direct_grant_stays_revoked_after_a_restore() {
             .expect("remove the grant");
         },
         |_, who| user_subject(who.actor_id),
+        regrant_viewer,
         true,
     );
 }
@@ -1145,6 +1240,7 @@ fn a_grant_lowered_below_read_stays_revoked_after_a_restore() {
             );
         },
         |_, who| user_subject(who.actor_id),
+        regrant_viewer,
         true,
     );
 }
@@ -1160,14 +1256,26 @@ fn a_removed_group_grant_stays_revoked_after_a_restore() {
             who
         },
         |w, _, folder| {
-            let group = maktab_protocol::sharing::GroupId(Uuid::from_u128(0x6A6A));
             w.try_app(|tx| {
-                w.perms
-                    .delete(tx, &w.owner, w.op(), folder, AclSubject::Group(group))
+                w.perms.delete(
+                    tx,
+                    &w.owner,
+                    w.op(),
+                    folder,
+                    AclSubject::Group(group(0x6A6A)),
+                )
             })
             .expect("remove the group's grant");
         },
         |_, _| format!("group:{}", Uuid::from_u128(0x6A6A)),
+        |w, _, folder| {
+            w.grant(
+                folder,
+                AclSubject::Group(group(0x6A6A)),
+                ShareRole::Viewer,
+                false,
+            );
+        },
         true,
     );
 }
@@ -1183,10 +1291,13 @@ fn a_removed_group_stays_revoked_after_a_restore() {
             who
         },
         |w, _, _| {
-            let group = maktab_protocol::sharing::GroupId(Uuid::from_u128(0x6B6B));
-            w.admin(|tx| IdentityFence::remove_group(tx, &w.authority, group));
+            w.admin(|tx| IdentityFence::remove_group(tx, &w.authority, group(0x6B6B)));
         },
         |_, _| format!("group:{}", Uuid::from_u128(0x6B6B)),
+        |w, who, folder| {
+            let again = w.add_group(0x6B6C, &[who]);
+            w.grant(folder, AclSubject::Group(again), ShareRole::Viewer, false);
+        },
         false,
     );
 }
@@ -1202,10 +1313,14 @@ fn a_removed_group_membership_stays_revoked_after_a_restore() {
             who
         },
         |w, who, _| {
-            let group = maktab_protocol::sharing::GroupId(Uuid::from_u128(0x6C6C));
-            w.admin(|tx| IdentityFence::remove_group_member(tx, &w.authority, group, who.actor_id));
+            w.admin(|tx| {
+                IdentityFence::remove_group_member(tx, &w.authority, group(0x6C6C), who.actor_id)
+            });
         },
         |_, who| user_subject(who.actor_id),
+        |w, who, _| {
+            w.admin(|tx| IdentityFence::put_group_member(tx, group(0x6C6C), who.actor_id));
+        },
         false,
     );
 }
@@ -1219,6 +1334,10 @@ fn a_removed_workspace_member_stays_revoked_after_a_restore() {
             w.admin(|tx| IdentityFence::remove_member(tx, &w.authority, who.actor_id));
         },
         |_, who| format!("member:{}", who.actor_id.0),
+        |w, who, folder| {
+            member_again(w, who);
+            regrant_viewer(w, who, folder);
+        },
         false,
     );
 }
@@ -1234,8 +1353,8 @@ fn a_deactivated_member_stays_revoked_after_a_restore() {
                     tx,
                     &w.authority,
                     who.actor_id,
-                    maktab_server::drive::acl::MemberRow {
-                        standing: maktab_server::drive::acl::Standing::Member,
+                    MemberRow {
+                        standing: Standing::Member,
                         active: false,
                         expires_at: None,
                     },
@@ -1243,6 +1362,37 @@ fn a_deactivated_member_stays_revoked_after_a_restore() {
             });
         },
         |_, who| format!("member:{}", who.actor_id.0),
+        |w, who, _| member_again(w, who),
+        false,
+    );
+}
+
+#[test]
+fn a_member_made_guest_stays_revoked_after_a_restore() {
+    revocation_survives_a_restore(
+        "restoreguest",
+        // A workspace-wide grant reaches members, never guests.
+        |w, folder| {
+            let who = w.add_member(0x6E57);
+            w.grant(folder, AclSubject::Workspace, ShareRole::Viewer, false);
+            who
+        },
+        |w, who, _| {
+            w.admin(|tx| {
+                IdentityFence::put_member(
+                    tx,
+                    &w.authority,
+                    who.actor_id,
+                    MemberRow {
+                        standing: Standing::Guest,
+                        active: true,
+                        expires_at: None,
+                    },
+                )
+            });
+        },
+        |_, who| user_subject(who.actor_id),
+        |w, who, _| member_again(w, who),
         false,
     );
 }
@@ -1266,8 +1416,119 @@ fn a_restricted_boundary_stays_revoked_after_a_restore() {
             .expect("restrict the folder");
         },
         |w, _| format!("workspace:{}", w.sc.workspace_id.0),
+        regrant_viewer,
         true,
     );
+}
+
+#[test]
+fn a_lowered_editor_stays_a_viewer_after_a_restore() {
+    let Some(w) = World::new("restoredowngrade") else {
+        return;
+    };
+    let folder = w.folder(w.root, "تحرير");
+    let file = w.file(folder, "مسودة.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let native = blob.read(doc, BlobRepresentation::CiphertextChunk);
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let who = w.add_member(0xED1D);
+    w.grant(
+        folder,
+        AclSubject::User(who.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    assert!(blob.issue(&blob.account(&who), &native).is_ok());
+    backup(&w);
+    w.grant(
+        folder,
+        AclSubject::User(who.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+    assert!(blob.issue(&blob.account(&who), &native).is_err());
+    let entry = w.ledger.read_all().expect("ledger").pop().expect("entry");
+    assert_eq!(
+        entry.acl,
+        Some(AclRevocation::Grant {
+            item_id: folder,
+            subject: AclSubject::User(who.actor_id),
+            kept: Some((ShareRole::Viewer, false)),
+        })
+    );
+    restore(&w);
+    assert!(
+        blob.issue(&blob.account(&who), &native).is_ok(),
+        "the restored ACL makes them an editor again"
+    );
+    reconcile(&w, &blob);
+    assert_eq!(w.role_of(&who, folder), Some(ShareRole::Viewer));
+    assert!(blob.issue(&blob.account(&who), &native).is_err());
+    share_something_else(&w, 0xD0E5);
+    assert!(
+        blob.issue(&blob.account(&who), &tile).is_ok(),
+        "still a viewer"
+    );
+    assert!(
+        blob.issue(&blob.account(&who), &native).is_err(),
+        "an unrelated change does not make them an editor again"
+    );
+}
+
+#[test]
+fn a_transferred_item_stays_with_its_new_owner_after_a_restore() {
+    let Some(w) = World::new("restoretransfer") else {
+        return;
+    };
+    let former = w.add_member(0xF0E3);
+    let successor = w.add_member(0x5CCE);
+    w.grant(
+        w.root,
+        AclSubject::User(former.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    let theirs = w.folder_by(&former, w.root, "لي");
+    // Restricted: only the owner of the folder reaches it.
+    w.try_app(|tx| {
+        w.perms.set_boundary(
+            tx,
+            &former,
+            w.op(),
+            theirs,
+            maktab_protocol::drive::AccessBoundary::Restricted,
+        )
+    })
+    .expect("restrict the folder");
+    assert_eq!(w.role_of(&former, theirs), Some(ShareRole::Owner));
+    backup(&w);
+    w.try_app(|tx| {
+        w.perms
+            .offer_transfer(tx, &former, w.op(), theirs, successor.actor_id)
+    })
+    .expect("offer");
+    w.try_app(|tx| w.perms.accept_transfer(tx, &successor, w.op(), theirs))
+        .expect("accept");
+    assert_eq!(w.role_of(&former, theirs), None);
+    let entry = w.ledger.read_all().expect("ledger").pop().expect("entry");
+    assert_eq!(
+        entry.acl,
+        Some(AclRevocation::OwnerTransferred {
+            item_id: theirs,
+            from: former.actor_id,
+            to: successor.actor_id,
+        })
+    );
+    let blob = BlobSide::new(&w, w.file(w.root, "آخر.docx"));
+    restore(&w);
+    assert_eq!(w.role_of(&former, theirs), Some(ShareRole::Owner));
+    reconcile(&w, &blob);
+    assert_eq!(w.role_of(&former, theirs), None);
+    assert_eq!(w.role_of(&successor, theirs), Some(ShareRole::Owner));
+    share_something_else(&w, 0x7AF5);
+    assert_eq!(w.role_of(&former, theirs), None);
 }
 
 #[test]
@@ -1288,21 +1549,77 @@ fn a_revoked_link_stays_revoked_after_a_restore() {
         ledger.last().map(|entry| entry.subject_id.clone()),
         Some(link_subject(link))
     );
-    let revoked = |w: &World| -> bool {
-        w.db.connect_superuser()
-            .query_one(
-                "SELECT revoked_at IS NOT NULL FROM share_links WHERE link_id = $1",
-                &[&link.0],
-            )
-            .expect("link row")
-            .get(0)
-    };
     restore(&w);
-    assert!(!revoked(&w), "the restored link is live again");
-    blob.authorizer
-        .reconcile_after_restore(&ledger, w.owner.actor_id)
-        .expect("reconcile");
-    assert!(revoked(&w), "the reconcile revokes it again");
+    assert!(!link_revoked(&w, link), "the restored link is live again");
+    reconcile(&w, &blob);
+    assert!(link_revoked(&w, link), "the reconcile revokes it again");
+}
+
+fn link_revoked(w: &World, link: LinkId) -> bool {
+    w.db.connect_superuser()
+        .query_one(
+            "SELECT revoked_at IS NOT NULL FROM share_links WHERE link_id = $1",
+            &[&link.0],
+        )
+        .expect("link row")
+        .get(0)
+}
+
+#[test]
+fn a_rotated_or_narrowed_link_is_not_reopened_by_a_restore() {
+    let Some(w) = World::new("restorerotate") else {
+        return;
+    };
+    let file = w.file(w.root, "تدوير.docx");
+    w.add_version(file);
+    let blob = BlobSide::new(&w, file);
+    let request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    let (rotated, leaked) = w.link(file, &request);
+    let (extended, _) = w.link(file, &request);
+    let patch = |link: LinkId, request: PatchLinkRequest| {
+        w.try_app(|tx| w.links.patch(tx, &w.owner, w.op(), file, link, &request))
+            .expect("patch the link");
+    };
+    // A later expiry only widens a link: nothing to keep across a restore.
+    let before = w.ledger.read_all().expect("ledger").len();
+    patch(
+        extended,
+        PatchLinkRequest {
+            expires_at: Some(w.now().plus(7 * 24 * 3600)),
+            ..PatchLinkRequest::default()
+        },
+    );
+    assert_eq!(w.ledger.read_all().expect("ledger").len(), before);
+
+    backup(&w);
+    // The secret leaked: the owner rotates it.
+    patch(
+        rotated,
+        PatchLinkRequest {
+            rotate_secret: true,
+            ..PatchLinkRequest::default()
+        },
+    );
+    assert!(
+        w.locate_link(&leaked).is_none(),
+        "the leaked secret is dead"
+    );
+    let entry = w.ledger.read_all().expect("ledger").pop().expect("entry");
+    assert_eq!(
+        entry.acl,
+        Some(AclRevocation::LinkChanged {
+            item_id: file,
+            link: rotated,
+        })
+    );
+    restore(&w);
+    assert!(
+        w.locate_link(&leaked).is_some(),
+        "the restored link takes the leaked secret again"
+    );
+    reconcile(&w, &blob);
+    assert!(link_revoked(&w, rotated), "the reconcile closes it");
+    assert!(!link_revoked(&w, extended), "a widened link stays open");
 }
 
 #[test]
@@ -1350,10 +1667,39 @@ fn every_revocation_of_one_workspace_holds_after_a_restore() {
     blob.authorizer
         .reconcile_after_restore(&ledger, w.owner.actor_id)
         .expect("reconcile");
-    // The later entry raises the epoch past the earlier one's generation; the earlier
-    // revocation still holds.
     assert!(blob.issue(&blob.account(&first), &tile).is_err());
     assert!(blob.issue(&blob.account(&second), &tile).is_err());
+    share_something_else(&w, 0xF3);
+    assert!(blob.issue(&blob.account(&first), &tile).is_err());
+    assert!(blob.issue(&blob.account(&second), &tile).is_err());
+}
+
+#[test]
+fn a_restore_newer_than_a_revocation_keeps_later_grants() {
+    let Some(w) = World::new("restorenewer") else {
+        return;
+    };
+    let folder = w.folder(w.root, "لاحق");
+    let file = w.file(folder, "ب.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let who = viewer_on(&w, folder, 0x1A7E);
+    // Revoked, then granted again, then backed up: the backup has both changes.
+    w.try_app(|tx| {
+        w.perms
+            .delete(tx, &w.owner, w.op(), folder, AclSubject::User(who.actor_id))
+    })
+    .expect("remove the grant");
+    regrant_viewer(&w, &who, folder);
+    backup(&w);
+    restore(&w);
+    reconcile(&w, &blob);
+    assert!(
+        blob.issue(&blob.account(&who), &tile).is_ok(),
+        "a revocation the backup already has is not made again"
+    );
 }
 
 #[test]
@@ -1406,4 +1752,97 @@ fn a_reconcile_that_only_raises_a_revoked_row_writes_its_record() {
         .filter(|record| record.event == "drive.epoch_reconcile")
         .count();
     assert_eq!(records, 1, "raising the row is a change and is recorded");
+}
+
+// Review of #29 (f2f971f): each of these failed when a revocation only held until the
+// next ACL change in the workspace.
+
+fn restored_and_reconciled(
+    suffix: &str,
+    role: ShareRole,
+) -> Option<(World, BlobSide, IssueGrantRequest, Actor, ItemId)> {
+    let w = World::new(suffix)?;
+    let folder = w.folder(w.root, "مشترك");
+    let file = w.file(folder, "خطة.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let who = w.add_member(0xBAD1);
+    w.grant(folder, AclSubject::User(who.actor_id), role, false);
+    assert!(blob.issue(&blob.account(&who), &tile).is_ok());
+    backup(&w);
+    w.try_app(|tx| {
+        w.perms
+            .delete(tx, &w.owner, w.op(), folder, AclSubject::User(who.actor_id))
+    })
+    .expect("remove the grant");
+    restore(&w);
+    reconcile(&w, &blob);
+    assert!(
+        blob.issue(&blob.account(&who), &tile).is_err(),
+        "held after reconcile"
+    );
+    Some((w, blob, tile, who, folder))
+}
+
+#[test]
+fn an_unrelated_share_does_not_reopen_a_revoked_account() {
+    let Some((w, blob, tile, who, _folder)) = restored_and_reconciled("reproa", ShareRole::Viewer)
+    else {
+        return;
+    };
+    // The owner shares an unrelated file with an unrelated colleague.
+    let other_file = w.file(w.root, "غير.docx");
+    let bystander = w.add_member(0xB57A);
+    w.grant(
+        other_file,
+        AclSubject::User(bystander.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+    assert!(
+        blob.issue(&blob.account(&who), &tile).is_err(),
+        "an unrelated share re-opened the revoked account's blob access"
+    );
+}
+
+#[test]
+fn a_revoked_editor_cannot_lift_their_own_revocation() {
+    let Some((w, blob, tile, who, folder)) = restored_and_reconciled("reprob", ShareRole::Editor)
+    else {
+        return;
+    };
+    let third = w.add_member(0x7A1D);
+    let by_who = w.try_app(|tx| {
+        w.perms.put(
+            tx,
+            &who,
+            w.op(),
+            folder,
+            AclSubject::User(third.actor_id),
+            PutPermissionRequest {
+                role: ShareRole::Viewer,
+                signer: false,
+            },
+        )
+    });
+    assert!(
+        by_who.is_err(),
+        "the revoked account can still change the ACL"
+    );
+    assert!(blob.issue(&blob.account(&who), &tile).is_err());
+}
+
+#[test]
+fn a_revoked_account_sees_nothing_through_the_drive_api() {
+    let Some((w, _blob, _tile, who, folder)) = restored_and_reconciled("reproc", ShareRole::Viewer)
+    else {
+        return;
+    };
+    assert_eq!(
+        w.role_of(&who, folder),
+        None,
+        "the revoked account still resolves a role through the Drive API"
+    );
 }

@@ -12,7 +12,6 @@
 
 use crate::clock::Clock;
 use crate::drive::gateway::{RevocationLedgerEntry, RevocationLedgerSink};
-use crate::drive::share_blob::HoldSubject;
 use crate::drive::{
     DriveAuthorizer, DriveDbRole, DriveError, DriveItemRow, DriveTxBackend, OutboxInsert, ScopedTx,
 };
@@ -636,14 +635,103 @@ pub struct BlobAccess {
     pub expires_at: Option<UnixTime>,
 }
 
-/// A hold left by a restore reconcile (`drive_access_holds`): the blob projection
-/// refuses the accounts it covers under `root` (or the whole workspace) while the
-/// workspace ACL epoch is at most `held_epoch`.
+/// One access revocation, as the revocation ledger keeps it so the restore reconcile can
+/// make it again on a database restored from before it.
+///
+/// Each variant names the change exactly. The reconcile applies an entry only when the
+/// restored workspace ACL epoch is older than the entry's generation (the restored
+/// database does not have the change yet), and then corrects the restored state itself,
+/// so nothing is left for a later, unrelated change to undo.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BlobHold {
-    pub subject: HoldSubject,
-    pub root: Option<ItemId>,
-    pub held_epoch: u64,
+pub enum AclRevocation {
+    /// The ACL entry of `subject` on `item_id` was removed (`kept: None`) or lowered to
+    /// `kept` (role, signer).
+    Grant {
+        item_id: ItemId,
+        subject: AclSubject,
+        kept: Option<(ShareRole, bool)>,
+    },
+    /// `item_id` was made restricted, cutting what was inherited through it.
+    Restricted { item_id: ItemId },
+    /// Ownership of `item_id` passed from `from` to `to`.
+    OwnerTransferred {
+        item_id: ItemId,
+        from: ActorId,
+        to: ActorId,
+    },
+    /// The group was removed.
+    GroupRemoved { group: GroupId },
+    /// The account was removed from the group.
+    GroupMemberRemoved { group: GroupId, member: ActorId },
+    /// The account was removed from the workspace.
+    MemberRemoved { member: ActorId },
+    /// The account was deactivated.
+    MemberDeactivated { member: ActorId },
+    /// The account was turned from a member into a guest.
+    MemberToGuest { member: ActorId },
+    /// The link on `item_id` was revoked. A revoked link is revoked again whatever the
+    /// restored state.
+    LinkRevoked { item_id: ItemId, link: LinkId },
+    /// The link on `item_id` was narrowed (audience, role, expiry, tiles-only, one-time
+    /// code, passcode) or its secret rotated. A database restored from before the change
+    /// has the wider link or the old, possibly leaked, secret, so the reconcile revokes it.
+    LinkChanged { item_id: ItemId, link: LinkId },
+}
+
+impl AclRevocation {
+    /// The item the revocation was made on, if it was made on one.
+    pub const fn item(self) -> Option<ItemId> {
+        match self {
+            Self::Grant { item_id, .. }
+            | Self::Restricted { item_id }
+            | Self::OwnerTransferred { item_id, .. }
+            | Self::LinkRevoked { item_id, .. }
+            | Self::LinkChanged { item_id, .. } => Some(item_id),
+            Self::GroupRemoved { .. }
+            | Self::GroupMemberRemoved { .. }
+            | Self::MemberRemoved { .. }
+            | Self::MemberDeactivated { .. }
+            | Self::MemberToGuest { .. } => None,
+        }
+    }
+
+    /// Whether the correction changes the identity projection (`maktab_drive_admin`)
+    /// rather than the ACL, the items or the links (`maktab_drive_app`).
+    pub const fn is_identity(self) -> bool {
+        matches!(
+            self,
+            Self::GroupRemoved { .. }
+                | Self::GroupMemberRemoved { .. }
+                | Self::MemberRemoved { .. }
+                | Self::MemberDeactivated { .. }
+                | Self::MemberToGuest { .. }
+        )
+    }
+
+    /// The ledger's `subject_id`: who lost access, such as `user:<id>`, `group:<id>`,
+    /// `workspace:<id>`, `member:<id>` or `share:<link>`.
+    pub fn subject_id(self, scope: DriveScope) -> String {
+        let subject = |subject: AclSubject| match subject {
+            AclSubject::User(actor) => format!("user:{}", actor.0),
+            AclSubject::Group(group) => format!("group:{}", group.0),
+            AclSubject::Workspace => format!("workspace:{}", scope.workspace_id.0),
+        };
+        match self {
+            Self::Grant { subject: s, .. } => subject(s),
+            Self::Restricted { .. } => subject(AclSubject::Workspace),
+            Self::OwnerTransferred { from, .. } => subject(AclSubject::User(from)),
+            Self::GroupRemoved { group } => subject(AclSubject::Group(group)),
+            Self::GroupMemberRemoved { member, .. } | Self::MemberToGuest { member } => {
+                subject(AclSubject::User(member))
+            }
+            Self::MemberRemoved { member } | Self::MemberDeactivated { member } => {
+                format!("member:{}", member.0)
+            }
+            Self::LinkRevoked { link, .. } | Self::LinkChanged { link, .. } => {
+                crate::drive::share_blob::link_subject(link)
+            }
+        }
+    }
 }
 
 /// Row lock taken when reading a share link.
@@ -1053,9 +1141,6 @@ pub trait AclTxBackend {
         subject: &str,
         access: Option<&BlobAccess>,
     ) -> Result<(), DriveError>;
-    /// The holds of the workspace that still apply at ACL epoch `epoch` (`held_epoch >=
-    /// epoch`). Written only by the restore reconcile of the blob gateway.
-    fn blob_holds(&mut self, scope: DriveScope, epoch: u64) -> Result<Vec<BlobHold>, DriveError>;
     /// Append one record to the tenant's hash-chained audit trail (`drive_audit_events`).
     fn audit_chain_append(
         &mut self,
@@ -1183,9 +1268,8 @@ impl AclAuthority {
     /// region's blob gateway reconciles from after a restore. A later sink of the same
     /// region replaces the earlier one.
     ///
-    /// Every account revocation in a workspace of that region (a removed or lowered grant,
-    /// a restricted boundary, a member, group or group membership removed, a revoked link)
-    /// then appends an entry before its transaction commits. A workspace of a blob region
+    /// Every access revocation in a workspace of that region (see [`AclRevocation`]) then
+    /// appends an entry before its transaction commits. A workspace of a blob region
     /// without a ledger cannot revoke at all: the change fails closed.
     pub fn with_revocation_ledger(mut self, ledger: Arc<dyn RevocationLedgerSink>) -> Self {
         let region = ledger.region();
@@ -1194,17 +1278,25 @@ impl AclAuthority {
         self
     }
 
-    /// Append a revocation of `subject` under `root` (`None`: the whole workspace) to the
-    /// region's ledger, at the ACL epoch the revocation raised. Call it inside the
-    /// revoking transaction, after the epoch bump: a failed append fails the change.
+    /// Append `revocation` to the region's ledger at the ACL epoch it raised. Call it
+    /// inside the revoking transaction, after the epoch bump and before the commit: a
+    /// failed append fails the change.
     ///
-    /// A home region without a blob gateway (ME-KSA, AE) has no blob grants to keep
-    /// revoked, so nothing is written there.
+    /// The append runs under the workspace lock on purpose. The entry's generation is the
+    /// epoch the change raised, which is known, and belongs to this change alone, only
+    /// under that lock. The reconcile compares it with the restored epoch to tell whether
+    /// a backup already has the change, so a generation picked before the lock could name
+    /// the epoch of a concurrent change and be skipped wrongly. An append whose
+    /// transaction then fails to commit leaves an entry for a change that never happened;
+    /// a restore from before it makes that change anyway (fails closed, see the DR
+    /// runbook).
+    ///
+    /// A home region without a blob gateway (ME-KSA, AE) has no restore reconcile of its
+    /// own, so nothing is written there.
     pub(crate) fn ledger_revocation(
         &self,
         scope: DriveScope,
-        subject_id: String,
-        root: Option<ItemId>,
+        revocation: AclRevocation,
         epoch: AclEpoch,
     ) -> Result<(), DriveError> {
         let region = match scope.region {
@@ -1226,29 +1318,14 @@ impl AclAuthority {
                 region,
                 tenant_id: scope.tenant_id,
                 workspace_id: scope.workspace_id,
-                doc_id: DocumentId(root.map_or(Uuid::nil(), |root| root.0)),
-                subject_id,
+                doc_id: DocumentId(revocation.item().map_or(Uuid::nil(), |item| item.0)),
+                subject_id: revocation.subject_id(scope),
                 min_generation,
                 revoked_at: self.now(),
+                acl: Some(revocation),
             })
             .map(|_| ())
             .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))
-    }
-
-    /// Ledger an ACL entry that no longer grants read access on `item_id` and below.
-    fn ledger_entry_revocation(
-        &self,
-        scope: DriveScope,
-        subject: AclSubject,
-        item_id: ItemId,
-        epoch: AclEpoch,
-    ) -> Result<(), DriveError> {
-        let hold = match subject {
-            AclSubject::User(actor) => HoldSubject::User(actor.0),
-            AclSubject::Group(group) => HoldSubject::Group(group.0),
-            AclSubject::Workspace => HoldSubject::Workspace(scope.workspace_id.0),
-        };
-        self.ledger_revocation(scope, hold.subject_id(), Some(item_id), epoch)
     }
 
     pub fn policy(&self) -> &ShareOrgPolicy {
@@ -2057,17 +2134,17 @@ impl PermissionsService {
         if !in_scope {
             return Err(DriveError::new(DriveErrorCode::InvalidInput));
         }
-        // Lowering a grant below read is a revocation, kept across a restore.
-        let lowers_read = request.role < ShareRole::Viewer
-            && tx
-                .backend()
-                .acl_path_entries(scope, item_id)?
-                .iter()
-                .any(|entry| {
-                    entry.item_id == item_id
-                        && entry.subject == subject
-                        && entry.role >= ShareRole::Viewer
-                });
+        // Lowering a grant (a lower role, or the signer right taken away) is a revocation,
+        // kept across a restore.
+        let lowers = tx
+            .backend()
+            .acl_path_entries(scope, item_id)?
+            .iter()
+            .any(|entry| {
+                entry.item_id == item_id
+                    && entry.subject == subject
+                    && (request.role < entry.role || (entry.signer && !request.signer))
+            });
         tx.backend().acl_upsert_entry(
             scope,
             &AclEntryRow {
@@ -2079,9 +2156,16 @@ impl PermissionsService {
             false,
         )?;
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
-        if lowers_read {
-            self.authority
-                .ledger_entry_revocation(scope, subject, item_id, epoch)?;
+        if lowers {
+            self.authority.ledger_revocation(
+                scope,
+                AclRevocation::Grant {
+                    item_id,
+                    subject,
+                    kept: Some((request.role, request.signer)),
+                },
+                epoch,
+            )?;
         }
         self.outbox.audit(
             tx,
@@ -2125,8 +2209,15 @@ impl PermissionsService {
         }
         let now = self.authority.now();
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
-        self.authority
-            .ledger_entry_revocation(scope, subject, item_id, epoch)?;
+        self.authority.ledger_revocation(
+            scope,
+            AclRevocation::Grant {
+                item_id,
+                subject,
+                kept: None,
+            },
+            epoch,
+        )?;
         self.outbox.audit(
             tx,
             ShareAuditEvent::GrantDelete,
@@ -2173,8 +2264,11 @@ impl PermissionsService {
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
         // Restricting an item cuts what was inherited through it, for everyone.
         if boundary == AccessBoundary::Restricted && item.boundary != AccessBoundary::Restricted {
-            self.authority
-                .ledger_entry_revocation(scope, AclSubject::Workspace, item_id, epoch)?;
+            self.authority.ledger_revocation(
+                scope,
+                AclRevocation::Restricted { item_id },
+                epoch,
+            )?;
         }
         self.outbox.audit(
             tx,
@@ -2370,6 +2464,16 @@ impl PermissionsService {
         tx.backend()
             .acl_set_owner(scope, item_id, successor.actor_id)?;
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
+        // The former owner loses ownership: kept across a restore.
+        self.authority.ledger_revocation(
+            scope,
+            AclRevocation::OwnerTransferred {
+                item_id,
+                from: item.owner_id,
+                to: successor.actor_id,
+            },
+            epoch,
+        )?;
         self.outbox.audit(
             tx,
             ShareAuditEvent::TransferAccept,
@@ -2429,9 +2533,8 @@ impl IdentityFence {
         Ok(tx.scope())
     }
 
-    /// Deactivating a current member is ledgered like a removal. Turning a member into a
-    /// guest takes away every workspace grant, so the account is held across a restore
-    /// for the whole workspace, as a removed group membership is.
+    /// Deactivating a current member, or turning a member into a guest (who loses every
+    /// workspace grant), is ledgered as a revocation.
     pub fn put_member(
         tx: &mut ScopedTx<'_>,
         authority: &AclAuthority,
@@ -2447,17 +2550,19 @@ impl IdentityFence {
             .filter(|before| before.is_current(now));
         tx.backend().acl_put_member(scope, principal, &member)?;
         let epoch = tx.backend().bump_acl_epoch(scope)?;
-        let hold = match before {
-            Some(_) if !member.is_current(now) => Some(HoldSubject::Member(principal.0)),
+        let revocation = match before {
+            Some(_) if !member.is_current(now) => {
+                Some(AclRevocation::MemberDeactivated { member: principal })
+            }
             Some(before)
                 if before.standing == Standing::Member && member.standing == Standing::Guest =>
             {
-                Some(HoldSubject::User(principal.0))
+                Some(AclRevocation::MemberToGuest { member: principal })
             }
             _ => None,
         };
-        if let Some(hold) = hold {
-            authority.ledger_revocation(scope, hold.subject_id(), None, epoch)?;
+        if let Some(revocation) = revocation {
+            authority.ledger_revocation(scope, revocation, epoch)?;
         }
         Ok(epoch)
     }
@@ -2474,8 +2579,7 @@ impl IdentityFence {
         if removed {
             authority.ledger_revocation(
                 scope,
-                HoldSubject::Member(principal.0).subject_id(),
-                None,
+                AclRevocation::MemberRemoved { member: principal },
                 epoch,
             )?;
         }
@@ -2499,12 +2603,7 @@ impl IdentityFence {
         let removed = tx.backend().acl_remove_group(scope, group)?;
         let epoch = tx.backend().bump_acl_epoch(scope)?;
         if removed {
-            authority.ledger_revocation(
-                scope,
-                HoldSubject::Group(group.0).subject_id(),
-                None,
-                epoch,
-            )?;
+            authority.ledger_revocation(scope, AclRevocation::GroupRemoved { group }, epoch)?;
         }
         Ok(epoch)
     }
@@ -2520,8 +2619,6 @@ impl IdentityFence {
         tx.backend().bump_acl_epoch(scope)
     }
 
-    /// The account is held across a restore for the whole workspace, not only for what
-    /// the group gave it: the ledger does not know which grants came through the group.
     pub fn remove_group_member(
         tx: &mut ScopedTx<'_>,
         authority: &AclAuthority,
@@ -2537,8 +2634,10 @@ impl IdentityFence {
         if removed {
             authority.ledger_revocation(
                 scope,
-                HoldSubject::User(principal.0).subject_id(),
-                None,
+                AclRevocation::GroupMemberRemoved {
+                    group,
+                    member: principal,
+                },
                 epoch,
             )?;
         }

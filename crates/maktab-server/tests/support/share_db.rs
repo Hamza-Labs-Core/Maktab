@@ -213,6 +213,10 @@ impl TestDb {
     }
 
     /// Connection string of the application login, for a store that connects itself.
+    pub fn admin_role_url(&self) -> &str {
+        &self.admin_role_url
+    }
+
     pub fn app_url(&self) -> &str {
         &self.app_url
     }

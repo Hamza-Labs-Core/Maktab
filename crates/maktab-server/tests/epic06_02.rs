@@ -102,13 +102,11 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         "0602_acl",
         "0603_share_hardening",
         "0604_share_audit_regions",
-        "0607_acl_revocation_holds",
     ] {
         assert_eq!(ids.iter().filter(|listed| **listed == id).count(), 1);
     }
     // The audit regions migration widens a table of 0301_drive_blob_grants, so it runs
-    // after it; only the storage migrations and the revocation holds, appended later,
-    // follow it.
+    // after it; only the storage migrations, appended later, follow it.
     let blob = ids
         .iter()
         .position(|id| *id == "0301_drive_blob_grants")
@@ -117,15 +115,10 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         .iter()
         .position(|id| *id == "0604_share_audit_regions")
         .expect("0604_share_audit_regions is listed");
-    let holds = ids
-        .iter()
-        .position(|id| *id == "0607_acl_revocation_holds")
-        .expect("0607_acl_revocation_holds is listed");
     assert!(blob < regions);
     assert!(ids[regions + 1..]
         .iter()
-        .all(|id| id.starts_with("0605_") || id.starts_with("0606_") || id.starts_with("0607_")));
-    assert_eq!(holds, ids.len() - 1);
+        .all(|id| id.starts_with("0605_") || id.starts_with("0606_")));
     assert_eq!(
         ids,
         [
@@ -138,7 +131,6 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0802_sign_report",
             "0604_share_audit_regions",
             "0605_storage",
-            "0607_acl_revocation_holds",
         ]
     );
 }

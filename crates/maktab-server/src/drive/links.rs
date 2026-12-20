@@ -18,8 +18,8 @@
 //! lane ([`PasscodeLanes`]) before the workspace lock is taken.
 
 use crate::drive::acl::{
-    decide, epoch_result, stored_epoch, AclAuthority, Actor, Authority, Authorizer, LinkRow,
-    RowLock, ShareAuditEvent, ShareOutbox, Unwire, Wire, TOPIC_LINK_DISCONNECT,
+    decide, epoch_result, stored_epoch, AclAuthority, AclRevocation, Actor, Authority, Authorizer,
+    LinkRow, RowLock, ShareAuditEvent, ShareOutbox, Unwire, Wire, TOPIC_LINK_DISCONNECT,
 };
 use crate::drive::share_gateway::PasscodeLanes;
 use crate::drive::{DriveError, ScopedTx};
@@ -459,6 +459,9 @@ impl LinkService {
             .link_get(scope, link_id, RowLock::Exclusive)?
             .filter(|link| link.item_id == item_id && link.revoked_at.is_none())
             .ok_or_else(not_found)?;
+        // A change that narrows the link or replaces its secret is a revocation, kept
+        // across a restore: the restored link would be wider, or open to the old secret.
+        let narrows = narrows_link(&link, request, new_token.is_some());
         if let Some(audience) = request.audience {
             link.audience = audience;
         }
@@ -501,6 +504,16 @@ impl LinkService {
             .challenges_invalidate(scope, link_id, None, now)?;
         tx.backend().sessions_revoke(scope, link_id, now)?;
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
+        if narrows {
+            self.authority.ledger_revocation(
+                scope,
+                AclRevocation::LinkChanged {
+                    item_id,
+                    link: link_id,
+                },
+                epoch,
+            )?;
+        }
         self.disconnect(tx, &link, now)?;
         self.outbox.audit(
             tx,
@@ -563,8 +576,10 @@ impl LinkService {
         // Kept across a restore: the reconcile revokes the link again.
         self.authority.ledger_revocation(
             scope,
-            crate::drive::share_blob::link_subject(link_id),
-            Some(item_id),
+            AclRevocation::LinkRevoked {
+                item_id,
+                link: link_id,
+            },
             epoch,
         )?;
         self.disconnect(tx, &link, now)?;
@@ -599,4 +614,34 @@ impl LinkService {
             now,
         )
     }
+}
+
+/// How far a link audience reaches: a higher rank lets more people in.
+const fn audience_rank(audience: LinkAudience) -> u8 {
+    match audience {
+        LinkAudience::Restricted => 0,
+        LinkAudience::Workspace => 1,
+        LinkAudience::Anyone => 2,
+    }
+}
+
+/// Whether `request` lets fewer people do less through `link` than before, or replaces
+/// its secret. Clearing a passcode or the one-time code requirement, or a later expiry,
+/// only widens it.
+fn narrows_link(link: &LinkRow, request: &PatchLinkRequest, rotates: bool) -> bool {
+    rotates
+        || matches!(request.passcode, Some(Some(_)))
+        || request
+            .audience
+            .is_some_and(|audience| audience_rank(audience) < audience_rank(link.audience))
+        || request.role.is_some_and(|role| role < link.role)
+        || request
+            .expires_at
+            .is_some_and(|expires_at| expires_at.secs() < link.expires_at.secs())
+        || request
+            .otp_required
+            .is_some_and(|otp| otp && !link.otp_required)
+        || request
+            .tiles_only
+            .is_some_and(|tiles_only| tiles_only && !link.tiles_only)
 }

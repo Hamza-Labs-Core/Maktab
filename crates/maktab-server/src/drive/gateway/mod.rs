@@ -23,6 +23,7 @@ pub mod grants;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg_store;
 
+use crate::drive::acl::AclRevocation;
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{
     compute_parts_manifest_sha256, derive_staged_part_key as crypto_derive_staged_part_key,
@@ -135,8 +136,15 @@ pub struct RevocationLedgerEntry {
     pub workspace_id: WorkspaceId,
     pub doc_id: DocumentId,
     pub subject_id: String,
+    /// For a blob-side revocation (`revoke_subject`), the access row's next generation.
+    /// For a sharing-side revocation, the workspace ACL epoch the change raised.
     pub min_generation: u64,
     pub revoked_at: UnixTime,
+    /// The access change itself, written by the sharing side (the Drive permissions
+    /// service, the identity fence and the link service). The restore reconcile makes the
+    /// change again on a database restored from before it. `None` for a blob-side
+    /// revocation, which names only the access row and, for `share:`, the link.
+    pub acl: Option<AclRevocation>,
 }
 
 /// Independent in-region object-locked WORM store for revocation ledger entries.
@@ -1326,6 +1334,7 @@ impl DriveStore for InMemoryDriveStore {
             subject_id: subject_id.to_owned(),
             min_generation: next_gen,
             revoked_at: now,
+            acl: None,
         })?;
 
         // 2. Write immutable per-tenant hash-chained audit record (fail closed on failure).

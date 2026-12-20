@@ -190,6 +190,12 @@ impl<'a> PgDriveTx<'a> {
         ScopedTx::new(self.scope, self.role, self)
     }
 
+    /// The underlying transaction, for the blob gateway's own statements in the same
+    /// unit of work (the restore reconcile).
+    pub(crate) fn raw(&mut self) -> &mut Transaction<'a> {
+        &mut self.tx
+    }
+
     /// Commit the transaction.
     pub fn commit(self) -> Result<(), DriveError> {
         self.tx.commit().map_err(map_pg_err)

@@ -12,13 +12,11 @@ use crate::db::{
     SET_LOOKUP_SQL,
 };
 use crate::drive::acl::{
-    AclEntryRow, AclSubject, AclTxBackend, AttemptSlot, BlobAccess, BlobHold, ChallengeRow,
-    InviteRow, LinkRow, MemberRow, PathNode, ReceiptRow, RowLock, SessionRow, Standing,
-    TransferRow,
+    AclEntryRow, AclSubject, AclTxBackend, AttemptSlot, BlobAccess, ChallengeRow, InviteRow,
+    LinkRow, MemberRow, PathNode, ReceiptRow, RowLock, SessionRow, Standing, TransferRow,
 };
 use crate::drive::gateway::pg_store::{AuditRecord, PgDriveStore};
 use crate::drive::gateway::RlsScope;
-use crate::drive::share_blob::HoldSubject;
 use crate::drive::share_gateway::ShareLocator;
 use crate::drive::DriveError;
 use maktab_crypto::Mac32;
@@ -1305,10 +1303,10 @@ impl AclTxBackend for PgDriveTx<'_> {
         let expires = access.expires_at.map(secs);
         let role = access.role.as_str();
         // The row exists only for an item that has blob storage (the SELECT finds it).
-        // A row revoked at this generation or a later one stays revoked: a restore
-        // reconcile revokes what the restored ACL may still grant at the epoch it raised.
-        // Any later ACL change in the workspace raises the epoch, for this subject or not,
-        // and then the ACL decides again.
+        // A row revoked at this generation or a later one stays revoked. A restore
+        // reconcile corrects the restored ACL from the revocation ledger, then revokes the
+        // ledgered rows at the epoch it raised. Any later ACL change in the workspace, for
+        // this subject or not, raises the epoch, and the corrected ACL decides again.
         self.tx
             .execute(
                 "INSERT INTO drive_access_grants \
@@ -1345,30 +1343,6 @@ impl AclTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
         Ok(())
-    }
-
-    fn blob_holds(&mut self, scope: DriveScope, epoch: u64) -> Result<Vec<BlobHold>, DriveError> {
-        let epoch = generation_param(epoch)?;
-        let rows = self
-            .tx
-            .query(
-                "SELECT subject_kind, subject_id, root_item, held_epoch FROM drive_access_holds \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND held_epoch >= $3",
-                &[&scope.tenant_id.0, &scope.workspace_id.0, &epoch],
-            )
-            .map_err(map_pg_err)?;
-        rows.iter()
-            .map(|row| {
-                let kind: String = row.get(0);
-                let subject = HoldSubject::from_kind(&kind, row.get(1)).ok_or_else(corrupt)?;
-                let root: Uuid = row.get(2);
-                Ok(BlobHold {
-                    subject,
-                    root: (!root.is_nil()).then_some(ItemId(root)),
-                    held_epoch: u64::try_from(row.get::<_, i64>(3)).map_err(|_| corrupt())?,
-                })
-            })
-            .collect()
     }
 
     fn audit_chain_append(
