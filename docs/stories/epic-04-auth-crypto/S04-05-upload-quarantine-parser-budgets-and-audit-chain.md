@@ -41,6 +41,12 @@ As a tenant security administrator, I need untrusted uploads isolated until vali
 > through `audit_read_entries`, which appends an `audit_read` record first. The Postgres adapters are `upload/pg.rs`, `middleware/pg.rs`
 > and `audit/pg.rs`. Its SQL assertions are `tests/sql/0606_quarantine_audit_test.sql` and
 > `tests/quarantine_pg.rs`.
+>
+> Follow-up, `migrations/0608_tile_cleanup.sql`: a watermarked tile is collected with its
+> document. Purging an item hands its tiles to blob collection, and withdrawing a publication
+> marks the item's tiles of that original, so the object is deleted and the bytes given back.
+> The scanner's outbox entries (`upload.scan`, `upload.derive`) are closed to the request and
+> purge roles; only the restricted functions create, lease or finish them.
 - `crates/maktab-crypto/src/audit.rs`, `deploy/cranl/worker/` and `deploy/enterprise-gcc/worker/` sandbox, KMS and WORM policies.
 
 ## Concrete Technical Design

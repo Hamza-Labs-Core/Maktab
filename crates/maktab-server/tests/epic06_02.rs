@@ -116,9 +116,11 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         .position(|id| *id == "0604_share_audit_regions")
         .expect("0604_share_audit_regions is listed");
     assert!(blob < regions);
-    assert!(ids[regions + 1..]
-        .iter()
-        .all(|id| id.starts_with("0605_") || id.starts_with("0606_") || id.starts_with("0607_")));
+    assert!(ids[regions + 1..].iter().all(|id| {
+        ["0605_", "0606_", "0607_", "0608_"]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+    }));
     assert_eq!(
         ids,
         [
@@ -133,6 +135,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0605_storage",
             "0606_quarantine_audit",
             "0607_restore_reconcile_fence",
+            "0608_tile_cleanup",
         ]
     );
 }
