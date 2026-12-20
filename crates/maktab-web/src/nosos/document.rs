@@ -196,9 +196,10 @@ impl RichDocument {
 
     /// The surface took focus with no paragraph yet: go to the first one.
     pub fn enter(&mut self) -> Step {
-        if self.window.is_some() || self.wanted.is_some() || self.suspended {
+        if self.window.is_some() || self.wanted.is_some() {
             return Step::default();
         }
+        // Before the worker is ready this is only remembered, and asked on resume.
         self.wanted = Some(downstream(0, 0));
         self.seek = 1;
         Step {

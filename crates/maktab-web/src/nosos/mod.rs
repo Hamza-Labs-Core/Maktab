@@ -46,8 +46,11 @@ mod wired {
 
     impl RichEditor {
         pub fn new(host: StoredValue<EngineHost, LocalStorage>) -> Self {
+            // Nothing is asked of the engine before its worker is ready.
+            let mut doc = RichDocument::new();
+            doc.suspend();
             Self {
-                doc: StoredValue::new_local(RichDocument::new()),
+                doc: StoredValue::new_local(doc),
                 host,
                 area: NodeRef::new(),
                 by_pointer: StoredValue::new(false),
@@ -145,7 +148,11 @@ mod wired {
 
         /// Forget the document, when another one is opened or it is closed.
         pub fn reset(&self) {
-            self.doc.write_value().reset();
+            {
+                let mut doc = self.doc.write_value();
+                doc.reset();
+                doc.suspend();
+            }
             self.shown.set_value(None);
             if let Some(area) = self.area.get_untracked() {
                 area.set_value("");
@@ -317,6 +324,20 @@ mod wired {
                 None => s.rich_surface_label,
             }
         };
+        // Placed through the style object: the content policy refuses style attributes.
+        Effect::new(move |_| {
+            let style = semantics::overlay_style(editor.surface.get().as_ref(), view.get().scroll);
+            let Some(area) = editor.area.get() else {
+                return;
+            };
+            let css = area.style();
+            for name in semantics::OVERLAY_PROPERTIES {
+                let _ = css.remove_property(name);
+            }
+            for (name, value) in style.split(';').filter_map(|part| part.split_once(':')) {
+                let _ = css.set_property(name, value);
+            }
+        });
         view! {
             <textarea
                 class="caret-overlay"
@@ -338,7 +359,6 @@ mod wired {
                         && editor.surface.get().is_none_or(|surface| surface.read_only)
                 }
                 data-block=move || editor.surface.get().map(|surface| surface.block.to_string())
-                style=move || semantics::overlay_style(editor.surface.get().as_ref(), view.get().scroll)
                 on:focus=move |_| editor.on_focus()
                 on:keydown=move |ev: ev::KeyboardEvent| editor.on_key(&ev)
                 on:compositionstart=move |_| editor.on_composition_start()

@@ -13,7 +13,7 @@ use crate::font_cache::{
 use crate::graphemes::diff_edit;
 use crate::recovery::DocSource;
 use crate::supervisor::{
-    apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction,
+    apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
     WorkerSupervisor,
 };
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
@@ -162,6 +162,8 @@ struct Inner {
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
     on_event: Option<Rc<dyn Fn(EngineEvent)>>,
+    /// A ready worker acknowledged an edit, and the shell has not been told yet.
+    acked: bool,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -270,6 +272,7 @@ impl EngineHost {
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
             on_event: None,
+            acked: false,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -750,7 +753,6 @@ impl EngineHost {
         let mut queue: std::collections::VecDeque<HostAction> = actions.into();
         let mut consumed = payload.is_none();
         let mut events = Vec::new();
-        let rev_before = self.rev();
         loop {
             let Some(action) = queue.pop_front() else {
                 let more = self.flush_text();
@@ -886,7 +888,7 @@ impl EngineHost {
         if let Some(payload) = payload.filter(|_| !consumed) {
             compositor::dispose(payload);
         }
-        if self.rev() != rev_before {
+        if std::mem::take(&mut self.0.borrow_mut().acked) {
             let idle = self
                 .0
                 .borrow()
@@ -903,14 +905,6 @@ impl EngineHost {
                 on_event(event);
             }
         }
-    }
-
-    fn rev(&self) -> u32 {
-        self.0
-            .borrow()
-            .supervisor
-            .as_ref()
-            .map_or(0, WorkerSupervisor::rev)
     }
 
     fn spawn(&self, generation: u32, path: &str) -> bool {
@@ -1017,8 +1011,18 @@ impl EngineHost {
         } else {
             Arrived::Other
         };
-        let actions =
-            self.with_supervisor(|supervisor| supervisor.reply(generation, &header, arrived));
+        // An edit acknowledged by a ready worker moves the document on. Edits replayed
+        // into a restarted worker are ones the shell already counted.
+        let mut acked = false;
+        let actions = self.with_supervisor(|supervisor| {
+            let before = (supervisor.stage() == Stage::Ready).then(|| supervisor.rev());
+            let actions = supervisor.reply(generation, &header, arrived);
+            acked = before.is_some_and(|rev| supervisor.rev() > rev);
+            actions
+        });
+        if acked {
+            self.0.borrow_mut().acked = true;
+        }
         self.run(actions, Some(&payload));
     }
 

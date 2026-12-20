@@ -60,6 +60,19 @@ pub fn font_px(line_height: i32) -> i32 {
     (line_height.saturating_mul(10) / 13).clamp(MIN_FONT, MAX_FONT)
 }
 
+/// Every property [`overlay_style`] may set. The page's content policy refuses style
+/// attributes, so the shell applies them one by one and clears the rest.
+pub const OVERLAY_PROPERTIES: [&str; 8] = [
+    "left",
+    "top",
+    "width",
+    "height",
+    "min-height",
+    "font-size",
+    "line-height",
+    "opacity",
+];
+
 /// Inline style placing the overlay on its paragraph. Without a paragraph the overlay
 /// stays focusable and takes no room.
 pub fn overlay_style(surface: Option<&Surface>, scroll: i32) -> String {

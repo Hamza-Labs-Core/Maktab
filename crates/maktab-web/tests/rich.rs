@@ -529,6 +529,16 @@ fn focus_without_a_pointer_starts_at_the_first_paragraph_that_holds_a_caret() {
     assert_eq!(doc.enter(), Step::default());
     doc.reset();
     assert!(doc.surface().is_none() && doc.wanted().is_none());
+
+    // Focus that arrives before the worker is ready is remembered, and asked then.
+    doc.suspend();
+    let step = doc.enter();
+    assert!(step.intents.is_empty());
+    assert!(doc.is_busy() && doc.surface().is_none());
+    let step = doc.resume();
+    assert_eq!(locates(&step), [point(0, 0)]);
+    doc.located(caret(0, 0, "text"));
+    assert!(!doc.is_busy());
 }
 
 #[test]

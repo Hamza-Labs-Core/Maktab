@@ -314,7 +314,8 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const app of WORKER_ENGINES) {
       const mark = state.served.length;
       await page.locator('[data-app="' + app + '"]').click();
-      await page.locator("#editorSurface").waitFor();
+      // A new Nosos document is edited on the page, so the plain surface may be hidden.
+      await page.locator("#editorView.active").waitFor();
       await presented(page);
       const loaded = state.served.slice(mark).filter(x => lazy(x.path)).map(x => x.path);
       if (app !== "nosos") assert.ok(loaded.some(path => path.includes(`maktab-wasm-${app}_bg.`)), app);
