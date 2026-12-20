@@ -245,6 +245,7 @@
   "sceneTooLarge": "This file is too large to edit here, so it is open for viewing only. You can still save a copy.",
   "sceneToolsFailed": "The editing tools could not load, so this file is open for viewing only. You can still save a copy.",
   "sceneTextTooLong": "This text is too long to save. Shorten it, then try again.",
+  "sceneTextDiscarded": "The item you were typing in was removed, so the text you typed for it was discarded.",
   "sceneResize": "Resize",
   "sceneRotate": "Rotate",
   "sceneConnectFrom": "Connect from",

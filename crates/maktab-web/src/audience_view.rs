@@ -164,6 +164,11 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
         );
     };
     wake_prompt();
+    // Once the show is live the button leaves the slide at once; the pointer brings it back.
+    let rest_prompt = move || {
+        idle_round.set_value(idle_round.get_value().wrapping_add(1));
+        prompt_idle.set(true);
+    };
     let active_port: Rc<RefCell<Option<MessagePort>>> = Rc::new(RefCell::new(None));
     let pending_nonce: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let key_decoder: Rc<RefCell<PresentKeyDecoder>> =
@@ -260,7 +265,12 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
                                 {
                                     if draw_rgba_letterboxed(&canvas, meta.w, meta.h, &rgba).is_ok()
                                     {
+                                        let first =
+                                            receiver.with_untracked(|r| r.frames_received == 0);
                                         receiver.update(|r| r.apply(AudienceEvent::Frame(meta)));
+                                        if first {
+                                            rest_prompt();
+                                        }
                                     }
                                 }
                             }
@@ -503,7 +513,12 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
         } else {
             let _ = prompt.remove_attribute("hidden");
         }
-        prompt.set_class_name(if prompt_idle.get() && !refused.get() {
+        let resting = prompt_idle.get() && !refused.get();
+        let _ = root.set_attribute(
+            "data-audience-prompt",
+            if resting { "idle" } else { "shown" },
+        );
+        prompt.set_class_name(if resting {
             "audience-fullscreen idle"
         } else {
             "audience-fullscreen"

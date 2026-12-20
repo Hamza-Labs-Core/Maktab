@@ -763,7 +763,10 @@ fn resized_extent(pos: f32, len: f32, dir: i8, delta: f32, how: Resize) -> f32 {
     if how.centred && dir != 0 {
         let half = len * 0.5;
         let centre = pos + half;
-        let edge = snap_value(centre + f32::from(dir) * (half + f32::from(dir) * delta), grid);
+        let edge = snap_value(
+            centre + f32::from(dir) * (half + f32::from(dir) * delta),
+            grid,
+        );
         return ((edge - centre).abs() * 2.0).max(min);
     }
     match dir {
@@ -858,15 +861,22 @@ impl SentEdits {
     /// Where `target` is shown: its place `rect` and turn `deg` in the document, with
     /// the edits still on their way.
     pub fn shown(&self, target: SceneTarget, rect: SceneRect, deg: f32) -> (SceneRect, f32) {
-        self.0.iter().fold((rect, deg), |(rect, deg), op| match *op {
-            SceneOp::Move { target: t, delta } if t == target => (
-                SceneRect::new(rect.x() + delta.dx(), rect.y() + delta.dy(), rect.w(), rect.h())
+        self.0
+            .iter()
+            .fold((rect, deg), |(rect, deg), op| match *op {
+                SceneOp::Move { target: t, delta } if t == target => (
+                    SceneRect::new(
+                        rect.x() + delta.dx(),
+                        rect.y() + delta.dy(),
+                        rect.w(),
+                        rect.h(),
+                    )
                     .unwrap_or(rect),
-                deg,
-            ),
-            SceneOp::Resize { target: t, bounds } if t == target => (bounds, deg),
-            SceneOp::Rotate { target: t, angle } if t == target => (rect, angle.degrees()),
-            _ => (rect, deg),
-        })
+                    deg,
+                ),
+                SceneOp::Resize { target: t, bounds } if t == target => (bounds, deg),
+                SceneOp::Rotate { target: t, angle } if t == target => (rect, angle.degrees()),
+                _ => (rect, deg),
+            })
     }
 }

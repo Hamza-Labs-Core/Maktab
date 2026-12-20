@@ -37,6 +37,8 @@ pub struct RosoomEditorState {
     pub saved_rev: u32,
     /// The page is to be fitted to the canvas once its size is known.
     pub fit_pending: bool,
+    /// Text typed for a node or connector that an edit, such as Undo, removed.
+    pub text_discarded: bool,
 }
 
 impl Default for RosoomEditorState {
@@ -58,6 +60,7 @@ impl Default for RosoomEditorState {
             sent: SentEdits::default(),
             saved_rev: 0,
             fit_pending: true,
+            text_discarded: false,
         }
     }
 }
@@ -153,6 +156,7 @@ impl RosoomEditorState {
                 SceneTarget::Shape { .. } => false,
             };
             if !exists {
+                self.text_discarded |= self.label.is_unsaved();
                 self.selected = None;
                 self.gesture = None;
                 self.active_guides.clear();

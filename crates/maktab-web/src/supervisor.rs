@@ -29,7 +29,8 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
 use maktab_protocol::web::scene::{
-    DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget, SlideDetail,
+    DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget,
+    SlideDetail,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};

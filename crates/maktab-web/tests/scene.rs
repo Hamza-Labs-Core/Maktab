@@ -30,6 +30,7 @@ use maktab_web::shara2e7::Shara2e7EditorState;
 const GRID: DragInput = DragInput {
     shift: false,
     alt: false,
+    ctrl: false,
     grid: 10.0,
     threshold: 0.0,
 };
@@ -79,6 +80,7 @@ fn sample_diagram(rev: u32, simplified: bool) -> DiagramSummary {
         format: LocalFormat::Drawio,
         editable: true,
         dirty: rev > 0,
+        too_large: false,
         partial: false,
         import_simplified: simplified,
         can_undo: rev > 0,
@@ -695,17 +697,21 @@ fn leaving_a_diagram_item_saves_its_label() {
     state.select(Some(NODE));
     assert!(state.take_text_edits().is_empty());
     state.label.text = "خطوة".into();
-    // Taking hold of the same node keeps the typed label.
-    state.begin_drag(NODE, pt(110.0, 110.0), Some(1)).unwrap();
-    assert_eq!(state.label.text, "خطوة");
+    // A press on the canvas sends the typed label first, then takes hold of the node.
+    let label = state.take_text_edits();
     assert_eq!(
-        state.take_text_edits(),
+        label,
         [SceneOp::Label {
             target: NODE,
             text: "خطوة".into(),
             rtl: Some(true),
         }]
     );
+    for op in label {
+        state.sent(op);
+    }
+    state.begin_drag(NODE, pt(110.0, 110.0), Some(1)).unwrap();
+    assert_eq!(state.label.text, "خطوة");
     // The label edit moves the revision. The drag that followed it still counts.
     state.update_drag(pt(160.0, 110.0), GRID).unwrap();
     let mut next = sample_diagram(2, false);
@@ -869,4 +875,82 @@ fn the_first_shape_is_selected_when_editing_starts() {
     state.select_shape(None);
     state.on_slide_detail(detail(11, ["a", "b"], "n"));
     assert_eq!(state.selected_shape, None);
+}
+
+#[test]
+fn a_diagram_edit_or_typed_label_is_unsaved_until_saved_as_a_diagram() {
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(0, false));
+    assert!(!state.has_unsaved_work());
+    state.on_summary(sample_diagram(1, false));
+    assert!(state.has_unsaved_work(), "an edit");
+    state.saved_rev = 1;
+    assert!(!state.has_unsaved_work(), "saved as a diagram");
+    state.select(Some(NODE));
+    state.label.text = "typed".into();
+    assert!(state.has_unsaved_work(), "typed, not yet sent");
+}
+
+#[test]
+fn undo_that_removes_the_node_being_typed_in_says_the_text_was_discarded() {
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(1, false));
+    state.select(Some(NODE));
+    // Typed after the Undo was sent, before its answer came back.
+    state.label.text = "lost".into();
+    let mut gone = sample_diagram(2, false);
+    gone.pages[0].nodes.remove(0);
+    state.on_summary(gone);
+    assert_eq!(state.selected, None);
+    assert!(state.text_discarded);
+
+    // Nothing typed: nothing to say.
+    let mut quiet = RosoomEditorState::default();
+    quiet.on_summary(sample_diagram(1, false));
+    quiet.select(Some(NODE));
+    let mut gone = sample_diagram(2, false);
+    gone.pages[0].nodes.remove(0);
+    quiet.on_summary(gone);
+    assert!(!quiet.text_discarded);
+}
+
+#[test]
+fn a_deck_edit_or_typed_text_is_unsaved_until_saved_as_a_presentation() {
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(0));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    assert!(!state.has_unsaved_work());
+    let mut edited = deck(1);
+    edited.dirty = true;
+    state.on_summary(edited.clone());
+    assert!(state.has_unsaved_work(), "an edit");
+    state.saved_rev = 1;
+    assert!(!state.has_unsaved_work(), "saved as a presentation");
+    state.notes.text = "said".into();
+    assert!(state.has_unsaved_work(), "notes typed, not yet sent");
+}
+
+#[test]
+fn undo_that_removes_the_shape_being_typed_in_says_the_text_was_discarded() {
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(1));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    state.select_shape(Some(1101));
+    state.shape_text.text = "lost".into();
+    let mut gone = detail(11, ["a", "b"], "n");
+    gone.shapes.pop();
+    state.on_summary(deck(2));
+    state.on_slide_detail(gone);
+    assert_ne!(state.selected_shape, Some(1101));
+    assert!(state.text_discarded);
+
+    // A whole slide removed with notes typed for it.
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(1));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    state.notes.text = "lost".into();
+    let mut gone = deck(2);
+    gone.slides.remove(0);
+    state.on_summary(gone);
+    assert!(state.text_discarded);
 }

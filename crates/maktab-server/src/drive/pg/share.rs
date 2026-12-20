@@ -20,6 +20,7 @@ use crate::drive::gateway::RlsScope;
 use crate::drive::share_gateway::ShareLocator;
 use crate::drive::DriveError;
 use maktab_crypto::Mac32;
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{AccessBoundary, DriveErrorCode, DriveScope, ItemId, Revision};
 use maktab_protocol::sharing::{
@@ -170,6 +171,18 @@ fn row_to_session(row: &Row) -> Result<SessionRow, DriveError> {
 }
 
 impl AclTxBackend for PgDriveTx<'_> {
+    fn ledger_entry_applied(&mut self, scope: DriveScope) -> Result<Uuid, DriveError> {
+        let row = self
+            .tx
+            .query_one(
+                "INSERT INTO drive_ledger_applied (tenant_id, workspace_id) \
+                 VALUES ($1, $2) RETURNING entry_id",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(map_pg_err)?;
+        Ok(row.get(0))
+    }
+
     fn acl_path(
         &mut self,
         scope: DriveScope,
@@ -488,6 +501,25 @@ impl AclTxBackend for PgDriveTx<'_> {
         Ok(removed > 0)
     }
 
+    fn ceiling_narrow(
+        &mut self,
+        scope: DriveScope,
+        ceiling: Permissions,
+    ) -> Result<bool, DriveError> {
+        let bits = i32::try_from(ceiling.bits())
+            .map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let narrowed = self
+            .tx
+            .execute(
+                "UPDATE workspaces SET ceiling_bits = ceiling_bits & $3 \
+                  WHERE tenant_id = $1 AND workspace_id = $2 \
+                    AND ceiling_bits & $3 <> ceiling_bits",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &bits],
+            )
+            .map_err(map_pg_err)?;
+        Ok(narrowed > 0)
+    }
+
     fn acl_put_group(&mut self, scope: DriveScope, group: GroupId) -> Result<(), DriveError> {
         self.tx
             .execute(
@@ -679,6 +711,21 @@ impl AclTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
         Ok(())
+    }
+
+    fn invites_cancel_pending(
+        &mut self,
+        scope: DriveScope,
+        now: UnixTime,
+    ) -> Result<u64, DriveError> {
+        self.tx
+            .execute(
+                "UPDATE invites SET revoked_at = to_timestamp($3::float8) \
+                  WHERE tenant_id = $1 AND workspace_id = $2 \
+                    AND accepted_by IS NULL AND revoked_at IS NULL",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &secs(now)],
+            )
+            .map_err(map_pg_err)
     }
 
     fn link_insert(&mut self, scope: DriveScope, link: &LinkRow) -> Result<(), DriveError> {
@@ -1116,6 +1163,15 @@ impl AclTxBackend for PgDriveTx<'_> {
         Ok(row.map(|row| ActorId(row.get(0))))
     }
 
+    fn transfers_delete_all(&mut self, scope: DriveScope) -> Result<u64, DriveError> {
+        self.tx
+            .execute(
+                "DELETE FROM ownership_transfers WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(map_pg_err)
+    }
+
     fn attempt_reserve(
         &mut self,
         scope: DriveScope,
@@ -1304,9 +1360,11 @@ impl AclTxBackend for PgDriveTx<'_> {
         let role = access.role.as_str();
         // The row exists only for an item whose blob storage is servable (the SELECT
         // finds it): a Standard item only once its original left quarantine and Drive
-        // committed it. A row revoked at this generation or a later one stays revoked: a
-        // restore reconcile revokes what the restored ACL may still grant, and only a
-        // change to the ACL after it (a newer epoch) can grant it again.
+        // committed it. A row revoked at this generation or a later one stays revoked. A
+        // restore reconcile corrects the restored ACL from the revocation ledger, then
+        // revokes the ledgered rows at the epoch it raised. Any later ACL change in the
+        // workspace, for this subject or not, raises the epoch, and the corrected ACL
+        // decides again.
         self.tx
             .execute(
                 "INSERT INTO drive_access_grants \

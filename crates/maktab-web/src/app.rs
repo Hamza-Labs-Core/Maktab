@@ -896,6 +896,31 @@ pub fn AppShell() -> impl IntoView {
             on_present_key.forget();
         }
     }
+    // Text typed in a side box goes into the document whenever the user leaves it, as
+    // PowerPoint does. False means it could not be sent: the box then stays open.
+    let save_scene_text = move || -> bool {
+        let edits = if is_rosoom_document.get_untracked() {
+            rosoom_state.try_update(RosoomEditorState::take_text_edits)
+        } else if is_shara2e7_document.get_untracked() {
+            shara2e7_state.try_update(Shara2e7EditorState::take_text_edits)
+        } else {
+            None
+        };
+        for op in edits.unwrap_or_default() {
+            if let Err(code) = engine_host.get_value().scene_edit(op) {
+                rosoom_state.update(RosoomEditorState::text_edits_refused);
+                shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
+                let s = strings.get_untracked();
+                announce_error(if code == WebErrorCode::Limit {
+                    s.scene_text_too_long
+                } else {
+                    s.save_failed
+                });
+                return false;
+            }
+        }
+        true
+    };
     engine_host
         .get_value()
         .set_scene_listener(move |event: SceneHostEvent| match event {
@@ -941,7 +966,11 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::Hit(target) => {
-                rosoom_state.update(|st| st.select(target));
+                // Text typed for the node being left is saved first, as on a click.
+                let same = rosoom_state.with_untracked(|st| st.selected == target);
+                if same || save_scene_text() {
+                    rosoom_state.update(|st| st.select(target));
+                }
             }
             SceneHostEvent::SlideFrame { .. } => {}
             SceneHostEvent::AudienceNav(intent) => {
@@ -963,6 +992,16 @@ pub fn AppShell() -> impl IntoView {
                     .unwrap_or_else(|| "maktab-copy".to_owned());
                 let name = sanitize_download_name(&raw_name, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    // Saved in its own format: nothing is lost by closing it now.
+                    if format == LocalFormat::Drawio && is_rosoom_document.get_untracked() {
+                        rosoom_state.update(|st| {
+                            st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
+                        });
+                    } else if format == LocalFormat::Pptx && is_shara2e7_document.get_untracked() {
+                        shara2e7_state.update(|st| {
+                            st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
+                        });
+                    }
                     let msg = strings.get_untracked().toast_download_offered;
                     set_status_live.set(msg.clone());
                     set_status_assertive.set(false);
@@ -989,31 +1028,6 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
-    // Text typed in a side box goes into the document whenever the user leaves it, as
-    // PowerPoint does. False means it could not be sent: the box then stays open.
-    let save_scene_text = move || -> bool {
-        let edits = if is_rosoom_document.get_untracked() {
-            rosoom_state.try_update(RosoomEditorState::take_text_edits)
-        } else if is_shara2e7_document.get_untracked() {
-            shara2e7_state.try_update(Shara2e7EditorState::take_text_edits)
-        } else {
-            None
-        };
-        for op in edits.unwrap_or_default() {
-            if let Err(code) = engine_host.get_value().scene_edit(op) {
-                rosoom_state.update(RosoomEditorState::text_edits_refused);
-                shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
-                let s = strings.get_untracked();
-                announce_error(if code == WebErrorCode::Limit {
-                    s.scene_text_too_long
-                } else {
-                    s.save_failed
-                });
-                return false;
-            }
-        }
-        true
-    };
     let commit_scene_text = StoredValue::new_local(Box::new(move || {
         save_scene_text();
     }) as Box<dyn Fn()>);
@@ -1230,13 +1244,38 @@ pub fn AppShell() -> impl IntoView {
             }),
         }
     };
+    // A deck or diagram edit, saved or typed, marks the file as changed: closing it or
+    // opening another one then asks first.
+    Effect::new(move |_| {
+        let unsaved = (is_rosoom_document.get()
+            && rosoom_state.with(RosoomEditorState::has_unsaved_work))
+            || (is_shara2e7_document.get()
+                && shara2e7_state.with(Shara2e7EditorState::has_unsaved_work));
+        let mut sup = supervisor.write_value();
+        sup.set_scene_unsaved(unsaved);
+        set_is_dirty.set(sup.has_unsaved());
+    });
+    // An Undo that removes the item being typed in also removes the typed text: say so.
+    Effect::new(move |_| {
+        let diagram = rosoom_state.with(|st| st.text_discarded);
+        let deck = shara2e7_state.with(|d| d.text_discarded);
+        if diagram {
+            rosoom_state.update(|st| st.text_discarded = false);
+        }
+        if deck {
+            shara2e7_state.update(|d| d.text_discarded = false);
+        }
+        if diagram || deck {
+            announce_error(strings.get_untracked().scene_text_discarded);
+        }
+    });
     let sync = move || {
         let sup = supervisor.read_value();
         let st = sup.state();
         set_locale.set(st.locale);
         set_phase.set(st.phase);
         set_route.set(st.route);
-        set_is_dirty.set(st.is_dirty());
+        set_is_dirty.set(sup.has_unsaved());
         saved_on_device.set(st.saved_on_device());
         set_filename.set(sup.active_source().map(|s| s.display_name.clone()));
         closing.set(sup.pending_close());
@@ -2256,6 +2295,36 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
+    // A printable key pressed on the canvas with a shape selected starts that shape's
+    // text box with the key, which replaces the old text as in PowerPoint.
+    let type_into_selected = move |key: &str| -> bool {
+        let field = if is_rosoom_document.get_untracked()
+            && rosoom_state.with_untracked(|st| st.can_edit() && st.selected.is_some())
+        {
+            rosoom_state.update(|st| st.label.text = key.to_owned());
+            "rosoomLabelInput"
+        } else if is_shara2e7_document.get_untracked()
+            && shara2e7_state
+                .with_untracked(|d| !d.presenter.is_presenting() && d.can_edit_shape_text())
+        {
+            shara2e7_state.update(|d| d.shape_text.text = key.to_owned());
+            "shara2e7ShapeText"
+        } else {
+            return false;
+        };
+        if let Some(input) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(field))
+            .and_then(|el| el.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
+            input.set_value(key);
+            let _ = input.focus();
+            let end = key.encode_utf16().count() as u32;
+            let _ = input.set_selection_range(end, end);
+        }
+        true
+    };
+
     // Global keyboard shortcut listener respecting IME `isComposing`.
     {
         let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
@@ -2288,6 +2357,16 @@ pub fn AppShell() -> impl IntoView {
                                 | "shara2e7ShapeText"
                                 | "shara2e7NotesInput"
                         )
+                        // A deck or diagram editor owns plain keys anywhere inside it: on
+                        // the canvas, its lists and its buttons. A digit types into the
+                        // selected shape there, as in PowerPoint.
+                        || ((is_rosoom_document.get_untracked()
+                            || is_shara2e7_document.get_untracked())
+                            && el
+                                .closest("#rosoomEditor, #shara2e7Editor, #pdfViewport")
+                                .ok()
+                                .flatten()
+                                .is_some())
                 });
             let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
@@ -3621,10 +3700,20 @@ pub fn AppShell() -> impl IntoView {
                                             return;
                                         }
                                     }
+                                    // Typing with a shape selected types into it, as in
+                                    // PowerPoint: the key starts its text box.
+                                    let key = ev.key();
+                                    if key.chars().count() == 1
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                        && type_into_selected(&key)
+                                    {
+                                        ev.prevent_default();
+                                        return;
+                                    }
                                     if !is_pdf_document.get_untracked() {
                                         return;
                                     }
-                                    let delta = match ev.key().as_str() {
+                                    let delta = match key.as_str() {
                                         "ArrowRight" => Some((256, 0)),
                                         "ArrowLeft" => Some((-256, 0)),
                                         "ArrowDown" => Some((0, 256)),

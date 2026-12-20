@@ -2189,6 +2189,8 @@ html[dir="rtl"] .icon-flip .icon-dir {
 
 .audience-fullscreen.idle:not(:focus-within) {
   opacity: 0;
+  visibility: hidden;
+  transition: opacity 200ms ease, visibility 0s linear 200ms;
 }
 
 .audience-fullscreen[hidden] {

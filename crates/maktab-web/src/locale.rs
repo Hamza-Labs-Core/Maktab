@@ -424,6 +424,7 @@ pub struct LocaleStrings {
     pub scene_too_large: String,
     pub scene_tools_failed: String,
     pub scene_text_too_long: String,
+    pub scene_text_discarded: String,
     pub scene_resize: String,
     pub scene_rotate: String,
     pub scene_connect_from: String,

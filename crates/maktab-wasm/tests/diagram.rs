@@ -534,9 +534,15 @@ fn a_diagram_too_large_to_edit_opens_for_viewing_and_keeps_its_bytes() {
     // More label text than the editor holds, but a viewer can still draw it whole.
     let long = "x".repeat(1_700);
     let cells: String = (0..80).map(|i| cell(i, &long)).collect();
-    let xml = format!(r#"<mxfile><diagram name="Big">{}</diagram></mxfile>"#, model(&cells));
+    let xml = format!(
+        r#"<mxfile><diagram name="Big">{}</diagram></mxfile>"#,
+        model(&cells)
+    );
     let mut h = RosoomHarness::ready();
-    assert!(matches!(open_bytes(&mut h, xml.as_bytes()), Reply::Opened(_)));
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Opened(_)
+    ));
     let sum = h.inspect();
     assert!(!sum.editable);
     assert!(sum.too_large, "the reason it is read-only is given");
@@ -586,7 +592,10 @@ fn a_diagram_too_large_to_view_whole_shows_every_page_and_what_fits() {
         model(&big)
     );
     let mut h = RosoomHarness::ready();
-    assert!(matches!(open_bytes(&mut h, xml.as_bytes()), Reply::Opened(_)));
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Opened(_)
+    ));
     let sum = h.inspect();
     assert!(!sum.editable);
     assert!(sum.too_large);
@@ -610,7 +619,10 @@ fn a_diagram_with_no_readable_page_still_fails_cleanly() {
         open_bytes(&mut h, xml.as_bytes()),
         Reply::Failed { .. }
     ));
-    let bad = format!(r#"<mxfile><diagram name="Cut">{}</diagram></mxfile>"#, model(&cells));
+    let bad = format!(
+        r#"<mxfile><diagram name="Cut">{}</diagram></mxfile>"#,
+        model(&cells)
+    );
     assert!(matches!(
         open_bytes(&mut h, bad.as_bytes()),
         Reply::Failed { .. }

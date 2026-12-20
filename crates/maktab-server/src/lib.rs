@@ -75,9 +75,15 @@ pub const STORAGE_MIGRATION_SQL: &str = include_str!("../migrations/0605_storage
 pub const QUARANTINE_AUDIT_MIGRATION_SQL: &str =
     include_str!("../migrations/0606_quarantine_audit.sql");
 
+/// The restore fence and the record of applied revocation-ledger entries (S06-02
+/// follow-up). Applied after `0606_quarantine_audit`; it extends the epoch guards of
+/// `0605_storage`.
+pub const RESTORE_FENCE_MIGRATION_SQL: &str =
+    include_str!("../migrations/0607_restore_reconcile_fence.sql");
+
 /// Preview tiles are collected with their document, and the scanner's outbox entries are
 /// closed to the request and purge roles (S04-05 follow-up). Applied after
-/// `0606_quarantine_audit`.
+/// `0607_restore_reconcile_fence`.
 pub const TILE_CLEANUP_MIGRATION_SQL: &str = include_str!("../migrations/0608_tile_cleanup.sql");
 
 /// One regional PostgreSQL schema migration in explicit application order.
@@ -93,7 +99,8 @@ pub struct Migration {
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
 /// (`0501_*` collab when merged) -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
 /// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
-/// `0605_storage` -> `0606_quarantine_audit` -> `0608_tile_cleanup`.
+/// `0605_storage` -> `0606_quarantine_audit` -> `0607_restore_reconcile_fence` ->
+/// `0608_tile_cleanup`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`, and new migrations are appended, never inserted.
 pub const MIGRATIONS: &[Migration] = &[
@@ -138,6 +145,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0606_quarantine_audit",
         sql: QUARANTINE_AUDIT_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0607_restore_reconcile_fence",
+        sql: RESTORE_FENCE_MIGRATION_SQL,
     },
     Migration {
         id: "0608_tile_cleanup",
