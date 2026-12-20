@@ -1968,72 +1968,6 @@ fn probe_child_of_trashed_folder_hidden() {
     assert!(r.next_cursor.is_none());
 }
 
-fn build_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    fn crc32(data: &[u8]) -> u32 {
-        let mut c: u32 = 0xFFFF_FFFF;
-        for &b in data {
-            c ^= u32::from(b);
-            for _ in 0..8 {
-                c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
-            }
-        }
-        !c
-    }
-    let mut out = Vec::new();
-    let mut cd = Vec::new();
-    for &(name, data) in entries {
-        let off = out.len() as u32;
-        let nb = name.as_bytes();
-        let c = crc32(data);
-        let sz = data.len() as u32;
-        out.extend_from_slice(b"PK\x03\x04");
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&c.to_le_bytes());
-        out.extend_from_slice(&sz.to_le_bytes());
-        out.extend_from_slice(&sz.to_le_bytes());
-        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(nb);
-        out.extend_from_slice(data);
-
-        cd.extend_from_slice(b"PK\x01\x02");
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&c.to_le_bytes());
-        cd.extend_from_slice(&sz.to_le_bytes());
-        cd.extend_from_slice(&sz.to_le_bytes());
-        cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&off.to_le_bytes());
-        cd.extend_from_slice(nb);
-    }
-    let cd_off = out.len() as u32;
-    let cd_sz = cd.len() as u32;
-    let n = entries.len() as u16;
-    out.extend_from_slice(&cd);
-    out.extend_from_slice(b"PK\x05\x06");
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(&cd_sz.to_le_bytes());
-    out.extend_from_slice(&cd_off.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out
-}
-
 #[test]
 fn probe_sanitizer_fail_open_and_allowlist_ooxml_engines() {
     use maktab_server::drive::templates::{sanitize_template_blob, sanitize_template_bytes};
@@ -2080,15 +2014,25 @@ fn probe_sanitizer_fail_open_and_allowlist_ooxml_engines() {
 
     // 3. Real OOXML .docx allowlist sanitization strips docProps, comments, tracked deletions,
     //    author attributes, vanished runs, external links, customXml and XML signatures.
-    let docx = build_test_zip(&[
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Public Clause</w:t></w:r><w:del w:author="Alice"><w:r><w:t>SECRET_DELETION</w:t></w:r></w:del><w:ins w:author="Bob"><w:r><w:t> Accepted</w:t></w:r></w:ins><w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN_VANISH</w:t></w:r><w:commentRangeStart w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p></w:body></w:document>"#
+    );
+    let package_rels = rels(&[
+        ("rId1", "officeDocument", "word/document.xml"),
+        ("rId2", "extended-properties", "docProps/core.xml"),
+        ("rId3", "hyperlink", "https://evil.example"),
+    ]);
+    let document_rels = rels(&[
+        ("rId1", "comments", "comments.xml"),
+        ("rId2", "hyperlink", "https://evil.example"),
+    ]);
+    let docx = zip(&[
         (
             "[Content_Types].xml",
-            br#"<Types><Override PartName="/word/document.xml" ContentType="a"/><Override PartName="/word/comments.xml" ContentType="b"/><Override PartName="/docProps/core.xml" ContentType="c"/></Types>"#,
+            br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="a"/><Override PartName="/word/comments.xml" ContentType="b"/><Override PartName="/docProps/core.xml" ContentType="c"/></Types>"#,
         ),
-        (
-            "_rels/.rels",
-            br#"<Relationships><Relationship Id="rId1" Target="word/document.xml"/><Relationship Id="rId2" Target="docProps/core.xml"/><Relationship Id="rId3" Target="https://evil.example" TargetMode="External"/></Relationships>"#,
-        ),
+        ("_rels/.rels", package_rels.as_bytes()),
+        ("word/_rels/document.xml.rels", document_rels.as_bytes()),
         (
             "docProps/core.xml",
             br#"<cp:coreProperties><dc:creator>Alice</dc:creator><cp:lastModifiedBy>Bob</cp:lastModifiedBy></cp:coreProperties>"#,
@@ -2096,10 +2040,7 @@ fn probe_sanitizer_fail_open_and_allowlist_ooxml_engines() {
         ("word/comments.xml", br#"<w:comments><w:comment w:author="Alice">fire Bob</w:comment></w:comments>"#),
         ("customXml/item1.xml", br#"<pii>SSN-999-99-9999</pii>"#),
         ("_xmlsignatures/sig1.xml", br#"<Signature>sig-secret</Signature>"#),
-        (
-            "word/document.xml",
-            br#"<w:document><w:body><w:p><w:r><w:t>Public Clause</w:t></w:r><w:del w:author="Alice"><w:r><w:t>SECRET_DELETION</w:t></w:r></w:del><w:ins w:author="Bob"><w:r><w:t> Accepted</w:t></w:r></w:ins><w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN_VANISH</w:t></w:r><w:commentRangeStart w:id="1"/><w:commentReference w:id="1"/></w:p></w:body></w:document>"#,
-        ),
+        ("word/document.xml", document.as_bytes()),
     ]);
     let clean_docx =
         sanitize_template_bytes(ItemKind::Nosos, &docx, None, None).expect("sanitize docx");
@@ -2125,24 +2066,37 @@ fn probe_sanitizer_fail_open_and_allowlist_ooxml_engines() {
     }
 
     // 4. Real OOXML .xlsx allowlist drops hidden sheets, comments, externalLinks and docProps.
-    let xlsx = build_test_zip(&[
+    let workbook = format!(
+        r#"<workbook {X}><sheets><sheet name="Public" sheetId="1" r:id="rId1"/><sheet name="Salaries" sheetId="2" state="veryHidden" r:id="rId2"/></sheets><externalReferences><externalReference r:id="rId9"/></externalReferences></workbook>"#
+    );
+    let workbook_rels = rels(&[
+        ("rId1", "worksheet", "worksheets/sheet1.xml"),
+        ("rId2", "worksheet", "worksheets/sheet2.xml"),
+        ("rId9", "externalLink", "externalLinks/externalLink1.xml"),
+    ]);
+    let sheet1 = format!(
+        r#"<worksheet {X}><sheetData><row r="1"><c t="str"><v>VisibleBudget</v></c></row><row r="2" hidden="1"><c t="str"><v>HIDDEN_ROW_SECRET</v></c></row></sheetData><hyperlinks><hyperlink ref="A1" r:id="rExt"/></hyperlinks></worksheet>"#
+    );
+    let sheet2 = format!(
+        r#"<worksheet {X}><sheetData><row r="1"><c t="str"><v>EXECUTIVE_COMP_SECRET</v></c></row></sheetData></worksheet>"#
+    );
+    let sheet1_rels = rels(&[
+        ("rExt", "hyperlink", "https://evil.example"),
+        ("rId1", "comments", "../comments1.xml"),
+    ]);
+    let xlsx = zip(&[
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet1.as_bytes()),
         (
-            "xl/workbook.xml",
-            br#"<workbook><sheets><sheet name="Public" sheetId="1" r:id="rId1"/><sheet name="Salaries" sheetId="2" state="veryHidden" r:id="rId2"/></sheets><externalReferences><externalReference r:id="rId9"/></externalReferences></workbook>"#,
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            sheet1_rels.as_bytes(),
         ),
+        ("xl/worksheets/sheet2.xml", sheet2.as_bytes()),
         (
-            "xl/_rels/workbook.xml.rels",
-            br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/><Relationship Id="rId9" Target="externalLinks/externalLink1.xml"/></Relationships>"#,
+            "xl/comments1.xml",
+            br#"<comments><text>private note</text></comments>"#,
         ),
-        (
-            "xl/worksheets/sheet1.xml",
-            br#"<worksheet><sheetData><row r="1"><c><v>VisibleBudget</v></c></row><row r="2" hidden="1"><c><v>HIDDEN_ROW_SECRET</v></c></row></sheetData><hyperlinks><hyperlink ref="A1" r:id="rExt"/></hyperlinks></worksheet>"#,
-        ),
-        (
-            "xl/worksheets/sheet2.xml",
-            br#"<worksheet><sheetData><row r="1"><c><v>EXECUTIVE_COMP_SECRET</v></c></row></sheetData></worksheet>"#,
-        ),
-        ("xl/comments1.xml", br#"<comments><text>private note</text></comments>"#),
         ("docProps/core.xml", br#"<dc:creator>CFO</dc:creator>"#),
     ]);
     let clean_xlsx =
@@ -2164,16 +2118,28 @@ fn probe_sanitizer_fail_open_and_allowlist_ooxml_engines() {
     }
 
     // 5. Real OOXML .pptx allowlist drops hidden slides, speaker notes and comments.
-    let pptx = build_test_zip(&[
-        ("ppt/presentation.xml", br#"<p:presentation/>"#),
+    let presentation = format!(
+        r#"<p:presentation {P}><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>"#
+    );
+    let presentation_rels = rels(&[
+        ("rId1", "slide", "slides/slide1.xml"),
+        ("rId2", "slide", "slides/slide2.xml"),
+    ]);
+    let slide1_rels = rels(&[
+        ("rId1", "notesSlide", "../notesSlides/notesSlide1.xml"),
+        ("rId2", "comments", "../comments/comment1.xml"),
+    ]);
+    let slide1 = slide("Public Slide", "", "");
+    let slide2 = slide("HIDDEN_SLIDE_SECRET", r#"show="0""#, "");
+    let pptx = zip(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
         (
-            "ppt/slides/slide1.xml",
-            br#"<p:sld><p:cSld><a:t>Public Slide</a:t></p:cSld></p:sld>"#,
+            "ppt/_rels/presentation.xml.rels",
+            presentation_rels.as_bytes(),
         ),
-        (
-            "ppt/slides/slide2.xml",
-            br#"<p:sld show="0"><p:cSld><a:t>HIDDEN_SLIDE_SECRET</a:t></p:cSld></p:sld>"#,
-        ),
+        ("ppt/slides/slide1.xml", slide1.as_bytes()),
+        ("ppt/slides/_rels/slide1.xml.rels", slide1_rels.as_bytes()),
+        ("ppt/slides/slide2.xml", slide2.as_bytes()),
         (
             "ppt/notesSlides/notesSlide1.xml",
             br#"<p:notes><a:t>SPEAKER_NOTES_SECRET</a:t></p:notes>"#,

@@ -20,6 +20,7 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 maktab-crypto.workspace = true
 maktab-protocol.workspace = true
 miniz_oxide = "0.8"
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 tracing = { workspace = true, features = ["std"] }
