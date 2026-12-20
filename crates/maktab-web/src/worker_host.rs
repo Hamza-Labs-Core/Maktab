@@ -13,16 +13,16 @@ use crate::font_cache::{
 use crate::graphemes::diff_edit;
 use crate::recovery::DocSource;
 use crate::supervisor::{
-    apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction,
+    apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
     WorkerSupervisor,
 };
 use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    Command, PdfEdit, PixelMode, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
+    Caret, Command, PdfEdit, PixelMode, Point, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
-use maktab_protocol::web::patch::{Patch, PatchStatus};
+use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
     UnlockInput,
@@ -43,8 +43,31 @@ use zeroize::Zeroize;
 pub const CANVAS_ID: &str = "engineCanvas";
 pub const SEMANTICS_ID: &str = "engineSemantics";
 
+/// Furthest the view scrolls, in document pixels. Far past any page the engine lays out.
+const MAX_SCROLL: i32 = 4_000_000;
+
 /// Surface used when the canvas has not been laid out yet.
 const FALLBACK_SURFACE: (u32, u32) = (640, 160);
+
+/// Something the engine told the shell about the document itself. Unlike
+/// [`EngineView`] these carry document content and are never logged.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EngineEvent {
+    /// Where a pointer landed, as a logical position.
+    Selection(Selection),
+    /// A caret was placed, with its paragraph.
+    Caret(Caret),
+    CaretFailed(WebErrorCode),
+    /// The worker acknowledged edits. `idle` when none is left in flight or queued.
+    Advanced {
+        idle: bool,
+    },
+    /// The worker refused an edit and left the document as it was.
+    Rejected(WebErrorCode),
+    /// The document as a file, written by the engine.
+    Exported(Vec<u8>),
+    ExportFailed(WebErrorCode),
+}
 
 /// Events delivered from the engine host to Wathaeq viewer state.
 #[derive(Clone, Debug)]
@@ -97,6 +120,13 @@ pub struct EngineView {
     /// An edit is on its way to the worker or queued behind one. Pending edits
     /// cannot be discarded until it is acknowledged.
     pub busy: bool,
+    /// The engine edits this document in place and writes it back itself. The shell
+    /// then edits through the caret overlay, not through its own text surface.
+    pub rich: bool,
+    /// First page line of the view, in document pixels.
+    pub scroll: i32,
+    /// Blocks of the document, as the engine last described it.
+    pub blocks: u32,
 }
 
 impl Default for EngineView {
@@ -116,6 +146,9 @@ impl Default for EngineView {
             unsynced: false,
             checkpoint: false,
             busy: false,
+            rich: false,
+            scroll: 0,
+            blocks: 0,
         }
     }
 }
@@ -156,6 +189,14 @@ struct Inner {
     pack_source: Option<PackSource>,
     substituted: bool,
     partial: bool,
+    /// Vertical scroll of the view, in document pixels.
+    scroll: i32,
+    /// The engine edits the document in place.
+    rich: bool,
+    blocks: u32,
+    on_event: Option<Rc<dyn Fn(EngineEvent)>>,
+    /// A ready worker acknowledged an edit, and the shell has not been told yet.
+    acked: bool,
     pdf_tile_cache: TileCache<CachedTile>,
     pdf_cache_rev: Option<u32>,
     last_view: EngineView,
@@ -263,6 +304,11 @@ impl EngineHost {
             pack_source: None,
             substituted: false,
             partial: false,
+            scroll: 0,
+            rich: false,
+            blocks: 0,
+            on_event: None,
+            acked: false,
             pdf_tile_cache: TileCache::default(),
             pdf_cache_rev: None,
             last_view: EngineView::default(),
@@ -321,6 +367,16 @@ impl EngineHost {
     fn publish(&self) {
         let (view, notify) = {
             let mut inner = self.0.borrow_mut();
+            let inner = &mut *inner;
+            // Once the engine says it edits the document in place, that holds for the
+            // session, also while a restarted worker has not described it again.
+            if let Some(meta) = inner.supervisor.as_ref().and_then(WorkerSupervisor::meta) {
+                inner.rich = inner.latest.is_none()
+                    && inner.format == Some(LocalFormat::Docx)
+                    && meta.editable
+                    && meta.format == LocalFormat::Docx;
+                inner.blocks = meta.blocks;
+            }
             let view = match inner.supervisor.as_ref() {
                 Some(supervisor) => {
                     let in_sync = inner.shadow == inner.latest;
@@ -344,6 +400,9 @@ impl EngineHost {
                         in_sync,
                         unsynced,
                         busy: !supervisor.is_idle(),
+                        rich: inner.rich,
+                        blocks: inner.blocks,
+                        scroll: inner.scroll,
                         checkpoint: inner.latest.is_some()
                             && inner.format.is_some()
                             && supervisor.status() == EngineStatus::Ready
@@ -367,6 +426,9 @@ impl EngineHost {
             inner.last_view = EngineView {
                 active: true,
                 status: EngineStatus::Stopped(code),
+                rich: inner.rich,
+                blocks: inner.blocks,
+                scroll: inner.scroll,
                 ..EngineView::default()
             };
             (inner.last_view, inner.on_view.clone())
@@ -416,7 +478,10 @@ impl EngineHost {
             random_session(session),
             compositor::supports_bitmap(),
         );
-        let rtl = matches!(source, DocSource::Blank { rtl: true });
+        let rtl = matches!(
+            source,
+            DocSource::Blank { rtl: true } | DocSource::New { rtl: true, .. }
+        );
         let actions = supervisor.start(source);
         {
             let mut inner = self.0.borrow_mut();
@@ -432,6 +497,9 @@ impl EngineHost {
             inner.pack_source = None;
             inner.substituted = false;
             inner.partial = false;
+            inner.scroll = 0;
+            inner.rich = false;
+            inner.blocks = 0;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
         }
@@ -567,6 +635,9 @@ impl EngineHost {
             inner.latest = None;
             inner.base = None;
             inner.format = None;
+            inner.rich = false;
+            inner.blocks = 0;
+            inner.scroll = 0;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
         }
@@ -654,6 +725,87 @@ impl EngineHost {
         self.run(actions, None);
     }
 
+    /// Receive document events: carets, selections, acknowledgements and exports.
+    pub fn set_events(&self, on_event: impl Fn(EngineEvent) + 'static) {
+        self.0.borrow_mut().on_event = Some(Rc::new(on_event));
+    }
+
+    /// Send one edit of a document the engine edits in place. False if it could not
+    /// be queued, in which case nothing changed.
+    pub fn edit(&self, command: Command) -> bool {
+        let queued = {
+            let mut inner = self.0.borrow_mut();
+            // A long insertion goes as several edits, cut between grapheme clusters.
+            let commands = match command {
+                Command::Text(edit) => split_text_edit(edit, MAX_COMMAND_TEXT_BYTES)
+                    .into_iter()
+                    .map(Command::Text)
+                    .collect(),
+                other => vec![other],
+            };
+            inner
+                .supervisor
+                .as_mut()
+                .map(|supervisor| supervisor.edit_all(commands))
+        };
+        match queued {
+            Some(Ok(actions)) => {
+                self.run(actions, None);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Ask which logical position is under a point, in document pixels.
+    pub fn hit(&self, point: Point) {
+        let actions = self.with_supervisor(|supervisor| supervisor.hit(point));
+        self.run(actions, None);
+    }
+
+    /// Ask where a caret is. The answer arrives as an event.
+    pub fn locate(&self, point: TextPoint) {
+        let actions = self.with_supervisor(|supervisor| supervisor.locate(point));
+        self.run(actions, None);
+    }
+
+    /// Ask the engine to write the document in its own format. False while edits are
+    /// on their way: the caller asks again once they are acknowledged.
+    pub fn export_document(&self) -> bool {
+        let requested = {
+            let mut inner = self.0.borrow_mut();
+            let inner = &mut *inner;
+            match (inner.format, inner.supervisor.as_mut()) {
+                (Some(format), Some(supervisor)) => supervisor.export(format).ok(),
+                _ => None,
+            }
+        };
+        match requested {
+            Some(actions) => {
+                self.run(actions, None);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn scroll(&self) -> i32 {
+        self.0.borrow().scroll
+    }
+
+    /// Scroll the view to this document line, in document pixels.
+    pub fn scroll_to(&self, top: i32) {
+        {
+            let mut inner = self.0.borrow_mut();
+            let top = top.clamp(0, MAX_SCROLL);
+            if inner.scroll == top {
+                return;
+            }
+            inner.scroll = top;
+        }
+        self.measure();
+    }
+
     /// Local recovery copy with the original, every acknowledged and pending edit, and
     /// any text the shell holds that was never handed to the worker.
     pub fn recovery_copy(&self) -> Option<Vec<u8>> {
@@ -709,9 +861,10 @@ impl EngineHost {
         if canvas.height() != h {
             canvas.set_height(h);
         }
+        let scroll = f64::from(self.0.borrow().scroll);
         let viewport = Viewport {
             x: 0,
-            y: 0,
+            y: (scroll * ratio).round() as i32,
             w,
             h,
             scale: (ratio * f64::from(Viewport::UNIT_SCALE)) as u32,
@@ -760,6 +913,7 @@ impl EngineHost {
     fn run(&self, actions: Vec<HostAction>, payload: Option<&JsValue>) {
         let mut queue: std::collections::VecDeque<HostAction> = actions.into();
         let mut consumed = payload.is_none();
+        let mut events = Vec::new();
         loop {
             let Some(action) = queue.pop_front() else {
                 let more = self.flush_text();
@@ -840,16 +994,20 @@ impl EngineHost {
                                 // A frame whose pixels do not match its own header
                                 // came from a broken worker.
                                 let drawn = compositor::draw(&canvas, &frame, payload, dx, dy);
-                                if drawn.is_ok() {
-                                    self.0.borrow_mut().partial = frame.partial;
-                                }
+                                // What is on screen is this frame, or after a failed
+                                // draw not a frame that could be called partial.
+                                self.0.borrow_mut().partial = drawn.is_ok() && frame.partial;
                                 if drawn == Err(WebErrorCode::BadFrame) {
                                     queue.extend(self.with_supervisor(|supervisor| {
                                         supervisor.fault(supervisor.generation(), Fault::Transfer)
                                     }));
                                 }
                             }
-                            None => compositor::dispose(payload),
+                            None => {
+                                // Nothing is shown, so nothing shown is partial.
+                                self.0.borrow_mut().partial = false;
+                                compositor::dispose(payload);
+                            }
                         }
                     }
                 }
@@ -920,23 +1078,40 @@ impl EngineHost {
                     // The worker no longer matches the shell text. Stop sending edits
                     // instead of building on a state the user is not looking at.
                     self.0.borrow_mut().shadow = None;
+                    events.push(EngineEvent::Rejected(code));
                     self.emit_pdf(PdfHostEvent::EditRejected(code));
                 }
                 HostAction::Exported { format, .. } => {
-                    if let Some(payload) = payload.filter(|_| !consumed) {
-                        consumed = true;
-                        if let Some(buffer) = payload.dyn_ref::<ArrayBuffer>() {
-                            let bytes = Uint8Array::new(buffer).to_vec();
+                    // The exported file is copied out of the transferred buffer. It
+                    // goes to the session and from there only to a local save.
+                    let bytes = payload
+                        .filter(|_| !consumed)
+                        .and_then(|payload| payload.dyn_ref::<ArrayBuffer>())
+                        .map(|buffer| Uint8Array::new(buffer).to_vec());
+                    consumed = true;
+                    // One copy, to the viewer that asked for it.
+                    let pdf = self
+                        .0
+                        .borrow()
+                        .supervisor
+                        .as_ref()
+                        .is_some_and(|sup| sup.engine() == WebEngine::Wathaeq);
+                    match (pdf, bytes) {
+                        (true, Some(bytes)) => {
                             self.emit_pdf(PdfHostEvent::Exported { format, bytes });
-                        } else {
+                        }
+                        (true, None) => {
                             self.emit_pdf(PdfHostEvent::ExportFailed(WebErrorCode::BadFrame));
                         }
-                    } else {
-                        consumed = true;
+                        (false, Some(bytes)) => events.push(EngineEvent::Exported(bytes)),
+                        (false, None) => {
+                            events.push(EngineEvent::ExportFailed(WebErrorCode::BadFrame));
+                        }
                     }
                 }
                 HostAction::ExportFailed(code) => {
                     consumed = true;
+                    events.push(EngineEvent::ExportFailed(code));
                     self.emit_pdf(PdfHostEvent::ExportFailed(code));
                 }
                 HostAction::PdfDocument(summary) => {
@@ -977,13 +1152,31 @@ impl EngineHost {
                         self.emit_pdf(PdfHostEvent::WorkerRestarted);
                     }
                 }
-                HostAction::Selection(_) => {}
+                HostAction::Selection(selection) => events.push(EngineEvent::Selection(selection)),
+                HostAction::Caret(caret) => events.push(EngineEvent::Caret(caret)),
+                HostAction::CaretFailed(code) => events.push(EngineEvent::CaretFailed(code)),
             }
         }
         if let Some(payload) = payload.filter(|_| !consumed) {
             compositor::dispose(payload);
         }
+        if std::mem::take(&mut self.0.borrow_mut().acked) {
+            let idle = self
+                .0
+                .borrow()
+                .supervisor
+                .as_ref()
+                .is_some_and(WorkerSupervisor::is_idle);
+            events.push(EngineEvent::Advanced { idle });
+        }
         self.publish();
+        // Handlers run with no borrow held, so they may call back into the host.
+        let on_event = self.0.borrow().on_event.clone();
+        if let Some(on_event) = on_event {
+            for event in events {
+                on_event(event);
+            }
+        }
     }
 
     fn spawn(&self, generation: u32, path: &str) -> bool {
@@ -1090,8 +1283,18 @@ impl EngineHost {
         } else {
             Arrived::Other
         };
-        let actions =
-            self.with_supervisor(|supervisor| supervisor.reply(generation, &header, arrived));
+        // An edit acknowledged by a ready worker moves the document on. Edits replayed
+        // into a restarted worker are ones the shell already counted.
+        let mut acked = false;
+        let actions = self.with_supervisor(|supervisor| {
+            let before = (supervisor.stage() == Stage::Ready).then(|| supervisor.rev());
+            let actions = supervisor.reply(generation, &header, arrived);
+            acked = before.is_some_and(|rev| supervisor.rev() > rev);
+            actions
+        });
+        if acked {
+            self.0.borrow_mut().acked = true;
+        }
         self.run(actions, Some(&payload));
     }
 

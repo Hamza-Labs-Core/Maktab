@@ -35,7 +35,7 @@ pub struct Selection {
 }
 
 impl TextPoint {
-    fn write(&self, w: &mut Writer) {
+    pub(crate) fn write(&self, w: &mut Writer) {
         w.u32(self.block);
         w.u32(self.byte);
         w.u8(match self.affinity {
@@ -44,7 +44,7 @@ impl TextPoint {
         });
     }
 
-    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
         Ok(Self {
             block: r.u32()?,
             byte: r.u32()?,

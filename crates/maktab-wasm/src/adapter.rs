@@ -10,7 +10,7 @@ use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::Limits;
 use crate::pixels::{checked_len, Surface};
-use maktab_protocol::web::frame::{Command, Meta, Op, PdfEdit, Point, Viewport, Window};
+use maktab_protocol::web::frame::{Command, Meta, Op, PdfEdit, Point, Typed, Viewport, Window};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
@@ -284,7 +284,7 @@ impl EngineSession for TestAdapter {
         let doc = self.document.as_mut().ok_or(WebErrorCode::Conflict)?;
         // Validate everything first, then commit in one step.
         let node = match &op.command {
-            Command::Text(edit) => {
+            Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
                 let block = doc
                     .blocks
                     .get_mut(edit.block as usize)
@@ -349,6 +349,8 @@ impl EngineSession for TestAdapter {
                     text: String::new(),
                 }
             }
+            // Paragraph structure, formatting and history belong to a real text engine.
+            Command::Doc(_) => return Err(WebErrorCode::Unsupported),
             Command::Scene(edit) => {
                 if doc.nodes.len() >= MAX_ENTRIES && !doc.nodes.contains_key(&edit.node) {
                     return Err(WebErrorCode::Limit);
