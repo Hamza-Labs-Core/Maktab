@@ -38,8 +38,8 @@ use uuid::Uuid;
 const LOGIN_ROLE: &str = "maktab_test_collab_login";
 
 const BIND_GUCS_SQL: &str = "\
-SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
-       pg_catalog.set_config('maktab.workspace_id', $2, true)";
+SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
+       pg_catalog.set_config('maktab.workspace_id', $2::text, true)";
 
 fn login_pass() -> &'static str {
     static PASS: OnceLock<String> = OnceLock::new();
@@ -253,19 +253,23 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
 
     // 3. Clean atomic publish through `GenesisService<PostgresGenesisStore>` writes all 3 tables
     //    and round-trips via `load_genesis`.
-    let published = svc
-        .import_source(GenesisImportRequest {
-            scope: scope_a,
-            actor_id: ActorId(Uuid::from_u128(0xAA01)),
-            blob_id: BlobId(blob_a),
-            kind: NativeKind::Docx,
-            codec: Codec::LoroV1,
-            expected_sha256: sha,
-            expected_bytes: bytes.len() as u64,
-            source_bytes: &bytes,
-            budgets: SandboxBudgets::default(),
-        })
-        .expect("atomic postgres genesis publish");
+    let published = match svc.import_source(GenesisImportRequest {
+        scope: scope_a,
+        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        blob_id: BlobId(blob_a),
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: sha,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    }) {
+        Ok(pub_gen) => pub_gen,
+        Err(err) => panic!(
+            "atomic postgres genesis publish failed: {err:?} (pg_diag={:?})",
+            svc.store().last_pg_diag()
+        ),
+    };
 
     let loaded = svc
         .store()

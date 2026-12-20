@@ -28,13 +28,14 @@ use std::sync::Mutex;
 use uuid::Uuid;
 
 const BIND_SCOPE_GUCS_SQL: &str = "\
-SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
-       pg_catalog.set_config('maktab.workspace_id', $2, true)";
+SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
+       pg_catalog.set_config('maktab.workspace_id', $2::text, true)";
 
 /// Production PostgreSQL 16 [`GenesisStore`] implementation.
 pub struct PostgresGenesisStore {
     client: Mutex<Client>,
     fail_before_commit: AtomicBool,
+    last_pg_diag: Mutex<Option<String>>,
 }
 
 impl PostgresGenesisStore {
@@ -43,7 +44,36 @@ impl PostgresGenesisStore {
         Self {
             client: Mutex::new(client),
             fail_before_commit: AtomicBool::new(false),
+            last_pg_diag: Mutex::new(None),
         }
+    }
+
+    /// Returns the non-secret diagnostic code (SQLSTATE + stage, never row/parameter values)
+    /// recorded from the most recent PostgreSQL error on this store, if any.
+    pub fn last_pg_diag(&self) -> Option<String> {
+        self.last_pg_diag
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn record_pg_err(
+        &self,
+        stage: &'static str,
+        err: &postgres::Error,
+        genesis_epoch: Option<u32>,
+    ) -> CollabError {
+        let diag = match err.as_db_error() {
+            Some(db) => format!(
+                "{stage}: sqlstate={} table={:?} constraint={:?}",
+                db.code().code(),
+                db.table(),
+                db.constraint()
+            ),
+            None => format!("{stage}: client_error={err}"),
+        };
+        *self.last_pg_diag.lock().unwrap_or_else(|e| e.into_inner()) = Some(diag);
+        map_pg_error(err, genesis_epoch)
     }
 
     /// Verify that the underlying session satisfies the platform `NOINHERIT` single-service-role
@@ -80,16 +110,16 @@ impl PostgresGenesisStore {
 fn begin_scoped_tx<'a>(
     client: &'a mut Client,
     scope: GenesisScope,
-) -> Result<Transaction<'a>, CollabError> {
-    let mut tx = client.transaction().map_err(|e| map_pg_error(&e, None))?;
+) -> Result<Transaction<'a>, (&'static str, postgres::Error)> {
+    let mut tx = client.transaction().map_err(|e| ("begin_tx", e))?;
     tx.execute(SET_COLLAB_ROLE_SQL, &[])
-        .map_err(|e| map_pg_error(&e, None))?;
+        .map_err(|e| ("set_collab_role", e))?;
     tx.execute(PIN_SEARCH_PATH_SQL, &[])
-        .map_err(|e| map_pg_error(&e, None))?;
+        .map_err(|e| ("pin_search_path", e))?;
     let tenant_str = scope.tenant_id.0.to_string();
     let workspace_str = scope.workspace_id.0.to_string();
     tx.execute(BIND_SCOPE_GUCS_SQL, &[&tenant_str, &workspace_str])
-        .map_err(|e| map_pg_error(&e, None))?;
+        .map_err(|e| ("bind_gucs", e))?;
     Ok(tx)
 }
 
@@ -144,7 +174,8 @@ impl GenesisStore for PostgresGenesisStore {
             i16::try_from(commit.checkpoint.at.schema).map_err(|_| CollabError::BudgetExceeded)?;
 
         let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        let mut tx = begin_scoped_tx(&mut client, commit.scope)?;
+        let mut tx = begin_scoped_tx(&mut client, commit.scope)
+            .map_err(|(stage, e)| self.record_pg_err(stage, &e, None))?;
 
         // 1. Insert immutable source artifact; if `(tenant, workspace, blob_id)` already exists,
         //    verify every column matches identically or fail closed.
@@ -161,7 +192,7 @@ impl GenesisStore for PostgresGenesisStore {
                     &commit.storage_key,
                 ],
             )
-            .map_err(|e| map_pg_error(&e, None))?;
+            .map_err(|e| self.record_pg_err("insert_source", &e, None))?;
 
         if inserted_source == 0 {
             let existing = tx
@@ -173,7 +204,7 @@ impl GenesisStore for PostgresGenesisStore {
                         &commit.source.blob.0,
                     ],
                 )
-                .map_err(|e| map_pg_error(&e, None))?
+                .map_err(|e| self.record_pg_err("select_source", &e, None))?
                 .ok_or(CollabError::PermissionDenied)?;
             let existing_kind: String = existing.get(0);
             let existing_sha: Vec<u8> = existing.get(1);
@@ -207,7 +238,7 @@ impl GenesisStore for PostgresGenesisStore {
                     &manifest_json,
                 ],
             )
-            .map_err(|e| map_pg_error(&e, None))?;
+            .map_err(|e| self.record_pg_err("insert_manifest", &e, None))?;
 
         if inserted_manifest == 0 {
             let existing = tx
@@ -220,7 +251,7 @@ impl GenesisStore for PostgresGenesisStore {
                         &commit.manifest_digest.0.as_slice(),
                     ],
                 )
-                .map_err(|e| map_pg_error(&e, None))?
+                .map_err(|e| self.record_pg_err("select_manifest", &e, None))?
                 .ok_or(CollabError::PermissionDenied)?;
             let existing_blob: Uuid = existing.get(0);
             let existing_ver: i16 = existing.get(1);
@@ -259,9 +290,10 @@ impl GenesisStore for PostgresGenesisStore {
                 &commit.checkpoint.at.frontier.as_slice(),
             ],
         )
-        .map_err(|e| map_pg_error(&e, Some(commit.checkpoint.at.epoch)))?;
+        .map_err(|e| self.record_pg_err("insert_genesis", &e, Some(commit.checkpoint.at.epoch)))?;
 
-        tx.commit().map_err(|e| map_pg_error(&e, None))
+        tx.commit()
+            .map_err(|e| self.record_pg_err("commit_genesis", &e, None))
     }
 
     fn load_genesis(
@@ -271,7 +303,8 @@ impl GenesisStore for PostgresGenesisStore {
     ) -> Result<Option<GenesisCommit>, CollabError> {
         let epoch_i32 = i32::try_from(epoch).map_err(|_| CollabError::BudgetExceeded)?;
         let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        let mut tx = begin_scoped_tx(&mut client, scope)?;
+        let mut tx = begin_scoped_tx(&mut client, scope)
+            .map_err(|(stage, e)| self.record_pg_err(stage, &e, None))?;
 
         let row_opt = tx
             .query_opt(
@@ -283,10 +316,11 @@ impl GenesisStore for PostgresGenesisStore {
                     &epoch_i32,
                 ],
             )
-            .map_err(|e| map_pg_error(&e, None))?;
+            .map_err(|e| self.record_pg_err("select_genesis", &e, None))?;
 
         let Some(row) = row_opt else {
-            tx.commit().map_err(|e| map_pg_error(&e, None))?;
+            tx.commit()
+                .map_err(|e| self.record_pg_err("commit_load_empty", &e, None))?;
             return Ok(None);
         };
 

@@ -37,7 +37,7 @@ pub const INSERT_COLLAB_MANIFEST_SQL: &str = "\
 INSERT INTO collab_manifests \
     (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, \
      manifest_ver, baseline_digest, manifest_json) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, ($8::text)::jsonb) \
 ON CONFLICT (tenant_id, workspace_id, doc_id, manifest_digest) DO NOTHING";
 
 pub const SELECT_COLLAB_MANIFEST_SQL: &str = "\
