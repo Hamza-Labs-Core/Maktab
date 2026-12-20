@@ -1351,30 +1351,53 @@ CREATE TRIGGER uploads_commit_gate BEFORE INSERT OR UPDATE ON uploads
     FOR EACH ROW EXECUTE FUNCTION uploads_commit_gate();
 
 -- The R2 gateway (0301) serves a document from its drive_blob_authorizations row: GET
--- grants and link visitors read blob_id and storage_mac there and nowhere else. For a
--- Standard item that row may only name bytes that left quarantine: the original of a
--- committed version of the same item whose blob is still ready. A withdrawn publication
--- never has a version, and a blob handed to collection is no longer ready. A Vault item
--- holds client ciphertext and never enters the pipeline. Runs as the calling role, under
--- its scope policies: an item it cannot see is never servable.
-CREATE FUNCTION drive_blob_servable(p_tenant uuid, p_workspace uuid, p_doc uuid, p_blob bytea)
+-- grants and link visitors read blob_id/storage_mac (the ciphertext) and
+-- watermarked_tile_blob_id/watermarked_tile_storage_mac (the viewer tile) there and
+-- nowhere else, and fetch the object the storage_mac names. For a Standard item that row
+-- may only name bytes that left quarantine:
+--   * the document is the original of a committed version of the same item, and
+--   * the tile is absent (both columns NULL) or the projection of a committed version of
+--     the same item,
+-- each blob still ready and each storage_mac that blob's own, so a known blob id cannot
+-- carry the address of other bytes. A withdrawn publication never has a version, and a
+-- blob handed to collection is no longer ready. A Vault item holds client ciphertext and
+-- never enters the pipeline. Runs as the calling role, under its scope policies: an item
+-- it cannot see is never servable.
+CREATE FUNCTION drive_blob_servable(p_tenant uuid, p_workspace uuid, p_doc uuid,
+                                    p_blob bytea, p_mac bytea,
+                                    p_tile bytea, p_tile_mac bytea)
 RETURNS boolean
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT coalesce((
         SELECT i.encryption_mode = 'vault'
-               OR EXISTS (
-                   SELECT 1
-                     FROM public.versions v
-                     JOIN public.blobs b
-                       ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id
-                      AND b.blob_id = v.original
-                    WHERE v.tenant_id = p_tenant
-                      AND v.workspace_id = p_workspace
-                      AND v.item_id = p_doc
-                      AND v.original = p_blob
-                      AND b.state = 'ready')
+               OR (EXISTS (
+                       SELECT 1
+                         FROM public.versions v
+                         JOIN public.blobs b
+                           ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id
+                          AND b.blob_id = v.original
+                        WHERE v.tenant_id = p_tenant
+                          AND v.workspace_id = p_workspace
+                          AND v.item_id = p_doc
+                          AND v.original = p_blob
+                          AND b.storage_mac = p_mac
+                          AND b.state = 'ready')
+                   AND ((p_tile IS NULL AND p_tile_mac IS NULL)
+                        OR EXISTS (
+                            SELECT 1
+                              FROM public.versions v
+                              JOIN public.blobs b
+                                ON b.tenant_id = v.tenant_id
+                               AND b.workspace_id = v.workspace_id
+                               AND b.blob_id = v.projection
+                             WHERE v.tenant_id = p_tenant
+                               AND v.workspace_id = p_workspace
+                               AND v.item_id = p_doc
+                               AND v.projection = p_tile
+                               AND b.storage_mac = p_tile_mac
+                               AND b.state = 'ready')))
           FROM public.drive_items i
          WHERE i.tenant_id = p_tenant AND i.workspace_id = p_workspace AND i.item_id = p_doc),
         false);
@@ -1391,8 +1414,10 @@ SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF NOT public.drive_blob_servable(NEW.tenant_id, NEW.workspace_id, NEW.doc_id,
-                                      NEW.blob_id) THEN
-        RAISE EXCEPTION 'a Standard document is served only from a committed original that left quarantine'
+                                      NEW.blob_id, NEW.storage_mac,
+                                      NEW.watermarked_tile_blob_id,
+                                      NEW.watermarked_tile_storage_mac) THEN
+        RAISE EXCEPTION 'a Standard document and its tile are served only from committed blobs that left quarantine'
             USING ERRCODE = 'MK409';
     END IF;
     RETURN NEW;
@@ -1416,7 +1441,9 @@ BEGIN
      WHERE d.tenant_id = p_tenant
        AND d.workspace_id = p_workspace
        AND d.doc_id = p_item
-       AND NOT public.drive_blob_servable(d.tenant_id, d.workspace_id, d.doc_id, d.blob_id);
+       AND NOT public.drive_blob_servable(d.tenant_id, d.workspace_id, d.doc_id, d.blob_id,
+                                          d.storage_mac, d.watermarked_tile_blob_id,
+                                          d.watermarked_tile_storage_mac);
 END
 $$;
 
@@ -2155,7 +2182,7 @@ REVOKE ALL ON FUNCTION
     quarantine_withdraw_orphans(integer),
     versions_quarantine_gate(),
     uploads_commit_gate(),
-    drive_blob_servable(uuid, uuid, uuid, bytea),
+    drive_blob_servable(uuid, uuid, uuid, bytea, bytea, bytea, bytea),
     drive_blob_authorizations_gate(),
     quarantine_invalidate_gateway(uuid, uuid, uuid),
     quota_charge(text, bytea, bigint, bigint, bigint),
@@ -2219,7 +2246,7 @@ CREATE POLICY drive_blob_auth_intake ON drive_blob_authorizations TO maktab_inta
     USING (drive_scope(tenant_id, workspace_id));
 GRANT EXECUTE ON FUNCTION
     drive_scope(uuid, uuid),
-    drive_blob_servable(uuid, uuid, uuid, bytea),
+    drive_blob_servable(uuid, uuid, uuid, bytea, bytea, bytea, bytea),
     quarantine_invalidate_gateway(uuid, uuid, uuid),
     storage_actor(),
     storage_require_scope(),
@@ -2270,7 +2297,7 @@ GRANT EXECUTE ON FUNCTION
     quota_refund(text, bytea, bigint, bigint),
     audit_append(uuid, uuid, text, uuid, text, integer, uuid),
     audit_is_stale(),
-    drive_blob_servable(uuid, uuid, uuid, bytea)
+    drive_blob_servable(uuid, uuid, uuid, bytea, bytea, bytea, bytea)
 TO maktab_drive_app;
 
 -- The scanner worker takes the job lease, records the verdict, rejects and publishes.

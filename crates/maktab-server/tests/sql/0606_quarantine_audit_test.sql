@@ -722,15 +722,91 @@ SELECT storage_test_expect(
        DO UPDATE SET blob_id = EXCLUDED.blob_id$q$, 'MK409');
 SELECT t_assert((SELECT blob_id = b32(61) FROM drive_blob_authorizations
                   WHERE doc_id = tid(41)), 'the committed original is still the one served');
+-- The storage_mac is the R2 address: a committed blob id cannot carry other bytes' mac.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations SET storage_mac = b32(99) WHERE doc_id = tid(41)$q$,
+    'MK409');
+-- The viewer tile is held to the same rule: absent, or the projection of a committed
+-- version of the same item, ready, under its own storage_mac. Version 201 carries b32(61)
+-- (mac b32(71)) as its projection.
+UPDATE drive_blob_authorizations
+   SET watermarked_tile_blob_id = b32(61), watermarked_tile_storage_mac = b32(71),
+       watermarked_tile_bytes = 512
+ WHERE doc_id = tid(41);
+-- A ready blob that no version carries.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations
+          SET watermarked_tile_blob_id = b32(62), watermarked_tile_storage_mac = b32(72)
+        WHERE doc_id = tid(41)$q$, 'MK409');
+-- The withdrawn original, no longer ready.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations
+          SET watermarked_tile_blob_id = b32(63), watermarked_tile_storage_mac = b32(73)
+        WHERE doc_id = tid(41)$q$, 'MK409');
+-- A committed projection with another object's address.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations SET watermarked_tile_storage_mac = b32(99)
+        WHERE doc_id = tid(41)$q$, 'MK409');
+-- An address with no tile blob behind it.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations
+          SET watermarked_tile_blob_id = NULL, watermarked_tile_storage_mac = b32(99)
+        WHERE doc_id = tid(41)$q$, 'MK409');
+-- Bytes Drive never saw, through an upsert.
+SELECT storage_test_expect(
+    $q$INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
+                                              object_version, blob_id, storage_mac,
+                                              total_bytes, watermarked_tile_blob_id,
+                                              watermarked_tile_storage_mac,
+                                              watermarked_tile_bytes)
+       VALUES (tid(1), tid(20), tid(41), 'eu', 'v1', b32(61), b32(71), 1000, b32(99),
+               b32(99), 512)
+       ON CONFLICT (tenant_id, workspace_id, doc_id)
+       DO UPDATE SET watermarked_tile_blob_id = EXCLUDED.watermarked_tile_blob_id,
+                     watermarked_tile_storage_mac = EXCLUDED.watermarked_tile_storage_mac$q$,
+    'MK409');
+SELECT t_assert((SELECT watermarked_tile_blob_id = b32(61)
+                        AND watermarked_tile_storage_mac = b32(71)
+                   FROM drive_blob_authorizations WHERE doc_id = tid(41)),
+                'the committed projection is still the tile served');
+-- A row written before the gate (or with it off) that names an unscanned tile is not
+-- servable, and invalidation takes it away with its access rows.
+ALTER TABLE drive_blob_authorizations DISABLE TRIGGER drive_blob_authorizations_gate;
+UPDATE drive_blob_authorizations
+   SET watermarked_tile_blob_id = b32(62), watermarked_tile_storage_mac = b32(72)
+ WHERE doc_id = tid(41);
+ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate;
+SELECT t_assert(NOT (SELECT drive_blob_servable(tenant_id, workspace_id, doc_id, blob_id,
+                                                storage_mac, watermarked_tile_blob_id,
+                                                watermarked_tile_storage_mac)
+                       FROM drive_blob_authorizations WHERE doc_id = tid(41)),
+                'an unscanned tile makes the row unservable');
+SELECT quarantine_invalidate_gateway(tid(1), tid(20), tid(41));
+SELECT t_assert((SELECT count(*) = 0 FROM drive_blob_authorizations WHERE doc_id = tid(41)),
+                'invalidation removed the row that names an unscanned tile');
+INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
+                                       object_version, blob_id, storage_mac, total_bytes)
+VALUES (tid(1), tid(20), tid(41), 'eu', 'v1', b32(61), b32(71), 1000);
 -- A Vault item's ciphertext never passes the scanner: the client sealed it.
 INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
                                        object_version, blob_id, storage_mac, total_bytes)
 VALUES (tid(1), tid(20), tid(42), 'eu', 'v1', b32(98), b32(98), 10);
-SELECT t_assert(drive_blob_servable(tid(1), tid(20), tid(41), b32(61))
-                AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(62))
-                AND drive_blob_servable(tid(1), tid(20), tid(42), b32(98))
-                AND NOT drive_blob_servable(tid(1), tid(20), tid(49), b32(61)),
-                'servable: committed Standard originals and Vault items only');
+SELECT t_assert(drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71), NULL, NULL)
+                AND drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
+                                        b32(61), b32(71))
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(62), b32(72),
+                                            NULL, NULL)
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(72),
+                                            NULL, NULL)
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
+                                            b32(62), b32(72))
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
+                                            NULL, b32(71))
+                AND drive_blob_servable(tid(1), tid(20), tid(42), b32(98), b32(98),
+                                        NULL, NULL)
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(49), b32(61), b32(71),
+                                            NULL, NULL),
+                'servable: committed Standard originals and projections, and Vault items');
 DELETE FROM drive_blob_authorizations;
 SET LOCAL ROLE maktab_drive_app;
 

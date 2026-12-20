@@ -58,7 +58,8 @@ impl BlobSide {
     /// original of its latest committed version, and a watermarked tile. A Standard item
     /// is served only from such an original.
     fn new(w: &World, file: ItemId) -> Self {
-        let (original, original_mac) = committed_original(w, file);
+        let (original, original_mac) = committed_blob(w, file, "original");
+        let (projection, projection_mac) = committed_blob(w, file, "projection");
         let root = SecretBytes::random(&OsRandom, 32).expect("regional root");
         let store = Arc::new(
             PgDriveStore::connect(
@@ -74,13 +75,6 @@ impl BlobSide {
         store
             .ensure_region_epoch(RolloutMode::Enabled, true)
             .expect("region epoch");
-        let blob_keys = WorkspaceBlobKeys::derive_from_regional_root(
-            HomeRegion::Eu,
-            w.sc.tenant_id,
-            w.sc.workspace_id,
-            &root,
-        )
-        .expect("workspace blob keys");
         store
             .upsert_document(&BlobDocumentRow {
                 tenant_id: w.sc.tenant_id,
@@ -91,10 +85,8 @@ impl BlobSide {
                 blob_id: original,
                 storage_mac: original_mac,
                 total_bytes: 2048,
-                watermarked_tile_blob_id: Some(
-                    blob_keys.compute_blob_id(BlobPurpose::Projection, b"tile"),
-                ),
-                watermarked_tile_storage_mac: Some(blob_keys.compute_storage_mac(b"tile")),
+                watermarked_tile_blob_id: Some(projection),
+                watermarked_tile_storage_mac: Some(projection_mac),
                 watermarked_tile_bytes: Some(512),
             })
             .expect("document storage row");
@@ -205,18 +197,24 @@ impl BlobSide {
 }
 
 /// The original of the latest committed version of `item`, and its storage name.
-fn committed_original(w: &World, item: ItemId) -> (BlobId, StorageMac) {
+fn committed_blob(w: &World, item: ItemId, slot: &str) -> (BlobId, StorageMac) {
+    assert!(
+        matches!(slot, "original" | "projection"),
+        "a version blob slot"
+    );
     let mut raw = w.db.connect_superuser();
     let row = raw
         .query_one(
-            "SELECT v.original, b.storage_mac \
-               FROM versions v \
-               JOIN blobs b \
-                 ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id \
-                AND b.blob_id = v.original \
-              WHERE v.tenant_id = $1 AND v.workspace_id = $2 AND v.item_id = $3 \
-              ORDER BY v.seq DESC \
-              LIMIT 1",
+            &format!(
+                "SELECT v.{slot}, b.storage_mac \
+                   FROM versions v \
+                   JOIN blobs b \
+                     ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id \
+                    AND b.blob_id = v.{slot} \
+                  WHERE v.tenant_id = $1 AND v.workspace_id = $2 AND v.item_id = $3 \
+                  ORDER BY v.seq DESC \
+                  LIMIT 1"
+            ),
             &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &item.0],
         )
         .expect("a committed version");
@@ -315,6 +313,110 @@ fn a_standard_item_is_never_written_or_served_past_quarantine_by_the_gateway() {
     assert!(!blob.authorize(&w, &held, 1).allowed);
     assert_eq!(
         blob.issue(&owner, &native).unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+}
+
+/// The viewer tile is served bytes too: it is absent, or the projection of a committed
+/// version of the same item under that blob's own storage address. Nothing else, written
+/// by the store or by hand, is ever served as the tile.
+#[test]
+fn a_standard_item_tile_is_only_a_committed_projection() {
+    let Some(w) = World::new("blobtile") else {
+        return;
+    };
+    let file = w.file(w.root, "عرض.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let owner = blob.account(&w.owner);
+    let (original, original_mac) = committed_blob(&w, file, "original");
+    let (projection, projection_mac) = committed_blob(&w, file, "projection");
+
+    // The committed projection is served as the tile.
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let held = blob.issue(&owner, &tile).expect("the committed projection");
+
+    let blob_keys = WorkspaceBlobKeys::derive_from_regional_root(
+        HomeRegion::Eu,
+        w.sc.tenant_id,
+        w.sc.workspace_id,
+        &SecretBytes::random(&OsRandom, 32).expect("root"),
+    )
+    .expect("keys");
+    let unscanned_id = blob_keys.compute_blob_id(BlobPurpose::Projection, b"never scanned");
+    let unscanned_mac = blob_keys.compute_storage_mac(b"never scanned");
+    let row = |tile_id, tile_mac| BlobDocumentRow {
+        tenant_id: w.sc.tenant_id,
+        workspace_id: w.sc.workspace_id,
+        doc_id: doc,
+        object_version: String::from("ver-1"),
+        home_region: HomeRegion::Eu,
+        blob_id: original,
+        storage_mac: original_mac,
+        total_bytes: 2048,
+        watermarked_tile_blob_id: tile_id,
+        watermarked_tile_storage_mac: tile_mac,
+        watermarked_tile_bytes: Some(512),
+    };
+    // The store's own upsert cannot point the tile at bytes Drive never committed ...
+    assert!(blob
+        .store
+        .upsert_document(&row(Some(unscanned_id), Some(unscanned_mac)))
+        .is_err());
+    // ... nor give a committed projection another object's address ...
+    assert!(blob
+        .store
+        .upsert_document(&row(Some(projection), Some(unscanned_mac)))
+        .is_err());
+    // ... nor an address with no tile blob behind it.
+    assert!(blob
+        .store
+        .upsert_document(&row(None, Some(unscanned_mac)))
+        .is_err());
+    // The committed projection and no tile at all are both fine.
+    blob.store
+        .upsert_document(&row(None, None))
+        .expect("no tile");
+    blob.store
+        .upsert_document(&row(Some(projection), Some(projection_mac)))
+        .expect("the committed projection");
+
+    // A row that already names an unscanned tile (one written before the gate) serves
+    // nothing: the grant held from before is refused at authorize, and no new read of the
+    // tile or of the document is issued.
+    let mut raw = w.db.connect_superuser();
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations DISABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("disable the gate");
+    let tile_id: &[u8] = unscanned_id.as_bytes();
+    let tile_mac: &[u8] = unscanned_mac.as_bytes();
+    raw.execute(
+        "UPDATE drive_blob_authorizations \
+            SET watermarked_tile_blob_id = $4, watermarked_tile_storage_mac = $5 \
+          WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+        &[
+            &w.sc.tenant_id.0,
+            &w.sc.workspace_id.0,
+            &doc.0,
+            &tile_id,
+            &tile_mac,
+        ],
+    )
+    .expect("an old row");
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("enable the gate");
+    assert!(!blob.authorize(&w, &held, 1).allowed);
+    assert_eq!(
+        blob.issue(&owner, &tile).unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+    assert_eq!(
+        blob.issue(&owner, &blob.read(doc, BlobRepresentation::CiphertextChunk))
+            .unwrap_err(),
         BlobDenyReason::AccessDenied
     );
 }

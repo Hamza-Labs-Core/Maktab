@@ -116,7 +116,7 @@ jobs:
       #
       # The SQL assertions of a migration (`tests/sql/<id>_test.sql`) run right after that
       # migration and before the next one: they describe the schema as that migration
-      # leaves it. A later migration may add rules to the same tables (0605 lets a
+      # leaves it. A later migration may add rules to the same tables (0606 lets a
       # Standard version in only after upload quarantine), and its own assertions cover
       # the combined schema.
       - name: Apply every migration in MIGRATIONS order, with its SQL assertions

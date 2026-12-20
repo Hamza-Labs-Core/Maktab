@@ -985,7 +985,9 @@ impl DriveStore for PgDriveStore {
                         watermarked_tile_bytes \
                  FROM drive_blob_authorizations \
                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
-                   AND public.drive_blob_servable(tenant_id, workspace_id, doc_id, blob_id)",
+                   AND public.drive_blob_servable(tenant_id, workspace_id, doc_id, blob_id, \
+                                                  storage_mac, watermarked_tile_blob_id, \
+                                                  watermarked_tile_storage_mac)",
                 &[&scope.tenant_id.0, &scope.workspace_id.0, &doc_id.0],
             )
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
@@ -1234,7 +1236,9 @@ impl DriveStore for PgDriveStore {
                 "SELECT d.object_version, d.home_region, d.storage_mac, d.total_bytes, \
                         d.watermarked_tile_storage_mac, d.watermarked_tile_bytes, \
                         public.drive_blob_servable(d.tenant_id, d.workspace_id, d.doc_id, \
-                                                   d.blob_id), \
+                                                   d.blob_id, d.storage_mac, \
+                                                   d.watermarked_tile_blob_id, \
+                                                   d.watermarked_tile_storage_mac), \
                         (SELECT i.encryption_mode = 'vault' \
                            FROM drive_items i \
                           WHERE i.tenant_id = d.tenant_id AND i.workspace_id = d.workspace_id \

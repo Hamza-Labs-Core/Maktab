@@ -1317,7 +1317,9 @@ impl AclTxBackend for PgDriveTx<'_> {
                    FROM drive_blob_authorizations d \
                   WHERE d.tenant_id = $1 AND d.workspace_id = $2 AND d.doc_id = $3 \
                     AND public.drive_blob_servable(d.tenant_id, d.workspace_id, d.doc_id, \
-                                                   d.blob_id) \
+                                                   d.blob_id, d.storage_mac, \
+                                                   d.watermarked_tile_blob_id, \
+                                                   d.watermarked_tile_storage_mac) \
                  ON CONFLICT (tenant_id, workspace_id, doc_id, subject_id) DO UPDATE \
                     SET actor_id = EXCLUDED.actor_id, role = EXCLUDED.role, \
                         view_only = EXCLUDED.view_only, generation = EXCLUDED.generation, \
