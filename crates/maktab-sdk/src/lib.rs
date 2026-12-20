@@ -5,5 +5,9 @@
 //! ([`auth::loopback`]), RFC 8628 poll pacing ([`auth::device_code`]) and serialized,
 //! single-use refresh with credential stores that must be platform protected
 //! ([`auth::refresh`]).
+//!
+//! S04-04 adds the client side of the immutable encryption-mode boundary
+//! ([`drive::mode`]).
 
 pub mod auth;
+pub mod drive;

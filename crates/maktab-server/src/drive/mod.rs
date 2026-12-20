@@ -175,18 +175,35 @@ pub struct NewDriveItem {
 }
 
 /// Row representation of `blobs`.
+///
+/// `vault` mirrors `blobs.encryption_mode`, which the database ties to the mode of the
+/// item that stored the blob. A Standard blob carries its wrapped-key reference and
+/// salt; a Vault blob carries none, because the server holds no key for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlobRow {
     pub blob_id: BlobId,
     pub object_id: ObjectId,
-    pub dek_id: DekId,
-    pub key_version: i32,
-    pub salt: [u8; 32],
+    /// The item that first stored the blob.
+    pub item_id: ItemId,
+    pub vault: bool,
+    pub dek_id: Option<DekId>,
+    pub key_version: Option<i32>,
+    pub salt: Option<[u8; 32]>,
     pub purpose: BlobPurpose,
     pub object_version: i64,
     pub storage_mac: StorageMac,
     pub size_bytes: i64,
     pub state: BlobState,
+    pub schema_ver: i16,
+    /// SHA-256 of the stored bytes.
+    pub sealed_digest: [u8; 32],
+}
+
+/// Write dimensions recorded in `write_reservations` with a new Standard envelope.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlobReservation {
+    pub chunk_count: i32,
+    pub total_len: i64,
 }
 
 /// Row representation of `uploads`.
@@ -438,7 +455,14 @@ pub trait DriveTxBackend {
         scope: DriveScope,
         blob_id: BlobId,
     ) -> Result<Option<BlobRow>, DriveError>;
-    fn insert_blob_ready(&mut self, scope: DriveScope, blob: &BlobRow) -> Result<bool, DriveError>;
+    /// Insert a ready blob. A Standard blob first reserves its `(dek_id, salt)` and write
+    /// dimensions; a Vault blob has no reservation.
+    fn insert_blob_ready(
+        &mut self,
+        scope: DriveScope,
+        blob: &BlobRow,
+        reservation: &BlobReservation,
+    ) -> Result<bool, DriveError>;
     fn insert_version_and_advance_head(
         &mut self,
         scope: DriveScope,

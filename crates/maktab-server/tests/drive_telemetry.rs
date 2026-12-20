@@ -19,7 +19,7 @@ use maktab_server::clock::ManualClock;
 use maktab_server::drive::blobs::{
     BlobStore, ByteStream, DriveBlobService, UploadLease, VersionParts,
 };
-use maktab_server::drive::pg::{apply_drive_migration, verify_runtime_login_role, PgDriveTx};
+use maktab_server::drive::pg::{apply_all_migrations, verify_runtime_login_role, PgDriveTx};
 use maktab_server::drive::quota::{DriveQuotaService, ReserveUpload};
 use maktab_server::drive::trash::DriveTrashService;
 use maktab_server::drive::tree::{
@@ -39,6 +39,36 @@ use uuid::Uuid;
 const TEST_APP_LOGIN: &str = "maktab_test_telem_app_login";
 const TEST_PURGE_LOGIN: &str = "maktab_test_telem_purge_login";
 const TEST_ADMIN_LOGIN: &str = "maktab_test_telem_admin_login";
+
+/// Test-only: every new workspace gets an active key generation with the `dek_id` of the
+/// test blob service (`Uuid::from_u128(99)`), so Standard blobs satisfy `blobs_key_fk`.
+/// The key reference is a name only and the wrapped bytes are synthetic.
+const TEST_WORKSPACE_KEY_SQL: &str = r#"
+CREATE FUNCTION test_register_workspace_key() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $f$
+BEGIN
+    INSERT INTO public.workspace_keys
+        (tenant_id, workspace_id, dek_id, generation, kek_ref, kek_version, wrapped_dek)
+    VALUES (
+        NEW.tenant_id,
+        NEW.workspace_id,
+        '00000000-0000-0000-0000-000000000063'::uuid,
+        1,
+        CASE NEW.home_region
+            WHEN 'me-ksa' THEN 'kms://me-ksa/cranl-ksa/test-workspace-key'
+            WHEN 'eu' THEN 'kms://eu/cranl-eu/test-workspace-key'
+            ELSE 'kms://us/cranl-us/test-workspace-key'
+        END,
+        1,
+        decode(repeat('ab', 60), 'hex'));
+    RETURN NULL;
+END
+$f$;
+CREATE TRIGGER test_register_workspace_key AFTER INSERT ON workspaces
+    FOR EACH ROW EXECUTE FUNCTION test_register_workspace_key();
+"#;
 
 fn test_role_pass() -> &'static str {
     static PASS: OnceLock<String> = OnceLock::new();
@@ -123,7 +153,8 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
         let (prefix, _) = base_url.rsplit_once('/').unwrap();
         let db_url = format!("{prefix}/{db_name}");
         let mut migrator = Client::connect(&db_url, NoTls).unwrap();
-        apply_drive_migration(&mut migrator).unwrap();
+        apply_all_migrations(&mut migrator).unwrap();
+        migrator.batch_execute(TEST_WORKSPACE_KEY_SQL).unwrap();
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} TO {TEST_APP_LOGIN}, {TEST_PURGE_LOGIN}, {TEST_ADMIN_LOGIN};"

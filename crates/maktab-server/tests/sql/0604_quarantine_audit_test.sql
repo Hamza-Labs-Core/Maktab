@@ -1,5 +1,5 @@
--- Assertions for 0405_quarantine_audit.sql, run by the `migrations-postgres` CI job
--- against a throwaway PostgreSQL after the 0401, 0404 and 0405 migrations were applied.
+-- Assertions for 0604_quarantine_audit.sql, run by the `migrations-postgres` CI job
+-- against a throwaway PostgreSQL after every migration was applied in MIGRATIONS order.
 -- Everything runs in one transaction that is rolled back. All rows are synthetic.
 
 \set ON_ERROR_STOP on
@@ -45,21 +45,40 @@ AS $$
     SELECT decode(repeat('ab', 60), 'hex');
 $$;
 
+-- The runtime binding: a pinned search_path and the transaction-local scope. Every bound
+-- scope here is workspace 20 in the KSA region.
 CREATE FUNCTION storage_test_scope(p_tenant uuid, p_actor uuid)
 RETURNS void
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    PERFORM set_config('maktab.tenant_id', coalesce(p_tenant::text, ''), true);
-    PERFORM set_config('maktab.actor_id', coalesce(p_actor::text, ''), true);
+    PERFORM pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true);
+    PERFORM pg_catalog.set_config('maktab.tenant_id', coalesce(p_tenant::text, ''), true);
+    PERFORM pg_catalog.set_config(
+        'maktab.workspace_id',
+        CASE WHEN p_tenant IS NULL THEN '' ELSE tid(20)::text END, true);
+    PERFORM pg_catalog.set_config(
+        'maktab.region', CASE WHEN p_tenant IS NULL THEN '' ELSE 'me-ksa' END, true);
+    PERFORM pg_catalog.set_config('maktab.actor_id', coalesce(p_actor::text, ''), true);
 END
 $$;
 
-CREATE FUNCTION test_reserve(p_object uuid, p_upload integer, p_key integer, p_version bigint)
+CREATE FUNCTION t_assert(p_ok boolean, p_what text)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF p_ok IS NOT TRUE THEN
+        RAISE EXCEPTION 'assertion failed: %', p_what;
+    END IF;
+END
+$$;
+
+CREATE FUNCTION test_reserve(p_item uuid, p_upload integer, p_key integer, p_version bigint)
 RETURNS uuid
 LANGUAGE sql VOLATILE
 AS $$
-    SELECT quarantine_reserve(tid(20), p_object, tid(p_upload), 'nosos', 1000, p_version,
+    SELECT quarantine_reserve(tid(20), p_item, tid(p_upload), 'nosos', 1000, p_version,
                               b32(p_key), b32(2), tid(31), 1, tid(91), tid(1000 + p_upload),
                               now() + interval '1 day');
 $$;
@@ -74,6 +93,37 @@ VALUES (tid(11), 'https://auth.example.test', 'synthetic-subject-a'),
 INSERT INTO org_members (tenant_id, actor_id, role, status)
 VALUES (tid(1), tid(11), 'owner', 'active'),
        (tid(2), tid(12), 'owner', 'active');
+
+-- Workspace 20 with its root folder 30 in both tenants.
+INSERT INTO organizations (tenant_id) VALUES (tid(1)), (tid(2));
+INSERT INTO workspaces (tenant_id, workspace_id, home_region, quota_bytes)
+VALUES (tid(1), tid(20), 'me-ksa', 1000000),
+       (tid(2), tid(20), 'me-ksa', 1000000);
+INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id,
+                         boundary, encryption_mode)
+VALUES (tid(1), tid(20), tid(30), NULL, 'folder', 'root', tid(11), 'restricted', 'standard'),
+       (tid(2), tid(20), tid(30), NULL, 'folder', 'root', tid(12), 'restricted', 'standard');
+INSERT INTO item_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth)
+VALUES (tid(1), tid(20), tid(30), tid(30), 0),
+       (tid(2), tid(20), tid(30), tid(30), 0);
+SET CONSTRAINTS ALL IMMEDIATE;
+SET CONSTRAINTS ALL DEFERRED;
+
+-- Intake is not granted to the identity role, and every function pins its search_path.
+SELECT t_assert(NOT has_table_privilege('maktab_app', 'quarantine_uploads', 'SELECT')
+    AND NOT has_function_privilege(
+        'maktab_app', 'audit_append(text, uuid, bigint, uuid, text, uuid, text, integer, uuid)',
+        'EXECUTE'),
+    'the identity role has no intake or audit grant');
+SELECT t_assert((
+    SELECT count(*) = 0
+      FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND (p.proname LIKE 'quarantine\_%' OR p.proname LIKE 'audit\_%'
+            OR p.proname IN ('quota_charge', 'storage_tenant', 'storage_region_bound',
+                             'upload_transition_allowed'))
+       AND NOT coalesce(p.proconfig, '{}') @> ARRAY['search_path=pg_catalog, public, pg_temp']
+), 'every function pins pg_catalog, public, pg_temp');
 
 -- Upload tables force row-level security; audit and bucket tables enable it.
 DO $$
@@ -122,7 +172,7 @@ BEGIN
 END
 $$;
 
-SET LOCAL ROLE maktab_app;
+SET LOCAL ROLE maktab_drive_app;
 
 -- 2. Without a bound scope nothing is visible and nothing can be reserved.
 SELECT storage_test_scope(NULL, NULL);
@@ -134,18 +184,25 @@ END
 $$;
 SELECT storage_test_expect($q$SELECT test_reserve(tid(41), 81, 1, 1)$q$, 'MK401');
 
--- 3. Tenant 1: a workspace, a key, one Standard and one Vault object.
+-- 3. Tenant 1: an active key generation, one Standard and one Vault file.
+RESET ROLE;
+SET LOCAL ROLE maktab_drive_admin;
 SELECT storage_test_scope(tid(1), tid(11));
-INSERT INTO storage_workspaces (tenant_id, workspace_id, home_region)
-VALUES (tid(1), tid(20), 'me-ksa');
-SELECT storage_rotate_active_key(tid(20), tid(31), 1, 'kms://me-ksa/local/standard-test', 1,
-                                 wrapped_key(), now() + interval '35 days');
-DO $$
-BEGIN
-    ASSERT storage_create_object(tid(20), tid(41), 'standard', NULL, 'key-1', b32(1)), 'std';
-    ASSERT storage_create_object(tid(20), tid(42), 'vault', NULL, 'key-2', b32(2)), 'vault';
-END
-$$;
+INSERT INTO workspace_keys (tenant_id, workspace_id, dek_id, generation, kek_ref, kek_version,
+                            wrapped_dek)
+VALUES (tid(1), tid(20), tid(31), 1, 'kms://me-ksa/cranl-ksa/ws-a', 1, wrapped_key());
+RESET ROLE;
+SET LOCAL ROLE maktab_drive_app;
+SELECT storage_test_scope(tid(1), tid(11));
+SELECT t_assert(
+    storage_create_object(tid(41), 'standard', tid(30), 'file', 'a.txt', 'key-1', b32(1)),
+    'standard file');
+SELECT t_assert(
+    storage_create_object(tid(42), 'vault', tid(30), 'file', 'secret', 'key-2', b32(2)),
+    'vault file');
+SET CONSTRAINTS ALL IMMEDIATE;
+SET CONSTRAINTS ALL DEFERRED;
+SELECT acl_epoch AS e0 FROM workspaces \gset
 
 -- 4. Reservation: idempotent, version-checked, Standard only, bounded per engine.
 DO $$
@@ -160,19 +217,21 @@ $$;
 SELECT storage_test_expect(
     $q$SELECT quarantine_reserve(tid(20), tid(41), tid(89), 'nosos', 1000, 1, b32(1), b32(3),
            tid(31), 1, tid(91), tid(92), now() + interval '1 day')$q$, 'MK409');
--- A Vault object never enters the pipeline: not through the function ...
+-- A folder is not a file to upload into.
+SELECT storage_test_expect($q$SELECT test_reserve(tid(30), 89, 9, 1)$q$, 'MK404');
+-- A Vault item never enters the pipeline: not through the function ...
 SELECT storage_test_expect($q$SELECT test_reserve(tid(42), 89, 9, 1)$q$, 'MK404');
 -- ... and not by a direct row either.
 SELECT storage_test_expect(
-    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, object_id, version, upload_id, actor_id,
-                            engine, declared_bytes, dek_id, acl_generation, request_id, op_id,
+    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, item_id, version, upload_id, actor_id,
+                            engine, declared_bytes, dek_id, acl_epoch, request_id, op_id,
                             expires_at)
        VALUES (tid(1), tid(20), tid(42), 1, tid(89), tid(11), 'nosos', 10, tid(31), 1,
                tid(91), tid(92), now())$q$, '23503');
 SELECT storage_test_expect(
-    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, object_id, encryption_mode, version,
+    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, item_id, encryption_mode, version,
                             upload_id, actor_id, engine, declared_bytes, dek_id,
-                            acl_generation, request_id, op_id, expires_at)
+                            acl_epoch, request_id, op_id, expires_at)
        VALUES (tid(1), tid(20), tid(42), 'vault', 1, tid(89), tid(11), 'nosos', 10, tid(31),
                1, tid(91), tid(92), now())$q$, '23514');
 SELECT storage_test_expect($q$SELECT test_reserve(tid(41), 89, 9, 2)$q$, 'MK412');
@@ -185,8 +244,8 @@ SELECT storage_test_expect(
            tid(31), 1, tid(91), tid(92), now() + interval '1 day')$q$, '23514');
 -- An upload cannot be inserted in a later state.
 SELECT storage_test_expect(
-    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, object_id, version, upload_id, actor_id,
-                            engine, declared_bytes, dek_id, acl_generation, request_id, op_id,
+    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, item_id, version, upload_id, actor_id,
+                            engine, declared_bytes, dek_id, acl_epoch, request_id, op_id,
                             expires_at, state)
        VALUES (tid(1), tid(20), tid(41), 1, tid(89), tid(11), 'nosos', 10, tid(31), 1,
                tid(91), tid(92), now(), 'receiving')$q$, 'MK409');
@@ -256,40 +315,51 @@ SELECT storage_test_expect(
                                job_id, lease_until)
        VALUES (tid(1), tid(20), tid(89), 1, 1, tid(109), now())$q$, '23503');
 
--- 7. Publication: pointer, state, derivative upload_outbox and audit record in one step.
+-- 7. Publication: the Standard blob, the state, the derivative upload_outbox entry and
+--    the audit record in one step.
 UPDATE quarantine_uploads SET state = 'clean', verdict = 'complete'
  WHERE upload_id IN (tid(81), tid(82));
-INSERT INTO write_reservations (tenant_id, workspace_id, object_id, version, purpose, dek_id,
-                                salt, chunk_count, total_len)
-VALUES (tid(1), tid(20), tid(41), 1, 1, tid(31), b32(51), 1, 1000);
+INSERT INTO write_reservations (tenant_id, workspace_id, item_id, object_id, version, purpose,
+                                dek_id, salt, chunk_count, total_len)
+VALUES (tid(1), tid(20), tid(41), tid(71), 1, 1, tid(31), b32(51), 1, 1000),
+       (tid(1), tid(20), tid(41), tid(72), 1, 1, tid(31), b32(52), 1, 1000);
 -- A job that does not hold the lease cannot publish.
 SELECT storage_test_expect(
-    $q$SELECT quarantine_publish(tid(81), tid(102), 'me-ksa', 1800000000000, 1::smallint,
-           tid(31), b32(51), b32(61), b32(71), 1)$q$, 'MK409');
+    format($q$SELECT quarantine_publish(tid(81), tid(102), 'me-ksa', 1800000000000, 1::smallint,
+           b32(61), tid(71), tid(31), 1, b32(51), b32(71), b32(75), %s)$q$, :e0), 'MK409');
 -- A stale authorization publishes nothing.
 SELECT storage_test_expect(
-    $q$SELECT quarantine_publish(tid(81), tid(101), 'me-ksa', 1800000000000, 1::smallint,
-           tid(31), b32(51), b32(61), b32(71), 2)$q$, 'MK412');
-DO $$
-BEGIN
-    ASSERT (SELECT head_version = 0 FROM objects WHERE object_id = tid(41)), 'still private';
-    ASSERT (SELECT count(*) = 0 FROM object_versions), 'no version yet';
-    ASSERT quarantine_publish(tid(81), tid(101), 'me-ksa', 1800000000000, 1::smallint,
-               tid(31), b32(51), b32(61), b32(71), 1) = 1, 'published';
-    ASSERT (SELECT state = 'published' AND final_ref = b32(61) FROM quarantine_uploads
-             WHERE upload_id = tid(81)), 'upload published';
-    ASSERT (SELECT head_version = 1 FROM objects WHERE object_id = tid(41)), 'head moved';
-    ASSERT (SELECT count(*) = 1 FROM upload_outbox WHERE kind = 'derive' AND payload_ref = tid(81)),
-        'derivative upload_outbox entry';
-END
-$$;
+    format($q$SELECT quarantine_publish(tid(81), tid(101), 'me-ksa', 1800000000000, 1::smallint,
+           b32(61), tid(71), tid(31), 1, b32(51), b32(71), b32(75), %s)$q$, :e0 + 1), 'MK412');
+-- An envelope that was not reserved for this item, object and salt is refused.
+SELECT storage_test_expect(
+    format($q$SELECT quarantine_publish(tid(81), tid(101), 'me-ksa', 1800000000000, 1::smallint,
+           b32(61), tid(79), tid(31), 1, b32(51), b32(71), b32(75), %s)$q$, :e0), '23503');
+SELECT t_assert((SELECT count(*) = 0 FROM blobs), 'still private');
+SELECT t_assert((SELECT state = 'clean' FROM quarantine_uploads WHERE upload_id = tid(81)),
+                'a refused publication changes nothing');
+SELECT t_assert(
+    quarantine_publish(tid(81), tid(101), 'me-ksa', 1800000000000, 1::smallint, b32(61),
+                       tid(71), tid(31), 1, b32(51), b32(71), b32(75), :e0) = 1, 'published');
+SELECT t_assert((SELECT state = 'published' AND final_ref = b32(61) FROM quarantine_uploads
+                  WHERE upload_id = tid(81)), 'upload published');
+SELECT t_assert((SELECT count(*) = 1
+                        AND bool_and(encryption_mode = 'standard' AND item_id = tid(41)
+                                     AND purpose = 'original' AND state = 'ready'
+                                     AND size_bytes = 1000 AND sealed_digest = b32(75))
+                   FROM blobs WHERE blob_id = b32(61)), 'the original is a Standard Drive blob');
+SELECT t_assert((SELECT used_bytes = 1000 FROM workspaces), 'stored bytes are charged');
+SELECT t_assert(
+    (SELECT count(*) = 1 FROM upload_outbox WHERE kind = 'derive' AND payload_ref = tid(81)),
+    'derivative upload_outbox entry');
 -- Exactly one publication: the racing upload of the same version loses on the head.
 SELECT storage_test_expect(
-    $q$SELECT quarantine_publish(tid(82), tid(102), 'me-ksa', 1800000000001, 1::smallint,
-           tid(31), b32(52), b32(62), b32(72), 1)$q$, 'MK412');
+    format($q$SELECT quarantine_publish(tid(82), tid(102), 'me-ksa', 1800000000001, 1::smallint,
+           b32(62), tid(72), tid(31), 1, b32(52), b32(72), b32(76), %s)$q$, :e0), 'MK412');
 SELECT storage_test_expect(
-    $q$SELECT quarantine_publish(tid(81), tid(101), 'me-ksa', 1800000000000, 1::smallint,
-           tid(31), b32(51), b32(61), b32(71), 1)$q$, 'MK409');
+    format($q$SELECT quarantine_publish(tid(81), tid(101), 'me-ksa', 1800000000000, 1::smallint,
+           b32(61), tid(71), tid(31), 1, b32(51), b32(71), b32(75), %s)$q$, :e0), 'MK409');
+SELECT t_assert((SELECT count(*) = 1 FROM blobs), 'one blob');
 -- A finished upload never changes.
 SELECT storage_test_expect(
     $q$UPDATE quarantine_uploads SET state = 'rejected' WHERE upload_id = tid(81)$q$, 'MK409');

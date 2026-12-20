@@ -18,6 +18,18 @@ As a workspace owner, I want every Standard version and derivative encrypted wit
 - `crates/maktab-server/src/{authz/policy,storage/kms,storage/blobs,storage/rotation,drive/versions}.rs`, `migrations/0404_storage.sql` and `tests/{rls_isolation,envelope}.rs` under the server crate.
 - `crates/maktab-sdk/src/drive/mode.rs`, `workers/edge-gateway/src/blobs.rs` for EU/US only and domestic KMS/S3 deployment configuration.
 
+> Implementation note (PR #14). The storage schema is `migrations/0603_storage.sql`, applied
+> after `0601_drive.sql`. It adds no second workspace, item, closure or version table: the
+> mode lives in `drive_items.encryption_mode`, envelope pointers in `blobs`, the single
+> grant generation in `workspaces.acl_epoch`. Its SQL assertions are
+> `tests/sql/0603_storage_test.sql` and the PostgreSQL path is
+> `crates/maktab-server/src/storage/pg.rs` (`tests/storage_pg.rs`).
+>
+> The EU/US ciphertext-only edge gateway of this list is not built here. It is the gateway
+> of S03-01 (PR #12): `workers/edge-gateway/src/blob.ts` with its regional `wrangler.eu.toml`
+> and `wrangler.us.toml`, backed by `crates/maktab-server/src/drive/gateway`. S04-04 reuses
+> that gateway and does not fork it; `me-ksa` has no global worker.
+
 ## Concrete Technical Design
 
 ```rust

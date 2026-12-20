@@ -94,13 +94,29 @@ jobs:
           --health-retries 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Apply migrations and run storage, quarantine and audit assertions
+      # Every migration, in the order of `MIGRATIONS` in crates/maktab-server/src/lib.rs
+      # (never by file name), and then the SQL assertions.
+      - name: Apply every migration in order and run storage, quarantine and audit assertions
         working-directory: crates/maktab-server
         run: |
           set -euo pipefail
-          for file in migrations/0401_identity.sql migrations/0404_storage.sql tests/sql/0404_storage_test.sql migrations/0405_quarantine_audit.sql tests/sql/0405_quarantine_audit_test.sql; do
+          for file in \
+            migrations/0401_identity.sql \
+            migrations/0402_devices.sql \
+            migrations/0601_drive.sql \
+            migrations/0603_storage.sql \
+            migrations/0604_quarantine_audit.sql \
+            migrations/0802_sign_report.sql \
+            tests/sql/0603_storage_test.sql \
+            tests/sql/0604_quarantine_audit_test.sql; do
             psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -q -f "$file"
           done
+      # The list above must name every migration file.
+      - name: Every migration file is applied
+        working-directory: crates/maktab-server
+        run: |
+          set -euo pipefail
+          test "$(ls migrations/*.sql | wc -l)" -eq 6
 
   # A short libFuzzer pass over the parsers that read untrusted bytes in the web
   # workers. It is a smoke run: it proves the targets build and survive a first sweep.

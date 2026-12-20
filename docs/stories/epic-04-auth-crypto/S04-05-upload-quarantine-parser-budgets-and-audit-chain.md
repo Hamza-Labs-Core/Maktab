@@ -16,6 +16,14 @@ As a tenant security administrator, I need untrusted uploads isolated until vali
 
 - `crates/maktab-protocol/src/{upload,audit}.rs`, `crates/maktab-server/src/{upload/quarantine,worker/supervisor,worker/budgets,middleware/limits,audit/chain,audit/checkpoint}.rs`.
 - `crates/maktab-server/migrations/0405_quarantine_audit.sql`, `tests/{quarantine,limits,audit_chain}.rs` and synthetic fixtures per engine.
+
+> Implementation note (PR #18). The schema is `migrations/0604_quarantine_audit.sql`, applied
+> after `0601_drive.sql` and `0603_storage.sql` (the `0405` name above predates the single
+> storage schema). An upload references its `drive_items` row including the Standard mode,
+> runs under the Drive request role `maktab_drive_app`, and publishing promotes the
+> validated original into `blobs`. Drive commits the version with its derived parts; until
+> then the published upload is the intake head, and one item and version is published at
+> most once. Its SQL assertions are `tests/sql/0604_quarantine_audit_test.sql`.
 - `crates/maktab-crypto/src/audit.rs`, `deploy/cranl/worker/` and `deploy/enterprise-gcc/worker/` sandbox, KMS and WORM policies.
 
 ## Concrete Technical Design

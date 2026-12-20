@@ -7,6 +7,9 @@
 
 pub mod blobs;
 pub mod kms;
+/// PostgreSQL path on the unified Drive schema (`migrations/0603_storage.sql`).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pg;
 pub mod rotation;
 pub mod store;
 pub(crate) mod telemetry;

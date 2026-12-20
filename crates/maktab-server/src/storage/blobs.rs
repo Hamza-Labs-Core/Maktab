@@ -3,7 +3,7 @@
 //! Blobs are opaque sealed bytes under opaque names
 //! (`HMAC-SHA256(workspace_address_key, SHA-256(sealed_bytes))`) inside a namespace bound
 //! to the region, the protection mode, the tenant and the workspace. A blob is private
-//! staging until a verified `object_versions` pointer references it; nothing is ever
+//! staging until a verified `blobs` pointer references it; nothing is ever
 //! served by name, and unreferenced blobs are collected. Standard and Vault ciphertext
 //! live in separate namespaces, so a Vault blob can never be handed to a Standard reader.
 //!
