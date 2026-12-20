@@ -7,7 +7,7 @@
 //! Runtime posture verified:
 //! - Applies all migrations strictly via `maktab_server::drive::pg::apply_all_migrations`
 //!   (in `MIGRATIONS` order: `0401 -> 0402 -> 0501 -> 0601 -> 0602 -> 0603 -> 0301 -> 0802 ->
-//!   0604`).
+//!   0604_share_audit_regions -> 0605_storage`).
 //! - Provisions a `NOINHERIT NOSUPERUSER NOBYPASSRLS` runtime login granted ONLY
 //!   `maktab_drive_app WITH INHERIT FALSE, SET TRUE` (platform single-role rule).
 //! - Rejects privileged/invalid logins via `RolePosture::verify(DRIVE_APP_SERVICE_ROLE)`.
@@ -131,8 +131,8 @@ fn seed_drive_item(
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-         VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4)",
+        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+         VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4, 'standard')",
         &[&tenant_id.0, &workspace_id.0, &root_id, &owner_id.0],
     )
     .unwrap();
@@ -143,8 +143,8 @@ fn seed_drive_item(
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-         VALUES ($1, $2, $3, $4, 'file', 'contract.mks1', $5)",
+        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+         VALUES ($1, $2, $3, $4, 'file', 'contract.mks1', $5, 'standard')",
         &[&tenant_id.0, &workspace_id.0, &doc_id.0, &root_id, &owner_id.0],
     )
     .unwrap();
