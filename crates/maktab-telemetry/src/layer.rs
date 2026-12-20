@@ -13,10 +13,17 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
 /// Never format arbitrary Debug/Display values, including the implicit message.
 /// Only typed correlation data and fixed diagnostic categories cross this boundary.
+/// Subsystem code allowlists are enabled only while recording matching subsystem events.
 #[derive(Default)]
-/// Safe fields; the flag is set only while recording a `native.*` event, the one place
-/// native outcome and reason codes are accepted.
-struct SafeFields(Map<String, Value>, bool);
+struct SafeFields {
+    fields: Map<String, Value>,
+    allow_native: bool,
+    allow_drive: bool,
+    allow_storage: bool,
+    /// Set only while recording a `pack.verify` event, the one place the public
+    /// release manifest digest is accepted.
+    allow_manifest: bool,
+}
 
 impl Visit for SafeFields {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
@@ -26,7 +33,7 @@ impl Visit for SafeFields {
             field.name(),
             "request_id" | "tenant_id" | "workspace_id" | "doc_id" | "actor_id" | "op_id"
         ) {
-            self.0.insert(
+            self.fields.insert(
                 field.name().into(),
                 Uuid::from_u128(value).to_string().into(),
             );
@@ -35,11 +42,28 @@ impl Visit for SafeFields {
 
     fn record_u64(&mut self, field: &Field, value: u64) {
         // S08-02 sign diagnostics carry revision indexes and trust/policy versions only.
+        // S06-01 Drive diagnostics carry tree `depth` only.
         if matches!(
             field.name(),
-            "duration_ms" | "attempts" | "revision" | "policy_version" | "trust_version"
+            "duration_ms"
+                | "attempts"
+                | "revision"
+                | "policy_version"
+                | "trust_version"
+                | "depth"
+                // S01-02 worker events carry bounded counters and public pack sizes only.
+                | "generation"
+                | "byte_len"
+                | "replay_count"
         ) {
-            self.0.insert(field.name().into(), value.into());
+            self.fields.insert(field.name().into(), value.into());
+        }
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        // S06-01 Drive diagnostics allow only the `dedup` flag.
+        if field.name() == "dedup" {
+            self.fields.insert(field.name().into(), value.into());
         }
     }
 
@@ -125,12 +149,44 @@ impl Visit for SafeFields {
                         | "timed_out"
                         | "cancelled"
                 )
-        ) || sign_code(field.name(), value)
-            || storage_code(field.name(), value)
-            || (self.1 && native_code(field.name(), value))
+        ) || worker_code(field.name(), value, self.allow_manifest)
+            || sign_code(field.name(), value)
+            || (self.allow_drive && drive_code(field.name(), value))
+            || (self.allow_storage && storage_code(field.name(), value))
+            || (self.allow_native && native_code(field.name(), value))
         {
-            self.0.insert(field.name().into(), value.into());
+            self.fields.insert(field.name().into(), value.into());
         }
+    }
+}
+
+/// S01-02 worker events (`worker.start`, `pack.verify`, `render.frame`, `worker.trap`
+/// and `worker.replay`) may carry only fixed public identifiers. Document fingerprints,
+/// font names from a document and JS stack text never match and are dropped.
+fn worker_code(name: &str, value: &str, pack_verify: bool) -> bool {
+    match name {
+        "pack_id" => maktab_protocol::web::pack::PackId::parse(value).is_some(),
+        "source" => matches!(value, "cache" | "network" | "memory"),
+        "mode" => matches!(value, "bitmap" | "straight_rgba8"),
+        "duration_bucket" => {
+            matches!(value, "lt_16ms" | "lt_100ms" | "lt_1s" | "lt_5s" | "ge_5s")
+        }
+        "fault" => matches!(
+            value,
+            "worker_error" | "message_error" | "bootstrap" | "decode" | "watchdog" | "transfer"
+        ),
+        "outcome" => matches!(value, "evicted" | "diverged" | "stopped"),
+        // Only the public release manifest digest, which is the same for every visitor,
+        // and only on the event that reports a pack check. Anywhere else a 64-digit
+        // value could be a document or key digest.
+        "manifest_sha256" => {
+            pack_verify
+                && value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+        _ => false,
     }
 }
 
@@ -151,6 +207,20 @@ fn sign_code(name: &str, value: &str) -> bool {
             VerificationStatus::from_code(value).is_some()
                 || SignOutcome::from_code(value).is_some()
         }
+        _ => false,
+    }
+}
+
+/// S06-01 Drive events (`tree.move`, `quota.reserve`, `blob.finalize`, `trash.purge`)
+/// allow only typed `byte_bucket`, `hold_result`, `outcome` and `reason` codes in
+/// addition to shared correlation fields, `depth` and `dedup`.
+fn drive_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::drive::{ByteBucket, DriveErrorCode, DriveOutcome, HoldResult};
+    match name {
+        "byte_bucket" => ByteBucket::from_code(value).is_some(),
+        "hold_result" => HoldResult::from_code(value).is_some(),
+        "outcome" => DriveOutcome::from_code(value).is_some(),
+        "reason" => DriveErrorCode::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -246,31 +316,50 @@ impl Layer<Registry> for JsonLayer {
             for span in scope.from_root() {
                 if span.name() != "maktab.request" {
                     if let Some(parent) = span.extensions().get::<SafeFields>() {
-                        fields.0.extend(parent.0.clone());
+                        fields.fields.extend(parent.fields.clone());
                     }
                 }
             }
         }
-        let mut own = SafeFields(Map::new(), event.metadata().name().starts_with("native."));
+        let event_name = event.metadata().name();
+        let mut own = SafeFields {
+            fields: Map::new(),
+            allow_native: event_name.starts_with("native."),
+            allow_drive: event_name.starts_with("drive.")
+                || matches!(
+                    event_name,
+                    "tree.move" | "quota.reserve" | "blob.finalize" | "trash.purge"
+                ),
+            allow_storage: matches!(
+                event_name,
+                "storage.authorize"
+                    | "kms.unwrap"
+                    | "envelope.open"
+                    | "envelope.seal"
+                    | "storage.blob"
+                    | "rotation.commit"
+            ),
+            allow_manifest: event_name == "pack.verify",
+        };
         event.record(&mut own);
-        fields.0.extend(own.0);
+        fields.fields.extend(own.fields);
         // The nearest enclosing `maktab.request` span is authoritative over outer spans,
         // child spans, and event fields.
         if let Some(scope) = ctx.event_scope(event) {
             if let Some(request_span) = scope.into_iter().find(|s| s.name() == "maktab.request") {
                 if let Some(request_fields) = request_span.extensions().get::<SafeFields>() {
-                    fields.0.extend(request_fields.0.clone());
+                    fields.fields.extend(request_fields.fields.clone());
                 }
             }
         }
         let meta = event.metadata();
         fields
-            .0
+            .fields
             .insert("timestamp_ms".into(), timestamp_ms().into());
         fields
-            .0
+            .fields
             .insert("level".into(), meta.level().as_str().into());
-        fields.0.insert("event".into(), meta.name().into());
-        self.write(&Value::Object(fields.0).to_string());
+        fields.fields.insert("event".into(), meta.name().into());
+        self.write(&Value::Object(fields.fields).to_string());
     }
 }

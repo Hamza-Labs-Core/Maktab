@@ -1,0 +1,600 @@
+//! The single-threaded request dispatcher shared by all five worker builds.
+//!
+//! Every request is fully validated before anything changes: header framing, protocol
+//! version, session, generation, request order, attachment kind and length, command
+//! family and base revision. A rejected request leaves the session exactly as it was.
+
+use crate::fonts::FontStore;
+use crate::limits::{duration_bucket, Limits};
+use crate::pixels::{self, Surface};
+use maktab_protocol::web::frame::{
+    check_attachment, Attachment, Caps, Command, CommandFamily, Envelope, EnvelopeHead, FrameMeta,
+    Meta, Op, PixelMode, Point, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
+};
+use maktab_protocol::web::pack::PackId;
+use maktab_protocol::web::patch::{Patch, PatchStatus, Selection};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use maktab_protocol::{OperationId, RequestId};
+use maktab_telemetry::LocalWebContext;
+use std::collections::VecDeque;
+use uuid::Uuid;
+
+/// One engine document behind the dispatcher.
+///
+/// `apply` must be atomic: it either commits the whole operation or returns an error
+/// with the document untouched.
+pub trait EngineSession {
+    fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode>;
+    fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode>;
+    fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode>;
+    fn paint(
+        &mut self,
+        view: Viewport,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode>;
+    fn describe(&self, window: Window, fonts: &FontStore) -> Result<Patch, WebErrorCode>;
+    fn hit(&self, point: Point, fonts: &FontStore) -> Result<Selection, WebErrorCode>;
+    fn export(&self, format: LocalFormat) -> Result<Vec<u8>, WebErrorCode>;
+    /// Drop the document and every buffer derived from it.
+    fn close(&mut self);
+}
+
+/// The attachment that actually arrived with a header.
+#[derive(Clone, Copy, Debug)]
+pub enum Inbound<'a> {
+    None,
+    Bytes(&'a [u8]),
+    /// Any other transferable, or a buffer over the engine input ceiling.
+    Invalid,
+}
+
+/// The attachment to transfer with a reply.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Payload {
+    None,
+    /// An owned buffer, transferred as an `ArrayBuffer`.
+    Bytes(Vec<u8>),
+    /// Straight RGBA8 to be painted into a worker canvas and transferred as a bitmap.
+    Pixels {
+        rgba: Vec<u8>,
+        w: u32,
+        h: u32,
+    },
+}
+
+/// One reply ready to post.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Outbound {
+    pub header: Vec<u8>,
+    pub payload: Payload,
+}
+
+struct Link {
+    session: [u8; 16],
+    generation: u32,
+    last_request: u32,
+    pixel: PixelMode,
+}
+
+struct AppliedOp {
+    id: [u8; 16],
+    digest: [u8; 32],
+    next: u32,
+    patch: Patch,
+}
+
+pub struct Dispatcher<E: EngineSession> {
+    engine: WebEngine,
+    release: [u8; 32],
+    limits: Limits,
+    document: E,
+    fonts: FontStore,
+    link: Option<Link>,
+    bitmap_capable: bool,
+    clock: fn() -> u64,
+    open: bool,
+    rev: u32,
+    applied: VecDeque<AppliedOp>,
+    leases: Vec<(u32, usize)>,
+    next_lease: u32,
+}
+
+fn no_clock() -> u64 {
+    0
+}
+
+fn op_digest(op: &Op) -> [u8; 32] {
+    // A throwaway envelope gives the canonical encoding of the operation.
+    let bytes = Envelope {
+        v: PROTOCOL_VERSION,
+        session: [0; 16],
+        generation: 0,
+        request: 0,
+        rev: 0,
+        view: 0,
+        body: Request::Apply(op.clone()),
+    }
+    .encode()
+    .unwrap_or_default();
+    crate::fonts::sha256(&bytes)
+}
+
+impl<E: EngineSession> Dispatcher<E> {
+    pub fn new(engine: WebEngine, release: [u8; 32], document: E) -> Self {
+        Self {
+            engine,
+            release,
+            limits: Limits::for_engine(engine),
+            document,
+            fonts: FontStore::new(),
+            link: None,
+            bitmap_capable: false,
+            clock: no_clock,
+            open: false,
+            rev: 0,
+            applied: VecDeque::new(),
+            leases: Vec::new(),
+            next_lease: 1,
+        }
+    }
+
+    /// Result of the worker realm's own end-to-end bitmap probe.
+    pub fn set_bitmap_capable(&mut self, capable: bool) {
+        self.bitmap_capable = capable;
+    }
+
+    /// Millisecond clock used only for duration buckets.
+    pub fn set_clock(&mut self, clock: fn() -> u64) {
+        self.clock = clock;
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    pub fn rev(&self) -> u32 {
+        self.rev
+    }
+
+    pub fn fonts(&self) -> &FontStore {
+        &self.fonts
+    }
+
+    pub fn document(&self) -> &E {
+        &self.document
+    }
+
+    /// Frames the shell still holds.
+    pub fn live_leases(&self) -> usize {
+        self.leases.len()
+    }
+
+    fn live_frame_bytes(&self) -> usize {
+        self.leases.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    fn context(head: &EnvelopeHead, op: Option<&[u8; 16]>) -> LocalWebContext {
+        // Ephemeral correlation only: the random session nonce plus the request counter.
+        let mut request = head.session;
+        for (slot, byte) in request[12..].iter_mut().zip(head.request.to_be_bytes()) {
+            *slot ^= byte;
+        }
+        LocalWebContext {
+            request_id: RequestId(Uuid::from_bytes(request)),
+            op_id: OperationId(op.map_or(Uuid::nil(), |id| Uuid::from_bytes(*id))),
+        }
+    }
+
+    fn encode(&self, head: EnvelopeHead, reply: Reply, payload: Payload) -> Outbound {
+        let mut envelope = head.with(reply);
+        envelope.rev = self.rev;
+        match envelope.encode() {
+            Ok(header) => Outbound { header, payload },
+            Err(_) => {
+                // Only an oversized patch can exceed the control cap. The commit already
+                // happened, so acknowledge it with a paged patch instead of losing it.
+                if let Reply::Applied { patch, .. } | Reply::Semantics(patch) = &mut envelope.body {
+                    patch.upserts.clear();
+                    patch.removed.clear();
+                    patch.status = PatchStatus::Partial;
+                }
+                Outbound {
+                    header: envelope.encode().unwrap_or_default(),
+                    payload,
+                }
+            }
+        }
+    }
+
+    fn fail(&self, head: EnvelopeHead, code: WebErrorCode, retryable: bool) -> Outbound {
+        self.encode(head, Reply::Failed { code, retryable }, Payload::None)
+    }
+
+    /// Handle one message. Returns the reply to post, if the request has one.
+    pub fn handle(&mut self, header: &[u8], attachment: Inbound<'_>) -> Option<Outbound> {
+        let envelope = match Envelope::<Request>::decode(header) {
+            Ok(envelope) => envelope,
+            Err(code) => {
+                let head = EnvelopeHead::peek(header).unwrap_or(EnvelopeHead {
+                    v: PROTOCOL_VERSION,
+                    session: [0; 16],
+                    generation: 0,
+                    request: 0,
+                    rev: 0,
+                    view: 0,
+                });
+                return Some(self.fail(head, code, false));
+            }
+        };
+        let head = envelope.head();
+        let actual = match attachment {
+            Inbound::None => Attachment::None,
+            Inbound::Bytes(bytes) => match u32::try_from(bytes.len()) {
+                Ok(len) if u64::from(len) <= self.limits.max_input_bytes => Attachment::Bytes(len),
+                _ => return Some(self.fail(head, WebErrorCode::Limit, false)),
+            },
+            Inbound::Invalid => return Some(self.fail(head, WebErrorCode::BadFrame, false)),
+        };
+        if check_attachment(envelope.body.expected_attachment(), actual).is_err() {
+            return Some(self.fail(head, WebErrorCode::BadFrame, false));
+        }
+
+        match (&mut self.link, &envelope.body) {
+            (None, Request::Hello { .. }) => {}
+            (None, _) => return Some(self.fail(head, WebErrorCode::BadFrame, false)),
+            (Some(link), _) => {
+                // A foreign session, a stale generation, a replayed request and a
+                // second handshake are all rejected before the body is looked at.
+                if link.session != head.session
+                    || link.generation != head.generation
+                    || head.request <= link.last_request
+                    || matches!(envelope.body, Request::Hello { .. })
+                {
+                    return Some(self.fail(head, WebErrorCode::BadFrame, false));
+                }
+                link.last_request = head.request;
+            }
+        }
+
+        let bytes = match attachment {
+            Inbound::Bytes(bytes) => bytes,
+            _ => &[],
+        };
+        self.dispatch(head, envelope.body, bytes)
+    }
+
+    fn dispatch(&mut self, head: EnvelopeHead, request: Request, bytes: &[u8]) -> Option<Outbound> {
+        let started = (self.clock)();
+        let result = match request {
+            Request::Hello {
+                engine,
+                release,
+                bitmap,
+            } => self.hello(head, engine, release, bitmap),
+            Request::Install(pack) => {
+                let outcome = self.fonts.install(&pack, bytes);
+                let _guard = Self::context(&head, None).span().entered();
+                match outcome {
+                    Ok(installed) => {
+                        tracing::info!(
+                            name: "pack.verify",
+                            engine = self.engine.as_str(),
+                            generation = head.generation,
+                            pack_id = pack.id.as_str(),
+                            byte_len = pack.br_len,
+                            outcome = "ok",
+                            "font pack installed"
+                        );
+                        Ok((Reply::Installed(installed.id), Payload::None))
+                    }
+                    Err(code) => {
+                        tracing::warn!(
+                            name: "pack.verify",
+                            engine = self.engine.as_str(),
+                            generation = head.generation,
+                            pack_id = pack.id.as_str(),
+                            byte_len = pack.br_len,
+                            outcome = "failed",
+                            code = code.as_str(),
+                            "font pack rejected"
+                        );
+                        Err(code)
+                    }
+                }
+            }
+            Request::Open { format, .. } => self.open_document(|doc| doc.open(format, bytes)),
+            Request::New { rtl } => self.open_document(|doc| doc.create(rtl)),
+            Request::Apply(op) => self.apply(&head, &op),
+            Request::Paint(view) => self.paint(&head, view, started),
+            Request::Hit(point) => self
+                .opened()
+                .and_then(|()| self.document.hit(point, &self.fonts))
+                .map(|selection| (Reply::Selection(selection), Payload::None)),
+            Request::Describe(window) => self.opened().and_then(|()| {
+                let mut patch = self.document.describe(window, &self.fonts)?;
+                patch.rev = self.rev;
+                patch.view = head.view;
+                Ok((Reply::Semantics(bounded(patch)), Payload::None))
+            }),
+            Request::Export(format) => self.opened().and_then(|()| {
+                let bytes = self.document.export(format)?;
+                if bytes.len() > self.limits.max_export_bytes {
+                    return Err(WebErrorCode::Limit);
+                }
+                let len = u32::try_from(bytes.len()).map_err(|_| WebErrorCode::Limit)?;
+                Ok((Reply::Bytes { len }, Payload::Bytes(bytes)))
+            }),
+            // Synchronous WASM cannot be interrupted. A cancel that arrives after the
+            // work finished has nothing left to stop.
+            Request::Cancel(_) => return None,
+            Request::Release(lease) => {
+                let Some(index) = self.leases.iter().position(|(id, _)| *id == lease) else {
+                    return Some(self.fail(head, WebErrorCode::BadFrame, false));
+                };
+                self.leases.swap_remove(index);
+                return None;
+            }
+            Request::Close => {
+                self.document.close();
+                self.link = None;
+                self.open = false;
+                self.rev = 0;
+                self.applied.clear();
+                self.leases.clear();
+                Ok((Reply::Closed, Payload::None))
+            }
+        };
+        Some(match result {
+            Ok((reply, payload)) => self.encode(head, reply, payload),
+            Err(code) => {
+                let retryable = matches!(code, WebErrorCode::Conflict | WebErrorCode::TimedOut);
+                self.fail(head, code, retryable)
+            }
+        })
+    }
+
+    fn opened(&self) -> Result<(), WebErrorCode> {
+        if self.open {
+            Ok(())
+        } else {
+            Err(WebErrorCode::Conflict)
+        }
+    }
+
+    fn hello(
+        &mut self,
+        head: EnvelopeHead,
+        engine: WebEngine,
+        release: [u8; 32],
+        bitmap: bool,
+    ) -> Result<(Reply, Payload), WebErrorCode> {
+        if engine != self.engine {
+            return Err(WebErrorCode::Unsupported);
+        }
+        if release != self.release {
+            return Err(WebErrorCode::BadVersion);
+        }
+        let pixel = if bitmap && self.bitmap_capable {
+            PixelMode::Bitmap
+        } else {
+            PixelMode::StraightRgba8
+        };
+        self.link = Some(Link {
+            session: head.session,
+            generation: head.generation,
+            last_request: head.request,
+            pixel,
+        });
+        let _guard = Self::context(&head, None).span().entered();
+        tracing::info!(
+            name: "worker.start",
+            engine = self.engine.as_str(),
+            generation = head.generation,
+            mode = pixel.as_str(),
+            outcome = "ok",
+            "worker ready"
+        );
+        Ok((
+            Reply::Ready(Caps {
+                engine: self.engine,
+                release: self.release,
+                pixel,
+                frame_credits: self.limits.frame_credits,
+                max_surface_px: self.limits.max_surface_px,
+            }),
+            Payload::None,
+        ))
+    }
+
+    fn open_document(
+        &mut self,
+        open: impl FnOnce(&mut E) -> Result<Meta, WebErrorCode>,
+    ) -> Result<(Reply, Payload), WebErrorCode> {
+        if self.open {
+            return Err(WebErrorCode::Conflict);
+        }
+        // A missing Base pack blocks every layout that depends on it.
+        if !self.fonts.has(PackId::Base) {
+            return Ok((Reply::NeedPack(PackId::Base), Payload::None));
+        }
+        let meta = open(&mut self.document)?;
+        self.open = true;
+        self.rev = 0;
+        Ok((Reply::Opened(meta), Payload::None))
+    }
+
+    fn apply(&mut self, head: &EnvelopeHead, op: &Op) -> Result<(Reply, Payload), WebErrorCode> {
+        self.opened()?;
+        if op.command.family() != CommandFamily::of_engine(self.engine) {
+            return Err(WebErrorCode::Unsupported);
+        }
+        if let Command::Text(edit) = &op.command {
+            if edit.end < edit.start {
+                return Err(WebErrorCode::BadFrame);
+            }
+        }
+        let digest = op_digest(op);
+        if let Some(done) = self.applied.iter().find(|done| done.id == op.id) {
+            // A retry of an acknowledged operation returns the same acknowledgement.
+            // The same identifier with different content must never be applied.
+            if done.digest != digest {
+                return Ok((
+                    Reply::Failed {
+                        code: WebErrorCode::Conflict,
+                        retryable: false,
+                    },
+                    Payload::None,
+                ));
+            }
+            return Ok((
+                Reply::Applied {
+                    id: done.id,
+                    next: done.next,
+                    patch: done.patch.clone(),
+                },
+                Payload::None,
+            ));
+        }
+        if head.rev != self.rev {
+            return Err(WebErrorCode::Conflict);
+        }
+        let next = self.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
+        let mut patch = self.document.apply(op, &self.fonts)?;
+        // The transport revision advances on every commit, including an undo.
+        self.rev = next;
+        patch.rev = next;
+        patch.view = head.view;
+        let patch = bounded(patch);
+        if self.applied.len() >= self.limits.max_cached_ops {
+            self.applied.pop_front();
+        }
+        self.applied.push_back(AppliedOp {
+            id: op.id,
+            digest,
+            next,
+            patch: patch.clone(),
+        });
+        Ok((
+            Reply::Applied {
+                id: op.id,
+                next,
+                patch,
+            },
+            Payload::None,
+        ))
+    }
+
+    fn paint(
+        &mut self,
+        head: &EnvelopeHead,
+        view: Viewport,
+        started: u64,
+    ) -> Result<(Reply, Payload), WebErrorCode> {
+        self.opened()?;
+        if !self.fonts.has(PackId::Base) {
+            return Ok((Reply::NeedPack(PackId::Base), Payload::None));
+        }
+        let len = pixels::checked_len(view.w, view.h, self.limits.max_surface_px)?;
+        // Outstanding frames count against admission. The shell must return a lease
+        // before it can be given another frame.
+        if self.leases.len() >= usize::from(self.limits.frame_credits)
+            || self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes
+        {
+            return Err(WebErrorCode::Conflict);
+        }
+        let surface = self.document.paint(view, &self.limits, &self.fonts)?;
+        if surface.w != view.w || surface.h != view.h {
+            return Err(WebErrorCode::BadFrame);
+        }
+        let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+        let lease = self.next_lease;
+        self.next_lease = self.next_lease.wrapping_add(1).max(1);
+        self.leases.push((lease, rgba.len()));
+        let mode = self
+            .link
+            .as_ref()
+            .map_or(PixelMode::StraightRgba8, |link| link.pixel);
+        let frame = FrameMeta {
+            lease,
+            x: view.x,
+            y: view.y,
+            w: view.w,
+            h: view.h,
+            stride: view.w * 4,
+            partial: surface.partial,
+            mode,
+        };
+        let _guard = Self::context(head, None).span().entered();
+        tracing::info!(
+            name: "render.frame",
+            engine = self.engine.as_str(),
+            generation = head.generation,
+            mode = mode.as_str(),
+            byte_len = rgba.len() as u64,
+            duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+            outcome = "ok",
+            "frame rendered"
+        );
+        let payload = match mode {
+            PixelMode::Bitmap => Payload::Pixels {
+                rgba,
+                w: view.w,
+                h: view.h,
+            },
+            PixelMode::StraightRgba8 => Payload::Bytes(rgba),
+        };
+        Ok((Reply::Frame(frame), payload))
+    }
+
+    /// A live bitmap transfer failed in this realm. Switch the session to the copied
+    /// straight RGBA8 path and resend the same frame under the same lease.
+    pub fn downgrade(&mut self, out: Outbound) -> Outbound {
+        let Payload::Pixels { rgba, .. } = out.payload else {
+            return out;
+        };
+        if let Some(link) = self.link.as_mut() {
+            link.pixel = PixelMode::StraightRgba8;
+        }
+        self.bitmap_capable = false;
+        match Envelope::<Reply>::decode(&out.header) {
+            Ok(mut envelope) => {
+                if let Reply::Frame(frame) = &mut envelope.body {
+                    frame.mode = PixelMode::StraightRgba8;
+                }
+                Outbound {
+                    header: envelope.encode().unwrap_or(out.header),
+                    payload: Payload::Bytes(rgba),
+                }
+            }
+            Err(_) => Outbound {
+                header: out.header,
+                payload: Payload::Bytes(rgba),
+            },
+        }
+    }
+}
+
+/// Keep a patch inside the per-patch bounds, marking it partial when trimmed.
+fn bounded(mut patch: Patch) -> Patch {
+    use maktab_protocol::web::patch::{MAX_NODE_TEXT_BYTES, MAX_PATCH_NODES};
+    if patch.upserts.len() > MAX_PATCH_NODES {
+        patch.upserts.truncate(MAX_PATCH_NODES);
+        patch.status = PatchStatus::Partial;
+    }
+    if patch.removed.len() > MAX_PATCH_NODES {
+        patch.removed.truncate(MAX_PATCH_NODES);
+        patch.status = PatchStatus::Partial;
+    }
+    for node in &mut patch.upserts {
+        if node.text.len() > MAX_NODE_TEXT_BYTES {
+            let mut end = MAX_NODE_TEXT_BYTES;
+            while !node.text.is_char_boundary(end) {
+                end -= 1;
+            }
+            node.text.truncate(end);
+            patch.status = PatchStatus::Partial;
+        }
+    }
+    patch
+}

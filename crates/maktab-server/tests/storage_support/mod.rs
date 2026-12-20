@@ -18,7 +18,7 @@ use maktab_protocol::{
 use maktab_server::auth::{MemberStatus, Membership};
 use maktab_server::authz::{KeyAdmin, RequestScope};
 use maktab_server::clock::{Clock, ManualClock};
-use maktab_server::drive::{DriveError, DriveService};
+use maktab_server::drive::version_api::{DriveError, DriveService};
 use maktab_server::storage::blobs::InMemoryBlobStore;
 use maktab_server::storage::kms::{KekRef, LocalKms};
 use maktab_server::storage::rotation::KeyRotation;

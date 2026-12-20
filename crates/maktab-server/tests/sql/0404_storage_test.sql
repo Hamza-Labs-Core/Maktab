@@ -61,7 +61,7 @@ CREATE FUNCTION storage_test_gen()
 RETURNS bigint
 LANGUAGE sql VOLATILE
 AS $$
-    SELECT acl_generation FROM workspaces WHERE workspace_id = tid(20);
+    SELECT acl_generation FROM storage_workspaces WHERE workspace_id = tid(20);
 $$;
 
 -- Tenants 1 and 2 with one owner each (11 and 12). Workspace 20 is used by both.
@@ -84,9 +84,9 @@ BEGIN
           FROM pg_class c
          WHERE c.relnamespace = 'public'::regnamespace
            AND c.relname IN (
-               'workspaces', 'workspace_keys', 'object_identities', 'objects',
+               'storage_workspaces', 'workspace_keys', 'object_identities', 'objects',
                'write_reservations', 'object_versions', 'doc_acl', 'group_members',
-               'item_ancestors', 'idempotency_keys', 'standard_search_index')
+               'object_ancestors', 'idempotency_keys', 'standard_search_index')
     ), 'row-level security must be enabled and forced on every storage table';
 END
 $$;
@@ -97,12 +97,12 @@ SET LOCAL ROLE maktab_app;
 SELECT storage_test_scope(NULL, NULL);
 DO $$
 BEGIN
-    ASSERT (SELECT count(*) FROM workspaces) = 0, 'unscoped workspaces';
+    ASSERT (SELECT count(*) FROM storage_workspaces) = 0, 'unscoped storage_workspaces';
     ASSERT (SELECT count(*) FROM objects) = 0, 'unscoped objects';
 END
 $$;
 SELECT storage_test_expect(
-    $q$INSERT INTO workspaces (tenant_id, workspace_id, home_region)
+    $q$INSERT INTO storage_workspaces (tenant_id, workspace_id, home_region)
        VALUES (tid(1), tid(20), 'me-ksa')$q$, '42501');
 SELECT storage_test_expect(
     $q$SELECT storage_create_object(tid(20), tid(41), 'standard', NULL, 'key-1', b32(1))$q$,
@@ -116,11 +116,11 @@ SELECT storage_test_expect(
 
 -- 2. Tenant 1: workspace, regional key references and key generations.
 SELECT storage_test_scope(tid(1), tid(11));
-INSERT INTO workspaces (tenant_id, workspace_id, home_region)
+INSERT INTO storage_workspaces (tenant_id, workspace_id, home_region)
 VALUES (tid(1), tid(20), 'me-ksa');
 -- A workspace is homed in the region of its tenant.
 SELECT storage_test_expect(
-    $q$INSERT INTO workspaces (tenant_id, workspace_id, home_region)
+    $q$INSERT INTO storage_workspaces (tenant_id, workspace_id, home_region)
        VALUES (tid(1), tid(21), 'eu')$q$, '23503');
 -- Foreign, unverified and out-of-region key references are refused.
 SELECT storage_test_expect(
@@ -165,7 +165,7 @@ SELECT storage_test_expect(
     $q$UPDATE workspace_keys SET kek_version = 1 WHERE dek_id = tid(32)$q$, 'MK409');
 -- The home region is not updatable by the application role.
 SELECT storage_test_expect(
-    $q$UPDATE workspaces SET home_region = 'eu' WHERE workspace_id = tid(20)$q$, '42501');
+    $q$UPDATE storage_workspaces SET home_region = 'eu' WHERE workspace_id = tid(20)$q$, '42501');
 
 -- 3. Objects: explicit permanent mode, idempotent creation, creator grant.
 DO $$
@@ -375,16 +375,16 @@ BEGIN
     ASSERT storage_create_object(tid(20), tid(45), 'vault', tid(44), 'key-7', b32(7)), 'child';
     ASSERT storage_create_object(tid(20), tid(46), 'standard', tid(45), 'key-8', b32(8)),
         'grandchild';
-    ASSERT (SELECT count(*) FROM item_ancestors WHERE descendant_id = tid(46)) = 2, 'closure';
-    ASSERT (SELECT depth FROM item_ancestors
+    ASSERT (SELECT count(*) FROM object_ancestors WHERE descendant_id = tid(46)) = 2, 'closure';
+    ASSERT (SELECT depth FROM object_ancestors
              WHERE descendant_id = tid(46) AND ancestor_id = tid(44)) = 2, 'depth';
     v_before := storage_test_gen();
     UPDATE objects SET parent_id = NULL WHERE object_id = tid(45);
     ASSERT storage_test_gen() = v_before + 1, 'move bumps the generation';
-    ASSERT (SELECT count(*) FROM item_ancestors WHERE descendant_id = tid(45)) = 0, 'detached';
-    ASSERT (SELECT count(*) FROM item_ancestors WHERE descendant_id = tid(46)) = 1, 'subtree';
+    ASSERT (SELECT count(*) FROM object_ancestors WHERE descendant_id = tid(45)) = 0, 'detached';
+    ASSERT (SELECT count(*) FROM object_ancestors WHERE descendant_id = tid(46)) = 1, 'subtree';
     UPDATE objects SET parent_id = tid(44) WHERE object_id = tid(45);
-    ASSERT (SELECT count(*) FROM item_ancestors WHERE descendant_id = tid(46)) = 2, 'reattached';
+    ASSERT (SELECT count(*) FROM object_ancestors WHERE descendant_id = tid(46)) = 2, 'reattached';
     -- A move never changes the mode.
     ASSERT (SELECT encryption_mode = 'vault' FROM objects WHERE object_id = tid(45)), 'mode';
 END
@@ -398,7 +398,7 @@ SELECT storage_test_expect(
 SELECT storage_test_scope(tid(2), tid(12));
 DO $$
 BEGIN
-    ASSERT (SELECT count(*) FROM workspaces) = 0, 'workspaces are tenant scoped';
+    ASSERT (SELECT count(*) FROM storage_workspaces) = 0, 'storage_workspaces are tenant scoped';
     ASSERT (SELECT count(*) FROM objects) = 0, 'objects are tenant scoped';
     ASSERT (SELECT count(*) FROM object_versions) = 0, 'versions are tenant scoped';
     ASSERT (SELECT count(*) FROM workspace_keys) = 0, 'keys are tenant scoped';
@@ -407,7 +407,7 @@ BEGIN
     ASSERT (SELECT count(*) FROM idempotency_keys) = 0, 'idempotency is tenant scoped';
 END
 $$;
-INSERT INTO workspaces (tenant_id, workspace_id, home_region)
+INSERT INTO storage_workspaces (tenant_id, workspace_id, home_region)
 VALUES (tid(2), tid(20), 'me-ksa');
 SELECT storage_rotate_active_key(tid(20), tid(33), 1, 'kms://me-ksa/local/standard-test', 1,
                                  wrapped_key(), now() + interval '35 days');
@@ -499,9 +499,9 @@ SELECT storage_test_expect(
     $q$UPDATE objects SET head_version = 0
         WHERE tenant_id = tid(1) AND object_id = tid(41)$q$, 'MK409');
 SELECT storage_test_expect(
-    $q$UPDATE workspaces SET home_region = 'eu' WHERE tenant_id = tid(1)$q$, 'MK409');
+    $q$UPDATE storage_workspaces SET home_region = 'eu' WHERE tenant_id = tid(1)$q$, 'MK409');
 SELECT storage_test_expect(
-    $q$UPDATE workspaces SET acl_generation = 1 WHERE tenant_id = tid(1)$q$, 'MK409');
+    $q$UPDATE storage_workspaces SET acl_generation = 1 WHERE tenant_id = tid(1)$q$, 'MK409');
 SELECT storage_test_expect(
     $q$UPDATE object_versions SET encryption_mode = 'vault'
         WHERE tenant_id = tid(1) AND object_id = tid(41)$q$, 'MK409');

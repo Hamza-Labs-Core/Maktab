@@ -14,7 +14,7 @@ use maktab_protocol::objects::{KeyStatus, StorageErrorCode};
 use maktab_protocol::{EncryptionMode, HomeRegion, TenantId, WorkspaceId, WorkspaceRole};
 use maktab_server::authz::AuthzError;
 use maktab_server::clock::ManualClock;
-use maktab_server::drive::{self, DriveService};
+use maktab_server::drive::version_api::{self as drive, DriveService};
 use maktab_server::http::{Method, RequestHead};
 use maktab_server::storage::blobs::{BlobError, InMemoryBlobStore};
 use maktab_server::storage::kms::{KekRef, Kms, KmsError, LocalKms};

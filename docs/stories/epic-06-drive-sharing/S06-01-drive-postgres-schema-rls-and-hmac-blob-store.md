@@ -20,7 +20,7 @@
 
 Proposed paths in Maktab, with crate paths relative to `crates/`.
 
-- `maktab-server/migrations/06_01_drive.sql` and `maktab-server/src/drive/{tree,quota,blobs,trash}.rs`
+- `maktab-server/migrations/0601_drive.sql` and `maktab-server/src/drive/{tree,quota,blobs,trash}.rs`
 - `maktab-protocol/src/drive.rs` and `maktab-crypto/src/blob.rs`, `maktab-sdk/src/drive.rs`
 - `maktab-web/src/drive/`, `maktab-slint/ui/drive/`, `maktab-mobile-core/src/drive.rs`, `apps/{ios,android}/Drive/` and Arabic/English resources
 - `maktab-server/tests/epic06_01.rs` and `maktab-sdk/tests/epic06_01.rs`
@@ -31,7 +31,7 @@ Proposed paths in Maktab, with crate paths relative to `crates/`.
 
 Use `https://{regional-host}/v1/workspaces/{w}` as `W` and `W/items/{i}` as `I`. Resolve `me-ksa → me.maktab.hamzalabs.dev`, `eu → eu.`, `us → us.`, reserve `ae.` for UAE launch. Reject wrong hosts before data access. TLS 1.3, `Cache-Control: private, no-store`, host-only `__Host-maktab_session` with CSRF and Origin checks, or 5-minute Ed25519 access tokens bound to DPoP. Reuse `auth.hamzalabs.dev` OIDC for standard accounts with identity-layer disclosure. Enforce pinned local OIDC/SAML/Nafath for regulated Saudi organizations. Require MFA for admin and signing operations.
 
-Within a short transaction on the regional primary, set `app.tenant_id`, `app.workspace_id` and `app.region` via parameterized `set_config(...,true)` from trusted session routing. Check the workspace exists. No client SQL or caller-controlled settings. Separate non-owner, NOSUPERUSER, NOBYPASSRLS service roles with minimum grants and locked search path. Revoke public schema creation. `drive_rls` is the S06-01 migration-only helper that enables and forces tenant, workspace and region RLS for reads and writes. RLS isolates workspaces. The service also resolves the actor's current item rights before reading contents, dispatching work and returning results. Treat principal IDs as immutable regional identity references, validate membership and groups in scope. Serialize authorization and mutation by locking the workspace first, then items in UUID order. Re-read rights after locking. End transactions on all paths.
+Within a short transaction on the regional primary, set `maktab.tenant_id`, `maktab.workspace_id` and `maktab.region` via parameterized `set_config(...,true)` from trusted session routing (unified `maktab.*` GUC namespace across all epics). Check the workspace exists. No client SQL or caller-controlled settings. Separate non-owner, NOSUPERUSER, NOBYPASSRLS service roles (`maktab_drive_app`, `maktab_drive_purge`, `maktab_drive_admin`) with column-scoped minimum grants and per-database locked search path; runtime login roles are `NOINHERIT`, non-owners and members of only their single service role. Revoke public schema creation. `drive_rls` is the S06-01 migration-only helper that enables and forces tenant, workspace and region RLS for reads and writes and is dropped at the end of the migration. RLS isolates workspaces. The service also resolves the actor's current item rights before reading contents, dispatching work and returning results. Treat principal IDs as immutable regional identity references, validate membership and groups in scope. Serialize authorization and mutation by locking the workspace first, then items in UUID order. Re-read rights after locking. End transactions on all paths.
 
 Bind mutation `Idempotency-Key` (UUID `op_id`) to actor, operation, target and keyed canonical request digest. The platform receipt store persists outcome IDs atomically with effects. Replay only after fresh authorization. Return 409 on key reuse with different input or stale `If-Match` revision, 404 for hidden or absent resources, 403 for a disallowed action on a visible resource, 422 for invalid data, 429 with Retry-After for rate limits. Never return raw storage URLs. Errors carry stable codes with Arabic and English messages. Queue only encrypted references with the business commit. Workers re-enter the same scope and check live authorization. Emit a transactional audit event for sensitive transitions.
 
@@ -150,21 +150,21 @@ CREATE INDEX outbox_due ON outbox (tenant_id,workspace_id,due_at)
  WHERE done_at IS NULL AND dead_at IS NULL;
 CREATE FUNCTION drive_scope(t uuid,w uuid) RETURNS boolean
  LANGUAGE sql STABLE AS $$
- SELECT t = nullif(current_setting('app.tenant_id',true),'')::uuid
-    AND w = nullif(current_setting('app.workspace_id',true),'')::uuid
+ SELECT t = nullif(pg_catalog.current_setting('maktab.tenant_id',true),'')::pg_catalog.uuid
+    AND w = nullif(pg_catalog.current_setting('maktab.workspace_id',true),'')::pg_catalog.uuid
 $$;
 ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE organizations FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_only ON organizations
- USING (tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid)
- WITH CHECK (tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid);
+ USING (tenant_id=nullif(pg_catalog.current_setting('maktab.tenant_id',true),'')::pg_catalog.uuid)
+ WITH CHECK (tenant_id=nullif(pg_catalog.current_setting('maktab.tenant_id',true),'')::pg_catalog.uuid);
 ALTER TABLE workspaces ENABLE ROW LEVEL SECURITY;
 ALTER TABLE workspaces FORCE ROW LEVEL SECURITY;
 CREATE POLICY home_only ON workspaces
  USING (drive_scope(tenant_id,workspace_id)
-        AND home_region=current_setting('app.region',true))
+        AND home_region=pg_catalog.current_setting('maktab.region',true))
  WITH CHECK (drive_scope(tenant_id,workspace_id)
-        AND home_region=current_setting('app.region',true));
+        AND home_region=pg_catalog.current_setting('maktab.region',true));
 
 CREATE FUNCTION drive_rls(rel regclass) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN

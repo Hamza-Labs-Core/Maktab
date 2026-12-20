@@ -1,305 +1,809 @@
-//! Drive storage API (S04-04): object creation and immutable-mode version writes.
+//! Regional Maktab Drive services (S06-01): PostgreSQL schema, forced RLS, closure table,
+//! 30-day Trash with retention holds, workspace quota reservations and workspace-HMAC MKS1 blobs.
 //!
-//! [`versions`] holds the service. This module is its transport-neutral HTTP adapter:
-//!
-//! * `POST /workspaces/{workspace}/objects` creates an object. `Idempotency-Key` is
-//!   required and the JSON body names the permanent protection mode explicitly.
-//! * `POST /workspaces/{workspace}/objects/{object}/versions` writes the next version.
-//!   `If-Match: "<head>"` and `Maktab-Encryption-Mode` are required. The stored mode
-//!   decides what happens to the bytes; a request naming the other mode is a `409` and
-//!   never converts the object.
-//!
-//! The caller authenticates the request first (session cookie, CSRF and Origin guards of
-//! S04-01) and passes the resulting [`RequestScope`]. Every failure is a generic bilingual
-//! JSON error. Hidden and missing objects are the same `404`, and a regional dependency
-//! failure is a retryable `503` with no plaintext or cross-region fallback.
+//! All mutating operations serialize under a short regional transaction locked workspace-first,
+//! then affected items in sorted UUID order, and re-check authorization under lock.
+//! Diagnostics emit structured `tracing` events (`tree.move`, `quota.reserve`, `blob.finalize`,
+//! `trash.purge`) carrying only opaque IDs and allowlisted scalar/code fields.
 
+pub mod blobs;
+pub mod http;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pg;
+pub mod quota;
+pub mod trash;
+pub mod tree;
+/// HTTP adapter of the S04-04 object and version storage API.
+pub mod version_api;
+/// S04-04 object creation and immutable-mode version storage.
 pub mod versions;
 
-pub use versions::{DriveError, DriveService, MAX_IDEMPOTENCY_KEY_BYTES};
+use core::fmt;
+use maktab_crypto::Mac32;
+use maktab_protocol::auth::UnixTime;
+use maktab_protocol::drive::{
+    AccessBoundary, AclEpoch, BlobId, BlobPurpose, BlobState, Deadline, DekId, DocEpoch,
+    DriveApiError, DriveErrorCode, DriveItemSummary, DriveScope, EventId, HoldResult, ItemId,
+    ItemKind, ObjectId, Revision, StorageMac, UploadState, VersionId, VersionKind,
+};
+use maktab_protocol::{ActorId, OperationId, TenantId, WorkspaceId};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
-use crate::authz::policy::RequestScope;
-use crate::http::{Method, RequestHead, ResponseHead};
-use maktab_protocol::objects::{CreateObjectRequest, ObjectHead, StorageErrorCode};
-use maktab_protocol::{EncryptionMode, ObjectId, WorkspaceId};
-use serde_json::json;
-use uuid::Uuid;
+/// Service-role selector for scoped PostgreSQL transactions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DriveDbRole {
+    /// Runtime application role (`maktab_drive_app`): column-scoped UPDATE only; no
+    /// `quota_bytes`/`legal_hold` writes, no `drive_items`/`versions` DELETE, no `versions` UPDATE.
+    App,
+    /// Purge and GC sweeper role (`maktab_drive_purge`): may DELETE expired items and versions,
+    /// still granted NO `versions` UPDATE and no `quota_bytes`/`legal_hold`/`trashed_at` writes.
+    Purge,
+    /// Admin/compliance role (`maktab_drive_admin`): scoped exclusively to `workspaces.quota_bytes`
+    /// and `drive_items.legal_hold` administration.
+    Admin,
+}
 
-pub const IDEMPOTENCY_HEADER: &str = "idempotency-key";
-pub const MODE_HEADER: &str = "maktab-encryption-mode";
-/// Largest accepted object-creation body.
-pub const MAX_CREATE_BODY_BYTES: usize = 1024;
-/// `Retry-After` of a `503`.
-pub const RETRY_AFTER_SECS: u64 = 5;
+impl DriveDbRole {
+    pub const fn pg_role_name(self) -> &'static str {
+        match self {
+            Self::App => "maktab_drive_app",
+            Self::Purge => "maktab_drive_purge",
+            Self::Admin => "maktab_drive_admin",
+        }
+    }
+}
 
-/// Response head and body of one storage API call.
+/// Drive domain error carrying only a stable error code and optional retry hint.
+/// Never carries filenames, SQL errors, digests, keys or user content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DriveError {
+    pub code: DriveErrorCode,
+    pub retry_after_secs: Option<u64>,
+}
+
+impl DriveError {
+    pub const fn new(code: DriveErrorCode) -> Self {
+        Self {
+            code,
+            retry_after_secs: None,
+        }
+    }
+
+    pub const fn rate_limited(retry_after_secs: u64) -> Self {
+        Self {
+            code: DriveErrorCode::RateLimited,
+            retry_after_secs: Some(retry_after_secs),
+        }
+    }
+
+    pub const fn http_status(self) -> u16 {
+        self.code.http_status()
+    }
+
+    pub fn to_api_error(self) -> DriveApiError {
+        self.code.to_api_error(self.retry_after_secs)
+    }
+}
+
+impl From<DriveErrorCode> for DriveError {
+    fn from(code: DriveErrorCode) -> Self {
+        Self::new(code)
+    }
+}
+
+impl fmt::Display for DriveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code.as_str())
+    }
+}
+
+impl std::error::Error for DriveError {}
+
+/// Row representation of `workspaces`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkspaceRow {
+    pub scope: DriveScope,
+    pub acl_epoch: AclEpoch,
+    pub quota_bytes: i64,
+    pub used_bytes: i64,
+    pub reserved_bytes: i64,
+}
+
+/// Row representation of `drive_items`.
+#[derive(Clone, Eq, PartialEq)]
+pub struct DriveItemRow {
+    pub item_id: ItemId,
+    pub parent_id: Option<ItemId>,
+    pub kind: ItemKind,
+    pub name: String,
+    pub owner_id: ActorId,
+    pub boundary: AccessBoundary,
+    pub vault: bool,
+    pub head_id: Option<VersionId>,
+    pub doc_epoch: DocEpoch,
+    pub revision: Revision,
+    pub trashed_at: Option<UnixTime>,
+    pub purge_after: Option<Deadline>,
+    pub legal_hold: bool,
+}
+
+impl DriveItemRow {
+    pub fn to_summary(&self) -> DriveItemSummary {
+        DriveItemSummary {
+            item_id: self.item_id,
+            parent_id: self.parent_id,
+            kind: self.kind,
+            name: self.name.clone(),
+            owner_id: self.owner_id,
+            boundary: self.boundary,
+            vault: self.vault,
+            head_id: self.head_id,
+            doc_epoch: self.doc_epoch,
+            revision: self.revision,
+            trashed_at: self.trashed_at,
+            purge_after: self.purge_after,
+            legal_hold: self.legal_hold,
+        }
+    }
+}
+
+impl fmt::Debug for DriveItemRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DriveItemRow")
+            .field("item_id", &self.item_id)
+            .field("parent_id", &self.parent_id)
+            .field("kind", &self.kind)
+            .field("name", &"[REDACTED]")
+            .field("vault", &self.vault)
+            .field("revision", &self.revision)
+            .field("legal_hold", &self.legal_hold)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Input for inserting a child row into `drive_items` and `item_ancestors`.
+#[derive(Clone)]
+pub struct NewDriveItem {
+    pub item_id: ItemId,
+    pub parent_id: ItemId,
+    pub kind: ItemKind,
+    pub name: String,
+    pub owner_id: ActorId,
+    pub boundary: AccessBoundary,
+    pub vault: bool,
+}
+
+/// Row representation of `blobs`.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ApiResponse {
-    pub head: ResponseHead,
-    pub body: Vec<u8>,
+pub struct BlobRow {
+    pub blob_id: BlobId,
+    pub object_id: ObjectId,
+    pub dek_id: DekId,
+    pub key_version: i32,
+    pub salt: [u8; 32],
+    pub purpose: BlobPurpose,
+    pub object_version: i64,
+    pub storage_mac: StorageMac,
+    pub size_bytes: i64,
+    pub state: BlobState,
 }
 
-fn json_response(status: u16, body: &serde_json::Value) -> ApiResponse {
-    ApiResponse {
-        head: ResponseHead::new(status)
-            .with_header("content-type", "application/json; charset=utf-8")
-            .with_header("cache-control", "private, no-store")
-            .with_header("x-content-type-options", "nosniff"),
-        body: body.to_string().into_bytes(),
+/// Row representation of `uploads`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UploadRow {
+    pub op_id: OperationId,
+    pub actor_id: ActorId,
+    pub item_id: ItemId,
+    pub reserved: i64,
+    pub expires_at: UnixTime,
+    pub request_mac: Mac32,
+    pub state: UploadState,
+}
+
+/// Row representation of `versions`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VersionRow {
+    pub item_id: ItemId,
+    pub version_id: VersionId,
+    pub parent_version: Option<VersionId>,
+    pub restored_from: Option<VersionId>,
+    pub seq: i64,
+    pub author_id: ActorId,
+    pub op_id: OperationId,
+    pub frontier: Vec<u8>,
+    pub kind: VersionKind,
+    pub original: BlobId,
+    pub snapshot: BlobId,
+    pub manifest: BlobId,
+    pub projection: BlobId,
+}
+
+/// Input for inserting a new append-only `versions` row and advancing `drive_items.head_id`.
+#[derive(Clone, Debug)]
+pub struct NewVersionRow {
+    pub item_id: ItemId,
+    pub version_id: VersionId,
+    pub parent_version: Option<VersionId>,
+    pub restored_from: Option<VersionId>,
+    pub author_id: ActorId,
+    pub op_id: OperationId,
+    pub frontier: Vec<u8>,
+    pub kind: VersionKind,
+    pub original: BlobId,
+    pub snapshot: BlobId,
+    pub manifest: BlobId,
+    pub projection: BlobId,
+}
+
+/// Encrypted regional outbox event queued atomically with a Drive mutation.
+#[derive(Clone)]
+pub struct OutboxInsert {
+    pub event_id: EventId,
+    pub topic: String,
+    pub dedupe: Vec<u8>,
+    pub payload_cipher: Vec<u8>,
+    pub due_at: UnixTime,
+}
+
+impl fmt::Debug for OutboxInsert {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutboxInsert")
+            .field("event_id", &self.event_id)
+            .field("topic", &self.topic)
+            .field("due_at", &self.due_at)
+            .finish_non_exhaustive()
     }
 }
 
-/// Generic bilingual error. It never carries identifiers, paths or upstream detail.
-pub fn error_response(code: StorageErrorCode) -> ApiResponse {
-    let mut response = json_response(
-        code.http_status(),
-        &json!({
-            "error": code.as_str(),
-            "message": { "en": code.message_en(), "ar": code.message_ar() },
-        }),
-    );
-    if code == StorageErrorCode::Unavailable {
-        response.head = response
-            .head
-            .with_header("retry-after", RETRY_AFTER_SECS.to_string());
-    }
-    response
+/// Outcome of cascading item purge before blob GC evaluation.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PurgeCascadeOutcome {
+    pub deleted_items: usize,
+    pub deleted_versions: usize,
+    pub candidate_blobs: Vec<BlobId>,
+    pub released_reserved_bytes: i64,
 }
 
-fn head_response(status: u16, head: &ObjectHead) -> ApiResponse {
-    let mut response = json_response(
-        status,
-        &json!({
-            "object_id": head.object_id.0,
-            "mode": head.mode.as_str(),
-            "head_version": head.head_version,
-        }),
-    );
-    response.head = response
-        .head
-        .with_header("etag", format!("\"{}\"", head.head_version));
-    response
+/// Counter reconciliation report comparing `workspaces.{used,reserved}_bytes` against
+/// `blobs(state IN ('ready','deleting'))` and `uploads(state = 'open')`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CounterReconciliation {
+    pub recorded_used: i64,
+    pub actual_used: i64,
+    pub recorded_reserved: i64,
+    pub actual_reserved: i64,
+    pub repaired: bool,
 }
 
-/// Canonical lowercase hyphenated UUID only.
-fn parse_id(segment: &str) -> Option<Uuid> {
-    let canonical = segment.len() == 36
-        && segment
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f' | b'-'));
-    if !canonical {
-        return None;
-    }
-    Uuid::try_parse(segment)
-        .ok()
-        .filter(|id| id.hyphenated().to_string() == segment)
-}
-
-/// Strong entity tag `"<head>"` only. Weak tags, lists and `*` are refused.
-fn parse_if_match(value: &str) -> Option<u64> {
-    let digits = value.strip_prefix('"')?.strip_suffix('"')?;
-    let plain = !digits.is_empty()
-        && digits.len() <= 20
-        && digits.bytes().all(|byte| byte.is_ascii_digit())
-        && (digits == "0" || !digits.starts_with('0'));
-    if plain {
-        digits.parse().ok()
-    } else {
-        None
+impl CounterReconciliation {
+    pub const fn is_consistent(self) -> bool {
+        self.recorded_used == self.actual_used && self.recorded_reserved == self.actual_reserved
     }
 }
 
-fn parse_mode(value: &str) -> Option<EncryptionMode> {
-    match value {
-        "standard" => Some(EncryptionMode::Standard),
-        "vault" => Some(EncryptionMode::Vault),
-        _ => None,
-    }
+/// Low-level transactional database operations executed inside a scoped PostgreSQL transaction.
+pub trait DriveTxBackend {
+    fn ensure_organization(&mut self, tenant_id: TenantId) -> Result<(), DriveError>;
+    fn insert_workspace(&mut self, scope: DriveScope, quota_bytes: i64) -> Result<(), DriveError>;
+    fn lock_workspace(&mut self, scope: DriveScope) -> Result<WorkspaceRow, DriveError>;
+    fn get_workspace(&mut self, scope: DriveScope) -> Result<WorkspaceRow, DriveError>;
+    fn bump_acl_epoch(&mut self, scope: DriveScope) -> Result<AclEpoch, DriveError>;
+    fn try_reserve_quota(
+        &mut self,
+        scope: DriveScope,
+        delta: i64,
+    ) -> Result<Option<i64>, DriveError>;
+    fn adjust_workspace_counters(
+        &mut self,
+        scope: DriveScope,
+        used_delta: i64,
+        reserved_delta: i64,
+    ) -> Result<(), DriveError>;
+    fn set_workspace_quota(
+        &mut self,
+        scope: DriveScope,
+        quota_bytes: i64,
+    ) -> Result<(), DriveError>;
+    fn reconcile_workspace_counters(
+        &mut self,
+        scope: DriveScope,
+        repair: bool,
+    ) -> Result<CounterReconciliation, DriveError>;
+
+    fn insert_root_folder(
+        &mut self,
+        scope: DriveScope,
+        root_id: ItemId,
+        owner_id: ActorId,
+        name: &str,
+        vault: bool,
+    ) -> Result<DriveItemRow, DriveError>;
+    fn get_root_id(&mut self, scope: DriveScope) -> Result<ItemId, DriveError>;
+    fn insert_child_item(
+        &mut self,
+        scope: DriveScope,
+        item: &NewDriveItem,
+    ) -> Result<DriveItemRow, DriveError>;
+    fn lock_items_sorted(
+        &mut self,
+        scope: DriveScope,
+        item_ids: &[ItemId],
+    ) -> Result<Vec<DriveItemRow>, DriveError>;
+    fn get_item(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+    ) -> Result<Option<DriveItemRow>, DriveError>;
+    fn is_item_live(&mut self, scope: DriveScope, item_id: ItemId) -> Result<bool, DriveError>;
+    fn is_ancestor(
+        &mut self,
+        scope: DriveScope,
+        ancestor_id: ItemId,
+        descendant_id: ItemId,
+    ) -> Result<bool, DriveError>;
+    fn item_depth(&mut self, scope: DriveScope, item_id: ItemId) -> Result<u32, DriveError>;
+    fn subtree_height(&mut self, scope: DriveScope, root_id: ItemId) -> Result<u32, DriveError>;
+    fn move_subtree_closure(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        dest_id: ItemId,
+    ) -> Result<Revision, DriveError>;
+    fn rename_item(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        name: &str,
+    ) -> Result<Revision, DriveError>;
+    fn list_live_children(
+        &mut self,
+        scope: DriveScope,
+        parent_id: ItemId,
+        after_item: Option<ItemId>,
+        limit: u32,
+    ) -> Result<Vec<DriveItemRow>, DriveError>;
+
+    fn mark_item_trashed(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        trashed_at: UnixTime,
+        purge_after: Deadline,
+    ) -> Result<(Revision, Deadline), DriveError>;
+    fn list_trashed_roots(&mut self, scope: DriveScope) -> Result<Vec<DriveItemRow>, DriveError>;
+    fn clear_item_trashed(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+    ) -> Result<Revision, DriveError>;
+    fn set_legal_hold(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        held: bool,
+    ) -> Result<(), DriveError>;
+    fn find_due_trash_roots(
+        &mut self,
+        scope: DriveScope,
+        now: UnixTime,
+    ) -> Result<Vec<DriveItemRow>, DriveError>;
+    fn subtree_items_by_depth_desc(
+        &mut self,
+        scope: DriveScope,
+        root_id: ItemId,
+    ) -> Result<Vec<(DriveItemRow, u32)>, DriveError>;
+    fn ancestors_of_item(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+    ) -> Result<Vec<DriveItemRow>, DriveError>;
+    fn reparent_subtree_for_purge(
+        &mut self,
+        scope: DriveScope,
+        subtree_root: ItemId,
+        new_parent: ItemId,
+    ) -> Result<(), DriveError>;
+    fn purge_items_cascade(
+        &mut self,
+        scope: DriveScope,
+        item_ids_desc: &[ItemId],
+    ) -> Result<PurgeCascadeOutcome, DriveError>;
+
+    fn get_upload_for_update(
+        &mut self,
+        scope: DriveScope,
+        op_id: OperationId,
+    ) -> Result<Option<UploadRow>, DriveError>;
+    fn insert_upload(&mut self, scope: DriveScope, upload: &UploadRow) -> Result<(), DriveError>;
+    fn extend_upload_reservation(
+        &mut self,
+        scope: DriveScope,
+        op_id: OperationId,
+        delta: i64,
+    ) -> Result<(), DriveError>;
+    fn mark_upload_committed(
+        &mut self,
+        scope: DriveScope,
+        op_id: OperationId,
+    ) -> Result<(), DriveError>;
+    fn reap_expired_uploads(
+        &mut self,
+        scope: DriveScope,
+        now: UnixTime,
+    ) -> Result<(u64, i64), DriveError>;
+
+    fn get_blob(
+        &mut self,
+        scope: DriveScope,
+        blob_id: BlobId,
+    ) -> Result<Option<BlobRow>, DriveError>;
+    fn insert_blob_ready(&mut self, scope: DriveScope, blob: &BlobRow) -> Result<bool, DriveError>;
+    fn insert_version_and_advance_head(
+        &mut self,
+        scope: DriveScope,
+        version: &NewVersionRow,
+    ) -> Result<(i64, Revision), DriveError>;
+    fn find_version_by_op(
+        &mut self,
+        scope: DriveScope,
+        op_id: OperationId,
+    ) -> Result<Option<VersionRow>, DriveError>;
+    fn get_version(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        version_id: VersionId,
+    ) -> Result<Option<VersionRow>, DriveError>;
+    fn is_blob_referenced(
+        &mut self,
+        scope: DriveScope,
+        blob_id: BlobId,
+    ) -> Result<bool, DriveError>;
+    fn mark_blob_deleting(
+        &mut self,
+        scope: DriveScope,
+        blob_id: BlobId,
+    ) -> Result<Option<BlobRow>, DriveError>;
+    fn delete_deleting_blob_and_free_used(
+        &mut self,
+        scope: DriveScope,
+        blob_id: BlobId,
+    ) -> Result<Option<i64>, DriveError>;
+    fn list_active_storage_macs(
+        &mut self,
+        scope: DriveScope,
+    ) -> Result<Vec<StorageMac>, DriveError>;
+    fn enqueue_outbox(&mut self, scope: DriveScope, event: &OutboxInsert)
+        -> Result<(), DriveError>;
 }
 
-enum Route {
-    CreateObject(WorkspaceId),
-    WriteVersion(WorkspaceId, ObjectId),
+/// Transaction bound to an immutable regional `(tenant_id, workspace_id, region)` scope
+/// and a non-owner, `NOBYPASSRLS` service role.
+pub struct ScopedTx<'a> {
+    scope: DriveScope,
+    role: DriveDbRole,
+    backend: &'a mut dyn DriveTxBackend,
 }
 
-fn route(head: &RequestHead) -> Option<Route> {
-    if head.method != Method::Post || head.query().is_some() {
-        return None;
-    }
-    let mut segments = head.path().strip_prefix('/')?.split('/');
-    if segments.next()? != "workspaces" {
-        return None;
-    }
-    let workspace = WorkspaceId(parse_id(segments.next()?)?);
-    if segments.next()? != "objects" {
-        return None;
-    }
-    let Some(object) = segments.next() else {
-        return Some(Route::CreateObject(workspace));
-    };
-    let object = ObjectId(parse_id(object)?);
-    if segments.next()? != "versions" || segments.next().is_some() {
-        return None;
-    }
-    Some(Route::WriteVersion(workspace, object))
-}
-
-const INVALID: DriveError = DriveError(StorageErrorCode::InvalidRequest);
-
-fn create_object(
-    service: &DriveService,
-    scope: &RequestScope,
-    workspace: WorkspaceId,
-    head: &RequestHead,
-    body: &[u8],
-) -> Result<ApiResponse, DriveError> {
-    let key = head
-        .single_header(IDEMPOTENCY_HEADER)
-        .map_err(|_| INVALID)?
-        .ok_or(INVALID)?;
-    let json_body = head
-        .single_header("content-type")
-        .map_err(|_| INVALID)?
-        .is_some_and(|value| {
-            let media = value.split(';').next().unwrap_or_default().trim();
-            media.eq_ignore_ascii_case("application/json")
-        });
-    if !json_body || body.len() > MAX_CREATE_BODY_BYTES {
-        return Err(INVALID);
-    }
-    // An absent or unknown mode is refused: the mode is never inferred or defaulted.
-    let request: CreateObjectRequest = serde_json::from_slice(body).map_err(|_| INVALID)?;
-    let created = service.create_object(scope, workspace, key, &request)?;
-    Ok(head_response(201, &created))
-}
-
-fn write_version(
-    service: &DriveService,
-    scope: &RequestScope,
-    target: (WorkspaceId, ObjectId),
-    head: &RequestHead,
-    body: &[u8],
-) -> Result<ApiResponse, DriveError> {
-    let declared = head
-        .single_header(MODE_HEADER)
-        .map_err(|_| INVALID)?
-        .and_then(parse_mode)
-        .ok_or(INVALID)?;
-    let if_match = match head.single_header("if-match").map_err(|_| INVALID)? {
-        Some(value) => Some(parse_if_match(value).ok_or(INVALID)?),
-        // Reported as `428` after authorization, so that it reveals nothing by itself.
-        None => None,
-    };
-    let (workspace, object) = target;
-    let published = service.write_version(scope, workspace, object, declared, if_match, body)?;
-    Ok(head_response(201, &published))
-}
-
-/// Dispatch one authenticated storage API request.
-pub fn handle(
-    service: &DriveService,
-    scope: &RequestScope,
-    head: &RequestHead,
-    body: &[u8],
-) -> ApiResponse {
-    let result = match route(head) {
-        Some(Route::CreateObject(workspace)) => {
-            create_object(service, scope, workspace, head, body)
+impl<'a> ScopedTx<'a> {
+    pub fn new(scope: DriveScope, role: DriveDbRole, backend: &'a mut dyn DriveTxBackend) -> Self {
+        Self {
+            scope,
+            role,
+            backend,
         }
-        Some(Route::WriteVersion(workspace, object)) => {
-            write_version(service, scope, (workspace, object), head, body)
-        }
-        None => Err(DriveError(StorageErrorCode::NotFound)),
-    };
-    result.unwrap_or_else(|error| error_response(error.code()))
+    }
+
+    pub fn scope(&self) -> DriveScope {
+        self.scope
+    }
+
+    pub fn role(&self) -> DriveDbRole {
+        self.role
+    }
+
+    pub(crate) fn backend(&mut self) -> &mut dyn DriveTxBackend {
+        self.backend
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Effective item authorization hook. S06-02 wires the full closure-based ACL resolver;
+/// S06-01 enforces every check through this trait after acquiring row locks.
+pub trait DriveAuthorizer: Send + Sync {
+    fn can_read(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool;
+    fn can_edit(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool;
+    fn is_owner(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool;
+}
 
-    #[test]
-    fn identifiers_and_preconditions_parse_strictly() {
-        let id = "0190f3a0-7c1e-7b6a-9d3e-5a1b2c3d4e5f";
-        assert!(parse_id(id).is_some());
-        for bad in [
-            "0190F3A0-7C1E-7B6A-9D3E-5A1B2C3D4E5F",
-            "0190f3a07c1e7b6a9d3e5a1b2c3d4e5f",
-            "{0190f3a0-7c1e-7b6a-9d3e-5a1b2c3d4e5f}",
-            "0190f3a0-7c1e-7b6a-9d3e-5a1b2c3d4e5",
-            "0190f3a07-c1e-7b6a-9d3e-5a1b2c3d4e5f",
-            "",
-        ] {
-            assert!(parse_id(bad).is_none(), "{bad}");
+/// Simple grant level for test doubles until S06-02 wires the ACL table.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum GrantLevel {
+    None = 0,
+    Viewer = 1,
+    Commenter = 2,
+    Editor = 3,
+    Owner = 4,
+}
+
+/// Test authorizer that honors direct item ownership (`item.owner_id == actor`) plus
+/// explicit workspace/item grants with synchronous revocation support.
+#[derive(Default)]
+pub struct TestAuthorizer {
+    grants: Mutex<BTreeMap<(TenantId, WorkspaceId, ActorId, ItemId), GrantLevel>>,
+    workspace_grants: Mutex<BTreeMap<(TenantId, WorkspaceId, ActorId), GrantLevel>>,
+    revoked_actors: Mutex<BTreeSet<(TenantId, WorkspaceId, ActorId)>>,
+}
+
+impl TestAuthorizer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn grant_item(
+        &self,
+        scope: DriveScope,
+        actor: ActorId,
+        item_id: ItemId,
+        level: GrantLevel,
+    ) {
+        let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+        grants.insert((scope.tenant_id, scope.workspace_id, actor, item_id), level);
+    }
+
+    pub fn grant_workspace(&self, scope: DriveScope, actor: ActorId, level: GrantLevel) {
+        let mut grants = self
+            .workspace_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        grants.insert((scope.tenant_id, scope.workspace_id, actor), level);
+    }
+
+    pub fn revoke_item(&self, scope: DriveScope, actor: ActorId, item_id: ItemId) {
+        let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+        grants.remove(&(scope.tenant_id, scope.workspace_id, actor, item_id));
+    }
+
+    pub fn revoke_actor(&self, scope: DriveScope, actor: ActorId) {
+        let mut revoked = self
+            .revoked_actors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        revoked.insert((scope.tenant_id, scope.workspace_id, actor));
+    }
+
+    fn effective(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> GrantLevel {
+        if self
+            .revoked_actors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(scope.tenant_id, scope.workspace_id, actor))
+        {
+            return GrantLevel::None;
         }
-        assert_eq!(parse_if_match("\"0\""), Some(0));
-        assert_eq!(parse_if_match("\"17\""), Some(17));
-        for bad in [
-            "17",
-            "W/\"17\"",
-            "*",
-            "\"\"",
-            "\"01\"",
-            "\"1\", \"2\"",
-            "\"-1\"",
-            "\"1 \"",
-        ] {
-            assert_eq!(parse_if_match(bad), None, "{bad}");
+        let mut level = if item.owner_id == actor {
+            GrantLevel::Owner
+        } else {
+            GrantLevel::None
+        };
+        if let Some(&g) = self.grants.lock().unwrap_or_else(|e| e.into_inner()).get(&(
+            scope.tenant_id,
+            scope.workspace_id,
+            actor,
+            item.item_id,
+        )) {
+            level = level.max(g);
         }
-        assert_eq!(parse_mode("standard"), Some(EncryptionMode::Standard));
-        assert_eq!(parse_mode("vault"), Some(EncryptionMode::Vault));
-        for bad in ["Standard", "VAULT", "", "auto", "standard,vault"] {
-            assert_eq!(parse_mode(bad), None, "{bad}");
+        if let Some(&wg) = self
+            .workspace_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(scope.tenant_id, scope.workspace_id, actor))
+        {
+            level = level.max(wg);
+        }
+        level
+    }
+}
+
+impl DriveAuthorizer for TestAuthorizer {
+    fn can_read(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool {
+        self.effective(scope, actor, item) >= GrantLevel::Viewer
+    }
+
+    fn can_edit(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool {
+        self.effective(scope, actor, item) >= GrantLevel::Editor
+    }
+
+    fn is_owner(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool {
+        self.effective(scope, actor, item) >= GrantLevel::Owner
+    }
+}
+
+/// External retention hold and snapshot pin checker consulted during purge and blob GC.
+pub trait RetentionHoldChecker: Send + Sync {
+    fn item_hold(&self, scope: DriveScope, item_id: ItemId) -> HoldResult;
+    fn is_blob_pinned(&self, scope: DriveScope, blob_id: BlobId) -> bool;
+}
+
+/// In-memory retention pin store for tests (active snapshot pins and signing retention).
+#[derive(Default)]
+pub struct InMemoryRetentionHolds {
+    item_holds: Mutex<BTreeMap<(TenantId, WorkspaceId, ItemId), HoldResult>>,
+    blob_pins: Mutex<BTreeSet<(TenantId, WorkspaceId, BlobId)>>,
+}
+
+impl InMemoryRetentionHolds {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_item_hold(&self, scope: DriveScope, item_id: ItemId, hold: HoldResult) {
+        let mut holds = self.item_holds.lock().unwrap_or_else(|e| e.into_inner());
+        if hold == HoldResult::None {
+            holds.remove(&(scope.tenant_id, scope.workspace_id, item_id));
+        } else {
+            holds.insert((scope.tenant_id, scope.workspace_id, item_id), hold);
         }
     }
 
-    #[test]
-    fn routes_are_exact() {
-        let ws = "0190f3a0-7c1e-7b6a-9d3e-5a1b2c3d4e5f";
-        let obj = "0190f3a0-7c1e-7b6a-9d3e-5a1b2c3d4e60";
-        let post = |target: String| RequestHead::new(Method::Post, target);
-        assert!(matches!(
-            route(&post(format!("/workspaces/{ws}/objects"))),
-            Some(Route::CreateObject(_))
-        ));
-        assert!(matches!(
-            route(&post(format!("/workspaces/{ws}/objects/{obj}/versions"))),
-            Some(Route::WriteVersion(..))
-        ));
-        for target in [
-            format!("/workspaces/{ws}/objects/"),
-            format!("/workspaces/{ws}/objects/{obj}"),
-            format!("/workspaces/{ws}/objects/{obj}/versions/"),
-            format!("/workspaces/{ws}/objects/{obj}/versions?mode=vault"),
-            format!("/workspaces/{ws}/objects?mode=vault"),
-            String::from("/workspaces/../objects"),
-            format!("workspaces/{ws}/objects"),
-            String::from("/"),
-        ] {
-            assert!(route(&post(target.clone())).is_none(), "{target}");
-        }
-        let get = RequestHead::new(Method::Get, format!("/workspaces/{ws}/objects"));
-        assert!(route(&get).is_none());
+    pub fn pin_blob(&self, scope: DriveScope, blob_id: BlobId) {
+        let mut pins = self.blob_pins.lock().unwrap_or_else(|e| e.into_inner());
+        pins.insert((scope.tenant_id, scope.workspace_id, blob_id));
     }
 
-    #[test]
-    fn errors_are_generic_and_bilingual() {
-        for code in StorageErrorCode::all() {
-            let response = error_response(*code);
-            assert_eq!(response.head.status, code.http_status());
-            assert_eq!(
-                response.head.get("cache-control"),
-                Some("private, no-store")
-            );
-            assert_eq!(response.head.get("x-content-type-options"), Some("nosniff"));
-            assert_eq!(
-                response.head.get("retry-after").is_some(),
-                *code == StorageErrorCode::Unavailable
-            );
-            let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
-            assert_eq!(body["error"], code.as_str());
-            assert!(!body["message"]["en"].as_str().unwrap().is_empty());
-            assert!(!body["message"]["ar"].as_str().unwrap().is_empty());
+    pub fn unpin_blob(&self, scope: DriveScope, blob_id: BlobId) {
+        let mut pins = self.blob_pins.lock().unwrap_or_else(|e| e.into_inner());
+        pins.remove(&(scope.tenant_id, scope.workspace_id, blob_id));
+    }
+}
+
+impl RetentionHoldChecker for InMemoryRetentionHolds {
+    fn item_hold(&self, scope: DriveScope, item_id: ItemId) -> HoldResult {
+        self.item_holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(scope.tenant_id, scope.workspace_id, item_id))
+            .copied()
+            .unwrap_or(HoldResult::None)
+    }
+
+    fn is_blob_pinned(&self, scope: DriveScope, blob_id: BlobId) -> bool {
+        self.blob_pins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(scope.tenant_id, scope.workspace_id, blob_id))
+    }
+}
+
+/// Stored object entry returned by regional object-storage prefix listing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredObjectEntry {
+    pub key: String,
+    pub len: u64,
+    pub created_at: UnixTime,
+}
+
+/// Private regional object storage abstraction (KSA S3 for `me-ksa`; EU/US R2 or S3).
+/// Never exposes raw URLs to clients.
+pub trait ObjectStorage: Send + Sync {
+    fn put_verified(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        expected_sha256: [u8; 32],
+        now: UnixTime,
+    ) -> Result<(), DriveError>;
+    fn get(&self, key: &str) -> Result<Vec<u8>, DriveError>;
+    fn delete(&self, key: &str) -> Result<bool, DriveError>;
+    fn list_prefix(&self, prefix: &str) -> Result<Vec<StoredObjectEntry>, DriveError>;
+}
+
+struct StoredObject {
+    bytes: Vec<u8>,
+    created_at: UnixTime,
+}
+
+/// Thread-safe in-memory regional object store with fault-injection helpers for tests.
+#[derive(Default)]
+pub struct InMemoryObjectStorage {
+    objects: Mutex<BTreeMap<String, StoredObject>>,
+    drop_next_delete_ack: Mutex<bool>,
+}
+
+impl InMemoryObjectStorage {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Test fault: delete the object in storage, then return `Unavailable` to simulate
+    /// a lost deletion acknowledgement so GC retry idempotency can be verified.
+    pub fn fail_next_delete_ack(&self) {
+        *self
+            .drop_next_delete_ack
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = true;
+    }
+
+    /// Test fault: corrupt one byte of stored ciphertext to verify MKS1 tamper detection.
+    pub fn corrupt_object_byte(&self, key: &str, index: usize) -> bool {
+        let mut map = self.objects.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(obj) = map.get_mut(key) {
+            if let Some(byte) = obj.bytes.get_mut(index) {
+                *byte ^= 0xFF;
+                return true;
+            }
         }
+        false
+    }
+
+    /// Count stored objects (for tests).
+    pub fn len(&self) -> usize {
+        self.objects.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl ObjectStorage for InMemoryObjectStorage {
+    fn put_verified(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        expected_sha256: [u8; 32],
+        now: UnixTime,
+    ) -> Result<(), DriveError> {
+        if maktab_crypto::sha256(bytes) != expected_sha256 {
+            return Err(DriveError::new(DriveErrorCode::InvalidInput));
+        }
+        let mut map = self.objects.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(
+            key.to_owned(),
+            StoredObject {
+                bytes: bytes.to_vec(),
+                created_at: now,
+            },
+        );
+        Ok(())
+    }
+
+    fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
+        let map = self.objects.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(key)
+            .map(|o| o.bytes.clone())
+            .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))
+    }
+
+    fn delete(&self, key: &str) -> Result<bool, DriveError> {
+        let existed = self
+            .objects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key)
+            .is_some();
+        let mut drop_ack = self
+            .drop_next_delete_ack
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *drop_ack {
+            *drop_ack = false;
+            return Err(DriveError::new(DriveErrorCode::Unavailable));
+        }
+        Ok(existed)
+    }
+
+    fn list_prefix(&self, prefix: &str) -> Result<Vec<StoredObjectEntry>, DriveError> {
+        let map = self.objects.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(map
+            .iter()
+            .filter(|(k, _)| k.starts_with(prefix))
+            .map(|(k, v)| StoredObjectEntry {
+                key: k.clone(),
+                len: v.bytes.len() as u64,
+                created_at: v.created_at,
+            })
+            .collect())
     }
 }

@@ -1,0 +1,47 @@
+# cargo-fuzz targets for the parsers that read untrusted bytes in the web workers.
+# This crate is outside the workspace: libFuzzer needs a nightly toolchain and its own
+# sanitizer flags. CI runs each target briefly; run one longer with
+# `cargo +nightly fuzz run <target>`.
+[package]
+name = "maktab-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+maktab-protocol = { path = "../crates/maktab-protocol" }
+maktab-wasm = { path = "../crates/maktab-wasm" }
+
+[[bin]]
+name = "request_envelope"
+path = "fuzz_targets/request_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reply_envelope"
+path = "fuzz_targets/reply_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pack_container"
+path = "fuzz_targets/pack_container.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sfnt"
+path = "fuzz_targets/sfnt.rs"
+test = false
+doc = false
+bench = false

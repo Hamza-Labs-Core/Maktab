@@ -25,17 +25,18 @@
 
 BEGIN;
 
+-- Roles are cluster wide, so concurrent migrations of separate databases may race here.
 DO $$
+DECLARE
+    r text;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maktab_app') THEN
-        CREATE ROLE maktab_app NOLOGIN NOBYPASSRLS;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maktab_worker') THEN
-        CREATE ROLE maktab_worker NOLOGIN NOBYPASSRLS;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maktab_indexer') THEN
-        CREATE ROLE maktab_indexer NOLOGIN NOBYPASSRLS;
-    END IF;
+    FOREACH r IN ARRAY ARRAY['maktab_app', 'maktab_worker', 'maktab_indexer'] LOOP
+        BEGIN
+            EXECUTE format('CREATE ROLE %I NOLOGIN NOBYPASSRLS', r);
+        EXCEPTION WHEN duplicate_object OR unique_violation THEN
+            NULL;
+        END;
+    END LOOP;
 END
 $$;
 
@@ -80,7 +81,7 @@ $$;
 ALTER TABLE org_identity_bindings
     ADD CONSTRAINT org_identity_bindings_tenant_region_key UNIQUE (tenant_id, region);
 
-CREATE TABLE workspaces (
+CREATE TABLE storage_workspaces (
     tenant_id      uuid NOT NULL,
     workspace_id   uuid NOT NULL,
     home_region    text NOT NULL CHECK (home_region IN ('me-ksa', 'eu', 'us', 'ae')),
@@ -90,7 +91,7 @@ CREATE TABLE workspaces (
     legal_hold     boolean NOT NULL DEFAULT false,
     created_at     timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, workspace_id),
-    CONSTRAINT workspaces_tenant_region_fk FOREIGN KEY (tenant_id, home_region)
+    CONSTRAINT storage_workspaces_tenant_region_fk FOREIGN KEY (tenant_id, home_region)
         REFERENCES org_identity_bindings (tenant_id, region) ON DELETE RESTRICT
 );
 
@@ -111,7 +112,7 @@ CREATE TABLE workspace_keys (
     CONSTRAINT workspace_keys_dek_id_key UNIQUE (dek_id),
     CONSTRAINT workspace_keys_generation_key UNIQUE (tenant_id, workspace_id, generation),
     CONSTRAINT workspace_keys_workspace_fk FOREIGN KEY (tenant_id, workspace_id)
-        REFERENCES workspaces (tenant_id, workspace_id) ON DELETE RESTRICT
+        REFERENCES storage_workspaces (tenant_id, workspace_id) ON DELETE RESTRICT
 );
 
 -- One active write generation per workspace.
@@ -128,7 +129,7 @@ CREATE TABLE object_identities (
     CONSTRAINT object_identities_mode_key
         UNIQUE (tenant_id, workspace_id, object_id, encryption_mode),
     CONSTRAINT object_identities_workspace_fk FOREIGN KEY (tenant_id, workspace_id)
-        REFERENCES workspaces (tenant_id, workspace_id) ON DELETE RESTRICT
+        REFERENCES storage_workspaces (tenant_id, workspace_id) ON DELETE RESTRICT
 );
 
 CREATE TABLE objects (
@@ -260,23 +261,23 @@ CREATE TABLE group_members (
 CREATE INDEX group_members_actor_idx ON group_members (tenant_id, actor_id);
 
 -- Closure table maintained by objects_sync_ancestors. depth 1 is the direct parent.
-CREATE TABLE item_ancestors (
+CREATE TABLE object_ancestors (
     tenant_id     uuid NOT NULL,
     workspace_id  uuid NOT NULL,
     ancestor_id   uuid NOT NULL,
     descendant_id uuid NOT NULL,
     depth         integer NOT NULL CHECK (depth BETWEEN 1 AND 64),
     PRIMARY KEY (tenant_id, workspace_id, descendant_id, ancestor_id),
-    CONSTRAINT item_ancestors_ancestor_fk FOREIGN KEY (tenant_id, workspace_id, ancestor_id)
+    CONSTRAINT object_ancestors_ancestor_fk FOREIGN KEY (tenant_id, workspace_id, ancestor_id)
         REFERENCES objects (tenant_id, workspace_id, object_id) ON DELETE CASCADE,
-    CONSTRAINT item_ancestors_descendant_fk
+    CONSTRAINT object_ancestors_descendant_fk
         FOREIGN KEY (tenant_id, workspace_id, descendant_id)
         REFERENCES objects (tenant_id, workspace_id, object_id) ON DELETE CASCADE,
-    CONSTRAINT item_ancestors_distinct CHECK (ancestor_id <> descendant_id)
+    CONSTRAINT object_ancestors_distinct CHECK (ancestor_id <> descendant_id)
 );
 
-CREATE INDEX item_ancestors_ancestor_idx
-    ON item_ancestors (tenant_id, workspace_id, ancestor_id);
+CREATE INDEX object_ancestors_ancestor_idx
+    ON object_ancestors (tenant_id, workspace_id, ancestor_id);
 
 CREATE TABLE idempotency_keys (
     tenant_id       uuid NOT NULL,
@@ -312,7 +313,7 @@ CREATE INDEX standard_search_index_terms_idx ON standard_search_index USING gin 
 
 -- Immutability triggers.
 
-CREATE FUNCTION workspaces_guard()
+CREATE FUNCTION storage_workspaces_guard()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
@@ -330,8 +331,8 @@ BEGIN
 END
 $$;
 
-CREATE TRIGGER workspaces_immutable BEFORE UPDATE ON workspaces
-    FOR EACH ROW EXECUTE FUNCTION workspaces_guard();
+CREATE TRIGGER storage_workspaces_immutable BEFORE UPDATE ON storage_workspaces
+    FOR EACH ROW EXECUTE FUNCTION storage_workspaces_guard();
 
 CREATE FUNCTION workspace_keys_guard()
 RETURNS trigger
@@ -342,7 +343,7 @@ DECLARE
     v_region text;
 BEGIN
     SELECT w.home_region INTO v_region
-      FROM workspaces w
+      FROM storage_workspaces w
      WHERE w.tenant_id = NEW.tenant_id AND w.workspace_id = NEW.workspace_id;
     IF v_region IS NULL OR NOT storage_kek_ref_approved(NEW.kek_ref, v_region) THEN
         RAISE EXCEPTION 'key reference is not approved for the workspace region'
@@ -449,7 +450,7 @@ BEGIN
         END IF;
         IF NEW.parent_id IS NOT NULL AND EXISTS (
             SELECT 1
-              FROM item_ancestors a
+              FROM object_ancestors a
              WHERE a.tenant_id = NEW.tenant_id
                AND a.workspace_id = NEW.workspace_id
                AND a.ancestor_id = NEW.object_id
@@ -457,41 +458,41 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'a move cannot create a cycle' USING ERRCODE = 'MK409';
         END IF;
-        DELETE FROM item_ancestors a
+        DELETE FROM object_ancestors a
          WHERE a.tenant_id = NEW.tenant_id
            AND a.workspace_id = NEW.workspace_id
            AND (a.descendant_id = NEW.object_id OR a.descendant_id IN (
                    SELECT d.descendant_id
-                     FROM item_ancestors d
+                     FROM object_ancestors d
                     WHERE d.tenant_id = NEW.tenant_id
                       AND d.workspace_id = NEW.workspace_id
                       AND d.ancestor_id = NEW.object_id))
            AND a.ancestor_id <> NEW.object_id
            AND a.ancestor_id NOT IN (
                    SELECT d.descendant_id
-                     FROM item_ancestors d
+                     FROM object_ancestors d
                     WHERE d.tenant_id = NEW.tenant_id
                       AND d.workspace_id = NEW.workspace_id
                       AND d.ancestor_id = NEW.object_id);
-        UPDATE workspaces
+        UPDATE storage_workspaces
            SET acl_generation = acl_generation + 1
          WHERE tenant_id = NEW.tenant_id AND workspace_id = NEW.workspace_id;
     END IF;
     IF NEW.parent_id IS NOT NULL THEN
-        INSERT INTO item_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth)
+        INSERT INTO object_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth)
         SELECT NEW.tenant_id, NEW.workspace_id, sup.ancestor_id, sub.descendant_id,
                sup.depth + sub.depth
           FROM (SELECT NEW.parent_id AS ancestor_id, 1 AS depth
                 UNION ALL
                 SELECT a.ancestor_id, a.depth + 1
-                  FROM item_ancestors a
+                  FROM object_ancestors a
                  WHERE a.tenant_id = NEW.tenant_id
                    AND a.workspace_id = NEW.workspace_id
                    AND a.descendant_id = NEW.parent_id) sup
          CROSS JOIN (SELECT NEW.object_id AS descendant_id, 0 AS depth
                 UNION ALL
                 SELECT d.descendant_id, d.depth
-                  FROM item_ancestors d
+                  FROM object_ancestors d
                  WHERE d.tenant_id = NEW.tenant_id
                    AND d.workspace_id = NEW.workspace_id
                    AND d.ancestor_id = NEW.object_id) sub;
@@ -526,7 +527,7 @@ BEGIN
        AND coalesce(current_setting('maktab.acl_bootstrap', true), '') = 'on' THEN
         RETURN NULL;
     END IF;
-    UPDATE workspaces
+    UPDATE storage_workspaces
        SET acl_generation = acl_generation + 1
      WHERE tenant_id = v_tenant AND workspace_id = v_workspace;
     RETURN NULL;
@@ -549,7 +550,7 @@ BEGIN
     ELSE
         v_tenant := NEW.tenant_id;
     END IF;
-    UPDATE workspaces SET acl_generation = acl_generation + 1 WHERE tenant_id = v_tenant;
+    UPDATE storage_workspaces SET acl_generation = acl_generation + 1 WHERE tenant_id = v_tenant;
     RETURN NULL;
 END
 $$;
@@ -564,8 +565,8 @@ DECLARE
     t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY[
-        'workspaces', 'workspace_keys', 'object_identities', 'objects', 'write_reservations',
-        'object_versions', 'doc_acl', 'group_members', 'item_ancestors', 'idempotency_keys',
+        'storage_workspaces', 'workspace_keys', 'object_identities', 'objects', 'write_reservations',
+        'object_versions', 'doc_acl', 'group_members', 'object_ancestors', 'idempotency_keys',
         'standard_search_index'
     ] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
@@ -580,23 +581,23 @@ END
 $$;
 
 -- The application role cannot update mode, scope or home region columns at all.
-GRANT SELECT ON workspaces, workspace_keys, object_identities, objects, write_reservations,
-    object_versions, doc_acl, group_members, item_ancestors, idempotency_keys,
+GRANT SELECT ON storage_workspaces, workspace_keys, object_identities, objects, write_reservations,
+    object_versions, doc_acl, group_members, object_ancestors, idempotency_keys,
     standard_search_index TO maktab_app;
-GRANT INSERT ON workspaces, workspace_keys, object_identities, objects, write_reservations,
-    object_versions, doc_acl, group_members, item_ancestors, idempotency_keys TO maktab_app;
-GRANT UPDATE (acl_generation, ceiling_bits, legal_hold) ON workspaces TO maktab_app;
+GRANT INSERT ON storage_workspaces, workspace_keys, object_identities, objects, write_reservations,
+    object_versions, doc_acl, group_members, object_ancestors, idempotency_keys TO maktab_app;
+GRANT UPDATE (acl_generation, ceiling_bits, legal_hold) ON storage_workspaces TO maktab_app;
 GRANT UPDATE (kek_version, wrapped_dek, status, retain_until) ON workspace_keys TO maktab_app;
 GRANT UPDATE (head_version, parent_id, restricted, link_generation) ON objects TO maktab_app;
 GRANT UPDATE (dek_id, salt, blob_ref, sealed_digest, state) ON object_versions TO maktab_app;
 GRANT UPDATE (allow_bits, deny_bits, expires_at, link_generation, watermark_only)
     ON doc_acl TO maktab_app;
-GRANT DELETE ON objects, doc_acl, group_members, item_ancestors TO maktab_app;
+GRANT DELETE ON objects, doc_acl, group_members, object_ancestors TO maktab_app;
 
 -- Workers read scoped rows only. A derivative is published by the application role
 -- after the worker's job authorization has been redeemed, so a worker can never change
 -- ACLs, keys, object modes, pointers or workspace policy.
-GRANT SELECT ON workspaces, workspace_keys, objects, object_versions, write_reservations
+GRANT SELECT ON storage_workspaces, workspace_keys, objects, object_versions, write_reservations
     TO maktab_worker;
 
 -- The authenticated indexing role maintains the Standard-only index and nothing else.
@@ -701,7 +702,7 @@ BEGIN
         RAISE EXCEPTION 'no tenant scope' USING ERRCODE = 'MK401';
     END IF;
     SELECT w.acl_generation INTO v_generation
-      FROM workspaces w
+      FROM storage_workspaces w
      WHERE w.tenant_id = v_tenant AND w.workspace_id = p_workspace
        FOR SHARE;
     SELECT o.encryption_mode, o.head_version INTO v_mode, v_head
@@ -803,7 +804,7 @@ BEGIN
         RAISE EXCEPTION 'no tenant scope' USING ERRCODE = 'MK401';
     END IF;
     PERFORM 1
-       FROM workspaces w
+       FROM storage_workspaces w
       WHERE w.tenant_id = v_tenant AND w.workspace_id = p_workspace
         FOR UPDATE;
     IF NOT FOUND THEN

@@ -1,0 +1,974 @@
+//! Browser-local worker protocol: one bounded binary header per `postMessage`, plus at
+//! most one typed transferable attachment.
+//!
+//! The header is a versioned little-endian DTO with explicit tags, checked lengths,
+//! validated enums and no trailing data. Bulk input, packs, exported bytes and frames
+//! never travel inside the header: they cross as a separate owned `ArrayBuffer` or as
+//! one `ImageBitmap`. No pointer into WASM memory ever crosses the boundary.
+//!
+//! This is not the 36-byte `maktab.collab.v1` frame, which remains an SDK concern.
+
+use super::pack::{PackId, PackRef};
+use super::patch::{Patch, Selection};
+use super::{LocalFormat, WebEngine, WebErrorCode};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Version of the browser-local worker protocol.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// Hard cap on one encoded control header (256 KiB).
+pub const MAX_HEADER_BYTES: usize = 256 * 1024;
+
+/// Fixed envelope prefix: version, session, generation, request, revision and view.
+pub const ENVELOPE_LEN: usize = 2 + 16 + 4 + 4 + 4 + 4;
+
+/// Largest text payload carried inline by one command.
+pub const MAX_COMMAND_TEXT_BYTES: usize = 192 * 1024;
+
+/// Release shared by the shell, every worker build and the staged manifest.
+/// A mismatch stops the handshake before any input is transferred.
+pub const WEB_RELEASE: &str = "0.2.0-s01-02";
+
+/// Fixed-width release identifier carried by `Hello` and `Ready`.
+pub const fn release_tag(release: &str) -> [u8; 32] {
+    let bytes = release.as_bytes();
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    while i < bytes.len() && i < 32 {
+        out[i] = bytes[i];
+        i += 1;
+    }
+    out
+}
+
+/// How a frame's pixels cross from the worker to the shell.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PixelMode {
+    /// One transferred `ImageBitmap`.
+    Bitmap,
+    /// One transferred tight straight-alpha RGBA8 `ArrayBuffer`.
+    StraightRgba8,
+}
+
+impl PixelMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bitmap => "bitmap",
+            Self::StraightRgba8 => "straight_rgba8",
+        }
+    }
+}
+
+/// Replace a byte range of one text block. Offsets are UTF-8 bytes on char boundaries.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextEdit {
+    pub block: u32,
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+}
+
+/// Rotate one PDF page by quarter turns.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PdfEdit {
+    pub page: u32,
+    pub quarter_turns: u8,
+}
+
+/// Set the input of one cell.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SheetEdit {
+    pub sheet: u32,
+    pub row: u32,
+    pub col: u32,
+    pub input: String,
+}
+
+/// Move one scene node. The identifier stays a full 64-bit value on the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SceneEdit {
+    pub node: u64,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+/// Commands are grouped under the family of the active engine.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Command {
+    Text(TextEdit),
+    Pdf(PdfEdit),
+    Sheet(SheetEdit),
+    Scene(SceneEdit),
+}
+
+/// Command family accepted by an engine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandFamily {
+    Text,
+    Pdf,
+    Sheet,
+    Scene,
+}
+
+impl CommandFamily {
+    pub const fn of_engine(engine: WebEngine) -> Self {
+        match engine {
+            WebEngine::Nosos => Self::Text,
+            WebEngine::Wathaeq => Self::Pdf,
+            WebEngine::Jadawel => Self::Sheet,
+            WebEngine::Rosoom | WebEngine::Shara2e7 => Self::Scene,
+        }
+    }
+}
+
+impl Command {
+    pub const fn family(&self) -> CommandFamily {
+        match self {
+            Self::Text(_) => CommandFamily::Text,
+            Self::Pdf(_) => CommandFamily::Pdf,
+            Self::Sheet(_) => CommandFamily::Sheet,
+            Self::Scene(_) => CommandFamily::Scene,
+        }
+    }
+}
+
+/// One idempotent mutation. A reused identifier with different content is a conflict.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Op {
+    pub id: [u8; 16],
+    pub command: Command,
+}
+
+impl Op {
+    /// Canonical encoding, as carried by `Apply` and kept in the acknowledged journal.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        write_op(&mut w, self);
+        w.0
+    }
+
+    /// Bytes this operation occupies in the acknowledged journal.
+    pub fn journal_bytes(&self) -> usize {
+        self.to_bytes().len()
+    }
+}
+
+/// Requested surface in physical pixels. `scale` is 16.16 fixed point so adjacent
+/// fractional zoom values cannot alias.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Viewport {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub scale: u32,
+    pub font_epoch: u32,
+}
+
+impl Viewport {
+    pub const UNIT_SCALE: u32 = 1 << 16;
+
+    /// Pixel count, or `Limit` when the dimensions are empty or overflow.
+    pub fn pixels(&self) -> Result<u32, WebErrorCode> {
+        checked_rgba_len(self.w, self.h).map(|len| len / 4)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Bounded page of semantic nodes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Window {
+    pub start: u32,
+    pub len: u32,
+}
+
+/// Capabilities the worker reports after probing its own realm.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Caps {
+    pub engine: WebEngine,
+    pub release: [u8; 32],
+    pub pixel: PixelMode,
+    pub frame_credits: u8,
+    pub max_surface_px: u32,
+}
+
+/// Result of opening or creating a document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Meta {
+    pub format: LocalFormat,
+    pub blocks: u32,
+    pub editable: bool,
+    pub rtl: bool,
+    /// Opaque canonical state fingerprint. Local only, never logged.
+    pub fingerprint: [u8; 32],
+}
+
+/// Describes the single frame attachment that accompanies a `Frame` reply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameMeta {
+    pub lease: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub stride: u32,
+    pub partial: bool,
+    pub mode: PixelMode,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Request {
+    Hello {
+        engine: WebEngine,
+        release: [u8; 32],
+        bitmap: bool,
+    },
+    Install(PackRef),
+    Open {
+        format: LocalFormat,
+        len: u32,
+    },
+    New {
+        rtl: bool,
+    },
+    Apply(Op),
+    Paint(Viewport),
+    Hit(Point),
+    Describe(Window),
+    Export(LocalFormat),
+    Cancel(u32),
+    Release(u32),
+    Close,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Reply {
+    Ready(Caps),
+    Installed(PackId),
+    Opened(Meta),
+    NeedPack(PackId),
+    Applied {
+        id: [u8; 16],
+        next: u32,
+        patch: Patch,
+    },
+    Frame(FrameMeta),
+    Selection(Selection),
+    Semantics(Patch),
+    Bytes {
+        len: u32,
+    },
+    Failed {
+        code: WebErrorCode,
+        retryable: bool,
+    },
+    Closed,
+}
+
+/// The typed transferable that accompanies one header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Attachment {
+    None,
+    /// An owned `ArrayBuffer` of exactly this many bytes.
+    Bytes(u32),
+    /// One `ImageBitmap`.
+    Bitmap,
+}
+
+impl Request {
+    /// Attachment this request must carry. Anything else is rejected before mutation.
+    pub const fn expected_attachment(&self) -> Attachment {
+        match self {
+            Self::Install(pack) => Attachment::Bytes(pack.br_len),
+            Self::Open { len, .. } => Attachment::Bytes(*len),
+            _ => Attachment::None,
+        }
+    }
+
+    /// Stable, allowlisted name for telemetry.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Hello { .. } => "hello",
+            Self::Install(_) => "install",
+            Self::Open { .. } => "open",
+            Self::New { .. } => "new",
+            Self::Apply(_) => "apply",
+            Self::Paint(_) => "paint",
+            Self::Hit(_) => "hit",
+            Self::Describe(_) => "describe",
+            Self::Export(_) => "export",
+            Self::Cancel(_) => "cancel",
+            Self::Release(_) => "release",
+            Self::Close => "close",
+        }
+    }
+}
+
+impl Reply {
+    /// Attachment this reply must carry.
+    pub fn expected_attachment(&self) -> Attachment {
+        match self {
+            Self::Frame(frame) => match frame.mode {
+                PixelMode::Bitmap => Attachment::Bitmap,
+                PixelMode::StraightRgba8 => Attachment::Bytes(frame.stride.saturating_mul(frame.h)),
+            },
+            Self::Bytes { len } => Attachment::Bytes(*len),
+            _ => Attachment::None,
+        }
+    }
+}
+
+/// Reject a missing, unexpected or wrongly sized attachment.
+pub fn check_attachment(expected: Attachment, actual: Attachment) -> Result<(), WebErrorCode> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(WebErrorCode::BadFrame)
+    }
+}
+
+/// Checked `w * h * 4` for a tight RGBA8 surface.
+pub fn checked_rgba_len(w: u32, h: u32) -> Result<u32, WebErrorCode> {
+    if w == 0 || h == 0 {
+        return Err(WebErrorCode::Limit);
+    }
+    w.checked_mul(h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(WebErrorCode::Limit)
+}
+
+/// Routing fields shared by every request and reply.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Envelope<T> {
+    pub v: u16,
+    pub session: [u8; 16],
+    pub generation: u32,
+    pub request: u32,
+    pub rev: u32,
+    pub view: u32,
+    pub body: T,
+}
+
+/// Envelope prefix recovered from a header whose body may be invalid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EnvelopeHead {
+    pub v: u16,
+    pub session: [u8; 16],
+    pub generation: u32,
+    pub request: u32,
+    pub rev: u32,
+    pub view: u32,
+}
+
+impl EnvelopeHead {
+    /// Best-effort prefix read used only to address a `Failed` reply.
+    pub fn peek(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < ENVELOPE_LEN || bytes.len() > MAX_HEADER_BYTES {
+            return None;
+        }
+        let mut r = Reader::new(bytes);
+        Some(Self {
+            v: r.u16().ok()?,
+            session: r.array().ok()?,
+            generation: r.u32().ok()?,
+            request: r.u32().ok()?,
+            rev: r.u32().ok()?,
+            view: r.u32().ok()?,
+        })
+    }
+
+    pub fn with<T>(self, body: T) -> Envelope<T> {
+        Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: self.generation,
+            request: self.request,
+            rev: self.rev,
+            view: self.view,
+            body,
+        }
+    }
+}
+
+/// A body that can be framed inside an [`Envelope`].
+pub trait WireBody: Sized {
+    fn write(&self, w: &mut Writer);
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode>;
+}
+
+impl<T: WireBody> Envelope<T> {
+    pub fn head(&self) -> EnvelopeHead {
+        EnvelopeHead {
+            v: self.v,
+            session: self.session,
+            generation: self.generation,
+            request: self.request,
+            rev: self.rev,
+            view: self.view,
+        }
+    }
+
+    /// Encode, refusing any header above the 256 KiB control cap.
+    pub fn encode(&self) -> Result<Vec<u8>, WebErrorCode> {
+        let mut w = Writer::new();
+        w.u16(self.v);
+        w.raw(&self.session);
+        w.u32(self.generation);
+        w.u32(self.request);
+        w.u32(self.rev);
+        w.u32(self.view);
+        self.body.write(&mut w);
+        if w.0.len() > MAX_HEADER_BYTES {
+            return Err(WebErrorCode::Limit);
+        }
+        Ok(w.0)
+    }
+
+    /// Decode a complete header. Truncation, unknown tags, invalid enums, oversized
+    /// lengths and trailing bytes all fail without partial results.
+    pub fn decode(bytes: &[u8]) -> Result<Self, WebErrorCode> {
+        if bytes.len() > MAX_HEADER_BYTES {
+            return Err(WebErrorCode::Limit);
+        }
+        let mut r = Reader::new(bytes);
+        let v = r.u16()?;
+        if v != PROTOCOL_VERSION {
+            return Err(WebErrorCode::BadVersion);
+        }
+        let envelope = Self {
+            v,
+            session: r.array()?,
+            generation: r.u32()?,
+            request: r.u32()?,
+            rev: r.u32()?,
+            view: r.u32()?,
+            body: T::read(&mut r)?,
+        };
+        r.finish()?;
+        Ok(envelope)
+    }
+}
+
+/// Append-only little-endian encoder.
+#[derive(Default)]
+pub struct Writer(pub(crate) Vec<u8>);
+
+impl Writer {
+    pub fn new() -> Self {
+        Self(Vec::new())
+    }
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+    pub fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    pub fn bool(&mut self, v: bool) {
+        self.0.push(u8::from(v));
+    }
+    pub fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn i32(&mut self, v: i32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn raw(&mut self, v: &[u8]) {
+        self.0.extend_from_slice(v);
+    }
+    /// Length-prefixed UTF-8. Lengths above `u32::MAX` cannot be produced by callers
+    /// because the header cap is enforced on the final buffer.
+    pub fn str(&mut self, v: &str) {
+        self.u32(v.len() as u32);
+        self.raw(v.as_bytes());
+    }
+}
+
+/// Bounds-checked little-endian decoder.
+pub struct Reader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8], WebErrorCode> {
+        let end = self.pos.checked_add(n).ok_or(WebErrorCode::BadFrame)?;
+        let slice = self.buf.get(self.pos..end).ok_or(WebErrorCode::BadFrame)?;
+        self.pos = end;
+        Ok(slice)
+    }
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N], WebErrorCode> {
+        let mut out = [0u8; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
+    }
+    pub fn u8(&mut self) -> Result<u8, WebErrorCode> {
+        Ok(self.take(1)?[0])
+    }
+    pub fn bool(&mut self) -> Result<bool, WebErrorCode> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+    pub fn u16(&mut self) -> Result<u16, WebErrorCode> {
+        Ok(u16::from_le_bytes(self.array()?))
+    }
+    pub fn u32(&mut self) -> Result<u32, WebErrorCode> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+    pub fn i32(&mut self) -> Result<i32, WebErrorCode> {
+        Ok(i32::from_le_bytes(self.array()?))
+    }
+    pub fn u64(&mut self) -> Result<u64, WebErrorCode> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+    pub fn string(&mut self, max: usize) -> Result<String, WebErrorCode> {
+        let len = self.u32()? as usize;
+        if len > max {
+            return Err(WebErrorCode::Limit);
+        }
+        let bytes = self.take(len)?;
+        core::str::from_utf8(bytes)
+            .map(String::from)
+            .map_err(|_| WebErrorCode::BadFrame)
+    }
+    pub fn remaining(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+    pub fn finish(&self) -> Result<(), WebErrorCode> {
+        if self.pos == self.buf.len() {
+            Ok(())
+        } else {
+            Err(WebErrorCode::BadFrame)
+        }
+    }
+}
+
+pub(crate) const fn engine_tag(engine: WebEngine) -> u8 {
+    match engine {
+        WebEngine::Nosos => 1,
+        WebEngine::Wathaeq => 2,
+        WebEngine::Jadawel => 3,
+        WebEngine::Rosoom => 4,
+        WebEngine::Shara2e7 => 5,
+    }
+}
+
+pub(crate) fn engine_from(tag: u8) -> Result<WebEngine, WebErrorCode> {
+    Ok(match tag {
+        1 => WebEngine::Nosos,
+        2 => WebEngine::Wathaeq,
+        3 => WebEngine::Jadawel,
+        4 => WebEngine::Rosoom,
+        5 => WebEngine::Shara2e7,
+        _ => return Err(WebErrorCode::BadFrame),
+    })
+}
+
+const FORMATS: [LocalFormat; 11] = [
+    LocalFormat::Pdf,
+    LocalFormat::Docx,
+    LocalFormat::Odt,
+    LocalFormat::Xlsx,
+    LocalFormat::Ods,
+    LocalFormat::Csv,
+    LocalFormat::Pptx,
+    LocalFormat::Odp,
+    LocalFormat::Svg,
+    LocalFormat::MaktabDiagram,
+    LocalFormat::PlainText,
+];
+
+fn format_tag(format: LocalFormat) -> u8 {
+    FORMATS
+        .iter()
+        .position(|f| *f == format)
+        .map_or(0, |i| i as u8 + 1)
+}
+
+fn format_from(tag: u8) -> Result<LocalFormat, WebErrorCode> {
+    (tag as usize)
+        .checked_sub(1)
+        .and_then(|i| FORMATS.get(i))
+        .copied()
+        .ok_or(WebErrorCode::BadFrame)
+}
+
+const CODES: [WebErrorCode; 12] = [
+    WebErrorCode::BadVersion,
+    WebErrorCode::BadFrame,
+    WebErrorCode::CorruptPack,
+    WebErrorCode::MissingFont,
+    WebErrorCode::Unsupported,
+    WebErrorCode::Limit,
+    WebErrorCode::Permission,
+    WebErrorCode::Conflict,
+    WebErrorCode::UnsafeExport,
+    WebErrorCode::Trap,
+    WebErrorCode::TimedOut,
+    WebErrorCode::Cancelled,
+];
+
+fn code_tag(code: WebErrorCode) -> u8 {
+    CODES
+        .iter()
+        .position(|c| *c == code)
+        .map_or(0, |i| i as u8 + 1)
+}
+
+fn code_from(tag: u8) -> Result<WebErrorCode, WebErrorCode> {
+    (tag as usize)
+        .checked_sub(1)
+        .and_then(|i| CODES.get(i))
+        .copied()
+        .ok_or(WebErrorCode::BadFrame)
+}
+
+const fn pixel_tag(mode: PixelMode) -> u8 {
+    match mode {
+        PixelMode::Bitmap => 1,
+        PixelMode::StraightRgba8 => 2,
+    }
+}
+
+fn pixel_from(tag: u8) -> Result<PixelMode, WebErrorCode> {
+    match tag {
+        1 => Ok(PixelMode::Bitmap),
+        2 => Ok(PixelMode::StraightRgba8),
+        _ => Err(WebErrorCode::BadFrame),
+    }
+}
+
+fn write_op(w: &mut Writer, op: &Op) {
+    w.raw(&op.id);
+    match &op.command {
+        Command::Text(edit) => {
+            w.u8(1);
+            w.u32(edit.block);
+            w.u32(edit.start);
+            w.u32(edit.end);
+            w.str(&edit.text);
+        }
+        Command::Pdf(edit) => {
+            w.u8(2);
+            w.u32(edit.page);
+            w.u8(edit.quarter_turns);
+        }
+        Command::Sheet(edit) => {
+            w.u8(3);
+            w.u32(edit.sheet);
+            w.u32(edit.row);
+            w.u32(edit.col);
+            w.str(&edit.input);
+        }
+        Command::Scene(edit) => {
+            w.u8(4);
+            w.u64(edit.node);
+            w.i32(edit.dx);
+            w.i32(edit.dy);
+        }
+    }
+}
+
+fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
+    let id = r.array()?;
+    let command = match r.u8()? {
+        1 => {
+            let block = r.u32()?;
+            let start = r.u32()?;
+            let end = r.u32()?;
+            if end < start {
+                return Err(WebErrorCode::BadFrame);
+            }
+            Command::Text(TextEdit {
+                block,
+                start,
+                end,
+                text: r.string(MAX_COMMAND_TEXT_BYTES)?,
+            })
+        }
+        2 => {
+            let page = r.u32()?;
+            let quarter_turns = r.u8()?;
+            if quarter_turns > 3 {
+                return Err(WebErrorCode::BadFrame);
+            }
+            Command::Pdf(PdfEdit {
+                page,
+                quarter_turns,
+            })
+        }
+        3 => Command::Sheet(SheetEdit {
+            sheet: r.u32()?,
+            row: r.u32()?,
+            col: r.u32()?,
+            input: r.string(MAX_COMMAND_TEXT_BYTES)?,
+        }),
+        4 => Command::Scene(SceneEdit {
+            node: r.u64()?,
+            dx: r.i32()?,
+            dy: r.i32()?,
+        }),
+        _ => return Err(WebErrorCode::BadFrame),
+    };
+    Ok(Op { id, command })
+}
+
+fn write_viewport(w: &mut Writer, view: &Viewport) {
+    w.i32(view.x);
+    w.i32(view.y);
+    w.u32(view.w);
+    w.u32(view.h);
+    w.u32(view.scale);
+    w.u32(view.font_epoch);
+}
+
+fn read_viewport(r: &mut Reader<'_>) -> Result<Viewport, WebErrorCode> {
+    let view = Viewport {
+        x: r.i32()?,
+        y: r.i32()?,
+        w: r.u32()?,
+        h: r.u32()?,
+        scale: r.u32()?,
+        font_epoch: r.u32()?,
+    };
+    if view.scale == 0 {
+        return Err(WebErrorCode::BadFrame);
+    }
+    checked_rgba_len(view.w, view.h)?;
+    Ok(view)
+}
+
+impl WireBody for Request {
+    fn write(&self, w: &mut Writer) {
+        match self {
+            Self::Hello {
+                engine,
+                release,
+                bitmap,
+            } => {
+                w.u8(1);
+                w.u8(engine_tag(*engine));
+                w.raw(release);
+                w.bool(*bitmap);
+            }
+            Self::Install(pack) => {
+                w.u8(2);
+                pack.write(w);
+            }
+            Self::Open { format, len } => {
+                w.u8(3);
+                w.u8(format_tag(*format));
+                w.u32(*len);
+            }
+            Self::New { rtl } => {
+                w.u8(4);
+                w.bool(*rtl);
+            }
+            Self::Apply(op) => {
+                w.u8(5);
+                write_op(w, op);
+            }
+            Self::Paint(view) => {
+                w.u8(6);
+                write_viewport(w, view);
+            }
+            Self::Hit(point) => {
+                w.u8(7);
+                w.i32(point.x);
+                w.i32(point.y);
+            }
+            Self::Describe(window) => {
+                w.u8(8);
+                w.u32(window.start);
+                w.u32(window.len);
+            }
+            Self::Export(format) => {
+                w.u8(9);
+                w.u8(format_tag(*format));
+            }
+            Self::Cancel(request) => {
+                w.u8(10);
+                w.u32(*request);
+            }
+            Self::Release(lease) => {
+                w.u8(11);
+                w.u32(*lease);
+            }
+            Self::Close => w.u8(12),
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(match r.u8()? {
+            1 => Self::Hello {
+                engine: engine_from(r.u8()?)?,
+                release: r.array()?,
+                bitmap: r.bool()?,
+            },
+            2 => Self::Install(PackRef::read(r)?),
+            3 => Self::Open {
+                format: format_from(r.u8()?)?,
+                len: r.u32()?,
+            },
+            4 => Self::New { rtl: r.bool()? },
+            5 => Self::Apply(read_op(r)?),
+            6 => Self::Paint(read_viewport(r)?),
+            7 => Self::Hit(Point {
+                x: r.i32()?,
+                y: r.i32()?,
+            }),
+            8 => Self::Describe(Window {
+                start: r.u32()?,
+                len: r.u32()?,
+            }),
+            9 => Self::Export(format_from(r.u8()?)?),
+            10 => Self::Cancel(r.u32()?),
+            11 => Self::Release(r.u32()?),
+            12 => Self::Close,
+            _ => return Err(WebErrorCode::BadFrame),
+        })
+    }
+}
+
+impl WireBody for Reply {
+    fn write(&self, w: &mut Writer) {
+        match self {
+            Self::Ready(caps) => {
+                w.u8(1);
+                w.u8(engine_tag(caps.engine));
+                w.raw(&caps.release);
+                w.u8(pixel_tag(caps.pixel));
+                w.u8(caps.frame_credits);
+                w.u32(caps.max_surface_px);
+            }
+            Self::Installed(pack) => {
+                w.u8(2);
+                w.u8(pack.wire());
+            }
+            Self::Opened(meta) => {
+                w.u8(3);
+                w.u8(format_tag(meta.format));
+                w.u32(meta.blocks);
+                w.bool(meta.editable);
+                w.bool(meta.rtl);
+                w.raw(&meta.fingerprint);
+            }
+            Self::NeedPack(pack) => {
+                w.u8(4);
+                w.u8(pack.wire());
+            }
+            Self::Applied { id, next, patch } => {
+                w.u8(5);
+                w.raw(id);
+                w.u32(*next);
+                patch.write(w);
+            }
+            Self::Frame(frame) => {
+                w.u8(6);
+                w.u32(frame.lease);
+                w.i32(frame.x);
+                w.i32(frame.y);
+                w.u32(frame.w);
+                w.u32(frame.h);
+                w.u32(frame.stride);
+                w.bool(frame.partial);
+                w.u8(pixel_tag(frame.mode));
+            }
+            Self::Selection(selection) => {
+                w.u8(7);
+                selection.write(w);
+            }
+            Self::Semantics(patch) => {
+                w.u8(8);
+                patch.write(w);
+            }
+            Self::Bytes { len } => {
+                w.u8(9);
+                w.u32(*len);
+            }
+            Self::Failed { code, retryable } => {
+                w.u8(10);
+                w.u8(code_tag(*code));
+                w.bool(*retryable);
+            }
+            Self::Closed => w.u8(11),
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(match r.u8()? {
+            1 => {
+                let caps = Caps {
+                    engine: engine_from(r.u8()?)?,
+                    release: r.array()?,
+                    pixel: pixel_from(r.u8()?)?,
+                    frame_credits: r.u8()?,
+                    max_surface_px: r.u32()?,
+                };
+                if caps.frame_credits == 0 || caps.max_surface_px == 0 {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                Self::Ready(caps)
+            }
+            2 => Self::Installed(PackId::from_wire(r.u8()?)?),
+            3 => Self::Opened(Meta {
+                format: format_from(r.u8()?)?,
+                blocks: r.u32()?,
+                editable: r.bool()?,
+                rtl: r.bool()?,
+                fingerprint: r.array()?,
+            }),
+            4 => Self::NeedPack(PackId::from_wire(r.u8()?)?),
+            5 => Self::Applied {
+                id: r.array()?,
+                next: r.u32()?,
+                patch: Patch::read(r)?,
+            },
+            6 => {
+                let frame = FrameMeta {
+                    lease: r.u32()?,
+                    x: r.i32()?,
+                    y: r.i32()?,
+                    w: r.u32()?,
+                    h: r.u32()?,
+                    stride: r.u32()?,
+                    partial: r.bool()?,
+                    mode: pixel_from(r.u8()?)?,
+                };
+                // Frames are always tight: a stride that disagrees with the width
+                // would let a consumer read outside the transferred buffer.
+                let tight = checked_rgba_len(frame.w, frame.h)? / frame.h;
+                if frame.stride != tight {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                Self::Frame(frame)
+            }
+            7 => Self::Selection(Selection::read(r)?),
+            8 => Self::Semantics(Patch::read(r)?),
+            9 => Self::Bytes { len: r.u32()? },
+            10 => Self::Failed {
+                code: code_from(r.u8()?)?,
+                retryable: r.bool()?,
+            },
+            11 => Self::Closed,
+            _ => return Err(WebErrorCode::BadFrame),
+        })
+    }
+}

@@ -15,22 +15,28 @@ use crate::commands::{
     KeyEventInput,
 };
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
+use crate::font_cache::PackSource;
 use crate::icons;
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
+use crate::recovery::DocSource;
 use crate::regions::REGIONAL_TARGETS;
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::suite::{SuiteApp, SUITE_APPS};
+use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
+use crate::worker_host::{EngineHost, EngineView, CANVAS_ID, SEMANTICS_ID};
 use js_sys::Array;
 use leptos::ev;
 use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
+use maktab_protocol::web::frame::{CommandFamily, PixelMode};
 use maktab_protocol::web::{
     RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
 use maktab_protocol::HomeRegion;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
 
@@ -151,6 +157,10 @@ pub fn AppShell() -> impl IntoView {
     let (status_live, set_status_live) = signal(String::new());
     let (status_assertive, set_status_assertive) = signal(false);
     let saved_on_device = RwSignal::new(false);
+    // The engine worker of the active document. It is started lazily, on first open.
+    let engine_view = RwSignal::new(EngineView::default());
+    let engine_host = StoredValue::new_local(EngineHost::new(move |view| engine_view.set(view)));
+    let engine_session = StoredValue::new_local(None::<[u8; 16]>);
     let initial_theme = initial_theme();
     apply_document_theme(initial_theme);
     let theme = RwSignal::new(initial_theme);
@@ -282,6 +292,76 @@ pub fn AppShell() -> impl IntoView {
         set_status_assertive
             .set(announcement.is_some_and(|a| a.politeness == LivePoliteness::Assertive));
         set_toast_message.set(announcement.map(|a| a.message.clone()));
+        // Keep the engine worker on the active document. Text engines receive each
+        // committed change as one edit, so an IME preedit never reaches the worker.
+        match sup.active_source() {
+            Some(source) => {
+                let text = source.can_edit_text()
+                    && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
+                if engine_session.get_value() != Some(st.session) {
+                    engine_session.set_value(Some(st.session));
+                    let document = if source.original_bytes.is_empty() {
+                        DocSource::Blank {
+                            rtl: st.locale == Locale::Ar,
+                        }
+                    } else {
+                        DocSource::Bytes {
+                            format: source.format,
+                            bytes: Rc::from(source.original_bytes.as_slice()),
+                        }
+                    };
+                    let shadow =
+                        text.then(|| String::from_utf8_lossy(&source.original_bytes).into_owned());
+                    let host = engine_host.get_value();
+                    host.open(source.engine, document, shadow, source.format, st.session);
+                }
+                if text {
+                    if let Ok(draft) = std::str::from_utf8(sup.draft_bytes()) {
+                        engine_host.get_value().set_text(draft);
+                    }
+                }
+            }
+            None => {
+                if engine_session.get_value().is_some() {
+                    engine_session.set_value(None);
+                    engine_host.get_value().close();
+                }
+            }
+        }
+    };
+    let engine_status_text = move || {
+        let view = engine_view.get();
+        let s = strings.get();
+        if !view.active {
+            return String::new();
+        }
+        match view.status {
+            EngineStatus::Starting => s.engine_starting,
+            EngineStatus::LoadingFonts => s.engine_loading_fonts,
+            EngineStatus::Opening => s.engine_opening,
+            EngineStatus::Recovering => s.engine_recovering,
+            EngineStatus::Ready => s.engine_ready,
+            EngineStatus::FontsUnavailable => s.engine_fonts_unavailable,
+            EngineStatus::Stopped(_) => s.engine_stopped,
+        }
+    };
+    let engine_retry = move |_: ev::MouseEvent| engine_host.get_value().retry();
+    let engine_recover = move |_: ev::MouseEvent| {
+        let host = engine_host.get_value();
+        if engine_view.get_untracked().status.is_terminal() {
+            // A stopped worker cannot take edits. Offer them as a local file instead.
+            if let Some(bundle) = host.recovery_copy() {
+                if downloads
+                    .offer(&bundle, "maktab-recovery.bin", "application/octet-stream")
+                    .is_err()
+                {
+                    set_status_live.set(strings.get_untracked().save_failed);
+                    set_status_assertive.set(true);
+                }
+            }
+        } else {
+            host.recover_edits();
+        }
     };
     let enabled = move |cmd| {
         !busy.get_untracked()
@@ -575,6 +655,14 @@ pub fn AppShell() -> impl IntoView {
             announce_error(strings.get_untracked().save_failed);
         }
     };
+    // Dropping pending edits puts the worker's text back into the editor, so the
+    // shell and the preview agree again.
+    let engine_discard = move |_: ev::MouseEvent| {
+        if let Some(text) = engine_host.get_value().discard_edits() {
+            commit_text(text);
+        }
+    };
+    let engine_checkpoint = move |_: ev::MouseEvent| engine_host.get_value().checkpoint();
     let on_editor_input = move |ev: ev::Event| {
         if !is_composing.get_untracked() {
             commit_text(event_target_value(&ev));
@@ -1414,6 +1502,78 @@ pub fn AppShell() -> impl IntoView {
                             on:compositionend=on_composition_end
                             on:input=on_editor_input
                         />
+                        // Pixels come from the engine worker. The canvas belongs to the
+                        // shell, so a stopped worker never strands it.
+                        <section
+                            class="engine-panel"
+                            id="enginePanel"
+                            aria-label=move || strings.get().engine_label
+                            data-engine-status=move || engine_view.get().status.as_str()
+                            data-engine-generation=move || engine_view.get().generation.to_string()
+                            data-engine-rev=move || engine_view.get().rev.to_string()
+                            data-engine-frames=move || engine_view.get().frames.to_string()
+                            data-engine-mode=move || engine_view.get().mode.map_or("none", PixelMode::as_str)
+                            data-engine-fonts=move || engine_view.get().pack_source.map_or("none", PackSource::as_str)
+                            data-engine-drafts=move || engine_view.get().drafts.to_string()
+                            data-engine-sync=move || engine_view.get().in_sync.to_string()
+                        >
+                            <canvas class="engine-canvas" id=CANVAS_ID aria-hidden="true"></canvas>
+                            <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
+                            <div class="engine-bar">
+                                <span class="engine-status" id="engineStatus" role="status">{engine_status_text}</span>
+                                <span class="engine-status" id="engineSubstituted" hidden=move || !engine_view.get().substituted>
+                                    {move || strings.get().engine_substituted}
+                                </span>
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    id="engineRetry"
+                                    hidden=move || !engine_view.get().status.is_terminal()
+                                    on:click=engine_retry
+                                >
+                                    {move || strings.get().engine_retry}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    id="engineRecover"
+                                    hidden=move || {
+                                        let view = engine_view.get();
+                                        !(view.drafts || view.status.is_terminal())
+                                    }
+                                    on:click=engine_recover
+                                >
+                                    {move || strings.get().engine_recover_edits}
+                                </button>
+                                <span class="engine-status" id="engineUnsynced" role="status" hidden=move || !engine_view.get().unsynced>
+                                    {move || strings.get().engine_unsynced}
+                                </span>
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    id="engineDiscard"
+                                    hidden=move || {
+                                        let view = engine_view.get();
+                                        view.status.is_terminal() || !(view.drafts || view.unsynced)
+                                    }
+                                    on:click=engine_discard
+                                >
+                                    {move || strings.get().engine_discard_edits}
+                                </button>
+                                <span class="engine-status" id="engineCheckpointNote" role="status" hidden=move || !engine_view.get().checkpoint>
+                                    {move || strings.get().engine_checkpoint_note}
+                                </span>
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    id="engineCheckpoint"
+                                    hidden=move || !engine_view.get().checkpoint
+                                    on:click=engine_checkpoint
+                                >
+                                    {move || strings.get().engine_checkpoint}
+                                </button>
+                            </div>
+                        </section>
                         <div class="editor-footer-bar">
                             <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
                             <div class="toolbar-right">

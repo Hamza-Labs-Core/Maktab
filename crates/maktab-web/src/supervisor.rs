@@ -1,0 +1,1281 @@
+//! Main-thread supervisor for one engine worker.
+//!
+//! It is a sans-I/O state machine: the host spawns and terminates workers, posts the
+//! headers it is handed, arms the watchdogs it is asked for and reports what came back.
+//! That keeps every ordering, restart and replay rule testable without a browser.
+//!
+//! The supervisor owns the immutable original and the journal of acknowledged
+//! operations. A worker that traps, stops answering or breaks the protocol is
+//! terminated, its generation is invalidated and a fresh one is started at most once
+//! per fault episode. Only a user edit acknowledged by the recovered worker ends an
+//! episode: a painted frame does not, because a worker that traps on its second tile
+//! would otherwise restart forever. Automatic restarts are also capped between
+//! explicit starts and retries. The new worker reopens the original and replays the
+//! journal, and the replay must reproduce every acknowledged revision and fingerprint.
+
+use crate::compositor::{
+    plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES, MAX_SURFACE_PX,
+};
+use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
+use maktab_protocol::web::frame::{
+    check_attachment, release_tag, Attachment, Caps, Command, CommandFamily, Envelope, FrameMeta,
+    Meta, Op, Point, Reply, Request, TextEdit, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
+    PROTOCOL_VERSION, WEB_RELEASE,
+};
+use maktab_protocol::web::pack::{PackId, PackRef};
+use maktab_protocol::web::patch::{Patch, Selection, MAX_PATCH_NODES};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use maktab_protocol::{OperationId, RequestId};
+use maktab_telemetry::LocalWebContext;
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+use uuid::Uuid;
+
+/// A worker must report `booted` and answer `Hello` within this time.
+pub const BOOT_WATCHDOG_MS: u32 = 15_000;
+/// Opening, installing a pack and exporting may take this long.
+pub const OPEN_WATCHDOG_MS: u32 = 30_000;
+/// An edit, a replayed edit or one tile may take this long.
+pub const EDIT_WATCHDOG_MS: u32 = 5_000;
+/// Edits waiting behind the one in flight.
+pub const MAX_QUEUED_EDITS: usize = 64;
+/// Automatic restarts between explicit starts and retries. A worker that keeps
+/// failing after this many recoveries stops and waits for the user.
+pub const MAX_AUTO_RESTARTS: u8 = 2;
+
+/// Watchdog key of the boot and handshake phase.
+const BOOT_REQUEST: u32 = 0;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stage {
+    Idle,
+    Booting,
+    Handshaking,
+    Installing,
+    Opening,
+    Replaying,
+    Ready,
+    Failed,
+}
+
+/// Why a worker generation was invalidated.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fault {
+    WorkerError,
+    MessageError,
+    Bootstrap,
+    Decode,
+    Watchdog,
+    Transfer,
+}
+
+impl Fault {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkerError => "worker_error",
+            Self::MessageError => "message_error",
+            Self::Bootstrap => "bootstrap",
+            Self::Decode => "decode",
+            Self::Watchdog => "watchdog",
+            Self::Transfer => "transfer",
+        }
+    }
+}
+
+/// What the shell shows about the engine surface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EngineStatus {
+    Starting,
+    LoadingFonts,
+    Opening,
+    Recovering,
+    Ready,
+    /// The Base pack could not be loaded or verified. The input is kept for a retry.
+    FontsUnavailable,
+    /// The worker is stopped. Retry and a local recovery copy are offered.
+    Stopped(WebErrorCode),
+}
+
+impl EngineStatus {
+    /// Stable value of the `data-engine-status` attribute.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::LoadingFonts => "loading-fonts",
+            Self::Opening => "opening",
+            Self::Recovering => "recovering",
+            Self::Ready => "ready",
+            Self::FontsUnavailable => "fonts-unavailable",
+            Self::Stopped(_) => "stopped",
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::FontsUnavailable | Self::Stopped(_))
+    }
+}
+
+/// The transferable that arrived with a reply header. The host keeps the value itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Arrived {
+    None,
+    /// An `ArrayBuffer` of this many bytes.
+    Bytes(u32),
+    Bitmap,
+    /// Anything else, including an oversized buffer.
+    Other,
+}
+
+/// One step for the host to perform.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HostAction {
+    /// Start a module worker from this pinned path for this generation.
+    Spawn {
+        generation: u32,
+        path: String,
+    },
+    /// Terminate the worker of this generation and drop its handlers.
+    Terminate {
+        generation: u32,
+    },
+    /// Post one header, with a fresh transferred copy of the attachment if present.
+    Post {
+        generation: u32,
+        header: Vec<u8>,
+        attachment: Option<Rc<[u8]>>,
+    },
+    /// Call [`WorkerSupervisor::timed_out`] with these values after `ms`.
+    Watch {
+        generation: u32,
+        request: u32,
+        ms: u32,
+    },
+    /// Load a pinned pack and report it with `pack_loaded` or `pack_failed`.
+    LoadPack(PackId),
+    /// Draw the payload of the message being handled at this canvas offset.
+    Draw {
+        frame: FrameMeta,
+        dx: i32,
+        dy: i32,
+    },
+    /// Close the payload of the message being handled without drawing it.
+    Discard,
+    /// Project a semantic patch into the DOM as text nodes.
+    Patch(Patch),
+    Selection(Selection),
+    /// The payload of the message being handled is the exported file.
+    Exported {
+        format: LocalFormat,
+        len: u32,
+    },
+    ExportFailed(WebErrorCode),
+    /// An edit was refused and left the document unchanged.
+    EditRejected(WebErrorCode),
+    Status(EngineStatus),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pending {
+    Hello,
+    Install(PackId),
+    Open,
+    Replay(usize),
+    Edit,
+    Paint(Viewport),
+    Describe,
+    Hit,
+    Export(LocalFormat),
+}
+
+struct InFlight {
+    op: Op,
+    reserved: usize,
+}
+
+/// Longest common prefix and suffix on character boundaries, as one text edit.
+pub fn diff_text_edit(old: &str, new: &str, block: u32) -> Option<TextEdit> {
+    if old == new {
+        return None;
+    }
+    let prefix = old
+        .char_indices()
+        .zip(new.chars())
+        .find(|((_, a), b)| a != b)
+        .map_or(old.len().min(new.len()), |((at, _), _)| at);
+    let (old_rest, new_rest) = (&old[prefix..], &new[prefix..]);
+    let suffix: usize = old_rest
+        .chars()
+        .rev()
+        .zip(new_rest.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    Some(TextEdit {
+        block,
+        start: u32::try_from(prefix).ok()?,
+        end: u32::try_from(old.len() - suffix).ok()?,
+        text: new[prefix..new.len() - suffix].to_owned(),
+    })
+}
+
+/// Text of a single-block document after every acknowledged text edit of `journal` is
+/// applied to `base`, which is what the worker holds. `None` if an edit does not fit
+/// the text it is applied to.
+pub fn replay_text(base: &str, journal: &Journal) -> Option<String> {
+    let mut text = base.to_owned();
+    for entry in journal.entries() {
+        if let Command::Text(edit) = &entry.op.command {
+            let (start, end) = (edit.start as usize, edit.end as usize);
+            if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return None;
+            }
+            text.replace_range(start..end, &edit.text);
+        }
+    }
+    Some(text)
+}
+
+/// Split one text edit into edits whose text fits `max` bytes each. The first one
+/// replaces the original range and the rest insert right after it, so applying them in
+/// order gives the same text. Cuts fall on character boundaries.
+pub fn split_text_edit(edit: TextEdit, max: usize) -> Vec<TextEdit> {
+    if edit.text.len() <= max || max < 4 {
+        return vec![edit];
+    }
+    let mut parts = Vec::new();
+    let mut rest = edit.text.as_str();
+    let (mut start, mut end) = (edit.start, edit.end);
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(max);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (head, tail) = rest.split_at(cut);
+        parts.push(TextEdit {
+            block: edit.block,
+            start,
+            end,
+            text: head.to_owned(),
+        });
+        start = start.saturating_add(cut as u32);
+        end = start;
+        rest = tail;
+    }
+    parts
+}
+
+pub struct WorkerSupervisor {
+    engine: WebEngine,
+    worker_path: String,
+    packs: Vec<PackRef>,
+    session: [u8; 16],
+    generation: u32,
+    next_request: u32,
+    next_op: u64,
+    stage: Stage,
+    status: EngineStatus,
+    source: Option<DocSource>,
+    journal: Journal,
+    ledger: FrameLedger,
+    caps: Option<Caps>,
+    meta: Option<Meta>,
+    rev: u32,
+    fingerprint: [u8; 32],
+    bitmap: bool,
+    visible: bool,
+    view: u32,
+    viewport: Option<Viewport>,
+    font_epoch: u32,
+    pending: BTreeMap<u32, Pending>,
+    in_flight: Option<InFlight>,
+    queued: VecDeque<Op>,
+    drafts: Vec<Op>,
+    tiles: VecDeque<Viewport>,
+    painting: bool,
+    paint_dirty: bool,
+    recovering: bool,
+    restarts_in_episode: u8,
+    auto_restarts: u8,
+    waiting_pack: Option<PackId>,
+}
+
+impl WorkerSupervisor {
+    /// `worker_path` and `packs` come from the validated pinned manifest. `session` is
+    /// a random nonce for this document session. `bitmap` is the shell realm's own
+    /// probe result.
+    pub fn new(
+        engine: WebEngine,
+        worker_path: String,
+        packs: Vec<PackRef>,
+        session: [u8; 16],
+        bitmap: bool,
+    ) -> Self {
+        Self {
+            engine,
+            worker_path,
+            packs,
+            session,
+            generation: 0,
+            next_request: 0,
+            next_op: 0,
+            stage: Stage::Idle,
+            status: EngineStatus::Starting,
+            source: None,
+            journal: Journal::default(),
+            ledger: FrameLedger::default(),
+            caps: None,
+            meta: None,
+            rev: 0,
+            fingerprint: [0; 32],
+            bitmap,
+            visible: true,
+            view: 0,
+            viewport: None,
+            font_epoch: 0,
+            pending: BTreeMap::new(),
+            in_flight: None,
+            queued: VecDeque::new(),
+            drafts: Vec::new(),
+            tiles: VecDeque::new(),
+            painting: false,
+            paint_dirty: false,
+            recovering: false,
+            restarts_in_episode: 0,
+            auto_restarts: 0,
+            waiting_pack: None,
+        }
+    }
+
+    /// Replace the journal, for tests that need a small capacity.
+    pub fn with_journal(mut self, journal: Journal) -> Self {
+        self.journal = journal;
+        self
+    }
+
+    pub fn engine(&self) -> WebEngine {
+        self.engine
+    }
+
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    pub fn status(&self) -> EngineStatus {
+        self.status
+    }
+
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    pub fn rev(&self) -> u32 {
+        self.rev
+    }
+
+    /// Fingerprint of the last acknowledged state. Local only, never logged.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    pub fn meta(&self) -> Option<Meta> {
+        self.meta
+    }
+
+    pub fn caps(&self) -> Option<Caps> {
+        self.caps
+    }
+
+    pub fn journal(&self) -> &Journal {
+        &self.journal
+    }
+
+    pub fn ledger(&self) -> &FrameLedger {
+        &self.ledger
+    }
+
+    /// Edits that were sent or queued when a worker was lost. They are never applied
+    /// again without an explicit retry.
+    pub fn drafts(&self) -> &[Op] {
+        &self.drafts
+    }
+
+    pub fn outstanding(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn has_edit_in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    fn context(&self, request: u32, op: Option<&[u8; 16]>) -> LocalWebContext {
+        // Ephemeral correlation only: the random session nonce plus the request counter.
+        let mut id = self.session;
+        for (slot, byte) in id[12..].iter_mut().zip(request.to_be_bytes()) {
+            *slot ^= byte;
+        }
+        LocalWebContext {
+            request_id: RequestId(Uuid::from_bytes(id)),
+            op_id: OperationId(op.map_or(Uuid::nil(), |op| Uuid::from_bytes(*op))),
+        }
+    }
+
+    fn set_status(&mut self, out: &mut Vec<HostAction>, status: EngineStatus) {
+        if self.status != status {
+            self.status = status;
+            out.push(HostAction::Status(status));
+        }
+    }
+
+    fn send(
+        &mut self,
+        out: &mut Vec<HostAction>,
+        body: Request,
+        attachment: Option<Rc<[u8]>>,
+        pending: Option<(Pending, u32)>,
+    ) -> Result<u32, WebErrorCode> {
+        let request = self
+            .next_request
+            .checked_add(1)
+            .ok_or(WebErrorCode::Limit)?;
+        let header = Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: self.generation,
+            request,
+            rev: self.rev,
+            view: self.view,
+            body,
+        }
+        .encode()?;
+        self.next_request = request;
+        out.push(HostAction::Post {
+            generation: self.generation,
+            header,
+            attachment,
+        });
+        if let Some((pending, ms)) = pending {
+            self.pending.insert(request, pending);
+            out.push(HostAction::Watch {
+                generation: self.generation,
+                request,
+                ms,
+            });
+        }
+        Ok(request)
+    }
+
+    fn spawn(&mut self, out: &mut Vec<HostAction>) {
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.stage = Stage::Booting;
+        self.pending.clear();
+        self.tiles.clear();
+        self.painting = false;
+        self.paint_dirty = false;
+        self.caps = None;
+        self.rev = 0;
+        self.font_epoch = 0;
+        self.waiting_pack = None;
+        out.push(HostAction::Spawn {
+            generation: self.generation,
+            path: self.worker_path.clone(),
+        });
+        out.push(HostAction::Watch {
+            generation: self.generation,
+            request: BOOT_REQUEST,
+            ms: BOOT_WATCHDOG_MS,
+        });
+        let status = if self.recovering {
+            EngineStatus::Recovering
+        } else {
+            EngineStatus::Starting
+        };
+        self.set_status(out, status);
+    }
+
+    /// Open a document session. Any earlier session of this supervisor is dropped.
+    pub fn start(&mut self, source: DocSource) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if !matches!(self.stage, Stage::Idle | Stage::Failed) {
+            out.push(HostAction::Terminate {
+                generation: self.generation,
+            });
+        }
+        self.source = Some(source);
+        self.journal.clear();
+        self.ledger.abandon();
+        self.in_flight = None;
+        self.queued.clear();
+        self.drafts.clear();
+        self.meta = None;
+        self.fingerprint = [0; 32];
+        self.recovering = false;
+        self.restarts_in_episode = 0;
+        self.auto_restarts = 0;
+        self.spawn(&mut out);
+        out
+    }
+
+    /// The bootstrap module reported that the WASM instance is running.
+    pub fn booted(&mut self, generation: u32) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if generation != self.generation || self.stage != Stage::Booting {
+            return out;
+        }
+        self.stage = Stage::Handshaking;
+        let hello = Request::Hello {
+            engine: self.engine,
+            release: release_tag(WEB_RELEASE),
+            bitmap: self.bitmap,
+        };
+        // The boot watchdog keeps running until `Ready` arrives.
+        if self.send(&mut out, hello, None, None).is_ok() {
+            self.pending.insert(self.next_request, Pending::Hello);
+        }
+        out
+    }
+
+    fn pack(&self, id: PackId) -> Option<PackRef> {
+        self.packs.iter().copied().find(|pack| pack.id == id)
+    }
+
+    /// Verified compressed bytes of a pack this supervisor asked for.
+    pub fn pack_loaded(&mut self, id: PackId, bytes: Rc<[u8]>) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.waiting_pack != Some(id) {
+            return out;
+        }
+        let Some(key) = self.pack(id) else {
+            return out;
+        };
+        self.waiting_pack = None;
+        let sent = self.send(
+            &mut out,
+            Request::Install(key),
+            Some(bytes),
+            Some((Pending::Install(id), OPEN_WATCHDOG_MS)),
+        );
+        if sent.is_err() {
+            self.stop(&mut out, EngineStatus::FontsUnavailable);
+        }
+        out
+    }
+
+    /// A pack could not be loaded. Without the Base pack nothing is laid out: the
+    /// session stops with its input intact and a retry is offered.
+    pub fn pack_failed(&mut self, id: PackId, _code: WebErrorCode) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.waiting_pack != Some(id) {
+            return out;
+        }
+        self.waiting_pack = None;
+        if id.required() {
+            self.stop(&mut out, EngineStatus::FontsUnavailable);
+        }
+        out
+    }
+
+    fn want_pack(&mut self, out: &mut Vec<HostAction>, id: PackId) {
+        if self.pack(id).is_none() {
+            if id.required() {
+                self.stop(out, EngineStatus::FontsUnavailable);
+            }
+            return;
+        }
+        self.waiting_pack = Some(id);
+        out.push(HostAction::LoadPack(id));
+        if id.required() && !self.recovering {
+            self.set_status(out, EngineStatus::LoadingFonts);
+        }
+    }
+
+    fn open_document(&mut self, out: &mut Vec<HostAction>) {
+        let (body, attachment) = match &self.source {
+            Some(DocSource::Blank { rtl }) => (Request::New { rtl: *rtl }, None),
+            Some(DocSource::Bytes { format, bytes }) => match u32::try_from(bytes.len()) {
+                Ok(len) => (
+                    Request::Open {
+                        format: *format,
+                        len,
+                    },
+                    Some(bytes.clone()),
+                ),
+                Err(_) => return self.stop(out, EngineStatus::Stopped(WebErrorCode::Limit)),
+            },
+            None => return self.stop(out, EngineStatus::Stopped(WebErrorCode::Conflict)),
+        };
+        self.stage = Stage::Opening;
+        if !self.recovering {
+            self.set_status(out, EngineStatus::Opening);
+        }
+        if let Err(code) = self.send(
+            out,
+            body,
+            attachment,
+            Some((Pending::Open, OPEN_WATCHDOG_MS)),
+        ) {
+            self.stop(out, EngineStatus::Stopped(code));
+        }
+    }
+
+    fn send_replay(&mut self, out: &mut Vec<HostAction>, index: usize) {
+        let Some(op) = self.journal.entries().get(index).map(|e| e.op.clone()) else {
+            return self.become_ready(out);
+        };
+        self.stage = Stage::Replaying;
+        let sent = self.send(
+            out,
+            Request::Apply(op),
+            None,
+            Some((Pending::Replay(index), EDIT_WATCHDOG_MS)),
+        );
+        if sent.is_err() {
+            self.diverged(out);
+        }
+    }
+
+    fn diverged(&mut self, out: &mut Vec<HostAction>) {
+        {
+            let _guard = self.context(self.next_request, None).span().entered();
+            tracing::error!(
+                name: "worker.replay",
+                engine = self.engine.as_str(),
+                generation = self.generation,
+                replay_count = self.journal.len() as u64,
+                outcome = "diverged",
+                code = WebErrorCode::Conflict.as_str(),
+                "replay did not reproduce the acknowledged state"
+            );
+        }
+        // Never continue from a state that differs from what the user was shown.
+        self.stop(out, EngineStatus::Stopped(WebErrorCode::Conflict));
+    }
+
+    fn become_ready(&mut self, out: &mut Vec<HostAction>) {
+        if self.recovering {
+            let _guard = self.context(self.next_request, None).span().entered();
+            tracing::info!(
+                name: "worker.replay",
+                engine = self.engine.as_str(),
+                generation = self.generation,
+                replay_count = self.journal.len() as u64,
+                outcome = "recovered",
+                "worker state replayed"
+            );
+        }
+        self.stage = Stage::Ready;
+        self.recovering = false;
+        self.set_status(out, EngineStatus::Ready);
+        let window = Window {
+            start: 0,
+            len: MAX_PATCH_NODES as u32,
+        };
+        let _ = self.send(
+            out,
+            Request::Describe(window),
+            None,
+            Some((Pending::Describe, EDIT_WATCHDOG_MS)),
+        );
+        self.schedule_paint(out);
+        self.pump_edits(out);
+    }
+
+    /// Terminate the worker and wait for an explicit retry. The original, the journal
+    /// and any pending drafts are kept.
+    fn stop(&mut self, out: &mut Vec<HostAction>, status: EngineStatus) {
+        if !matches!(self.stage, Stage::Idle | Stage::Failed) {
+            out.push(HostAction::Terminate {
+                generation: self.generation,
+            });
+        }
+        self.invalidate(out);
+        self.stage = Stage::Failed;
+        self.recovering = false;
+        self.set_status(out, status);
+    }
+
+    /// Forget everything tied to the current generation. In-flight and queued edits
+    /// become pending drafts, because their acknowledgement can no longer arrive.
+    fn invalidate(&mut self, out: &mut Vec<HostAction>) {
+        for pending in std::mem::take(&mut self.pending).into_values() {
+            if let Pending::Export(_) = pending {
+                out.push(HostAction::ExportFailed(WebErrorCode::Trap));
+            }
+        }
+        if let Some(edit) = self.in_flight.take() {
+            self.journal.release(edit.reserved);
+            self.drafts.push(edit.op);
+        }
+        self.drafts.extend(self.queued.drain(..));
+        self.ledger.abandon();
+        self.tiles.clear();
+        self.painting = false;
+        self.paint_dirty = false;
+        self.waiting_pack = None;
+    }
+
+    /// The worker of `generation` trapped, failed to boot, stopped answering or broke
+    /// the protocol.
+    pub fn fault(&mut self, generation: u32, fault: Fault) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if generation != self.generation || matches!(self.stage, Stage::Idle | Stage::Failed) {
+            return out;
+        }
+        self.fail(&mut out, fault);
+        out
+    }
+
+    fn fail(&mut self, out: &mut Vec<HostAction>, fault: Fault) {
+        let restart = self.restarts_in_episode == 0
+            && self.auto_restarts < MAX_AUTO_RESTARTS
+            && self.source.is_some();
+        {
+            let _guard = self.context(self.next_request, None).span().entered();
+            tracing::error!(
+                name: "worker.trap",
+                engine = self.engine.as_str(),
+                generation = self.generation,
+                fault = fault.as_str(),
+                outcome = if restart { "restarted" } else { "stopped" },
+                code = WebErrorCode::Trap.as_str(),
+                "worker generation invalidated"
+            );
+        }
+        if !restart {
+            let code = if fault == Fault::Watchdog {
+                WebErrorCode::TimedOut
+            } else {
+                WebErrorCode::Trap
+            };
+            return self.stop(out, EngineStatus::Stopped(code));
+        }
+        out.push(HostAction::Terminate {
+            generation: self.generation,
+        });
+        self.invalidate(out);
+        self.restarts_in_episode += 1;
+        self.auto_restarts += 1;
+        self.recovering = true;
+        self.spawn(out);
+    }
+
+    /// A watchdog armed by [`HostAction::Watch`] fired.
+    pub fn timed_out(&mut self, generation: u32, request: u32) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if generation != self.generation || matches!(self.stage, Stage::Idle | Stage::Failed) {
+            return out;
+        }
+        let waiting = if request == BOOT_REQUEST {
+            matches!(self.stage, Stage::Booting | Stage::Handshaking)
+        } else {
+            self.pending.contains_key(&request)
+        };
+        if !waiting {
+            return out;
+        }
+        if !self.visible {
+            // A hidden tab is throttled by the browser. Keep waiting instead of
+            // treating the pause as a dead worker.
+            let ms = if request == BOOT_REQUEST {
+                BOOT_WATCHDOG_MS
+            } else {
+                EDIT_WATCHDOG_MS
+            };
+            out.push(HostAction::Watch {
+                generation,
+                request,
+                ms,
+            });
+            return out;
+        }
+        self.fail(&mut out, Fault::Watchdog);
+        out
+    }
+
+    /// Restart explicitly after the automatic restart was used up or fonts failed.
+    pub fn retry(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage != Stage::Failed || self.source.is_none() {
+            return out;
+        }
+        // An explicit retry starts a new fault episode and a new restart budget.
+        self.restarts_in_episode = 0;
+        self.auto_restarts = 0;
+        self.recovering = !self.journal.is_empty();
+        self.spawn(&mut out);
+        out
+    }
+
+    /// End the session and drop the original, the journal and every draft.
+    pub fn close(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if !matches!(self.stage, Stage::Idle | Stage::Failed) {
+            out.push(HostAction::Terminate {
+                generation: self.generation,
+            });
+        }
+        self.invalidate(&mut out);
+        self.stage = Stage::Idle;
+        self.source = None;
+        self.journal.clear();
+        self.drafts.clear();
+        self.meta = None;
+        self.viewport = None;
+        self.recovering = false;
+        self.status = EngineStatus::Starting;
+        out
+    }
+
+    /// Local recovery copy: the original plus acknowledged and pending operations.
+    /// It contains document content and is only ever offered as a local download.
+    pub fn recovery_copy(&self) -> Option<Vec<u8>> {
+        self.source
+            .as_ref()
+            .map(|source| recovery_bundle(source, &self.journal, &self.drafts))
+    }
+
+    fn next_op_id(&mut self) -> [u8; 16] {
+        self.next_op += 1;
+        let mut id = self.session;
+        for (slot, byte) in id[..8].iter_mut().zip(self.next_op.to_be_bytes()) {
+            *slot ^= byte;
+        }
+        // Keep generated identifiers apart from the session nonce itself.
+        id[15] ^= 0xA5;
+        id
+    }
+
+    /// Queue one edit. Only one edit is outstanding at a time, and room in the journal
+    /// is reserved before it is sent.
+    pub fn edit(&mut self, command: Command) -> Result<Vec<HostAction>, WebErrorCode> {
+        self.edit_all(vec![command])
+    }
+
+    /// Queue several edits that belong together, all or none. Each one is checked
+    /// against every limit the worker enforces before anything is queued, so an edit
+    /// the worker would refuse never leaves the shell.
+    pub fn edit_all(&mut self, commands: Vec<Command>) -> Result<Vec<HostAction>, WebErrorCode> {
+        let family = CommandFamily::of_engine(self.engine);
+        if commands.iter().any(|command| command.family() != family) {
+            return Err(WebErrorCode::Unsupported);
+        }
+        if !matches!(self.stage, Stage::Ready | Stage::Replaying | Stage::Opening)
+            && !self.recovering
+        {
+            return Err(WebErrorCode::Conflict);
+        }
+        if self.meta.is_some_and(|meta| !meta.editable) {
+            return Err(WebErrorCode::Permission);
+        }
+        // Pending drafts must be retried or discarded first, so edits keep their order.
+        if !self.drafts.is_empty() {
+            return Err(WebErrorCode::Conflict);
+        }
+        let oversized = |command: &Command| match command {
+            Command::Text(edit) => edit.text.len() > MAX_COMMAND_TEXT_BYTES,
+            Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
+            Command::Pdf(_) | Command::Scene(_) => false,
+        };
+        if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
+            return Err(WebErrorCode::Limit);
+        }
+        let ops: Vec<Op> = commands
+            .into_iter()
+            .map(|command| Op {
+                id: self.next_op_id(),
+                command,
+            })
+            .collect();
+        let wanted: usize = self.queued.iter().chain(&ops).map(Journal::cost).sum();
+        if wanted > self.journal.remaining() {
+            return Err(WebErrorCode::Limit);
+        }
+        self.queued.extend(ops);
+        let mut out = Vec::new();
+        self.pump_edits(&mut out);
+        Ok(out)
+    }
+
+    fn pump_edits(&mut self, out: &mut Vec<HostAction>) {
+        if self.stage != Stage::Ready || self.in_flight.is_some() {
+            return;
+        }
+        let Some(op) = self.queued.pop_front() else {
+            return;
+        };
+        let reserved = match self.journal.reserve(&op) {
+            Ok(reserved) => reserved,
+            Err(code) => {
+                self.queued.clear();
+                out.push(HostAction::EditRejected(code));
+                return;
+            }
+        };
+        let sent = self.send(
+            out,
+            Request::Apply(op.clone()),
+            None,
+            Some((Pending::Edit, EDIT_WATCHDOG_MS)),
+        );
+        match sent {
+            Ok(_) => self.in_flight = Some(InFlight { op, reserved }),
+            Err(code) => {
+                self.journal.release(reserved);
+                self.queued.clear();
+                out.push(HostAction::EditRejected(code));
+            }
+        }
+    }
+
+    /// Send the pending drafts again, in order, after an explicit choice.
+    pub fn retry_drafts(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready {
+            self.queued.extend(self.drafts.drain(..));
+            self.pump_edits(&mut out);
+        }
+        out
+    }
+
+    pub fn discard_drafts(&mut self) {
+        self.drafts.clear();
+    }
+
+    /// No edit is in flight or queued. Pending drafts may still exist.
+    pub fn is_idle(&self) -> bool {
+        self.in_flight.is_none() && self.queued.is_empty()
+    }
+
+    /// No edit is in flight, queued or waiting as a draft.
+    pub fn is_settled(&self) -> bool {
+        self.is_idle() && self.drafts.is_empty()
+    }
+
+    /// A verified lossless checkpoint made the journal redundant: `source` opens to
+    /// exactly the acknowledged state. Returns false, and changes nothing, while an
+    /// edit is outstanding. A save and reopen goes through [`Self::start`] instead.
+    pub fn checkpoint(&mut self, source: DocSource) -> bool {
+        let settled = self.is_settled() && self.stage == Stage::Ready;
+        if settled {
+            self.source = Some(source);
+            self.journal.clear();
+        }
+        settled
+    }
+
+    /// The visible viewport changed. Requests for older views are collapsed.
+    pub fn set_viewport(&mut self, viewport: Viewport) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.viewport != Some(viewport) {
+            self.viewport = Some(viewport);
+            self.view = self.view.wrapping_add(1);
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
+    /// Page visibility changed. A hidden tab paints nothing and trips no watchdog.
+    pub fn set_visible(&mut self, visible: bool) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.visible != visible {
+            self.visible = visible;
+            if visible {
+                self.schedule_paint(&mut out);
+            }
+        }
+        out
+    }
+
+    fn schedule_paint(&mut self, out: &mut Vec<HostAction>) {
+        if self.stage != Stage::Ready || !self.visible {
+            return;
+        }
+        let Some(viewport) = self.viewport else {
+            return;
+        };
+        if self.painting {
+            self.paint_dirty = true;
+            return;
+        }
+        self.paint_dirty = false;
+        let cap = self.caps.map_or(MAX_SURFACE_PX, |caps| {
+            caps.max_surface_px.min(MAX_SURFACE_PX)
+        });
+        let view = Viewport {
+            font_epoch: self.font_epoch,
+            ..viewport
+        };
+        self.tiles = plan_tiles(view, cap).into();
+        self.next_tile(out);
+    }
+
+    fn next_tile(&mut self, out: &mut Vec<HostAction>) {
+        let Some(tile) = self.tiles.pop_front() else {
+            return;
+        };
+        let sent = self.send(
+            out,
+            Request::Paint(tile),
+            None,
+            Some((Pending::Paint(tile), EDIT_WATCHDOG_MS)),
+        );
+        self.painting = sent.is_ok();
+        if sent.is_err() {
+            self.tiles.clear();
+        }
+    }
+
+    pub fn hit(&mut self, point: Point) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready {
+            let _ = self.send(
+                &mut out,
+                Request::Hit(point),
+                None,
+                Some((Pending::Hit, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    pub fn export(&mut self, format: LocalFormat) -> Result<Vec<HostAction>, WebErrorCode> {
+        if self.stage != Stage::Ready || self.in_flight.is_some() || !self.queued.is_empty() {
+            return Err(WebErrorCode::Conflict);
+        }
+        let mut out = Vec::new();
+        self.send(
+            &mut out,
+            Request::Export(format),
+            None,
+            Some((Pending::Export(format), OPEN_WATCHDOG_MS)),
+        )?;
+        Ok(out)
+    }
+
+    /// One message from the worker of `generation`.
+    pub fn reply(&mut self, generation: u32, header: &[u8], arrived: Arrived) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        // Whatever happens, a transferred payload is drawn or closed exactly once.
+        let discard = |out: &mut Vec<HostAction>| {
+            if arrived != Arrived::None {
+                out.push(HostAction::Discard);
+            }
+        };
+        if generation != self.generation || matches!(self.stage, Stage::Idle | Stage::Failed) {
+            discard(&mut out);
+            return out;
+        }
+        let envelope = match Envelope::<Reply>::decode(header) {
+            Ok(envelope) => envelope,
+            Err(_) => {
+                discard(&mut out);
+                self.fail(&mut out, Fault::Decode);
+                return out;
+            }
+        };
+        if envelope.session != self.session || envelope.generation != self.generation {
+            discard(&mut out);
+            return out;
+        }
+        let actual = match arrived {
+            Arrived::None => Attachment::None,
+            Arrived::Bytes(len) => Attachment::Bytes(len),
+            Arrived::Bitmap => Attachment::Bitmap,
+            Arrived::Other => {
+                discard(&mut out);
+                self.fail(&mut out, Fault::Transfer);
+                return out;
+            }
+        };
+        if check_attachment(envelope.body.expected_attachment(), actual).is_err() {
+            discard(&mut out);
+            self.fail(&mut out, Fault::Transfer);
+            return out;
+        }
+        let Some(pending) = self.pending.remove(&envelope.request) else {
+            discard(&mut out);
+            return out;
+        };
+        let request = envelope.request;
+        match (pending, envelope.body) {
+            (Pending::Hello, Reply::Ready(caps)) => self.on_ready(&mut out, request, caps),
+            (Pending::Hello, Reply::Failed { code, .. }) => {
+                self.stop(&mut out, EngineStatus::Stopped(code));
+            }
+            (Pending::Install(id), Reply::Installed(got)) if id == got => {
+                self.font_epoch = self.font_epoch.wrapping_add(1).max(1);
+                match self.stage {
+                    Stage::Installing => self.open_document(&mut out),
+                    // A late optional pack makes older geometry obsolete.
+                    Stage::Ready => self.schedule_paint(&mut out),
+                    _ => {}
+                }
+            }
+            (Pending::Install(id), Reply::Failed { .. }) => {
+                if id.required() {
+                    self.stop(&mut out, EngineStatus::FontsUnavailable);
+                }
+            }
+            (Pending::Open, Reply::Opened(meta)) => {
+                self.meta = Some(meta);
+                self.rev = 0;
+                self.fingerprint = meta.fingerprint;
+                self.send_replay(&mut out, 0);
+            }
+            (Pending::Open, Reply::NeedPack(id)) => {
+                self.stage = Stage::Installing;
+                self.want_pack(&mut out, id);
+            }
+            (Pending::Open, Reply::Failed { code, .. }) => {
+                self.stop(&mut out, EngineStatus::Stopped(code));
+            }
+            (Pending::Replay(index), Reply::Applied { id, next, patch }) => {
+                let reproduced = self.journal.entries().get(index).is_some_and(|entry| {
+                    entry.op.id == id
+                        && entry.next == next
+                        && entry.fingerprint == patch.fingerprint
+                });
+                if reproduced {
+                    self.rev = next;
+                    self.fingerprint = patch.fingerprint;
+                    self.send_replay(&mut out, index + 1);
+                } else {
+                    self.diverged(&mut out);
+                }
+            }
+            (Pending::Replay(_), Reply::Failed { .. }) => self.diverged(&mut out),
+            (Pending::Edit, Reply::Applied { id, next, patch }) => {
+                let Some(edit) = self.in_flight.take() else {
+                    return out;
+                };
+                if edit.op.id != id || self.rev.checked_add(1) != Some(next) {
+                    self.journal.release(edit.reserved);
+                    self.drafts.push(edit.op);
+                    self.fail(&mut out, Fault::Decode);
+                    return out;
+                }
+                self.journal.commit(
+                    edit.reserved,
+                    Entry {
+                        op: edit.op,
+                        next,
+                        fingerprint: patch.fingerprint,
+                    },
+                );
+                self.rev = next;
+                self.fingerprint = patch.fingerprint;
+                // A user edit acknowledged by this worker is the only progress that
+                // ends a fault episode. Replayed edits and painted frames do not count.
+                self.restarts_in_episode = 0;
+                out.push(HostAction::Patch(patch));
+                self.pump_edits(&mut out);
+                self.schedule_paint(&mut out);
+            }
+            (Pending::Edit, Reply::Failed { code, .. }) => {
+                if let Some(edit) = self.in_flight.take() {
+                    self.journal.release(edit.reserved);
+                }
+                // Later edits were typed on top of the refused one.
+                self.queued.clear();
+                out.push(HostAction::EditRejected(code));
+            }
+            (Pending::Paint(tile), Reply::Frame(frame)) => {
+                self.on_frame(&mut out, tile, frame, envelope.rev, envelope.view);
+            }
+            (Pending::Paint(_), Reply::NeedPack(id)) => {
+                self.painting = false;
+                self.tiles.clear();
+                self.want_pack(&mut out, id);
+            }
+            (Pending::Paint(_), Reply::Failed { .. }) => {
+                self.painting = false;
+                self.tiles.clear();
+                if std::mem::take(&mut self.paint_dirty) {
+                    self.schedule_paint(&mut out);
+                }
+            }
+            (Pending::Describe, Reply::Semantics(patch)) => out.push(HostAction::Patch(patch)),
+            (Pending::Hit, Reply::Selection(selection)) => {
+                out.push(HostAction::Selection(selection));
+            }
+            (Pending::Describe | Pending::Hit, Reply::Failed { .. }) => {}
+            (Pending::Export(format), Reply::Bytes { len }) => {
+                out.push(HostAction::Exported { format, len });
+            }
+            (Pending::Export(_), Reply::Failed { code, .. }) => {
+                out.push(HostAction::ExportFailed(code));
+            }
+            // A reply of the wrong kind for its request is a protocol violation.
+            (pending, _) => {
+                if let Pending::Export(_) = pending {
+                    out.push(HostAction::ExportFailed(WebErrorCode::BadFrame));
+                }
+                discard(&mut out);
+                self.fail(&mut out, Fault::Decode);
+            }
+        }
+        out
+    }
+
+    fn on_ready(&mut self, out: &mut Vec<HostAction>, request: u32, caps: Caps) {
+        if caps.engine != self.engine || caps.release != release_tag(WEB_RELEASE) {
+            // A skewed release never receives the document.
+            return self.stop(out, EngineStatus::Stopped(WebErrorCode::BadVersion));
+        }
+        self.caps = Some(caps);
+        // The worker's claim never raises the shell's own credit limit.
+        self.ledger =
+            FrameLedger::new(caps.frame_credits.min(FRAME_CREDITS), MAX_FRAME_CACHE_BYTES);
+        {
+            let _guard = self.context(request, None).span().entered();
+            tracing::info!(
+                name: "worker.start",
+                engine = self.engine.as_str(),
+                generation = self.generation,
+                mode = caps.pixel.as_str(),
+                outcome = "ok",
+                "worker ready"
+            );
+        }
+        self.stage = Stage::Installing;
+        self.want_pack(out, PackId::Base);
+    }
+
+    fn on_frame(
+        &mut self,
+        out: &mut Vec<HostAction>,
+        tile: Viewport,
+        frame: FrameMeta,
+        rev: u32,
+        view: u32,
+    ) {
+        self.painting = false;
+        let matches_tile =
+            frame.x == tile.x && frame.y == tile.y && frame.w == tile.w && frame.h == tile.h;
+        if !matches_tile || self.ledger.admit(&frame).is_err() {
+            out.push(HostAction::Discard);
+            return self.fail(out, Fault::Transfer);
+        }
+        let current = self
+            .viewport
+            .filter(|_| view == self.view && rev == self.rev && !self.paint_dirty);
+        match current {
+            Some(viewport) => {
+                out.push(HostAction::Draw {
+                    frame,
+                    dx: frame.x.saturating_sub(viewport.x),
+                    dy: frame.y.saturating_sub(viewport.y),
+                });
+            }
+            None => out.push(HostAction::Discard),
+        }
+        if self.ledger.settle(frame.lease, current.is_some()) {
+            let _ = self.send(out, Request::Release(frame.lease), None, None);
+        }
+        if current.is_some() && !self.tiles.is_empty() {
+            self.next_tile(out);
+        } else if current.is_none() {
+            self.tiles.clear();
+            self.schedule_paint(out);
+        }
+    }
+}

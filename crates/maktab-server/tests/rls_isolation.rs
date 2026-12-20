@@ -15,7 +15,7 @@ use maktab_protocol::{
 use maktab_server::auth::MemberStatus;
 use maktab_server::authz::policy::{KEY_ADMIN_TTL_SECS, MAX_JOB_TTL_SECS};
 use maktab_server::authz::{AuthzError, LinkToken, RequestScope, WriteGrant};
-use maktab_server::drive::{self, ApiResponse};
+use maktab_server::drive::version_api::{self as drive, ApiResponse};
 use maktab_server::http::{Method, RequestHead};
 use maktab_server::storage::rotation::RotationError;
 use maktab_server::storage::store::{

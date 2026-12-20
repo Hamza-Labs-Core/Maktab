@@ -1,0 +1,230 @@
+//! Worker-side font pack installation.
+//!
+//! The shell transfers a verified copy of the opaque Brotli bytes. Nothing is trusted
+//! here: lengths and digests are rechecked, decompression is bounded before and while
+//! it runs, every face is validated, and a pack is registered atomically or not at all.
+//! No font is embedded in the worker binary and no system font is ever consulted.
+
+use crate::sfnt::{Layout, Sfnt};
+use maktab_protocol::web::pack::{
+    parse_container, FaceFamily, PackId, PackRef, MAX_PACK_COMPRESSED_BYTES, MAX_PACK_RAW_BYTES,
+};
+use maktab_protocol::web::WebErrorCode;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+
+/// Largest single decoded face (16 MiB), matching the native text registry.
+const MAX_FACE_BYTES: usize = 16 << 20;
+
+/// Most faces in one font collection.
+const MAX_COLLECTION_FACES: u32 = 64;
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// One validated, registered face.
+#[derive(Clone, Debug)]
+pub struct Face {
+    pub family: FaceFamily,
+    pub weight: u16,
+    pub italic: bool,
+    pub index: u32,
+    pub units_per_em: u16,
+    /// Table offsets found once at installation. Lookups never parse the font again.
+    layout: Layout,
+    data: Vec<u8>,
+}
+
+/// A glyph resolved from the installed faces, before shaping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Glyph {
+    pub family: FaceFamily,
+    pub id: u16,
+    pub advance: u16,
+    pub units_per_em: u16,
+}
+
+/// Result of one installation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Installed {
+    pub id: PackId,
+    /// False when the identical pack was already registered.
+    pub fresh: bool,
+}
+
+/// Faces registered at runtime from verified packs.
+#[derive(Debug, Default)]
+pub struct FontStore {
+    packs: Vec<(PackId, u32, Vec<Face>)>,
+    epoch: u32,
+}
+
+/// Decompress Brotli with a hard output ceiling. A stream that would exceed
+/// `raw_len` is abandoned as soon as it does. A short stream is corrupt.
+pub fn decompress_bounded(compressed: &[u8], raw_len: usize) -> Result<Vec<u8>, WebErrorCode> {
+    if raw_len > MAX_PACK_RAW_BYTES as usize {
+        return Err(WebErrorCode::Limit);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(raw_len)
+        .map_err(|_| WebErrorCode::Limit)?;
+    let mut reader = brotli_decompressor::Decompressor::new(compressed, 4096);
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() + n > raw_len {
+                    return Err(WebErrorCode::Limit);
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(_) => return Err(WebErrorCode::CorruptPack),
+        }
+    }
+    if out.len() != raw_len {
+        return Err(WebErrorCode::CorruptPack);
+    }
+    Ok(out)
+}
+
+/// Structural checks before a parser sees the bytes.
+fn validate_font_data(data: &[u8], index: u32) -> Result<(), WebErrorCode> {
+    if data.is_empty() || data.len() > MAX_FACE_BYTES {
+        return Err(WebErrorCode::Limit);
+    }
+    if data.starts_with(b"ttcf") {
+        if data.len() < 12 {
+            return Err(WebErrorCode::CorruptPack);
+        }
+        let version = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        let declared = u32::from_be_bytes([data[8], data[9], data[10], data[11]]);
+        if !matches!(version, 0x0001_0000 | 0x0002_0000)
+            || declared == 0
+            || declared > MAX_COLLECTION_FACES
+            || index >= declared
+            || data.len() < 12 + declared as usize * 4
+        {
+            return Err(WebErrorCode::CorruptPack);
+        }
+    } else if index != 0 {
+        return Err(WebErrorCode::CorruptPack);
+    }
+    Ok(())
+}
+
+impl Face {
+    fn parse(&self) -> Option<Sfnt<'_>> {
+        self.layout.view(&self.data)
+    }
+
+    fn glyph(&self, ch: char) -> Option<Glyph> {
+        let face = self.parse()?;
+        let id = face.glyph_index(ch)?;
+        Some(Glyph {
+            family: self.family,
+            id,
+            advance: face.advance(id),
+            units_per_em: self.units_per_em,
+        })
+    }
+}
+
+impl FontStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Incremented whenever the set of faces changes. Geometry from an older epoch
+    /// is obsolete.
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    pub fn has(&self, id: PackId) -> bool {
+        self.packs.iter().any(|(pack, _, _)| *pack == id)
+    }
+
+    pub fn faces(&self) -> impl Iterator<Item = &Face> {
+        self.packs.iter().flat_map(|(_, _, faces)| faces.iter())
+    }
+
+    /// First installed face that maps this character. Base faces are searched first.
+    pub fn glyph(&self, ch: char) -> Option<Glyph> {
+        self.faces().find_map(|face| face.glyph(ch))
+    }
+
+    /// Verify and register one pack. On any failure the store is unchanged.
+    pub fn install(&mut self, key: &PackRef, compressed: &[u8]) -> Result<Installed, WebErrorCode> {
+        key.validate()?;
+        if compressed.len() > MAX_PACK_COMPRESSED_BYTES as usize {
+            return Err(WebErrorCode::Limit);
+        }
+        if compressed.len() != key.br_len as usize || sha256(compressed) != key.br_sha256 {
+            return Err(WebErrorCode::CorruptPack);
+        }
+        if let Some((_, version, _)) = self.packs.iter().find(|(id, _, _)| *id == key.id) {
+            // The same pinned pack again is idempotent. A different version of an
+            // installed pack would change outlines under existing geometry.
+            return if *version == key.version {
+                Ok(Installed {
+                    id: key.id,
+                    fresh: false,
+                })
+            } else {
+                Err(WebErrorCode::Conflict)
+            };
+        }
+        let raw = decompress_bounded(compressed, key.raw_len as usize)?;
+        if sha256(&raw) != key.raw_sha256 {
+            return Err(WebErrorCode::CorruptPack);
+        }
+        let contents = parse_container(&raw)?;
+        if contents.id != key.id || contents.version != key.version {
+            return Err(WebErrorCode::CorruptPack);
+        }
+        let mut faces = Vec::with_capacity(contents.faces.len());
+        for face in &contents.faces {
+            validate_font_data(face.data, face.index)?;
+            if sha256(face.data) != face.sha256 {
+                return Err(WebErrorCode::CorruptPack);
+            }
+            let layout = Layout::parse(face.data, face.index).ok_or(WebErrorCode::CorruptPack)?;
+            faces.push(Face {
+                family: face.family,
+                weight: face.weight,
+                italic: face.italic,
+                index: face.index,
+                units_per_em: layout.units_per_em(),
+                layout,
+                data: face.data.to_vec(),
+            });
+        }
+        if key.id == PackId::Base {
+            // Office metrics and Arabic shaping both depend on these two faces.
+            let covers = |family: FaceFamily, ch: char| {
+                faces.iter().any(|face| {
+                    face.family == family
+                        && face.weight == 400
+                        && !face.italic
+                        && face.glyph(ch).is_some()
+                })
+            };
+            if !covers(FaceFamily::Carlito, 'A') || !covers(FaceFamily::NotoNaskhArabic, 'ع') {
+                return Err(WebErrorCode::CorruptPack);
+            }
+        }
+        // Base faces resolve first regardless of installation order.
+        if key.id == PackId::Base {
+            self.packs.insert(0, (key.id, key.version, faces));
+        } else {
+            self.packs.push((key.id, key.version, faces));
+        }
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        Ok(Installed {
+            id: key.id,
+            fresh: true,
+        })
+    }
+}
