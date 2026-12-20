@@ -626,12 +626,12 @@ impl World {
     }
 }
 
-/// The secret in a one-time share URL.
 /// A fresh browser nonce, random as a real browser generates it.
 pub fn browser_nonce() -> [u8; 16] {
     maktab_crypto::random_array(&OsRandom).expect("operating system randomness")
 }
 
+/// The secret in a one-time share URL.
 pub fn token_of(url: &str) -> ShareToken {
     let (prefix, secret) = url.rsplit_once("/s/").expect("share url shape");
     assert_eq!(prefix, ORIGIN);
