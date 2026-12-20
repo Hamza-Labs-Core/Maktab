@@ -86,6 +86,13 @@ pub trait EngineSession {
         Err(WebErrorCode::Unsupported)
     }
 
+    fn scene_slide_detail(
+        &self,
+        _slide: u64,
+    ) -> Result<maktab_protocol::web::scene::SlideDetail, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
     fn scene_hit_test(
         &self,
         _page_or_slide: u64,
@@ -270,17 +277,32 @@ impl<E: EngineSession> Dispatcher<E> {
         envelope.rev = self.rev;
         match envelope.encode() {
             Ok(header) => Outbound { header, payload },
-            Err(_) => {
-                // Only an oversized patch can exceed the control cap. The commit already
-                // happened, so acknowledge it with a paged patch instead of losing it.
+            Err(code) => {
+                // Only an oversized patch can be trimmed without losing an already-committed op.
                 if let Reply::Applied { patch, .. } | Reply::Semantics(patch) = &mut envelope.body {
                     patch.upserts.clear();
                     patch.removed.clear();
                     patch.status = PatchStatus::Partial;
+                    if let Ok(header) = envelope.encode() {
+                        return Outbound { header, payload };
+                    }
                 }
+                // Any other oversized reply must become Reply::Failed(Limit), never an empty header
+                // (which the supervisor would treat as a worker crash loop).
+                let mut failed = head.with(Reply::Failed {
+                    code: if code == WebErrorCode::Limit {
+                        WebErrorCode::Limit
+                    } else {
+                        code
+                    },
+                    retryable: false,
+                });
+                failed.rev = self.rev;
                 Outbound {
-                    header: envelope.encode().unwrap_or_default(),
-                    payload,
+                    header: failed
+                        .encode()
+                        .expect("Reply::Failed always fits inside MAX_HEADER_BYTES"),
+                    payload: Payload::None,
                 }
             }
         }
@@ -769,6 +791,10 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .scene_inspect()
                 .map(|reply| (Reply::Scene(reply), Payload::None)),
+            SceneRequest::SlideDetail { slide } => self
+                .document
+                .scene_slide_detail(slide)
+                .map(|detail| (Reply::Scene(SceneReply::SlideDetail(detail)), Payload::None)),
             SceneRequest::HitTest {
                 page_or_slide,
                 point,

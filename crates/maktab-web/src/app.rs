@@ -22,14 +22,17 @@ use crate::locale::{format_localized_count, sanitize_display_filename, Locale, L
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
 use crate::regions::REGIONAL_TARGETS;
+use crate::rosoom::outline::nudge_node;
 use crate::rosoom::tools::hit_test_page_node;
 use crate::rosoom::RosoomEditorState;
+use crate::scene::{arrow_nudge_delta, ResizeHandle, SnapGuide};
 use crate::scene_views::{
     InlineAudienceView, PresenterConsoleView, RosoomEditorView, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
-use crate::shara2e7::presenter::PresentKeyAction;
+use crate::shara2e7::presenter::{BlankMode, PresentKeyAction};
+use crate::shara2e7::slides::{hit_test_slide_shape, nudge_shape};
 use crate::shara2e7::Shara2e7EditorState;
 use crate::suite::{SuiteApp, SUITE_APPS};
 use crate::supervisor::EngineStatus;
@@ -45,14 +48,14 @@ use crate::wathaeq::viewer::{LinkActivation, PageNavOutcome, SummaryFollowup, Wa
 use crate::worker_host::{
     EngineHost, EngineView, PdfHostEvent, SceneHostEvent, CANVAS_ID, SEMANTICS_ID,
 };
-use js_sys::{Array, Date, Object, Reflect};
+use js_sys::{Array, Date, Function, Object, Promise, Reflect};
 use leptos::ev;
 use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
 use maktab_protocol::web::pdf::{LinkKind, PageSlotId, PdfReadOnlyReason, UnlockInput};
 use maktab_protocol::web::scene::{
-    AudienceEvent, SceneFallbackReason, SceneOp, ScenePoint, SceneTarget,
+    AudienceEvent, PortRef, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneTarget,
 };
 use maktab_protocol::web::{
     LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
@@ -64,7 +67,8 @@ use std::time::Duration;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{HtmlCanvasElement, MessageChannel, MessageEvent};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{HtmlCanvasElement, KeyboardEvent, MessageChannel, MessageEvent};
 use zeroize::Zeroize;
 
 /// Detect browser language tags from `window.navigator.languages`.
@@ -155,17 +159,30 @@ fn now_ms() -> u64 {
     Date::now().max(0.0) as u64
 }
 
-fn random_nonce_16() -> [u8; 16] {
+fn random_nonce_16() -> Option<[u8; 16]> {
     let mut nonce = [0u8; 16];
     let ok = web_sys::window()
         .and_then(|w| w.crypto().ok())
         .is_some_and(|c| c.get_random_values_with_u8_array(&mut nonce).is_ok());
-    if !ok {
-        let t = now_ms().to_le_bytes();
-        nonce[..8].copy_from_slice(&t);
-        nonce[8..].copy_from_slice(&t);
-    }
-    nonce
+    ok.then_some(nonce)
+}
+
+fn post_audience_init(popup: &web_sys::Window, origin: &str, nonce_hex: &str) {
+    let msg = Object::new();
+    let _ = Reflect::set(&msg, &"type".into(), &"maktab-audience-init".into());
+    let _ = Reflect::set(&msg, &"nonce".into(), &nonce_hex.into());
+    let _ = popup.post_message(&msg, origin);
+}
+
+fn is_text_entry_target(ev: &KeyboardEvent) -> bool {
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|el| {
+            let tag = el.tag_name();
+            tag.eq_ignore_ascii_case("INPUT")
+                || tag.eq_ignore_ascii_case("TEXTAREA")
+                || tag.eq_ignore_ascii_case("SELECT")
+        })
 }
 
 /// Root Leptos 0.8 CSR component for the anonymous Maktab web shell.
@@ -514,22 +531,34 @@ pub fn AppShell() -> impl IntoView {
             }
         });
     let sync_presenter_host_slides = move || {
-        let (active, p_cur, p_next, blanked, presenting) = shara2e7_state.with_untracked(|d| {
-            (
-                d.active_slide,
-                d.presenter.current_slide_id(),
-                d.presenter.next_slide_id(),
-                d.presenter.is_blanked() || d.presenter.is_at_end_card(),
-                d.presenter.is_presenting(),
-            )
-        });
+        let (active, p_cur, p_next, blank_mode, at_end, presenting, loaded_detail) = shara2e7_state
+            .with_untracked(|d| {
+                (
+                    d.active_slide,
+                    d.presenter.current_slide_id(),
+                    d.presenter.next_slide_id(),
+                    d.presenter.blank_mode(),
+                    d.presenter.is_at_end_card(),
+                    d.presenter.is_presenting(),
+                    d.active_detail.as_ref().map(|det| det.id),
+                )
+            });
+        let blanked = blank_mode != BlankMode::None || at_end;
         let host = engine_host.get_value();
         host.set_presenter_slides(active, p_cur, p_next, blanked);
+        let detail_target = if presenting { p_cur } else { active };
+        if let Some(sid) = detail_target {
+            if loaded_detail != Some(sid) {
+                host.scene_slide_detail(sid);
+            }
+        }
         if presenting {
-            if let Some(cur) = p_cur {
-                if !blanked {
-                    host.scene_render_slide(cur, 1280, false);
-                }
+            if blank_mode == BlankMode::White {
+                host.send_audience_event(AudienceEvent::White);
+            } else if blanked {
+                host.send_audience_event(AudienceEvent::Blank);
+            } else if let Some(cur) = p_cur {
+                host.scene_render_slide(cur, 1280, false);
             }
             if let Some(next) = p_next {
                 host.scene_render_slide(next, 320, true);
@@ -545,15 +574,176 @@ pub fn AppShell() -> impl IntoView {
             let _ = popup.close();
         }
     };
-    // Verify same-origin audience handshake replies and hand over a fresh MessageChannel port.
+    let enter_inline_fallback_view = move |reason: SceneFallbackReason| {
+        close_audience_popup();
+        shara2e7_state.update(|d| {
+            d.presenter.enter_inline_fallback(reason, now_ms());
+        });
+        sync_presenter_host_slides();
+        request_animation_frame(move || {
+            if let Some(el) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("inlineAudienceView"))
+                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = el.focus();
+            }
+        });
+    };
+    let initiate_audience_handshake = move |popup: web_sys::Window, origin: String| -> bool {
+        let Some(nonce) = random_nonce_16() else {
+            // P3: Fail closed when Web Crypto CSPRNG is unavailable; never fall back to a clock nonce.
+            let _ = popup.close();
+            audience_handshake.set_value(None);
+            audience_popup.set_value(None);
+            return false;
+        };
+        let hs = AudienceHandshake::new(origin.clone(), nonce);
+        let nonce_hex = hs.nonce_hex().to_owned();
+        audience_handshake.set_value(Some(hs));
+        audience_popup.set_value(Some(popup.clone()));
+        post_audience_init(&popup, &origin, &nonce_hex);
+        for delay_ms in [100u64, 300, 700, 1400] {
+            let popup_c = popup.clone();
+            let origin_c = origin.clone();
+            let nonce_c = nonce_hex.clone();
+            set_timeout(
+                move || {
+                    let still_same_pending = audience_handshake.with_value(|slot| {
+                        slot.as_ref()
+                            .is_some_and(|h| !h.is_consumed() && h.nonce_hex() == nonce_c)
+                    });
+                    if !still_same_pending || popup_c.closed().unwrap_or(true) {
+                        return;
+                    }
+                    post_audience_init(&popup_c, &origin_c, &nonce_c);
+                },
+                Duration::from_millis(delay_ms),
+            );
+        }
+        true
+    };
+    let handle_presenter_action =
+        StoredValue::new_local(Box::new(move |action: PresentKeyAction| {
+            let host = engine_host.get_value();
+            match action {
+                PresentKeyAction::Next => {
+                    let next = shara2e7_state
+                        .try_update(|d| d.presenter.next_slide())
+                        .flatten();
+                    if next.is_none() {
+                        host.send_audience_event(AudienceEvent::Blank);
+                    }
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::Prev => {
+                    let _ = shara2e7_state.try_update(|d| d.presenter.prev_slide());
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::First => {
+                    let _ = shara2e7_state.try_update(|d| d.presenter.first_slide());
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::Last => {
+                    let _ = shara2e7_state.try_update(|d| d.presenter.last_slide());
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::Jump(slide_number) => {
+                    let _ = shara2e7_state
+                        .try_update(|d| d.presenter.jump_to_slide_number(slide_number));
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::TogglePause => {
+                    shara2e7_state.update(|d| d.presenter.toggle_pause(now_ms()));
+                    present_elapsed_ms
+                        .set(shara2e7_state.with_untracked(|d| d.presenter.elapsed_ms(now_ms())));
+                }
+                PresentKeyAction::ToggleBlank => {
+                    let blank_mode = shara2e7_state
+                        .try_update(|d| {
+                            let _ = d.presenter.toggle_blank();
+                            d.presenter.blank_mode()
+                        })
+                        .unwrap_or(BlankMode::None);
+                    if blank_mode == BlankMode::Black {
+                        host.send_audience_event(AudienceEvent::Blank);
+                    }
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::ToggleWhite => {
+                    let blank_mode = shara2e7_state
+                        .try_update(|d| {
+                            let _ = d.presenter.toggle_white();
+                            d.presenter.blank_mode()
+                        })
+                        .unwrap_or(BlankMode::None);
+                    if blank_mode == BlankMode::White {
+                        host.send_audience_event(AudienceEvent::White);
+                    }
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::End => {
+                    let ev = shara2e7_state
+                        .try_update(|d| d.presenter.end(now_ms()))
+                        .unwrap_or(AudienceEvent::End);
+                    host.send_audience_event(ev);
+                    close_audience_popup();
+                    sync_presenter_host_slides();
+                    // Return focus to the initiating Present control after exiting presentation.
+                    request_animation_frame(move || {
+                        if let Some(btn) = present_btn_ref.get_untracked() {
+                            let _ = btn.focus();
+                        }
+                    });
+                }
+            }
+        }) as Box<dyn Fn(PresentKeyAction)>);
+    // Verify same-origin audience handshake messages (initial open + popup reload reconnect)
+    // and hand over a fresh MessageChannel port bound to the verified nonce.
     if let Some(win) = web_sys::window() {
         let expected_origin = win.location().origin().unwrap_or_default();
         let on_audience_msg = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+            if expected_origin.is_empty() || ev.origin() != expected_origin {
+                return;
+            }
             let data = ev.data();
             let kind = Reflect::get(&data, &"type".into())
                 .ok()
                 .and_then(|v| v.as_string())
                 .unwrap_or_default();
+            let popup_opt = audience_popup.get_value();
+            let source_matches = match (&popup_opt, ev.source()) {
+                (Some(popup), Some(src)) => {
+                    Object::is(&JsValue::from(src), &JsValue::from(popup.clone()))
+                }
+                _ => false,
+            };
+            if !source_matches {
+                return;
+            }
+            if kind == "maktab-audience-hello" {
+                let presenting_popup = shara2e7_state.with_untracked(|d| {
+                    d.presenter.is_presenting() && !d.presenter.is_inline_fallback()
+                });
+                if !presenting_popup {
+                    return;
+                }
+                if let Some(popup) = popup_opt {
+                    let pending_unconsumed = audience_handshake.with_value(|slot| {
+                        slot.as_ref()
+                            .filter(|h| !h.is_consumed())
+                            .map(|h| h.nonce_hex().to_owned())
+                    });
+                    if let Some(nonce_hex) = pending_unconsumed {
+                        post_audience_init(&popup, &expected_origin, &nonce_hex);
+                    } else {
+                        // P2.4: Reloaded audience popup — detach stale port and issue a fresh nonce.
+                        engine_host.get_value().detach_audience_port();
+                        let _ = initiate_audience_handshake(popup, expected_origin.clone());
+                    }
+                }
+                return;
+            }
             if kind != "maktab-audience-ready" {
                 return;
             }
@@ -561,11 +751,6 @@ pub fn AppShell() -> impl IntoView {
                 .ok()
                 .and_then(|v| v.as_string())
                 .unwrap_or_default();
-            let popup_opt = audience_popup.get_value();
-            let source_matches = match (&popup_opt, ev.source()) {
-                (Some(popup), Some(src)) => JsValue::from(src) == JsValue::from(popup.clone()),
-                _ => false,
-            };
             let ok = audience_handshake
                 .try_update_value(|slot| {
                     slot.as_mut()
@@ -580,6 +765,8 @@ pub fn AppShell() -> impl IntoView {
                 let port2 = channel.port2();
                 let msg = Object::new();
                 let _ = Reflect::set(&msg, &"type".into(), &"maktab-audience-port".into());
+                // P3: Bind the transferred port strictly to the verified handshake nonce.
+                let _ = Reflect::set(&msg, &"nonce".into(), &nonce.into());
                 let transfer = Array::new();
                 transfer.push(&port2);
                 if popup
@@ -587,6 +774,7 @@ pub fn AppShell() -> impl IntoView {
                     .is_ok()
                 {
                     engine_host.get_value().attach_audience_port(port1);
+                    // P3: Call mark_live ONLY after the handshake completes.
                     shara2e7_state.update(|d| d.presenter.mark_live(now_ms()));
                     sync_presenter_host_slides();
                 } else {
@@ -598,6 +786,33 @@ pub fn AppShell() -> impl IntoView {
         let _ = win
             .add_event_listener_with_callback("message", on_audience_msg.as_ref().unchecked_ref());
         on_audience_msg.forget();
+
+        // P2.2: Document-level PowerPoint keyboard & clicker handler active throughout presentation.
+        if let Some(doc) = win.document() {
+            let on_present_key =
+                Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+                    if !shara2e7_state.with_untracked(|d| d.presenter.is_presenting()) {
+                        return;
+                    }
+                    if ev.ctrl_key() || ev.meta_key() || ev.alt_key() || is_text_entry_target(&ev) {
+                        return;
+                    }
+                    let action = shara2e7_state
+                        .try_update(|d| {
+                            d.presenter.key_decoder.on_key(&ev.key(), ev.is_composing())
+                        })
+                        .flatten();
+                    if let Some(act) = action {
+                        ev.prevent_default();
+                        handle_presenter_action.with_value(|f| f(act));
+                    }
+                });
+            let _ = doc.add_event_listener_with_callback(
+                "keydown",
+                on_present_key.as_ref().unchecked_ref(),
+            );
+            on_present_key.forget();
+        }
     }
     engine_host
         .get_value()
@@ -608,16 +823,41 @@ pub fn AppShell() -> impl IntoView {
             SceneHostEvent::Deck(summary) => {
                 let slide_ids: Vec<u64> = summary.slides.iter().take(12).map(|s| s.id).collect();
                 shara2e7_state.update(|st| st.on_summary(summary));
-                sync_presenter_host_slides();
+                let detail_target = shara2e7_state.with_untracked(|d| {
+                    if d.presenter.is_presenting() {
+                        d.presenter.current_slide_id().or(d.active_slide)
+                    } else {
+                        d.active_slide
+                    }
+                });
                 let host = engine_host.get_value();
+                if let Some(sid) = detail_target {
+                    host.scene_slide_detail(sid);
+                }
+                sync_presenter_host_slides();
                 for sid in slide_ids {
                     host.scene_render_slide(sid, 180, true);
+                }
+            }
+            SceneHostEvent::SlideDetail(detail) => {
+                shara2e7_state.update(|st| st.on_slide_detail(detail));
+            }
+            SceneHostEvent::SlideDetailFailed(code) => {
+                shara2e7_state.update(|st| st.on_slide_detail_failed(code));
+                if code == WebErrorCode::Limit {
+                    announce_error(strings.get_untracked().save_failed);
                 }
             }
             SceneHostEvent::Hit(target) => {
                 rosoom_state.update(|st| st.select(target));
             }
             SceneHostEvent::SlideFrame { .. } => {}
+            SceneHostEvent::AudienceNav(intent) => {
+                if shara2e7_state.with_untracked(|d| d.presenter.is_presenting()) {
+                    handle_presenter_action
+                        .with_value(|f| f(PresentKeyAction::from_nav_intent(intent)));
+                }
+            }
             SceneHostEvent::EditRejected(_) => {
                 announce_error(strings.get_untracked().save_failed);
             }
@@ -678,23 +918,22 @@ pub fn AppShell() -> impl IntoView {
             shara2e7_state: RwSignal<Shara2e7EditorState>,
             present_elapsed_ms: RwSignal<u64>,
             audience_popup: StoredValue<Option<web_sys::Window>, LocalStorage>,
+            audience_handshake: StoredValue<Option<AudienceHandshake>, LocalStorage>,
             engine_host: StoredValue<EngineHost, LocalStorage>,
         ) {
             let presenting = shara2e7_state.with_untracked(|d| d.presenter.is_presenting());
             if !presenting {
                 return;
             }
-            // Detect closed audience popup and blank/pause cleanly.
+            // P2.5: Detect closed audience popup and log `popup_closed` (never `worker_trap`).
             let popup_closed = audience_popup
                 .get_value()
                 .is_some_and(|w| w.closed().unwrap_or(false));
             if popup_closed {
                 audience_popup.set_value(None);
+                audience_handshake.set_value(None);
                 engine_host.get_value().detach_audience_port();
-                let ev = shara2e7_state
-                    .try_update(|d| d.presenter.on_worker_fault(now_ms()))
-                    .unwrap_or(AudienceEvent::Blank);
-                engine_host.get_value().send_audience_event(ev);
+                shara2e7_state.update(|d| d.presenter.on_popup_closed(now_ms()));
             }
             present_elapsed_ms
                 .set(shara2e7_state.with_untracked(|d| d.presenter.elapsed_ms(now_ms())));
@@ -704,6 +943,7 @@ pub fn AppShell() -> impl IntoView {
                         shara2e7_state,
                         present_elapsed_ms,
                         audience_popup,
+                        audience_handshake,
                         engine_host,
                     )
                 },
@@ -716,11 +956,25 @@ pub fn AppShell() -> impl IntoView {
                     shara2e7_state,
                     present_elapsed_ms,
                     audience_popup,
+                    audience_handshake,
                     engine_host,
                 )
             },
             Duration::from_millis(500),
         );
+    };
+    let open_audience_popup = move || -> Option<(String, web_sys::Window)> {
+        let win = web_sys::window()?;
+        let origin = win.location().origin().ok()?;
+        let popup = win
+            .open_with_url_and_target_and_features(
+                &format!("/{AUDIENCE_FRAGMENT}"),
+                "maktab-audience",
+                "popup,width=1024,height=640",
+            )
+            .ok()
+            .flatten()?;
+        Some((origin, popup))
     };
     let start_presentation = StoredValue::new_local(Box::new(move || {
         let started = shara2e7_state
@@ -733,76 +987,25 @@ pub fn AppShell() -> impl IntoView {
         match started {
             Some(Ok(_first_slide)) => {
                 present_elapsed_ms.set(0);
-                let popup_result = web_sys::window().and_then(|win| {
-                    let origin = win.location().origin().ok()?;
-                    let popup = win
-                        .open_with_url_and_target_and_features(
-                            &format!("/{AUDIENCE_FRAGMENT}"),
-                            "maktab-audience",
-                            "popup,width=1024,height=640",
-                        )
-                        .ok()
-                        .flatten()?;
-                    Some((origin, popup))
-                });
-                if let Some((origin, popup)) = popup_result {
-                    let nonce = random_nonce_16();
-                    let hs = AudienceHandshake::new(origin.clone(), nonce);
-                    let nonce_hex = hs.nonce_hex().to_owned();
-                    audience_handshake.set_value(Some(hs));
-                    audience_popup.set_value(Some(popup.clone()));
-                    shara2e7_state.update(|d| d.presenter.mark_live(now_ms()));
-                    sync_presenter_host_slides();
-                    // Send init handshake with short retries until the popup mounts & acks.
-                    for delay_ms in [100u64, 300, 700, 1400] {
-                        let popup_c = popup.clone();
-                        let origin_c = origin.clone();
-                        let nonce_c = nonce_hex.clone();
-                        set_timeout(
-                            move || {
-                                let done = audience_handshake.with_value(|slot| {
-                                    slot.as_ref().is_none_or(AudienceHandshake::is_consumed)
-                                });
-                                if done || popup_c.closed().unwrap_or(true) {
-                                    return;
-                                }
-                                let msg = Object::new();
-                                let _ = Reflect::set(
-                                    &msg,
-                                    &"type".into(),
-                                    &"maktab-audience-init".into(),
-                                );
-                                let _ = Reflect::set(&msg, &"nonce".into(), &nonce_c.into());
-                                let _ = popup_c.post_message(&msg, &origin_c);
-                            },
-                            Duration::from_millis(delay_ms),
-                        );
+                if let Some((origin, popup)) = open_audience_popup() {
+                    if initiate_audience_handshake(popup, origin) {
+                        // Stay in PresentState::Starting until verified handshake completes `mark_live`.
+                        sync_presenter_host_slides();
+                        request_animation_frame(move || {
+                            if let Some(el) = web_sys::window()
+                                .and_then(|w| w.document())
+                                .and_then(|d| d.get_element_by_id("presenterConsole"))
+                                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+                            {
+                                let _ = el.focus();
+                            }
+                        });
+                    } else {
+                        enter_inline_fallback_view(SceneFallbackReason::PopupDenied);
                     }
-                    request_animation_frame(move || {
-                        if let Some(el) = web_sys::window()
-                            .and_then(|w| w.document())
-                            .and_then(|d| d.get_element_by_id("presenterConsole"))
-                            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
-                        {
-                            let _ = el.focus();
-                        }
-                    });
                 } else {
                     // Popup denied: switch to inline audience-only view with private DOM removed.
-                    shara2e7_state.update(|d| {
-                        d.presenter
-                            .enter_inline_fallback(SceneFallbackReason::PopupDenied, now_ms());
-                    });
-                    sync_presenter_host_slides();
-                    request_animation_frame(move || {
-                        if let Some(el) = web_sys::window()
-                            .and_then(|w| w.document())
-                            .and_then(|d| d.get_element_by_id("inlineAudienceView"))
-                            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
-                        {
-                            let _ = el.focus();
-                        }
-                    });
+                    enter_inline_fallback_view(SceneFallbackReason::PopupDenied);
                 }
                 schedule_present_tick();
             }
@@ -812,57 +1015,18 @@ pub fn AppShell() -> impl IntoView {
             None => {}
         }
     }) as Box<dyn Fn()>);
-    let handle_presenter_action =
-        StoredValue::new_local(Box::new(move |action: PresentKeyAction| {
-            let host = engine_host.get_value();
-            match action {
-                PresentKeyAction::Next => {
-                    let next = shara2e7_state
-                        .try_update(|d| d.presenter.next_slide())
-                        .flatten();
-                    if next.is_none() {
-                        host.send_audience_event(AudienceEvent::Blank);
-                    }
+    let resume_presenter_recovery = StoredValue::new_local(Box::new(move || {
+        let reason = shara2e7_state.with_untracked(|d| d.presenter.fallback_reason());
+        if reason == SceneFallbackReason::PopupClosed {
+            if let Some((origin, popup)) = open_audience_popup() {
+                if initiate_audience_handshake(popup, origin) {
                     sync_presenter_host_slides();
-                }
-                PresentKeyAction::Prev => {
-                    let _ = shara2e7_state.try_update(|d| d.presenter.prev_slide());
-                    sync_presenter_host_slides();
-                }
-                PresentKeyAction::TogglePause => {
-                    shara2e7_state.update(|d| d.presenter.toggle_pause(now_ms()));
-                    present_elapsed_ms
-                        .set(shara2e7_state.with_untracked(|d| d.presenter.elapsed_ms(now_ms())));
-                }
-                PresentKeyAction::ToggleBlank => {
-                    let blanked = shara2e7_state
-                        .try_update(|d| {
-                            let _ = d.presenter.toggle_blank();
-                            d.presenter.is_blanked()
-                        })
-                        .unwrap_or(false);
-                    if blanked {
-                        host.send_audience_event(AudienceEvent::Blank);
-                    }
-                    sync_presenter_host_slides();
-                }
-                PresentKeyAction::End => {
-                    let ev = shara2e7_state
-                        .try_update(|d| d.presenter.end(now_ms()))
-                        .unwrap_or(AudienceEvent::End);
-                    host.send_audience_event(ev);
-                    close_audience_popup();
-                    sync_presenter_host_slides();
-                    // Return focus to the initiating Present control after exiting presentation.
-                    request_animation_frame(move || {
-                        if let Some(btn) = present_btn_ref.get_untracked() {
-                            let _ = btn.focus();
-                        }
-                    });
+                    return;
                 }
             }
-        }) as Box<dyn Fn(PresentKeyAction)>);
-    let resume_presenter_recovery = StoredValue::new_local(Box::new(move || {
+            enter_inline_fallback_view(SceneFallbackReason::PopupDenied);
+            return;
+        }
         let resumed = shara2e7_state
             .try_update(|d| {
                 let sum = d.summary.clone()?;
@@ -871,6 +1035,48 @@ pub fn AppShell() -> impl IntoView {
             .flatten();
         if matches!(resumed, Some(Ok(_))) {
             sync_presenter_host_slides();
+        }
+    }) as Box<dyn Fn()>);
+    // P2.3: Request fullscreen on user gesture for the audience window (or inline audience view),
+    // reporting `FullscreenDenied` and switching cleanly to inline fallback if refused.
+    let request_audience_fullscreen = StoredValue::new_local(Box::new(move || {
+        let target_el = audience_popup
+            .get_value()
+            .filter(|w| !w.closed().unwrap_or(true))
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+            .or_else(|| {
+                web_sys::window().and_then(|w| w.document()).and_then(|d| {
+                    d.get_element_by_id("inlineAudienceView")
+                        .or_else(|| d.document_element())
+                })
+            });
+        let Some(el) = target_el else {
+            enter_inline_fallback_view(SceneFallbackReason::FullscreenDenied);
+            return;
+        };
+        // Cross-realm `Element.requestFullscreen` fails `instanceof Function` in the opener's realm;
+        // check `typeof === "function"` via `is_function()` and adopt any cross-realm Promise via `Promise::resolve`.
+        let req_fn = Reflect::get(&el, &"requestFullscreen".into())
+            .ok()
+            .filter(JsValue::is_function)
+            .map(JsCast::unchecked_into::<Function>);
+        let Some(func) = req_fn else {
+            enter_inline_fallback_view(SceneFallbackReason::FullscreenDenied);
+            return;
+        };
+        match func.call0(&el) {
+            Ok(result) => {
+                let promise = Promise::resolve(&result);
+                spawn_local(async move {
+                    if JsFuture::from(promise).await.is_err() {
+                        enter_inline_fallback_view(SceneFallbackReason::FullscreenDenied);
+                    }
+                });
+            }
+            Err(_) => {
+                enter_inline_fallback_view(SceneFallbackReason::FullscreenDenied);
+            }
         }
     }) as Box<dyn Fn()>);
     let apply_pdf_edit = move |edit: PdfEdit| {
@@ -1697,8 +1903,10 @@ pub fn AppShell() -> impl IntoView {
     // Global keyboard shortcut listener respecting IME `isComposing`.
     {
         let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
-            // The open palette owns the keyboard: its field handles keys itself.
-            if palette_open.get_untracked() {
+            // The open palette and active presentation own the keyboard (including digit+Enter jump).
+            if palette_open.get_untracked()
+                || shara2e7_state.with_untracked(|d| d.presenter.is_presenting())
+            {
                 return;
             }
             let composing = ev.is_composing()
@@ -1708,14 +1916,21 @@ pub fn AppShell() -> impl IntoView {
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
                 .is_some_and(|el| {
-                    matches!(
-                        el.id().as_str(),
-                        "editorSurface"
-                            | "pdfPageInput"
-                            | "pdfSearchInput"
-                            | "pdfPasswordInput"
-                            | "pdfOrganizer"
-                    )
+                    let tag = el.tag_name();
+                    tag.eq_ignore_ascii_case("INPUT")
+                        || tag.eq_ignore_ascii_case("TEXTAREA")
+                        || tag.eq_ignore_ascii_case("SELECT")
+                        || matches!(
+                            el.id().as_str(),
+                            "editorSurface"
+                                | "pdfPageInput"
+                                | "pdfSearchInput"
+                                | "pdfPasswordInput"
+                                | "pdfOrganizer"
+                                | "rosoomLabelInput"
+                                | "shara2e7ShapeText"
+                                | "shara2e7NotesInput"
+                        )
                 });
             let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
@@ -2296,6 +2511,7 @@ pub fn AppShell() -> impl IntoView {
                                 elapsed_ms=present_elapsed_ms.read_only()
                                 on_action=handle_presenter_action
                                 on_resume_recovery=resume_presenter_recovery
+                                on_request_fullscreen=request_audience_fullscreen
                             />
                         </Show>
                         <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
@@ -2304,6 +2520,7 @@ pub fn AppShell() -> impl IntoView {
                                 strings=strings
                                 on_action=handle_presenter_action
                                 on_resume_recovery=resume_presenter_recovery
+                                on_request_fullscreen=request_audience_fullscreen
                             />
                         </Show>
                         <Show when=move || is_pdf_document.get()>
@@ -2975,13 +3192,11 @@ pub fn AppShell() -> impl IntoView {
                         >
                             <div
                                 class="engine-canvas-stage"
+                                class:scene-canvas-stage=move || is_rosoom_document.get() || is_shara2e7_document.get()
                                 id="pdfViewport"
                                 dir="ltr"
-                                tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() { "0" } else { "-1" }
+                                tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
                                 on:pointerdown=move |ev: ev::PointerEvent| {
-                                    if !is_rosoom_document.get_untracked() || !rosoom_state.with_untracked(RosoomEditorState::can_edit) {
-                                        return;
-                                    }
                                     let Some(canvas) = web_sys::window()
                                         .and_then(|w| w.document())
                                         .and_then(|d| d.get_element_by_id(CANVAS_ID))
@@ -2992,23 +3207,64 @@ pub fn AppShell() -> impl IntoView {
                                     let rect = canvas.get_bounding_client_rect();
                                     let sx = (ev.client_x() as f64 - rect.left()) as f32;
                                     let sy = (ev.client_y() as f64 - rect.top()) as f32;
-                                    let Ok(screen_pt) = ScenePoint::new(sx, sy) else { return; };
-                                    let page_hit = rosoom_state.with_untracked(|st| {
-                                        let page = st.active_page_summary()?;
-                                        let pt = st.transform.screen_to_page(screen_pt).ok()?;
-                                        let node_id = hit_test_page_node(page, pt)?;
-                                        Some((page.index, node_id, pt))
-                                    });
-                                    if let Some((page_idx, node_id, pt)) = page_hit {
-                                        let _ = canvas.set_pointer_capture(ev.pointer_id());
-                                        let target = SceneTarget::Node { page: page_idx, node: node_id };
-                                        rosoom_state.update(|st| {
-                                            let _ = st.begin_drag(target, pt, Some(ev.pointer_id()));
+                                    if is_rosoom_document.get_untracked() && rosoom_state.with_untracked(RosoomEditorState::can_edit) {
+                                        let Ok(screen_pt) = ScenePoint::new(sx, sy) else { return; };
+                                        let page_hit = rosoom_state.with_untracked(|st| {
+                                            let page = st.active_page_summary()?;
+                                            let pt = st.transform.screen_to_page(screen_pt).ok()?;
+                                            let node_id = hit_test_page_node(page, pt)?;
+                                            Some((page.index, node_id, pt))
                                         });
+                                        if let Some((page_idx, node_id, pt)) = page_hit {
+                                            if let Some(stage) = web_sys::window()
+                                                .and_then(|w| w.document())
+                                                .and_then(|d| d.get_element_by_id("pdfViewport"))
+                                            {
+                                                let _ = stage.set_pointer_capture(ev.pointer_id());
+                                            }
+                                            let target = SceneTarget::Node { page: page_idx, node: node_id };
+                                            rosoom_state.update(|st| {
+                                                let _ = st.begin_drag(target, pt, Some(ev.pointer_id()));
+                                            });
+                                        }
+                                        return;
+                                    }
+                                    if is_shara2e7_document.get_untracked() && shara2e7_state.with_untracked(Shara2e7EditorState::can_edit_slide_text) {
+                                        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+                                            return;
+                                        }
+                                        let (slide_w, slide_h) = shara2e7_state.with_untracked(|d| {
+                                            d.summary.as_ref().map_or((960.0_f32, 540.0_f32), |s| {
+                                                let w = f32::from_bits(s.width_bits);
+                                                let h = f32::from_bits(s.height_bits);
+                                                (if w > 0.0 { w } else { 960.0 }, if h > 0.0 { h } else { 540.0 })
+                                            })
+                                        });
+                                        let px = (sx as f64 / rect.width() * slide_w as f64) as f32;
+                                        let py = (sy as f64 / rect.height() * slide_h as f64) as f32;
+                                        let Ok(slide_pt) = ScenePoint::new(px, py) else { return; };
+                                        let shape_hit = shara2e7_state.with_untracked(|d| {
+                                            let detail = d.active_slide_detail()?;
+                                            let shape_id = hit_test_slide_shape(detail, slide_pt)?;
+                                            Some((detail.id, shape_id))
+                                        });
+                                        if let Some((slide_id, shape_id)) = shape_hit {
+                                            if let Some(stage) = web_sys::window()
+                                                .and_then(|w| w.document())
+                                                .and_then(|d| d.get_element_by_id("pdfViewport"))
+                                            {
+                                                let _ = stage.set_pointer_capture(ev.pointer_id());
+                                            }
+                                            shara2e7_state.update(|d| {
+                                                let _ = d.begin_drag(slide_id, shape_id, slide_pt, Some(ev.pointer_id()));
+                                            });
+                                        }
                                     }
                                 }
                                 on:pointermove=move |ev: ev::PointerEvent| {
-                                    if !rosoom_state.with_untracked(|st| st.gesture.is_some()) {
+                                    let rosoom_active = rosoom_state.with_untracked(|st| st.gesture.is_some());
+                                    let shara_active = shara2e7_state.with_untracked(|st| st.gesture.is_some());
+                                    if !rosoom_active && !shara_active {
                                         return;
                                     }
                                     let Some(canvas) = web_sys::window()
@@ -3021,38 +3277,117 @@ pub fn AppShell() -> impl IntoView {
                                     let rect = canvas.get_bounding_client_rect();
                                     let sx = (ev.client_x() as f64 - rect.left()) as f32;
                                     let sy = (ev.client_y() as f64 - rect.top()) as f32;
-                                    if let Ok(screen_pt) = ScenePoint::new(sx, sy) {
-                                        rosoom_state.update(|st| {
-                                            if let Ok(pt) = st.transform.screen_to_page(screen_pt) {
-                                                let _ = st.update_drag(pt);
-                                            }
+                                    if rosoom_active {
+                                        if let Ok(screen_pt) = ScenePoint::new(sx, sy) {
+                                            rosoom_state.update(|st| {
+                                                if let Ok(pt) = st.transform.screen_to_page(screen_pt) {
+                                                    let _ = st.update_drag(pt);
+                                                }
+                                            });
+                                        }
+                                    }
+                                    if shara_active && rect.width() > 0.0 && rect.height() > 0.0 {
+                                        let (slide_w, slide_h) = shara2e7_state.with_untracked(|d| {
+                                            d.summary.as_ref().map_or((960.0_f32, 540.0_f32), |s| {
+                                                let w = f32::from_bits(s.width_bits);
+                                                let h = f32::from_bits(s.height_bits);
+                                                (if w > 0.0 { w } else { 960.0 }, if h > 0.0 { h } else { 540.0 })
+                                            })
                                         });
+                                        let px = (sx as f64 / rect.width() * slide_w as f64) as f32;
+                                        let py = (sy as f64 / rect.height() * slide_h as f64) as f32;
+                                        if let Ok(pt) = ScenePoint::new(px, py) {
+                                            shara2e7_state.update(|d| {
+                                                let _ = d.update_drag(pt);
+                                            });
+                                        }
                                     }
                                 }
                                 on:pointerup=move |_| {
-                                    let committed = rosoom_state
+                                    let rosoom_op = rosoom_state
                                         .try_update(RosoomEditorState::finish_drag)
                                         .and_then(Result::ok)
                                         .flatten();
-                                    if let Some(op) = committed {
+                                    if let Some(op) = rosoom_op {
+                                        let _ = engine_host.get_value().scene_edit(op);
+                                    }
+                                    let shara_op = shara2e7_state
+                                        .try_update(Shara2e7EditorState::finish_drag)
+                                        .and_then(Result::ok)
+                                        .flatten();
+                                    if let Some(op) = shara_op {
                                         let _ = engine_host.get_value().scene_edit(op);
                                     }
                                 }
                                 on:pointercancel=move |_| {
                                     rosoom_state.update(RosoomEditorState::cancel_drag);
+                                    shara2e7_state.update(Shara2e7EditorState::cancel_drag);
                                 }
                                 on:lostpointercapture=move |_| {
                                     rosoom_state.update(RosoomEditorState::cancel_drag);
+                                    shara2e7_state.update(Shara2e7EditorState::cancel_drag);
                                 }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
-                                    if is_rosoom_document.get_untracked() && ev.key() == "Escape" {
-                                        if rosoom_state.with_untracked(|s| s.gesture.is_some()) {
-                                            ev.prevent_default();
-                                            rosoom_state.update(RosoomEditorState::cancel_drag);
-                                        }
+                                    if ev.is_composing() {
                                         return;
                                     }
-                                    if !is_pdf_document.get_untracked() || ev.is_composing() {
+                                    if is_rosoom_document.get_untracked() {
+                                        if ev.key() == "Escape" {
+                                            if rosoom_state.with_untracked(|s| s.gesture.is_some()) {
+                                                ev.prevent_default();
+                                                rosoom_state.update(RosoomEditorState::cancel_drag);
+                                            }
+                                            return;
+                                        }
+                                        if !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key() {
+                                            if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
+                                                let op = rosoom_state.with_untracked(|st| {
+                                                    if !st.can_edit() {
+                                                        return None;
+                                                    }
+                                                    let SceneTarget::Node { page: _, node } = st.selected? else {
+                                                        return None;
+                                                    };
+                                                    let page = st.active_page_summary()?;
+                                                    nudge_node(page, node, dx, dy).ok()
+                                                });
+                                                if let Some(op) = op {
+                                                    ev.prevent_default();
+                                                    let _ = engine_host.get_value().scene_edit(op);
+                                                }
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    if is_shara2e7_document.get_untracked()
+                                        && !shara2e7_state.with_untracked(|d| d.presenter.is_presenting())
+                                    {
+                                        if ev.key() == "Escape" {
+                                            if shara2e7_state.with_untracked(|s| s.gesture.is_some()) {
+                                                ev.prevent_default();
+                                                shara2e7_state.update(Shara2e7EditorState::cancel_drag);
+                                            }
+                                            return;
+                                        }
+                                        if !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key() {
+                                            if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
+                                                let op = shara2e7_state.with_untracked(|d| {
+                                                    if !d.can_edit_slide_text() {
+                                                        return None;
+                                                    }
+                                                    let detail = d.active_slide_detail()?;
+                                                    let shape_id = d.selected_shape?;
+                                                    nudge_shape(detail, shape_id, dx, dy).ok()
+                                                });
+                                                if let Some(op) = op {
+                                                    ev.prevent_default();
+                                                    let _ = engine_host.get_value().scene_edit(op);
+                                                }
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    if !is_pdf_document.get_untracked() {
                                         return;
                                     }
                                     let delta = match ev.key().as_str() {
@@ -3070,7 +3405,184 @@ pub fn AppShell() -> impl IntoView {
                                 }
                             >
                                 <canvas class="engine-canvas" id=CANVAS_ID aria-hidden="true"></canvas>
-                                <Show when=move || rosoom_state.with(|s| s.gesture.is_some())>
+                                <Show when=move || is_rosoom_document.get() && rosoom_state.with(|s| s.can_edit() && s.selected_node().is_some())>
+                                    {move || {
+                                        let start_handle = move |ev: ev::PointerEvent, kind: u8| {
+                                            ev.stop_propagation();
+                                            let Some(canvas) = web_sys::window()
+                                                .and_then(|w| w.document())
+                                                .and_then(|d| d.get_element_by_id(CANVAS_ID))
+                                                .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+                                            else { return; };
+                                            let crect = canvas.get_bounding_client_rect();
+                                            let sx = (ev.client_x() as f64 - crect.left()) as f32;
+                                            let sy = (ev.client_y() as f64 - crect.top()) as f32;
+                                            let Ok(screen_pt) = ScenePoint::new(sx, sy) else { return; };
+                                            if let Some(stage) = web_sys::window()
+                                                .and_then(|w| w.document())
+                                                .and_then(|d| d.get_element_by_id("pdfViewport"))
+                                            {
+                                                let _ = stage.set_pointer_capture(ev.pointer_id());
+                                            }
+                                            rosoom_state.update(|st| {
+                                                let Some(page_idx) = st.active_page_summary().map(|p| p.index) else { return; };
+                                                let Some(node_id) = st.selected_node().map(|n| n.id) else { return; };
+                                                let target = SceneTarget::Node { page: page_idx, node: node_id };
+                                                if let Ok(pt) = st.transform.screen_to_page(screen_pt) {
+                                                    match kind {
+                                                        0 => { let _ = st.begin_resize(target, ResizeHandle::Se, pt, Some(ev.pointer_id())); }
+                                                        1 => { let _ = st.begin_rotate(target, pt, Some(ev.pointer_id())); }
+                                                        2 => { let _ = st.begin_connect_drag(PortRef { page: page_idx, node: node_id, port: ScenePort::North }, pt, Some(ev.pointer_id())); }
+                                                        3 => { let _ = st.begin_connect_drag(PortRef { page: page_idx, node: node_id, port: ScenePort::South }, pt, Some(ev.pointer_id())); }
+                                                        4 => { let _ = st.begin_connect_drag(PortRef { page: page_idx, node: node_id, port: ScenePort::East }, pt, Some(ev.pointer_id())); }
+                                                        _ => { let _ = st.begin_connect_drag(PortRef { page: page_idx, node: node_id, port: ScenePort::West }, pt, Some(ev.pointer_id())); }
+                                                    }
+                                                }
+                                            });
+                                        };
+                                        let node_metrics = Memo::new(move |_| {
+                                            rosoom_state.with(|s| {
+                                                let node = s.selected_node()?;
+                                                let rect = s.gesture.and_then(|g| g.ghost_rect()).unwrap_or(node.bounds);
+                                                let angle = s.gesture.and_then(|g| g.ghost_angle_deg()).unwrap_or_else(|| node.angle.degrees());
+                                                let tl = s.transform.page_to_screen(ScenePoint::new(rect.x(), rect.y()).ok()?).ok()?;
+                                                let sw = (rect.w() * s.transform.zoom).max(16.0);
+                                                let sh = (rect.h() * s.transform.zoom).max(16.0);
+                                                Some((node.id, tl.x(), tl.y(), sw, sh, rect.x(), rect.y(), rect.w(), rect.h(), angle))
+                                            })
+                                        });
+                                        view! {
+                                            <div
+                                                class="scene-selection-overlay"
+                                                id="rosoomSelectionOverlay"
+                                                data-node-id=move || node_metrics.get().map_or_else(String::new, |m| m.0.to_string())
+                                                data-node-x=move || node_metrics.get().map_or_else(String::new, |m| m.5.round().to_string())
+                                                data-node-y=move || node_metrics.get().map_or_else(String::new, |m| m.6.round().to_string())
+                                                data-node-w=move || node_metrics.get().map_or_else(String::new, |m| m.7.round().to_string())
+                                                data-node-h=move || node_metrics.get().map_or_else(String::new, |m| m.8.round().to_string())
+                                                data-node-angle=move || node_metrics.get().map_or_else(String::new, |m| m.9.round().to_string())
+                                                style:left=move || format!("{:.1}px", node_metrics.get().map_or(0.0, |m| m.1))
+                                                style:top=move || format!("{:.1}px", node_metrics.get().map_or(0.0, |m| m.2))
+                                                style:width=move || format!("{:.1}px", node_metrics.get().map_or(16.0, |m| m.3))
+                                                style:height=move || format!("{:.1}px", node_metrics.get().map_or(16.0, |m| m.4))
+                                            >
+                                                <button type="button" class="scene-rotate-handle" id="rosoomRotateHandle" data-handle="rotate" aria-label="Rotate"
+                                                    on:pointerdown=move |ev| start_handle(ev, 1)></button>
+                                                <button type="button" class="scene-resize-handle" id="rosoomResizeHandle" data-handle="se" aria-label="Resize"
+                                                    on:pointerdown=move |ev| start_handle(ev, 0)></button>
+                                                <button type="button" class="scene-port-handle scene-port-north" id="rosoomPortNorth" data-port="north" aria-label="North port"
+                                                    on:pointerdown=move |ev| start_handle(ev, 2)></button>
+                                                <button type="button" class="scene-port-handle scene-port-south" id="rosoomPortSouth" data-port="south" aria-label="South port"
+                                                    on:pointerdown=move |ev| start_handle(ev, 3)></button>
+                                                <button type="button" class="scene-port-handle scene-port-east" id="rosoomPortEast" data-port="east" aria-label="East port"
+                                                    on:pointerdown=move |ev| start_handle(ev, 4)></button>
+                                                <button type="button" class="scene-port-handle scene-port-west" id="rosoomPortWest" data-port="west" aria-label="West port"
+                                                    on:pointerdown=move |ev| start_handle(ev, 5)></button>
+                                            </div>
+                                        }
+                                    }}
+                                </Show>
+                                <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| !d.presenter.is_presenting() && d.can_edit_slide_text() && d.selected_shape_summary().is_some())>
+                                    {move || {
+                                        let start_shara_handle = move |ev: ev::PointerEvent, is_rotate: bool| {
+                                            ev.stop_propagation();
+                                            let Some(canvas) = web_sys::window()
+                                                .and_then(|w| w.document())
+                                                .and_then(|d| d.get_element_by_id(CANVAS_ID))
+                                                .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+                                            else { return; };
+                                            let crect = canvas.get_bounding_client_rect();
+                                            if crect.width() <= 0.0 || crect.height() <= 0.0 {
+                                                return;
+                                            }
+                                            let (slide_id, shape_id, slide_w, slide_h) = match shara2e7_state.with_untracked(|d| {
+                                                let detail = d.active_slide_detail()?;
+                                                let shape = d.selected_shape_summary()?;
+                                                let sum = d.summary.as_ref()?;
+                                                let sw = f32::from_bits(sum.width_bits);
+                                                let sh = f32::from_bits(sum.height_bits);
+                                                Some((detail.id, shape.id, if sw > 0.0 { sw } else { 960.0 }, if sh > 0.0 { sh } else { 540.0 }))
+                                            }) {
+                                                Some(v) => v,
+                                                None => return,
+                                            };
+                                            let px = ((ev.client_x() as f64 - crect.left()) / crect.width() * slide_w as f64) as f32;
+                                            let py = ((ev.client_y() as f64 - crect.top()) / crect.height() * slide_h as f64) as f32;
+                                            let Ok(pt) = ScenePoint::new(px, py) else { return; };
+                                            if let Some(stage) = web_sys::window()
+                                                .and_then(|w| w.document())
+                                                .and_then(|d| d.get_element_by_id("pdfViewport"))
+                                            {
+                                                let _ = stage.set_pointer_capture(ev.pointer_id());
+                                            }
+                                            shara2e7_state.update(|d| {
+                                                if is_rotate {
+                                                    let _ = d.begin_rotate(slide_id, shape_id, pt, Some(ev.pointer_id()));
+                                                } else {
+                                                    let _ = d.begin_resize(slide_id, shape_id, ResizeHandle::Se, pt, Some(ev.pointer_id()));
+                                                }
+                                            });
+                                        };
+                                        let shape_metrics = Memo::new(move |_| {
+                                            shara2e7_state.with(|d| {
+                                                let shape = d.selected_shape_summary()?;
+                                                let sum = d.summary.as_ref()?;
+                                                let sw = f32::from_bits(sum.width_bits);
+                                                let sh = f32::from_bits(sum.height_bits);
+                                                let slide_w = if sw > 0.0 { sw } else { 960.0 };
+                                                let slide_h = if sh > 0.0 { sh } else { 540.0 };
+                                                let rect = d.gesture.and_then(|g| g.ghost_rect()).unwrap_or(shape.bounds);
+                                                let angle = d.gesture.and_then(|g| g.ghost_angle_deg()).unwrap_or_else(|| shape.angle.degrees());
+                                                let left_pct = (rect.x() / slide_w * 100.0).clamp(0.0, 96.0);
+                                                let top_pct = (rect.y() / slide_h * 100.0).clamp(0.0, 96.0);
+                                                let width_pct = (rect.w() / slide_w * 100.0).clamp(4.0, 100.0);
+                                                let height_pct = (rect.h() / slide_h * 100.0).clamp(4.0, 100.0);
+                                                Some((shape.id, left_pct, top_pct, width_pct, height_pct, rect.x(), rect.y(), rect.w(), rect.h(), angle))
+                                            })
+                                        });
+                                        view! {
+                                            <div
+                                                class="scene-selection-overlay scene-selection-overlay-shara2e7"
+                                                id="shara2e7SelectionOverlay"
+                                                data-shape-id=move || shape_metrics.get().map_or_else(String::new, |m| m.0.to_string())
+                                                data-shape-x=move || shape_metrics.get().map_or_else(String::new, |m| m.5.round().to_string())
+                                                data-shape-y=move || shape_metrics.get().map_or_else(String::new, |m| m.6.round().to_string())
+                                                data-shape-w=move || shape_metrics.get().map_or_else(String::new, |m| m.7.round().to_string())
+                                                data-shape-h=move || shape_metrics.get().map_or_else(String::new, |m| m.8.round().to_string())
+                                                data-shape-angle=move || shape_metrics.get().map_or_else(String::new, |m| m.9.round().to_string())
+                                                style:left=move || format!("{:.2}%", shape_metrics.get().map_or(0.0, |m| m.1))
+                                                style:top=move || format!("{:.2}%", shape_metrics.get().map_or(0.0, |m| m.2))
+                                                style:width=move || format!("{:.2}%", shape_metrics.get().map_or(4.0, |m| m.3))
+                                                style:height=move || format!("{:.2}%", shape_metrics.get().map_or(4.0, |m| m.4))
+                                            >
+                                                <button type="button" class="scene-rotate-handle" id="shara2e7RotateHandle" data-handle="rotate" aria-label="Rotate"
+                                                    on:pointerdown=move |ev| start_shara_handle(ev, true)></button>
+                                                <button type="button" class="scene-resize-handle" id="shara2e7ResizeHandle" data-handle="se" aria-label="Resize"
+                                                    on:pointerdown=move |ev| start_shara_handle(ev, false)></button>
+                                            </div>
+                                        }
+                                    }}
+                                </Show>
+                                <Show when=move || rosoom_state.with(|s| !s.active_guides.is_empty()) || shara2e7_state.with(|d| !d.active_guides.is_empty())>
+                                    <div class="scene-snap-guides" id="sceneSnapGuides" aria-hidden="true">
+                                        {move || {
+                                            let guides: Vec<SnapGuide> = if is_rosoom_document.get() {
+                                                rosoom_state.with(|s| s.active_guides.clone())
+                                            } else {
+                                                shara2e7_state.with(|d| d.active_guides.clone())
+                                            };
+                                            guides.into_iter().map(|g| match g {
+                                                SnapGuide::Vertical(x) => view! {
+                                                    <div class="scene-snap-guide-x" data-guide-axis="x" data-guide-pos=x.round().to_string() style:left=format!("{x:.1}px")></div>
+                                                }.into_any(),
+                                                SnapGuide::Horizontal(y) => view! {
+                                                    <div class="scene-snap-guide-y" data-guide-axis="y" data-guide-pos=y.round().to_string() style:top=format!("{y:.1}px")></div>
+                                                }.into_any(),
+                                            }).collect_view()
+                                        }}
+                                    </div>
+                                </Show>
+                                <Show when=move || rosoom_state.with(|s| s.gesture.is_some()) || shara2e7_state.with(|d| d.gesture.is_some())>
                                     <div
                                         class="scene-drag-ghost"
                                         id="rosoomDragGhost"

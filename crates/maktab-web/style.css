@@ -1746,11 +1746,125 @@ html[dir="rtl"] .icon-dir {
   display: block;
 }
 
+.scene-canvas-stage .engine-canvas {
+  height: 320px;
+}
+
 .scene-drag-ghost {
   position: absolute;
   inset: 0;
   border: 2px dashed var(--accent-rosoom);
   pointer-events: none;
+}
+
+.scene-selection-overlay {
+  position: absolute;
+  border: 2px solid var(--accent-rosoom);
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.scene-selection-overlay-shara2e7 {
+  border-color: var(--accent-shara2e7);
+}
+
+.scene-resize-handle,
+.scene-rotate-handle,
+.scene-port-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  border: 1.5px solid #ffffff;
+  background: var(--accent-rosoom);
+  pointer-events: auto;
+  padding: 0;
+  z-index: 6;
+}
+
+.scene-selection-overlay-shara2e7 .scene-resize-handle,
+.scene-selection-overlay-shara2e7 .scene-rotate-handle {
+  background: var(--accent-shara2e7);
+}
+
+.scene-resize-handle {
+  right: -6px;
+  bottom: -6px;
+  cursor: nwse-resize;
+}
+
+.scene-rotate-handle {
+  left: 50%;
+  top: -22px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  cursor: grab;
+}
+
+.scene-port-handle {
+  border-radius: 50%;
+  width: 10px;
+  height: 10px;
+  background: #22c55e;
+  cursor: crosshair;
+}
+
+.scene-port-north {
+  left: 50%;
+  top: -5px;
+  transform: translateX(-50%);
+}
+
+.scene-port-south {
+  left: 50%;
+  bottom: -5px;
+  transform: translateX(-50%);
+}
+
+.scene-port-east {
+  right: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.scene-port-west {
+  left: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.scene-snap-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.scene-snap-guide-x {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #f59e0b;
+}
+
+.scene-snap-guide-y {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: #f59e0b;
+}
+
+.audience-white {
+  background: #ffffff !important;
+  color: #111827 !important;
+}
+
+.audience-overlay-white {
+  background: #ffffff !important;
+  color: #111827 !important;
 }
 
 .presenter-console,

@@ -28,7 +28,8 @@ use maktab_protocol::web::pdf::{
     UnlockInput,
 };
 use maktab_protocol::web::scene::{
-    AudienceEvent, DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneTarget,
+    AudienceEvent, AudienceNavIntent, DeckSummary, DiagramSummary, SceneOp, ScenePoint,
+    SceneTarget, SlideDetail,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
@@ -84,6 +85,8 @@ pub enum PdfHostEvent {
 pub enum SceneHostEvent {
     Diagram(DiagramSummary),
     Deck(DeckSummary),
+    SlideDetail(SlideDetail),
+    SlideDetailFailed(WebErrorCode),
     Hit(Option<SceneTarget>),
     SlideFrame {
         slide: u64,
@@ -91,6 +94,7 @@ pub enum SceneHostEvent {
         w: u32,
         h: u32,
     },
+    AudienceNav(AudienceNavIntent),
     EditRejected(WebErrorCode),
     Exported {
         format: LocalFormat,
@@ -533,6 +537,12 @@ impl EngineHost {
         self.run(actions, None);
     }
 
+    /// Fetch full untruncated notes and shape text for a single Shara2e7 slide.
+    pub fn scene_slide_detail(&self, slide: u64) {
+        let actions = self.with_supervisor(|supervisor| supervisor.scene_slide_detail(slide));
+        self.run(actions, None);
+    }
+
     /// Perform page/slide-space hit testing inside the active scene worker.
     pub fn scene_hit_test(&self, page_or_slide: u64, point: ScenePoint) {
         let actions =
@@ -563,10 +573,32 @@ impl EngineHost {
         inner.presenter_blanked = blanked;
     }
 
-    /// Attach a verified same-origin `MessagePort` for forwarding rendered slides to `/#audience`.
+    /// Attach a verified same-origin `MessagePort` for forwarding rendered slides to `/#audience`
+    /// and receiving navigation-only [`AudienceNavIntent`] replies from clickers/keyboard focus.
     pub fn attach_audience_port(&self, port: MessagePort) {
+        let weak = self.weak();
+        let on_nav = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+            let data = ev.data();
+            let header_val = Reflect::get(&data, &"nav".into()).unwrap_or(JsValue::UNDEFINED);
+            let Ok(buf) = header_val.dyn_into::<ArrayBuffer>() else {
+                return;
+            };
+            if buf.byte_length() > 8 {
+                return;
+            }
+            let bytes = Uint8Array::new(&buf).to_vec();
+            if let Ok(intent) = AudienceNavIntent::decode(&bytes) {
+                if let Some(inner) = weak.upgrade() {
+                    EngineHost(inner).emit_scene(SceneHostEvent::AudienceNav(intent));
+                }
+            }
+        });
+        port.set_onmessage(Some(on_nav.as_ref().unchecked_ref()));
+        on_nav.forget();
+        port.start();
         let previous = self.0.borrow_mut().audience_port.replace(port);
         if let Some(prev) = previous {
+            prev.set_onmessage(None);
             prev.close();
         }
     }
@@ -1152,6 +1184,12 @@ impl EngineHost {
                 }
                 HostAction::SceneDeck(summary) => {
                     self.emit_scene(SceneHostEvent::Deck(summary));
+                }
+                HostAction::SceneSlideDetail(detail) => {
+                    self.emit_scene(SceneHostEvent::SlideDetail(detail));
+                }
+                HostAction::SceneSlideDetailFailed(code) => {
+                    self.emit_scene(SceneHostEvent::SlideDetailFailed(code));
                 }
                 HostAction::SceneHit(target) => {
                     self.emit_scene(SceneHostEvent::Hit(target));

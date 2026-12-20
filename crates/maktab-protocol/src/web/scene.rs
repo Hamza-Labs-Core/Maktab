@@ -28,10 +28,10 @@ pub const MAX_DECK_SLIDES: usize = 512;
 pub const MAX_SUMMARY_SHAPES: usize = 128;
 /// Maximum UTF-8 bytes in one node/edge label (matches Rosoom's 4,096-byte cap).
 pub const MAX_SCENE_LABEL_BYTES: usize = 4_096;
-/// Maximum UTF-8 bytes in one slide shape text payload.
-pub const MAX_SLIDE_TEXT_BYTES: usize = 16_384;
-/// Maximum UTF-8 bytes in one slide's speaker notes.
-pub const MAX_SLIDE_NOTES_BYTES: usize = 16_384;
+/// Maximum UTF-8 bytes in one slide shape text payload (matches shara2e7-core 64 KiB cap).
+pub const MAX_SLIDE_TEXT_BYTES: usize = 65_536;
+/// Maximum UTF-8 bytes in one slide's speaker notes (matches shara2e7-core 64 KiB cap).
+pub const MAX_SLIDE_NOTES_BYTES: usize = 65_536;
 /// Maximum UTF-8 bytes in a diagram page name or slide title summary.
 pub const MAX_SCENE_NAME_BYTES: usize = 256;
 /// Maximum canvas coordinate extent accepted across the wire.
@@ -789,6 +789,10 @@ pub enum SceneRequest {
         scale: u32,
         font_epoch: u32,
     },
+    /// Fetch full untruncated notes and shape text for a single slide (up to 64 KiB each).
+    SlideDetail {
+        slide: u64,
+    },
 }
 
 impl SceneRequest {
@@ -830,6 +834,10 @@ impl SceneRequest {
                 w.u32(*height);
                 w.u32(*scale);
                 w.u32(*font_epoch);
+            }
+            Self::SlideDetail { slide } => {
+                w.u8(5);
+                w.u64(*slide);
             }
         }
     }
@@ -876,6 +884,7 @@ impl SceneRequest {
                     font_epoch,
                 }
             }
+            5 => Self::SlideDetail { slide: r.u64()? },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -951,9 +960,26 @@ pub struct SlideShapeSummary {
     pub editable: bool,
 }
 
-/// Summary of one Shara2e7 slide (notes stay strictly inside presenter/editor state).
+/// Lightweight metadata for one Shara2e7 slide carried in [`DeckSummary`].
+///
+/// Bulk notes and shape text are intentionally excluded here so decks with up to
+/// 512 slides and large notes always stay well below the 256 KiB header cap.
+/// Fetch per-slide notes and shapes on demand via [`SceneRequest::SlideDetail`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SlideSummary {
+    pub id: u64,
+    pub index: u32,
+    pub hidden: bool,
+    pub title: String,
+    pub rtl: bool,
+    pub has_notes: bool,
+    pub shape_count: u32,
+}
+
+/// Full per-slide payload fetched on demand via [`SceneRequest::SlideDetail`].
+/// Notes stay strictly inside presenter/editor state and never cross to `/#audience`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlideDetail {
     pub id: u64,
     pub index: u32,
     pub hidden: bool,
@@ -996,6 +1022,7 @@ pub enum SceneReply {
     Diagram(DiagramSummary),
     Deck(DeckSummary),
     Hit(Option<SceneTarget>),
+    SlideDetail(SlideDetail),
 }
 
 impl SceneReply {
@@ -1062,16 +1089,8 @@ impl SceneReply {
                     w.bool(slide.hidden);
                     w.str(&slide.title);
                     w.bool(slide.rtl);
-                    w.str(&slide.notes);
-                    w.u32(slide.shapes.len() as u32);
-                    for shape in &slide.shapes {
-                        w.u64(shape.id);
-                        shape.bounds.write(w);
-                        shape.angle.write(w);
-                        w.str(&shape.text);
-                        w.bool(shape.rtl);
-                        w.bool(shape.editable);
-                    }
+                    w.bool(slide.has_notes);
+                    w.u32(slide.shape_count);
                 }
             }
             Self::Hit(target) => {
@@ -1082,6 +1101,24 @@ impl SceneReply {
                         w.u8(1);
                         t.write(w);
                     }
+                }
+            }
+            Self::SlideDetail(detail) => {
+                w.u8(4);
+                w.u64(detail.id);
+                w.u32(detail.index);
+                w.bool(detail.hidden);
+                w.str(&detail.title);
+                w.bool(detail.rtl);
+                w.str(&detail.notes);
+                w.u32(detail.shapes.len() as u32);
+                for shape in &detail.shapes {
+                    w.u64(shape.id);
+                    shape.bounds.write(w);
+                    shape.angle.write(w);
+                    w.str(&shape.text);
+                    w.bool(shape.rtl);
+                    w.bool(shape.editable);
                 }
             }
         }
@@ -1198,30 +1235,16 @@ impl SceneReply {
                     let hidden = r.bool()?;
                     let title = r.string(MAX_SCENE_NAME_BYTES)?;
                     let rtl = r.bool()?;
-                    let notes = r.string(MAX_SLIDE_NOTES_BYTES)?;
-                    let shape_len = r.u32()? as usize;
-                    if shape_len > MAX_SUMMARY_SHAPES {
-                        return Err(WebErrorCode::Limit);
-                    }
-                    let mut shapes = Vec::with_capacity(shape_len);
-                    for _ in 0..shape_len {
-                        shapes.push(SlideShapeSummary {
-                            id: r.u64()?,
-                            bounds: SceneRect::read(r)?,
-                            angle: SceneAngle::read(r)?,
-                            text: r.string(MAX_SLIDE_TEXT_BYTES)?,
-                            rtl: r.bool()?,
-                            editable: r.bool()?,
-                        });
-                    }
+                    let has_notes = r.bool()?;
+                    let shape_count = r.u32()?;
                     slides.push(SlideSummary {
                         id,
                         index,
                         hidden,
                         title,
                         rtl,
-                        notes,
-                        shapes,
+                        has_notes,
+                        shape_count,
                     });
                 }
                 Self::Deck(DeckSummary {
@@ -1244,6 +1267,38 @@ impl SceneReply {
                 1 => Self::Hit(Some(SceneTarget::read(r)?)),
                 _ => return Err(WebErrorCode::BadFrame),
             },
+            4 => {
+                let id = r.u64()?;
+                let index = r.u32()?;
+                let hidden = r.bool()?;
+                let title = r.string(MAX_SCENE_NAME_BYTES)?;
+                let rtl = r.bool()?;
+                let notes = r.string(MAX_SLIDE_NOTES_BYTES)?;
+                let shape_len = r.u32()? as usize;
+                if shape_len > MAX_SUMMARY_SHAPES {
+                    return Err(WebErrorCode::Limit);
+                }
+                let mut shapes = Vec::with_capacity(shape_len);
+                for _ in 0..shape_len {
+                    shapes.push(SlideShapeSummary {
+                        id: r.u64()?,
+                        bounds: SceneRect::read(r)?,
+                        angle: SceneAngle::read(r)?,
+                        text: r.string(MAX_SLIDE_TEXT_BYTES)?,
+                        rtl: r.bool()?,
+                        editable: r.bool()?,
+                    });
+                }
+                Self::SlideDetail(SlideDetail {
+                    id,
+                    index,
+                    hidden,
+                    title,
+                    rtl,
+                    notes,
+                    shapes,
+                })
+            }
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1281,8 +1336,11 @@ impl PresentState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudienceEvent {
     Frame(FrameMeta),
+    /// Black screen (`B` / `.`, pause, or worker fault).
     Blank,
     End,
+    /// White screen (`W` / `,`, matching PowerPoint presenter controls).
+    White,
 }
 
 impl AudienceEvent {
@@ -1306,6 +1364,7 @@ impl AudienceEvent {
             }
             Self::Blank => w.u8(2),
             Self::End => w.u8(3),
+            Self::White => w.u8(4),
         }
         w.into_bytes()
     }
@@ -1340,10 +1399,73 @@ impl AudienceEvent {
             }
             2 => Self::Blank,
             3 => Self::End,
+            4 => Self::White,
             _ => return Err(WebErrorCode::BadFrame),
         };
         r.finish()?;
         Ok(event)
+    }
+}
+
+/// Strictly navigation-only intents sent from the focused `/#audience` window back to the
+/// presenter over the verified `MessageChannel` port so hardware clickers and keyboards work
+/// regardless of which window holds focus. Carries zero edit, notes, or source capabilities.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudienceNavIntent {
+    Next,
+    Prev,
+    First,
+    Last,
+    /// Jump to a 1-based visible slide number (e.g. `3` + `Enter`).
+    Jump(u32),
+    ToggleBlack,
+    ToggleWhite,
+    End,
+}
+
+impl AudienceNavIntent {
+    pub fn encode(self) -> Vec<u8> {
+        let mut w = Writer::new();
+        match self {
+            Self::Next => w.u8(1),
+            Self::Prev => w.u8(2),
+            Self::First => w.u8(3),
+            Self::Last => w.u8(4),
+            Self::Jump(n) => {
+                w.u8(5);
+                w.u32(n);
+            }
+            Self::ToggleBlack => w.u8(6),
+            Self::ToggleWhite => w.u8(7),
+            Self::End => w.u8(8),
+        }
+        w.into_bytes()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, WebErrorCode> {
+        if bytes.is_empty() || bytes.len() > 8 {
+            return Err(WebErrorCode::BadFrame);
+        }
+        let mut r = Reader::new(bytes);
+        let intent = match r.u8()? {
+            1 => Self::Next,
+            2 => Self::Prev,
+            3 => Self::First,
+            4 => Self::Last,
+            5 => {
+                let n = r.u32()?;
+                if n == 0 || n > MAX_DECK_SLIDES as u32 {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                Self::Jump(n)
+            }
+            6 => Self::ToggleBlack,
+            7 => Self::ToggleWhite,
+            8 => Self::End,
+            _ => return Err(WebErrorCode::BadFrame),
+        };
+        r.finish()?;
+        Ok(intent)
     }
 }
 
@@ -1357,6 +1479,7 @@ pub enum SceneFallbackReason {
     OriginMismatch,
     NonceMismatch,
     ChannelClosed,
+    PopupClosed,
     WorkerTrap,
     EmptySequence,
     Simplified,
@@ -1373,6 +1496,7 @@ impl SceneFallbackReason {
             Self::OriginMismatch => "origin_mismatch",
             Self::NonceMismatch => "nonce_mismatch",
             Self::ChannelClosed => "channel_closed",
+            Self::PopupClosed => "popup_closed",
             Self::WorkerTrap => "worker_trap",
             Self::EmptySequence => "empty_sequence",
             Self::Simplified => "simplified",
@@ -1389,6 +1513,7 @@ impl SceneFallbackReason {
             "origin_mismatch" => Some(Self::OriginMismatch),
             "nonce_mismatch" => Some(Self::NonceMismatch),
             "channel_closed" => Some(Self::ChannelClosed),
+            "popup_closed" => Some(Self::PopupClosed),
             "worker_trap" => Some(Self::WorkerTrap),
             "empty_sequence" => Some(Self::EmptySequence),
             "simplified" => Some(Self::Simplified),

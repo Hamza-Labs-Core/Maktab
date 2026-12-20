@@ -1,11 +1,12 @@
-//! Pure-Rust unit tests for S01-06 scene transforms, port resolution, pointer gestures,
+//! Pure-Rust unit tests for S01-06 scene transforms, port resolution, pointer gestures
+//! (move, resize, rotate, port-to-port connect), grid & object snapping, keyboard nudge,
 //! stable IDs, deleted target orphaning, and simplified/flattened save guards.
 #![cfg(not(target_arch = "wasm32"))]
 
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef,
-    SceneAngle, SceneOp, ScenePoint, ScenePort, SceneRect, SceneTarget, SlideShapeSummary,
-    SlideSummary,
+    SceneAngle, SceneOp, ScenePoint, ScenePort, SceneRect, SceneTarget, SlideDetail,
+    SlideShapeSummary, SlideSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use maktab_web::rosoom::outline::{build_outline, nudge_node, resize_node_by, rotate_node_by};
@@ -15,11 +16,12 @@ use maktab_web::rosoom::tools::{
 };
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
-    hit_test_rotated_rect, snap_point, snap_value, validate_page_bounds, Gesture, SceneTransform,
+    arrow_nudge_delta, hit_test_rotated_rect, snap_point, snap_rect_to_objects_and_grid,
+    snap_value, validate_page_bounds, Gesture, ResizeHandle, SceneTransform, SnapGuide,
 };
 use maktab_web::shara2e7::slides::{
-    delete_slide_if_allowed, move_slide_earlier, move_slide_later, nudge_shape, resize_shape_by,
-    rotate_shape_by, toggle_slide_hidden,
+    delete_slide_if_allowed, hit_test_slide_shape, move_slide_earlier, move_slide_later,
+    nudge_shape, resize_shape_by, rotate_shape_by, toggle_slide_hidden,
 };
 use maktab_web::shara2e7::Shara2e7EditorState;
 
@@ -123,12 +125,28 @@ fn rotated_port_anchors_and_hit_tests_match_geometry() {
 }
 
 #[test]
-fn snap_and_page_bounds_validation_guard_coordinates() {
+fn snap_object_alignment_grid_nudge_and_bounds_guard_coordinates() {
     assert!((snap_value(27.0, 10.0) - 30.0).abs() < 1e-4);
     assert!((snap_value(27.0, 0.0) - 27.0).abs() < 1e-4);
     let snapped = snap_point(ScenePoint::new(14.0, 26.0).unwrap(), 10.0).unwrap();
     assert!((snapped.x() - 10.0).abs() < 1e-4);
     assert!((snapped.y() - 30.0).abs() < 1e-4);
+
+    // Object snapping aligns left/top edges to peer objects and emits SnapGuides.
+    let peer = SceneRect::new(300.0, 100.0, 100.0, 100.0).unwrap();
+    let (sx, sy, guides) =
+        snap_rect_to_objects_and_grid(297.0, 103.0, 80.0, 60.0, &[peer], 10.0, 8.0);
+    assert!((sx - 300.0).abs() < 1e-3);
+    assert!((sy - 100.0).abs() < 1e-3);
+    assert!(guides.contains(&SnapGuide::Vertical(300.0)));
+    assert!(guides.contains(&SnapGuide::Horizontal(100.0)));
+
+    // Arrow key nudge: 10px default, 40px with Shift.
+    assert_eq!(arrow_nudge_delta("ArrowRight", false), Some((10.0, 0.0)));
+    assert_eq!(arrow_nudge_delta("ArrowRight", true), Some((40.0, 0.0)));
+    assert_eq!(arrow_nudge_delta("ArrowUp", false), Some((0.0, -10.0)));
+    assert_eq!(arrow_nudge_delta("ArrowDown", true), Some((0.0, 40.0)));
+    assert_eq!(arrow_nudge_delta("KeyA", false), None);
 
     assert!(validate_page_bounds(
         SceneRect::new(10.0, 10.0, 100.0, 50.0).unwrap(),
@@ -147,7 +165,7 @@ fn snap_and_page_bounds_validation_guard_coordinates() {
 }
 
 #[test]
-fn pointer_drag_cancels_cleanly_and_commits_one_revision_bound_move() {
+fn pointer_drag_resize_rotate_and_port_connect_gestures_commit_single_revision_bound_ops() {
     let target = SceneTarget::Node { page: 0, node: 101 };
     let mut gesture = Gesture::begin(target, ScenePoint::new(100.0, 100.0).unwrap(), 3, Some(7));
     gesture
@@ -164,12 +182,64 @@ fn pointer_drag_cancels_cleanly_and_commits_one_revision_bound_move() {
         matches!(op, SceneOp::Move { target: t, delta } if t == target && (delta.dx() - 50.0).abs() < 1e-3 && (delta.dy() - 20.0).abs() < 1e-3)
     );
 
-    // Rosoom state cancel/restart clears ghost without emitting any edit.
+    // Rosoom state: move, resize handle, rotate handle, port-to-port connector drag, cancel, restart.
     let mut state = RosoomEditorState {
         snap_grid: 10.0,
         ..Default::default()
     };
     state.on_summary(sample_diagram(3, false));
+
+    // Resize handle drag -> Resize SceneOp.
+    state
+        .begin_resize(
+            target,
+            ResizeHandle::Se,
+            ScenePoint::new(220.0, 160.0).unwrap(),
+            Some(8),
+        )
+        .unwrap();
+    state
+        .update_drag(ScenePoint::new(260.0, 190.0).unwrap())
+        .unwrap();
+    let resize_op = state.finish_drag().unwrap().unwrap();
+    assert!(
+        matches!(resize_op, SceneOp::Resize { target: t, bounds } if t == target && bounds.w() > 140.0 && bounds.h() > 75.0)
+    );
+
+    // Rotate handle drag -> Rotate SceneOp.
+    state
+        .begin_rotate(target, ScenePoint::new(160.0, 70.0).unwrap(), Some(9))
+        .unwrap();
+    state
+        .update_drag(ScenePoint::new(220.0, 130.0).unwrap())
+        .unwrap();
+    let rotate_op = state.finish_drag().unwrap().unwrap();
+    assert!(
+        matches!(rotate_op, SceneOp::Rotate { target: t, angle } if t == target && angle.degrees() > 0.0)
+    );
+
+    // Port-to-port connector drag from node 101 East to node 102 -> Connect SceneOp.
+    state
+        .begin_connect_drag(
+            PortRef {
+                page: 0,
+                node: 101,
+                port: ScenePort::East,
+            },
+            ScenePoint::new(220.0, 130.0).unwrap(),
+            Some(10),
+        )
+        .unwrap();
+    state
+        .update_drag(ScenePoint::new(350.0, 150.0).unwrap())
+        .unwrap();
+    let connect_op = state.finish_drag().unwrap().unwrap();
+    assert!(matches!(
+        connect_op,
+        SceneOp::Connect { from, to, .. } if from.node == 101 && to.node == 102
+    ));
+
+    // Cancel clears ghost without emitting any edit.
     state
         .begin_drag(target, ScenePoint::new(100.0, 100.0).unwrap(), Some(7))
         .unwrap();
@@ -260,7 +330,7 @@ fn rosoom_outline_stable_ids_deleted_targets_and_simplified_overwrite_guard() {
 }
 
 #[test]
-fn shara2e7_stable_slide_ids_deleted_targets_and_flattened_overwrite_guard() {
+fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
     let deck = DeckSummary {
         rev: 2,
         format: LocalFormat::Pptx,
@@ -280,15 +350,8 @@ fn shara2e7_stable_slide_ids_deleted_targets_and_flattened_overwrite_guard() {
                 hidden: false,
                 rtl: true,
                 title: "المقدمة".to_owned(),
-                notes: "ملاحظة سرية".to_owned(),
-                shapes: vec![SlideShapeSummary {
-                    id: 201,
-                    bounds: SceneRect::new(40.0, 40.0, 400.0, 100.0).unwrap(),
-                    angle: SceneAngle::new(0.0).unwrap(),
-                    text: "عنوان".to_owned(),
-                    rtl: true,
-                    editable: true,
-                }],
+                has_notes: true,
+                shape_count: 1,
             },
             SlideSummary {
                 id: 22,
@@ -296,14 +359,104 @@ fn shara2e7_stable_slide_ids_deleted_targets_and_flattened_overwrite_guard() {
                 hidden: true,
                 rtl: false,
                 title: "Backup".to_owned(),
-                notes: String::new(),
-                shapes: Vec::new(),
+                has_notes: false,
+                shape_count: 0,
             },
         ],
+    };
+    let slide11_detail = SlideDetail {
+        id: 11,
+        index: 0,
+        hidden: false,
+        rtl: true,
+        title: "المقدمة".to_owned(),
+        notes: "ملاحظة سرية".to_owned(),
+        shapes: vec![SlideShapeSummary {
+            id: 201,
+            bounds: SceneRect::new(40.0, 40.0, 400.0, 100.0).unwrap(),
+            angle: SceneAngle::new(0.0).unwrap(),
+            text: "عنوان".to_owned(),
+            rtl: true,
+            editable: true,
+        }],
     };
 
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck.clone());
+    // Text editing is refused until full untruncated slide detail is loaded.
+    assert!(!state.can_edit_slide_text());
+    state.on_slide_detail(slide11_detail.clone());
+    assert!(state.can_edit_slide_text());
+    assert_eq!(
+        hit_test_slide_shape(&slide11_detail, ScenePoint::new(100.0, 80.0).unwrap()),
+        Some(201)
+    );
+
+    // Pointer move, resize, and rotate gestures on Shara2e7 shapes emit SceneOps.
+    state
+        .begin_drag(11, 201, ScenePoint::new(100.0, 80.0).unwrap(), Some(1))
+        .unwrap();
+    state
+        .update_drag(ScenePoint::new(150.0, 110.0).unwrap())
+        .unwrap();
+    let move_op = state.finish_drag().unwrap().unwrap();
+    assert!(matches!(
+        move_op,
+        SceneOp::Move {
+            target: SceneTarget::Shape {
+                slide: 11,
+                shape: 201
+            },
+            ..
+        }
+    ));
+
+    state
+        .begin_resize(
+            11,
+            201,
+            ResizeHandle::Se,
+            ScenePoint::new(440.0, 140.0).unwrap(),
+            Some(2),
+        )
+        .unwrap();
+    state
+        .update_drag(ScenePoint::new(480.0, 170.0).unwrap())
+        .unwrap();
+    let resize_op = state.finish_drag().unwrap().unwrap();
+    assert!(matches!(
+        resize_op,
+        SceneOp::Resize {
+            target: SceneTarget::Shape {
+                slide: 11,
+                shape: 201
+            },
+            bounds
+        } if bounds.w() > 420.0 && bounds.h() > 115.0
+    ));
+
+    state
+        .begin_rotate(11, 201, ScenePoint::new(240.0, 20.0).unwrap(), Some(3))
+        .unwrap();
+    state
+        .update_drag(ScenePoint::new(320.0, 90.0).unwrap())
+        .unwrap();
+    let rotate_op = state.finish_drag().unwrap().unwrap();
+    assert!(matches!(
+        rotate_op,
+        SceneOp::Rotate {
+            target: SceneTarget::Shape {
+                slide: 11,
+                shape: 201
+            },
+            angle
+        } if angle.degrees() > 0.0
+    ));
+
+    // Limit error on detail load blocks writeback so clipped text is never saved.
+    state.on_slide_detail_failed(WebErrorCode::Limit);
+    assert!(!state.can_edit_slide_text());
+
     assert!(state.select_slide(22));
     assert_eq!(state.active_slide, Some(22));
     assert!(state.needs_separate_copy_warning());
@@ -337,11 +490,11 @@ fn shara2e7_stable_slide_ids_deleted_targets_and_flattened_overwrite_guard() {
         })
     ));
     assert!(delete_slide_if_allowed(&deck, 22).is_some());
-    assert!(nudge_shape(&deck.slides[0], 201, 10.0, -5.0).is_ok());
-    assert!(resize_shape_by(&deck.slides[0], 201, 20.0, 10.0).is_ok());
-    assert!(rotate_shape_by(&deck.slides[0], 201, 15.0).is_ok());
+    assert!(nudge_shape(&slide11_detail, 201, 10.0, -5.0).is_ok());
+    assert!(resize_shape_by(&slide11_detail, 201, 20.0, 10.0).is_ok());
+    assert!(rotate_shape_by(&slide11_detail, 201, 15.0).is_ok());
     assert_eq!(
-        nudge_shape(&deck.slides[0], 999, 10.0, 0.0),
+        nudge_shape(&slide11_detail, 999, 10.0, 0.0),
         Err(WebErrorCode::Conflict)
     );
 }

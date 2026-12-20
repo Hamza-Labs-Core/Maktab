@@ -1,8 +1,9 @@
-//! Slide sorter, hidden-slide filtering, and keyboard shape manipulation for Shara2e7 (`S01-06`).
+//! Slide sorter, hidden-slide filtering, and keyboard/pointer shape manipulation for Shara2e7 (`S01-06`).
 
+use crate::scene::hit_test_rotated_rect;
 use maktab_protocol::web::scene::{
-    DeckSummary, SceneAngle, SceneDelta, SceneOp, SceneRect, SceneTarget, SlideLayout,
-    SlideShapeKind, SlideSummary,
+    DeckSummary, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget, SlideDetail,
+    SlideLayout, SlideShapeKind,
 };
 use maktab_protocol::web::WebErrorCode;
 
@@ -61,17 +62,28 @@ pub fn add_slide_after(after_slide: Option<u64>, layout: SlideLayout, rtl: bool)
     }
 }
 
+/// Rotation-aware hit-test returning the topmost shape ID on `detail` at slide-space `point`.
+pub fn hit_test_slide_shape(detail: &SlideDetail, point: ScenePoint) -> Option<u64> {
+    detail
+        .shapes
+        .iter()
+        .rev()
+        .find(|sh| hit_test_rotated_rect(point, sh.bounds, sh.angle.degrees()))
+        .map(|sh| sh.id)
+}
+
 pub fn add_shape_on_slide(
-    slide: &SlideSummary,
+    slide_id: u64,
+    existing_shape_count: usize,
     kind: SlideShapeKind,
     text: String,
     rtl: bool,
 ) -> Result<SceneOp, WebErrorCode> {
-    let idx = slide.shapes.len() as f32;
+    let idx = existing_shape_count as f32;
     let x = 80.0 + (idx % 4.0) * 180.0;
     let y = 120.0 + (idx / 4.0).floor() * 100.0;
     Ok(SceneOp::AddSlideShape {
-        slide: slide.id,
+        slide: slide_id,
         kind,
         bounds: SceneRect::new(x, y, 220.0, 90.0)?,
         text,
@@ -80,17 +92,17 @@ pub fn add_shape_on_slide(
 }
 
 pub fn nudge_shape(
-    slide: &SlideSummary,
+    detail: &SlideDetail,
     shape_id: u64,
     dx: f32,
     dy: f32,
 ) -> Result<SceneOp, WebErrorCode> {
-    if slide.shapes.iter().all(|s| s.id != shape_id) {
+    if detail.shapes.iter().all(|s| s.id != shape_id) {
         return Err(WebErrorCode::Conflict);
     }
     Ok(SceneOp::Move {
         target: SceneTarget::Shape {
-            slide: slide.id,
+            slide: detail.id,
             shape: shape_id,
         },
         delta: SceneDelta::new(dx, dy)?,
@@ -98,12 +110,12 @@ pub fn nudge_shape(
 }
 
 pub fn resize_shape_by(
-    slide: &SlideSummary,
+    detail: &SlideDetail,
     shape_id: u64,
     dw: f32,
     dh: f32,
 ) -> Result<SceneOp, WebErrorCode> {
-    let shape = slide
+    let shape = detail
         .shapes
         .iter()
         .find(|s| s.id == shape_id)
@@ -112,7 +124,7 @@ pub fn resize_shape_by(
     let next_h = (shape.bounds.h() + dh).max(24.0);
     Ok(SceneOp::Resize {
         target: SceneTarget::Shape {
-            slide: slide.id,
+            slide: detail.id,
             shape: shape_id,
         },
         bounds: SceneRect::new(shape.bounds.x(), shape.bounds.y(), next_w, next_h)?,
@@ -120,18 +132,18 @@ pub fn resize_shape_by(
 }
 
 pub fn rotate_shape_by(
-    slide: &SlideSummary,
+    detail: &SlideDetail,
     shape_id: u64,
     delta_deg: f32,
 ) -> Result<SceneOp, WebErrorCode> {
-    let shape = slide
+    let shape = detail
         .shapes
         .iter()
         .find(|s| s.id == shape_id)
         .ok_or(WebErrorCode::Conflict)?;
     Ok(SceneOp::Rotate {
         target: SceneTarget::Shape {
-            slide: slide.id,
+            slide: detail.id,
             shape: shape_id,
         },
         angle: SceneAngle::new(shape.angle.degrees() + delta_deg)?,

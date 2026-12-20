@@ -9,7 +9,7 @@ use crate::rosoom::outline::{
 };
 use crate::rosoom::tools::{build_connect_op, can_export_single_page_svg, create_node_op};
 use crate::rosoom::RosoomEditorState;
-use crate::shara2e7::presenter::{format_elapsed_timer, handle_present_key, PresentKeyAction};
+use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
     add_shape_on_slide, add_slide_after, delete_slide_if_allowed, move_slide_earlier,
     move_slide_later, nudge_shape, resize_shape_by, rotate_shape_by, toggle_slide_hidden,
@@ -18,8 +18,8 @@ use crate::shara2e7::Shara2e7EditorState;
 use leptos::ev;
 use leptos::prelude::*;
 use maktab_protocol::web::scene::{
-    DiagramNodeKind, PortRef, PresentState, SceneOp, ScenePort, SceneTarget, SlideLayout,
-    SlideShapeKind,
+    DiagramNodeKind, PortRef, PresentState, SceneFallbackReason, SceneOp, ScenePort, SceneTarget,
+    SlideLayout, SlideShapeKind,
 };
 use maktab_protocol::web::LocalFormat;
 
@@ -541,8 +541,10 @@ pub fn Shara2e7EditorView(
                                 Locale::En => "New text".to_owned(),
                             };
                             let op = deck.with_untracked(|d| {
+                                let sum = d.active_slide_summary()?;
                                 add_shape_on_slide(
-                                    d.active_slide_summary()?,
+                                    sum.id,
+                                    sum.shape_count as usize,
                                     SlideShapeKind::TextBox,
                                     default_text,
                                     loc == Locale::Ar,
@@ -556,7 +558,7 @@ pub fn Shara2e7EditorView(
                         disabled=move || !deck.with(|d| d.is_editing_mode() && d.selected_shape.is_some())
                         on:click=move |_| {
                             let op = deck.with_untracked(|d| {
-                                nudge_shape(d.active_slide_summary()?, d.selected_shape?, KEYBOARD_NUDGE_PX, 0.0).ok()
+                                nudge_shape(d.active_slide_detail()?, d.selected_shape?, KEYBOARD_NUDGE_PX, 0.0).ok()
                             });
                             if let Some(op) = op { on_op_nudge(op); }
                         }>
@@ -566,7 +568,7 @@ pub fn Shara2e7EditorView(
                         disabled=move || !deck.with(|d| d.is_editing_mode() && d.selected_shape.is_some())
                         on:click=move |_| {
                             let op = deck.with_untracked(|d| {
-                                resize_shape_by(d.active_slide_summary()?, d.selected_shape?, KEYBOARD_RESIZE_PX, KEYBOARD_RESIZE_PX).ok()
+                                resize_shape_by(d.active_slide_detail()?, d.selected_shape?, KEYBOARD_RESIZE_PX, KEYBOARD_RESIZE_PX).ok()
                             });
                             if let Some(op) = op { on_op_resize(op); }
                         }>
@@ -576,7 +578,7 @@ pub fn Shara2e7EditorView(
                         disabled=move || !deck.with(|d| d.is_editing_mode() && d.selected_shape.is_some())
                         on:click=move |_| {
                             let op = deck.with_untracked(|d| {
-                                rotate_shape_by(d.active_slide_summary()?, d.selected_shape?, KEYBOARD_ROTATE_DEG).ok()
+                                rotate_shape_by(d.active_slide_detail()?, d.selected_shape?, KEYBOARD_ROTATE_DEG).ok()
                             });
                             if let Some(op) = op { on_op_rotate(op); }
                         }>
@@ -696,7 +698,7 @@ pub fn Shara2e7EditorView(
                         <ul class="pdf-organizer-list" id="shara2e7ShapeList" role="list">
                             {move || {
                                 let sel_shape = deck.with(|d| d.selected_shape);
-                                let shapes = deck.with(|d| d.active_slide_summary().map(|s| s.shapes.clone()).unwrap_or_default());
+                                let shapes = deck.with(|d| d.active_slide_detail().map(|s| s.shapes.clone()).unwrap_or_default());
                                 shapes.into_iter().map(|sh| {
                                     let is_sel = sel_shape == Some(sh.id);
                                     let dir = if sh.rtl { "rtl" } else { "ltr" };
@@ -722,7 +724,7 @@ pub fn Shara2e7EditorView(
                                 dir="auto"
                                 autocomplete="off"
                                 spellcheck="false"
-                                disabled=move || !deck.with(|d| d.is_editing_mode() && d.selected_shape.is_some())
+                                disabled=move || !deck.with(|d| d.can_edit_slide_text() && d.selected_shape.is_some())
                                 aria-label=move || strings.get().shara2e7_shape_text_label
                                 placeholder=move || strings.get().shara2e7_shape_text_placeholder
                                 prop:value=move || deck.with(|d| d.shape_text_draft.clone())
@@ -744,10 +746,11 @@ pub fn Shara2e7EditorView(
                                 }
                             />
                             <button type="button" class="btn btn-primary btn-xs" id="shara2e7ShapeApply"
-                                disabled=move || !deck.with(|d| d.is_editing_mode() && d.selected_shape.is_some())
+                                disabled=move || !deck.with(|d| d.can_edit_slide_text() && d.selected_shape.is_some())
                                 on:click=move |_| {
                                     if shape_composing.get_untracked() { return; }
                                     let op = deck.with_untracked(|d| {
+                                        if !d.can_edit_slide_text() { return None; }
                                         let slide = d.active_slide?;
                                         let shape = d.selected_shape?;
                                         let text = d.shape_text_draft.clone();
@@ -773,7 +776,7 @@ pub fn Shara2e7EditorView(
                             class="scene-notes-textarea"
                             dir="auto"
                             rows="3"
-                            disabled=move || !deck.with(|d| d.is_editing_mode() && d.active_slide.is_some())
+                            disabled=move || !deck.with(Shara2e7EditorState::can_edit_slide_text)
                             placeholder=move || strings.get().presenter_notes_placeholder
                             prop:value=move || deck.with(|d| d.notes_draft.clone())
                             on:compositionstart=move |_| notes_composing.set(true)
@@ -788,10 +791,11 @@ pub fn Shara2e7EditorView(
                             }
                         />
                         <button type="button" class="btn btn-secondary btn-xs" id="shara2e7NotesApply"
-                            disabled=move || !deck.with(|d| d.is_editing_mode() && d.active_slide.is_some())
+                            disabled=move || !deck.with(Shara2e7EditorState::can_edit_slide_text)
                             on:click=move |_| {
                                 if notes_composing.get_untracked() { return; }
                                 let op = deck.with_untracked(|d| {
+                                    if !d.can_edit_slide_text() { return None; }
                                     Some(SceneOp::Notes {
                                         slide: d.active_slide?,
                                         text: d.notes_draft.clone(),
@@ -817,13 +821,14 @@ pub fn PresenterConsoleView(
     elapsed_ms: ReadSignal<u64>,
     on_action: LocalCb<PresentKeyAction>,
     on_resume_recovery: LocalVoidCb,
+    on_request_fullscreen: LocalVoidCb,
 ) -> impl IntoView {
     let emit_action = move |act: PresentKeyAction| on_action.with_value(|f| f(act));
-    let act_key = emit_action;
     let act_prev = emit_action;
     let act_next = emit_action;
     let act_pause = emit_action;
     let act_blank = emit_action;
+    let act_white = emit_action;
     let act_end = emit_action;
 
     view! {
@@ -836,17 +841,19 @@ pub fn PresenterConsoleView(
             data-present-state=move || deck.with(|d| d.presenter.state().as_str())
             data-present-slide=move || deck.with(|d| d.presenter.current_slide_id().map_or_else(String::new, |id| id.to_string()))
             data-present-blanked=move || deck.with(|d| d.presenter.is_blanked().to_string())
+            data-present-blank-mode=move || deck.with(|d| d.presenter.blank_mode().as_str())
             data-present-end-card=move || deck.with(|d| d.presenter.is_at_end_card().to_string())
-            on:keydown=move |ev: ev::KeyboardEvent| {
-                if let Some(action) = handle_present_key(&ev.key(), ev.is_composing()) {
-                    ev.prevent_default();
-                    act_key(action);
-                }
-            }
+            data-fallback-reason=move || deck.with(|d| d.presenter.fallback_reason().as_str())
         >
             <Show when=move || deck.with(|d| d.presenter.state() == PresentState::Recovering)>
                 <div class="pdf-banner pdf-banner-error" id="presenterRecoveringBanner" role="alert">
-                    <span>{move || strings.get().present_recovering_notice}</span>
+                    <span>{move || {
+                        if deck.with(|d| d.presenter.fallback_reason() == SceneFallbackReason::PopupClosed) {
+                            strings.get().present_popup_closed_notice
+                        } else {
+                            strings.get().present_recovering_notice
+                        }
+                    }}</span>
                     <button type="button" class="btn btn-primary btn-xs" id="presenterResumeBtn"
                         on:click=move |_| on_resume_recovery.with_value(|f| f())>
                         {move || strings.get().present_resume}
@@ -878,11 +885,23 @@ pub fn PresenterConsoleView(
                         </button>
                         <button type="button" class="btn btn-secondary btn-xs" id="presenterBlankBtn"
                             on:click=move |_| act_blank(PresentKeyAction::ToggleBlank)>
-                            {move || if deck.with(|d| d.presenter.is_blanked()) {
+                            {move || if deck.with(|d| d.presenter.blank_mode() == BlankMode::Black) {
                                 strings.get().present_unblank
                             } else {
                                 strings.get().present_blank
                             }}
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-xs" id="presenterWhiteBtn"
+                            on:click=move |_| act_white(PresentKeyAction::ToggleWhite)>
+                            {move || if deck.with(|d| d.presenter.blank_mode() == BlankMode::White) {
+                                strings.get().present_unblank
+                            } else {
+                                strings.get().present_white
+                            }}
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-xs" id="presenterFullscreenBtn"
+                            on:click=move |_| on_request_fullscreen.with_value(|f| f())>
+                            {move || strings.get().present_fullscreen}
                         </button>
                         <button type="button" class="btn btn-secondary btn-xs" id="presenterEndBtn"
                             on:click=move |_| act_end(PresentKeyAction::End)>
@@ -915,12 +934,7 @@ pub fn PresenterConsoleView(
                         <h3 class="pdf-organizer-title">{move || strings.get().presenter_notes}</h3>
                         <div class="presenter-notes-body" id="presenterNotes" dir="auto">
                             {move || deck.with(|d| {
-                                let cur = d.presenter.current_slide_id()?;
-                                d.summary.as_ref()?
-                                    .slides
-                                    .iter()
-                                    .find(|s| s.id == cur)
-                                    .map(|s| s.notes.clone())
+                                d.active_slide_detail().map(|detail| detail.notes.clone())
                             }).unwrap_or_default()}
                         </div>
                     </div>
@@ -938,12 +952,13 @@ pub fn InlineAudienceView(
     strings: Memo<LocaleStrings>,
     on_action: LocalCb<PresentKeyAction>,
     on_resume_recovery: LocalVoidCb,
+    on_request_fullscreen: LocalVoidCb,
 ) -> impl IntoView {
     let emit_action = move |act: PresentKeyAction| on_action.with_value(|f| f(act));
-    let act_key = emit_action;
     let act_prev = emit_action;
     let act_next = emit_action;
     let act_blank = emit_action;
+    let act_white = emit_action;
     let act_end = emit_action;
 
     view! {
@@ -956,13 +971,8 @@ pub fn InlineAudienceView(
             data-present-state=move || deck.with(|d| d.presenter.state().as_str())
             data-present-slide=move || deck.with(|d| d.presenter.current_slide_id().map_or_else(String::new, |id| id.to_string()))
             data-present-blanked=move || deck.with(|d| d.presenter.is_blanked().to_string())
+            data-present-blank-mode=move || deck.with(|d| d.presenter.blank_mode().as_str())
             data-fallback-reason=move || deck.with(|d| d.presenter.fallback_reason().as_str())
-            on:keydown=move |ev: ev::KeyboardEvent| {
-                if let Some(action) = handle_present_key(&ev.key(), ev.is_composing()) {
-                    ev.prevent_default();
-                    act_key(action);
-                }
-            }
         >
             <div class="pdf-banner" id="inlineAudienceNotice" role="status">
                 <span>{move || strings.get().present_inline_fallback_notice}</span>
@@ -976,16 +986,27 @@ pub fn InlineAudienceView(
                     </button>
                 </div>
             </Show>
-            <div class="audience-stage inline-audience-stage" dir="ltr">
+            <div
+                class="audience-stage inline-audience-stage"
+                class:audience-white=move || deck.with(|d| d.presenter.blank_mode() == BlankMode::White)
+                dir="ltr"
+            >
                 <canvas
                     class="audience-canvas"
                     id="inlineAudienceCanvas"
                     hidden=move || deck.with(|d| d.presenter.is_blanked() || d.presenter.is_at_end_card())
                 ></canvas>
                 <Show when=move || deck.with(|d| d.presenter.is_blanked() || d.presenter.is_at_end_card())>
-                    <div class="audience-overlay" id="inlineAudienceBlankOverlay" role="status">
+                    <div
+                        class="audience-overlay"
+                        class:audience-overlay-white=move || deck.with(|d| d.presenter.blank_mode() == BlankMode::White)
+                        id="inlineAudienceBlankOverlay"
+                        role="status"
+                    >
                         {move || if deck.with(|d| d.presenter.is_at_end_card()) {
                             strings.get().present_end_of_show
+                        } else if deck.with(|d| d.presenter.blank_mode() == BlankMode::White) {
+                            String::new()
                         } else {
                             strings.get().audience_blanked
                         }}
@@ -1003,11 +1024,23 @@ pub fn InlineAudienceView(
                 </button>
                 <button type="button" class="btn btn-secondary btn-xs" id="inlineAudienceBlankBtn"
                     on:click=move |_| act_blank(PresentKeyAction::ToggleBlank)>
-                    {move || if deck.with(|d| d.presenter.is_blanked()) {
+                    {move || if deck.with(|d| d.presenter.blank_mode() == BlankMode::Black) {
                         strings.get().present_unblank
                     } else {
                         strings.get().present_blank
                     }}
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs" id="inlineAudienceWhiteBtn"
+                    on:click=move |_| act_white(PresentKeyAction::ToggleWhite)>
+                    {move || if deck.with(|d| d.presenter.blank_mode() == BlankMode::White) {
+                        strings.get().present_unblank
+                    } else {
+                        strings.get().present_white
+                    }}
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs" id="inlineAudienceFullscreenBtn"
+                    on:click=move |_| on_request_fullscreen.with_value(|f| f())>
+                    {move || strings.get().present_fullscreen}
                 </button>
                 <button type="button" class="btn btn-secondary btn-xs" id="inlineAudienceEndBtn"
                     on:click=move |_| act_end(PresentKeyAction::End)>

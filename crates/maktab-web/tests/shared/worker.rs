@@ -210,6 +210,8 @@ impl Rig {
                 | HostAction::PdfTileDiscarded
                 | HostAction::SceneDiagram(_)
                 | HostAction::SceneDeck(_)
+                | HostAction::SceneSlideDetail(_)
+                | HostAction::SceneSlideDetailFailed(_)
                 | HostAction::SceneHit(_)
                 | HostAction::DrawSlideFrame { .. } => {}
             }

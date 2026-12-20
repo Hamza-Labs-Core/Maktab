@@ -184,8 +184,62 @@ for (const engine of [chromium, firefox, webkit]) {
     // Add a third node, select it, nudge, resize, rotate, and compose Arabic/mixed label.
     await page.locator("#rosoomAddRect").click();
     await page.locator('#rosoomEditor[data-rosoom-nodes="3"]').waitFor();
-    await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(2).locator("button").click();
+    await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(0).locator("button").click();
+    await page.locator("#rosoomSelectionOverlay").waitFor();
 
+    // P2.6: Pointer resize handle drag on Rosoom canvas.
+    const wBeforeResize = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-w"));
+    const resizeBox = await page.locator("#rosoomResizeHandle").boundingBox();
+    assert.ok(resizeBox, "expected Rosoom resize handle");
+    await page.mouse.move(resizeBox.x + resizeBox.width / 2, resizeBox.y + resizeBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(resizeBox.x + resizeBox.width / 2 + 40, resizeBox.y + resizeBox.height / 2 + 30, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-w")) > prev,
+      wBeforeResize,
+    );
+
+    // P2.6: Pointer rotate handle drag on Rosoom canvas.
+    const angleBefore = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-angle"));
+    const rotBox = await page.locator("#rosoomRotateHandle").boundingBox();
+    assert.ok(rotBox, "expected Rosoom rotate handle");
+    await page.mouse.move(rotBox.x + rotBox.width / 2, rotBox.y + rotBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rotBox.x + rotBox.width / 2 + 60, rotBox.y + rotBox.height / 2 + 60, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-angle")) !== prev,
+      angleBefore,
+    );
+
+    // P2.6: Arrow-key nudge and Shift+Arrow larger-step nudge on #pdfViewport.
+    const xBeforeNudge = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-x"));
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-x")) >= prev + 10,
+      xBeforeNudge,
+    );
+    const xAfterSmallNudge = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-x"));
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.waitForFunction(
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-x")) >= prev + 35,
+      xAfterSmallNudge,
+    );
+
+    // P2.6: Port-to-port connector drag from node 1 East port onto node 2.
+    const canvasBox = await page.locator("#engineCanvas").boundingBox();
+    const portBox = await page.locator("#rosoomPortEast").boundingBox();
+    assert.ok(canvasBox && portBox, "expected Rosoom canvas and East port handle");
+    await page.mouse.move(portBox.x + portBox.width / 2, portBox.y + portBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(canvasBox.x + 460, canvasBox.y + 155, { steps: 5 });
+    await page.mouse.up();
+    await page.locator('#rosoomEditor[data-rosoom-edges="2"]').waitFor();
+
+    // Select node 3 and compose Arabic/mixed label + keyboard-accessible controls.
+    await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(2).locator("button").click();
     await page.locator("#rosoomNudgeRight").click();
     await page.locator("#rosoomResizeLarger").click();
     await page.locator("#rosoomRotate15").click();
@@ -202,12 +256,12 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#rosoomRedo").click();
     await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
 
-    // Connect node 2 -> node 3 via port button.
+    // Connect node 2 -> node 3 via keyboard-accessible port button too.
     await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(1).locator("button").click();
     await page.locator("#rosoomConnectBtn").click();
     await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(2).locator("button").click();
     await page.locator("#rosoomConnectBtn").click();
-    await page.locator('#rosoomEditor[data-rosoom-edges="2"]').waitFor();
+    await page.locator('#rosoomEditor[data-rosoom-edges="3"]').waitFor();
 
     // Save .drawio copy and single-page .svg export.
     const [drawioDl] = await Promise.all([
@@ -232,7 +286,7 @@ for (const engine of [chromium, firefox, webkit]) {
       mimeType: "application/vnd.jgraph.mxfile",
       buffer: savedDrawio,
     });
-    await page.locator('#rosoomEditor[data-rosoom-nodes="3"][data-rosoom-edges="2"]').waitFor();
+    await page.locator('#rosoomEditor[data-rosoom-nodes="3"][data-rosoom-edges="3"]').waitFor();
     await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
     await closeDoc(page);
 

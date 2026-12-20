@@ -1,13 +1,21 @@
 //! Sans-I/O Shara2e7 presenter mode state machine (`S01-06`).
 //!
-//! Manages visible slide sequences (skipping hidden slides and rejecting empty
-//! sequences), monotonic elapsed timing with pause/resume, keyboard and clicker
-//! bindings outside IME, popup/fullscreen inline audience-only fallback, and
-//! worker-crash recovery that blanks the audience and requires explicit Resume.
+//! Matches PowerPoint presenter behaviour:
+//! - Visible slide sequence skipping hidden slides, rejecting empty sequences.
+//! - Monotonic elapsed timing with pause/resume.
+//! - Document-level keyboard and presentation clicker bindings outside IME:
+//!   `Space`/`PageDown`/`ArrowRight`/`ArrowDown`/`N` (next),
+//!   `Backspace`/`PageUp`/`ArrowLeft`/`ArrowUp`/`P` (previous),
+//!   `Home`/`End` (first/last slide), digits + `Enter` (jump to 1-based slide),
+//!   `B`/`.` (black screen), `W`/`,` (white screen), `K` (pause timer), `Escape` (end).
+//! - Popup/fullscreen inline audience-only fallback with private DOM removed.
+//! - Distinct `PopupClosed` vs `WorkerTrap` recovery requiring explicit Resume.
 
 use crate::locale::{format_localized_count, Locale};
 use crate::shara2e7::slides::visible_slide_sequence;
-use maktab_protocol::web::scene::{AudienceEvent, DeckSummary, PresentState, SceneFallbackReason};
+use maktab_protocol::web::scene::{
+    AudienceEvent, AudienceNavIntent, DeckSummary, PresentState, SceneFallbackReason,
+};
 use maktab_protocol::web::{WebEngine, WebErrorCode};
 
 /// Snapshot of presenter state matching the S01-06 specification.
@@ -19,14 +27,113 @@ pub struct Presenter {
     pub rev: u32,
 }
 
+/// Active audience blanking screen mode (PowerPoint `B` black / `W` white).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BlankMode {
+    #[default]
+    None,
+    Black,
+    White,
+}
+
+impl BlankMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Black => "black",
+            Self::White => "white",
+        }
+    }
+}
+
 /// Action triggered by a keyboard or presentation clicker event outside IME.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PresentKeyAction {
     Next,
     Prev,
+    First,
+    Last,
+    /// Jump to 1-based visible slide number (`number` + `Enter`).
+    Jump(u32),
     ToggleBlank,
+    ToggleWhite,
     TogglePause,
     End,
+}
+
+impl PresentKeyAction {
+    pub const fn from_nav_intent(intent: AudienceNavIntent) -> Self {
+        match intent {
+            AudienceNavIntent::Next => Self::Next,
+            AudienceNavIntent::Prev => Self::Prev,
+            AudienceNavIntent::First => Self::First,
+            AudienceNavIntent::Last => Self::Last,
+            AudienceNavIntent::Jump(n) => Self::Jump(n),
+            AudienceNavIntent::ToggleBlack => Self::ToggleBlank,
+            AudienceNavIntent::ToggleWhite => Self::ToggleWhite,
+            AudienceNavIntent::End => Self::End,
+        }
+    }
+
+    pub const fn to_nav_intent(self) -> Option<AudienceNavIntent> {
+        match self {
+            Self::Next => Some(AudienceNavIntent::Next),
+            Self::Prev => Some(AudienceNavIntent::Prev),
+            Self::First => Some(AudienceNavIntent::First),
+            Self::Last => Some(AudienceNavIntent::Last),
+            Self::Jump(n) => Some(AudienceNavIntent::Jump(n)),
+            Self::ToggleBlank => Some(AudienceNavIntent::ToggleBlack),
+            Self::ToggleWhite => Some(AudienceNavIntent::ToggleWhite),
+            Self::End => Some(AudienceNavIntent::End),
+            Self::TogglePause => None,
+        }
+    }
+}
+
+/// Stateful keyboard decoder supporting PowerPoint `number + Enter` slide jumps alongside
+/// single-key clicker/presenter shortcuts outside IME composition.
+#[derive(Clone, Debug, Default)]
+pub struct PresentKeyDecoder {
+    digits: String,
+}
+
+impl PresentKeyDecoder {
+    pub fn clear(&mut self) {
+        self.digits.clear();
+    }
+
+    pub fn pending_digits(&self) -> &str {
+        &self.digits
+    }
+
+    /// Process one `KeyboardEvent.key` value. Returns `Some(action)` when a shortcut fires.
+    pub fn on_key(&mut self, key: &str, is_composing: bool) -> Option<PresentKeyAction> {
+        if is_composing {
+            return None;
+        }
+        if key.len() == 1 {
+            let ch = key.chars().next()?;
+            if ch.is_ascii_digit() {
+                if self.digits.len() < 4 {
+                    self.digits.push(ch);
+                }
+                return None;
+            }
+        }
+        if key == "Enter" {
+            if !self.digits.is_empty() {
+                let parsed = self.digits.parse::<u32>().ok();
+                self.digits.clear();
+                if let Some(n) = parsed.filter(|&n| n > 0) {
+                    return Some(PresentKeyAction::Jump(n));
+                }
+                return None;
+            }
+            return Some(PresentKeyAction::Next);
+        }
+        self.digits.clear();
+        handle_present_key(key, false)
+    }
 }
 
 /// Presenter session controller owned strictly by the presenter window.
@@ -38,10 +145,11 @@ pub struct PresenterController {
     rev: u32,
     elapsed_ms: u64,
     timer_anchor_ms: Option<u64>,
-    blanked: bool,
+    blank_mode: BlankMode,
     inline_fallback: bool,
     fallback_reason: SceneFallbackReason,
     at_end_card: bool,
+    pub key_decoder: PresentKeyDecoder,
 }
 
 impl PresenterController {
@@ -90,8 +198,12 @@ impl PresenterController {
         self.at_end_card
     }
 
+    pub fn blank_mode(&self) -> BlankMode {
+        self.blank_mode
+    }
+
     pub fn is_blanked(&self) -> bool {
-        self.blanked
+        self.blank_mode != BlankMode::None
     }
 
     pub fn is_inline_fallback(&self) -> bool {
@@ -129,6 +241,8 @@ impl PresenterController {
     /// Start presentation from a user gesture at a committed revision.
     ///
     /// Resolves visible slides (skipping hidden slides) and refuses an empty visible sequence.
+    /// Remains in [`PresentState::Starting`] until either the audience handshake completes
+    /// (`mark_live`) or inline fallback is entered (`enter_inline_fallback`).
     pub fn start(
         &mut self,
         summary: &DeckSummary,
@@ -153,19 +267,25 @@ impl PresenterController {
         self.rev = summary.rev;
         self.elapsed_ms = 0;
         self.timer_anchor_ms = Some(now_ms);
-        self.blanked = false;
+        self.blank_mode = BlankMode::None;
         self.inline_fallback = false;
         self.fallback_reason = SceneFallbackReason::None;
         self.at_end_card = false;
+        self.key_decoder.clear();
         self.state = PresentState::Starting;
         self.emit_telemetry("present_start", SceneFallbackReason::None, "ok");
         Ok(self.sequence[self.position])
     }
 
-    /// Mark presentation live once either the dedicated audience channel or inline view is ready.
+    /// Mark presentation live ONLY after the audience handshake completes or resuming from pause.
     pub fn mark_live(&mut self, now_ms: u64) {
-        if matches!(self.state, PresentState::Starting | PresentState::Paused) {
+        if matches!(
+            self.state,
+            PresentState::Starting | PresentState::Paused | PresentState::Recovering
+        ) {
             self.state = PresentState::Live;
+            self.blank_mode = BlankMode::None;
+            self.fallback_reason = SceneFallbackReason::None;
             self.timer_anchor_ms = Some(now_ms);
             self.emit_telemetry("present_resume", self.fallback_reason, "ok");
         }
@@ -175,7 +295,11 @@ impl PresenterController {
     pub fn enter_inline_fallback(&mut self, reason: SceneFallbackReason, now_ms: u64) {
         self.inline_fallback = true;
         self.fallback_reason = reason;
-        if self.state == PresentState::Starting {
+        self.blank_mode = BlankMode::None;
+        if matches!(
+            self.state,
+            PresentState::Starting | PresentState::Recovering | PresentState::Paused
+        ) {
             self.state = PresentState::Live;
             self.timer_anchor_ms = Some(now_ms);
         }
@@ -184,18 +308,21 @@ impl PresenterController {
 
     /// Advance to the next visible slide. Past the last slide enters the end-of-show blank card.
     pub fn next_slide(&mut self) -> Option<u64> {
-        if !matches!(self.state, PresentState::Live | PresentState::Paused) {
+        if !matches!(
+            self.state,
+            PresentState::Live | PresentState::Paused | PresentState::Starting
+        ) {
             return None;
         }
         if self.position + 1 < self.sequence.len() {
             self.position += 1;
             self.at_end_card = false;
-            self.blanked = false;
+            self.blank_mode = BlankMode::None;
             self.emit_telemetry("present_next", SceneFallbackReason::None, "ok");
             self.current_slide_id()
         } else {
             self.at_end_card = true;
-            self.blanked = true;
+            self.blank_mode = BlankMode::Black;
             self.emit_telemetry("present_next", SceneFallbackReason::None, "ok");
             None
         }
@@ -203,23 +330,76 @@ impl PresenterController {
 
     /// Go back to the previous visible slide (or leave the end card back to the last slide).
     pub fn prev_slide(&mut self) -> Option<u64> {
-        if !matches!(self.state, PresentState::Live | PresentState::Paused) {
+        if !matches!(
+            self.state,
+            PresentState::Live | PresentState::Paused | PresentState::Starting
+        ) {
             return None;
         }
         if self.at_end_card {
             self.at_end_card = false;
-            self.blanked = false;
+            self.blank_mode = BlankMode::None;
             self.emit_telemetry("present_prev", SceneFallbackReason::None, "ok");
             return self.current_slide_id();
         }
         if self.position > 0 {
             self.position -= 1;
-            self.blanked = false;
+            self.blank_mode = BlankMode::None;
             self.emit_telemetry("present_prev", SceneFallbackReason::None, "ok");
             self.current_slide_id()
         } else {
             None
         }
+    }
+
+    /// Jump to the first visible slide (`Home`).
+    pub fn first_slide(&mut self) -> Option<u64> {
+        if !matches!(
+            self.state,
+            PresentState::Live | PresentState::Paused | PresentState::Starting
+        ) || self.sequence.is_empty()
+        {
+            return None;
+        }
+        self.position = 0;
+        self.at_end_card = false;
+        self.blank_mode = BlankMode::None;
+        self.emit_telemetry("present_prev", SceneFallbackReason::None, "ok");
+        self.current_slide_id()
+    }
+
+    /// Jump to the last visible slide (`End`).
+    pub fn last_slide(&mut self) -> Option<u64> {
+        if !matches!(
+            self.state,
+            PresentState::Live | PresentState::Paused | PresentState::Starting
+        ) || self.sequence.is_empty()
+        {
+            return None;
+        }
+        self.position = self.sequence.len() - 1;
+        self.at_end_card = false;
+        self.blank_mode = BlankMode::None;
+        self.emit_telemetry("present_next", SceneFallbackReason::None, "ok");
+        self.current_slide_id()
+    }
+
+    /// Jump to a 1-based visible slide number (`number + Enter`, clamped to valid sequence bounds).
+    pub fn jump_to_slide_number(&mut self, one_based: u32) -> Option<u64> {
+        if !matches!(
+            self.state,
+            PresentState::Live | PresentState::Paused | PresentState::Starting
+        ) || self.sequence.is_empty()
+            || one_based == 0
+        {
+            return None;
+        }
+        let target_idx = ((one_based - 1) as usize).min(self.sequence.len() - 1);
+        self.position = target_idx;
+        self.at_end_card = false;
+        self.blank_mode = BlankMode::None;
+        self.emit_telemetry("present_next", SceneFallbackReason::None, "ok");
+        self.current_slide_id()
     }
 
     pub fn pause(&mut self, now_ms: u64) {
@@ -247,24 +427,54 @@ impl PresenterController {
         }
     }
 
-    pub fn toggle_blank(&mut self) -> AudienceEvent {
-        self.blanked = !self.blanked;
+    /// Toggle black screen (`B` / `.`). Returns `Some(AudienceEvent::Blank)` when entering black,
+    /// or `None` when returning to the active slide.
+    pub fn toggle_blank(&mut self) -> Option<AudienceEvent> {
+        self.blank_mode = if self.blank_mode == BlankMode::Black {
+            BlankMode::None
+        } else {
+            BlankMode::Black
+        };
         self.emit_telemetry("present_blank", SceneFallbackReason::None, "ok");
-        AudienceEvent::Blank
+        (self.blank_mode == BlankMode::Black).then_some(AudienceEvent::Blank)
     }
 
-    /// Freeze/blank the audience and pause timing on worker trap or audience disconnect.
-    /// Never automatically resumes presentation.
+    /// Toggle white screen (`W` / `,`). Returns `Some(AudienceEvent::White)` when entering white,
+    /// or `None` when returning to the active slide.
+    pub fn toggle_white(&mut self) -> Option<AudienceEvent> {
+        self.blank_mode = if self.blank_mode == BlankMode::White {
+            BlankMode::None
+        } else {
+            BlankMode::White
+        };
+        self.emit_telemetry("present_blank", SceneFallbackReason::None, "ok");
+        (self.blank_mode == BlankMode::White).then_some(AudienceEvent::White)
+    }
+
+    /// Freeze/blank the audience and pause timing on worker trap. Never automatically resumes.
     pub fn on_worker_fault(&mut self, now_ms: u64) -> AudienceEvent {
         if self.is_presenting() {
             self.elapsed_ms = self.elapsed_ms(now_ms);
             self.timer_anchor_ms = None;
-            self.blanked = true;
+            self.blank_mode = BlankMode::Black;
             self.state = PresentState::Recovering;
             self.fallback_reason = SceneFallbackReason::WorkerTrap;
             self.emit_telemetry("present_recover", SceneFallbackReason::WorkerTrap, "ok");
         }
         AudienceEvent::Blank
+    }
+
+    /// Pause timing and record `PopupClosed` (distinct from `WorkerTrap`) when the user closes
+    /// the dedicated `/#audience` popup window. Never automatically reopens.
+    pub fn on_popup_closed(&mut self, now_ms: u64) {
+        if self.is_presenting() && !self.inline_fallback {
+            self.elapsed_ms = self.elapsed_ms(now_ms);
+            self.timer_anchor_ms = None;
+            self.blank_mode = BlankMode::Black;
+            self.state = PresentState::Recovering;
+            self.fallback_reason = SceneFallbackReason::PopupClosed;
+            self.emit_telemetry("present_recover", SceneFallbackReason::PopupClosed, "ok");
+        }
     }
 
     /// Explicit user-triggered Resume after worker recovery and revision verification.
@@ -288,7 +498,7 @@ impl PresenterController {
         self.position = prev_slide
             .and_then(|id| self.sequence.iter().position(|&v| v == id))
             .unwrap_or(0);
-        self.blanked = false;
+        self.blank_mode = BlankMode::None;
         self.at_end_card = false;
         self.timer_anchor_ms = Some(now_ms);
         self.state = PresentState::Live;
@@ -301,9 +511,11 @@ impl PresenterController {
     pub fn end(&mut self, now_ms: u64) -> AudienceEvent {
         self.elapsed_ms = self.elapsed_ms(now_ms);
         self.timer_anchor_ms = None;
-        self.blanked = false;
+        self.blank_mode = BlankMode::None;
         self.inline_fallback = false;
+        self.fallback_reason = SceneFallbackReason::None;
         self.at_end_card = false;
+        self.key_decoder.clear();
         self.state = PresentState::Ended;
         self.emit_telemetry("present_end", SceneFallbackReason::None, "ok");
         self.state = PresentState::Editing;
@@ -323,7 +535,7 @@ impl PresenterController {
     }
 }
 
-/// Map presenter keyboard and clicker keys outside IME composition.
+/// Map stateless presenter keyboard and clicker keys outside IME composition.
 pub fn handle_present_key(key: &str, is_composing: bool) -> Option<PresentKeyAction> {
     if is_composing {
         return None;
@@ -335,7 +547,10 @@ pub fn handle_present_key(key: &str, is_composing: bool) -> Option<PresentKeyAct
         "PageUp" | "ArrowLeft" | "ArrowUp" | "Backspace" | "p" | "P" => {
             Some(PresentKeyAction::Prev)
         }
+        "Home" => Some(PresentKeyAction::First),
+        "End" => Some(PresentKeyAction::Last),
         "b" | "B" | "." => Some(PresentKeyAction::ToggleBlank),
+        "w" | "W" | "," => Some(PresentKeyAction::ToggleWhite),
         "k" | "K" => Some(PresentKeyAction::TogglePause),
         "Escape" => Some(PresentKeyAction::End),
         _ => None,

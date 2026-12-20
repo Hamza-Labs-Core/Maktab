@@ -29,7 +29,7 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
 use maktab_protocol::web::scene::{
-    DeckSummary, DiagramSummary, ScenePoint, SceneReply, SceneRequest, SceneTarget,
+    DeckSummary, DiagramSummary, ScenePoint, SceneReply, SceneRequest, SceneTarget, SlideDetail,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
@@ -209,8 +209,12 @@ pub enum HostAction {
     PdfTileDiscarded,
     /// Rosoom diagram summary (pages, nodes, live connector points, partial/simplified flags).
     SceneDiagram(DiagramSummary),
-    /// Shara2e7 deck summary (slides, shapes, notes, flattened/truncated flags).
+    /// Shara2e7 deck summary (lightweight per-slide metadata, flattened/truncated flags).
     SceneDeck(DeckSummary),
+    /// Per-slide full payload (untruncated notes and shapes up to 64 KiB each).
+    SceneSlideDetail(SlideDetail),
+    /// Per-slide detail request failed (e.g., `Limit` without crashing or clipping).
+    SceneSlideDetailFailed(WebErrorCode),
     /// Scene hit-test target.
     SceneHit(Option<SceneTarget>),
     /// Rendered Shara2e7 slide or thumbnail frame (bounded within the shared 32 MiB lease cache).
@@ -239,6 +243,7 @@ enum Pending {
     PdfSearch,
     PdfTile { req: PdfTileRequest, retries: u8 },
     SceneInspect,
+    SceneSlideDetail(u64),
     SceneHit,
     SceneRenderSlide { slide: u64, thumbnail: bool },
 }
@@ -1301,6 +1306,20 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Fetch full untruncated notes and shapes for one Shara2e7 slide.
+    pub fn scene_slide_detail(&mut self, slide: u64) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Shara2e7 {
+            let _ = self.send(
+                &mut out,
+                Request::Scene(SceneRequest::SlideDetail { slide }),
+                None,
+                Some((Pending::SceneSlideDetail(slide), EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
     /// Run a rotation-aware hit-test inside the active Rosoom or Shara2e7 worker.
     pub fn scene_hit_test(&mut self, page_or_slide: u64, point: ScenePoint) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -1582,6 +1601,12 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneDeck(summary));
             }
             (Pending::SceneInspect, Reply::Failed { .. }) => {}
+            (Pending::SceneSlideDetail(_), Reply::Scene(SceneReply::SlideDetail(detail))) => {
+                out.push(HostAction::SceneSlideDetail(detail));
+            }
+            (Pending::SceneSlideDetail(_), Reply::Failed { code, .. }) => {
+                out.push(HostAction::SceneSlideDetailFailed(code));
+            }
             (Pending::SceneHit, Reply::Scene(SceneReply::Hit(target))) => {
                 out.push(HostAction::SceneHit(target));
             }

@@ -3,10 +3,13 @@
 //! Enforces:
 //! - Fixed `/#audience` fragment with zero document identifiers in URLs.
 //! - Exact origin, exact window source, and one-use cryptographic nonce verification
-//!   before transferring the dedicated `MessageChannel` port.
+//!   before transferring the dedicated `MessageChannel` port (both on initial connect
+//!   and on popup reload reconnect).
+//! - Nonce-bound port transfer so an attacker cannot inject an unverified port.
 //! - Strict [`AudienceEvent`] decoding so no speaker notes, source bytes, exception text,
 //!   URLs, or edit capabilities can ever cross into the audience window.
 
+use crate::shara2e7::presenter::BlankMode;
 use maktab_protocol::web::frame::FrameMeta;
 use maktab_protocol::web::scene::{AudienceEvent, SceneFallbackReason};
 use maktab_protocol::web::{WebEngine, WebErrorCode};
@@ -86,6 +89,7 @@ impl AudienceHandshake {
 pub struct AudienceReceiver {
     pub connected: bool,
     pub blanked: bool,
+    pub blank_mode: BlankMode,
     pub ended: bool,
     pub last_frame: Option<FrameMeta>,
     pub frames_received: u64,
@@ -107,22 +111,35 @@ impl AudienceReceiver {
         match event {
             AudienceEvent::Frame(meta) => {
                 self.blanked = false;
+                self.blank_mode = BlankMode::None;
                 self.ended = false;
                 self.last_frame = Some(meta);
                 self.frames_received = self.frames_received.saturating_add(1);
             }
             AudienceEvent::Blank => {
                 self.blanked = true;
+                self.blank_mode = BlankMode::Black;
+                self.last_frame = None;
+            }
+            AudienceEvent::White => {
+                self.blanked = true;
+                self.blank_mode = BlankMode::White;
                 self.last_frame = None;
             }
             AudienceEvent::End => {
                 self.connected = false;
                 self.blanked = true;
+                self.blank_mode = BlankMode::Black;
                 self.ended = true;
                 self.last_frame = None;
             }
         }
     }
+}
+
+/// Verify an audience-side port-transfer message nonce matches the expected pending nonce.
+pub fn verify_port_nonce(expected: &str, received: &str) -> bool {
+    expected.len() == 32 && constant_time_eq(expected.as_bytes(), received.as_bytes())
 }
 
 /// Return true if `hash` is the exact fixed `/#audience` fragment.

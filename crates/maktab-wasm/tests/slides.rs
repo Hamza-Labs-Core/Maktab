@@ -93,6 +93,16 @@ impl Shara2e7Harness {
             other => panic!("expected DeckSummary, got {other:?}"),
         }
     }
+
+    fn slide_detail(&mut self, slide: u64) -> maktab_protocol::web::scene::SlideDetail {
+        match self
+            .send(Request::Scene(SceneRequest::SlideDetail { slide }), None)
+            .0
+        {
+            Reply::Scene(SceneReply::SlideDetail(detail)) => detail,
+            other => panic!("expected SlideDetail, got {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -107,7 +117,7 @@ fn deck_author_reorder_hide_notes_reconcile_render_save_and_reopen() {
     assert!(initial.editing);
     assert_eq!(initial.slides.len(), 1);
     let s1 = initial.slides[0].id;
-    let title_shape = initial.slides[0].shapes[0].id;
+    let title_shape = h.slide_detail(s1).shapes[0].id;
 
     // Add a second and third slide; hide slide 2; reorder slide 3 before slide 2.
     assert!(matches!(
@@ -177,11 +187,11 @@ fn deck_author_reorder_hide_notes_reconcile_render_save_and_reopen() {
         ),
         Reply::Applied { .. }
     ));
-    assert_eq!(h.inspect().slides[0].shapes[0].text, mixed_title);
+    assert_eq!(h.slide_detail(s1).shapes[0].text, mixed_title);
     assert!(matches!(h.apply(6, SceneOp::Undo), Reply::Applied { .. }));
-    assert_ne!(h.inspect().slides[0].shapes[0].text, mixed_title);
+    assert_ne!(h.slide_detail(s1).shapes[0].text, mixed_title);
     assert!(matches!(h.apply(7, SceneOp::Redo), Reply::Applied { .. }));
-    assert_eq!(h.inspect().slides[0].shapes[0].text, mixed_title);
+    assert_eq!(h.slide_detail(s1).shapes[0].text, mixed_title);
 
     // Add a shape on s3 and move it.
     assert!(matches!(
@@ -197,7 +207,7 @@ fn deck_author_reorder_hide_notes_reconcile_render_save_and_reopen() {
         ),
         Reply::Applied { .. }
     ));
-    let s3_shape = h.inspect().slides[1].shapes.last().unwrap().id;
+    let s3_shape = h.slide_detail(s3).shapes.last().unwrap().id;
     assert!(matches!(
         h.apply(
             9,
@@ -308,7 +318,8 @@ fn deck_author_reorder_hide_notes_reconcile_render_save_and_reopen() {
         "PPTX must open in view mode until editing is requested"
     );
     assert_eq!(viewed.slides.len(), 3);
-    assert_eq!(viewed.slides[0].notes, secret_note);
+    assert!(viewed.slides[0].has_notes);
+    assert_eq!(h2.slide_detail(viewed.slides[0].id).notes, secret_note);
     assert!(viewed.slides[2].hidden);
 
     // Unchanged export preserves exact original bytes.
@@ -343,7 +354,7 @@ fn deck_author_reorder_hide_notes_reconcile_render_save_and_reopen() {
     assert!(editable.editing);
     assert!(!editable.flattened);
     assert_eq!(editable.slides.len(), 3);
-    assert_eq!(editable.slides[0].notes, secret_note);
+    assert_eq!(h2.slide_detail(editable.slides[0].id).notes, secret_note);
     let del_slide = editable.slides[2].id;
     assert!(matches!(
         h2.apply(3, SceneOp::DeleteSlide { slide: del_slide }),
@@ -417,8 +428,9 @@ fn notes_and_flattened_pptx_fixtures_verify_hidden_notes_and_flattening() {
     assert!(!view_sum.editing, "PPTX opens in View mode first");
     assert_eq!(view_sum.slides.len(), 3);
     assert!(view_sum.slides[1].hidden, "slide 2 must be hidden");
+    assert!(view_sum.slides[0].has_notes);
     assert!(
-        view_sum.slides[0]
+        h.slide_detail(view_sum.slides[0].id)
             .notes
             .contains("MAKTAB_PRIVATE_NOTE_SENTINEL_S0106"),
         "private note sentinel must survive open"
@@ -460,4 +472,167 @@ fn notes_and_flattened_pptx_fixtures_verify_hidden_notes_and_flattening() {
         flat_sum.flattened,
         "flattened.pptx with gradient fill must set flattened=true"
     );
+}
+
+#[test]
+fn large_deck_over_256k_notes_and_64k_single_slide_do_not_overflow_or_clip() {
+    // P1: 30 slides x 9 KiB notes = 270 KiB (> 256 KiB header cap).
+    let mut h = Shara2e7Harness::ready();
+    assert!(matches!(
+        h.send(Request::New { rtl: false }, None).0,
+        Reply::Opened(_)
+    ));
+    let mut op_id = 1u8;
+    let first_id = h.inspect().slides[0].id;
+    let note_9k = "N".repeat(9 * 1024);
+    assert!(matches!(
+        h.apply(
+            op_id,
+            SceneOp::Notes {
+                slide: first_id,
+                text: note_9k.clone(),
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+    for i in 1..30u32 {
+        op_id = op_id.wrapping_add(1);
+        assert!(matches!(
+            h.apply(
+                op_id,
+                SceneOp::AddSlide {
+                    after_slide: None,
+                    layout: SlideLayout::Blank,
+                    rtl: false,
+                }
+            ),
+            Reply::Applied { .. }
+        ));
+        let sum = h.inspect();
+        let sid = sum.slides.last().unwrap().id;
+        op_id = op_id.wrapping_add(1);
+        assert!(matches!(
+            h.apply(
+                op_id,
+                SceneOp::Notes {
+                    slide: sid,
+                    text: format!("S{i:02}-{note_9k}"),
+                }
+            ),
+            Reply::Applied { .. }
+        ));
+    }
+    let big_sum = h.inspect();
+    assert_eq!(big_sum.slides.len(), 30);
+
+    // Export the 30-slide x 9 KiB deck and reopen in View mode AND Edit mode.
+    let (exp_reply, exp_payload) = h.send(Request::Export(LocalFormat::Pptx), None);
+    assert!(matches!(exp_reply, Reply::Bytes { len } if len > 0));
+    let Payload::Bytes(pptx_bytes) = exp_payload else {
+        panic!("expected pptx bytes");
+    };
+
+    let mut h_view = Shara2e7Harness::ready();
+    assert!(matches!(
+        h_view
+            .send(
+                Request::Open {
+                    format: LocalFormat::Pptx,
+                    len: pptx_bytes.len() as u32,
+                },
+                Some(&pptx_bytes),
+            )
+            .0,
+        Reply::Opened(_)
+    ));
+    let view_sum = h_view.inspect();
+    assert!(!view_sum.editing);
+    assert_eq!(view_sum.slides.len(), 30);
+    assert_eq!(h_view.slide_detail(view_sum.slides[0].id).notes, note_9k);
+    assert!(h_view
+        .slide_detail(view_sum.slides[29].id)
+        .notes
+        .starts_with("S29-"));
+
+    // Transition to Edit mode on the >256 KiB deck without crashing or overflowing header cap.
+    assert!(matches!(
+        h_view.apply(1, SceneOp::BeginDeckEdit),
+        Reply::Applied { .. }
+    ));
+    let edit_sum = h_view.inspect();
+    assert!(edit_sum.editing);
+    assert_eq!(edit_sum.slides.len(), 30);
+
+    // P2.1: 40 KiB notes and 40 KB Arabic shape text (> 16 KiB, <= 64 KiB & <= 30k glyphs) survive untruncated.
+    let s0 = edit_sum.slides[0].id;
+    let note_40k = "A".repeat(40 * 1024);
+    let shape_40k = "ب".repeat(20_000);
+    assert!(shape_40k.len() == 40_000);
+    assert!(matches!(
+        h_view.apply(
+            2,
+            SceneOp::Notes {
+                slide: s0,
+                text: note_40k.clone(),
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+    assert!(matches!(
+        h_view.apply(
+            3,
+            SceneOp::AddSlideShape {
+                slide: s0,
+                kind: SlideShapeKind::TextBox,
+                bounds: SceneRect::new(40.0, 40.0, 500.0, 200.0).unwrap(),
+                text: shape_40k.clone(),
+                rtl: false,
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+    let d0 = h_view.slide_detail(s0);
+    assert_eq!(d0.notes.len(), 40 * 1024);
+    assert_eq!(d0.notes, note_40k);
+    assert_eq!(d0.shapes.last().unwrap().text.len(), 40_000);
+    assert_eq!(d0.shapes.last().unwrap().text, shape_40k);
+
+    // P1: Typing notes past the 64 KiB cap fails cleanly with Limit instead of trapping or losing state.
+    let over_cap = "X".repeat(65 * 1024);
+    let over_env = Envelope {
+        v: PROTOCOL_VERSION,
+        session: h_view.session,
+        generation: 1,
+        request: {
+            h_view.request += 1;
+            h_view.request
+        },
+        rev: h_view.dispatcher.rev(),
+        view: 1,
+        body: Request::Apply(Op {
+            id: [99u8; 16],
+            command: Command::SceneOp(SceneOp::Notes {
+                slide: s0,
+                text: over_cap,
+            }),
+        }),
+    };
+    let encoded_over = over_env
+        .encode()
+        .expect("65 KiB op still fits 256 KiB header");
+    let out = h_view
+        .dispatcher
+        .handle(&encoded_over, Inbound::None)
+        .expect("oversized notes returns Reply::Failed");
+    assert!(!out.header.is_empty(), "must never emit empty header");
+    let reply = Envelope::<Reply>::decode(&out.header).expect("valid failed reply");
+    assert!(matches!(
+        reply.body,
+        Reply::Failed {
+            code: WebErrorCode::Limit,
+            ..
+        }
+    ));
+    // Prior 40 KiB notes are still completely intact.
+    assert_eq!(h_view.slide_detail(s0).notes, note_40k);
 }
