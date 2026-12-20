@@ -803,7 +803,7 @@ fn frame(lease: u32, w: u32, h: u32) -> FrameMeta {
         y: 0,
         w,
         h,
-        stride: w * 4,
+        stride: w.wrapping_mul(4),
         partial: false,
         mode: PixelMode::StraightRgba8,
     }
