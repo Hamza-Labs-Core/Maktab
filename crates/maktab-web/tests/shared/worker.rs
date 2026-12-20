@@ -12,12 +12,13 @@ pub(crate) use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 pub(crate) use maktab_web::compositor::{
     plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES,
 };
+pub(crate) use maktab_web::graphemes::diff_edit;
 pub(crate) use maktab_web::font_cache::{
     verify_pack, LoadAction, PackLoader, PackSource, ReleaseManifest, PACK_DATABASE, PACK_STORE,
 };
 pub(crate) use maktab_web::recovery::{recovery_bundle, DocSource, Entry, Journal, JOURNAL_CAP_BYTES};
 pub(crate) use maktab_web::supervisor::{
-    apply_text_ops, diff_text_edit, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
+    apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
     WorkerSupervisor, EDIT_WATCHDOG_MS, MAX_AUTO_RESTARTS,
 };
 pub(crate) use std::collections::VecDeque;

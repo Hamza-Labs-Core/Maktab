@@ -301,6 +301,29 @@ fn pages_are_rasterized_at_both_pixel_ratios_with_ink_from_the_installed_faces()
     // The same request paints the same pixels.
     let again = adapter.paint(view(0, 1), &limits, &fonts).unwrap();
     assert_eq!(again, adapter.paint(view(0, 1), &limits, &fonts).unwrap());
+    // A kept page raster is never shown for another scroll position, another scale
+    // or an edited document: each of those paints what a fresh session paints.
+    let fresh = |y: i32, scale: u32, edited: bool| {
+        let (mut other, fonts) = opened(&two_pages());
+        if edited {
+            other
+                .apply(&replace(9, 1, 0, 0, "Edited "), &fonts)
+                .unwrap();
+        }
+        other.paint(view(y, scale), &limits, &fonts).unwrap()
+    };
+    for (y, scale) in [(40, 1), (0, 2), (40, 1), (0, 1)] {
+        let painted = adapter.paint(view(y, scale), &limits, &fonts).unwrap();
+        assert_eq!(painted, fresh(y, scale, false), "y {y} scale {scale}");
+    }
+    adapter
+        .apply(&replace(9, 1, 0, 0, "Edited "), &fonts)
+        .unwrap();
+    let edited = adapter.paint(view(0, 1), &limits, &fonts).unwrap();
+    assert_ne!(edited, again);
+    assert_eq!(edited, fresh(0, 1, true));
+    assert!(adapter.undo());
+    assert_eq!(adapter.paint(view(0, 1), &limits, &fonts).unwrap(), again);
     // Between two pages the workspace shows, and the second page follows it.
     let tall = Viewport {
         x: 0,
@@ -540,6 +563,15 @@ fn tracked_changes_open_in_reading_mode_and_are_never_flattened() {
     let patch = adapter.describe(all(256), &fonts).unwrap();
     assert_eq!(patch.status, PatchStatus::ReadOnly);
     assert_eq!(patch.upserts[0].text, "First");
+    // A window that stops before the last block is still of a read-only document.
+    assert!(adapter.block_count() > 1);
+    let first = adapter
+        .describe(Window { start: 0, len: 1 }, &fonts)
+        .unwrap();
+    assert_eq!(
+        (first.upserts.len(), first.status),
+        (1, PatchStatus::ReadOnly)
+    );
     let limits = Limits::for_engine(WebEngine::Nosos);
     assert!(adapter.paint(view(0, 1), &limits, &fonts).is_ok());
     // The only export is the file as it came.
@@ -654,6 +686,22 @@ fn hostile_packages_are_controlled_errors() {
     // More bytes than the engine admits.
     let oversized = vec![0u8; 32 * 1024 * 1024 + 1];
     assert_eq!(refused(&mut adapter, &oversized), Some(WebErrorCode::Limit));
+    // One element with ten thousand attributes, and one nested a hundred deep. The
+    // reader stops at its own bounds, long before the work grows with the input.
+    let namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let attributes: String = (0..10_000).map(|n| format!(" a{n}=\"1\"")).collect();
+    let wide = format!("<w:document xmlns:w=\"{namespace}\"><w:body{attributes}/></w:document>");
+    let deep = format!(
+        "<w:document xmlns:w=\"{namespace}\"><w:body>{}{}</w:body></w:document>",
+        "<w:p>".repeat(100),
+        "</w:p>".repeat(100)
+    );
+    for document in [wide, deep] {
+        let started = std::time::Instant::now();
+        let package = zip_with(&[("word/document.xml", document.as_bytes())], None);
+        assert_eq!(refused(&mut adapter, &package), Some(WebErrorCode::Limit));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
 }
 
 #[test]

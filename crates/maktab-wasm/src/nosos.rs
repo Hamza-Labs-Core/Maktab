@@ -52,6 +52,23 @@ struct Laid {
     lines: Vec<BodyLine>,
 }
 
+/// Most the kept page rasters may hold together. Two pages at twice the pixel ratio
+/// fit; a larger raster is painted and not kept.
+const MAX_RASTER_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+/// One page as it was last rasterized. Scrolling and repaints of an unchanged
+/// document copy from it instead of rasterizing the page again.
+struct Raster {
+    page: usize,
+    /// Bits of the render scale.
+    scale: u32,
+    revision: u64,
+    epoch: u32,
+    size: (i64, i64),
+    partial: bool,
+    data: Vec<u8>,
+}
+
 struct Open {
     format: LocalFormat,
     session: EditSession,
@@ -59,6 +76,8 @@ struct Open {
     original: Vec<u8>,
     editable: bool,
     layout: RefCell<Option<Laid>>,
+    /// Rasters of the pages last in view, oldest first.
+    rasters: RefCell<Vec<Raster>>,
 }
 
 /// One Nosos session: at most one open document.
@@ -109,6 +128,8 @@ fn forbidden(ch: char) -> bool {
 }
 
 /// Engine errors are fixed phrases. Only their class crosses the boundary.
+// Nosos is getting a typed `error_kind` for this; until that is released, every
+// budget phrase of the engine names a "limit" or says it "exceeds" one.
 fn error_code(message: &str) -> WebErrorCode {
     if message.contains("limit") || message.contains("exceeds") {
         WebErrorCode::Limit
@@ -222,6 +243,22 @@ fn register_fonts(fonts: &FontStore) {
 }
 
 /// Copy the part of a page raster that falls inside the surface.
+/// Keep a page raster for the next paint, dropping the oldest ones to stay inside
+/// the budget. One that does not fit, or cannot be allocated, is simply not kept.
+fn keep_raster(rasters: &mut Vec<Raster>, mut raster: Raster, pixels: &[u8]) {
+    if pixels.len() > MAX_RASTER_CACHE_BYTES {
+        return;
+    }
+    let mut held: usize = rasters.iter().map(|kept| kept.data.len()).sum();
+    while held + pixels.len() > MAX_RASTER_CACHE_BYTES && !rasters.is_empty() {
+        held -= rasters.remove(0).data.len();
+    }
+    if raster.data.try_reserve_exact(pixels.len()).is_ok() {
+        raster.data.extend_from_slice(pixels);
+        rasters.push(raster);
+    }
+}
+
 fn blit(surface: &mut [u8], size: (i64, i64), page: &[u8], page_size: (i64, i64), at: (i64, i64)) {
     let (w, h) = size;
     let (pw, ph) = page_size;
@@ -562,6 +599,7 @@ impl NososAdapter {
             original: bytes.to_vec(),
             editable,
             layout: RefCell::new(None),
+            rasters: RefCell::new(Vec::new()),
         };
         let meta = open.meta();
         self.rich = Some(open);
@@ -621,6 +659,7 @@ impl EngineSession for NososAdapter {
             original: Vec::new(),
             editable,
             layout: RefCell::new(None),
+            rasters: RefCell::new(Vec::new()),
         };
         let meta = open.meta();
         tracing::info!(
@@ -768,7 +807,11 @@ impl EngineSession for NososAdapter {
         let gap = (PAGE_GAP as f32 * scale).round() as i64;
         let mut partial = false;
         let mut top = 0i64;
-        for page in &laid.pages {
+        let mut rasters = open.rasters.borrow_mut();
+        // A raster of another revision, of other faces or at another scale is void.
+        let key = (render_scale.to_bits(), laid.revision, laid.epoch);
+        rasters.retain(|kept| (kept.scale, kept.revision, kept.epoch) == key);
+        for (index, page) in laid.pages.iter().enumerate() {
             let page_size = (
                 (page.width * render_scale).ceil() as i64,
                 (page.height * render_scale).ceil() as i64,
@@ -778,17 +821,40 @@ impl EngineSession for NososAdapter {
                 break;
             }
             if at.1 + page_size.1 > 0 && at.0 < size.0 && at.0 + page_size.0 > 0 {
-                match nosos_render::render_checked(page, render_scale, &AtomicBool::new(false)) {
-                    Ok(rendered) => {
-                        partial |= rendered.partial || page.truncated;
-                        let raster = (
-                            i64::from(rendered.pixmap.width()),
-                            i64::from(rendered.pixmap.height()),
-                        );
-                        blit(&mut data, size, rendered.pixmap.data(), raster, at);
+                let cached = rasters.iter().position(|kept| kept.page == index);
+                if let Some(cached) = cached {
+                    let kept = &rasters[cached];
+                    partial |= kept.partial;
+                    blit(&mut data, size, &kept.data, kept.size, at);
+                } else {
+                    match nosos_render::render_checked(page, render_scale, &AtomicBool::new(false))
+                    {
+                        Ok(rendered) => {
+                            let page_partial = rendered.partial || page.truncated;
+                            partial |= page_partial;
+                            let raster = (
+                                i64::from(rendered.pixmap.width()),
+                                i64::from(rendered.pixmap.height()),
+                            );
+                            let pixels = rendered.pixmap.data();
+                            blit(&mut data, size, pixels, raster, at);
+                            keep_raster(
+                                &mut rasters,
+                                Raster {
+                                    page: index,
+                                    scale: key.0,
+                                    revision: key.1,
+                                    epoch: key.2,
+                                    size: raster,
+                                    partial: page_partial,
+                                    data: Vec::new(),
+                                },
+                                pixels,
+                            );
+                        }
+                        // A page over the raster limits is left out, and the frame says so.
+                        Err(_) => partial = true,
                     }
-                    // A page over the raster limits is left out, and the frame says so.
-                    Err(_) => partial = true,
                 }
             }
             top += page_size.1 + gap;
@@ -847,10 +913,15 @@ impl EngineSession for NososAdapter {
                 Block::Break => {}
             }
         }
-        let status = if clipped || doc.truncated || start.saturating_add(len) < doc.blocks.len() {
+        // Content that is missing comes first. A document that is only read says so
+        // for every window of it, also one that stops before the last block: the two
+        // are different facts, and a window is not missing content.
+        let status = if clipped || doc.truncated {
             PatchStatus::Partial
         } else if !open.editable {
             PatchStatus::ReadOnly
+        } else if start.saturating_add(len) < doc.blocks.len() {
+            PatchStatus::Partial
         } else {
             PatchStatus::Complete
         };

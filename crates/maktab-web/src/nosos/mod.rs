@@ -372,29 +372,41 @@ mod wired {
     }
 
     /// A composition that could not be applied, shown as text for the user to insert
-    /// or drop. Nothing is applied without that choice.
+    /// or drop. Nothing is applied without that choice. The draft comes from the
+    /// caret overlay or from the plain text surface, whichever the document uses.
     #[component]
-    pub fn DraftReview(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl IntoView {
+    pub fn DraftReview<A, D>(
+        draft: Signal<Option<String>>,
+        /// Inserting has to wait, for instance while an edit is on its way.
+        blocked: Signal<bool>,
+        on_apply: A,
+        on_discard: D,
+        strings: Memo<LocaleStrings>,
+    ) -> impl IntoView
+    where
+        A: Fn() + 'static,
+        D: Fn() + 'static,
+    {
         view! {
             <div
                 class="draft-review"
                 id="draftReview"
                 role="group"
                 aria-label=move || strings.get().draft_review_title
-                hidden=move || editor.draft.get().is_none()
+                hidden=move || draft.get().is_none()
             >
                 <span class="draft-title">{move || strings.get().draft_review_title}</span>
-                <bdi class="draft-text" id="draftText">{move || editor.draft.get().unwrap_or_default()}</bdi>
+                <bdi class="draft-text" id="draftText">{move || draft.get().unwrap_or_default()}</bdi>
                 <button
                     type="button"
                     class="btn"
                     id="draftApply"
-                    disabled=move || editor.busy.get() || editor.surface.get().is_none()
-                    on:click=move |_| editor.apply_draft()
+                    disabled=move || blocked.get()
+                    on:click=move |_| on_apply()
                 >
                     {move || strings.get().draft_apply}
                 </button>
-                <button type="button" class="btn" id="draftDiscard" on:click=move |_| editor.discard_draft()>
+                <button type="button" class="btn" id="draftDiscard" on:click=move |_| on_discard()>
                     {move || strings.get().draft_discard}
                 </button>
             </div>

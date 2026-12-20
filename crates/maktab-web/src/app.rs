@@ -16,6 +16,7 @@ use crate::commands::{
 };
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
+use crate::graphemes::{GraphemeIndex, Snap};
 use crate::icons;
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::nosos::document::Notice;
@@ -174,6 +175,9 @@ pub fn AppShell() -> impl IntoView {
     // textarea. The engine writes the file, so each acknowledged edit is followed by
     // an export that the session keeps for saving.
     let rich = RichEditor::new(engine_host);
+    // A composition that ended on text the user was not looking at. It is kept here
+    // until the user decides what to do with it.
+    let ime_draft = RwSignal::new(None::<String>);
     let export_pending = StoredValue::new_local(None::<u32>);
     let export_tick = RwSignal::new(0u32);
     let engine_saved = RwSignal::new(true);
@@ -318,6 +322,7 @@ pub fn AppShell() -> impl IntoView {
                 if engine_session.get_value() != Some(st.session) {
                     engine_session.set_value(Some(st.session));
                     rich.reset();
+                    ime_draft.set(None);
                     export_pending.set_value(None);
                     let rtl = st.locale == Locale::Ar;
                     let document = if source.original_bytes.is_empty() {
@@ -351,6 +356,7 @@ pub fn AppShell() -> impl IntoView {
                 if engine_session.get_value().is_some() {
                     engine_session.set_value(None);
                     rich.reset();
+                    ime_draft.set(None);
                     export_pending.set_value(None);
                     engine_host.get_value().close();
                 }
@@ -809,11 +815,71 @@ pub fn AppShell() -> impl IntoView {
     let settle = move |outcome: Outcome, value: String| match outcome {
         Outcome::Ignore => set_is_composing.set(reconciler.read_value().is_composing()),
         Outcome::Commit { .. } => commit_text(value),
-        Outcome::Conflict { .. } => {
-            // The surface shows what the user typed, so it is still committed, and
-            // the change underneath is announced.
-            commit_text(value);
+        Outcome::Conflict { draft, .. } => {
+            // The text changed under the composition, so nothing is committed. The
+            // draft is kept outside the document, the surface goes back to the
+            // committed text, and the user is told.
+            ime_draft.set(Some(draft));
+            if let Some(area) = editor_ref.get_untracked() {
+                area.set_value(&editor_text.get_untracked());
+            }
+            set_is_composing.set(reconciler.read_value().is_composing());
             announce_error(strings.get_untracked().ime_conflict);
+        }
+    };
+    // One review bar for both surfaces: the caret overlay of a document edited in
+    // place, and the plain text surface.
+    let (rich_draft, rich_busy, rich_surface) = (rich.draft, rich.busy, rich.surface);
+    let draft_shown = Signal::derive(move || {
+        if engine_view.get().rich {
+            rich_draft.get()
+        } else {
+            ime_draft.get()
+        }
+    });
+    let draft_blocked = Signal::derive(move || {
+        if engine_view.get().rich {
+            rich_busy.get() || rich_surface.with(Option::is_none)
+        } else {
+            !editable.get() || is_composing.get()
+        }
+    });
+    let apply_draft = move || {
+        if engine_view.get_untracked().rich {
+            return rich.apply_draft();
+        }
+        let Some(area) = editor_ref.get_untracked() else {
+            return;
+        };
+        if !editable.get_untracked() || reconciler.read_value().is_composing() {
+            return;
+        }
+        let Some(draft) = ime_draft.get_untracked() else {
+            return;
+        };
+        // At the selection of the surface, snapped so no cluster is cut.
+        let text = editor_text.get_untracked();
+        let index = GraphemeIndex::new(&text);
+        let start = area.selection_start().ok().flatten().unwrap_or(0);
+        let end = area.selection_end().ok().flatten().unwrap_or(start);
+        let from = index.snap_utf16(start.min(end), Snap::Back).utf8 as usize;
+        let to = index.snap_utf16(start.max(end), Snap::Forward).utf8 as usize;
+        let mut value = String::with_capacity(text.len() + draft.len());
+        value.push_str(&text[..from]);
+        value.push_str(&draft);
+        value.push_str(&text[to.max(from)..]);
+        ime_draft.set(None);
+        commit_text(value);
+        let _ = area.focus();
+    };
+    let discard_draft = move || {
+        if engine_view.get_untracked().rich {
+            rich.discard_draft();
+        } else {
+            ime_draft.set(None);
+            if let Some(area) = editor_ref.get_untracked() {
+                let _ = area.focus();
+            }
         }
     };
     let on_composition_start = move |_: ev::CompositionEvent| {
@@ -1717,7 +1783,13 @@ pub fn AppShell() -> impl IntoView {
                                     <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
                                 </div>
                             </div>
-                            <DraftReview editor=rich strings=strings />
+                            <DraftReview
+                                draft=draft_shown
+                                blocked=draft_blocked
+                                on_apply=apply_draft
+                                on_discard=discard_draft
+                                strings=strings
+                            />
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
                             <div class="engine-bar">
                                 <span class="engine-status" id="engineStatus" role="status">{engine_status_text}</span>

@@ -218,6 +218,10 @@ impl Viewport {
     }
 }
 
+/// A point of the document, in CSS pixels at scale one: the same units as
+/// [`Viewport::x`] and [`Viewport::y`] divided by the viewport's scale, measured from
+/// the top left of the first page with pages stacked downwards. It does not move
+/// with the scroll position or the device pixel ratio.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Point {
     pub x: i32,

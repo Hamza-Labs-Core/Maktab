@@ -831,16 +831,20 @@ impl EngineHost {
                                 // A frame whose pixels do not match its own header
                                 // came from a broken worker.
                                 let drawn = compositor::draw(&canvas, &frame, payload, dx, dy);
-                                if drawn.is_ok() {
-                                    self.0.borrow_mut().partial = frame.partial;
-                                }
+                                // What is on screen is this frame, or after a failed
+                                // draw not a frame that could be called partial.
+                                self.0.borrow_mut().partial = drawn.is_ok() && frame.partial;
                                 if drawn == Err(WebErrorCode::BadFrame) {
                                     queue.extend(self.with_supervisor(|supervisor| {
                                         supervisor.fault(supervisor.generation(), Fault::Transfer)
                                     }));
                                 }
                             }
-                            None => compositor::dispose(payload),
+                            None => {
+                                // Nothing is shown, so nothing shown is partial.
+                                self.0.borrow_mut().partial = false;
+                                compositor::dispose(payload);
+                            }
                         }
                     }
                 }

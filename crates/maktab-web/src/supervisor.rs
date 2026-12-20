@@ -197,32 +197,6 @@ struct InFlight {
     reserved: usize,
 }
 
-/// Longest common prefix and suffix on character boundaries, as one text edit.
-pub fn diff_text_edit(old: &str, new: &str, block: u32) -> Option<TextEdit> {
-    if old == new {
-        return None;
-    }
-    let prefix = old
-        .char_indices()
-        .zip(new.chars())
-        .find(|((_, a), b)| a != b)
-        .map_or(old.len().min(new.len()), |((at, _), _)| at);
-    let (old_rest, new_rest) = (&old[prefix..], &new[prefix..]);
-    let suffix: usize = old_rest
-        .chars()
-        .rev()
-        .zip(new_rest.chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    Some(TextEdit {
-        block,
-        start: u32::try_from(prefix).ok()?,
-        end: u32::try_from(old.len() - suffix).ok()?,
-        text: new[prefix..new.len() - suffix].to_owned(),
-    })
-}
-
 /// Text of a single-block document after every acknowledged text edit of `journal` is
 /// applied to `base`, which is what the worker holds. `None` if an edit does not fit
 /// the text it is applied to.

@@ -99,6 +99,10 @@ impl GraphemeIndex {
     /// Adopt the stops a window carries, after checking them against its text.
     pub fn of_window(window: &TextWindow) -> Result<Self, WebErrorCode> {
         window.validate()?;
+        // Well-formed stops are not enough: they must be the stops of this text.
+        if window.stops != stops(&window.text) {
+            return Err(WebErrorCode::BadFrame);
+        }
         Ok(Self {
             stops: window.stops.clone(),
         })
@@ -205,7 +209,12 @@ pub fn window(
         (0, paragraph.len())
     } else {
         let start = floor_boundary(paragraph, focus.saturating_sub(MAX_WINDOW_TEXT_BYTES / 2));
-        let end = floor_boundary(paragraph, start + MAX_WINDOW_TEXT_BYTES);
+        let mut end = floor_boundary(paragraph, start + MAX_WINDOW_TEXT_BYTES);
+        if end <= focus {
+            // One cluster is longer than a window. It is kept whole around the
+            // focus, so the window is never empty and never cuts it.
+            end = ceil_boundary(paragraph, focus);
+        }
         (start, end.max(start))
     };
     let text = &paragraph[start..end];

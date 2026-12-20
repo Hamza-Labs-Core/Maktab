@@ -458,7 +458,7 @@ fn a_recovery_copy_includes_text_that_was_never_sent() {
         .and_then(|text| apply_text_ops(text, rig.sup.drafts()));
     assert_eq!(handed.as_deref(), Some("one two three"));
     // The shell text moved on, but the edit was never queued.
-    let unsent = diff_text_edit("one two three", "one two three UNSENT_TAIL", 0).unwrap();
+    let unsent = diff_edit("one two three", "one two three UNSENT_TAIL", 0).unwrap();
 
     let plain = rig.sup.recovery_copy().unwrap();
     assert_eq!(rig.sup.recovery_copy_with(None).unwrap(), plain);
@@ -899,22 +899,23 @@ fn closing_terminates_the_worker_and_drops_everything() {
 }
 
 #[test]
-fn text_differences_are_single_edits_on_character_boundaries() {
-    assert_eq!(diff_text_edit("same", "same", 0), None);
-    let edit = diff_text_edit("", "مرحبا", 3).unwrap();
+fn text_differences_are_single_edits_on_cluster_boundaries() {
+    assert_eq!(diff_edit("same", "same", 0), None);
+    let edit = diff_edit("", "مرحبا", 3).unwrap();
     assert_eq!((edit.block, edit.start, edit.end), (3, 0, 0));
     assert_eq!(edit.text, "مرحبا");
 
     // The two strings share the first byte of a two-byte character.
-    let edit = diff_text_edit("aب", "aت", 0).unwrap();
+    let edit = diff_edit("aب", "aت", 0).unwrap();
     assert_eq!((edit.start, edit.end, edit.text.as_str()), (1, 3, "ت"));
 
-    let edit = diff_text_edit("hello world", "hello brave world", 0).unwrap();
+    let edit = diff_edit("hello world", "hello brave world", 0).unwrap();
     assert_eq!((edit.start, edit.end, edit.text.as_str()), (6, 6, "brave "));
-    let edit = diff_text_edit("aaa", "aa", 0).unwrap();
+    let edit = diff_edit("aaa", "aa", 0).unwrap();
     assert_eq!((edit.end - edit.start, edit.text.as_str()), (1, ""));
-    let edit = diff_text_edit("a\r\nb", "a\nb", 0).unwrap();
-    assert_eq!((edit.start, edit.end, edit.text.as_str()), (1, 2, ""));
+    // A line ending is one cluster, so it is replaced whole.
+    let edit = diff_edit("a\r\nb", "a\nb", 0).unwrap();
+    assert_eq!((edit.start, edit.end, edit.text.as_str()), (1, 3, "\n"));
 
     for (old, new) in [
         ("abc", "abXc"),
@@ -922,7 +923,7 @@ fn text_differences_are_single_edits_on_character_boundaries() {
         ("abab", "ab"),
         ("x", ""),
     ] {
-        let edit = diff_text_edit(old, new, 0).unwrap();
+        let edit = diff_edit(old, new, 0).unwrap();
         let mut applied = old.to_owned();
         applied.replace_range(edit.start as usize..edit.end as usize, &edit.text);
         assert_eq!(applied, new);
