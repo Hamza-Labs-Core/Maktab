@@ -81,7 +81,8 @@ fn real_flow(w: &World) -> Vec<String> {
     let location = w.locate_link(&token).expect("routable link");
     let passcode = SecretString::new(PASSCODE_CANARY);
     let mailbox = SecretString::new(VISITOR_CANARY);
-    let bare = w.gate(&token, b"telemetry-browser");
+    let browser = share_db::browser_nonce();
+    let bare = w.gate(&token, &browser);
     let gate = GateRequest {
         passcode: Some(&passcode),
         ..bare

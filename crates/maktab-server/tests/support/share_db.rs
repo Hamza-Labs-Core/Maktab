@@ -613,8 +613,9 @@ impl World {
     /// Redeem a link that needs neither passcode nor code.
     pub fn open(&self, token: &ShareToken) -> (LinkLocation, OpaqueSession) {
         let location = self.locate_link(token).expect("link is routable");
+        let nonce = browser_nonce();
         let input = Redemption {
-            gate: self.gate(token, b"browser-nonce"),
+            gate: self.gate(token, &nonce),
             otp: None,
         };
         let session = self
@@ -626,6 +627,11 @@ impl World {
 }
 
 /// The secret in a one-time share URL.
+/// A fresh browser nonce, random as a real browser generates it.
+pub fn browser_nonce() -> [u8; 16] {
+    maktab_crypto::random_array(&OsRandom).expect("operating system randomness")
+}
+
 pub fn token_of(url: &str) -> ShareToken {
     let (prefix, secret) = url.rsplit_once("/s/").expect("share url shape");
     assert_eq!(prefix, ORIGIN);

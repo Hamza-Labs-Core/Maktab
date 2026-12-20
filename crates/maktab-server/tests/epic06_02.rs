@@ -667,7 +667,8 @@ fn passcode_and_one_time_code_compose_and_codes_lock_expire_and_redeem_once() {
     assert_eq!(location.link_id, link_id);
     assert_eq!(location.scope, w.sc);
 
-    let nonce: &[u8] = b"browser-one";
+    let browser_one = share_db::browser_nonce();
+    let nonce: &[u8] = &browser_one;
     let passcode = SecretString::new("correct horse");
     let wrong_passcode = SecretString::new("battery staple");
     let mailbox = SecretString::new("Visitor@Example.com");
@@ -748,7 +749,8 @@ fn passcode_and_one_time_code_compose_and_codes_lock_expire_and_redeem_once() {
         Some(GateErrorCode::OtpRejected)
     );
     // A code is bound to the browser it was requested from.
-    let elsewhere = w.gate(&token, b"browser-two");
+    let browser_two = share_db::browser_nonce();
+    let elsewhere = w.gate(&token, &browser_two);
     assert_eq!(
         refused(redeem(elsewhere, Some((second, &second_code)))),
         Some(GateErrorCode::OtpRejected)
@@ -975,7 +977,8 @@ fn link_audiences_are_checked_at_redemption_and_again_on_every_release() {
         ShareRole::Viewer,
         false,
     );
-    let nonce: &[u8] = b"browser";
+    let browser = share_db::browser_nonce();
+    let nonce: &[u8] = &browser;
     let open_as = |location, token: &ShareToken, who: Option<&Actor>, mailbox: &str| {
         let visitor = who.map(|who| identity(who, mailbox));
         w.redeem(
@@ -1436,11 +1439,12 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
         .err(),
         Some(Denied::Hidden)
     );
+    let late_browser = share_db::browser_nonce();
     assert_eq!(
         refused(w.redeem(
             location,
             &Redemption {
-                gate: w.gate(&new_token, b"browser-nonce"),
+                gate: w.gate(&new_token, &late_browser),
                 otp: None,
             },
         )),
@@ -1538,11 +1542,12 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     assert_eq!((range.released(), socket.released()), (2, 1));
 
     // Revoked for good: no session, no code, no second revocation, no restoring.
+    let late_browser = share_db::browser_nonce();
     assert_eq!(
         refused(w.redeem(
             stream_location,
             &Redemption {
-                gate: w.gate(&stream_token, b"browser-nonce"),
+                gate: w.gate(&stream_token, &late_browser),
                 otp: None,
             },
         )),
@@ -1692,9 +1697,11 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
     let location = w.locate_link(&token).expect("routable");
     let passcode = SecretString::new("canary-passcode");
     let mailbox = SecretString::new("canary-visitor@example.com");
+    let browser = share_db::browser_nonce();
+    let other_browser = share_db::browser_nonce();
     let gate = GateRequest {
         passcode: Some(&passcode),
-        ..w.gate(&token, b"browser")
+        ..w.gate(&token, &browser)
     };
     let (challenge, code, _) = w.challenge(location, gate, Some(&mailbox)).expect("code");
     let (_, unused_code, _) = w
@@ -1702,7 +1709,7 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
             location,
             GateRequest {
                 passcode: Some(&passcode),
-                ..w.gate(&token, b"other-browser")
+                ..w.gate(&token, &other_browser)
             },
             Some(&mailbox),
         )
