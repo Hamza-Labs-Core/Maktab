@@ -108,8 +108,11 @@ jobs:
           node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/web-bindgen workers/edge-gateway/public target/worker-bindgen target/nosos-fonts/nosos-text/fonts
           node --experimental-strip-types tests/web/measure-transfer.ts workers/edge-gateway/public
       - name: Exercise the staged gateway, launcher and engine workers in all three browser engines
+        # 1.66.0 ships Chromium 160. 1.66.1 ships 161.0.8219.4, where each edit of a
+        # <textarea> with many lines is slower than the last (crbug.com/594838280, fixed
+        # in 162.0.8223.0). Only move to a release whose Chromium has that fix.
         run: |
-          npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
           npx playwright install --with-deps chromium firefox webkit
           node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts
 
