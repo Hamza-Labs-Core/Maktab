@@ -199,12 +199,9 @@ mod dom {
                 .draw_image_with_image_bitmap(bitmap, f64::from(dx), f64::from(dy))
                 .map_err(|_| WebErrorCode::Unsupported),
             CachedTile::Rgba { w, h, data } => {
-                let image = ImageData::new_with_u8_clamped_array_and_sh(
-                    Clamped(data.as_slice()),
-                    *w,
-                    *h,
-                )
-                .map_err(|_| WebErrorCode::BadFrame)?;
+                let image =
+                    ImageData::new_with_u8_clamped_array_and_sh(Clamped(data.as_slice()), *w, *h)
+                        .map_err(|_| WebErrorCode::BadFrame)?;
                 context
                     .put_image_data(&image, f64::from(dx), f64::from(dy))
                     .map_err(|_| WebErrorCode::Unsupported)

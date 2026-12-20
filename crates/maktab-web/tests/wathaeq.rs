@@ -94,86 +94,100 @@ impl PdfRig {
         self.run_with(actions, None);
     }
 
-    fn run_with(&mut self, actions: Vec<HostAction>, mut payload: Option<Payload>) {
-        let mut queue: VecDeque<HostAction> = actions.into();
-        while let Some(action) = queue.pop_front() {
-            match action {
-                HostAction::Spawn { generation, .. } => {
-                    let dispatcher = Dispatcher::new(
-                        WebEngine::Wathaeq,
-                        release_tag(WEB_RELEASE),
-                        WathaeqSession::new(),
-                    );
-                    self.worker = Some((generation, dispatcher));
-                    self.tile_requests = 0;
-                    self.spawned.push(generation);
-                    queue.extend(self.sup.booted(generation));
-                }
-                HostAction::Terminate { generation } => {
-                    if self.worker.as_ref().is_some_and(|(g, _)| *g == generation) {
-                        self.worker = None;
+    fn run_with(&mut self, actions: Vec<HostAction>, payload: Option<Payload>) {
+        let mut batches: VecDeque<(VecDeque<HostAction>, Option<Payload>)> = VecDeque::new();
+        batches.push_back((actions.into(), payload));
+        while let Some((mut queue, mut payload)) = batches.pop_front() {
+            while let Some(action) = queue.pop_front() {
+                match action {
+                    HostAction::Spawn { generation, .. } => {
+                        let dispatcher = Dispatcher::new(
+                            WebEngine::Wathaeq,
+                            release_tag(WEB_RELEASE),
+                            WathaeqSession::new(),
+                        );
+                        self.worker = Some((generation, dispatcher));
+                        self.tile_requests = 0;
+                        self.spawned.push(generation);
+                        batches.push_back((self.sup.booted(generation).into(), None));
                     }
-                }
-                HostAction::Post { .. } if self.hold => self.held.push_back(action),
-                HostAction::Post {
-                    generation,
-                    header,
-                    attachment,
-                } => self.deliver(generation, &header, attachment.as_deref()),
-                HostAction::LoadPack(id) => {
-                    let bytes: Rc<[u8]> = self.base.compressed.clone().into();
-                    queue.extend(self.sup.pack_loaded(id, bytes));
-                }
-                HostAction::Draw { frame, .. } => {
-                    assert!(payload.take().is_some());
-                    self.drawn.push(frame);
-                }
-                HostAction::DrawPdfTile { frame, .. } => {
-                    assert!(payload.take().is_some());
-                    self.drawn.push(frame);
-                    let bytes = (frame.stride as usize).saturating_mul(frame.h as usize);
-                    self.viewer.record_cache_stats(bytes, bytes, 0, 1);
-                }
-                HostAction::Discard => {
-                    assert!(payload.take().is_some());
-                    self.discarded += 1;
-                }
-                HostAction::Exported { .. } => {
-                    if let Some(Payload::Bytes(bytes)) = payload.take() {
-                        self.exported.push(bytes);
+                    HostAction::Terminate { generation } => {
+                        if self.worker.as_ref().is_some_and(|(g, _)| *g == generation) {
+                            self.worker = None;
+                        }
                     }
-                }
-                HostAction::ExportFailed(code) => self.export_failed.push(code),
-                HostAction::PdfDocument(summary) => {
-                    let _ = self.viewer.on_summary(summary.clone());
-                    self.summaries.push(summary);
-                }
-                HostAction::PdfPageMeta { index, page } => {
-                    let _ = self.viewer.on_page_meta(index as usize, page);
-                }
-                HostAction::PdfSearch(res) => self.searches.push(res),
-                HostAction::PdfTileDiscarded => {
-                    self.viewer.record_stale_tile_discarded();
-                }
-                HostAction::Status(status) => {
-                    if status == maktab_web::supervisor::EngineStatus::Recovering {
-                        self.viewer.on_worker_restarted();
+                    HostAction::Post { .. } if self.hold => self.held.push_back(action),
+                    HostAction::Post {
+                        generation,
+                        header,
+                        attachment,
+                    } => {
+                        if let Some(batch) =
+                            self.deliver(generation, &header, attachment.as_deref())
+                        {
+                            batches.push_back(batch);
+                        }
                     }
+                    HostAction::LoadPack(id) => {
+                        let bytes: Rc<[u8]> = self.base.compressed.clone().into();
+                        batches.push_back((self.sup.pack_loaded(id, bytes).into(), None));
+                    }
+                    HostAction::Draw { frame, .. } => {
+                        assert!(payload.take().is_some());
+                        self.drawn.push(frame);
+                    }
+                    HostAction::DrawPdfTile { frame, .. } => {
+                        assert!(payload.take().is_some());
+                        self.drawn.push(frame);
+                        let bytes = (frame.stride as usize).saturating_mul(frame.h as usize);
+                        self.viewer.record_cache_stats(bytes, bytes, 0, 1);
+                    }
+                    HostAction::Discard => {
+                        assert!(payload.take().is_some());
+                        self.discarded += 1;
+                    }
+                    HostAction::Exported { .. } => {
+                        if let Some(Payload::Bytes(bytes)) = payload.take() {
+                            self.exported.push(bytes);
+                        }
+                    }
+                    HostAction::ExportFailed(code) => self.export_failed.push(code),
+                    HostAction::PdfDocument(summary) => {
+                        let _ = self.viewer.on_summary(summary.clone());
+                        self.summaries.push(summary);
+                    }
+                    HostAction::PdfPageMeta { index, page } => {
+                        let _ = self.viewer.on_page_meta(index as usize, page);
+                    }
+                    HostAction::PdfSearch(res) => self.searches.push(res),
+                    HostAction::PdfTileDiscarded => {
+                        self.viewer.record_stale_tile_discarded();
+                    }
+                    HostAction::Status(status) => {
+                        if status == maktab_web::supervisor::EngineStatus::Recovering {
+                            self.viewer.on_worker_restarted();
+                        }
+                    }
+                    HostAction::Watch { .. }
+                    | HostAction::Patch(_)
+                    | HostAction::Selection(_)
+                    | HostAction::EditRejected(_)
+                    | HostAction::PdfUnlockFailed(_) => {}
                 }
-                HostAction::Watch { .. }
-                | HostAction::Patch(_)
-                | HostAction::Selection(_)
-                | HostAction::EditRejected(_)
-                | HostAction::PdfUnlockFailed(_) => {}
             }
+            assert!(
+                payload.is_none(),
+                "every frame payload must be drawn or closed"
+            );
         }
-        assert!(
-            payload.is_none(),
-            "every frame payload must be drawn or closed"
-        );
     }
 
-    fn deliver(&mut self, generation: u32, header: &[u8], attachment: Option<&[u8]>) {
+    fn deliver(
+        &mut self,
+        generation: u32,
+        header: &[u8],
+        attachment: Option<&[u8]>,
+    ) -> Option<(VecDeque<HostAction>, Option<Payload>)> {
         let req = Envelope::<Request>::decode(header).unwrap();
         if matches!(req.body, Request::Paint(_)) {
             self.paint_requests += 1;
@@ -186,11 +200,10 @@ impl PdfRig {
             if self.trap_on_tile == Some(self.tile_requests) {
                 self.trap_on_tile = None;
                 let actions = self.sup.fault(generation, Fault::WorkerError);
-                return self.run(actions);
+                return Some((actions.into(), None));
             }
             if self.conflict_on_tile == Some(self.tile_requests) {
                 self.conflict_on_tile = None;
-                // Advance the worker's monotonic last_request via a no-op Cancel, then reply Conflict.
                 let reply = req
                     .head()
                     .with(maktab_protocol::web::frame::Reply::Failed {
@@ -200,19 +213,15 @@ impl PdfRig {
                     .encode()
                     .unwrap();
                 let actions = self.sup.reply(generation, &reply, Arrived::None);
-                return self.run(actions);
+                return Some((actions.into(), None));
             }
         }
-        let Some((live, dispatcher)) = self.worker.as_mut() else {
-            return;
-        };
+        let (live, dispatcher) = self.worker.as_mut()?;
         if *live != generation {
-            return;
+            return None;
         }
         let inbound = attachment.map_or(Inbound::None, Inbound::Bytes);
-        let Some(out) = dispatcher.handle(header, inbound) else {
-            return;
-        };
+        let out = dispatcher.handle(header, inbound)?;
         let arrived = match &out.payload {
             Payload::None => Arrived::None,
             Payload::Bytes(b) => Arrived::Bytes(b.len() as u32),
@@ -220,7 +229,7 @@ impl PdfRig {
         };
         let actions = self.sup.reply(generation, &out.header, arrived);
         let payload = (arrived != Arrived::None).then_some(out.payload);
-        self.run_with(actions, payload);
+        Some((actions.into(), payload))
     }
 
     fn open_pdf(&mut self, bytes: &[u8]) {
@@ -315,7 +324,10 @@ fn lru_tile_cache_evicts_before_admission_stays_within_32_mib_and_tracks_scratch
         .unwrap()
         .is_empty());
     // Look up tile 0 (returns stored pixels and promotes to MRU so tile 1 becomes LRU).
-    assert_eq!(cache.get_mut(&make_key(0)).map(Vec::as_slice), Some(&[10u8; 16][..]));
+    assert_eq!(
+        cache.get_mut(&make_key(0)).map(Vec::as_slice),
+        Some(&[10u8; 16][..])
+    );
     let evicted = cache
         .admit_value(make_key(3), tile_bytes, vec![40; 16])
         .unwrap();

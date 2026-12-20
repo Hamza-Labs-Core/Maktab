@@ -1230,13 +1230,7 @@ impl WorkerSupervisor {
                 out,
                 Request::Pdf(PdfRequest::RenderTile(tile)),
                 None,
-                Some((
-                    Pending::PdfTile {
-                        req: tile,
-                        retries,
-                    },
-                    EDIT_WATCHDOG_MS,
-                )),
+                Some((Pending::PdfTile { req: tile, retries }, EDIT_WATCHDOG_MS)),
             );
             if sent.is_ok() {
                 self.pdf_in_flight += 1;
