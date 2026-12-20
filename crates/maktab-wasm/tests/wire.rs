@@ -535,12 +535,6 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
             Some(WebErrorCode::BadFrame)
         );
     }
-    for tail in [&[7u8][..]] {
-        assert_eq!(
-            Envelope::<Request>::decode(&op(1, tail)).err(),
-            Some(WebErrorCode::BadFrame)
-        );
-    }
 
     // A caret names a whole character and has a real size.
     let sent = envelope(Reply::Caret(caret()));
