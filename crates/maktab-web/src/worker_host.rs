@@ -12,8 +12,8 @@ use crate::font_cache::{
 };
 use crate::recovery::DocSource;
 use crate::supervisor::{
-    diff_text_edit, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction,
-    WorkerSupervisor,
+    apply_text_ops, diff_text_edit, replay_text, split_text_edit, Arrived, EngineStatus, Fault,
+    HostAction, WorkerSupervisor,
 };
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
@@ -56,6 +56,9 @@ pub struct EngineView {
     pub unsynced: bool,
     /// The edit journal is almost full, or edits no longer fit: offer a checkpoint.
     pub checkpoint: bool,
+    /// An edit is on its way to the worker or queued behind one. Pending edits
+    /// cannot be discarded until it is acknowledged.
+    pub busy: bool,
 }
 
 impl Default for EngineView {
@@ -73,6 +76,7 @@ impl Default for EngineView {
             in_sync: true,
             unsynced: false,
             checkpoint: false,
+            busy: false,
         }
     }
 }
@@ -291,6 +295,7 @@ impl EngineHost {
                         substituted: inner.substituted,
                         in_sync,
                         unsynced,
+                        busy: !supervisor.is_idle(),
                         checkpoint: inner.latest.is_some()
                             && inner.format.is_some()
                             && supervisor.status() == EngineStatus::Ready
@@ -486,13 +491,23 @@ impl EngineHost {
         self.run(actions, None);
     }
 
-    /// Local recovery copy with the original and every acknowledged and pending edit.
+    /// Local recovery copy with the original, every acknowledged and pending edit, and
+    /// any text the shell holds that was never handed to the worker.
     pub fn recovery_copy(&self) -> Option<Vec<u8>> {
-        self.0
-            .borrow()
-            .supervisor
-            .as_ref()
-            .and_then(WorkerSupervisor::recovery_copy)
+        let inner = self.0.borrow();
+        let supervisor = inner.supervisor.as_ref()?;
+        // The shadow is the text after everything that was handed over. Once an edit
+        // was refused there is no shadow, and the same text is rebuilt from the
+        // journal and the drafts.
+        let handed = inner.shadow.clone().or_else(|| {
+            let acknowledged = replay_text(inner.base.as_deref()?, supervisor.journal())?;
+            apply_text_ops(acknowledged, supervisor.drafts())
+        });
+        let unsent = match (handed, inner.latest.as_deref()) {
+            (Some(handed), Some(latest)) => diff_text_edit(&handed, latest, 0),
+            _ => None,
+        };
+        supervisor.recovery_copy_with(unsent)
     }
 
     /// Size the backing store to the laid out canvas and request that viewport.
@@ -550,9 +565,12 @@ impl EngineHost {
         let Some(edit) = diff_text_edit(shadow, latest, 0) else {
             return Vec::new();
         };
-        // A large paste is sent as several bounded edits, all or none. A refusal
-        // leaves the shadow alone, so the next flush sends the whole difference again
-        // once the worker can take edits, and the view reports the gap until then.
+        // A large paste is queued as several bounded edits, all or none. A refusal
+        // to queue leaves the shadow alone, so the next flush sends the whole
+        // difference again once the worker can take edits, and the view reports the
+        // gap until then. Queued is not applied: if the worker later refuses a middle
+        // part, the earlier parts stay applied, the rest are dropped and the shadow
+        // is cleared. A checkpoint recovers from that.
         let commands = split_text_edit(edit, MAX_COMMAND_TEXT_BYTES)
             .into_iter()
             .map(Command::Text)

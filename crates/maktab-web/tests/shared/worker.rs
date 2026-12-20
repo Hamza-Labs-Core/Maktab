@@ -17,7 +17,7 @@ pub(crate) use maktab_web::font_cache::{
 };
 pub(crate) use maktab_web::recovery::{recovery_bundle, DocSource, Entry, Journal, JOURNAL_CAP_BYTES};
 pub(crate) use maktab_web::supervisor::{
-    diff_text_edit, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
+    apply_text_ops, diff_text_edit, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
     WorkerSupervisor, EDIT_WATCHDOG_MS, MAX_AUTO_RESTARTS,
 };
 pub(crate) use std::collections::VecDeque;
