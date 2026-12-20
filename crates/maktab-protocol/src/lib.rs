@@ -11,6 +11,7 @@ pub mod auth;
 pub mod drive;
 pub mod native;
 mod region;
+pub mod sharing;
 pub mod sign;
 pub mod web;
 pub use region::{HomeRegion, RegionConfig};

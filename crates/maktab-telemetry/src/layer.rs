@@ -22,6 +22,8 @@ struct SafeFields {
     /// Set only while recording a `pack.verify` event, the one place the public
     /// release manifest digest is accepted.
     allow_manifest: bool,
+    /// Set only while recording an S06-02 sharing event.
+    allow_share: bool,
 }
 
 impl Visit for SafeFields {
@@ -55,6 +57,11 @@ impl Visit for SafeFields {
                 | "byte_len"
                 | "replay_count"
         ) {
+            self.fields.insert(field.name().into(), value.into());
+        }
+        // S06-02 sharing diagnostics add the ACL `epoch`. The link `generation` is the
+        // bounded counter already allowed above.
+        if self.allow_share && field.name() == "epoch" {
             self.fields.insert(field.name().into(), value.into());
         }
     }
@@ -151,6 +158,7 @@ impl Visit for SafeFields {
         ) || worker_code(field.name(), value, self.allow_manifest)
             || sign_code(field.name(), value)
             || (self.allow_drive && drive_code(field.name(), value))
+            || (self.allow_share && share_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
@@ -219,6 +227,20 @@ fn drive_code(name: &str, value: &str) -> bool {
         "hold_result" => HoldResult::from_code(value).is_some(),
         "outcome" => DriveOutcome::from_code(value).is_some(),
         "reason" => DriveErrorCode::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// S06-02 sharing events (`acl.resolve`, `invite.accept`, `link.redeem` and
+/// `gateway.check`) allow only a typed `decision` code and a typed `channel` code in
+/// addition to shared correlation fields, `epoch` and `generation`. Tokens, mailbox
+/// addresses, passcodes, one-time codes and principal names never match a code and are
+/// dropped.
+fn share_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::sharing::{ShareChannel, ShareDecision};
+    match name {
+        "decision" => ShareDecision::from_code(value).is_some(),
+        "channel" => ShareChannel::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -317,6 +339,10 @@ impl Layer<Registry> for JsonLayer {
                     "tree.move" | "quota.reserve" | "blob.finalize" | "trash.purge"
                 ),
             allow_manifest: event_name == "pack.verify",
+            allow_share: matches!(
+                event_name,
+                "acl.resolve" | "invite.accept" | "link.redeem" | "gateway.check"
+            ),
         };
         event.record(&mut own);
         fields.fields.extend(own.fields);

@@ -8,8 +8,9 @@
 //! `migrations/0401_identity.sql`.
 //!
 //! Diagnostics use static event names (`auth.start`, `oidc.keys`, `auth.callback`,
-//! `session.end`, `archive.renew`, and the S04-02 `native.*` events) with allowlisted
-//! outcome and reason codes only.
+//! `session.end`, `archive.renew`, the S04-02 `native.*` events and the S06-02 `acl.resolve`,
+//! `invite.accept`, `link.redeem` and `gateway.check` events) with allowlisted outcome,
+//! reason and decision codes only.
 
 pub mod auth;
 pub mod clock;
@@ -27,6 +28,9 @@ pub const NATIVE_MIGRATION_SQL: &str = include_str!("../migrations/0402_devices.
 /// Regional Drive schema, RLS, closure table and blob store (S06-01).
 pub const DRIVE_MIGRATION_SQL: &str = include_str!("../migrations/0601_drive.sql");
 
+/// Regional ACL entries, invitations, share links and the share gateway (S06-02).
+pub const ACL_MIGRATION_SQL: &str = include_str!("../migrations/0602_acl.sql");
+
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
 
@@ -41,7 +45,7 @@ pub struct Migration {
 ///
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` -> `0601_drive`
-/// -> `0301_*` gateway migration (#12) -> `0802_sign_report`.
+/// -> `0602_acl` -> `0301_*` gateway migration (#12) -> `0802_sign_report`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0401_identity",
@@ -55,7 +59,11 @@ pub const MIGRATIONS: &[Migration] = &[
         id: "0601_drive",
         sql: DRIVE_MIGRATION_SQL,
     },
-    // Future `0301_*` gateway migration (#12) inserts here (after `0601_drive`).
+    Migration {
+        id: "0602_acl",
+        sql: ACL_MIGRATION_SQL,
+    },
+    // Future `0301_*` gateway migration (#12) inserts here (after `0602_acl`).
     Migration {
         id: "0802_sign_report",
         sql: SIGN_REPORT_MIGRATION_SQL,

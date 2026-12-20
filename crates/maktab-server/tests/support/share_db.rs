@@ -1,0 +1,633 @@
+//! Shared PostgreSQL harness for the S06-02 sharing tests.
+//!
+//! Each [`World`] owns a fresh database with `0601_drive` and `0602_acl` applied, one
+//! bootstrapped workspace, and the real services wired to the real backend. Connections
+//! use non-superuser, `NOINHERIT` logins that are members of exactly one service role.
+
+#![allow(dead_code)]
+
+use maktab_crypto::blob::WorkspaceBlobKeys;
+use maktab_crypto::share::{PasscodeProfile, ShareKeys, ShareToken};
+use maktab_crypto::{OsRandom, SecretBytes, SecretString, SecureRandom};
+use maktab_protocol::auth::UnixTime;
+use maktab_protocol::drive::{DriveScope, ItemId, ItemKind};
+use maktab_protocol::sharing::{
+    ChallengeId, CreateLinkRequest, GateErrorCode, GroupId, LinkAudience, LinkId,
+    PermissionsResponse, PutPermissionRequest, ShareRole,
+};
+use maktab_protocol::{ActorId, HomeRegion, OperationId, TenantId, WorkspaceId};
+use maktab_server::clock::{Clock, ManualClock};
+use maktab_server::drive::acl::{
+    AclAuthority, AclSubject, Actor, IdentityFence, MemberRow, PermissionCache, PermissionsService,
+    ShareOrgPolicy, ShareOutbox, Standing,
+};
+use maktab_server::drive::gateway::{
+    ChallengeInput, FixedWindowLimiter, Gate, GateRequest, LinkLocation, NetworkKey, OpaqueSession,
+    PasscodeLanes, Redemption, ShareGateway, ShareLocator,
+};
+use maktab_server::drive::invites::{
+    BasicMailboxCanonicalizer, InMemoryMailer, InviteService, VerifiedIdentity,
+};
+use maktab_server::drive::links::LinkService;
+use maktab_server::drive::pg::{
+    apply_acl_migration, apply_drive_migration, verify_locator_login, verify_runtime_login_role,
+    PgDriveTx, PgShareLocator, VerifiedLocator, VerifiedLogin,
+};
+use maktab_server::drive::tree::{BootstrapWorkspace, CreateItem, DriveTreeService};
+use maktab_server::drive::{DriveDbRole, DriveError, ScopedTx};
+use postgres::{Client, NoTls};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+pub const APP_LOGIN: &str = "maktab_test_s0602_app_login";
+pub const ADMIN_LOGIN: &str = "maktab_test_s0602_admin_login";
+pub const LOCATOR_LOGIN: &str = "maktab_test_s0602_locator_login";
+
+/// Cheap Argon2id profile so tests stay fast. Production uses `PasscodeProfile::INITIAL`.
+pub const TEST_PROFILE: PasscodeProfile = PasscodeProfile {
+    memory_kib: 64,
+    iterations: 1,
+    lanes: 1,
+};
+
+pub const ORIGIN: &str = "https://eu.maktab.test";
+
+pub fn now_unix() -> UnixTime {
+    UnixTime(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock after unix epoch")
+            .as_secs(),
+    )
+}
+
+pub fn base_database_url() -> Option<String> {
+    match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => Some(url),
+        _ => {
+            if std::env::var("MAKTAB_REQUIRE_POSTGRES").ok().as_deref() == Some("1") {
+                panic!("MAKTAB_REQUIRE_POSTGRES=1 requires DATABASE_URL to be set");
+            }
+            None
+        }
+    }
+}
+
+fn with_db_name(base_url: &str, db_name: &str) -> String {
+    let (prefix, _) = base_url
+        .rsplit_once('/')
+        .expect("DATABASE_URL must contain /dbname");
+    format!("{prefix}/{db_name}")
+}
+
+fn role_url(base_url: &str, role: &str, credential: &str, db_name: &str) -> String {
+    let after_scheme = base_url
+        .strip_prefix("postgres://")
+        .or_else(|| base_url.strip_prefix("postgresql://"))
+        .expect("DATABASE_URL must start with postgres://");
+    let (_, host_and_db) = after_scheme
+        .split_once('@')
+        .expect("DATABASE_URL must include credentials");
+    let (host_port, _) = host_and_db
+        .rsplit_once('/')
+        .expect("DATABASE_URL must include /dbname");
+    format!("postgres://{role}:{credential}@{host_port}/{db_name}")
+}
+
+fn test_role_credential() -> &'static str {
+    static VALUE: OnceLock<String> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        let bytes = OsRandom.generate(24).expect("random test role credential");
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    })
+}
+
+fn ensure_cluster_roles(base_url: &str) {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let credential = test_role_credential();
+        let mut admin = Client::connect(base_url, NoTls).expect("connect admin postgres");
+        let mut sql = String::from("DO $$ BEGIN ");
+        for service in [
+            "maktab_drive_app",
+            "maktab_drive_purge",
+            "maktab_drive_admin",
+            "maktab_drive_locator",
+        ] {
+            sql.push_str(&format!(
+                "BEGIN CREATE ROLE {service} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; "
+            ));
+        }
+        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN] {
+            sql.push_str(&format!(
+                "BEGIN CREATE ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; "
+            ));
+        }
+        sql.push_str("END $$; ");
+        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN] {
+            sql.push_str(&format!(
+                "ALTER ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{credential}'; "
+            ));
+        }
+        sql.push_str(&format!(
+            "GRANT maktab_drive_app TO {APP_LOGIN} WITH INHERIT FALSE, SET TRUE; \
+             GRANT maktab_drive_admin TO {ADMIN_LOGIN} WITH INHERIT FALSE, SET TRUE; \
+             GRANT maktab_drive_locator TO {LOCATOR_LOGIN} WITH INHERIT FALSE, SET TRUE;"
+        ));
+        admin
+            .batch_execute(&sql)
+            .expect("bootstrap cluster test roles");
+    });
+}
+
+/// One throwaway database with the Drive and ACL migrations applied.
+pub struct TestDb {
+    admin_url: String,
+    db_name: String,
+    db_url: String,
+    app_url: String,
+    admin_role_url: String,
+    locator_url: String,
+}
+
+impl TestDb {
+    pub fn create(suffix: &str) -> Option<Self> {
+        static SETUP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let _guard = SETUP_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let base_url = base_database_url()?;
+        ensure_cluster_roles(&base_url);
+        let db_name = format!("maktab_s06_02_{suffix}");
+        let mut admin = Client::connect(&base_url, NoTls).expect("connect admin");
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
+            .expect("drop old test db");
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db_name}"))
+            .expect("create test db");
+        let db_url = with_db_name(&base_url, &db_name);
+        let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
+        apply_drive_migration(&mut migrator).expect("apply 0601_drive.sql");
+        apply_acl_migration(&mut migrator).expect("apply 0602_acl.sql");
+        migrator
+            .batch_execute(&format!(
+                "GRANT CONNECT ON DATABASE {db_name} TO {APP_LOGIN}, {ADMIN_LOGIN}, {LOCATOR_LOGIN};"
+            ))
+            .expect("grant connect to login roles");
+        let credential = test_role_credential();
+        Some(Self {
+            app_url: role_url(&base_url, APP_LOGIN, credential, &db_name),
+            admin_role_url: role_url(&base_url, ADMIN_LOGIN, credential, &db_name),
+            locator_url: role_url(&base_url, LOCATOR_LOGIN, credential, &db_name),
+            admin_url: base_url,
+            db_name,
+            db_url,
+        })
+    }
+
+    /// Superuser connection, for assertions about stored bytes and catalog state.
+    pub fn connect_superuser(&self) -> Client {
+        Client::connect(&self.db_url, NoTls).expect("connect test db superuser")
+    }
+
+    pub fn connect_app_raw(&self) -> Client {
+        Client::connect(&self.app_url, NoTls).expect("connect as app login")
+    }
+
+    pub fn connect_app(&self) -> (Client, VerifiedLogin) {
+        let mut client = self.connect_app_raw();
+        let verified =
+            verify_runtime_login_role(&mut client, DriveDbRole::App).expect("verify app login");
+        (client, verified)
+    }
+
+    pub fn connect_admin_role(&self) -> (Client, VerifiedLogin) {
+        let mut client =
+            Client::connect(&self.admin_role_url, NoTls).expect("connect as admin login");
+        let verified =
+            verify_runtime_login_role(&mut client, DriveDbRole::Admin).expect("verify admin login");
+        (client, verified)
+    }
+
+    pub fn connect_locator_raw(&self) -> Client {
+        Client::connect(&self.locator_url, NoTls).expect("connect as locator login")
+    }
+
+    pub fn connect_locator(&self) -> (Client, VerifiedLocator) {
+        let mut client = self.connect_locator_raw();
+        let verified = verify_locator_login(&mut client).expect("verify locator login");
+        (client, verified)
+    }
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        if let Ok(mut admin) = Client::connect(&self.admin_url, NoTls) {
+            let _ = admin.batch_execute(&format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                self.db_name
+            ));
+        }
+    }
+}
+
+pub fn scope(tenant: u128, workspace: u128) -> DriveScope {
+    DriveScope {
+        tenant_id: TenantId(Uuid::from_u128(tenant)),
+        workspace_id: WorkspaceId(Uuid::from_u128(workspace)),
+        region: HomeRegion::Eu,
+    }
+}
+
+pub fn actor(id: u128) -> Actor {
+    Actor::bound(ActorId(Uuid::from_u128(id)))
+}
+
+pub fn member_row() -> MemberRow {
+    MemberRow {
+        standing: Standing::Member,
+        active: true,
+        expires_at: None,
+    }
+}
+
+pub fn guest_row() -> MemberRow {
+    MemberRow {
+        standing: Standing::Guest,
+        active: true,
+        expires_at: None,
+    }
+}
+
+pub fn identity(who: &Actor, mailbox: &str) -> VerifiedIdentity {
+    VerifiedIdentity {
+        actor: *who,
+        mailbox: SecretString::new(mailbox),
+    }
+}
+
+/// Run `f` in one scoped transaction and commit it, whatever `f` returns.
+pub fn run_tx<T>(
+    client: &mut Client,
+    verified: &VerifiedLogin,
+    sc: DriveScope,
+    f: impl FnOnce(&mut ScopedTx<'_>) -> T,
+) -> T {
+    let mut tx = PgDriveTx::begin(client, verified, sc, true).expect("begin scoped transaction");
+    let out = f(&mut tx.scoped());
+    tx.commit().expect("commit scoped transaction");
+    out
+}
+
+/// Run `f` in one scoped transaction: commit on `Ok`, roll back on `Err`.
+pub fn try_tx<T>(
+    client: &mut Client,
+    verified: &VerifiedLogin,
+    sc: DriveScope,
+    f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>,
+) -> Result<T, DriveError> {
+    let mut tx = PgDriveTx::begin(client, verified, sc, true)?;
+    let out = f(&mut tx.scoped());
+    match out {
+        Ok(value) => {
+            tx.commit()?;
+            Ok(value)
+        }
+        Err(err) => {
+            tx.rollback()?;
+            Err(err)
+        }
+    }
+}
+
+/// Everything one test needs: a workspace, its owner and the wired services.
+pub struct World {
+    pub sc: DriveScope,
+    pub clock: Arc<ManualClock>,
+    pub cache: Arc<PermissionCache>,
+    pub authority: Arc<AclAuthority>,
+    pub keys: ShareKeys,
+    pub mailer: Arc<InMemoryMailer>,
+    pub tree: DriveTreeService,
+    pub perms: PermissionsService,
+    pub invites: InviteService,
+    pub links: LinkService,
+    pub gateway: ShareGateway,
+    pub root: ItemId,
+    pub owner: Actor,
+    root_secret: SecretBytes,
+    app: Mutex<(Client, VerifiedLogin)>,
+    admin: Mutex<(Client, VerifiedLogin)>,
+    locator: Mutex<(Client, VerifiedLocator)>,
+    next_id: AtomicU64,
+    // Dropped last, after every connection above is closed.
+    pub db: TestDb,
+}
+
+impl World {
+    pub fn new(suffix: &str) -> Option<Self> {
+        Self::with_policy(suffix, ShareOrgPolicy::default())
+    }
+
+    pub fn with_policy(suffix: &str, policy: ShareOrgPolicy) -> Option<Self> {
+        let db = TestDb::create(suffix)?;
+        let sc = scope(0x7E57_0001, 0x0000_0101);
+        let clock = Arc::new(ManualClock::new(now_unix()));
+        let cache = Arc::new(PermissionCache::new());
+        let authority =
+            Arc::new(AclAuthority::new(clock.clone(), policy).with_cache(cache.clone()));
+        let root_secret = SecretBytes::random(&OsRandom, 32).expect("regional root");
+        let keys = ShareKeys::from_regional_root(sc.region, &root_secret).expect("share keys");
+        let mailer = Arc::new(InMemoryMailer::new());
+        let canon = Arc::new(BasicMailboxCanonicalizer);
+        let outbox = || ShareOutbox::new(keys.clone(), Arc::new(OsRandom));
+        let owner = actor(0xA11CE);
+        let root = ItemId(Uuid::from_u128(0x1000));
+
+        let world = Self {
+            sc,
+            tree: Self::tree_for(&authority, &clock, sc, &root_secret),
+            perms: PermissionsService::new(authority.clone(), outbox()),
+            invites: InviteService::new(authority.clone(), outbox(), mailer.clone(), canon.clone()),
+            links: LinkService::new(authority.clone(), outbox(), TEST_PROFILE, ORIGIN),
+            gateway: ShareGateway::new(
+                authority.clone(),
+                outbox(),
+                mailer.clone(),
+                canon,
+                Arc::new(FixedWindowLimiter::new(60, 100_000, 100_000, 100_000)),
+                Arc::new(PasscodeLanes::new(8)),
+            ),
+            clock,
+            cache,
+            authority,
+            keys,
+            mailer,
+            root,
+            owner,
+            root_secret,
+            app: Mutex::new(db.connect_app()),
+            admin: Mutex::new(db.connect_admin_role()),
+            locator: Mutex::new(db.connect_locator()),
+            next_id: AtomicU64::new(1),
+            db,
+        };
+        world.bootstrap(sc, root, owner);
+        Some(world)
+    }
+
+    fn tree_for(
+        authority: &Arc<AclAuthority>,
+        clock: &Arc<ManualClock>,
+        sc: DriveScope,
+        root_secret: &SecretBytes,
+    ) -> DriveTreeService {
+        let keys = WorkspaceBlobKeys::derive_from_regional_root(
+            sc.region,
+            sc.tenant_id,
+            sc.workspace_id,
+            root_secret,
+        )
+        .expect("workspace blob keys");
+        DriveTreeService::new(authority.clone(), clock.clone(), Arc::new(OsRandom), keys)
+    }
+
+    /// Create a workspace in `sc` with `owner` as its root owner and first member.
+    pub fn bootstrap(&self, sc: DriveScope, root: ItemId, owner: Actor) {
+        let tree = Self::tree_for(&self.authority, &self.clock, sc, &self.root_secret);
+        let mut guard = self.admin.lock().unwrap_or_else(|e| e.into_inner());
+        let (client, verified) = &mut *guard;
+        let mut tx = PgDriveTx::begin(client, verified, sc, false).expect("begin bootstrap");
+        tree.bootstrap_workspace(
+            &mut tx.scoped(),
+            BootstrapWorkspace {
+                root_id: root,
+                owner_id: owner.actor_id,
+                root_name: String::from("مساحة العمل"),
+                quota_bytes: 1_000_000,
+                vault: false,
+            },
+        )
+        .expect("bootstrap workspace");
+        IdentityFence::put_member(&mut tx.scoped(), owner.actor_id, member_row())
+            .expect("owner membership");
+        tx.commit().expect("commit bootstrap");
+    }
+
+    pub fn now(&self) -> UnixTime {
+        self.clock.now()
+    }
+
+    pub fn fresh(&self) -> Uuid {
+        Uuid::from_u128(0x5_0000 + u128::from(self.next_id.fetch_add(1, Ordering::SeqCst)))
+    }
+
+    /// One application transaction, always committed.
+    pub fn app<T>(&self, f: impl FnOnce(&mut ScopedTx<'_>) -> T) -> T {
+        self.app_in(self.sc, f)
+    }
+
+    pub fn app_in<T>(&self, sc: DriveScope, f: impl FnOnce(&mut ScopedTx<'_>) -> T) -> T {
+        let mut guard = self.app.lock().unwrap_or_else(|e| e.into_inner());
+        let (client, verified) = &mut *guard;
+        run_tx(client, verified, sc, f)
+    }
+
+    /// One application transaction: committed on `Ok`, rolled back on `Err`.
+    pub fn try_app<T>(
+        &self,
+        f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>,
+    ) -> Result<T, DriveError> {
+        let mut guard = self.app.lock().unwrap_or_else(|e| e.into_inner());
+        let (client, verified) = &mut *guard;
+        try_tx(client, verified, self.sc, f)
+    }
+
+    /// One identity-projection transaction under `maktab_drive_admin`.
+    pub fn admin<T>(&self, f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>) -> T {
+        let mut guard = self.admin.lock().unwrap_or_else(|e| e.into_inner());
+        let (client, verified) = &mut *guard;
+        try_tx(client, verified, self.sc, f).expect("identity projection")
+    }
+
+    pub fn locate<T>(&self, f: impl FnOnce(&mut dyn ShareLocator) -> T) -> T {
+        let mut guard = self.locator.lock().unwrap_or_else(|e| e.into_inner());
+        let (client, verified) = &mut *guard;
+        let mut locator = PgShareLocator::new(client, verified);
+        f(&mut locator)
+    }
+
+    pub fn add_member(&self, id: u128) -> Actor {
+        let who = actor(id);
+        self.admin(|tx| IdentityFence::put_member(tx, who.actor_id, member_row()));
+        who
+    }
+
+    pub fn add_guest(&self, id: u128) -> Actor {
+        let who = actor(id);
+        self.admin(|tx| IdentityFence::put_member(tx, who.actor_id, guest_row()));
+        who
+    }
+
+    pub fn add_group(&self, id: u128, members: &[&Actor]) -> GroupId {
+        let group = GroupId(Uuid::from_u128(id));
+        self.admin(|tx| IdentityFence::put_group(tx, group));
+        for who in members {
+            self.admin(|tx| IdentityFence::put_group_member(tx, group, who.actor_id));
+        }
+        group
+    }
+
+    fn create(&self, by: &Actor, parent: ItemId, kind: ItemKind, name: &str) -> ItemId {
+        let item_id = ItemId(self.fresh());
+        let op_id = OperationId(self.fresh());
+        self.try_app(|tx| {
+            self.tree.create_item(
+                tx,
+                CreateItem {
+                    actor_id: by.actor_id,
+                    op_id,
+                    item_id,
+                    parent_id: parent,
+                    kind,
+                    name: String::from(name),
+                    vault: false,
+                },
+            )
+        })
+        .expect("create item");
+        item_id
+    }
+
+    pub fn folder(&self, parent: ItemId, name: &str) -> ItemId {
+        self.create(&self.owner, parent, ItemKind::Folder, name)
+    }
+
+    pub fn file(&self, parent: ItemId, name: &str) -> ItemId {
+        self.create(&self.owner, parent, ItemKind::Nosos, name)
+    }
+
+    pub fn folder_by(&self, by: &Actor, parent: ItemId, name: &str) -> ItemId {
+        self.create(by, parent, ItemKind::Folder, name)
+    }
+
+    /// Owner grants `role` (and optionally `signer`) on `item` to `subject`.
+    pub fn grant(&self, item: ItemId, subject: AclSubject, role: ShareRole, signer: bool) {
+        self.try_app(|tx| {
+            self.perms.put(
+                tx,
+                &self.owner,
+                item,
+                subject,
+                PutPermissionRequest { role, signer },
+            )
+        })
+        .expect("grant");
+    }
+
+    pub fn permissions(
+        &self,
+        who: &Actor,
+        item: ItemId,
+    ) -> Result<PermissionsResponse, DriveError> {
+        self.try_app(|tx| self.perms.get(tx, who, item))
+    }
+
+    pub fn role_of(&self, who: &Actor, item: ItemId) -> Option<ShareRole> {
+        self.permissions(who, item).ok().map(|seen| seen.role)
+    }
+
+    pub fn link_request(&self, audience: LinkAudience, role: ShareRole) -> CreateLinkRequest {
+        CreateLinkRequest {
+            audience,
+            role,
+            expires_at: self.now().plus(24 * 3600),
+            passcode: None,
+            otp_required: false,
+            tiles_only: false,
+        }
+    }
+
+    /// Owner creates a link and the visitor's secret is taken from the one-time URL.
+    pub fn link(&self, item: ItemId, request: &CreateLinkRequest) -> (LinkId, ShareToken) {
+        let link_id = LinkId(self.fresh());
+        let created = self
+            .try_app(|tx| self.links.create(tx, &self.owner, item, link_id, request))
+            .expect("create link");
+        (link_id, token_of(&created.url))
+    }
+
+    pub fn locate_link(&self, token: &ShareToken) -> Option<LinkLocation> {
+        self.locate(|locator| self.gateway.locate_link(locator, token))
+            .expect("locator")
+    }
+
+    pub fn gate<'a>(&self, token: &'a ShareToken, nonce: &'a [u8]) -> GateRequest<'a> {
+        GateRequest {
+            token,
+            browser_nonce: nonce,
+            network: NetworkKey([9; 32]),
+            passcode: None,
+            visitor: None,
+        }
+    }
+
+    pub fn redeem(&self, location: LinkLocation, input: &Redemption<'_>) -> Gate<OpaqueSession> {
+        self.try_app(|tx| self.gateway.redeem(tx, location, input))
+            .expect("redeem")
+    }
+
+    /// Ask for a one-time code. Returns the challenge, the mailed code and its mailbox.
+    pub fn challenge(
+        &self,
+        location: LinkLocation,
+        gate: GateRequest<'_>,
+        mailbox: Option<&SecretString>,
+    ) -> Result<(ChallengeId, SecretString, SecretString), GateErrorCode> {
+        let challenge_id = ChallengeId(self.fresh());
+        let input = ChallengeInput {
+            gate,
+            challenge_id,
+            mailbox,
+        };
+        let outcome = self
+            .try_app(|tx| self.gateway.challenge(tx, location, &input))
+            .expect("challenge");
+        match outcome {
+            Gate::Granted(issued) => {
+                assert_eq!(issued.challenge_id, challenge_id);
+                let mail = self.mailer.take().pop().expect("one-time code mail");
+                assert!(mail.is_code);
+                Ok((challenge_id, mail.secret, mail.mailbox))
+            }
+            Gate::Refused(refusal) => Err(refusal.code),
+        }
+    }
+
+    /// Redeem a link that needs neither passcode nor code.
+    pub fn open(&self, token: &ShareToken) -> (LinkLocation, OpaqueSession) {
+        let location = self.locate_link(token).expect("link is routable");
+        let input = Redemption {
+            gate: self.gate(token, b"browser-nonce"),
+            otp: None,
+        };
+        let session = self
+            .redeem(location, &input)
+            .granted()
+            .expect("session granted");
+        (location, session)
+    }
+}
+
+/// The secret in a one-time share URL.
+pub fn token_of(url: &str) -> ShareToken {
+    let (prefix, secret) = url.rsplit_once("/s/").expect("share url shape");
+    assert_eq!(prefix, ORIGIN);
+    ShareToken::parse(secret).expect("canonical share secret")
+}
