@@ -933,6 +933,10 @@ html[dir="rtl"] .drop-title {
   outline: 1px solid var(--doc-border);
   outline-offset: 3px;
   pointer-events: auto;
+  /* The overlay jumps to its paragraph, as a caret does. The reduced-motion rule
+     below gives every element a duration, which would otherwise hold the old box
+     for a frame. */
+  transition: none;
 }
 
 .caret-overlay:focus {

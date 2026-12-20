@@ -48,19 +48,6 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await overlay(page).getAttribute("lang"), "ar");
     const canvas = (await page.locator("#engineCanvas").boundingBox())!;
     const first = (await overlay(page).boundingBox())!;
-    const probe = () => page.evaluate(() => {
-      const all = document.querySelectorAll("#caretOverlay");
-      const el = all[0] as HTMLTextAreaElement;
-      const box = el.getBoundingClientRect();
-      const parent = el.parentElement!;
-      return {
-        count: all.length, block: el.dataset.block, dir: el.dir, css: el.style.cssText,
-        box: [box.x, box.y, box.width, box.height], offset: [el.offsetLeft, el.offsetTop],
-        parent: [parent.scrollLeft, parent.scrollTop, parent.getBoundingClientRect().x, parent.getBoundingClientRect().y],
-        active: document.activeElement?.id,
-      };
-    });
-    const before = await probe();
     assert.ok(first.x >= canvas.x && first.y >= canvas.y, "the overlay sits on the page");
     assert.ok(first.x + first.width <= canvas.x + canvas.width + 1);
     assert.ok(first.y + first.height <= canvas.y + canvas.height + 1);
@@ -72,11 +59,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await overlay(page).getAttribute("dir"), "ltr");
     assert.equal(await overlay(page).getAttribute("lang"), null);
     const second = (await overlay(page).boundingBox())!;
-    const after = await probe();
-    await page.waitForTimeout(300);
     assert.ok(second.y > first.y, "the second paragraph is below the first: " + JSON.stringify({
-      first, second, canvas, before, after, later: await probe(),
-      scroll: await page.locator("#enginePanel").getAttribute("data-engine-scroll"),
+      first, second, canvas, scroll: await page.locator("#enginePanel").getAttribute("data-engine-scroll"),
     }));
     // Up from its start goes back, to the end of the one above.
     await select(page, 0);
