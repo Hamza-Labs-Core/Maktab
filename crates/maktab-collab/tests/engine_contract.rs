@@ -3387,3 +3387,102 @@ fn round9_delete_then_move_in_one_import_matches_oracle_on_both_codecs() {
         assert_eq!(reader.project().unwrap(), writer.project().unwrap());
     }
 }
+
+fn set_meta(key: &str, value: &str) -> Intent {
+    Intent::SetMetadata {
+        key: key.into(),
+        value: Some(value.into()),
+    }
+}
+
+/// A change that was waiting in a restored document becomes editable once its past arrives,
+/// and the edits made in between can still be undone.
+#[test]
+fn round15_released_waiting_change_is_editable_and_keeps_undo_history() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(1501);
+        let (alice, bob) = (PeerId(21), PeerId(22));
+        let node = entity(1);
+        let mut b = make_engine(codec, doc, bob, 1);
+        let mut bob_edits = |group, intent| {
+            b.transact(origin(doc, actor_id(2), bob, group), intent)
+                .expect("bob edits")
+                .raw
+        };
+        let insert = |pos, text: &str| Intent::TextInsert {
+            target: node,
+            pos,
+            text: text.into(),
+        };
+        let first = bob_edits(1, paragraph(node, None, 0));
+        let second = bob_edits(2, insert(0, "hello"));
+        let third = bob_edits(3, insert(5, " world"));
+
+        let mut a = make_engine(codec, doc, alice, 1);
+        assert!(a.import(&second).expect("early change").pending);
+        assert!(a.import(&third).expect("early change").pending);
+        let saved = a.checkpoint(Cut::Full).expect("checkpoint");
+        let mut a = make_engine(codec, doc, alice, 1);
+        a.restore(&saved).expect("restore");
+        a.transact(origin(doc, actor_id(1), alice, 1), set_meta("k", "v"))
+            .expect("edit while a change waits");
+        assert!(!a.import(&first).expect("missing past").pending);
+
+        let batch = a
+            .transact(origin(doc, actor_id(1), alice, 2), insert(11, "!"))
+            .unwrap_or_else(|err| panic!("{codec:?}: edit of released text: {err:?}"));
+        let text = |e: &dyn CollabEngine| e.project().expect("project").plain_text(node);
+        assert_eq!(text(a.as_ref()).as_deref(), Some("hello world!"), "{codec:?}");
+        b.import(&batch.raw).expect("bob gets the edit");
+        assert_eq!(text(b.as_ref()).as_deref(), Some("hello world!"), "{codec:?}");
+
+        for group in [3, 4] {
+            let mut undo = origin(doc, actor_id(1), alice, group);
+            undo.source = ActionSource::Undo;
+            a.undo(undo).expect("undo");
+        }
+        let after = a.project().expect("project");
+        assert_eq!(after.plain_text(node).as_deref(), Some("hello world"));
+        assert!(!after.metadata.contains_key("k"), "{codec:?}");
+    }
+}
+
+/// A hostile change that claims to build on edits its victim never made waits forever, but
+/// must not stop the victim from typing, undoing, saving or reopening.
+#[test]
+fn round15_change_built_on_unmade_edits_does_not_block_its_victim() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(1502);
+        let (victim, mallory) = (PeerId(31), PeerId(32));
+        let mut ahead = make_engine(codec, doc, victim, 1);
+        let mut m = make_engine(codec, doc, mallory, 1);
+        for n in 0..20 {
+            let batch = ahead
+                .transact(origin(doc, actor_id(1), victim, n), set_meta("n", "x"))
+                .expect("invented edit");
+            m.import(&batch.raw).expect("mallory");
+        }
+        let hostile = m
+            .transact(origin(doc, actor_id(2), mallory, 1), set_meta("n", "bad"))
+            .expect("hostile edit")
+            .raw;
+
+        let mut v = make_engine(codec, doc, victim, 1);
+        v.import(&hostile).expect("waits");
+        v.transact(origin(doc, actor_id(1), victim, 1), set_meta("mine", "1"))
+            .unwrap_or_else(|err| panic!("{codec:?}: blocked by a hostile change: {err:?}"));
+        let mut undo = origin(doc, actor_id(1), victim, 2);
+        undo.source = ActionSource::Undo;
+        v.undo(undo).expect("undo");
+        v.transact(origin(doc, actor_id(1), victim, 3), set_meta("mine", "2"))
+            .expect("edit after undo");
+        let saved = v.checkpoint(Cut::Full).expect("checkpoint");
+        let mut again = make_engine(codec, doc, victim, 1);
+        again.restore(&saved).expect("reopens");
+        again
+            .transact(origin(doc, actor_id(1), victim, 4), set_meta("more", "3"))
+            .unwrap_or_else(|err| panic!("{codec:?}: blocked after reopening: {err:?}"));
+        let meta = again.project().expect("project").metadata;
+        assert_eq!(meta.get("mine").map(String::as_str), Some("2"), "{codec:?}");
+    }
+}
