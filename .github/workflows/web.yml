@@ -98,21 +98,3 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
           npx playwright install --with-deps chromium firefox webkit
           node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts
-      - name: TEMP stress the WebKit spec
-        if: ${{ !cancelled() }}
-        run: |
-          fail=0
-          free -m
-          # Sample runner memory every 5s so a lost page can be matched to memory pressure.
-          ( while true; do echo "[mem] $(date -u +%T) $(free -m | awk 'NR==2{print "used",$3,"avail",$7}')"; sleep 5; done ) &
-          sampler=$!
-          for i in $(seq 1 8); do
-            echo "::group::full browser run $i"
-            # pw:browser prints the WebKit process's own stderr and exit code.
-            DEBUG=pw:browser node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts \
-              || { fail=1; echo "::error::full browser run $i failed"; }
-            echo "::endgroup::"
-          done
-          kill $sampler
-          sudo dmesg -T | grep -iE 'oom|killed process|segfault|webkit' | tail -40 || true
-          exit $fail
