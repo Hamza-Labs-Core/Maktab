@@ -5,6 +5,7 @@ pub(crate) use maktab_protocol::web::frame::{
 };
 pub(crate) use maktab_protocol::web::pack::hex;
 pub(crate) use maktab_protocol::web::patch::{Affinity, PatchStatus};
+pub(crate) use maktab_protocol::web::pdf::PageSlotId;
 pub(crate) use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 pub(crate) use maktab_wasm::dispatch::Payload;
 pub(crate) use crate::support::{base_pack, Harness};
@@ -35,10 +36,10 @@ pub(crate) fn ops_for(engine: WebEngine) -> Vec<Op> {
         WebEngine::Wathaeq => (1..=5u8)
             .map(|i| Op {
                 id: [i; 16],
-                command: Command::Pdf(PdfEdit {
-                    page: u32::from(i % 2),
-                    quarter_turns: i % 4,
-                }),
+                command: Command::Pdf(PdfEdit::Rotate(
+                    vec![PageSlotId([i % 2; 16])],
+                    i16::from((i % 4) as i8) * 90,
+                )),
             })
             .collect(),
         WebEngine::Jadawel => (1..=4u8)

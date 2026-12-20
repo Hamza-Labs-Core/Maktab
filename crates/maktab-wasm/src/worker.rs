@@ -14,6 +14,7 @@ use web_sys::{
     DedicatedWorkerGlobalScope, ImageBitmap, ImageData, MessageEvent, OffscreenCanvas,
     OffscreenCanvasRenderingContext2d,
 };
+use zeroize::Zeroize;
 
 fn now_ms() -> u64 {
     js_sys::Date::now() as u64
@@ -98,7 +99,7 @@ pub fn run() {
         let data = event.data();
         let field = |name: &str| Reflect::get(&data, &name.into()).unwrap_or(JsValue::UNDEFINED);
         // An oversized or missing header decodes as an empty one and is rejected.
-        let header = match field("header").dyn_into::<ArrayBuffer>() {
+        let mut header = match field("header").dyn_into::<ArrayBuffer>() {
             Ok(buffer) if buffer.byte_length() as usize <= MAX_HEADER_BYTES => {
                 Uint8Array::new(&buffer).to_vec()
             }
@@ -117,7 +118,9 @@ pub fn run() {
                 _ => Inbound::Invalid,
             }
         };
-        if let Some(out) = dispatcher.handle(&header, inbound) {
+        let reply = dispatcher.handle(&header, inbound);
+        header.zeroize();
+        if let Some(out) = reply {
             post(&reply_scope, &mut dispatcher, out);
         }
     });
