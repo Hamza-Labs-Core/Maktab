@@ -10,6 +10,8 @@
 
 #[path = "drive_keys.rs"]
 mod drive_keys;
+#[path = "intake.rs"]
+pub mod intake;
 
 use drive_keys::TestWorkspaceKeys;
 use maktab_crypto::blob::WorkspaceBlobKeys;
@@ -686,6 +688,20 @@ impl SearchWorld {
                 ByteStream::from_bytes(proj_bytes.clone()),
             )
             .expect("stage original");
+        if !vault {
+            // A Standard original leaves quarantine before Drive may commit it.
+            let mut guard = self.app.lock().unwrap();
+            let (client, verified) = &mut *guard;
+            intake::clear_staged(
+                &self.blobs,
+                client,
+                verified,
+                self.sc,
+                &lease,
+                &proj_bytes,
+                &original,
+            );
+        }
         let snapshot = self
             .blobs
             .stage_sync(

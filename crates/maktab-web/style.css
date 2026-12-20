@@ -894,6 +894,115 @@ html[dir="rtl"] .drop-title {
   border-radius: var(--radius);
 }
 
+/* A document the engine edits in place. The page is painted on the canvas and the
+   active paragraph is typed in a native textarea placed on it. */
+.engine-stage {
+  position: relative;
+}
+
+.engine-stage.rich .engine-canvas {
+  height: 560px;
+  cursor: text;
+}
+
+.engine-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.engine-overlay[hidden] {
+  display: none;
+}
+
+.caret-overlay {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--doc-paper);
+  color: var(--doc-ink);
+  color-scheme: light;
+  font-family: inherit;
+  overflow: auto;
+  resize: none;
+  white-space: pre-wrap;
+  outline: 1px solid var(--doc-border);
+  outline-offset: 3px;
+  pointer-events: auto;
+  /* The overlay jumps to its paragraph, as a caret does. */
+  transition: none;
+}
+
+.caret-overlay:focus {
+  outline-color: var(--accent-maktab);
+}
+
+.caret-overlay.composing {
+  outline-style: dashed;
+}
+
+.rich-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rich-btn[aria-pressed="true"] {
+  background: var(--bg-control);
+  border-color: var(--accent-maktab);
+  box-shadow: inset 0 0 0 1px var(--accent-maktab);
+}
+
+/* Read by a screen reader, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.rich-bold {
+  font-weight: 700;
+}
+
+.rich-italic {
+  font-style: italic;
+}
+
+.rich-underline {
+  text-decoration: underline;
+}
+
+.draft-review {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--doc-border);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.draft-review[hidden] {
+  display: none;
+}
+
+.draft-text {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--doc-paper);
+  color: var(--doc-ink);
+  white-space: pre-wrap;
+}
+
 /* Semantic mirror of the canvas: read by assistive technology, never painted. */
 .engine-semantics {
   position: absolute;
@@ -1526,6 +1635,13 @@ html[dir="rtl"] .icon-dir {
   direction: ltr;
 }
 
+/* A document edited in place fills the width, and its overlay is clipped by its
+   own box. */
+.engine-canvas-stage.rich {
+  display: block;
+  overflow: visible;
+}
+
 .pdf-overlay {
   position: absolute;
   inset: 0;
@@ -1671,7 +1787,13 @@ html[dir="rtl"] .icon-dir {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
+    /* None, not a short duration: any duration holds the old value for a frame. */
     animation: none !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
+  }
+
+  /* The wait before a tooltip is not motion: it stays, and the fade goes. */
+  .tip.open {
+    transition: opacity 0s linear 250ms, visibility 0s linear 250ms !important;
   }
 }

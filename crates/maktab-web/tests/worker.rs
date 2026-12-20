@@ -458,7 +458,7 @@ fn a_recovery_copy_includes_text_that_was_never_sent() {
         .and_then(|text| apply_text_ops(text, rig.sup.drafts()));
     assert_eq!(handed.as_deref(), Some("one two three"));
     // The shell text moved on, but the edit was never queued.
-    let unsent = diff_text_edit("one two three", "one two three UNSENT_TAIL", 0).unwrap();
+    let unsent = diff_edit("one two three", "one two three UNSENT_TAIL", 0).unwrap();
 
     let plain = rig.sup.recovery_copy().unwrap();
     assert_eq!(rig.sup.recovery_copy_with(None).unwrap(), plain);
@@ -899,22 +899,23 @@ fn closing_terminates_the_worker_and_drops_everything() {
 }
 
 #[test]
-fn text_differences_are_single_edits_on_character_boundaries() {
-    assert_eq!(diff_text_edit("same", "same", 0), None);
-    let edit = diff_text_edit("", "مرحبا", 3).unwrap();
+fn text_differences_are_single_edits_on_cluster_boundaries() {
+    assert_eq!(diff_edit("same", "same", 0), None);
+    let edit = diff_edit("", "مرحبا", 3).unwrap();
     assert_eq!((edit.block, edit.start, edit.end), (3, 0, 0));
     assert_eq!(edit.text, "مرحبا");
 
     // The two strings share the first byte of a two-byte character.
-    let edit = diff_text_edit("aب", "aت", 0).unwrap();
+    let edit = diff_edit("aب", "aت", 0).unwrap();
     assert_eq!((edit.start, edit.end, edit.text.as_str()), (1, 3, "ت"));
 
-    let edit = diff_text_edit("hello world", "hello brave world", 0).unwrap();
+    let edit = diff_edit("hello world", "hello brave world", 0).unwrap();
     assert_eq!((edit.start, edit.end, edit.text.as_str()), (6, 6, "brave "));
-    let edit = diff_text_edit("aaa", "aa", 0).unwrap();
+    let edit = diff_edit("aaa", "aa", 0).unwrap();
     assert_eq!((edit.end - edit.start, edit.text.as_str()), (1, ""));
-    let edit = diff_text_edit("a\r\nb", "a\nb", 0).unwrap();
-    assert_eq!((edit.start, edit.end, edit.text.as_str()), (1, 2, ""));
+    // A line ending is one cluster, so it is replaced whole.
+    let edit = diff_edit("a\r\nb", "a\nb", 0).unwrap();
+    assert_eq!((edit.start, edit.end, edit.text.as_str()), (1, 3, "\n"));
 
     for (old, new) in [
         ("abc", "abXc"),
@@ -922,7 +923,7 @@ fn text_differences_are_single_edits_on_character_boundaries() {
         ("abab", "ab"),
         ("x", ""),
     ] {
-        let edit = diff_text_edit(old, new, 0).unwrap();
+        let edit = diff_edit(old, new, 0).unwrap();
         let mut applied = old.to_owned();
         applied.replace_range(edit.start as usize..edit.end as usize, &edit.text);
         assert_eq!(applied, new);
@@ -1382,6 +1383,161 @@ fn a_full_cache_prunes_inactive_packs_once_then_stays_in_memory() {
         loader.held(PackId::Base).is_some(),
         "the session keeps its fonts"
     );
+}
+
+#[test]
+fn a_long_insertion_is_cut_between_grapheme_clusters() {
+    // A letter with two marks is six bytes and one cluster. A family emoji is
+    // twenty-five bytes and one cluster.
+    let marked = "\u{645}\u{651}\u{64E}";
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+    assert_eq!((marked.len(), family.len()), (6, 25));
+    let text = format!("{marked}{marked}{family}{marked}ab");
+    for limit in [25, 26, 30, 31, 36, 37, 40, 44] {
+        let parts = split_text_edit(
+            TextEdit {
+                block: 2,
+                start: 4,
+                end: 9,
+                text: text.clone(),
+            },
+            limit,
+        );
+        assert!(parts.len() > 1, "limit {limit}");
+        let joined: String = parts.iter().map(|part| part.text.as_str()).collect();
+        assert_eq!(joined, text, "limit {limit}");
+        let (mut at, mut offset) = (4, 0);
+        for (index, part) in parts.iter().enumerate() {
+            assert_eq!(part.block, 2);
+            assert_eq!(part.start, at, "limit {limit}");
+            // Only the first part replaces the old range.
+            assert_eq!(part.end, if index == 0 { 9 } else { at });
+            assert!(!part.text.is_empty() && part.text.len() <= limit);
+            at += part.text.len() as u32;
+            offset += part.text.len();
+            // Every cut is a caret stop of the whole text.
+            assert!(
+                maktab_web::graphemes::is_boundary(&text, offset),
+                "limit {limit}: cut inside a cluster at {offset}"
+            );
+        }
+    }
+    // A single cluster larger than the limit is cut between characters, never
+    // inside one, so the edit still goes through.
+    let parts = split_text_edit(
+        TextEdit {
+            block: 0,
+            start: 0,
+            end: 0,
+            text: family.to_owned(),
+        },
+        8,
+    );
+    assert!(parts.len() > 1);
+    assert!(parts.iter().all(|part| part.text.len() <= 8));
+    let joined: String = parts.iter().map(|part| part.text.as_str()).collect();
+    assert_eq!(joined, family);
+}
+
+#[test]
+fn paragraph_edits_and_carets_are_refused_cleanly_by_an_engine_without_them() {
+    use maktab_protocol::web::frame::DocEdit;
+    use maktab_protocol::web::patch::{Affinity, TextPoint};
+
+    let mut rig = Rig::ready();
+    let before = rig.sup.fingerprint();
+    let point = TextPoint {
+        block: 0,
+        byte: 0,
+        affinity: Affinity::Downstream,
+    };
+    let actions = rig.sup.locate(point);
+    rig.run(actions);
+    assert_eq!(rig.carets, 0);
+    assert_eq!(rig.caret_failed, [WebErrorCode::Unsupported]);
+    assert!(matches!(
+        rig.posts.last(),
+        Some((Request::Locate(_), false))
+    ));
+
+    // A structural edit the engine does not have is refused and never journaled.
+    rig.edit(Command::Doc(DocEdit::Split {
+        block: 0,
+        offset: 0,
+    }));
+    rig.edit(Command::Doc(DocEdit::Undo));
+    assert_eq!(
+        rig.rejected,
+        [WebErrorCode::Unsupported, WebErrorCode::Unsupported]
+    );
+    assert_eq!(rig.sup.rev(), 0);
+    assert_eq!(rig.sup.fingerprint(), before);
+    assert!(rig.sup.journal().is_empty());
+    assert!(rig.sup.is_settled());
+
+    // Nothing is asked of a worker that is not ready.
+    let mut cold = Rig::new(WebEngine::Nosos);
+    assert!(cold.sup.locate(point).is_empty());
+}
+
+#[test]
+fn a_new_document_in_a_format_asks_the_engine_to_create_it() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.start(DocSource::New {
+        format: LocalFormat::Docx,
+        rtl: true,
+    });
+    rig.run(actions);
+    assert!(rig.posts.iter().any(|(request, attached)| matches!(
+        request,
+        Request::Create {
+            format: LocalFormat::Docx,
+            rtl: true
+        }
+    ) && !attached));
+    // The test engine writes no DOCX, so it says so and nothing is shown as ready.
+    assert!(matches!(
+        rig.statuses.last(),
+        Some(EngineStatus::Stopped(_))
+    ));
+    // The recovery copy of a document that has no original is still well formed.
+    assert!(rig.sup.recovery_copy().is_some());
+}
+
+#[test]
+fn nodes_are_described_again_only_after_the_edits_typed_behind_a_partial_patch() {
+    let describes = |rig: &Rig| {
+        rig.posts
+            .iter()
+            .filter(|(request, _)| matches!(request, Request::Describe(_)))
+            .count()
+    };
+    let mut rig = Rig::ready();
+    let before = describes(&rig);
+    // A paragraph too long for one node comes back as a partial patch.
+    let long = "a".repeat(maktab_protocol::web::patch::MAX_NODE_TEXT_BYTES + 100);
+    rig.edit(insert(0, &long));
+    assert_eq!(describes(&rig), before + 1);
+
+    // With an edit typed behind it, the description waits for that one too.
+    rig.hold = true;
+    rig.edit(insert(0, "b"));
+    rig.edit(insert(1, "c"));
+    rig.release();
+    assert_eq!(rig.applies(), 3);
+    assert_eq!(describes(&rig), before + 2);
+    // None between the two edits: the one description comes after the last of them.
+    let kinds: Vec<char> = rig
+        .posts
+        .iter()
+        .filter_map(|(request, _)| match request {
+            Request::Apply(_) => Some('a'),
+            Request::Describe(_) => Some('d'),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds[kinds.len() - 3..], ['a', 'a', 'd'], "{kinds:?}");
+    assert!(rig.rejected.is_empty());
 }
 
 #[test]

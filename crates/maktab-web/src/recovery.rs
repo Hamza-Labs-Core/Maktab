@@ -5,7 +5,7 @@
 //! to IndexedDB, the public font cache or any network. Reload and process loss need a
 //! separately authorized regional store.
 
-use maktab_protocol::web::frame::{Command, Op};
+use maktab_protocol::web::frame::{Command, Op, Typed};
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::rc::Rc;
 
@@ -17,6 +17,11 @@ pub const JOURNAL_CAP_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DocSource {
     Blank {
+        rtl: bool,
+    },
+    /// A blank document of a format the engine writes itself, such as DOCX.
+    New {
+        format: LocalFormat,
         rtl: bool,
     },
     Bytes {
@@ -64,10 +69,11 @@ impl Journal {
     /// not counted.
     pub fn cost(op: &Op) -> usize {
         let heap = match &op.command {
-            Command::Text(edit) => edit.text.capacity(),
+            Command::Text(edit) | Command::Type(Typed { edit, .. }) => edit.text.capacity(),
             Command::Sheet(edit) => edit.input.capacity(),
             Command::Pdf(edit) => edit.heap_bytes(),
             Command::Scene(_) => 0,
+            Command::Doc(_) => 0,
         };
         std::mem::size_of::<Entry>() + heap
     }
@@ -140,7 +146,7 @@ impl Journal {
 /// explicit local download with a sensitive-content warning. It is never uploaded.
 pub fn recovery_bundle(source: &DocSource, journal: &Journal, drafts: &[Op]) -> Vec<u8> {
     let (format, original): (&str, &[u8]) = match source {
-        DocSource::Blank { .. } => ("blank", &[]),
+        DocSource::Blank { .. } | DocSource::New { .. } => ("blank", &[]),
         DocSource::Bytes { format, bytes } => (format.as_str(), bytes),
     };
     let mut bundle = serde_json::json!({

@@ -940,6 +940,29 @@ impl DriveStore for PgDriveStore {
             .contains(workspace_handle)
     }
 
+    fn accepts_direct_upload(
+        &self,
+        scope: &RlsScope,
+        doc_id: DocumentId,
+    ) -> Result<bool, BlobDenyReason> {
+        if scope.region != self.region.home_region() {
+            return Err(BlobDenyReason::ResidencyViolation);
+        }
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let vault = tx
+            .query_opt(
+                "SELECT encryption_mode = 'vault' FROM drive_items \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &doc_id.0],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+            .is_some_and(|row| row.get::<_, bool>(0));
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(vault)
+    }
+
     fn read_document_and_grant_rls(
         &self,
         scope: &RlsScope,
@@ -961,7 +984,10 @@ impl DriveStore for PgDriveStore {
                         watermarked_tile_blob_id, watermarked_tile_storage_mac, \
                         watermarked_tile_bytes \
                  FROM drive_blob_authorizations \
-                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
+                   AND public.drive_blob_servable(tenant_id, workspace_id, doc_id, blob_id, \
+                                                  storage_mac, watermarked_tile_blob_id, \
+                                                  watermarked_tile_storage_mac)",
                 &[&scope.tenant_id.0, &scope.workspace_id.0, &doc_id.0],
             )
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
@@ -1207,11 +1233,19 @@ impl DriveStore for PgDriveStore {
 
         let Some(doc_row) = tx
             .query_opt(
-                "SELECT object_version, home_region, storage_mac, total_bytes, \
-                        watermarked_tile_storage_mac, watermarked_tile_bytes \
-                 FROM drive_blob_authorizations \
-                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
-                 FOR UPDATE",
+                "SELECT d.object_version, d.home_region, d.storage_mac, d.total_bytes, \
+                        d.watermarked_tile_storage_mac, d.watermarked_tile_bytes, \
+                        public.drive_blob_servable(d.tenant_id, d.workspace_id, d.doc_id, \
+                                                   d.blob_id, d.storage_mac, \
+                                                   d.watermarked_tile_blob_id, \
+                                                   d.watermarked_tile_storage_mac), \
+                        (SELECT i.encryption_mode = 'vault' \
+                           FROM drive_items i \
+                          WHERE i.tenant_id = d.tenant_id AND i.workspace_id = d.workspace_id \
+                            AND i.item_id = d.doc_id) \
+                 FROM drive_blob_authorizations d \
+                 WHERE d.tenant_id = $1 AND d.workspace_id = $2 AND d.doc_id = $3 \
+                 FOR UPDATE OF d",
                 &[&scope.tenant_id.0, &scope.workspace_id.0, &doc_id.0],
             )
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
@@ -1237,6 +1271,18 @@ impl DriveStore for PgDriveStore {
             .map(parse_storage_mac)
             .transpose()?;
         let tile_bytes = doc_row.get::<_, Option<i64>>(5).map(|v| v as u64);
+        let servable: bool = doc_row.get(6);
+        let direct_upload = doc_row.get::<_, Option<bool>>(7).unwrap_or(false);
+        // A Standard item is read only from the original of a committed version that left
+        // quarantine, and is written only through quarantine: the gateway's own upload
+        // path is for Vault ciphertext, which the client sealed and nobody can scan.
+        let allowed = match params.method {
+            BlobMethod::Get | BlobMethod::Head => servable,
+            BlobMethod::PutPart | BlobMethod::FinalizeUpload => direct_upload,
+        };
+        if !allowed {
+            return Err(BlobDenyReason::AccessDenied);
+        }
 
         if row_actor != actor_id
             || home_region != self.region.home_region()
@@ -1697,6 +1743,27 @@ impl DriveStore for PgDriveStore {
             drop(tx);
             drop(client);
             return Err(self.stale_grant(&scope, doc_id, &subject_id, acl_epoch));
+        }
+
+        // The document row, locked before the audit chain (see `append_audit_tx`). Only a
+        // Vault item takes the gateway's direct upload: a Standard original reaches the
+        // document only through quarantine and a committed Drive version.
+        let direct_upload = tx
+            .query_opt(
+                "SELECT (SELECT i.encryption_mode = 'vault' \
+                           FROM drive_items i \
+                          WHERE i.tenant_id = d.tenant_id AND i.workspace_id = d.workspace_id \
+                            AND i.item_id = d.doc_id) \
+                 FROM drive_blob_authorizations d \
+                 WHERE d.tenant_id = $1 AND d.workspace_id = $2 AND d.doc_id = $3 \
+                 FOR UPDATE OF d",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &doc_id.0],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+            .and_then(|row| row.get::<_, Option<bool>>(0))
+            .unwrap_or(false);
+        if !direct_upload {
+            return Err(BlobDenyReason::AccessDenied);
         }
 
         // Mark staged parts committed so `expire_abandoned_parts` never expires them.

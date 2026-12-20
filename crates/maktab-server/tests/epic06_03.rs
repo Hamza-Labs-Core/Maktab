@@ -74,6 +74,7 @@ fn migration_order_and_postgres_rls_and_trigger_invariants() {
             "0802_sign_report",
             "0604_share_audit_regions",
             "0605_storage",
+            "0606_quarantine_audit",
             "0610_search_templates",
         ]
     );

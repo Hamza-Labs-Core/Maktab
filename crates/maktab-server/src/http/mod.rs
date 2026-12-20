@@ -8,6 +8,7 @@ use core::fmt;
 pub enum Method {
     Get,
     Post,
+    Put,
     Delete,
 }
 
@@ -17,6 +18,7 @@ impl Method {
         match self {
             Self::Get => "GET",
             Self::Post => "POST",
+            Self::Put => "PUT",
             Self::Delete => "DELETE",
         }
     }
