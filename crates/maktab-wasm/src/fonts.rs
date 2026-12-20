@@ -5,6 +5,7 @@
 //! it runs, every face is validated, and a pack is registered atomically or not at all.
 //! No font is embedded in the worker binary and no system font is ever consulted.
 
+use crate::sfnt::Sfnt;
 use maktab_protocol::web::pack::{
     parse_container, FaceFamily, PackId, PackRef, MAX_PACK_COMPRESSED_BYTES, MAX_PACK_RAW_BYTES,
 };
@@ -112,8 +113,8 @@ fn validate_font_data(data: &[u8], index: u32) -> Result<(), WebErrorCode> {
 }
 
 impl Face {
-    fn parse(&self) -> Option<ttf_parser::Face<'_>> {
-        ttf_parser::Face::parse(&self.data, self.index).ok()
+    fn parse(&self) -> Option<Sfnt<'_>> {
+        Sfnt::parse(&self.data, self.index)
     }
 
     fn glyph(&self, ch: char) -> Option<Glyph> {
@@ -121,8 +122,8 @@ impl Face {
         let id = face.glyph_index(ch)?;
         Some(Glyph {
             family: self.family,
-            id: id.0,
-            advance: face.glyph_hor_advance(id).unwrap_or(0),
+            id,
+            advance: face.advance(id),
             units_per_em: self.units_per_em,
         })
     }
@@ -187,11 +188,7 @@ impl FontStore {
             if sha256(face.data) != face.sha256 {
                 return Err(WebErrorCode::CorruptPack);
             }
-            let parsed = ttf_parser::Face::parse(face.data, face.index)
-                .map_err(|_| WebErrorCode::CorruptPack)?;
-            if parsed.number_of_glyphs() == 0 || parsed.units_per_em() == 0 {
-                return Err(WebErrorCode::CorruptPack);
-            }
+            let parsed = Sfnt::parse(face.data, face.index).ok_or(WebErrorCode::CorruptPack)?;
             faces.push(Face {
                 family: face.family,
                 weight: face.weight,

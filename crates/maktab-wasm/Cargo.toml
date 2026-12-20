@@ -22,7 +22,6 @@ maktab-protocol.workspace = true
 maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }
 tracing = { workspace = true, features = ["std"] }
-ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 uuid.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

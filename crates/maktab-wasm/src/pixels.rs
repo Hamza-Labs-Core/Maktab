@@ -69,7 +69,7 @@ pub fn to_straight_rgba8(surface: &Surface, max_px: u32) -> Result<Vec<u8>, WebE
         .map_err(|_| WebErrorCode::Limit)?;
     for y in 0..surface.h as usize {
         let line = &surface.data[y * stride..y * stride + row];
-        for px in line.chunks_exact(4) {
+        for px in line.as_chunks::<4>().0 {
             let a = px[3];
             if a == 0 {
                 out.extend_from_slice(&[0, 0, 0, 0]);
@@ -92,7 +92,7 @@ pub fn to_straight_rgba8(surface: &Surface, max_px: u32) -> Result<Vec<u8>, WebE
 /// compare the bitmap and fallback paths on opaque goldens.
 pub fn composite_over(straight: &[u8], backdrop: [u8; 3]) -> Vec<u8> {
     let mut out = Vec::with_capacity(straight.len());
-    for px in straight.chunks_exact(4) {
+    for px in straight.as_chunks::<4>().0 {
         let a = u32::from(px[3]);
         for (channel, back) in px[..3].iter().zip(backdrop) {
             let value = (u32::from(*channel) * a + u32::from(back) * (255 - a) + 127) / 255;

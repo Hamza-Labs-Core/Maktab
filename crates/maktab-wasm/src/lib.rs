@@ -11,6 +11,7 @@ pub mod dispatch;
 pub mod fonts;
 pub mod limits;
 pub mod pixels;
+pub mod sfnt;
 #[cfg(target_arch = "wasm32")]
 pub mod worker;
 

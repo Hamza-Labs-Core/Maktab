@@ -393,8 +393,8 @@ impl EngineSession for TestAdapter {
             let over =
                 |c: u8| ((u32::from(c) * u32::from(a) + 255 * (255 - u32::from(a))) / 255) as u8;
             for y in y0..y1 {
-                for px in data[y * w * 4..][x0 * 4..x1 * 4].chunks_exact_mut(4) {
-                    px.copy_from_slice(&[over(r), over(g), over(b), 255]);
+                for px in data[y * w * 4..][x0 * 4..x1 * 4].as_chunks_mut::<4>().0 {
+                    *px = [over(r), over(g), over(b), 255];
                 }
             }
         };
@@ -411,8 +411,8 @@ impl EngineSession for TestAdapter {
             [pre(r), pre(g), pre(b), alpha]
         };
         let rows = (to_px(ACCENT_ROWS) - i64::from(view.y)).clamp(0, h as i64) as usize;
-        for px in data[..rows * w * 4].chunks_exact_mut(4) {
-            px.copy_from_slice(&strip);
+        for px in data[..rows * w * 4].as_chunks_mut::<4>().0 {
+            *px = strip;
         }
         Ok(Surface {
             w: view.w,
