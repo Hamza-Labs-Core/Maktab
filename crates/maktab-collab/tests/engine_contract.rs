@@ -1392,21 +1392,23 @@ fn commit_prepared_rejects_tampered_prepared_batch_without_mutating_live_state()
 /// Test-only projection-diff oracle following the root-only subtree-delete contract
 /// (matching both `LoroEngine` and `YrsEngine`).
 ///
-/// A surviving node counts as moved iff its parent changed, OR its order key changed AND its
-/// relative position among surviving same-parent siblings changed. Because `SemanticDoc` exposes
-/// dense sibling indices rather than internal order keys, same-parent reorders are validated by
-/// checking that removing the reported `NodeMove` nodes leaves the remaining surviving siblings
-/// in identical relative order AND that the reported set has minimum cardinality `n - LIS(seq)`
-/// (zero missed moves, zero untouched bystanders, and no arbitrary tie-break when moving a node
-/// to the front in `[S1, S2] -> [S2, S1]` or `[S1, S2, S3] -> [S2, S1, S3]`).
+/// For surviving same-parent siblings, let `M` be the reported `NodeMove` set and `I` be the
+/// set of nodes moved by the batch's intent (`intended_moves`). `M` is valid iff:
+/// 1. `M` covers every relative-order change (removing `M` from `before_seq` and `after_seq`
+///    leaves the remaining surviving siblings in identical relative order),
+/// 2. `M ⊆ I` (no untouched bystander sibling may be reported as moved), and
+/// 3. every node in `M` actually changed its relative position among surviving siblings
+///    (`before_pos[id] != after_pos[id]`).
 fn assert_visible_effects_match_oracle(
     label: &str,
     codec: Codec,
     before: &SemanticDoc,
     after: &SemanticDoc,
     visible: &[(EntityId, EffectKind)],
+    intended_moves: &[EntityId],
 ) {
     let mut expected_other: BTreeSet<(EntityId, EffectKind)> = BTreeSet::new();
+    let intended_set: BTreeSet<EntityId> = intended_moves.iter().copied().collect();
     let deleted_nodes: BTreeSet<EntityId> = before
         .nodes
         .keys()
@@ -1501,14 +1503,8 @@ fn assert_visible_effects_match_oracle(
         before_seq.sort_by_key(|id| (before.nodes[id].order, *id));
         let mut after_seq = ids;
         after_seq.sort_by_key(|id| (after.nodes[id].order, *id));
-        if before_seq == after_seq {
-            assert!(
-                reported.is_empty(),
-                "[{label}] {codec:?} unchanged sibling order under {parent:?} must not emit NodeMove: {reported:?}"
-            );
-            continue;
-        }
 
+        // 1. M covers every relative-order change among surviving siblings.
         let before_untouched: Vec<EntityId> = before_seq
             .iter()
             .copied()
@@ -1524,28 +1520,31 @@ fn assert_visible_effects_match_oracle(
             "[{label}] {codec:?} untouched surviving siblings under {parent:?} changed relative order without NodeMove"
         );
 
+        // 2. M ⊆ nodes moved by the batch's intent.
+        for &id in &reported {
+            assert!(
+                intended_set.contains(&id),
+                "[{label}] {codec:?} reported same-parent NodeMove for {id:?} not in intended_moves ({intended_set:?})"
+            );
+        }
+
+        // 3. Every node in M actually changed its relative position among surviving siblings.
         let before_pos: BTreeMap<EntityId, usize> = before_seq
             .iter()
             .enumerate()
             .map(|(idx, &id)| (id, idx))
             .collect();
-        let mapped: Vec<usize> = after_seq.iter().map(|id| before_pos[id]).collect();
-        let mut dp = vec![1usize; mapped.len()];
-        let mut lis_len = 0usize;
-        for i in 0..mapped.len() {
-            for j in 0..i {
-                if mapped[j] < mapped[i] && dp[j] + 1 > dp[i] {
-                    dp[i] = dp[j] + 1;
-                }
-            }
-            lis_len = lis_len.max(dp[i]);
+        let after_pos: BTreeMap<EntityId, usize> = after_seq
+            .iter()
+            .enumerate()
+            .map(|(idx, &id)| (id, idx))
+            .collect();
+        for &id in &reported {
+            assert_ne!(
+                before_pos[&id], after_pos[&id],
+                "[{label}] {codec:?} reported same-parent NodeMove for {id:?} whose position among surviving siblings did not change"
+            );
         }
-        assert_eq!(
-            reported.len(),
-            before_seq.len() - lis_len,
-            "[{label}] {codec:?} same-parent NodeMove set under {parent:?} must have minimal size {} (got {reported:?})",
-            before_seq.len() - lis_len
-        );
     }
     assert!(actual_same_parent_moves.is_empty());
 }
@@ -1573,12 +1572,13 @@ fn import_and_check_oracle(
     codec: Codec,
     reader: &mut dyn CollabEngine,
     raw: &[u8],
+    intended_moves: &[EntityId],
 ) -> Vec<(EntityId, EffectKind, bool)> {
     let before = reader.project().unwrap();
     let applied = reader.import(raw).unwrap();
     let after = reader.project().unwrap();
     let visible = sorted_visible_effects(&applied);
-    assert_visible_effects_match_oracle(label, codec, &before, &after, &visible);
+    assert_visible_effects_match_oracle(label, codec, &before, &after, &visible, intended_moves);
     sorted_effects(&applied)
 }
 
@@ -1621,7 +1621,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 },
             )
             .unwrap();
-        let e1 = import_and_check_oracle("create", codec, b.as_mut(), &b1.raw);
+        let e1 = import_and_check_oracle("create", codec, b.as_mut(), &b1.raw, &[]);
         let d1 = b.project().unwrap().canonical_digest();
 
         let bu = a
@@ -1631,7 +1631,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o1
             })
             .unwrap();
-        let eu = import_and_check_oracle("create_undo", codec, b.as_mut(), &bu.raw);
+        let eu = import_and_check_oracle("create_undo", codec, b.as_mut(), &bu.raw, &[]);
         let du = b.project().unwrap().canonical_digest();
 
         let br = a
@@ -1641,7 +1641,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o1
             })
             .unwrap();
-        let er = import_and_check_oracle("create_redo", codec, b.as_mut(), &br.raw);
+        let er = import_and_check_oracle("create_redo", codec, b.as_mut(), &br.raw, &[]);
         let dr = b.project().unwrap().canonical_digest();
 
         vec![
@@ -1681,7 +1681,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 },
             )
             .unwrap();
-        let e1 = import_and_check_oracle("attr", codec, b.as_mut(), &b1.raw);
+        let e1 = import_and_check_oracle("attr", codec, b.as_mut(), &b1.raw, &[]);
         let d1 = b.project().unwrap().canonical_digest();
 
         let bu = a
@@ -1691,7 +1691,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let eu = import_and_check_oracle("attr_undo", codec, b.as_mut(), &bu.raw);
+        let eu = import_and_check_oracle("attr_undo", codec, b.as_mut(), &bu.raw, &[]);
         let du = b.project().unwrap().canonical_digest();
 
         let br = a
@@ -1701,7 +1701,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let er = import_and_check_oracle("attr_redo", codec, b.as_mut(), &br.raw);
+        let er = import_and_check_oracle("attr_redo", codec, b.as_mut(), &br.raw, &[]);
         let dr = b.project().unwrap().canonical_digest();
 
         vec![
@@ -1744,7 +1744,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 },
             )
             .unwrap();
-        let e1 = import_and_check_oracle("move", codec, b.as_mut(), &b1.raw);
+        let e1 = import_and_check_oracle("move", codec, b.as_mut(), &b1.raw, &[n1]);
         let d1 = b.project().unwrap().canonical_digest();
 
         let bu = a
@@ -1754,7 +1754,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let eu = import_and_check_oracle("move_undo", codec, b.as_mut(), &bu.raw);
+        let eu = import_and_check_oracle("move_undo", codec, b.as_mut(), &bu.raw, &[n1]);
         let du = b.project().unwrap().canonical_digest();
 
         let br = a
@@ -1764,7 +1764,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let er = import_and_check_oracle("move_redo", codec, b.as_mut(), &br.raw);
+        let er = import_and_check_oracle("move_redo", codec, b.as_mut(), &br.raw, &[n1]);
         let dr = b.project().unwrap().canonical_digest();
 
         vec![
@@ -1800,7 +1800,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 Intent::DeleteNode { id: n1 },
             )
             .unwrap();
-        let e1 = import_and_check_oracle("delete", codec, b.as_mut(), &b1.raw);
+        let e1 = import_and_check_oracle("delete", codec, b.as_mut(), &b1.raw, &[]);
         let d1 = b.project().unwrap().canonical_digest();
 
         let bu = a
@@ -1810,7 +1810,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let eu = import_and_check_oracle("delete_undo", codec, b.as_mut(), &bu.raw);
+        let eu = import_and_check_oracle("delete_undo", codec, b.as_mut(), &bu.raw, &[]);
         let du = b.project().unwrap().canonical_digest();
 
         let br = a
@@ -1820,7 +1820,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let er = import_and_check_oracle("delete_redo", codec, b.as_mut(), &br.raw);
+        let er = import_and_check_oracle("delete_redo", codec, b.as_mut(), &br.raw, &[]);
         let dr = b.project().unwrap().canonical_digest();
 
         vec![
@@ -1860,7 +1860,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 },
             )
             .unwrap();
-        let e1 = import_and_check_oracle("text", codec, b.as_mut(), &b1.raw);
+        let e1 = import_and_check_oracle("text", codec, b.as_mut(), &b1.raw, &[]);
         let d1 = b.project().unwrap().canonical_digest();
 
         let bu = a
@@ -1870,7 +1870,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let eu = import_and_check_oracle("text_undo", codec, b.as_mut(), &bu.raw);
+        let eu = import_and_check_oracle("text_undo", codec, b.as_mut(), &bu.raw, &[]);
         let du = b.project().unwrap().canonical_digest();
 
         let br = a
@@ -1880,7 +1880,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let er = import_and_check_oracle("text_redo", codec, b.as_mut(), &br.raw);
+        let er = import_and_check_oracle("text_redo", codec, b.as_mut(), &br.raw, &[]);
         let dr = b.project().unwrap().canonical_digest();
 
         vec![
@@ -1909,7 +1909,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 },
             )
             .unwrap();
-        let e1 = import_and_check_oracle("list", codec, b.as_mut(), &b1.raw);
+        let e1 = import_and_check_oracle("list", codec, b.as_mut(), &b1.raw, &[]);
         let d1 = b.project().unwrap().canonical_digest();
 
         let bu = a
@@ -1919,7 +1919,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let eu = import_and_check_oracle("list_undo", codec, b.as_mut(), &bu.raw);
+        let eu = import_and_check_oracle("list_undo", codec, b.as_mut(), &bu.raw, &[]);
         let du = b.project().unwrap().canonical_digest();
 
         let br = a
@@ -1929,7 +1929,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let er = import_and_check_oracle("list_redo", codec, b.as_mut(), &br.raw);
+        let er = import_and_check_oracle("list_redo", codec, b.as_mut(), &br.raw, &[]);
         let dr = b.project().unwrap().canonical_digest();
 
         vec![
@@ -1979,7 +1979,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 Intent::DeleteNode { id: parent },
             )
             .unwrap();
-        let e1 = import_and_check_oracle("subtree_delete", codec, b.as_mut(), &b1.raw);
+        let e1 = import_and_check_oracle("subtree_delete", codec, b.as_mut(), &b1.raw, &[]);
         let d1 = b.project().unwrap().canonical_digest();
 
         let bu = a
@@ -1989,7 +1989,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let eu = import_and_check_oracle("subtree_delete_undo", codec, b.as_mut(), &bu.raw);
+        let eu = import_and_check_oracle("subtree_delete_undo", codec, b.as_mut(), &bu.raw, &[]);
         let du = b.project().unwrap().canonical_digest();
 
         let br = a
@@ -1999,7 +1999,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let er = import_and_check_oracle("subtree_delete_redo", codec, b.as_mut(), &br.raw);
+        let er = import_and_check_oracle("subtree_delete_redo", codec, b.as_mut(), &br.raw, &[]);
         let dr = b.project().unwrap().canonical_digest();
 
         vec![
@@ -2057,6 +2057,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
             codec,
             b.as_mut(),
             &roundtrip.raw,
+            &[x],
         );
         let d_rt = b.project().unwrap().canonical_digest();
         assert_eq!(
@@ -2108,8 +2109,13 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 Intent::DeleteNode { id: s1 },
             )
             .unwrap();
-        let e_del =
-            import_and_check_oracle("delete_earlier_sibling", codec, b.as_mut(), &del_s1.raw);
+        let e_del = import_and_check_oracle(
+            "delete_earlier_sibling",
+            codec,
+            b.as_mut(),
+            &del_s1.raw,
+            &[],
+        );
         let d_del = b.project().unwrap().canonical_digest();
         assert_eq!(e_del, vec![(s1, EffectKind::NodeDelete, false)]);
 
@@ -2139,6 +2145,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
             codec,
             b.as_mut(),
             &combo.raw,
+            &[s3],
         );
         let d_combo = b.project().unwrap().canonical_digest();
         assert_eq!(
@@ -2198,8 +2205,13 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 },
             )
             .unwrap();
-        let e_m2 =
-            import_and_check_oracle("move_s2_to_front_of_2", codec, b.as_mut(), &m2_front.raw);
+        let e_m2 = import_and_check_oracle(
+            "move_s2_to_front_of_2",
+            codec,
+            b.as_mut(),
+            &m2_front.raw,
+            &[s2],
+        );
         let d_m2 = b.project().unwrap().canonical_digest();
         assert_eq!(e_m2, vec![(s2, EffectKind::NodeMove, false)]);
 
@@ -2210,8 +2222,13 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let e_u2 =
-            import_and_check_oracle("undo_move_s2_to_front_of_2", codec, b.as_mut(), &u_m2.raw);
+        let e_u2 = import_and_check_oracle(
+            "undo_move_s2_to_front_of_2",
+            codec,
+            b.as_mut(),
+            &u_m2.raw,
+            &[s2],
+        );
         let d_u2 = b.project().unwrap().canonical_digest();
         assert_eq!(e_u2, vec![(s2, EffectKind::NodeMove, false)]);
 
@@ -2240,8 +2257,13 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 },
             )
             .unwrap();
-        let e_m2_3 =
-            import_and_check_oracle("move_s2_to_front_of_3", codec, b.as_mut(), &m2_of_3.raw);
+        let e_m2_3 = import_and_check_oracle(
+            "move_s2_to_front_of_3",
+            codec,
+            b.as_mut(),
+            &m2_of_3.raw,
+            &[s2],
+        );
         let d_m2_3 = b.project().unwrap().canonical_digest();
         assert_eq!(e_m2_3, vec![(s2, EffectKind::NodeMove, false)]);
 
@@ -2252,8 +2274,13 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let e_u2_3 =
-            import_and_check_oracle("undo_move_s2_to_front_of_3", codec, b.as_mut(), &u_m2_3.raw);
+        let e_u2_3 = import_and_check_oracle(
+            "undo_move_s2_to_front_of_3",
+            codec,
+            b.as_mut(),
+            &u_m2_3.raw,
+            &[s2],
+        );
         let d_u2_3 = b.project().unwrap().canonical_digest();
         assert_eq!(e_u2_3, vec![(s2, EffectKind::NodeMove, false)]);
 
@@ -2268,8 +2295,13 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 },
             )
             .unwrap();
-        let e_m3 =
-            import_and_check_oracle("move_s3_to_front_of_3", codec, b.as_mut(), &m3_front.raw);
+        let e_m3 = import_and_check_oracle(
+            "move_s3_to_front_of_3",
+            codec,
+            b.as_mut(),
+            &m3_front.raw,
+            &[s3],
+        );
         let d_m3 = b.project().unwrap().canonical_digest();
         assert_eq!(e_m3, vec![(s3, EffectKind::NodeMove, false)]);
 
@@ -2280,8 +2312,13 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let e_u3 =
-            import_and_check_oracle("undo_move_s3_to_front_of_3", codec, b.as_mut(), &u_m3.raw);
+        let e_u3 = import_and_check_oracle(
+            "undo_move_s3_to_front_of_3",
+            codec,
+            b.as_mut(),
+            &u_m3.raw,
+            &[s3],
+        );
         let d_u3 = b.project().unwrap().canonical_digest();
         assert_eq!(e_u3, vec![(s3, EffectKind::NodeMove, false)]);
 
@@ -2292,8 +2329,13 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 ..o0
             })
             .unwrap();
-        let e_r3 =
-            import_and_check_oracle("redo_move_s3_to_front_of_3", codec, b.as_mut(), &r_m3.raw);
+        let e_r3 = import_and_check_oracle(
+            "redo_move_s3_to_front_of_3",
+            codec,
+            b.as_mut(),
+            &r_m3.raw,
+            &[s3],
+        );
         let d_r3 = b.project().unwrap().canonical_digest();
         assert_eq!(e_r3, vec![(s3, EffectKind::NodeMove, false)]);
 
@@ -2305,6 +2347,139 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
             step("move_s3_to_front_of_3", e_m3, d_m3),
             step("undo_move_s3_to_front_of_3", e_u3, d_u3),
             step("redo_move_s3_to_front_of_3", e_r3, d_r3),
+        ]
+    }
+
+    fn run_two_sibling_moves_in_one_import(codec: Codec) -> Vec<StepRecord> {
+        // `[A, B, C]` -> move A to end, move B to end in ONE compound import -> `[C, A, B]`.
+        // Both engines report `{A, B}` (and NEVER untouched `C`), and undo/redo match identically.
+        let doc = doc_id(216);
+        let p = entity(2161);
+        let n_a = entity(2162);
+        let n_b = entity(2163);
+        let n_c = entity(2164);
+        let mut peer_a = make_engine(codec, doc, PeerId(10), 1);
+        let mut peer_b = make_engine(codec, doc, PeerId(20), 1);
+        let o0 = origin(doc, actor_id(1), PeerId(10), 1);
+
+        for (i, (id, parent, idx)) in [
+            (p, None, 0u32),
+            (n_a, Some(p), 0u32),
+            (n_b, Some(p), 1u32),
+            (n_c, Some(p), 2u32),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let s = peer_a
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), i as u128 + 1),
+                    Intent::CreateNode {
+                        id,
+                        parent,
+                        index: Some(idx),
+                        node_kind: String::from("section"),
+                        attrs: BTreeMap::new(),
+                    },
+                )
+                .unwrap();
+            peer_b.import(&s.raw).unwrap();
+        }
+
+        let move_ab = peer_a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 10),
+                Intent::Compound(vec![
+                    Intent::MoveNode {
+                        id: n_a,
+                        new_parent: Some(p),
+                        index: None,
+                    },
+                    Intent::MoveNode {
+                        id: n_b,
+                        new_parent: Some(p),
+                        index: None,
+                    },
+                ]),
+            )
+            .unwrap();
+        let e_fwd = import_and_check_oracle(
+            "two_sibling_moves_a_and_b_to_end",
+            codec,
+            peer_b.as_mut(),
+            &move_ab.raw,
+            &[n_a, n_b],
+        );
+        let proj_fwd = peer_b.project().unwrap();
+        let mut order_fwd: Vec<(u32, EntityId)> = [n_a, n_b, n_c]
+            .into_iter()
+            .map(|id| (proj_fwd.nodes[&id].order, id))
+            .collect();
+        order_fwd.sort();
+        assert_eq!(
+            order_fwd.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
+            vec![n_c, n_a, n_b],
+            "projected order after moving A and B to end must be [C, A, B] on {codec:?}"
+        );
+        assert_eq!(
+            e_fwd,
+            vec![
+                (n_a, EffectKind::NodeMove, false),
+                (n_b, EffectKind::NodeMove, false),
+            ]
+        );
+        let d_fwd = proj_fwd.canonical_digest();
+
+        let undo_ab = peer_a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(11),
+                ..o0
+            })
+            .unwrap();
+        let e_undo = import_and_check_oracle(
+            "undo_two_sibling_moves_a_and_b",
+            codec,
+            peer_b.as_mut(),
+            &undo_ab.raw,
+            &[n_a, n_b],
+        );
+        assert_eq!(
+            e_undo,
+            vec![
+                (n_a, EffectKind::NodeMove, false),
+                (n_b, EffectKind::NodeMove, false),
+            ]
+        );
+        let d_undo = peer_b.project().unwrap().canonical_digest();
+
+        let redo_ab = peer_a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(12),
+                ..o0
+            })
+            .unwrap();
+        let e_redo = import_and_check_oracle(
+            "redo_two_sibling_moves_a_and_b",
+            codec,
+            peer_b.as_mut(),
+            &redo_ab.raw,
+            &[n_a, n_b],
+        );
+        assert_eq!(
+            e_redo,
+            vec![
+                (n_a, EffectKind::NodeMove, false),
+                (n_b, EffectKind::NodeMove, false),
+            ]
+        );
+        let d_redo = peer_b.project().unwrap().canonical_digest();
+
+        vec![
+            step("two_sibling_moves_a_and_b_to_end", e_fwd, d_fwd),
+            step("undo_two_sibling_moves_a_and_b", e_undo, d_undo),
+            step("redo_two_sibling_moves_a_and_b", e_redo, d_redo),
         ]
     }
 
@@ -2327,6 +2502,10 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
             run_delete_earlier_sibling_does_not_move_later_sibling,
         ),
         ("move_node_to_front", run_move_node_to_front),
+        (
+            "two_sibling_moves_in_one_import",
+            run_two_sibling_moves_in_one_import,
+        ),
     ];
 
     for &(name, scenario) in scenarios {
@@ -2404,12 +2583,14 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 p10.as_mut(),
                 &move_b_under_a.raw,
+                &[n_b],
             );
             let _ = import_and_check_oracle(
                 "cycle_loser_imports_winner",
                 codec,
                 p20.as_mut(),
                 &move_a_under_b.raw,
+                &[n_a],
             );
             assert_eq!(
                 p10.project().unwrap().canonical_digest(),
@@ -2468,6 +2649,7 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 peer20.as_mut(),
                 &move_10.raw,
+                &[n1],
             );
             assert_eq!(
                 e_shadowed,
@@ -2479,6 +2661,7 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 peer10.as_mut(),
                 &move_20.raw,
+                &[n1],
             );
             assert_eq!(
                 peer10.project().unwrap().canonical_digest(),
@@ -2555,12 +2738,14 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 b1.as_mut(),
                 &move_x1.raw,
+                &[x1],
             );
             let _ = import_and_check_oracle(
                 "order1_delete_hidden_grandchild_g",
                 codec,
                 b1.as_mut(),
                 &del_g1.raw,
+                &[],
             );
             let undo_move_x1 = a1
                 .undo(LocalOrigin {
@@ -2574,6 +2759,7 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 b1.as_mut(),
                 &undo_move_x1.raw,
+                &[x1],
             );
             a1.import(&del_d1.raw).unwrap();
             a1.import(&del_g1.raw).unwrap();
@@ -2610,12 +2796,14 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 a2.as_mut(),
                 &del_d2.raw,
+                &[],
             );
             let _ = import_and_check_oracle(
                 "order2_delete_hidden_grandchild_g",
                 codec,
                 a2.as_mut(),
                 &del_g2.raw,
+                &[],
             );
             let undo_del_d2 = b2
                 .undo(LocalOrigin {
@@ -2629,6 +2817,7 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 a2.as_mut(),
                 &undo_del_d2.raw,
+                &[],
             );
             b2.import(&move_x2.raw).unwrap();
             b2.import(&del_g2.raw).unwrap();
@@ -2697,6 +2886,7 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 p10.as_mut(),
                 &move_b_under_a.raw,
+                &[b],
             );
             let proj10 = p10.project().unwrap();
             assert_eq!(
@@ -2709,6 +2899,7 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 p20.as_mut(),
                 &move_a_under_b.raw,
+                &[a],
             );
             assert_eq!(
                 proj10.canonical_digest(),
@@ -2731,6 +2922,7 @@ fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
                 codec,
                 p20.as_mut(),
                 &move_a_under_x.raw,
+                &[a],
             );
             let proj20_after = p20.project().unwrap();
             assert_eq!(
@@ -2893,6 +3085,7 @@ fn noop_same_parent_move_emits_no_visible_effect_on_either_codec() {
             &before,
             &after,
             &visible,
+            &[n1],
         );
         assert!(
             visible.is_empty(),
@@ -2941,6 +3134,7 @@ fn create_attr_delete_in_one_import_emits_no_visible_attr_write() {
             &before,
             &after,
             &visible,
+            &[],
         );
         assert!(
             visible.is_empty(),
