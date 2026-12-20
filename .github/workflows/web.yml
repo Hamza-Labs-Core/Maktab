@@ -106,11 +106,11 @@ jobs:
           # Sample runner memory every 5s so a lost page can be matched to memory pressure.
           ( while true; do echo "[mem] $(date -u +%T) $(free -m | awk 'NR==2{print "used",$3,"avail",$7}')"; sleep 5; done ) &
           sampler=$!
-          for i in $(seq 1 12); do
-            echo "::group::webkit run $i"
+          for i in $(seq 1 8); do
+            echo "::group::full browser run $i"
             # pw:browser prints the WebKit process's own stderr and exit code.
-            DEBUG=pw:browser node --test --test-concurrency=1 --test-name-pattern=webkit --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts \
-              || { fail=1; echo "::error::webkit run $i failed"; }
+            DEBUG=pw:browser node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts \
+              || { fail=1; echo "::error::full browser run $i failed"; }
             echo "::endgroup::"
           done
           kill $sampler

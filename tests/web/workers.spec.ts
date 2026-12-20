@@ -17,9 +17,9 @@ import { gzipSync } from "node:zlib";
 import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
 import {
-import { watchLifecycle } from "./lifecycle.ts";
   COLD_DOCUMENT_BUDGET_BYTES, evaluateColdDocumentBudget, stagedDocument, stagedLauncher, WORKER_ENGINES,
 } from "./measure-transfer.ts";
+import { watchLifecycle } from "./lifecycle.ts";
 
 const dir = "workers/edge-gateway/public";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/pack-rtl.json", import.meta.url), "utf8"));
