@@ -13,6 +13,8 @@ maktab-telemetry.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 tracing = { workspace = true, features = ["std"] }
+# The segmentation `nosos-text` shapes with. One version resolves for the workspace.
+unicode-segmentation = "1"
 uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

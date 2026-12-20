@@ -5,11 +5,16 @@
 //! one engine, the shared dispatcher, the font pack installer and the pixel adapters.
 //! It has no Slint, CLI, filesystem, socket, shared memory, thread pool, embedded font
 //! or native log writer, and no heap is shared between engines.
+//!
+//! The `nosos` build links the Nosos engine crates without their bundled fonts. The
+//! other four still run the deterministic test adapter.
 
 pub mod adapter;
 pub mod dispatch;
 pub mod fonts;
 pub mod limits;
+#[cfg(feature = "nosos")]
+pub mod nosos;
 pub mod pixels;
 pub mod sfnt;
 #[cfg(target_arch = "wasm32")]
@@ -33,6 +38,25 @@ compile_error!(
     "maktab-wasm builds exactly one engine per worker: enable only one of the \
      `nosos`, `wathaeq`, `jadawel`, `rosoom` or `shara2e7` features"
 );
+
+/// The document session of this build: the Nosos engine in the `nosos` worker, and the
+/// deterministic test adapter until the other engines land (S01-04 to S01-06).
+#[cfg(feature = "nosos")]
+pub type Session = nosos::NososAdapter;
+#[cfg(not(feature = "nosos"))]
+pub type Session = adapter::TestAdapter;
+
+/// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
+#[cfg(feature = "nosos")]
+pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
+    nosos::NososAdapter::new(clock)
+}
+
+/// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
+#[cfg(not(feature = "nosos"))]
+pub fn session(engine: WebEngine, _clock: fn() -> u64) -> Session {
+    adapter::TestAdapter::new(engine)
+}
 
 /// The single engine compiled into this build, if any.
 ///
