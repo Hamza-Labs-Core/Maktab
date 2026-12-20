@@ -11,13 +11,14 @@
 mod share_db;
 
 use maktab_crypto::audit::checkpoint_bytes;
-use maktab_crypto::OsRandom;
+use maktab_crypto::blob::WorkspaceBlobKeys;
+use maktab_crypto::{OsRandom, SecretBytes};
 use maktab_protocol::audit::{
     AuditEntryInput, AuditEventCode, AuditHead, AuditOutcome, Checkpoint, PRE_AUTH_TENANT,
 };
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    BlobPurpose, DriveErrorCode, DriveScope, ItemId, VersionId, VersionKind,
+    BlobId, BlobPurpose, DriveErrorCode, DriveScope, ItemId, VersionId, VersionKind,
 };
 use maktab_protocol::upload::{Intake, LimitDimension, UploadId, UploadReason};
 use maktab_protocol::{HomeRegion, OperationId};
@@ -26,7 +27,9 @@ use maktab_server::audit::{
     Appended, AuditError, AuditStore, CheckpointSigner, LocalCheckpointSigner,
 };
 use maktab_server::drive::blobs::{StagedBlob, UploadLease, VersionParts};
-use maktab_server::drive::DriveError;
+use maktab_server::drive::trash::{DriveTrashService, PurgeReport};
+use maktab_server::drive::tree::{DriveTree, Trash};
+use maktab_server::drive::{DriveError, InMemoryRetentionHolds};
 use maktab_server::middleware::limits::{BucketKey, Charge, QuotaError, QuotaStore};
 use maktab_server::middleware::pg::PgQuotaStore;
 use maktab_server::upload::pg::{JobResult, PgIntake};
@@ -34,6 +37,7 @@ use maktab_server::worker::budgets::{ScanResult, Scanner, PROFILE_VER};
 use postgres::{Client, Transaction};
 use share_db::intake::{self, fresh_digest, fresh_uuid, CleanSandbox, CleanScanner};
 use share_db::{TestDb, World};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -776,4 +780,269 @@ fn the_audit_chain_on_postgres_appends_deduplicates_and_anchors_checkpoints() {
         )
         .unwrap_err();
     assert_eq!(sqlstate(&rewrite), Some("MK409"));
+}
+
+/// The upload that published the original of `item`.
+fn publication(raw: &mut Client, item: ItemId) -> UploadId {
+    UploadId(
+        raw.query_one(
+            "SELECT upload_id FROM quarantine_uploads WHERE item_id = $1 AND state = 'published'",
+            &[&item.0],
+        )
+        .expect("publication")
+        .get(0),
+    )
+}
+
+/// The state of a blob, `None` once its row is gone.
+fn blob_state(raw: &mut Client, blob: &[u8; 32]) -> Option<String> {
+    raw.query_opt(
+        "SELECT state FROM blobs WHERE blob_id = $1",
+        &[&blob.as_slice()],
+    )
+    .expect("blob state")
+    .map(|row| row.get(0))
+}
+
+const USED_BYTES: &str =
+    "SELECT used_bytes FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2";
+const STORED_BYTES: &str = "SELECT COALESCE(sum(size_bytes), 0)::bigint FROM blobs \
+                             WHERE tenant_id = $1 AND workspace_id = $2";
+
+/// What the blob collector does after it deleted the objects.
+fn confirm_deleted(world: &World, blobs: &[BlobId]) {
+    for blob in blobs {
+        world
+            .purge(|tx| world.uploader().blobs.confirm_blob_deleted(tx, *blob))
+            .expect("confirm")
+            .expect("the bytes are given back");
+    }
+}
+
+/// Trash `item` and purge it once its time is up.
+fn trash_and_purge(world: &World, item: ItemId) -> PurgeReport {
+    world
+        .try_app(|tx| {
+            world.tree.trash(
+                tx,
+                Trash {
+                    actor_id: world.owner.actor_id,
+                    op_id: OperationId(world.fresh()),
+                    item_id: item,
+                },
+            )
+        })
+        .expect("trash");
+    world.clock.advance(31 * 24 * 3600);
+    let keys = WorkspaceBlobKeys::derive_from_regional_root(
+        world.sc.region,
+        world.sc.tenant_id,
+        world.sc.workspace_id,
+        &SecretBytes::from_slice(&[7; 32]),
+    )
+    .expect("keys");
+    let service = DriveTrashService::new(
+        world.authority.clone(),
+        Arc::new(InMemoryRetentionHolds::new()),
+        world.clock.clone(),
+        Arc::new(OsRandom),
+        keys,
+    );
+    world
+        .purge(|tx| service.purge_due(tx, OperationId(world.fresh())))
+        .expect("purge")
+}
+
+#[test]
+fn purging_a_file_collects_its_preview_tile_and_no_other() {
+    let Some(world) = World::new("s0405_tilepurge") else {
+        return;
+    };
+    let sc = world.sc;
+    let mut raw = world.db.connect_superuser();
+    // Two files with the same bytes share the stored original, not the tile.
+    let (gone, kept) = (
+        world.file(world.root, "gone"),
+        world.file(world.root, "kept"),
+    );
+    let body = document(b"shared original");
+    for file in [gone, kept] {
+        world.upload_version(file, &body);
+    }
+    let before = count(&mut raw, USED_BYTES, sc);
+    let [gone_tile, kept_tile] = [gone, kept].map(|file| {
+        let upload = publication(&mut raw, file);
+        intake::register_tile(&mut raw, sc, upload)
+    });
+    assert_eq!(
+        count(&mut raw, USED_BYTES, sc),
+        before + 2 * intake::TILE_BYTES
+    );
+
+    let report = trash_and_purge(&world, gone);
+    assert_eq!(report.purged_items, 1);
+    assert_eq!(
+        report.blobs_marked_deleting,
+        vec![BlobId::from_bytes(gone_tile)],
+        "the original still belongs to the other file"
+    );
+    assert_eq!(
+        blob_state(&mut raw, &gone_tile).as_deref(),
+        Some("deleting")
+    );
+    assert_eq!(blob_state(&mut raw, &kept_tile).as_deref(), Some("ready"));
+    assert_eq!(
+        count(
+            &mut raw,
+            "SELECT count(*) FROM outbox WHERE tenant_id = $1 AND workspace_id = $2 \
+                AND topic = 'drive.blob.delete'",
+            sc
+        ),
+        1,
+        "the tile's object is queued for deletion"
+    );
+    confirm_deleted(&world, &report.blobs_marked_deleting);
+    assert_eq!(blob_state(&mut raw, &gone_tile), None);
+    assert_eq!(count(&mut raw, USED_BYTES, sc), before + intake::TILE_BYTES);
+
+    // Purging the other file leaves nothing stored and nothing charged.
+    let report = trash_and_purge(&world, kept);
+    confirm_deleted(&world, &report.blobs_marked_deleting);
+    assert_eq!(count(&mut raw, STORED_BYTES, sc), 0);
+    assert_eq!(count(&mut raw, USED_BYTES, sc), 0);
+}
+
+#[test]
+fn withdrawing_a_publication_collects_its_preview_tile() {
+    let Some(world) = World::new("s0405_tileorphan") else {
+        return;
+    };
+    let sc = world.sc;
+    let blobs = &world.uploader().blobs;
+    let (mut client, verified) = world.db.connect_app();
+    let (mut scanner_db, scanner_login) = intake::connect_scanner(&mut client);
+    let mut raw = world.db.connect_superuser();
+    let scanner = CleanScanner(sc.region);
+    let sandbox = CleanSandbox(sc.region);
+    let service = PgIntake {
+        blobs,
+        scanner: &scanner,
+        sandbox: &sandbox,
+        rng: &OsRandom,
+    };
+    // Another file is committed with the same bytes, so the original itself stays.
+    let body = document(b"published twice, committed once");
+    let committed = world.file(world.root, "committed");
+    world.upload_version(committed, &body);
+    let kept_upload = publication(&mut raw, committed);
+    let kept_tile = intake::register_tile(&mut raw, sc, kept_upload);
+
+    let file = world.file(world.root, "abandoned");
+    let before = count(&mut raw, USED_BYTES, sc);
+    for (bytes, shared) in [
+        (body, true),
+        (document(b"published and then abandoned"), false),
+    ] {
+        let lease = world.lease(file, false);
+        let upload = intake::quarantine(blobs, &mut client, &verified, sc, &lease, &bytes);
+        let original = match service
+            .run_one(
+                &mut client,
+                &verified,
+                &mut scanner_db,
+                &scanner_login,
+                sc,
+                upload,
+            )
+            .expect("job")
+        {
+            JobResult::Published { original, .. } => original.blob_id,
+            other => panic!("not published: {other:?}"),
+        };
+        let tile = intake::register_tile(&mut raw, sc, upload);
+        raw.execute(
+            "UPDATE uploads SET state = 'expired' WHERE op_id = $1",
+            &[&lease.op_id.0],
+        )
+        .expect("reap the Drive upload");
+        let withdrawn = service
+            .withdraw_orphans(&mut client, &verified, sc, 10)
+            .expect("sweep");
+        let tile_id = BlobId::from_bytes(tile);
+        if shared {
+            assert_eq!(withdrawn, vec![tile_id]);
+        } else {
+            assert_eq!(withdrawn, vec![original, tile_id]);
+        }
+        assert_eq!(blob_state(&mut raw, &tile).as_deref(), Some("deleting"));
+        assert_eq!(blob_state(&mut raw, &kept_tile).as_deref(), Some("ready"));
+        confirm_deleted(&world, &withdrawn);
+        assert_eq!(count(&mut raw, USED_BYTES, sc), before);
+    }
+}
+
+#[test]
+fn the_request_role_cannot_touch_the_scanner_tasks() {
+    let Some(world) = World::new("s0405_tasklease") else {
+        return;
+    };
+    let sc = world.sc;
+    let mut raw = world.db.connect_superuser();
+    let file = world.file(world.root, "report");
+    world.upload_version(file, &document(b"to be rendered"));
+    let upload = publication(&mut raw, file);
+    // An entry of another topic stays the request role's to lease.
+    raw.execute(
+        "INSERT INTO outbox (tenant_id, workspace_id, event_id, topic, dedupe, payload_cipher, \
+                             due_at) \
+         VALUES ($1, $2, $3, 'drive.test', '\\x01', '\\x01', now())",
+        &[&sc.tenant_id.0, &sc.workspace_id.0, &fresh_uuid()],
+    )
+    .expect("another entry");
+    let bind = |tx: &mut Transaction<'_>, role: &str| {
+        tx.batch_execute(&format!(
+            "SET LOCAL ROLE {role}; \
+             SET LOCAL maktab.tenant_id = '{}'; \
+             SET LOCAL maktab.workspace_id = '{}'; \
+             SET LOCAL maktab.region = '{}'",
+            sc.tenant_id.0,
+            sc.workspace_id.0,
+            sc.region.as_str()
+        ))
+        .expect("bind the role");
+    };
+    for role in ["maktab_drive_app", "maktab_drive_purge"] {
+        let mut tx = raw.transaction().expect("begin");
+        bind(&mut tx, role);
+        let moved = tx
+            .query(
+                "UPDATE outbox SET lease_id = $1, lease_until = now() + interval '1 day', \
+                                   done_at = now(), dead_at = now(), attempts = attempts + 1 \
+                 RETURNING topic",
+                &[&fresh_uuid()],
+            )
+            .expect("update");
+        let topics: Vec<String> = moved.iter().map(|row| row.get(0)).collect();
+        assert!(topics.iter().any(|topic| topic == "drive.test"), "{role}");
+        assert!(
+            !topics.iter().any(|topic| topic.starts_with("upload.")),
+            "{role} moved a scanner task: {topics:?}"
+        );
+        tx.rollback().expect("rollback");
+        for topic in ["upload.scan", "upload.derive"] {
+            let mut tx = raw.transaction().expect("begin");
+            bind(&mut tx, role);
+            let refused = tx
+                .execute(
+                    "INSERT INTO outbox (tenant_id, workspace_id, event_id, topic, dedupe, \
+                                         payload_cipher, due_at) \
+                     VALUES ($1, $2, $3, $4, '\\x02', '\\x02', now())",
+                    &[&sc.tenant_id.0, &sc.workspace_id.0, &fresh_uuid(), &topic],
+                )
+                .expect_err("a scanner task made by hand");
+            assert_eq!(sqlstate(&refused), Some("42501"), "{role} {topic}");
+        }
+    }
+    // The task is untouched: the scanner leases it and registers the tile.
+    intake::register_tile(&mut raw, sc, upload);
 }
