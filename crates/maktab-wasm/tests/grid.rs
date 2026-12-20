@@ -13,11 +13,12 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
-    CellRef, CivilDate, ColId, GridEdit, GridFillDirection, GridNavDirection, GridViewport, RowId,
-    SheetId, SheetReply, SheetRequest, MAX_GRID_PATCH_CELLS,
+    CellRef, CivilDate, ColId, GridEdit, GridFillDirection, GridNavDirection, GridRange,
+    GridViewport, RowId, SheetId, SheetReply, SheetRequest, MAX_GRID_PATCH_CELLS,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
+use maktab_wasm::jadawel::grid::{build_layout, extend_selection, find_data_edge};
 use maktab_wasm::jadawel::JadawelSession;
 use std::sync::atomic::{AtomicU64, Ordering};
 use support::base_pack;
@@ -957,4 +958,303 @@ fn whole_sheet_find_edge_quote_prefix_round_trip_and_merge_write_guards() {
         other => panic!("unexpected {other:?}"),
     };
     assert_eq!(anchor_after.display, "UpdatedAnchor");
+}
+
+fn a1(text: &str) -> (u32, u32) {
+    (
+        text[1..].parse::<u32>().unwrap() - 1,
+        u32::from(text.as_bytes()[0] - b'A'),
+    )
+}
+
+fn span(text: &str) -> MergedRange {
+    let (from, to) = text.split_once(':').unwrap_or((text, text));
+    let ((r1, c1), (r2, c2)) = (a1(from), a1(to));
+    MergedRange::clamped(r1, c1, r2, c2)
+}
+
+fn sheet_with(filled: &[&str], merges: &[&str]) -> Sheet {
+    let mut sheet = Sheet::new("S");
+    for range in filled.iter().map(|f| span(f)) {
+        for r in range.start_row..=range.end_row {
+            for c in range.start_col..=range.end_col {
+                let value = CellValue::Number(1.0);
+                sheet.set_cell(
+                    r,
+                    c,
+                    Cell {
+                        value,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+    sheet.merged_cells = merges.iter().map(|m| span(m)).collect();
+    sheet
+}
+
+/// Expected cells were read back from Excel 16 (`Range.End`).
+#[test]
+fn data_edge_skips_hidden_lines_and_treats_covered_cells_as_blank() {
+    use GridNavDirection::{Down, Left, Right, Up};
+    type Case<'a> = (
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [u32],
+        &'a [u32],
+        &'a [(&'a str, GridNavDirection, (u32, u32))],
+    );
+    let last = 1_048_575;
+    let cases: &[Case] = &[
+        // Filled, merged, hidden rows, hidden columns (1-based), jumps.
+        (
+            &["A1:A10"],
+            &[],
+            &[9, 10],
+            &[],
+            &[("A1", Down, a1("A8")), ("A8", Down, (last, 0))],
+        ),
+        (
+            &["A1:A10"],
+            &[],
+            &[5],
+            &[],
+            &[("A1", Down, a1("A10")), ("A10", Up, a1("A1"))],
+        ),
+        (
+            &["A1:A4", "A6:A10"],
+            &[],
+            &[5],
+            &[],
+            &[("A1", Down, a1("A10")), ("A10", Up, a1("A1"))],
+        ),
+        (
+            &["A1", "A5", "A9"],
+            &[],
+            &[5],
+            &[],
+            &[("A1", Down, a1("A9")), ("A9", Up, a1("A1"))],
+        ),
+        (&["A3"], &[], &[1, 2], &[], &[("A3", Up, a1("A3"))]),
+        (
+            &["A1"],
+            &[],
+            &[1_048_575, 1_048_576],
+            &[],
+            &[("A1", Down, (last - 2, 0))],
+        ),
+        (
+            &["A1:E1"],
+            &[],
+            &[],
+            &[4, 5],
+            &[("A1", Right, a1("C1")), ("C1", Right, (0, 16_383))],
+        ),
+        (
+            &["A1:E1"],
+            &[],
+            &[],
+            &[3],
+            &[("A1", Right, a1("E1")), ("E1", Left, a1("A1"))],
+        ),
+        (
+            &["A1:A4", "A7:A8"],
+            &["A4:A6"],
+            &[],
+            &[],
+            &[
+                ("A1", Down, a1("A4")),
+                ("A4", Down, a1("A7")),
+                ("A7", Down, a1("A8")),
+                ("A8", Up, a1("A7")),
+                ("A7", Up, a1("A4")),
+                ("A4", Up, a1("A1")),
+            ],
+        ),
+        (
+            &["A1:A4", "A7:A8"],
+            &["A4:A6"],
+            &[4],
+            &[],
+            &[("A1", Down, a1("A3")), ("A3", Down, a1("A7"))],
+        ),
+        (
+            &["A1", "C1:D1"],
+            &["A1:B1"],
+            &[],
+            &[],
+            &[
+                ("A1", Right, a1("C1")),
+                ("D1", Left, a1("C1")),
+                ("C1", Left, a1("A1")),
+            ],
+        ),
+    ];
+    for (filled, merges, hidden_rows, hidden_cols, jumps) in cases {
+        let mut sheet = sheet_with(filled, merges);
+        for row in *hidden_rows {
+            let spec = RowSpec {
+                hidden: true,
+                ..Default::default()
+            };
+            sheet.rows.insert(row - 1, spec);
+        }
+        for col in *hidden_cols {
+            let spec = jadawel_core::model::ColumnSpec {
+                hidden: true,
+                ..Default::default()
+            };
+            sheet.columns.insert(col - 1, spec);
+        }
+        let layout = build_layout(&sheet, true);
+        for (from, direction, expected) in *jumps {
+            let (r, c) = a1(from);
+            assert_eq!(
+                find_data_edge(&sheet, &layout, r, c, *direction),
+                *expected,
+                "{filled:?} {merges:?} {hidden_rows:?} {hidden_cols:?} {from} {direction:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shift_arrow_grows_and_shrinks_by_whole_merges() {
+    use GridNavDirection::{Down, Left, Right, Up};
+    let sheet = sheet_with(&[], &["A1:B1", "A2:B2", "A3:A5", "D900:F902"]);
+    let layout = build_layout(&sheet, true);
+    for (anchor, from, direction, expected) in [
+        ("A1", "A1", Down, "A2"),
+        ("A1", "A2", Down, "A3"),
+        // The whole of A3:A5 is in, so the next step leaves it in either direction.
+        ("A1", "A3", Down, "A6"),
+        ("A1", "A3", Up, "A2"),
+        ("A1", "A6", Up, "A5"),
+        ("A1", "A2", Up, "A1"),
+        ("A1", "A1", Right, "C1"),
+        ("A1", "C1", Left, "B1"),
+        ("A8", "A8", Up, "A7"),
+        ("A8", "A4", Down, "A6"),
+        ("A8", "A4", Up, "A2"),
+        // Merges far off screen count too, whichever column the focus is in.
+        ("E899", "E899", Down, "E900"),
+        ("E899", "E900", Down, "E903"),
+        ("E899", "E900", Up, "E899"),
+        ("E901", "E901", Left, "C901"),
+    ] {
+        let (anchor, from) = (a1(anchor), a1(from));
+        assert_eq!(
+            extend_selection(&sheet, &layout, anchor, from, direction),
+            a1(expected),
+            "{anchor:?} {from:?} {direction:?}"
+        );
+    }
+}
+
+fn open_sheet(sheet: Sheet) -> Rig {
+    let mut workbook = Workbook::new("W", SourceFormat::Xlsx);
+    workbook.sheets.push(sheet);
+    let bytes = write_xlsx(&workbook).unwrap();
+    let mut rig = Rig::new(JadawelSession::new());
+    let open = Request::Open {
+        format: LocalFormat::Xlsx,
+        len: bytes.len() as u32,
+    };
+    assert!(matches!(rig.send(open, Some(&bytes)).0, Reply::Opened(_)));
+    rig
+}
+
+fn sync(
+    rig: &mut Rig,
+    anchor: (u32, u32),
+    focus: (u32, u32),
+) -> maktab_protocol::web::sheet::GridPatch {
+    let viewport = GridViewport {
+        sheet: SheetId(1),
+        scroll_x: 0,
+        scroll_y: 0,
+        width_px: 800,
+        height_px: 480,
+        zoom_q: Viewport::UNIT_SCALE,
+        active_row: RowId(anchor.0),
+        active_col: ColId(anchor.1),
+        sel_anchor_row: anchor.0,
+        sel_anchor_col: anchor.1,
+        sel_focus_row: focus.0,
+        sel_focus_col: focus.1,
+        dark: false,
+        nav_epoch: 1,
+        nav_seq: 1,
+    };
+    match rig
+        .send(Request::Sheet(SheetRequest::SyncViewport(viewport)), None)
+        .0
+    {
+        Reply::Sheet(SheetReply::Grid(patch)) => patch,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn fill_down(rig: &mut Rig, id: u8, range: &str) -> Reply {
+    let range = span(range);
+    let edit = GridEdit::FillRange {
+        sheet: SheetId(1),
+        start_row: RowId(range.start_row),
+        start_col: ColId(range.start_col),
+        end_row: RowId(range.end_row),
+        end_col: ColId(range.end_col),
+        direction: GridFillDirection::Down,
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    };
+    rig.send(
+        Request::Apply(Op {
+            id: [id; 16],
+            command: Command::Grid(edit),
+        }),
+        None,
+    )
+    .0
+}
+
+#[test]
+fn selecting_and_filling_take_in_whole_merges() {
+    let mut rig = open_sheet(sheet_with(&["A1"], &["A1:B1", "A2:B2"]));
+    let patch = sync(&mut rig, a1("A1"), a1("A2"));
+    assert!(patch.has_merges);
+    assert_eq!(
+        patch.selection,
+        GridRange::spanning(a1("A1"), a1("B2")),
+        "the reported selection covers both merged rows"
+    );
+    // The range typed on the keyboard is A1:A2. The worker fills A1:B2.
+    assert!(matches!(
+        fill_down(&mut rig, 1, "A1:A2"),
+        Reply::Applied { .. }
+    ));
+    let patch = sync(&mut rig, a1("A2"), a1("A2"));
+    assert_eq!(patch.active_display, "1");
+    assert_eq!(
+        patch.active_merge.map(|m| (m.row_span, m.col_span)),
+        Some((1, 2))
+    );
+    assert_eq!(patch.selection, GridRange::spanning(a1("A2"), a1("B2")));
+}
+
+#[test]
+fn uneven_merges_are_refused_with_their_own_code() {
+    let mut rig = open_sheet(sheet_with(&["A1"], &["A1:A2", "A3:A5"]));
+    assert_eq!(
+        fill_down(&mut rig, 1, "A1:A5"),
+        Reply::Failed {
+            code: WebErrorCode::MergeSize,
+            retryable: false,
+        }
+    );
+    // One merged cell has nothing to fill, and that is not an error.
+    assert!(matches!(
+        fill_down(&mut rig, 2, "A3"),
+        Reply::Applied { .. }
+    ));
+    assert!(!sync(&mut rig, a1("A3"), a1("A3")).can_undo);
 }

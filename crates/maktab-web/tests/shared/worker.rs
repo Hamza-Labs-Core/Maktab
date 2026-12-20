@@ -84,6 +84,8 @@ pub(crate) struct Rig {
     pub(crate) patches: usize,
     pub(crate) carets: usize,
     pub(crate) caret_failed: Vec<WebErrorCode>,
+    /// Refused sheet jumps and viewports: was it a jump, its epoch and its number.
+    pub(crate) nav_failed: Vec<(bool, u32, u64)>,
 }
 
 impl Rig {
@@ -123,6 +125,7 @@ impl Rig {
             patches: 0,
             carets: 0,
             caret_failed: Vec::new(),
+            nav_failed: Vec::new(),
         }
     }
 
@@ -204,6 +207,11 @@ impl Rig {
                 HostAction::Selection(_) => {}
                 HostAction::Caret(_) => self.carets += 1,
                 HostAction::CaretFailed(code) => self.caret_failed.push(code),
+                HostAction::SheetNavFailed {
+                    jump,
+                    nav_epoch,
+                    nav_seq,
+                } => self.nav_failed.push((jump, nav_epoch, nav_seq)),
                 HostAction::ExportFailed(code) => self.export_failed.push(code),
                 HostAction::EditRejected(code) => self.rejected.push(code),
                 HostAction::Status(status) => self.statuses.push(status),

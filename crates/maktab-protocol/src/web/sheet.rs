@@ -685,6 +685,18 @@ pub enum SheetRequest {
         nav_epoch: u32,
         nav_seq: u64,
     },
+    /// Move the far end of the selection one step (`Shift+Arrow`) past whole merged cells,
+    /// which may be off screen. Answered with [`SheetReply::Edge`].
+    ExtendSelection {
+        sheet: SheetId,
+        anchor_row: RowId,
+        anchor_col: ColId,
+        from_row: RowId,
+        from_col: ColId,
+        direction: GridNavDirection,
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
 }
 
 impl SheetRequest {
@@ -732,6 +744,26 @@ impl SheetRequest {
                 w.u32(*nav_epoch);
                 w.u64(*nav_seq);
             }
+            Self::ExtendSelection {
+                sheet,
+                anchor_row,
+                anchor_col,
+                from_row,
+                from_col,
+                direction,
+                nav_epoch,
+                nav_seq,
+            } => {
+                w.u8(7);
+                w.u32(sheet.0);
+                w.u32(anchor_row.0);
+                w.u32(anchor_col.0);
+                w.u32(from_row.0);
+                w.u32(from_col.0);
+                w.u8(direction.wire());
+                w.u32(*nav_epoch);
+                w.u64(*nav_seq);
+            }
         }
     }
 
@@ -761,6 +793,16 @@ impl SheetRequest {
                 from_col: ColId(r.u32()?),
                 direction: GridNavDirection::from_wire(r.u8()?)?,
                 extend: r.bool()?,
+                nav_epoch: r.u32()?,
+                nav_seq: r.u64()?,
+            },
+            7 => Self::ExtendSelection {
+                sheet: SheetId(r.u32()?),
+                anchor_row: RowId(r.u32()?),
+                anchor_col: ColId(r.u32()?),
+                from_row: RowId(r.u32()?),
+                from_col: ColId(r.u32()?),
+                direction: GridNavDirection::from_wire(r.u8()?)?,
                 nav_epoch: r.u32()?,
                 nav_seq: r.u64()?,
             },
@@ -976,6 +1018,77 @@ pub struct GridPatch {
     pub nav_epoch: u32,
     /// Navigation sequence echoed from the [`GridViewport`] that produced this patch.
     pub nav_seq: u64,
+    /// The viewport's selection, grown to take in every merged cell it touches.
+    pub selection: GridRange,
+    /// The sheet has merged cells, on screen or not.
+    pub has_merges: bool,
+}
+
+/// An inclusive rectangle of cells.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GridRange {
+    pub start_row: u32,
+    pub start_col: u32,
+    pub end_row: u32,
+    pub end_col: u32,
+}
+
+impl GridRange {
+    /// The smallest range holding both cells.
+    pub fn spanning(a: (u32, u32), b: (u32, u32)) -> Self {
+        Self {
+            start_row: a.0.min(b.0),
+            start_col: a.1.min(b.1),
+            end_row: a.0.max(b.0),
+            end_col: a.1.max(b.1),
+        }
+    }
+
+    pub fn intersects(&self, other: &Self) -> bool {
+        self.start_row <= other.end_row
+            && self.end_row >= other.start_row
+            && self.start_col <= other.end_col
+            && self.end_col >= other.start_col
+    }
+
+    pub fn union(&self, other: &Self) -> Self {
+        Self {
+            start_row: self.start_row.min(other.start_row),
+            start_col: self.start_col.min(other.start_col),
+            end_row: self.end_row.max(other.end_row),
+            end_col: self.end_col.max(other.end_col),
+        }
+    }
+
+    /// Grow until no range in `merges` is only partly inside.
+    pub fn expanded(mut self, merges: impl Iterator<Item = Self> + Clone) -> Self {
+        loop {
+            let grown = merges
+                .clone()
+                .filter(|m| self.intersects(m))
+                .fold(self, |range, m| range.union(&m));
+            if grown == self {
+                return self;
+            }
+            self = grown;
+        }
+    }
+
+    fn write(&self, w: &mut Writer) {
+        w.u32(self.start_row);
+        w.u32(self.start_col);
+        w.u32(self.end_row);
+        w.u32(self.end_col);
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(Self {
+            start_row: r.u32()?,
+            start_col: r.u32()?,
+            end_row: r.u32()?,
+            end_col: r.u32()?,
+        })
+    }
 }
 
 impl GridPatch {
@@ -1015,6 +1128,8 @@ impl GridPatch {
         w.raw(&self.fingerprint);
         w.u32(self.nav_epoch);
         w.u64(self.nav_seq);
+        self.selection.write(w);
+        w.bool(self.has_merges);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
@@ -1081,6 +1196,8 @@ impl GridPatch {
             fingerprint: r.array()?,
             nav_epoch: r.u32()?,
             nav_seq: r.u64()?,
+            selection: GridRange::read(r)?,
+            has_merges: r.bool()?,
         })
     }
 }

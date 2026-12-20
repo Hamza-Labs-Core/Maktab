@@ -178,6 +178,7 @@ impl Visit for SafeFields {
                         | "permission"
                         | "conflict"
                         | "unsafe_export"
+                        | "merge_size"
                         | "trap"
                         | "timed_out"
                         | "cancelled"

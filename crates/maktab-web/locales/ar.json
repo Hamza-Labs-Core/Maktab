@@ -202,5 +202,6 @@
   "sheetCsvConfirmBody": "يُصدّر CSV الورقة النشطة فقط ويفقد التنسيق والصيغ، مع حماية الخلايا البادئة بصيغ.",
   "sheetCsvConfirmBtn": "تصدير نسخة CSV",
   "sheetExportRefused": "تم رفض التصدير · لا يمكن إعادة كتابة مصنف مبتور بأمان",
+  "sheetFillMergeRefused": "للقيام بذلك، يجب أن تكون كل الخلايا المدمجة بالحجم نفسه.",
   "sheetProtectedEditRefused": "هذه الورقة محمية ولا يمكن تعديلها"
 }

@@ -18,11 +18,12 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use clock::{emit_clock_invalid, to_core_date, WorkerCalcClock};
 use grid::{
-    all_sheet_summaries, build_layout, cell_detail_at, find_data_edge, hit_test_grid,
-    project_grid_patch, recalc_status, to_core_viewport, SheetIdMap, MAX_FILL_CELLS,
+    all_sheet_summaries, build_layout, cell_detail_at, expand_to_merges, expand_viewport_selection,
+    extend_selection, find_data_edge, hit_test_grid, project_grid_patch, recalc_status,
+    to_core_viewport, SheetIdMap, MAX_FILL_CELLS,
 };
 use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate};
-use jadawel_core::edit::{EditSession, FillDirection};
+use jadawel_core::edit::{EditSession, FillDirection, MERGE_SIZE_MESSAGE};
 use jadawel_core::error::JadawelError;
 use jadawel_core::formula::{EvalLimits, RecalcReport};
 use jadawel_core::layout::GridLayout;
@@ -37,8 +38,8 @@ use maktab_protocol::web::patch::{
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, DeadlineOutcome, GridEdge, GridEdit, GridFillDirection, GridHit,
-    GridNavDirection, GridPatch, GridViewport, RowId, SheetCacheState, SheetExportMode, SheetId,
-    WorkbookSummary,
+    GridNavDirection, GridPatch, GridRange, GridViewport, RowId, SheetCacheState, SheetExportMode,
+    SheetId, WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::sync::Arc;
@@ -78,6 +79,7 @@ fn map_jadawel_error(err: &JadawelError) -> WebErrorCode {
         }
         JadawelError::SecurityLimit(_) => WebErrorCode::Limit,
         JadawelError::UnsupportedFormat => WebErrorCode::Unsupported,
+        JadawelError::MalformedContent(why) if why == MERGE_SIZE_MESSAGE => WebErrorCode::MergeSize,
         JadawelError::MalformedArchive(_)
         | JadawelError::MalformedXml { .. }
         | JadawelError::MalformedContent(_) => WebErrorCode::Unsupported,
@@ -373,6 +375,17 @@ impl JadawelSession {
         Ok(report)
     }
 
+    /// The range an edit acts on. The selection sent by the shell can end inside a merged
+    /// cell that is off screen, so it is grown here.
+    fn whole_merges(&self, sheet_idx: usize, range: GridRange) -> Result<GridRange, WebErrorCode> {
+        let workbook = self.session()?.workbook();
+        let sheet = workbook
+            .sheets
+            .get(sheet_idx)
+            .ok_or(WebErrorCode::Conflict)?;
+        Ok(expand_to_merges(sheet, range))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_fill_range(
         &mut self,
@@ -387,8 +400,12 @@ impl JadawelSession {
         if !self.editable {
             return Err(WebErrorCode::Permission);
         }
-        let (r_lo, r_hi) = (start_row.min(end_row), start_row.max(end_row));
-        let (c_lo, c_hi) = (start_col.min(end_col), start_col.max(end_col));
+        let range = self.whole_merges(
+            sheet_idx,
+            GridRange::spanning((start_row, start_col), (end_row, end_col)),
+        )?;
+        let (r_lo, r_hi) = (range.start_row, range.end_row);
+        let (c_lo, c_hi) = (range.start_col, range.end_col);
         if r_hi >= MAX_EXCEL_ROWS || c_hi >= MAX_EXCEL_COLS {
             return Err(WebErrorCode::Conflict);
         }
@@ -412,11 +429,16 @@ impl JadawelSession {
             GridFillDirection::Right => FillDirection::Right,
         };
         let started = (self.telemetry_clock)();
+        let before = self.session()?.revision();
         let report = self
             .session_mut()?
             .fill_range_on(sheet_idx, r_lo, c_lo, r_hi, c_hi, core_dir, date)
             .map_err(|e| map_jadawel_error(&e))?;
         self.journaled_date = Some(date);
+        if self.session()?.revision() == before {
+            // Nothing to fill, such as one merged cell. Nothing was recalculated either.
+            return Ok(report);
+        }
         self.cache_only = false;
         self.layout_cache = None;
         self.emit_recalc_event(&report, started);
@@ -699,11 +721,20 @@ impl EngineSession for JadawelSession {
                         return Err(WebErrorCode::Permission);
                     }
                     let core_date = to_core_date(*date)?;
+                    let range = self.whole_merges(
+                        sheet_idx,
+                        GridRange::spanning((start_row.0, start_col.0), (end_row.0, end_col.0)),
+                    )?;
                     let started = (self.telemetry_clock)();
                     let sess = self.session_mut()?;
                     sess.set_civil_date(Some(core_date));
-                    let res =
-                        sess.clear_range(sheet_idx, start_row.0, start_col.0, end_row.0, end_col.0);
+                    let res = sess.clear_range(
+                        sheet_idx,
+                        range.start_row,
+                        range.start_col,
+                        range.end_row,
+                        range.end_col,
+                    );
                     sess.set_civil_date(None);
                     let report = res.map_err(|e| map_jadawel_error(&e))?;
                     self.cache_only = false;
@@ -1016,10 +1047,18 @@ impl EngineSession for JadawelSession {
         if vp.active_row.0 >= MAX_EXCEL_ROWS || vp.active_col.0 >= MAX_EXCEL_COLS {
             return Err(WebErrorCode::Conflict);
         }
+        let (painted, selection) = {
+            let workbook = self.session()?.workbook();
+            let sheet = workbook
+                .sheets
+                .get(sheet_idx)
+                .ok_or(WebErrorCode::Conflict)?;
+            expand_viewport_selection(sheet, vp)
+        };
         self.active_sheet = vp.sheet;
-        self.active_viewport = *vp;
+        self.active_viewport = painted;
         let layout = self.layout_for(sheet_idx)?;
-        let core_vp = to_core_viewport(vp);
+        let core_vp = to_core_viewport(&painted);
         let sess = self.session()?;
         let wb = sess.workbook();
         let sheet = &wb.sheets[sheet_idx];
@@ -1045,6 +1084,7 @@ impl EngineSession for JadawelSession {
             fp,
             vp.nav_epoch,
             vp.nav_seq,
+            selection,
         ))
     }
 
@@ -1075,6 +1115,48 @@ impl EngineSession for JadawelSession {
             row_index,
             col_index,
             extend,
+            nav_epoch,
+            nav_seq,
+        })
+    }
+
+    fn sheet_extend_selection(
+        &self,
+        sheet: SheetId,
+        anchor: (RowId, ColId),
+        from: (RowId, ColId),
+        direction: GridNavDirection,
+        nav_epoch: u32,
+        nav_seq: u64,
+    ) -> Result<GridEdge, WebErrorCode> {
+        let sheet_idx = self
+            .sheet_ids
+            .index_of(sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        let (RowId(anchor_row), ColId(anchor_col)) = anchor;
+        let (RowId(from_row), ColId(from_col)) = from;
+        if anchor_row.max(from_row) >= MAX_EXCEL_ROWS || anchor_col.max(from_col) >= MAX_EXCEL_COLS
+        {
+            return Err(WebErrorCode::Conflict);
+        }
+        let workbook = self.session()?.workbook();
+        let sh = workbook
+            .sheets
+            .get(sheet_idx)
+            .ok_or(WebErrorCode::Conflict)?;
+        let layout = build_layout(sh, self.editable);
+        let (row_index, col_index) = extend_selection(
+            sh,
+            &layout,
+            (anchor_row, anchor_col),
+            (from_row, from_col),
+            direction,
+        );
+        Ok(GridEdge {
+            sheet,
+            row_index,
+            col_index,
+            extend: true,
             nav_epoch,
             nav_seq,
         })

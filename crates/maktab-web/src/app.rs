@@ -19,12 +19,13 @@ use crate::font_cache::PackSource;
 use crate::graphemes::{typed_surface_change, GraphemeIndex, Snap};
 use crate::icons;
 use crate::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
-use crate::jadawel::grid::{GridKeyOutcome, JadawelGridState};
+use crate::jadawel::grid::JadawelGridState;
+use crate::jadawel::held::{SheetEffect, SheetInput, SheetKey};
 use crate::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
-    project_accessible_rows_with_selection,
+    project_accessible_rows_with_selection, sheet_edit_refusal,
 };
-use crate::jadawel::{a1_address, local_civil_date};
+use crate::jadawel::{a1_address, local_civil_date, parse_a1_jump};
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::nosos::document::Notice;
 use crate::nosos::semantics::{self, Mode};
@@ -54,9 +55,7 @@ use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
 use maktab_protocol::web::pdf::{LinkKind, PageSlotId, PdfReadOnlyReason, UnlockInput};
-use maktab_protocol::web::sheet::{
-    CellRef, CellValueState, ColId, GridEdit, GridFillDirection, RowId,
-};
+use maktab_protocol::web::sheet::{CellRef, CellValueState, GridEdit};
 use maktab_protocol::web::{
     LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
@@ -575,13 +574,50 @@ pub fn AppShell() -> impl IntoView {
     };
     let apply_sheet_edit = move |edit: GridEdit| {
         if let Err(code) = engine_host.get_value().sheet_edit(edit) {
-            let s = strings.get_untracked();
-            if code == WebErrorCode::Permission {
-                announce_error(s.sheet_protected_edit_refused);
-            } else {
-                announce_error(s.save_failed);
+            announce_error(sheet_edit_refusal(&strings.get_untracked(), code));
+        }
+    };
+    let run_sheet_effects = move |effects: Vec<SheetEffect>| {
+        for effect in effects {
+            match effect {
+                SheetEffect::Held => {}
+                SheetEffect::Sync => sync_sheet_viewport(),
+                SheetEffect::Ask(ask) => engine_host.get_value().sheet_navigate(ask),
+                SheetEffect::Apply(edit) => apply_sheet_edit(edit),
+                SheetEffect::FocusEditor => {
+                    request_animation_frame(move || {
+                        if let Some(input) = sheet_inline_ref.get_untracked() {
+                            let _ = input.focus();
+                        }
+                    });
+                }
             }
         }
+    };
+    // Every key, click and toolbar button that depends on the active cell goes through
+    // here, so none can overtake a jump the worker has not answered. Returns whether the
+    // sheet used it.
+    let sheet_input = move |input: SheetInput| -> bool {
+        let effects = sheet_grid
+            .try_update(|g| {
+                sheet_formula
+                    .try_update(|f| g.input(f, input, local_civil_date()))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let used = !effects.is_empty();
+        run_sheet_effects(effects);
+        used
+    };
+    let resume_sheet_input = move || {
+        let effects = sheet_grid
+            .try_update(|g| {
+                sheet_formula
+                    .try_update(|f| g.resume(f, local_civil_date()))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        run_sheet_effects(effects);
     };
     let handle_formula_commit = move |action: FormulaCommitAction| match action {
         FormulaCommitAction::None => {}
@@ -622,6 +658,12 @@ pub fn AppShell() -> impl IntoView {
                 let recalc_msg = announce_recalc_status(loc, summary.recalc);
                 sheet_grid.update(|g| g.on_summary(summary));
                 sheet_live.set(recalc_msg);
+                if let Some(ask) = sheet_grid
+                    .try_update(JadawelGridState::repeat_nav)
+                    .flatten()
+                {
+                    engine_host.get_value().sheet_navigate(ask);
+                }
                 sync_sheet_viewport();
             }
             SheetHostEvent::Grid(patch) => {
@@ -645,11 +687,22 @@ pub fn AppShell() -> impl IntoView {
                         sheet_name_input.set(addr);
                     }
                     sheet_live.set(announcement);
+                    resume_sheet_input();
                 }
             }
             SheetHostEvent::Hit(hit) => {
                 let extend = sheet_extend_next_hit.get_value();
                 sheet_extend_next_hit.set_value(false);
+                if sheet_grid.with_untracked(|g| g.nav.is_waiting()) {
+                    if hit.hit.is_some() {
+                        sheet_input(SheetInput::Select {
+                            row: hit.row_index,
+                            col: hit.col_index,
+                            extend,
+                        });
+                    }
+                    return;
+                }
                 let moved = sheet_grid
                     .try_update(|g| g.on_hit(&hit, extend))
                     .unwrap_or(false);
@@ -669,13 +722,20 @@ pub fn AppShell() -> impl IntoView {
                     sync_sheet_viewport();
                 }
             }
-            SheetHostEvent::EditRejected(code) => {
-                let s = strings.get_untracked();
-                if code == WebErrorCode::Permission {
-                    announce_error(s.sheet_protected_edit_refused);
-                } else {
-                    announce_error(s.save_failed);
+            SheetHostEvent::NavFailed {
+                jump,
+                nav_epoch,
+                nav_seq,
+            } => {
+                let released = sheet_grid
+                    .try_update(|g| g.on_nav_failed(jump, nav_epoch, nav_seq))
+                    .unwrap_or(false);
+                if released {
+                    resume_sheet_input();
                 }
+            }
+            SheetHostEvent::EditRejected(code) => {
+                announce_error(sheet_edit_refusal(&strings.get_untracked(), code));
             }
             SheetHostEvent::Exported { format, bytes } => {
                 let base_name = supervisor
@@ -3033,11 +3093,11 @@ pub fn AppShell() -> impl IntoView {
                                             on:submit=move |ev: ev::SubmitEvent| {
                                                 ev.prevent_default();
                                                 let raw = sheet_name_input.get_untracked();
-                                                if sheet_grid.try_update(|g| g.jump_to_a1(&raw)).unwrap_or(false) {
+                                                if let Some((row, col)) = parse_a1_jump(&raw) {
+                                                    sheet_input(SheetInput::Select { row, col, extend: false });
                                                     if let Some(grid_el) = sheet_grid_ref.get_untracked() {
                                                         let _ = grid_el.focus();
                                                     }
-                                                    sync_sheet_viewport();
                                                 }
                                             }
                                         >
@@ -3114,11 +3174,7 @@ pub fn AppShell() -> impl IntoView {
                                             id="sheetRecalcBtn"
                                             disabled=move || sheet_grid.with(|g| !g.is_editable())
                                             on:click=move |_| {
-                                                if sheet_grid.with_untracked(JadawelGridState::is_editable) {
-                                                    apply_sheet_edit(GridEdit::Recalculate {
-                                                        date: local_civil_date(),
-                                                    });
-                                                }
+                                                sheet_input(SheetInput::Command(SheetKey::new("F9")));
                                             }
                                         >
                                             {move || strings.get().sheet_recalc}
@@ -3128,7 +3184,7 @@ pub fn AppShell() -> impl IntoView {
                                             class="btn btn-secondary btn-xs"
                                             id="sheetUndoBtn"
                                             disabled=move || sheet_grid.with(|g| !g.is_editable() || !g.patch.as_ref().is_some_and(|p| p.can_undo))
-                                            on:click=move |_| apply_sheet_edit(GridEdit::Undo)
+                                            on:click=move |_| { sheet_input(SheetInput::Command(SheetKey::ctrl("z"))); }
                                         >
                                             {move || strings.get().pdf_undo}
                                         </button>
@@ -3137,7 +3193,7 @@ pub fn AppShell() -> impl IntoView {
                                             class="btn btn-secondary btn-xs"
                                             id="sheetRedoBtn"
                                             disabled=move || sheet_grid.with(|g| !g.is_editable() || !g.patch.as_ref().is_some_and(|p| p.can_redo))
-                                            on:click=move |_| apply_sheet_edit(GridEdit::Redo { date: Some(local_civil_date()) })
+                                            on:click=move |_| { sheet_input(SheetInput::Command(SheetKey::ctrl("y"))); }
                                         >
                                             {move || strings.get().pdf_redo}
                                         </button>
@@ -3149,23 +3205,7 @@ pub fn AppShell() -> impl IntoView {
                                                 let (r0, _, r1, _) = g.selection_bounds();
                                                 !g.is_editable() || (r1 <= r0 && r0 == 0)
                                             })
-                                            on:click=move |_| {
-                                                let (sheet, r0, c0, r1, c1) = sheet_grid.with_untracked(|g| {
-                                                    let (r0, c0, r1, c1) = g.selection_bounds();
-                                                    (g.active_sheet, r0, c0, r1, c1)
-                                                });
-                                                if r1 > r0 || r0 > 0 {
-                                                    apply_sheet_edit(GridEdit::FillRange {
-                                                        sheet,
-                                                        start_row: RowId(r0),
-                                                        start_col: ColId(c0),
-                                                        end_row: RowId(r1),
-                                                        end_col: ColId(c1),
-                                                        direction: GridFillDirection::Down,
-                                                        date: local_civil_date(),
-                                                    });
-                                                }
-                                            }
+                                            on:click=move |_| { sheet_input(SheetInput::Command(SheetKey::ctrl("d"))); }
                                         >
                                             {move || strings.get().sheet_fill_down}
                                         </button>
@@ -3213,6 +3253,12 @@ pub fn AppShell() -> impl IntoView {
                                         placeholder=move || strings.get().sheet_formula_placeholder
                                         readonly=move || !sheet_grid.with(JadawelGridState::is_editable)
                                         prop:value=move || sheet_formula.with(|f| f.draft.clone())
+                                        on:focus=move |_| {
+                                            if sheet_grid.with_untracked(|g| g.nav.is_waiting()) {
+                                                sheet_grid.update(|g| { g.cancel_nav(); });
+                                                sync_sheet_viewport();
+                                            }
+                                        }
                                         on:compositionstart=move |_| sheet_formula.update(FormulaBarState::on_composition_start)
                                         on:compositionend=move |ev: ev::CompositionEvent| {
                                             let val = ev
@@ -3378,53 +3424,15 @@ pub fn AppShell() -> impl IntoView {
                                         if sheet_formula.with_untracked(|f| f.inline_open) {
                                             return;
                                         }
-                                        let outcome = sheet_grid
-                                            .try_update(|g| {
-                                                g.handle_key(
-                                                    &ev.key(),
-                                                    ev.ctrl_key() || ev.meta_key(),
-                                                    ev.shift_key(),
-                                                    ev.alt_key(),
-                                                    ev.is_composing(),
-                                                    local_civil_date(),
-                                                )
-                                            })
-                                            .unwrap_or(GridKeyOutcome::Ignored);
-                                        match outcome {
-                                            GridKeyOutcome::Ignored => {}
-                                            GridKeyOutcome::ViewportChanged => {
-                                                ev.prevent_default();
-                                                sync_sheet_viewport();
-                                            }
-                                            GridKeyOutcome::FindEdge {
-                                                from_row,
-                                                from_col,
-                                                direction,
-                                                extend,
-                                                nav_epoch,
-                                                nav_seq,
-                                            } => {
-                                                ev.prevent_default();
-                                                let sheet =
-                                                    sheet_grid.with_untracked(|g| g.active_sheet);
-                                                engine_host.get_value().sheet_find_edge(
-                                                    sheet, from_row, from_col, direction, extend,
-                                                    nav_epoch, nav_seq,
-                                                );
-                                            }
-                                            GridKeyOutcome::BeginInlineEdit { initial } => {
-                                                ev.prevent_default();
-                                                sheet_formula.update(|f| f.begin_edit(initial.as_deref(), true));
-                                                request_animation_frame(move || {
-                                                    if let Some(input) = sheet_inline_ref.get_untracked() {
-                                                        let _ = input.focus();
-                                                    }
-                                                });
-                                            }
-                                            GridKeyOutcome::ApplyEdit(edit) => {
-                                                ev.prevent_default();
-                                                apply_sheet_edit(edit);
-                                            }
+                                        let used = sheet_input(SheetInput::Key(SheetKey {
+                                            key: ev.key(),
+                                            ctrl: ev.ctrl_key() || ev.meta_key(),
+                                            shift: ev.shift_key(),
+                                            alt: ev.alt_key(),
+                                            composing: ev.is_composing(),
+                                        }));
+                                        if used {
+                                            ev.prevent_default();
                                         }
                                     }
                                 >
@@ -3465,19 +3473,14 @@ pub fn AppShell() -> impl IntoView {
                                                                 data-cell-addr=cell.address
                                                                 data-cell-state=state_str
                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                    sheet_grid.update(|g| g.select_cell(r_idx, c_idx, ev.shift_key()));
-                                                                    sync_sheet_viewport();
+                                                                    sheet_input(SheetInput::Select {
+                                                                        row: r_idx,
+                                                                        col: c_idx,
+                                                                        extend: ev.shift_key(),
+                                                                    });
                                                                 }
                                                                 on:dblclick=move |_| {
-                                                                    if sheet_grid.with_untracked(JadawelGridState::is_editable) {
-                                                                        sheet_grid.update(|g| g.select_cell(r_idx, c_idx, false));
-                                                                        sheet_formula.update(|f| f.begin_edit(None, true));
-                                                                        request_animation_frame(move || {
-                                                                            if let Some(input) = sheet_inline_ref.get_untracked() {
-                                                                                let _ = input.focus();
-                                                                            }
-                                                                        });
-                                                                    }
+                                                                    sheet_input(SheetInput::EditCell { row: r_idx, col: c_idx });
                                                                 }
                                                             >
                                                                 {cell.display}
@@ -3580,9 +3583,7 @@ pub fn AppShell() -> impl IntoView {
                                                     aria-selected=if is_active { "true" } else { "false" }
                                                     data-sheet-tab=id.0.to_string()
                                                     on:click=move |_| {
-                                                        if sheet_grid.try_update(|g| g.select_sheet(id)).unwrap_or(false) {
-                                                            sync_sheet_viewport();
-                                                        }
+                                                        sheet_input(SheetInput::Sheet(id));
                                                     }
                                                 >
                                                     <bdi>{tab.name}</bdi>

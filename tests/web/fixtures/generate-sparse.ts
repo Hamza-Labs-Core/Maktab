@@ -338,13 +338,15 @@ export function buildKeyboardNavXlsx(): Buffer {
     { ref: "C2", value: "MergeHead" },
     { ref: "C5", value: "BelowMerge" },
     { ref: "C6", value: "Row6" },
+    { ref: "G1", value: "FillHead" },
+    { ref: "J1", value: "Uneven" },
   );
   return buildXlsx({
     sheets: [
       {
         name: "NavSheet",
         rtl: false,
-        merges: ["C2:C4"],
+        merges: ["C2:C4", "G1:H1", "G2:H2", "J1:J2", "J3:J5"],
         cells,
       },
     ],

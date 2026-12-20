@@ -224,6 +224,12 @@ pub enum HostAction {
     SheetCell(CellDetail),
     /// Jadawel whole-sheet data-edge navigation result (`Ctrl+Arrow` / `End+Arrow`).
     SheetEdge(GridEdge),
+    /// The worker refused a jump, or the viewport that follows one (`jump == false`).
+    SheetNavFailed {
+        jump: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
     /// Replay after a Jadawel worker crash diverged from the acknowledged calculation outcome.
     SheetConflict,
 }
@@ -247,10 +253,10 @@ enum Pending {
     PdfSearch,
     PdfTile { req: PdfTileRequest, retries: u8 },
     SheetInspect,
-    SheetSync,
+    SheetSync { nav_epoch: u32, nav_seq: u64 },
     SheetHit,
     SheetCell,
-    SheetEdge,
+    SheetEdge { nav_epoch: u32, nav_seq: u64 },
 }
 
 struct InFlight {
@@ -1324,7 +1330,13 @@ impl WorkerSupervisor {
                 &mut out,
                 Request::Sheet(SheetRequest::SyncViewport(vp)),
                 None,
-                Some((Pending::SheetSync, EDIT_WATCHDOG_MS)),
+                Some((
+                    Pending::SheetSync {
+                        nav_epoch: vp.nav_epoch,
+                        nav_seq: vp.nav_seq,
+                    },
+                    EDIT_WATCHDOG_MS,
+                )),
             );
             self.schedule_paint(&mut out);
         }
@@ -1394,7 +1406,38 @@ impl WorkerSupervisor {
                     nav_seq,
                 }),
                 None,
-                Some((Pending::SheetEdge, EDIT_WATCHDOG_MS)),
+                Some((Pending::SheetEdge { nav_epoch, nav_seq }, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Find where `Shift+Arrow` moves the far end of a selection that can meet merged cells.
+    pub fn sheet_extend_selection(
+        &mut self,
+        sheet: SheetId,
+        anchor: (u32, u32),
+        from: (u32, u32),
+        direction: GridNavDirection,
+        nav_epoch: u32,
+        nav_seq: u64,
+    ) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::ExtendSelection {
+                    sheet,
+                    anchor_row: RowId(anchor.0),
+                    anchor_col: ColId(anchor.1),
+                    from_row: RowId(from.0),
+                    from_col: ColId(from.1),
+                    direction,
+                    nav_epoch,
+                    nav_seq,
+                }),
+                None,
+                Some((Pending::SheetEdge { nav_epoch, nav_seq }, EDIT_WATCHDOG_MS)),
             );
         }
         out
@@ -1695,7 +1738,7 @@ impl WorkerSupervisor {
             (Pending::SheetInspect, Reply::Sheet(SheetReply::Workbook(summary))) => {
                 out.push(HostAction::SheetWorkbook(summary));
             }
-            (Pending::SheetSync, Reply::Sheet(SheetReply::Grid(patch))) => {
+            (Pending::SheetSync { .. }, Reply::Sheet(SheetReply::Grid(patch))) => {
                 out.push(HostAction::SheetGrid(patch));
             }
             (Pending::SheetHit, Reply::Sheet(SheetReply::Hit(hit))) => {
@@ -1704,15 +1747,25 @@ impl WorkerSupervisor {
             (Pending::SheetCell, Reply::Sheet(SheetReply::Cell(cell))) => {
                 out.push(HostAction::SheetCell(cell));
             }
-            (Pending::SheetEdge, Reply::Sheet(SheetReply::Edge(edge))) => {
+            (Pending::SheetEdge { .. }, Reply::Sheet(SheetReply::Edge(edge))) => {
                 out.push(HostAction::SheetEdge(edge));
             }
+            (Pending::SheetSync { nav_epoch, nav_seq }, Reply::Failed { .. }) => {
+                out.push(HostAction::SheetNavFailed {
+                    jump: false,
+                    nav_epoch,
+                    nav_seq,
+                });
+            }
+            (Pending::SheetEdge { nav_epoch, nav_seq }, Reply::Failed { .. }) => {
+                out.push(HostAction::SheetNavFailed {
+                    jump: true,
+                    nav_epoch,
+                    nav_seq,
+                });
+            }
             (
-                Pending::SheetInspect
-                | Pending::SheetSync
-                | Pending::SheetHit
-                | Pending::SheetCell
-                | Pending::SheetEdge,
+                Pending::SheetInspect | Pending::SheetHit | Pending::SheetCell,
                 Reply::Failed { .. },
             ) => {}
             // A reply of the wrong kind for its request is a protocol violation.

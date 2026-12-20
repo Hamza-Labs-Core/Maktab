@@ -140,6 +140,18 @@ pub trait EngineSession {
     ) -> Result<GridEdge, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
+
+    fn sheet_extend_selection(
+        &self,
+        _sheet: SheetId,
+        _anchor: (RowId, ColId),
+        _from: (RowId, ColId),
+        _direction: GridNavDirection,
+        _nav_epoch: u32,
+        _nav_seq: u64,
+    ) -> Result<GridEdge, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
 }
 
 /// The attachment that actually arrived with a header.
@@ -843,6 +855,26 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .sheet_find_edge(
                     sheet, from_row, from_col, direction, extend, nav_epoch, nav_seq,
+                )
+                .map(|edge| (Reply::Sheet(SheetReply::Edge(edge)), Payload::None)),
+            SheetRequest::ExtendSelection {
+                sheet,
+                anchor_row,
+                anchor_col,
+                from_row,
+                from_col,
+                direction,
+                nav_epoch,
+                nav_seq,
+            } => self
+                .document
+                .sheet_extend_selection(
+                    sheet,
+                    (anchor_row, anchor_col),
+                    (from_row, from_col),
+                    direction,
+                    nav_epoch,
+                    nav_seq,
                 )
                 .map(|edge| (Reply::Sheet(SheetReply::Edge(edge)), Payload::None)),
         }

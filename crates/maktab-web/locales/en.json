@@ -202,5 +202,6 @@
   "sheetCsvConfirmBody": "CSV exports only the active sheet, omits formatting and formulas, and escapes formula-leading cells for safety.",
   "sheetCsvConfirmBtn": "Export CSV copy",
   "sheetExportRefused": "Export refused · Truncated workbook cannot be rewritten safely",
+  "sheetFillMergeRefused": "To do this, all the merged cells need to be the same size.",
   "sheetProtectedEditRefused": "This sheet is protected and cannot be edited"
 }

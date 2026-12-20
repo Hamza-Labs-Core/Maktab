@@ -122,6 +122,13 @@ async function openSheet(page: Page, name: string, mimeType: string, buffer: Buf
   await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
 }
 
+async function goTo(page: Page, addr: string) {
+  await page.locator("#sheetNameBox").fill(addr);
+  await page.locator("#sheetNameBox").press("Enter");
+  await page.locator(`#jadawelWorkspace[data-sheet-active="${addr}"]`).waitFor();
+  await page.locator("#jadawelGrid").focus();
+}
+
 async function closeDoc(page: Page) {
   await page.locator("#btnCloseDoc").click();
   await page.locator("#btnOpenTop:focus").waitFor();
@@ -375,6 +382,32 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.keyboard.press("End");
       await page.keyboard.press("ArrowDown");
       await page.locator('#jadawelWorkspace[data-sheet-active="A50"]').waitFor();
+
+      // Keys pressed straight after Ctrl+Arrow belong to the cell it lands on.
+      await goTo(page, "A1");
+      for (const key of ["Control+ArrowDown", "5", "1", "2", "Enter"]) await page.keyboard.press(key);
+      await page.waitForFunction(
+        () => document.querySelector("#grid-cell-r49-c0")?.textContent === "512",
+      );
+      await page.locator('#jadawelWorkspace[data-sheet-active="A51"]').waitFor();
+      await goTo(page, "A1");
+      assert.equal(await page.locator("#sheetFormulaInput").inputValue(), "1");
+
+      // Shift+ArrowDown takes in whole merged rows, so Ctrl+D fills G1:H1 into G2:H2.
+      await goTo(page, "G1");
+      await page.keyboard.press("Shift+ArrowDown");
+      await page.keyboard.press("Control+d");
+      await page.waitForFunction(
+        () => document.querySelector("#grid-cell-r1-c6")?.textContent === "FillHead",
+      );
+
+      // Merges of different sizes refuse the fill, and the message says why.
+      await goTo(page, "J1");
+      await page.keyboard.press("Shift+ArrowDown");
+      await page.keyboard.press("Control+d");
+      await page.waitForFunction(() =>
+        /merged cells need to be the same size|الخلايا المدمجة بالحجم نفسه/.test(document.body.innerText),
+      );
 
       // Merged-cell arrows on vertical merge C2:C4: ArrowUp from C5 enters anchor C2 (not C4),
       // ArrowDown leaves to C5 (not skipping C5:C6), and editing writes the anchor and advances to C5.

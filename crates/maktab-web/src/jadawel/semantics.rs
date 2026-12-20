@@ -2,8 +2,9 @@
 //! `aria-activedescendant`) and bilingual status announcements for Jadawel.
 
 use crate::jadawel::a1_address;
-use crate::locale::{format_localized_count, Locale};
+use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use maktab_protocol::web::sheet::{CellSummary, CellValueState, GridPatch, RecalcStatus};
+use maktab_protocol::web::WebErrorCode;
 use std::collections::BTreeMap;
 
 /// Stable DOM element ID for a projected grid cell (`grid-cell-r{row}-c{col}`).
@@ -207,5 +208,14 @@ pub fn announce_recalc_status(locale: Locale, status: RecalcStatus) -> String {
     match locale {
         Locale::En => "Calculated".into(),
         Locale::Ar => "اكتملت إعادة الحساب".into(),
+    }
+}
+
+/// Why a sheet edit was refused, in the user's language.
+pub fn sheet_edit_refusal(s: &LocaleStrings, code: WebErrorCode) -> String {
+    match code {
+        WebErrorCode::Permission => s.sheet_protected_edit_refused.clone(),
+        WebErrorCode::MergeSize => s.sheet_fill_merge_refused.clone(),
+        _ => s.save_failed.clone(),
     }
 }

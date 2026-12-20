@@ -7,7 +7,7 @@ use jadawel_core::model::{CellError, CellValue, Sheet, Workbook, MAX_EXCEL_COLS,
 use maktab_protocol::web::frame::Viewport as WireViewport;
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, CellSpan, CellSummary, CellValueState, ColId, GridHit, GridNavDirection,
-    GridPatch, GridViewport, RecalcStatus, RowId, SheetId, SheetTabSummary,
+    GridPatch, GridRange, GridViewport, RecalcStatus, RowId, SheetId, SheetTabSummary,
     MAX_CELL_SUMMARY_TEXT_BYTES, MAX_GRID_PATCH_CELLS, MAX_SHEETS_SUMMARY, MAX_SHEET_NAME_BYTES,
 };
 use maktab_protocol::web::WebErrorCode;
@@ -425,6 +425,7 @@ pub fn project_grid_patch(
     fingerprint: [u8; 32],
     nav_epoch: u32,
     nav_seq: u64,
+    selection: GridRange,
 ) -> GridPatch {
     let sheet = &wb.sheets[sheet_idx];
     let max_row = layout.extent_rows().saturating_sub(1);
@@ -572,6 +573,8 @@ pub fn project_grid_patch(
         fingerprint,
         nav_epoch,
         nav_seq,
+        selection,
+        has_merges: !sheet.merged_cells.is_empty(),
     }
 }
 
@@ -581,14 +584,98 @@ fn cell_is_populated(sheet: &Sheet, row: u32, col: u32) -> bool {
         .is_some_and(|c| c.formula.is_some() || !c.value.is_empty())
 }
 
+fn merge_ranges(sheet: &Sheet) -> impl Iterator<Item = GridRange> + Clone + '_ {
+    sheet.merged_cells.iter().map(|m| GridRange {
+        start_row: m.start_row,
+        start_col: m.start_col,
+        end_row: m.end_row,
+        end_col: m.end_col,
+    })
+}
+
+/// Grow a selection to take in every merged cell it touches, as Excel does.
+pub fn expand_to_merges(sheet: &Sheet, range: GridRange) -> GridRange {
+    range.expanded(merge_ranges(sheet))
+}
+
+/// The selection a viewport paints: the same range, grown to whole merged cells.
+pub fn expand_viewport_selection(sheet: &Sheet, vp: &GridViewport) -> (GridViewport, GridRange) {
+    let raw = GridRange::spanning(
+        (vp.sel_anchor_row, vp.sel_anchor_col),
+        (vp.sel_focus_row, vp.sel_focus_col),
+    );
+    let range = expand_to_merges(sheet, raw);
+    let mut vp = *vp;
+    if range != raw {
+        // The border is drawn on the focus cell. Only the top-left corner of a grown
+        // selection is sure not to be hidden under a merge.
+        (vp.sel_anchor_row, vp.sel_anchor_col) = (range.end_row, range.end_col);
+        (vp.sel_focus_row, vp.sel_focus_col) = (range.start_row, range.start_col);
+    }
+    (vp, range)
+}
+
+/// Where the far end of the selection goes on `Shift+Arrow`: one step past whole merged
+/// cells when growing, and clear of the outermost ones when shrinking back to the anchor.
+pub fn extend_selection(
+    sheet: &Sheet,
+    layout: &GridLayout,
+    anchor: (u32, u32),
+    from: (u32, u32),
+    direction: GridNavDirection,
+) -> (u32, u32) {
+    let selected = expand_to_merges(sheet, GridRange::spanning(anchor, from));
+    let home = expand_to_merges(sheet, GridRange::spanning(anchor, anchor));
+    let vertical = matches!(direction, GridNavDirection::Up | GridNavDirection::Down);
+    // First and last line of a range along the direction of travel.
+    let lines = |r: &GridRange| {
+        if vertical {
+            (r.start_row, r.end_row)
+        } else {
+            (r.start_col, r.end_col)
+        }
+    };
+    let (at, max) = if vertical {
+        (from.0, layout.extent_rows().saturating_sub(1))
+    } else {
+        (from.1, layout.extent_cols().saturating_sub(1))
+    };
+    let (first, last) = lines(&selected);
+    let (home_first, home_last) = lines(&home);
+    let inside = || merge_ranges(sheet).filter(|m| m.intersects(&selected));
+    let next = match direction {
+        GridNavDirection::Down | GridNavDirection::Right if at < home_first => inside()
+            .map(|m| lines(&m))
+            .filter(|&(start, _)| start == first)
+            .map(|(_, end)| end)
+            .fold(first, u32::max)
+            .saturating_add(1)
+            .min(home_first),
+        GridNavDirection::Down | GridNavDirection::Right => last.saturating_add(1).min(max),
+        GridNavDirection::Up | GridNavDirection::Left if at > home_last => inside()
+            .map(|m| lines(&m))
+            .filter(|&(_, end)| end == last)
+            .map(|(start, _)| start)
+            .fold(last, u32::min)
+            .saturating_sub(1)
+            .max(home_last),
+        GridNavDirection::Up | GridNavDirection::Left => first.saturating_sub(1),
+    };
+    if vertical {
+        (next, from.1)
+    } else {
+        (from.0, next)
+    }
+}
+
 /// Find the Excel data-region edge over the entire worksheet (`Ctrl+Arrow` / `End+Arrow` /
 /// `Ctrl+Shift+Arrow`):
-/// - Starting on a populated cell whose immediate neighbor in `direction` is also populated:
-///   jumps to the last contiguous populated cell before a blank (or the sheet edge).
-/// - Otherwise (blank current cell, or populated cell next to a blank):
-///   jumps to the next populated cell in `direction`, or the sheet edge if none exists.
+/// - Starting on a populated cell whose next visible neighbor is also populated: jumps to
+///   the last populated cell before a blank.
+/// - Otherwise: jumps to the next populated cell, or the last visible cell if none exists.
 ///
-/// Resolves any landed cell inside a merged range to its anchor.
+/// Hidden rows and columns are skipped. Only the top-left cell of a merge can be populated;
+/// the cells it covers count as blank. A landing inside a merge selects its top-left cell.
 pub fn find_data_edge(
     sheet: &Sheet,
     layout: &GridLayout,
@@ -598,112 +685,92 @@ pub fn find_data_edge(
 ) -> (u32, u32) {
     let max_r = layout.extent_rows().saturating_sub(1);
     let max_c = layout.extent_cols().saturating_sub(1);
-    let start_r = from_row.min(max_r);
-    let start_c = from_col.min(max_c);
-    // When starting from a merged cell, leave relative to the merge edge in `direction`.
-    let (edge_r, edge_c, start_populated) = match layout.merged_range_at(start_r, start_c) {
-        Some(m) => {
-            let pop = cell_is_populated(sheet, m.start_row, m.start_col);
-            let (er, ec) = match direction {
-                GridNavDirection::Up => (m.start_row, start_c),
-                GridNavDirection::Down => (m.end_row.min(max_r), start_c),
-                GridNavDirection::Left => (start_r, m.start_col),
-                GridNavDirection::Right => (start_r, m.end_col.min(max_c)),
-            };
-            (er, ec, pop)
-        }
-        None => (start_r, start_c, cell_is_populated(sheet, start_r, start_c)),
-    };
-
-    let (dr, dc): (i64, i64) = match direction {
-        GridNavDirection::Up => (-1, 0),
-        GridNavDirection::Down => (1, 0),
-        GridNavDirection::Left => (0, -1),
-        GridNavDirection::Right => (0, 1),
-    };
-    let step_once = |r: u32, c: u32| -> Option<(u32, u32)> {
-        let nr = i64::from(r) + dr;
-        let nc = i64::from(c) + dc;
-        if nr < 0 || nr > i64::from(max_r) || nc < 0 || nc > i64::from(max_c) {
-            None
-        } else {
-            Some((nr as u32, nc as u32))
-        }
-    };
-    let cell_effective_populated = |r: u32, c: u32| -> bool {
-        let (ar, ac) = layout
+    let anchor_of = |r: u32, c: u32| {
+        layout
             .merged_range_at(r, c)
-            .map_or((r, c), |m| (m.start_row, m.start_col));
-        cell_is_populated(sheet, ar, ac)
+            .map_or((r, c), |m| (m.start_row, m.start_col))
     };
-
-    let Some((next_r, next_c)) = step_once(edge_r, edge_c) else {
-        return layout
-            .merged_range_at(start_r, start_c)
-            .map_or((start_r, start_c), |m| (m.start_row, m.start_col));
-    };
-
-    let landed = if start_populated && cell_effective_populated(next_r, next_c) {
-        let mut r = next_r;
-        let mut c = next_c;
-        while let Some((nr, nc)) = step_once(r, c) {
-            if !cell_effective_populated(nr, nc) {
-                break;
-            }
-            r = nr;
-            c = nc;
+    let (row, col) = anchor_of(from_row.min(max_r), from_col.min(max_c));
+    let vertical = matches!(direction, GridNavDirection::Up | GridNavDirection::Down);
+    let forward = matches!(direction, GridNavDirection::Down | GridNavDirection::Right);
+    let (start, max) = if vertical { (row, max_r) } else { (col, max_c) };
+    let cell_at = |line: u32| if vertical { (line, col) } else { (row, line) };
+    let hidden = |line: u32| {
+        if vertical {
+            sheet.is_row_hidden(line)
+        } else {
+            sheet.is_col_hidden(line)
         }
-        (r, c)
+    };
+    let step = |line: u32| {
+        if forward {
+            (line < max).then(|| line + 1)
+        } else {
+            line.checked_sub(1)
+        }
+    };
+    let next_visible = |line: u32| {
+        let mut next = step(line);
+        while let Some(line) = next.filter(|&line| hidden(line)) {
+            next = step(line);
+        }
+        next
+    };
+    let populated = |line: u32| {
+        let (r, c) = cell_at(line);
+        anchor_of(r, c) == (r, c) && cell_is_populated(sheet, r, c)
+    };
+
+    let Some(neighbor) = next_visible(start) else {
+        return (row, col);
+    };
+    let line = if populated(start) && populated(neighbor) {
+        let mut line = neighbor;
+        while let Some(next) = next_visible(line).filter(|&next| populated(next)) {
+            line = next;
+        }
+        line
     } else {
-        // Scan all populated cells in the entire sheet along this row/column line.
-        let found =
-            match direction {
-                GridNavDirection::Right => sheet
-                    .cells
-                    .range((edge_r, edge_c.saturating_add(1))..=(edge_r, max_c))
-                    .find_map(|(&(r, c), cell)| {
-                        (r == edge_r && (cell.formula.is_some() || !cell.value.is_empty()))
-                            .then_some((r, c))
-                    }),
-                GridNavDirection::Left => sheet
-                    .cells
-                    .range((edge_r, 0)..(edge_r, edge_c))
-                    .rev()
-                    .find_map(|(&(r, c), cell)| {
-                        (r == edge_r && (cell.formula.is_some() || !cell.value.is_empty()))
-                            .then_some((r, c))
-                    }),
-                GridNavDirection::Down => sheet
-                    .cells
-                    .range((edge_r.saturating_add(1), 0)..)
-                    .find_map(|(&(r, c), cell)| {
-                        (c == edge_c
-                            && r <= max_r
-                            && (cell.formula.is_some() || !cell.value.is_empty()))
-                        .then_some((r, c))
-                    }),
-                GridNavDirection::Up => {
-                    sheet
-                        .cells
-                        .range(..(edge_r, 0))
-                        .rev()
-                        .find_map(|(&(r, c), cell)| {
-                            (c == edge_c && (cell.formula.is_some() || !cell.value.is_empty()))
-                                .then_some((r, c))
-                        })
-                }
+        // Walk stored cells only: the sheet can be a million rows of nothing.
+        let wanted = |&(r, c): &(u32, u32)| {
+            let (on_line, line) = if vertical {
+                (c == col, r)
+            } else {
+                (r == row, c)
             };
-        found.unwrap_or(match direction {
-            GridNavDirection::Up => (0, edge_c),
-            GridNavDirection::Down => (max_r, edge_c),
-            GridNavDirection::Left => (edge_r, 0),
-            GridNavDirection::Right => (edge_r, max_c),
+            let ahead = if forward {
+                line > start && line <= max
+            } else {
+                line < start
+            };
+            (on_line && ahead && !hidden(line) && populated(line)).then_some(line)
+        };
+        let cells = &sheet.cells;
+        let found = match direction {
+            GridNavDirection::Right => cells
+                .range((row, col)..=(row, max_c))
+                .find_map(|(at, _)| wanted(at)),
+            GridNavDirection::Left => cells
+                .range((row, 0)..=(row, col))
+                .rev()
+                .find_map(|(at, _)| wanted(at)),
+            GridNavDirection::Down => cells.range((row, 0)..).find_map(|(at, _)| wanted(at)),
+            GridNavDirection::Up => cells
+                .range(..=(row, col))
+                .rev()
+                .find_map(|(at, _)| wanted(at)),
+        };
+        found.unwrap_or_else(|| {
+            // The last visible line before the sheet edge. `neighbor` is visible.
+            let mut line = if forward { max } else { 0 };
+            while line != neighbor && hidden(line) {
+                line = if forward { line - 1 } else { line + 1 };
+            }
+            line
         })
     };
-
-    layout
-        .merged_range_at(landed.0, landed.1)
-        .map_or(landed, |m| (m.start_row, m.start_col))
+    let (r, c) = cell_at(line);
+    anchor_of(r, c)
 }
 
 #[allow(clippy::too_many_arguments)]

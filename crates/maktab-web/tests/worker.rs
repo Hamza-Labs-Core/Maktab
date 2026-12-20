@@ -1580,3 +1580,28 @@ fn non_wathaeq_engines_schedule_paint_and_present_frames_after_open() {
     assert_eq!(rig.sup.ledger().presented(), 1);
     assert_eq!(rig.sup.ledger().live(), 0);
 }
+
+#[test]
+fn a_refused_sheet_jump_is_reported_so_held_keys_can_go_on() {
+    use maktab_protocol::web::sheet::{GridNavDirection, SheetId};
+
+    let mut rig = Rig::new(WebEngine::Jadawel);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert!(rig.nav_failed.is_empty());
+
+    // This worker refuses every sheet request without stopping.
+    let actions = rig
+        .sup
+        .sheet_find_edge(SheetId(0), 0, 0, GridNavDirection::Down, false, 3, 7);
+    rig.run(actions);
+    let actions =
+        rig.sup
+            .sheet_extend_selection(SheetId(0), (0, 0), (0, 0), GridNavDirection::Down, 3, 8);
+    rig.run(actions);
+
+    assert_eq!(rig.nav_failed, [(true, 3, 7), (true, 3, 8)]);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.spawned.len(), 1);
+}

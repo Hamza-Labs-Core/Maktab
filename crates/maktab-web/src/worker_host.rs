@@ -11,6 +11,7 @@ use crate::font_cache::{
     fetch_pack, IdbPackStore, LoadAction, PackLoader, PackSource, ReleaseManifest,
 };
 use crate::graphemes::diff_edit;
+use crate::jadawel::held::{NavKind, NavRequest};
 use crate::recovery::DocSource;
 use crate::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
@@ -28,8 +29,8 @@ use maktab_protocol::web::pdf::{
     UnlockInput,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridNavDirection, GridPatch, GridViewport,
-    SheetId, WorkbookSummary,
+    CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridPatch, GridViewport, SheetId,
+    WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
@@ -110,8 +111,16 @@ pub enum SheetHostEvent {
     Hit(GridHit),
     Cell(CellDetail),
     Edge(GridEdge),
+    NavFailed {
+        jump: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
     EditRejected(WebErrorCode),
-    Exported { format: LocalFormat, bytes: Vec<u8> },
+    Exported {
+        format: LocalFormat,
+        bytes: Vec<u8>,
+    },
     ExportFailed(WebErrorCode),
     Conflict,
     WorkerRestarted,
@@ -586,22 +595,32 @@ impl EngineHost {
         self.run(actions, None);
     }
 
-    /// Find the whole-sheet Excel data edge for `Ctrl+Arrow` / `End+Arrow` / `Ctrl+Shift+Arrow`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn sheet_find_edge(
-        &self,
-        sheet: SheetId,
-        from_row: u32,
-        from_col: u32,
-        direction: GridNavDirection,
-        extend: bool,
-        nav_epoch: u32,
-        nav_seq: u64,
-    ) {
-        let actions = self.with_supervisor(|supervisor| {
-            supervisor.sheet_find_edge(
+    /// Ask the worker where a jump over the whole sheet lands.
+    pub fn sheet_navigate(&self, ask: NavRequest) {
+        let NavRequest {
+            kind,
+            sheet,
+            from_row,
+            from_col,
+            direction,
+            nav_epoch,
+            nav_seq,
+        } = ask;
+        let actions = self.with_supervisor(|supervisor| match kind {
+            NavKind::Edge { extend } => supervisor.sheet_find_edge(
                 sheet, from_row, from_col, direction, extend, nav_epoch, nav_seq,
-            )
+            ),
+            NavKind::Extend {
+                anchor_row,
+                anchor_col,
+            } => supervisor.sheet_extend_selection(
+                sheet,
+                (anchor_row, anchor_col),
+                (from_row, from_col),
+                direction,
+                nav_epoch,
+                nav_seq,
+            ),
         });
         self.run(actions, None);
     }
@@ -1271,6 +1290,17 @@ impl EngineHost {
                 }
                 HostAction::SheetEdge(edge) => {
                     self.emit_sheet(SheetHostEvent::Edge(edge));
+                }
+                HostAction::SheetNavFailed {
+                    jump,
+                    nav_epoch,
+                    nav_seq,
+                } => {
+                    self.emit_sheet(SheetHostEvent::NavFailed {
+                        jump,
+                        nav_epoch,
+                        nav_seq,
+                    });
                 }
                 HostAction::SheetConflict => {
                     self.emit_sheet(SheetHostEvent::Conflict);

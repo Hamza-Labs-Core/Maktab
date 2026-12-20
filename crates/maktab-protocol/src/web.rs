@@ -198,6 +198,8 @@ pub enum WebErrorCode {
     Trap,
     TimedOut,
     Cancelled,
+    /// Merged cells of different sizes make the fill impossible.
+    MergeSize,
 }
 
 impl WebErrorCode {
@@ -215,6 +217,7 @@ impl WebErrorCode {
             Self::Trap => "trap",
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
+            Self::MergeSize => "merge_size",
         }
     }
 }

@@ -1,12 +1,13 @@
 //! Sans-I/O Excel-compatible grid state machine: RTL visual arrows, range selection,
 //! scroll normalization, zoom clamping, sheet tabs, fill and keyboard shortcuts.
 
+use crate::jadawel::held::PendingNav;
 use crate::jadawel::{normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump};
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::sheet::{
     CellRef, CivilDate, ColId, GridEdge, GridEdit, GridFillDirection, GridHit, GridNavDirection,
-    GridPatch, GridViewport, RowId, SheetId, SheetTabSummary, WorkbookSummary, MAX_GRID_COLS,
-    MAX_GRID_ROWS, MAX_GRID_ZOOM_Q, MIN_GRID_ZOOM_Q,
+    GridPatch, GridRange, GridViewport, RowId, SheetId, SheetTabSummary, WorkbookSummary,
+    MAX_GRID_COLS, MAX_GRID_ROWS, MAX_GRID_ZOOM_Q, MIN_GRID_ZOOM_Q,
 };
 
 /// Default zoom steps matching Excel presets (25% to 400%).
@@ -24,6 +25,14 @@ pub enum GridKeyOutcome {
         extend: bool,
         nav_epoch: u32,
         nav_seq: u64,
+    },
+    /// `Shift+Arrow` on a sheet with merged cells, which only the worker sees in full.
+    ExtendSelection {
+        anchor_row: u32,
+        anchor_col: u32,
+        from_row: u32,
+        from_col: u32,
+        direction: GridNavDirection,
     },
     BeginInlineEdit {
         initial: Option<String>,
@@ -60,6 +69,8 @@ pub struct JadawelGridState {
     pub nav_seq: u64,
     /// Excel `End` mode toggle: the next arrow key jumps to the data edge.
     pub end_mode: bool,
+    /// A jump waiting for the worker, and the input held behind it.
+    pub nav: PendingNav,
 }
 
 impl Default for JadawelGridState {
@@ -85,6 +96,7 @@ impl Default for JadawelGridState {
             nav_epoch: 1,
             nav_seq: 0,
             end_mode: false,
+            nav: PendingNav::default(),
         }
     }
 }
@@ -247,7 +259,7 @@ impl JadawelGridState {
         };
     }
 
-    fn bump_nav_seq(&mut self) {
+    pub(super) fn bump_nav_seq(&mut self) {
         self.nav_seq = self.nav_seq.wrapping_add(1).max(1);
     }
 
@@ -372,6 +384,7 @@ impl JadawelGridState {
             self.sel_focus_col = patch.active_col_index;
         }
         self.patch = Some(patch);
+        self.nav.contents_arrived();
         true
     }
 
@@ -385,6 +398,7 @@ impl JadawelGridState {
             return false;
         }
         self.select_cell(edge.row_index, edge.col_index, edge.extend);
+        self.nav.answered();
         true
     }
 
@@ -399,13 +413,46 @@ impl JadawelGridState {
         true
     }
 
+    /// The selection, grown to whole merged cells: as the worker reported it, or from the
+    /// merges on screen until it does. The worker grows every edited range again.
     pub fn selection_bounds(&self) -> (u32, u32, u32, u32) {
+        let raw = GridRange::spanning(
+            (self.sel_anchor_row, self.sel_anchor_col),
+            (self.sel_focus_row, self.sel_focus_col),
+        );
+        let range = match self.sheet_patch() {
+            Some(p) if p.nav_epoch == self.nav_epoch && p.nav_seq == self.nav_seq => p.selection,
+            Some(p) => raw.expanded(p.cells.iter().filter_map(|cell| {
+                cell.merge.map(|span| GridRange {
+                    start_row: cell.row_index,
+                    start_col: cell.col_index,
+                    end_row: cell
+                        .row_index
+                        .saturating_add(span.row_span.saturating_sub(1)),
+                    end_col: cell
+                        .col_index
+                        .saturating_add(span.col_span.saturating_sub(1)),
+                })
+            })),
+            None => raw,
+        };
         (
-            self.sel_anchor_row.min(self.sel_focus_row),
-            self.sel_anchor_col.min(self.sel_focus_col),
-            self.sel_anchor_row.max(self.sel_focus_row),
-            self.sel_anchor_col.max(self.sel_focus_col),
+            range.start_row,
+            range.start_col,
+            range.end_row,
+            range.end_col,
         )
+    }
+
+    /// The last patch, if it shows the active sheet.
+    fn sheet_patch(&self) -> Option<&GridPatch> {
+        self.patch.as_ref().filter(|p| p.sheet == self.active_sheet)
+    }
+
+    /// Whether `Shift+Arrow` could meet a merged cell. A sheet that has not been shown yet
+    /// might have some.
+    fn may_have_merges(&self) -> bool {
+        self.patch.is_some() && self.sheet_patch().is_none_or(|p| p.has_merges)
     }
 
     pub fn to_viewport(&self) -> GridViewport {
@@ -610,6 +657,28 @@ impl JadawelGridState {
         let end_jump = self.end_mode;
         self.end_mode = false;
         let (mr0, mc0, mr1, mc1) = self.merge_bounds_at(cur_r, cur_c);
+
+        if shift && !end_jump && self.may_have_merges() {
+            let direction = match key {
+                "ArrowUp" => Some(GridNavDirection::Up),
+                "ArrowDown" => Some(GridNavDirection::Down),
+                "ArrowLeft" if rtl => Some(GridNavDirection::Right),
+                "ArrowLeft" => Some(GridNavDirection::Left),
+                "ArrowRight" if rtl => Some(GridNavDirection::Left),
+                "ArrowRight" => Some(GridNavDirection::Right),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                self.bump_nav_seq();
+                return GridKeyOutcome::ExtendSelection {
+                    anchor_row: self.sel_anchor_row,
+                    anchor_col: self.sel_anchor_col,
+                    from_row: cur_r,
+                    from_col: cur_c,
+                    direction,
+                };
+            }
+        }
 
         match key {
             "ArrowUp" => {

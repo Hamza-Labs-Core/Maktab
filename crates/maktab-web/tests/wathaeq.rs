@@ -220,6 +220,7 @@ impl PdfRig {
                     | HostAction::SheetHit(_)
                     | HostAction::SheetCell(_)
                     | HostAction::SheetEdge(_)
+                    | HostAction::SheetNavFailed { .. }
                     | HostAction::SheetConflict => {}
                 }
             }
