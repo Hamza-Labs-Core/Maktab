@@ -523,7 +523,9 @@ for (const engine of [chromium, firefox, webkit]) {
     // TEMP probes: where one edit's round trip spends its time inside the page.
     await page.evaluate(() => {
       const probe = { input: 0, post: [] as number[], reply: [] as number[], rev: 0, longtask: 0, longest: 0,
-        postAbs: [] as number[], replyAbs: [] as { at: number; bitmap: boolean }[] };
+        postAbs: [] as number[], replyAbs: [] as { at: number; bitmap: boolean }[],
+        handle: { bitmap: 0, other: 0 }, longtasks: 0,
+        loaf: { n: 0, total: 0, render: 0, layout: 0, scripts: 0, worst: 0 } };
       const abs = () => performance.timeOrigin + performance.now();
       Object.assign(window, { probe });
       const post = Worker.prototype.postMessage;
@@ -539,8 +541,10 @@ for (const engine of [chromium, firefox, webkit]) {
         set(fn) {
           slot.set!.call(this, fn && function (this: Worker, ev: MessageEvent) {
             probe.reply.push(performance.now());
-            probe.replyAbs.push({ at: abs(), bitmap: ev.data?.payload instanceof ImageBitmap });
-            return fn.call(this, ev);
+            const bitmap = ev.data?.payload instanceof ImageBitmap;
+            probe.replyAbs.push({ at: abs(), bitmap });
+            const t = performance.now();
+            try { return fn.call(this, ev); } finally { probe.handle[bitmap ? "bitmap" : "other"] += performance.now() - t; }
           });
         },
       });
@@ -551,10 +555,24 @@ for (const engine of [chromium, firefox, webkit]) {
         new PerformanceObserver(list => {
           for (const entry of list.getEntries()) {
             probe.longtask += entry.duration;
+            probe.longtasks++;
             probe.longest = Math.max(probe.longest, entry.duration);
           }
         }).observe({ type: "longtask" });
       } catch { /* longtask is Chromium-only */ }
+      try {
+        // Long animation frames: where rendering time goes (style and layout, paint, scripts).
+        new PerformanceObserver(list => {
+          for (const e of list.getEntries() as any[]) {
+            probe.loaf.n++;
+            probe.loaf.total += e.duration;
+            probe.loaf.worst = Math.max(probe.loaf.worst, e.duration);
+            if (e.renderStart) probe.loaf.render += e.startTime + e.duration - e.renderStart;
+            if (e.styleAndLayoutStart) probe.loaf.layout += e.startTime + e.duration - e.styleAndLayoutStart;
+            for (const sc of e.scripts ?? []) probe.loaf.scripts += sc.duration;
+          }
+        }).observe({ type: "long-animation-frame" });
+      } catch { /* Chromium-only */ }
     });
     await openText(page, fixture.sampleFilename, fixture.latinLine);
     await presented(page, { generation: "1" });
@@ -611,7 +629,9 @@ for (const engine of [chromium, firefox, webkit]) {
       // Cross-context transit on one clock: page post -> worker receive, worker post -> page receive.
       const pg = await page.evaluate(() => {
         const p = (window as unknown as { probe: { postAbs: number[]; replyAbs: { at: number; bitmap: boolean }[] } }).probe;
-        return { postAbs: p.postAbs, replyAbs: p.replyAbs, visibility: document.visibilityState, focus: document.hasFocus() };
+        const q = p as unknown as { handle: { bitmap: number; other: number }; longtasks: number; loaf: Record<string, number> };
+        return { postAbs: p.postAbs, replyAbs: p.replyAbs, visibility: document.visibilityState, focus: document.hasFocus(),
+          handle: q.handle, longtasks: q.longtasks, loaf: q.loaf };
       });
       const posts = pg.postAbs.filter(t => t >= w.since);
       const replies = pg.replyAbs.filter(x => x.at >= w.sent[0]?.at);
@@ -626,6 +646,11 @@ for (const engine of [chromium, firefox, webkit]) {
         + " ms median " + med(toWorker) + "; worker->page bitmap " + back.bitmap.length + " msgs sum " + sum(back.bitmap)
         + " ms median " + med(back.bitmap) + ", other " + back.other.length + " msgs sum " + sum(back.other)
         + " ms median " + med(back.other) + "; visibility " + pg.visibility + ", focus " + pg.focus);
+      const r0 = (x: number) => Math.round(x);
+      console.error("[timing] " + name + " page handlers: bitmap " + r0(pg.handle.bitmap) + " ms, other "
+        + r0(pg.handle.other) + " ms; long tasks " + pg.longtasks + "; long animation frames " + pg.loaf.n
+        + " total " + r0(pg.loaf.total) + " ms (render " + r0(pg.loaf.render) + ", style and layout "
+        + r0(pg.loaf.layout) + ", scripts " + r0(pg.loaf.scripts) + "), worst " + r0(pg.loaf.worst) + " ms");
       console.error("[timing] " + name + " in worker over " + w.n + " messages: queued " + r(w.queued)
         + " ms, handler " + r(w.handler) + " ms (paint " + r(w.paint) + ", post " + r(w.post)
         + ", wasm and copies " + r(w.handler - w.paint - w.post) + "), slowest " + r(w.worst)
