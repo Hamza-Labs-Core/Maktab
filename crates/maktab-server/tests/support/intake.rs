@@ -392,3 +392,67 @@ pub fn clear_original(
     }
     original
 }
+
+/// Stored bytes of a tile made by [`register_tile`].
+pub const TILE_BYTES: i64 = 512;
+
+/// A watermarked tile rendered from the original `upload` published, stored as the
+/// scanner/render worker stores one: the envelope is reserved, the derive task leased and
+/// the tile registered through `quarantine_register_tile`. `raw` is a superuser session.
+/// Returns the tile's blob id.
+pub fn register_tile(raw: &mut Client, scope: DriveScope, upload: UploadId) -> [u8; 32] {
+    let (tile, salt) = (fresh_digest(), fresh_digest());
+    let object = fresh_uuid();
+    let envelope = raw
+        .query_one(
+            "SELECT u.item_id, b.dek_id, b.key_version, b.schema_ver \
+               FROM quarantine_uploads u \
+               JOIN blobs b \
+                 ON b.tenant_id = u.tenant_id AND b.workspace_id = u.workspace_id \
+                AND b.blob_id = u.final_ref \
+              WHERE u.tenant_id = $1 AND u.workspace_id = $2 AND u.upload_id = $3",
+            &[&scope.tenant_id.0, &scope.workspace_id.0, &upload.0],
+        )
+        .expect("the published original");
+    let item: Uuid = envelope.get(0);
+    let dek: Uuid = envelope.get(1);
+    let key_version: i32 = envelope.get(2);
+    let schema_ver: i16 = envelope.get(3);
+    raw.execute(
+        "INSERT INTO write_reservations (tenant_id, workspace_id, item_id, object_id, version, \
+                                         purpose, dek_id, salt, chunk_count, total_len) \
+         VALUES ($1, $2, $3, $4, 1, 7, $5, $6, 1, $7)",
+        &[
+            &scope.tenant_id.0,
+            &scope.workspace_id.0,
+            &item,
+            &object,
+            &dek,
+            &salt.as_slice(),
+            &TILE_BYTES,
+        ],
+    )
+    .expect("tile envelope reserved");
+    let mut scanner = connect_scanner_raw(raw);
+    let mut tx = scanner_tx(&mut scanner, scope, None);
+    tx.query_one("SELECT quarantine_lease_derive($1, $1)", &[&upload.0])
+        .expect("derive task leased");
+    tx.execute(
+        "SELECT quarantine_register_tile($1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        &[
+            &upload.0,
+            &schema_ver,
+            &tile.as_slice(),
+            &object,
+            &dek,
+            &key_version,
+            &salt.as_slice(),
+            &fresh_digest().as_slice(),
+            &TILE_BYTES,
+            &fresh_digest().as_slice(),
+        ],
+    )
+    .expect("tile registered");
+    tx.commit().expect("tile committed");
+    tile
+}
