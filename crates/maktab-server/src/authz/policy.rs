@@ -273,6 +273,8 @@ pub struct BlobKeyUse {
 }
 
 impl BlobKeyUse {
+    // Made only by the PostgreSQL key adapter, which is not built for wasm32.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn new(scope: DriveScope, actor: ActorId, dek_id: DekId, encrypt: bool) -> Self {
         Self {
             region: scope.region,
