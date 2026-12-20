@@ -444,6 +444,8 @@ for (const engine of [chromium, firefox, webkit]) {
     /** Commit a value the way a paste does, without typing it key by key. */
     const commit = (value: string) => editor.evaluate((el: HTMLTextAreaElement, text) => {
       el.value = text;
+      const probe = (window as unknown as { probe?: { input: number } }).probe;
+      if (probe) probe.input = performance.now();
       el.dispatchEvent(new InputEvent("input", { bubbles: true }));
     }, value);
     // Whole-text replacements fill the 8 MiB edit journal one acknowledged edit at a
@@ -456,12 +458,41 @@ for (const engine of [chromium, firefox, webkit]) {
     // Per-edit timings, split into committing the text and waiting for the worker's answer,
     // so a slow engine shows which half costs the time.
     const timings: { commit: number; wait: number }[] = [];
+    const stages = { toPost: 0, inWorker: 0, toRev: 0, edits: 0 };
     const report = () => {
       const sum = (key: "commit" | "wait") => Math.round(timings.reduce((t, x) => t + x[key], 0));
       const worst = Math.round(Math.max(...timings.map(x => x.commit + x.wait)));
       console.error("[timing] " + name + " journal fill: " + timings.length + " edits, commit "
         + sum("commit") + " ms, wait " + sum("wait") + " ms, slowest edit " + worst + " ms");
       timings.length = 0;
+    };
+    // TEMP: input to first post, post to first reply, reply to revision change, per edit.
+    const stage = async () => {
+      const at = await page.evaluate(() => {
+        const p = (window as unknown as { probe: { input: number; post: number[]; reply: number[]; rev: number } }).probe;
+        const post = p.post.find(t => t >= p.input) ?? NaN;
+        const reply = p.reply.find(t => t >= post) ?? NaN;
+        const result = { toPost: post - p.input, inWorker: reply - post, toRev: p.rev - reply };
+        p.post.length = 0;
+        p.reply.length = 0;
+        return result;
+      });
+      if ([at.toPost, at.inWorker, at.toRev].every(Number.isFinite)) {
+        stages.toPost += at.toPost;
+        stages.inWorker += at.inWorker;
+        stages.toRev += at.toRev;
+        stages.edits++;
+      }
+    };
+    const stageReport = async () => {
+      const lt = await page.evaluate(() => {
+        const p = (window as unknown as { probe: { longtask: number; longest: number } }).probe;
+        return { total: Math.round(p.longtask), longest: Math.round(p.longest) };
+      });
+      const r = (x: number) => Math.round(x);
+      console.error("[timing] " + name + " stages over " + stages.edits + " edits: input to post " + r(stages.toPost)
+        + " ms, post to reply " + r(stages.inWorker) + " ms, reply to rev " + r(stages.toRev)
+        + " ms; main-thread long tasks " + lt.total + " ms, longest " + lt.longest + " ms");
     };
     const fill = async (from: number) => {
       let accepted = "";
@@ -477,8 +508,10 @@ for (const engine of [chromium, firefox, webkit]) {
           return Number(state.getAttribute("data-engine-rev")) > before ? "accepted" : false;
         }, before, { polling: 50 }).then(handle => handle.jsonValue());
         timings.push({ commit: committed - start, wait: performance.now() - committed });
+        if (refused === "accepted") await stage();
         if (refused === "refused") {
           report();
+          await stageReport();
           return { refused: texts[i % 2], accepted, next: i + 1 };
         }
         accepted = texts[i % 2];
@@ -487,6 +520,38 @@ for (const engine of [chromium, firefox, webkit]) {
       throw new Error("The edit journal never filled");
     };
 
+    // TEMP probes: where one edit's round trip spends its time inside the page.
+    await page.evaluate(() => {
+      const probe = { input: 0, post: [] as number[], reply: [] as number[], rev: 0, longtask: 0, longest: 0 };
+      Object.assign(window, { probe });
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (...args: unknown[]) {
+        probe.post.push(performance.now());
+        return (post as (...a: unknown[]) => void).apply(this, args);
+      };
+      const slot = Object.getOwnPropertyDescriptor(Worker.prototype, "onmessage")!;
+      Object.defineProperty(Worker.prototype, "onmessage", {
+        configurable: true,
+        get() { return slot.get!.call(this); },
+        set(fn) {
+          slot.set!.call(this, fn && function (this: Worker, ev: MessageEvent) {
+            probe.reply.push(performance.now());
+            return fn.call(this, ev);
+          });
+        },
+      });
+      new MutationObserver(() => { probe.rev = performance.now(); })
+        .observe(document.querySelector("#enginePanel") ?? document.body,
+          { attributes: true, attributeFilter: ["data-engine-rev"], subtree: true });
+      try {
+        new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) {
+            probe.longtask += entry.duration;
+            probe.longest = Math.max(probe.longest, entry.duration);
+          }
+        }).observe({ type: "longtask" });
+      } catch { /* longtask is Chromium-only */ }
+    });
     await openText(page, fixture.sampleFilename, fixture.latinLine);
     await presented(page, { generation: "1" });
     for (const id of ["#engineUnsynced", "#engineDiscard", "#engineCheckpointNote", "#engineCheckpoint"]) {
