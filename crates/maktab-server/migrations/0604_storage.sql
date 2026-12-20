@@ -331,6 +331,33 @@ BEGIN
 END;
 $$;
 
+-- The insert rule of 0603_share_hardening.sql, reading the mode for the same reason: a
+-- Vault item may be inserted only under another Vault item or directly under the
+-- workspace root.
+CREATE OR REPLACE FUNCTION validate_vault_insert() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    p_mode public.encryption_mode;
+    p_parent uuid;
+BEGIN
+    IF NEW.encryption_mode <> 'vault' OR NEW.parent_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+    SELECT encryption_mode, parent_id
+      INTO p_mode, p_parent
+      FROM public.drive_items
+     WHERE tenant_id = NEW.tenant_id
+       AND workspace_id = NEW.workspace_id
+       AND item_id = NEW.parent_id;
+    -- A missing parent is refused by `validate_drive_item_parent`.
+    IF FOUND AND p_mode <> 'vault' AND p_parent IS NOT NULL THEN
+        RAISE EXCEPTION 'vault boundary violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
 -- The remaining Drive trigger functions get the same pinned search_path, ending in
 -- pg_temp so a temporary object can never shadow a table they read.
 ALTER FUNCTION freeze_home() SET search_path = pg_catalog, public, pg_temp;

@@ -301,6 +301,11 @@ SELECT t_flush();
 SELECT storage_test_expect(
     $q$SELECT storage_create_object(tid(48), 'standard', tid(44), 'file', 'leak', 'key-8',
                                     b32(1))$q$, 'P0001');
+-- A Vault item is created under a Vault item or directly under the root, never under a
+-- nested Standard folder.
+SELECT storage_test_expect(
+    $q$SELECT storage_create_object(tid(48), 'vault', tid(46), 'file', 'stray', 'key-stray',
+                                    b32(1))$q$, 'P0001');
 SELECT t_assert((SELECT acl_epoch FROM workspaces) = :e0, 'creation keeps the epoch');
 -- The creator's grant is ownership (0602_acl.sql): no Owner row is stored.
 SELECT t_assert((SELECT owner_id FROM drive_items WHERE item_id = tid(41)) = tid(11),
