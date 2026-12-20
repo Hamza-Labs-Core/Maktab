@@ -70,7 +70,10 @@ pub struct IntakeStatus {
 #[derive(Clone, Debug)]
 pub enum JobResult {
     /// The original left quarantine. Drive may now commit `version` with it.
-    Published { original: StagedBlob, version: i64 },
+    Published {
+        original: Box<StagedBlob>,
+        version: i64,
+    },
     /// An infrastructure failure: the upload stays private and will be tried again.
     Waiting,
     /// Terminal. Nothing was published.
@@ -490,7 +493,10 @@ impl PgIntake<'_> {
         self.blobs.delete_storage_object(&leased.staging_ref)?;
         // The blob row may be an older one holding the same bytes: report that one.
         let original = self.published_blob(client, verified, scope, actor, original)?;
-        Ok(JobResult::Published { original, version })
+        Ok(JobResult::Published {
+            original: Box::new(original),
+            version,
+        })
     }
 
     /// When the same bytes were already stored in the workspace, the upload was

@@ -612,11 +612,14 @@ DO $$
 DECLARE
     a record;
     b record;
-    v_before bigint := storage_now_ms();
+    -- The request role cannot read the clock helper itself; compare with its own clock.
+    v_before bigint := floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint;
 BEGIN
     SELECT * INTO a FROM audit_append(tid(1), tid(11), 'access', tid(41), 'success', 1, tid(93));
     ASSERT a.o_is_new AND a.o_seq >= 2, 'appended after the upload events';
-    ASSERT a.o_time_ms BETWEEN v_before AND storage_now_ms(), 'stamped by the database';
+    ASSERT a.o_time_ms BETWEEN v_before
+               AND ceil(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
+        'stamped by the database';
     -- A retry of the same logical event appends nothing and returns the original.
     SELECT * INTO b FROM audit_append(tid(1), tid(11), 'access', tid(41), 'failed', 1, tid(93));
     ASSERT NOT b.o_is_new AND b.o_seq = a.o_seq AND b.o_entry_hash = a.o_entry_hash

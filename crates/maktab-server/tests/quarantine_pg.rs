@@ -210,7 +210,7 @@ fn a_drive_upload_cannot_commit_without_a_clean_published_quarantine_upload() {
     {
         JobResult::Published { original, version } => {
             assert_eq!(version, 1);
-            original
+            *original
         }
         other => panic!("a clean upload was not published: {other:?}"),
     };
@@ -275,7 +275,7 @@ fn a_publication_drive_never_commits_is_withdrawn_and_its_version_is_free_again(
     {
         JobResult::Published { original, version } => {
             assert_eq!(version, 1);
-            original
+            *original
         }
         other => panic!("not published: {other:?}"),
     };
@@ -331,7 +331,7 @@ fn a_publication_drive_never_commits_is_withdrawn_and_its_version_is_free_again(
     {
         JobResult::Published { original, version } => {
             assert_eq!(version, 1);
-            original
+            *original
         }
         other => panic!("not published: {other:?}"),
     };
