@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "note": "Synthetic, non-sensitive fixtures for the Nosos editor browser tests.",
+  "docxFilename": "تَقْرِير A12 ٣٤.docx",
+  "textFilename": "مسودة A12 ٣٤.txt",
+  "mixedLine": "مُحَمَّدٌ ABC ١٢3 😀",
+  "latinLine": "Second paragraph in English.",
+  "base": "اب",
+  "composed": "ابت",
+  "preedit": "ابt",
+  "withKasra": "ابتِ",
+  "pastedMarkup": "<b onclick=x>&amp;</b>",
+  "locales": {
+    "ar": {
+      "partial": "تعذّر عرض جزء من إحدى الصفحات الظاهرة.",
+      "unreadable": "تعذّر عرض هذا المستند هنا. ملفك لم يتغيّر.",
+      "ready": "المعاينة جاهزة"
+    },
+    "en": {
+      "partial": "Part of a page in view couldn't be shown.",
+      "unreadable": "This document can't be shown here. Your file is unchanged.",
+      "ready": "Preview ready"
+    }
+  }
+}

@@ -262,8 +262,44 @@ impl Es256PublicKey {
         Ok(Self { kid, key })
     }
 
+    pub fn from_verifying_key(
+        kid: impl Into<String>,
+        key: VerifyingKey,
+    ) -> Result<Self, JoseError> {
+        let kid = kid.into();
+        if kid.is_empty() || kid.len() > MAX_KID_BYTES {
+            return Err(JoseError::MissingKid);
+        }
+        Ok(Self { kid, key })
+    }
+
     pub fn kid(&self) -> &str {
         &self.kid
+    }
+
+    /// Public JWK representation (ES256 / P-256, public coordinates only).
+    pub fn public_jwk(&self) -> Value {
+        let point = self.key.to_sec1_point(false);
+        let bytes = point.as_bytes();
+        serde_json::json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "kid": self.kid,
+            "use": "sig",
+            "alg": ES256,
+            "x": base64url_encode(&bytes[1..33]),
+            "y": base64url_encode(&bytes[33..65]),
+        })
+    }
+
+    /// RFC 7638 SHA-256 JWK thumbprint over `{"crv":"P-256","kty":"EC","x":"...","y":"..."}`.
+    pub fn jwk_thumbprint(&self) -> String {
+        let point = self.key.to_sec1_point(false);
+        let bytes = point.as_bytes();
+        let x = base64url_encode(&bytes[1..33]);
+        let y = base64url_encode(&bytes[33..65]);
+        let canonical = format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#);
+        base64url_encode(&sha256(canonical.as_bytes()))
     }
 
     /// True when both entries carry the same public point.

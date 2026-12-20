@@ -8,3 +8,4 @@
 
 pub mod auth;
 pub mod collab;
+pub mod drive;

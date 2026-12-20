@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test --experimental-strip-types tests/static.test.ts"
+    "test": "node --test --experimental-strip-types tests/static.test.ts tests/routes.test.ts tests/revocation.test.ts tests/stream.test.ts"
   }
 }

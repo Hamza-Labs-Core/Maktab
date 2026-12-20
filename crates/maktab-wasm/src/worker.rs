@@ -5,7 +5,6 @@
 //! as a WebAssembly trap, which the shell observes as a worker `error` event. Nothing
 //! is caught or formatted here, so no exception text ever leaves this realm.
 
-use crate::adapter::TestAdapter;
 use crate::dispatch::{Dispatcher, Inbound, Outbound, Payload};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use maktab_protocol::web::frame::{release_tag, MAX_HEADER_BYTES, WEB_RELEASE};
@@ -52,7 +51,7 @@ fn probe_bitmap() -> bool {
 
 fn post(
     scope: &DedicatedWorkerGlobalScope,
-    dispatcher: &mut Dispatcher<TestAdapter>,
+    dispatcher: &mut Dispatcher<crate::Session>,
     mut out: Outbound,
 ) {
     let message = Object::new();
@@ -86,8 +85,11 @@ pub fn run() {
     };
     let _ = maktab_telemetry::init_web_telemetry();
     let scope: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
-    let mut dispatcher =
-        Dispatcher::new(engine, release_tag(WEB_RELEASE), TestAdapter::new(engine));
+    let mut dispatcher = Dispatcher::new(
+        engine,
+        release_tag(WEB_RELEASE),
+        crate::session(engine, now_ms),
+    );
     dispatcher.set_bitmap_capable(probe_bitmap());
     dispatcher.set_clock(now_ms);
     let max_input = dispatcher.limits().max_input_bytes;

@@ -15,14 +15,19 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 private = { ignore = true }
+# libFuzzer itself is under the permissive University of Illinois/NCSA licence. It is
+# linked only into the fuzz targets under `fuzz/`, never into a shipped binary.
+# The Nosos engine crates are Hamza Labs' own code under MPL-2.0, linked only into the
+# `nosos` web worker. `imbl` and `imbl-sized-chunks` are Loro 1.21.1's transitive
+# persistent-collection crates under weak file-level MPL-2.0. The exceptions name these
+# crates and nothing else.
 exceptions = [
-    # libFuzzer itself is under the permissive University of Illinois/NCSA licence. It is
-    # linked only into the fuzz targets under `fuzz/`, never into a shipped binary.
     { allow = ["NCSA"], crate = "libfuzzer-sys" },
-    # Weak file-level copyleft (not GPL/AGPL/LGPL), scoped strictly to Loro 1.21.1's transitive
-    # persistent-collection crates.
     { allow = ["MPL-2.0"], crate = "imbl" },
     { allow = ["MPL-2.0"], crate = "imbl-sized-chunks" },
+    { allow = ["MPL-2.0"], crate = "nosos-core" },
+    { allow = ["MPL-2.0"], crate = "nosos-render" },
+    { allow = ["MPL-2.0"], crate = "nosos-text" },
 ]
 
 [bans]
@@ -36,3 +41,5 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# The Nosos engine is pinned by commit in `crates/maktab-wasm/Cargo.toml`.
+allow-git = ["https://github.com/Hamza-Labs-Core/Nosos"]
