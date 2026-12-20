@@ -1,6 +1,7 @@
 //! 30-day Trash visibility, restoration and retention-aware leased purge sweeper (S06-01).
 
 use crate::clock::Clock;
+use crate::drive::acl::AclRevocation;
 use crate::drive::{
     DriveAuthorizer, DriveDbRole, DriveError, DriveItemRow, OutboxInsert, RetentionHoldChecker,
     ScopedTx,
@@ -210,6 +211,16 @@ impl DriveTrashService {
                 let _ = tx
                     .backend()
                     .move_subtree_closure(scope, item.item_id, dest.item_id)?;
+                let epoch = tx.backend().get_workspace(scope)?.acl_epoch;
+                // Restored into another folder, it no longer inherits from the old one.
+                self.authorizer.record_revocation(
+                    tx,
+                    AclRevocation::Moved {
+                        item_id: item.item_id,
+                        parent: dest.item_id,
+                    },
+                    epoch,
+                )?;
                 tx.backend().clear_item_trashed(scope, item.item_id)?
             }
         };
@@ -332,6 +343,15 @@ impl DriveTrashService {
             for nested_root in &preserved_roots {
                 tx.backend()
                     .reparent_subtree_for_purge(scope, *nested_root, ws_root_id)?;
+                let epoch = tx.backend().get_workspace(scope)?.acl_epoch;
+                self.authorizer.record_revocation(
+                    tx,
+                    AclRevocation::Moved {
+                        item_id: *nested_root,
+                        parent: ws_root_id,
+                    },
+                    epoch,
+                )?;
                 report.preserved_nested_tombstones += 1;
             }
 
@@ -339,6 +359,16 @@ impl DriveTrashService {
             let cascade = tx.backend().purge_items_cascade(scope, &purge_ids_desc)?;
             for id in &purge_ids_desc {
                 already_deleted.insert(*id);
+            }
+            // Kept across a restore, which brings the items back with their grants and
+            // links. Top down, so the reconcile trashes the root and not each item in it.
+            let epoch = tx.backend().get_workspace(scope)?.acl_epoch;
+            for id in purge_ids_desc.iter().rev() {
+                self.authorizer.record_revocation(
+                    tx,
+                    AclRevocation::Purged { item_id: *id },
+                    epoch,
+                )?;
             }
 
             // Check all 4 version FKs and retention pins for every candidate blob under lock.

@@ -12,8 +12,8 @@
 //! leaves, the worker checks again that the item is live and the issuer may still share it.
 
 use crate::drive::acl::{
-    AclAuthority, AclEntryRow, AclSubject, Actor, Authority, Authorizer, InviteRow, RowLock,
-    ShareAuditEvent, ShareOutbox, Unwire, Wire, TOPIC_INVITE_MAIL,
+    AclAuthority, AclEntryRow, AclRevocation, AclSubject, Actor, Authority, Authorizer, InviteRow,
+    RowLock, ShareAuditEvent, ShareOutbox, Unwire, Wire, TOPIC_INVITE_MAIL,
 };
 use crate::drive::{DriveDbRole, DriveError, ScopedTx};
 use crate::http::origin::with_auth_security_headers;
@@ -576,8 +576,9 @@ impl InviteService {
         item_id: ItemId,
         invite_id: InviteId,
     ) -> Result<(), DriveError> {
-        self.authority
-            .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
+        let (_, effective) =
+            self.authority
+                .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
         let scope = tx.scope();
         let receipt = self.outbox.receipt(
             scope,
@@ -601,6 +602,16 @@ impl InviteService {
         }
         if invite.revoked_at.is_none() {
             tx.backend().invite_mark_revoked(scope, invite_id, now)?;
+            // Kept across a restore: the emailed secret would work again.
+            self.authority.ledger_revocation(
+                tx,
+                scope,
+                AclRevocation::InviteCancelled {
+                    item_id,
+                    invite: invite_id,
+                },
+                effective.epoch,
+            )?;
             self.outbox.audit(
                 tx,
                 ShareAuditEvent::InviteCancel,
