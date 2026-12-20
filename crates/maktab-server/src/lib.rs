@@ -82,8 +82,9 @@ pub struct Migration {
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
 /// (`0501_*` collab when merged) -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
-/// `0301_drive_blob_grants` -> `0604_storage` -> `0605_quarantine_audit` ->
-/// `0802_sign_report`.
+/// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_storage` -> `0605_quarantine_audit`.
+/// The storage migrations come last: they change the Drive and gateway tables, so they
+/// run after `0301_drive_blob_grants`, and new migrations are appended, never inserted.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0401_identity",
@@ -111,15 +112,15 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: DRIVE_BLOB_GRANTS_MIGRATION_SQL,
     },
     Migration {
+        id: "0802_sign_report",
+        sql: SIGN_REPORT_MIGRATION_SQL,
+    },
+    Migration {
         id: "0604_storage",
         sql: STORAGE_MIGRATION_SQL,
     },
     Migration {
         id: "0605_quarantine_audit",
         sql: QUARANTINE_AUDIT_MIGRATION_SQL,
-    },
-    Migration {
-        id: "0802_sign_report",
-        sql: SIGN_REPORT_MIGRATION_SQL,
     },
 ];
