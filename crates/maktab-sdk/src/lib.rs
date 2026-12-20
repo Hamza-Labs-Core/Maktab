@@ -5,6 +5,11 @@
 //! ([`auth::loopback`]), RFC 8628 poll pacing ([`auth::device_code`]) and serialized,
 //! single-use refresh with credential stores that must be platform protected
 //! ([`auth::refresh`]).
+//!
+//! S06-02 adds share-link handling ([`sharing`]): strict regional URL parsing that keeps
+//! the secret out of logs and history, the gateway steps a visitor is asked for, and the
+//! controls a link session may show.
 
 pub mod auth;
 pub mod drive;
+pub mod sharing;

@@ -57,6 +57,30 @@ pub const PIN_DRIVE_SEARCH_PATH_SQL: &str =
 pub const BEGIN_APP_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_app; \
      SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
 
+/// The isolated share-secret locator service role (`0602_acl.sql`). Its transactions bind
+/// only [`LOOKUP_GUC`], never a tenant or workspace scope.
+pub const DRIVE_LOCATOR_SERVICE_ROLE: &str = "maktab_drive_locator";
+
+/// First statement of every locator transaction.
+pub const SET_DRIVE_LOCATOR_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_locator";
+
+/// Transaction-local tenant scope setting.
+pub const TENANT_GUC: &str = "maktab.tenant_id";
+
+/// Transaction-local workspace scope setting.
+pub const WORKSPACE_GUC: &str = "maktab.workspace_id";
+
+/// Transaction-local region scope setting.
+pub const REGION_GUC: &str = "maktab.region";
+
+/// Transaction-local hex digest a locator transaction may look up.
+pub const LOOKUP_GUC: &str = "maktab.lookup_hex";
+
+/// Bind [`LOOKUP_GUC`] for the current transaction. `$1` is the lowercase hex digest; the
+/// value is always a bind parameter, never formatted into SQL.
+pub const SET_LOOKUP_SQL: &str =
+    "SELECT pg_catalog.set_config('maktab.lookup_hex', $1::text, true)";
+
 /// Run outside any transaction when a connection returns to the pool, so no session
 /// state (role, settings, prepared statements, temporary objects) carries over.
 pub const RESET_ON_RETURN_SQL: &str = "DISCARD ALL";
@@ -253,7 +277,21 @@ mod tests {
         );
         assert!(SET_APP_ROLE_SQL.ends_with(APP_SERVICE_ROLE));
         assert!(SET_DRIVE_APP_ROLE_SQL.ends_with(DRIVE_APP_SERVICE_ROLE));
-        assert!(PIN_DRIVE_SEARCH_PATH_SQL.contains("pg_catalog, public, pg_temp"));
+        assert!(SET_DRIVE_LOCATOR_ROLE_SQL.ends_with(DRIVE_LOCATOR_SERVICE_ROLE));
+        assert!(PIN_DRIVE_SEARCH_PATH_SQL.contains("'pg_catalog, public, pg_temp', true"));
+        assert!(SET_LOOKUP_SQL.contains(LOOKUP_GUC));
+        assert!(SET_LOOKUP_SQL.contains("$1"));
+        for guc in [TENANT_GUC, WORKSPACE_GUC, REGION_GUC, LOOKUP_GUC] {
+            assert!(guc.starts_with("maktab."), "{guc}");
+        }
+        for role in [
+            DRIVE_APP_SERVICE_ROLE,
+            DRIVE_PURGE_SERVICE_ROLE,
+            DRIVE_ADMIN_SERVICE_ROLE,
+            DRIVE_LOCATOR_SERVICE_ROLE,
+        ] {
+            assert!(role.starts_with("maktab_drive_"), "{role}");
+        }
         assert!(RUNTIME_ROLE_POSTURE_SQL.contains("session_user"));
         for attribute in [
             "rolsuper",

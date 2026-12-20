@@ -8,8 +8,9 @@
 //! `migrations/0401_identity.sql`.
 //!
 //! Diagnostics use static event names (`auth.start`, `oidc.keys`, `auth.callback`,
-//! `session.end`, `archive.renew`, and the S04-02 `native.*` events) with allowlisted
-//! outcome and reason codes only.
+//! `session.end`, `archive.renew`, the S04-02 `native.*` events and the S06-02 `acl.resolve`,
+//! `invite.accept`, `link.redeem` and `gateway.check` events) with allowlisted outcome,
+//! reason and decision codes only.
 
 pub mod auth;
 pub mod clock;
@@ -27,9 +28,22 @@ pub const NATIVE_MIGRATION_SQL: &str = include_str!("../migrations/0402_devices.
 /// Regional Drive schema, RLS, closure table and blob store (S06-01).
 pub const DRIVE_MIGRATION_SQL: &str = include_str!("../migrations/0601_drive.sql");
 
+/// Regional ACL entries, invitations, share links and the share gateway (S06-02).
+pub const ACL_MIGRATION_SQL: &str = include_str!("../migrations/0602_acl.sql");
+
+/// Sharing idempotency receipts, pending ownership transfers, shared link failure counters
+/// and the Vault insert rule (S06-02 review hardening).
+pub const SHARE_HARDENING_MIGRATION_SQL: &str =
+    include_str!("../migrations/0603_share_hardening.sql");
+
 /// Regional EU/US R2 signed blob gateway grants, nonces, staged uploads and audit chain (S03-01).
 pub const DRIVE_BLOB_GRANTS_MIGRATION_SQL: &str =
     include_str!("../migrations/0301_drive_blob_grants.sql");
+
+/// Every home region, ME-KSA and AE included, appends to the tenant audit hash chain
+/// (S06-02 review round 4).
+pub const SHARE_AUDIT_REGIONS_MIGRATION_SQL: &str =
+    include_str!("../migrations/0604_share_audit_regions.sql");
 
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
@@ -45,7 +59,8 @@ pub struct Migration {
 ///
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
-/// (`0501_*` collab when merged) -> `0601_drive` -> `0301_drive_blob_grants` -> `0802_sign_report`.
+/// (`0501_*` collab when merged) -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
+/// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0401_identity",
@@ -61,11 +76,24 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: DRIVE_MIGRATION_SQL,
     },
     Migration {
+        id: "0602_acl",
+        sql: ACL_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0603_share_hardening",
+        sql: SHARE_HARDENING_MIGRATION_SQL,
+    },
+    Migration {
         id: "0301_drive_blob_grants",
         sql: DRIVE_BLOB_GRANTS_MIGRATION_SQL,
     },
     Migration {
         id: "0802_sign_report",
         sql: SIGN_REPORT_MIGRATION_SQL,
+    },
+    // Needs `drive_audit_events` from `0301_drive_blob_grants`.
+    Migration {
+        id: "0604_share_audit_regions",
+        sql: SHARE_AUDIT_REGIONS_MIGRATION_SQL,
     },
 ];

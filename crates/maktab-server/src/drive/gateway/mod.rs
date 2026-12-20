@@ -414,6 +414,12 @@ pub trait DriveStore: Send + Sync {
     fn rollout_mode(&self) -> Result<RolloutMode, BlobDenyReason>;
     fn issuance_enabled(&self) -> Result<bool, BlobDenyReason>;
     fn is_canary_workspace(&self, workspace_handle: &str) -> bool;
+    /// True when this store derives every access row from the Drive ACL resolver and
+    /// the share links, the one authority for who may read a document. A link subject
+    /// is then served only through a checked link session.
+    fn acl_authoritative(&self) -> bool {
+        false
+    }
     fn read_document_and_grant_rls(
         &self,
         scope: &RlsScope,

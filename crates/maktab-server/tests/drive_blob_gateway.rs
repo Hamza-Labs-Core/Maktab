@@ -259,8 +259,11 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0401_identity",
             "0402_devices",
             "0601_drive",
+            "0602_acl",
+            "0603_share_hardening",
             "0301_drive_blob_grants",
             "0802_sign_report",
+            "0604_share_audit_regions",
         ]
     );
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("FORCE ROW LEVEL SECURITY"));

@@ -72,7 +72,10 @@ impl DriveTrashService {
         let candidates = tx.backend().list_trashed_roots(scope)?;
         Ok(candidates
             .into_iter()
-            .filter(|row| self.authorizer.is_owner(scope, actor_id, row))
+            .filter(|row| {
+                self.authorizer
+                    .is_owner_in(tx.backend(), scope, actor_id, row)
+            })
             .map(|row| row.to_summary())
             .collect())
     }
@@ -95,7 +98,10 @@ impl DriveTrashService {
         let Some(item) = locked.into_iter().next() else {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         };
-        if !self.authorizer.is_owner(scope, actor_id, &item) {
+        if !self
+            .authorizer
+            .is_owner_in(tx.backend(), scope, actor_id, &item)
+        {
             return Err(DriveError::new(DriveErrorCode::Forbidden));
         }
         tx.backend().set_legal_hold(scope, item_id, held)
@@ -126,7 +132,10 @@ impl DriveTrashService {
             .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
 
         // 2. Explicit ownership check under lock.
-        if !self.authorizer.is_owner(scope, cmd.actor_id, &item) {
+        if !self
+            .authorizer
+            .is_owner_in(tx.backend(), scope, cmd.actor_id, &item)
+        {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
         let Some(deadline) = item.purge_after else {
@@ -153,7 +162,10 @@ impl DriveTrashService {
                 {
                     return Err(DriveError::new(DriveErrorCode::ParentUnavailable));
                 }
-                if !self.authorizer.can_edit(scope, cmd.actor_id, &orig_parent) {
+                if !self
+                    .authorizer
+                    .can_edit_in(tx.backend(), scope, cmd.actor_id, &orig_parent)
+                {
                     return Err(DriveError::new(DriveErrorCode::Forbidden));
                 }
                 let rev = tx.backend().clear_item_trashed(scope, item.item_id)?;
@@ -172,7 +184,10 @@ impl DriveTrashService {
                 if !tx.backend().is_item_live(scope, dest.item_id)? || !dest.kind.is_folder() {
                     return Err(DriveError::new(DriveErrorCode::ParentUnavailable));
                 }
-                if !self.authorizer.can_edit(scope, cmd.actor_id, &dest) {
+                if !self
+                    .authorizer
+                    .can_edit_in(tx.backend(), scope, cmd.actor_id, &dest)
+                {
                     return Err(DriveError::new(DriveErrorCode::Forbidden));
                 }
                 // Enforce Vault boundary (top-level Vault folder may restore to workspace root).
