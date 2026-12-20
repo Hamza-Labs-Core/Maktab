@@ -410,6 +410,17 @@ impl<S: JournalStore> DocumentActor<S> {
         !self.poisoned && self.engine.has_pending_replay()
     }
 
+    /// Placement changes parked by a replay-quota hook. While this is non-zero the host calls
+    /// [`Self::replay_step`] when the hook may allow more work (for example on a timer);
+    /// otherwise parked work waits for the next remote frame.
+    pub fn parked_replay_changes(&self) -> usize {
+        if self.poisoned {
+            0
+        } else {
+            self.engine.parked_replay_changes()
+        }
+    }
+
     /// Runs one bounded slice of queued remote replay work and returns its effects. The host
     /// calls this from its event loop between other work while [`Self::has_pending_replay`]
     /// is true, so a large remote replay never blocks the actor in one call.

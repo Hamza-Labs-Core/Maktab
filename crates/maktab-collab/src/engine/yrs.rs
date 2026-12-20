@@ -304,23 +304,50 @@ struct ScannedItem {
 #[derive(Default)]
 struct FrameScan {
     items: Vec<ScannedItem>,
-    /// Clock ranges `[start, end)` per client carried by item / GC blocks (not Skip blocks).
+    /// Clock ranges `[start, end)` per client carried by item / GC blocks (not Skip blocks);
+    /// sorted and merged by [`FrameScan::normalize`].
     covered: BTreeMap<u64, Vec<(u32, u32)>>,
-    /// Delete-set ranges `(client, clock, len)`.
-    deletes: Vec<(u64, u32, u32)>,
+    /// Delete-set ranges `[start, end)` per client; sorted and merged by `normalize`.
+    deletes: BTreeMap<u64, Vec<(u32, u32)>>,
+}
+
+/// Sorts `[start, end)` ranges and merges overlapping or touching ones, so lookups can binary
+/// search.
+fn normalize_ranges(ranges: &mut Vec<(u32, u32)>) {
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for &(s, e) in ranges.iter() {
+        match merged.last_mut() {
+            Some(last) if s <= last.1 => last.1 = last.1.max(e),
+            _ => merged.push((s, e)),
+        }
+    }
+    *ranges = merged;
+}
+
+/// `true` iff `clock` lies in one of the sorted, disjoint `ranges`: O(log n).
+fn ranges_contain(ranges: &[(u32, u32)], clock: u32) -> bool {
+    let i = ranges.partition_point(|&(s, _)| s <= clock);
+    i > 0 && clock < ranges[i - 1].1
 }
 
 impl FrameScan {
+    fn normalize(&mut self) {
+        for ranges in self.covered.values_mut().chain(self.deletes.values_mut()) {
+            normalize_ranges(ranges);
+        }
+    }
+
     fn covers(&self, client: u64, clock: u32) -> bool {
         self.covered
             .get(&client)
-            .is_some_and(|ranges| ranges.iter().any(|&(s, e)| s <= clock && clock < e))
+            .is_some_and(|ranges| ranges_contain(ranges, clock))
     }
 
     fn deletes_id(&self, client: u64, clock: u32) -> bool {
-        self.deletes.iter().any(|&(c, s, len)| {
-            c == client && s <= clock && u64::from(clock) < u64::from(s) + u64::from(len)
-        })
+        self.deletes
+            .get(&client)
+            .is_some_and(|ranges| ranges_contain(ranges, clock))
     }
 
     /// `true` iff every origin and parent ID of every item is already integrated or carried by
@@ -925,10 +952,10 @@ fn validate_doc_maps_strict_full(doc: &Doc) -> Result<()> {
 fn validate_raw_update_in_empty_probe(raw: &[u8], admitted: &AdmittedRankState) -> Result<()> {
     let upd = decode_yrs_update_v1_bounded(raw)?;
     let probe_doc = init_yrs_doc_only(ClientID::new(1));
-    probe_doc
-        .transact_mut_with(REMOTE_ORIGIN)
-        .apply_update(upd)
-        .map_err(|_| corrupt_update())?;
+    // A panic inside Yrs integration fails the frame; the throwaway probe doc is dropped.
+    if apply_update_guarded(&probe_doc, upd) != Some(true) {
+        return Err(corrupt_update());
+    }
     let probe = build_probe_from_doc(&probe_doc);
     validate_shadow_probe_strict(&probe, admitted)
 }
@@ -1927,6 +1954,8 @@ pub struct YrsEngine {
     pending_frames: Vec<PendingYrsFrame>,
     pending_bytes: usize,
     quarantined_frames: u64,
+    /// Buffered over-budget frames evicted to make room for lower-rank frames.
+    evicted_pending_frames: u64,
     /// Record values (`tree_placements` + `list_claims`) integrated so far: the rank budget.
     record_units: u64,
     scoped_texts: BTreeSet<EntityId>,
@@ -1984,6 +2013,7 @@ impl YrsEngine {
             pending_frames: Vec::new(),
             pending_bytes: 0,
             quarantined_frames: 0,
+            evicted_pending_frames: 0,
             record_units: 0,
             scoped_texts: BTreeSet::new(),
             cache_delta,
@@ -2028,15 +2058,16 @@ impl YrsEngine {
         self.replay_quota_hook = hook;
     }
 
-    /// Number of placement changes currently parked by the quota hook.
-    pub fn parked_replay_changes(&self) -> usize {
-        self.parked.values().map(VecDeque::len).sum()
-    }
-
     /// Number of buffered frames dropped because they still failed validation once their
     /// dependencies were present.
     pub fn quarantined_frames(&self) -> u64 {
         self.quarantined_frames
+    }
+
+    /// Number of buffered frames that waited only for rank budget and were evicted, highest
+    /// rank first, to make room in a full pending buffer. The sender resends them later.
+    pub fn evicted_pending_frames(&self) -> u64 {
+        self.evicted_pending_frames
     }
 
     /// Number of buffered frames waiting for missing dependencies or rank catch-up.
@@ -2068,7 +2099,7 @@ impl YrsEngine {
 
     /// Work the host's `replay_step` pump can make progress on. Writers parked by the quota
     /// hook are excluded: they wait for the hook, not the pump, and are re-offered to the hook
-    /// on every later `import` / `replay_step` (see [`Self::parked_replay_changes`]).
+    /// on every later `import` / `replay_step` (see [`CollabEngine::parked_replay_changes`]).
     fn has_replay_backlog(&self) -> bool {
         !self.resolved_cache.is_idle() || !self.deferred.is_empty() || !self.ready.is_empty()
     }
@@ -2526,6 +2557,7 @@ impl YrsEngine {
             };
             let evicted = self.pending_frames.swap_remove(i);
             self.pending_bytes = self.pending_bytes.saturating_sub(evicted.raw.len());
+            self.evicted_pending_frames = self.evicted_pending_frames.saturating_add(1);
         }
         Ok(true)
     }
@@ -3576,8 +3608,10 @@ impl CollabEngine for YrsEngine {
             let captured = self.probe_frame(raw)?;
             if !already_buffered
                 && !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper)
-                && !self.room_for_pending(&pending_frame)?
+                && !matches!(self.room_for_pending(&pending_frame), Ok(true))
             {
+                // The probe already advanced `tx_shadow`: resync it from the live doc whether
+                // the writer is over its cap (`Err`) or the buffer is full (`Ok(false)`).
                 self.tx_shadow.dirty = true;
                 self.tx_shadow.staged = None;
                 return Err(CollabError::BudgetExceeded);
@@ -3667,11 +3701,16 @@ impl CollabEngine for YrsEngine {
         Ok(self.applied_now(changed, effects))
     }
 
+    fn parked_replay_changes(&self) -> usize {
+        self.parked.values().map(VecDeque::len).sum()
+    }
+
     fn has_pending_replay(&self) -> bool {
         self.has_replay_backlog()
     }
 
     fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>> {
+        self.check_not_poisoned()?;
         validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, since)?;
         let since_sv = decode_yrs_state_vector_v1_bounded(&since.vector)
             .map_err(|_| CollabError::MissingBase)?;
@@ -3731,10 +3770,10 @@ impl CollabEngine for YrsEngine {
         if !rank_within_record_budget(snap_max_rank, record_units) {
             return Err(corrupt_update());
         }
-        fresh_doc
-            .transact_mut_with(REMOTE_ORIGIN)
-            .apply_update(snap_update)
-            .map_err(|_| corrupt_update())?;
+        // Integration panics fail the restore; the half-built `fresh_doc` is discarded.
+        if apply_update_guarded(&fresh_doc, snap_update) != Some(true) {
+            return Err(corrupt_update());
+        }
         fresh_index.commit(&snap_resolved);
 
         let mut restored_pending = Vec::new();
@@ -3753,10 +3792,9 @@ impl CollabEngine for YrsEngine {
                     && scan.refs_covered(&sv_before)
                     && rank_within_record_budget(max_rank, units_after);
                 let still_unresolved = if ready {
-                    fresh_doc
-                        .transact_mut_with(REMOTE_ORIGIN)
-                        .apply_update(upd)
-                        .map_err(|_| corrupt_update())?;
+                    if apply_update_guarded(&fresh_doc, upd) != Some(true) {
+                        return Err(corrupt_update());
+                    }
                     fresh_index.commit(&resolved);
                     record_units = units_after;
                     !sv_covers(&fresh_doc.transact().state_vector(), &upper)
@@ -4150,9 +4188,22 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
             code: CorruptInputCode::InvalidUpdateBytes,
         });
     }
+    // Yrs's encoder writes each client's blocks as one section of consecutive, non-empty
+    // blocks. Its decoder (yrs 0.28.2 `update.rs`) appends a repeated section to the same
+    // client queue, and integration then replaces the already integrated item that a second
+    // block at the same clock overlaps (`BlockStore::push`), dropping the `Box<Item>` that the
+    // map entry and later items still point to. So a repeated client, a block that overlaps
+    // or goes backwards, and a zero-length item (which would not advance the clock) are all
+    // corrupt input.
+    let mut seen_clients: BTreeSet<u64> = BTreeSet::new();
     for _ in 0..num_clients {
         let num_blocks = cur.read_var_u32()? as usize;
         let client = cur.read_client_id()?;
+        if !seen_clients.insert(client) {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
         let mut clock = cur.read_var_u32()?;
         if num_blocks > cur.remaining() {
             return Err(CollabError::CorruptInput {
@@ -4343,6 +4394,11 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
                         }
                         _ => unreachable!(),
                     };
+                    if item_len == 0 {
+                        return Err(CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        });
+                    }
                     if collect {
                         scan.items.push(ScannedItem {
                             client,
@@ -4397,8 +4453,11 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
                     .ok_or(CollabError::CorruptInput {
                         code: CorruptInputCode::InvalidUpdateBytes,
                     })?;
-                if collect {
-                    scan.deletes.push((ds_client, ds_clock, ds_len));
+                if collect && ds_len > 0 {
+                    scan.deletes
+                        .entry(ds_client)
+                        .or_default()
+                        .push((ds_clock, ds_clock + ds_len));
                 }
             }
         }
@@ -4408,6 +4467,7 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
             code: CorruptInputCode::InvalidUpdateBytes,
         });
     }
+    scan.normalize();
     Ok(scan)
 }
 
@@ -6987,11 +7047,25 @@ mod tests {
     /// Hand-encode a lib0 v1 update with consecutive items from `client` starting at `clock`,
     /// so tests can send content the engine itself never produces.
     fn encode_raw_items(client: u64, clock: u32, items: Vec<RawItem<'_>>) -> Vec<u8> {
+        encode_raw_sections(vec![(client, clock, items)])
+    }
+
+    /// Like [`encode_raw_items`] with one client section per entry, in order, even when a
+    /// client repeats (which Yrs's own encoder never emits).
+    fn encode_raw_sections(sections: Vec<(u64, u32, Vec<RawItem<'_>>)>) -> Vec<u8> {
         let mut enc = EncoderV1::new();
-        enc.write_var(1u32);
-        enc.write_var(items.len() as u32);
-        enc.write_client(ClientID::new(client));
-        enc.write_var(clock);
+        enc.write_var(sections.len() as u32);
+        for (client, clock, items) in sections {
+            enc.write_var(items.len() as u32);
+            enc.write_client(ClientID::new(client));
+            enc.write_var(clock);
+            write_raw_items(&mut enc, items);
+        }
+        enc.write_var(0u32);
+        enc.to_vec()
+    }
+
+    fn write_raw_items(enc: &mut EncoderV1, items: Vec<RawItem<'_>>) {
         for it in items {
             let key = it.parent.and_then(|(_, k)| k);
             let mut info = it.content.get_ref_number();
@@ -7019,10 +7093,8 @@ mod tests {
                     enc.write_string(k);
                 }
             }
-            it.content.encode(&mut enc);
+            it.content.encode(enc);
         }
-        enc.write_var(0u32);
-        enc.to_vec()
     }
 
     fn json(rec: &PlacementRecord) -> String {
@@ -7440,5 +7512,162 @@ mod tests {
             .iter()
             .any(|e| e.kind == EffectKind::NodeCreate));
         assert_eq!(eng.parked_replay_changes(), 0);
+    }
+
+    /// P1-1: a client section may appear only once per update and items never have zero
+    /// length. Yrs's encoder emits neither; Yrs's decoder queues a repeated section behind the
+    /// first and integration then overwrites the already integrated item in place (a dangling
+    /// `Box<Item>`), so such frames are corrupt before any probe or apply.
+    #[test]
+    fn yrs_repeated_client_sections_and_zero_length_items_are_corrupt() {
+        const DOC: u128 = 0x7f00;
+        let kind_key = format!("kind:{}", Uuid::from_u128(0x7f01));
+        let item_a = || RawItem {
+            origin: None,
+            right: None,
+            parent: Some(("nodes_meta", Some(kind_key.as_str()))),
+            content: ItemContent::Any(vec![Any::String("section".into())]),
+        };
+        let attacks: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "A: the same section twice",
+                encode_raw_sections(vec![(85, 0, vec![item_a()]), (85, 0, vec![item_a()])]),
+            ),
+            (
+                "B: D inherits A's key, A' re-declares clock 0 outside the schema",
+                encode_raw_sections(vec![
+                    (
+                        85,
+                        0,
+                        vec![
+                            RawItem {
+                                origin: None,
+                                right: None,
+                                parent: Some(("doc_meta", Some("k"))),
+                                content: ItemContent::Any(vec![Any::String("v".into())]),
+                            },
+                            RawItem {
+                                origin: Some((85, 0)),
+                                right: None,
+                                parent: None,
+                                content: ItemContent::String("not a schema value".into()),
+                            },
+                        ],
+                    ),
+                    (
+                        85,
+                        0,
+                        vec![RawItem {
+                            origin: None,
+                            right: None,
+                            parent: Some(("content", None)),
+                            content: ItemContent::String("A prime, longer than A".into()),
+                        }],
+                    ),
+                ]),
+            ),
+            (
+                "a later section re-declaring an earlier clock",
+                encode_raw_sections(vec![(85, 1, vec![item_a()]), (85, 0, vec![item_a()])]),
+            ),
+            (
+                "zero-length item",
+                encode_raw_items(
+                    85,
+                    0,
+                    vec![
+                        RawItem {
+                            origin: None,
+                            right: None,
+                            parent: Some(("content", None)),
+                            content: ItemContent::String("".into()),
+                        },
+                        item_a(),
+                    ],
+                ),
+            ),
+        ];
+        for (label, raw) in attacks {
+            assert!(
+                scan_yrs_update_v1(&raw, false).is_err(),
+                "{label}: the structural scan rejects it"
+            );
+            let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+            let stamp = eng.stamp();
+            let res = eng.import(&raw);
+            assert!(is_corrupt(&res), "{label}: import rejects it, got {res:?}");
+            assert_eq!(eng.stamp(), stamp, "{label}: nothing integrates");
+            let mut fresh = make_test_yrs_engine(DOC, PeerId(21));
+            assert!(
+                fresh.restore(&full_checkpoint_from_raw(raw)).is_err(),
+                "{label}: restore rejects it"
+            );
+            eng.transact(
+                test_origin(DOC, 20, 1),
+                create_node(EntityId(Uuid::from_u128(0x7f02)), None),
+            )
+            .expect("engine still usable");
+        }
+    }
+
+    /// P2-2: range lookups over a frame's covered clocks and delete set are logarithmic, so a
+    /// frame with tens of thousands of ranges and references is checked in bounded time.
+    #[test]
+    fn yrs_frame_range_lookups_are_logarithmic() {
+        const N: u32 = 60_000;
+        let mut scan = FrameScan::default();
+        for i in 0..N {
+            // Disjoint, unsorted ranges for one client, as a hostile frame could declare.
+            let start = (N - 1 - i) * 4;
+            scan.covered.entry(7).or_default().push((start, start + 2));
+            scan.deletes
+                .entry(7)
+                .or_default()
+                .push((start + 2, start + 3));
+        }
+        scan.normalize();
+        let started = std::time::Instant::now();
+        let mut hits = 0u32;
+        for i in 0..N {
+            let clock = i * 4;
+            hits += u32::from(scan.covers(7, clock + 1));
+            hits += u32::from(scan.deletes_id(7, clock + 2));
+            hits += u32::from(scan.covers(7, clock + 3) || scan.deletes_id(7, clock + 3));
+        }
+        assert_eq!(hits, 2 * N);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{N} lookups took {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// P3: evicting an over-budget frame from a full pending buffer is counted, and the
+    /// highest rank goes first.
+    #[test]
+    fn yrs_pending_evictions_are_counted() {
+        const DOC: u128 = 0x7f50;
+        let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+        for i in 0..MAX_YRS_PENDING_UPDATES as u64 {
+            let raw = single_record_raw(
+                1_000 + i,
+                EntityId(Uuid::from_u128(0x7f50_0000 + u128::from(i))),
+                10_000 + i,
+                1,
+            );
+            assert!(eng.import(&raw).expect("over-budget frame waits").pending);
+        }
+        assert_eq!(eng.pending_frame_count(), MAX_YRS_PENDING_UPDATES);
+        assert_eq!(eng.evicted_pending_frames(), 0);
+        let lower = single_record_raw(5_000, EntityId(Uuid::from_u128(0x7f51)), 500, 1);
+        assert!(eng.import(&lower).expect("evicts the highest rank").pending);
+        assert_eq!(eng.evicted_pending_frames(), 1);
+        assert_eq!(eng.pending_frame_count(), MAX_YRS_PENDING_UPDATES);
+        assert!(
+            eng.pending_frames
+                .iter()
+                .all(|p| p.max_rank < 10_000 + MAX_YRS_PENDING_UPDATES as u64 - 1),
+            "the highest rank was evicted"
+        );
     }
 }

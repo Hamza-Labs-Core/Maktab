@@ -154,6 +154,16 @@ pub trait CollabEngine {
     fn has_pending_replay(&self) -> bool {
         false
     }
+
+    /// Placement changes a replay-quota hook has parked (excluded from
+    /// [`Self::has_pending_replay`]). Parked work moves only when the engine re-offers it to the
+    /// hook, which happens on every `import` and `replay_step`. A host that installs a quota
+    /// hook must therefore also call `replay_step` when the hook's answer may have changed
+    /// (for example on a timer while this is non-zero), or parked work waits for the next
+    /// remote frame. Engines without a quota hook return 0.
+    fn parked_replay_changes(&self) -> usize {
+        0
+    }
 }
 
 /// Validate a UTF-16 code-unit offset against `text` and convert it to a logical Unicode
