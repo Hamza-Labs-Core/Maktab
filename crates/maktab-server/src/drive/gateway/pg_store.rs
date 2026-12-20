@@ -48,7 +48,7 @@ use maktab_protocol::drive_gateway::{
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use postgres::{Client, NoTls, Transaction};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -124,7 +124,15 @@ pub struct PgDriveStore {
     known_scopes: Mutex<HashSet<(TenantId, WorkspaceId)>>,
     counters: Mutex<R2CostCounters>,
     denials_by_reason: Mutex<BTreeMap<BlobDenyReason, u64>>,
+    /// The last stale-grant verdict per subject, with the ACL epoch it was reached at.
+    stale_verdicts: Mutex<HashMap<StaleKey, (u64, BlobDenyReason)>>,
 }
+
+/// A subject's access to one document: scope, document and subject id.
+type StaleKey = (RlsScope, Uuid, String);
+
+/// Stale-grant verdicts kept before the cache starts over.
+const MAX_STALE_VERDICTS: usize = 4096;
 
 /// A connected regional store that does not serve yet.
 ///
@@ -208,6 +216,7 @@ impl PgDriveStore {
                 known_scopes: Mutex::new(HashSet::new()),
                 counters: Mutex::new(R2CostCounters::default()),
                 denials_by_reason: Mutex::new(BTreeMap::new()),
+                stale_verdicts: Mutex::new(HashMap::new()),
             },
         })
     }
@@ -280,20 +289,49 @@ impl PgDriveStore {
     /// projected again from the ACL: a subject that lost its access is `Revoked`, and
     /// anyone else gets the retryable `EpochMismatch` and asks for a fresh grant. Call it
     /// with no transaction of this store open.
+    ///
+    /// The verdict is kept per subject and ACL epoch (`acl_epoch`, read by the caller), so
+    /// the grants still in flight after one unrelated change run the resolver once, not
+    /// once each. Both verdicts refuse the grant, so a kept one never lets anything in,
+    /// and any later access change raises the epoch and asks the resolver again.
     fn stale_grant(
         &self,
         scope: &RlsScope,
         doc_id: DocumentId,
         subject_id: &str,
+        acl_epoch: Option<u64>,
     ) -> BlobDenyReason {
         if self.acl.is_none() {
             return BlobDenyReason::Revoked;
         }
-        match self.project_access(scope, doc_id, subject_id) {
+        let key = (*scope, doc_id.0, subject_id.to_owned());
+        if let Some(epoch) = acl_epoch {
+            let verdicts = self.stale_verdicts();
+            if let Some(&(seen, reason)) = verdicts.get(&key) {
+                if seen == epoch {
+                    return reason;
+                }
+            }
+        }
+        let reason = match self.project_access(scope, doc_id, subject_id) {
             Ok(true) => BlobDenyReason::EpochMismatch,
             Ok(false) => BlobDenyReason::Revoked,
-            Err(reason) => reason,
+            Err(reason) => return reason,
+        };
+        if let Some(epoch) = acl_epoch {
+            let mut verdicts = self.stale_verdicts();
+            if verdicts.len() >= MAX_STALE_VERDICTS {
+                verdicts.clear();
+            }
+            verdicts.insert(key, (epoch, reason));
         }
+        reason
+    }
+
+    fn stale_verdicts(&self) -> MutexGuard<'_, HashMap<StaleKey, (u64, BlobDenyReason)>> {
+        self.stale_verdicts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Lock the workspace row (`FOR UPDATE`). Every sharing change takes it first.
@@ -341,11 +379,10 @@ impl PgDriveStore {
         Ok(())
     }
 
-    /// Apply one revocation ledger entry in the reconcile transaction. Lock order as in
+    /// Apply one revocation ledger entry in a transaction of its own. Lock order as in
     /// `append_audit_tx`: the link (workspace first), then the access row, then the chain.
-    fn reconcile_entry_tx(
+    fn reconcile_entry(
         &self,
-        tx: &mut Transaction<'_>,
         entry: &RevocationLedgerEntry,
         actor_id: ActorId,
         next_epoch: u64,
@@ -359,9 +396,10 @@ impl PgDriveStore {
             workspace_id: entry.workspace_id,
             region: self.region.home_region(),
         };
-        set_rls_scope(tx, &scope)?;
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(&scope))?;
         if let Some(link) = self.acl.as_ref().and(link_of_subject(&entry.subject_id)) {
-            Self::revoke_link_tx(tx, &scope, link, now)?;
+            Self::revoke_link_tx(&mut tx, &scope, link, now)?;
         }
         let min_gen_i64 = entry.min_generation as i64;
         tx.execute(
@@ -378,7 +416,7 @@ impl PgDriveStore {
         )
         .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
         Self::append_audit_tx(
-            tx,
+            &mut tx,
             &AuditRecord {
                 scope: &scope,
                 doc_id: entry.doc_id,
@@ -388,7 +426,9 @@ impl PgDriveStore {
                 epoch: next_epoch,
                 now,
             },
-        )
+        )?;
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)
     }
 
     fn client(&self) -> MutexGuard<'_, Client> {
@@ -1142,12 +1182,16 @@ impl DriveStore for PgDriveStore {
         }
         // The grant holds only while the workspace ACL epoch it was issued at stands:
         // revoking an ACL entry, a membership or a share link raises it.
+        let acl_epoch = match self.acl {
+            Some(_) => Self::acl_epoch_tx(&mut tx, &scope)?,
+            None => None,
+        };
         let stale = generation != params.generation
-            || (self.acl.is_some() && Self::acl_epoch_tx(&mut tx, &scope)? != Some(generation));
+            || (self.acl.is_some() && acl_epoch != Some(generation));
         if stale {
             drop(tx);
             drop(client);
-            return Err(self.stale_grant(&scope, doc_id, &subject_id));
+            return Err(self.stale_grant(&scope, doc_id, &subject_id, acl_epoch));
         }
         if !params
             .representation
@@ -1575,13 +1619,17 @@ impl DriveStore for PgDriveStore {
         if revoked || share_exp.is_some_and(|exp| params.now.secs() > exp.secs()) {
             return Err(BlobDenyReason::Revoked);
         }
-        let stale = generation != expected_gen
-            || (self.acl.is_some() && Self::acl_epoch_tx(&mut tx, &scope)? != Some(generation));
+        let acl_epoch = match self.acl {
+            Some(_) => Self::acl_epoch_tx(&mut tx, &scope)?,
+            None => None,
+        };
+        let stale =
+            generation != expected_gen || (self.acl.is_some() && acl_epoch != Some(generation));
         if stale {
             // Nothing is committed: the pending finalize comes back with the rollback.
             drop(tx);
             drop(client);
-            return Err(self.stale_grant(&scope, doc_id, &subject_id));
+            return Err(self.stale_grant(&scope, doc_id, &subject_id, acl_epoch));
         }
 
         // Append per-tenant hash-chained audit record (verified by PostgreSQL BEFORE INSERT trigger).
@@ -1746,22 +1794,29 @@ impl DriveStore for PgDriveStore {
         actor_id: ActorId,
         now: UnixTime,
     ) -> Result<u64, BlobDenyReason> {
-        let mut client = self.client();
-        let mut tx = begin_drive_tx(&mut client, None)?;
-        let row = tx
-            .query_one(
-                "UPDATE drive_grant_epochs \
-                 SET epoch = epoch + 1, updated_at = now() \
-                 WHERE region = $1 \
-                 RETURNING epoch",
-                &[&self.region.as_str()],
-            )
-            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
-        let next_epoch = row.get::<_, i64>(0) as u64;
+        // The grant epoch is rotated first, in a transaction of its own: from then on no
+        // grant issued before the restore is honored, whatever happens to the entries.
+        let next_epoch = {
+            let mut client = self.client();
+            let mut tx = begin_drive_tx(&mut client, None)?;
+            let row = tx
+                .query_one(
+                    "UPDATE drive_grant_epochs \
+                     SET epoch = epoch + 1, updated_at = now() \
+                     WHERE region = $1 \
+                     RETURNING epoch",
+                    &[&self.region.as_str()],
+                )
+                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+            tx.commit()
+                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+            row.get::<_, i64>(0) as u64
+        };
 
-        // One workspace after the other, in a fixed order, so two reconciles take their
-        // locks in the same order. Each entry runs under its own savepoint: one that fails
-        // is rolled back alone and the others are still applied.
+        // Each entry is its own transaction, in a fixed order. A transaction ends with
+        // its audit record, so no entry ever holds the tenant's audit lock while it takes
+        // the row locks of the next (see `append_audit_tx`). One that fails is rolled
+        // back alone and the others are still applied.
         let mut entries: Vec<&RevocationLedgerEntry> = ledger.iter().collect();
         entries.sort_by(|a, b| {
             a.tenant_id
@@ -1773,27 +1828,10 @@ impl DriveStore for PgDriveStore {
         });
         let mut first_failure = None;
         for entry in entries {
-            let Ok(mut entry_tx) = tx.transaction() else {
-                first_failure.get_or_insert(BlobDenyReason::AuthorityUnavailable);
-                continue;
-            };
-            let applied =
-                match self.reconcile_entry_tx(&mut entry_tx, entry, actor_id, next_epoch, now) {
-                    Ok(()) => entry_tx
-                        .commit()
-                        .map_err(|_| BlobDenyReason::AuthorityUnavailable),
-                    Err(reason) => {
-                        let _ = entry_tx.rollback();
-                        Err(reason)
-                    }
-                };
-            if let Err(reason) = applied {
+            if let Err(reason) = self.reconcile_entry(entry, actor_id, next_epoch, now) {
                 first_failure.get_or_insert(reason);
             }
         }
-
-        tx.commit()
-            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
         // The entries that could be applied are. The caller still learns that the ledger
         // is not fully reconciled, and keeps the gateway closed until a retry succeeds.
         match first_failure {
