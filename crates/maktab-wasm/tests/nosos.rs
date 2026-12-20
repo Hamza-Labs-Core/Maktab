@@ -1465,6 +1465,74 @@ fn a_list_item_changing_level_shows_its_new_number_and_renumbers_the_list_at_onc
 }
 
 #[test]
+fn enter_in_a_list_item_starts_the_next_item_and_a_join_renumbers_as_in_word() {
+    let mut body = list_item("AlphaX", 0);
+    body.push_str(&list_item("Beta", 0));
+    body.push_str(&paragraph("After", false));
+    let (mut adapter, fonts) = opened(&docx(&body));
+    let texts = |adapter: &NososAdapter| {
+        (0..adapter.block_count() as u32)
+            .map(|block| adapter.paragraph_text(block).unwrap())
+            .collect::<Vec<_>>()
+    };
+    // Enter between "Alpha" and "X": X is the second item and Beta the third.
+    let patch = adapter
+        .apply(
+            &doc(
+                1,
+                DocEdit::Split {
+                    block: 0,
+                    offset: "1.  Alpha".len() as u32,
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(texts(&adapter), ["1.  Alpha", "2.  X", "3.  Beta", "After"]);
+    // Blocks moved: the shell describes the document again.
+    assert_eq!(patch.status, PatchStatus::Partial);
+    assert_eq!(caret_at(&adapter, &fonts, 1, 0).list, Some(0));
+    // Joining "X" to the item before keeps its text, not its marker.
+    adapter
+        .apply(&doc(2, DocEdit::MergePrevious { block: 1 }), &fonts)
+        .unwrap();
+    assert_eq!(texts(&adapter), ["1.  AlphaX", "2.  Beta", "After"]);
+    adapter.apply(&doc(3, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(texts(&adapter), ["1.  Alpha", "2.  X", "3.  Beta", "After"]);
+}
+
+#[test]
+fn list_items_in_a_table_are_described_again_when_the_list_is_renumbered() {
+    let mut body = list_item("A", 0);
+    body.push_str(&list_item("B", 0));
+    body.push_str("<w:tbl><w:tr><w:tc>");
+    body.push_str(&list_item("Cell", 0));
+    body.push_str("</w:tc></w:tr></w:tbl>");
+    body.push_str(&paragraph("After", false));
+    let (mut adapter, fonts) = opened(&docx(&body));
+    let patch = adapter
+        .apply(
+            &doc(
+                1,
+                DocEdit::List {
+                    block: 1,
+                    level: Some(1),
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert!(
+        patch
+            .upserts
+            .iter()
+            .any(|node| node.role == Role::Cell && node.text == "2.  Cell"),
+        "{:?}",
+        patch.upserts
+    );
+}
+
+#[test]
 fn a_list_item_changes_level_and_leaves_its_list_as_one_undo_step_each() {
     let mut body = list_item("Item", 0);
     body.push_str(

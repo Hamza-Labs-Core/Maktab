@@ -497,8 +497,17 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(shown.length > 0 && first.accepted.startsWith(shown));
     assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.refused), true);
 
-    // Discard: the editor goes back to the worker's text and both sides agree.
-    await page.locator("#engineDiscard").click();
+    // Discard: the editor goes back to the worker's text and both sides agree. It
+    // is put into the editor, never into another field that has focus meanwhile.
+    await page.evaluate(() => {
+      const probe = document.createElement("input");
+      probe.id = "focusProbe";
+      document.body.append(probe);
+      probe.focus();
+    });
+    await page.locator("#engineDiscard").dispatchEvent("click");
+    assert.equal(await page.locator("#focusProbe").inputValue(), "");
+    await page.evaluate(() => document.querySelector("#focusProbe")?.remove());
     await panel(page, { status: "ready", sync: "true", generation: "1", rev: String(filled) }).waitFor();
     assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.accepted), true);
     assert.equal(await page.locator("#engineUnsynced").isVisible(), false);

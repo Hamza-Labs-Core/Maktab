@@ -942,13 +942,27 @@ impl RichDocument {
                     block,
                     offset: start,
                 }));
-                // The rest of the paragraph is the new one, and the caret leads it.
-                self.text.drain(..start as usize);
-                self.shift_marks(0, start, 0);
-                self.block = block.saturating_add(1);
-                self.blocks = self.blocks.saturating_add(1);
-                self.select = (0, 0);
-                self.wanted = Some(downstream(self.block, 0));
+                if self.list.is_some() {
+                    // In a list the new paragraph is the next item: the engine gives
+                    // it a marker and numbers the list again, so it is read back,
+                    // with the caret before the text that moved, as in Word.
+                    let rest = u32::try_from(self.text.len())
+                        .unwrap_or(u32::MAX)
+                        .saturating_sub(start.max(self.marker_end()));
+                    self.settling = true;
+                    self.join_tail = Some(rest);
+                    self.block = block.saturating_add(1);
+                    self.blocks = self.blocks.saturating_add(1);
+                    self.wanted = Some(downstream(self.block, 0));
+                } else {
+                    // The rest of the paragraph is the new one, and the caret leads it.
+                    self.text.drain(..start as usize);
+                    self.shift_marks(0, start, 0);
+                    self.block = block.saturating_add(1);
+                    self.blocks = self.blocks.saturating_add(1);
+                    self.select = (0, 0);
+                    self.wanted = Some(downstream(self.block, 0));
+                }
                 self.epoch = self.epoch.wrapping_add(1);
                 let intents = self.send(commands);
                 Step {

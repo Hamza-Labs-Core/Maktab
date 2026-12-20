@@ -243,6 +243,23 @@ pub fn surface_change(old: &str, new: &str) -> Option<(u32, u32, String)> {
     Some((units(edit.start), units(edit.end), edit.text))
 }
 
+/// The largest change, in bytes or UTF-16 units, a text field takes as typing.
+pub const MAX_TYPED_SURFACE_CHANGE: usize = 16 * 1024;
+
+/// The change from `old` to `new` that a text field may take as typing, so that its
+/// own undo can take it back: only when the field has focus, since typing goes to
+/// whatever has it, and only when small, since a browser takes long over a large
+/// one and nobody undoes it a keystroke at a time. Otherwise the value is set.
+pub fn typed_surface_change(old: &str, new: &str, focused: bool) -> Option<(u32, u32, String)> {
+    if !focused {
+        return None;
+    }
+    surface_change(old, new).filter(|(start, end, insert)| {
+        insert.len() <= MAX_TYPED_SURFACE_CHANGE
+            && end.saturating_sub(*start) as usize <= MAX_TYPED_SURFACE_CHANGE
+    })
+}
+
 pub fn diff_edit(old: &str, new: &str, block: u32) -> Option<TextEdit> {
     if old == new {
         return None;

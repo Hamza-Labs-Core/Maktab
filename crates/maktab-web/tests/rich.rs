@@ -13,7 +13,7 @@ use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_web::commands::shortcut_key;
 use maktab_web::commands::{is_command_enabled, CommandId};
 use maktab_web::files::{LocalSource, SaveDestination, SaveOutcome};
-use maktab_web::graphemes::surface_change;
+use maktab_web::graphemes::{surface_change, typed_surface_change, MAX_TYPED_SURFACE_CHANGE};
 use maktab_web::locale::{Locale, LocaleStrings};
 use maktab_web::nosos::document::{key_of, Intent, Key, Notice, RichDocument, Step, RUN_PAUSE_MS};
 use maktab_web::nosos::semantics::{self, Mode};
@@ -1116,6 +1116,25 @@ fn a_change_put_into_the_plain_surface_types_over_only_what_changed() {
     );
     let (start, end, text) = surface_change(BASE, COMPOSED).unwrap();
     assert_eq!((start, end, text.as_str()), (2, 2, "\u{62A}"));
+}
+
+#[test]
+fn only_a_focused_surface_takes_a_small_change_as_typing() {
+    // Typing goes to whatever has focus, so another field never takes the text.
+    assert_eq!(
+        typed_surface_change("hello world", "hello brave world", true),
+        Some((6, 6, "brave ".to_owned()))
+    );
+    assert_eq!(
+        typed_surface_change("hello world", "hello brave world", false),
+        None
+    );
+    // A large change is set, not typed.
+    let large = "x".repeat(MAX_TYPED_SURFACE_CHANGE + 1);
+    assert_eq!(typed_surface_change("", &large, true), None);
+    assert_eq!(typed_surface_change(&large, "", true), None);
+    let most = "x".repeat(MAX_TYPED_SURFACE_CHANGE);
+    assert!(typed_surface_change("", &most, true).is_some());
 }
 
 #[test]

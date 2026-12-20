@@ -477,6 +477,15 @@ for (const engine of [chromium, firefox, webkit]) {
       new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true })));
     await revIs(page, ++count);
     await nodeIs(page, 0, "Alpha beta gamma ");
+    // Under an Arabic layout Ctrl and the keys marked Y and Z redo and undo.
+    await at(page, 0, "Alpha beta gamma ");
+    await overlay(page).dispatchEvent("keydown", { key: "غ", code: "KeyY", ctrlKey: true, bubbles: true, cancelable: true });
+    await revIs(page, ++count);
+    await nodeIs(page, 0, "Alpha beta gamma ab");
+    await at(page, 0, "Alpha beta gamma ab");
+    await overlay(page).dispatchEvent("keydown", { key: "ئ", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true });
+    await revIs(page, ++count);
+    await nodeIs(page, 0, "Alpha beta gamma ");
 
     // Shortcuts of the shell work under an Arabic layout: Ctrl and the key marked S.
     await at(page, 0, "Alpha beta gamma ");
@@ -487,9 +496,9 @@ for (const engine of [chromium, firefox, webkit]) {
       overlay(page).dispatchEvent("keydown", { key: "س", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }),
     ]);
     assert.equal(await download.failure(), null);
-    // Saving is said politely.
+    // Saving is said politely: here, as a download.
     await page.waitForFunction(
-      wanted => document.querySelector("#statusFile")?.textContent?.includes(wanted), locales.en.toastSaved);
+      wanted => document.querySelector("#statusFile")?.textContent?.includes(wanted), locales.en.toastDownloadOffered);
     assert.equal(await page.locator("footer.statusbar").getAttribute("aria-live"), "polite");
 
     // With no word at the caret, Ctrl+B waits for the text typed next, as in Word.
@@ -550,6 +559,30 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Shift+Tab");
     await page.waitForFunction(() => document.activeElement?.id !== "caretOverlay");
     assert.equal(await rev(page), count);
+
+    // Enter inside an item starts the next item, numbered, and the ones after it
+    // count on, as in Word.
+    const trimmed = (block: number) => page.locator("#engine-node-" + block).textContent().then(t => (t ?? "").trim());
+    await overlay(page).focus();
+    await at(page, 1, item);
+    await select(page, item.length - "em".length);
+    await page.keyboard.press("Enter");
+    await revIs(page, ++count);
+    await at(page, 2, item.slice(0, item.length - "Item".length).replace("1", "2") + "em");
+    assert.equal(await trimmed(1), item.slice(0, item.length - "em".length));
+    assert.equal(await trimmed(3), "3.");
+    assert.deepEqual(await selection(page), [item.length - "Item".length, item.length - "Item".length]);
+    // Backspace after its marker takes it out of the list; again, it joins the item
+    // before, and the list counts as it did.
+    await page.keyboard.press("Backspace");
+    await revIs(page, ++count);
+    await at(page, 2, "em");
+    assert.equal(await trimmed(3), "2.");
+    await page.keyboard.press("Backspace");
+    await revIs(page, ++count);
+    await at(page, 1, item);
+    assert.deepEqual(await selection(page), [item.length - 2, item.length - 2]);
+    assert.equal(await trimmed(2), "2.");
 
     // Enter in the empty item ends the list there.
     await overlay(page).focus();
@@ -612,6 +645,16 @@ for (const engine of [chromium, firefox, webkit]) {
     const stops = await page.locator("#richToolbar button").evaluateAll(
       nodes => nodes.filter(node => (node as HTMLElement).tabIndex === 0).map(node => node.id));
     assert.deepEqual(stops, ["richBold"]);
+    // Tab comes back to the button used last.
+    const stop = () => page.locator("#richToolbar button").evaluateAll(
+      nodes => nodes.filter(node => (node as HTMLElement).tabIndex === 0).map(node => node.id));
+    await page.locator("#richBold").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await page.locator("#richUnderline:focus").waitFor();
+    assert.deepEqual(await stop(), ["richUnderline"]);
+    await page.locator("#richRedo").dispatchEvent("click");
+    assert.deepEqual(await stop(), ["richRedo"]);
     // The whole page has the one textbox too.
     assert.equal(await page.getByRole("textbox").count(), 1);
 

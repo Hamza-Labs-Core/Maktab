@@ -290,6 +290,49 @@ fn clip(mut text: String) -> (String, bool) {
     (text, true)
 }
 
+/// The nodes of one block: a paragraph, or each cell of a table in reading order,
+/// rows then columns. False, with `clipped` set, once the patch holds as many
+/// nodes as it may.
+fn push_block_nodes(
+    index: usize,
+    block: &Block,
+    upserts: &mut Vec<Node>,
+    clipped: &mut bool,
+) -> bool {
+    match block {
+        Block::Paragraph(paragraph) => {
+            if upserts.len() == MAX_PATCH_NODES {
+                *clipped = true;
+                return false;
+            }
+            upserts.push(paragraph_node(
+                index as u64,
+                Role::Paragraph,
+                &[&**paragraph],
+                clipped,
+            ));
+        }
+        Block::Table(rows) => {
+            for (row, cells) in rows.iter().enumerate() {
+                for (col, cell) in cells.iter().enumerate() {
+                    if upserts.len() == MAX_PATCH_NODES {
+                        *clipped = true;
+                        return false;
+                    }
+                    let id = CELL_NODE
+                        | ((index as u64 & 0xFFFF_FFFF) << 28)
+                        | ((row as u64 & 0x3FFF) << 14)
+                        | (col as u64 & 0x3FFF);
+                    let paragraphs: Vec<&Paragraph> = cell.paragraphs.iter().collect();
+                    upserts.push(paragraph_node(id, Role::Cell, &paragraphs, clipped));
+                }
+            }
+        }
+        Block::Break => {}
+    }
+    true
+}
+
 fn paragraph_node(id: u64, role: Role, paragraphs: &[&Paragraph], clipped: &mut bool) -> Node {
     let mut text = String::new();
     for (index, paragraph) in paragraphs.iter().enumerate() {
@@ -566,13 +609,23 @@ impl Open {
                     .map_err(error_code)?;
                 // The engine numbers the list again: every item of it may read
                 // differently now, so all of them are described again.
+                let holds = |p: &Paragraph| p.format.list == list;
                 let items = self
                     .doc()
                     .blocks
                     .iter()
                     .enumerate()
                     .filter_map(|(at, block)| {
-                        matches!(block, Block::Paragraph(p) if p.format.list == list).then_some(at)
+                        let item = match block {
+                            Block::Paragraph(p) => holds(p),
+                            // Items in a table count on from the ones around it.
+                            Block::Table(rows) => rows
+                                .iter()
+                                .flatten()
+                                .any(|cell| cell.paragraphs.iter().any(holds)),
+                            Block::Break => false,
+                        };
+                        item.then_some(at)
                     });
                 let (first, last) = items.fold((index, index), |(low, high), at| {
                     (low.min(at), high.max(at))
@@ -585,22 +638,12 @@ impl Open {
         let doc = self.doc();
         let after = doc.blocks.len();
         let mut clipped = false;
-        let upserts: Vec<Node> = doc
-            .blocks
-            .iter()
-            .enumerate()
-            .skip(from)
-            .take(count.min(MAX_PATCH_NODES))
-            .filter_map(|(index, block)| match block {
-                Block::Paragraph(paragraph) => Some(paragraph_node(
-                    index as u64,
-                    Role::Paragraph,
-                    &[&**paragraph],
-                    &mut clipped,
-                )),
-                _ => None,
-            })
-            .collect();
+        let mut upserts: Vec<Node> = Vec::new();
+        for (index, block) in doc.blocks.iter().enumerate().skip(from).take(count) {
+            if !push_block_nodes(index, block, &mut upserts, &mut clipped) {
+                break;
+            }
+        }
         // Blocks past the new end no longer exist. Everything between moved, so the
         // shell describes the document again.
         let removed: Vec<u64> = (after..before)
@@ -1048,38 +1091,9 @@ impl EngineSession for NososAdapter {
         let len = (window.len as usize).min(MAX_PATCH_NODES);
         let mut clipped = false;
         let mut upserts = Vec::new();
-        'blocks: for (index, block) in doc.blocks.iter().enumerate().skip(start).take(len) {
-            match block {
-                Block::Paragraph(paragraph) => {
-                    if upserts.len() == MAX_PATCH_NODES {
-                        clipped = true;
-                        break 'blocks;
-                    }
-                    upserts.push(paragraph_node(
-                        index as u64,
-                        Role::Paragraph,
-                        &[&**paragraph],
-                        &mut clipped,
-                    ));
-                }
-                Block::Table(rows) => {
-                    // Cells in reading order: rows, then columns.
-                    for (row, cells) in rows.iter().enumerate() {
-                        for (col, cell) in cells.iter().enumerate() {
-                            if upserts.len() == MAX_PATCH_NODES {
-                                clipped = true;
-                                break 'blocks;
-                            }
-                            let id = CELL_NODE
-                                | ((index as u64 & 0xFFFF_FFFF) << 28)
-                                | ((row as u64 & 0x3FFF) << 14)
-                                | (col as u64 & 0x3FFF);
-                            let paragraphs: Vec<&Paragraph> = cell.paragraphs.iter().collect();
-                            upserts.push(paragraph_node(id, Role::Cell, &paragraphs, &mut clipped));
-                        }
-                    }
-                }
-                Block::Break => {}
+        for (index, block) in doc.blocks.iter().enumerate().skip(start).take(len) {
+            if !push_block_nodes(index, block, &mut upserts, &mut clipped) {
+                break;
             }
         }
         // Content that is missing comes first. A document that is only read says so

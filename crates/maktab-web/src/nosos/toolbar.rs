@@ -16,6 +16,36 @@ const PLAIN: FormatPatch = FormatPatch {
     underline: Some(false),
 };
 
+/// Make `button` the toolbar's one tab stop, so Tab comes back to the button used
+/// last, as a roving tab index does.
+fn take_stop(bar: &web_sys::Element, button: &web_sys::Element) {
+    if let Ok(buttons) = bar.query_selector_all("button") {
+        for index in 0..buttons.length() {
+            if let Some(other) = buttons
+                .item(index)
+                .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+            {
+                let _ = other.set_attribute("tabindex", "-1");
+            }
+        }
+    }
+    let _ = button.set_attribute("tabindex", "0");
+}
+
+/// A button pressed in the toolbar becomes its tab stop.
+fn used(ev: &ev::MouseEvent) {
+    let bar = ev
+        .current_target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok());
+    let button = ev
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .and_then(|target| target.closest("button").ok().flatten());
+    if let (Some(bar), Some(button)) = (bar, button) {
+        take_stop(&bar, &button);
+    }
+}
+
 /// Move focus to the next or previous enabled button of the toolbar.
 fn rove(ev: &ev::KeyboardEvent) {
     let step: i32 = match ev.key().as_str() {
@@ -58,6 +88,7 @@ fn rove(ev: &ev::KeyboardEvent) {
         .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
     {
         ev.prevent_default();
+        take_stop(&bar, &button);
         let _ = button.focus();
     }
 }
@@ -77,6 +108,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             aria-label=move || strings.get().rich_toolbar_label
             aria-controls="caretOverlay"
             on:keydown=move |ev: ev::KeyboardEvent| rove(&ev)
+            on:click=move |ev: ev::MouseEvent| used(&ev)
         >
             <button type="button" class="btn rich-btn rich-bold" id="richBold" tabindex="0"
                 aria-keyshortcuts="Control+B Meta+B" disabled=idle aria-pressed=pressed(marks::BOLD)

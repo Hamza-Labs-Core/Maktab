@@ -16,7 +16,7 @@ use crate::commands::{
 };
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
-use crate::graphemes::{surface_change, GraphemeIndex, Snap};
+use crate::graphemes::{typed_surface_change, GraphemeIndex, Snap};
 use crate::icons;
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::nosos::document::Notice;
@@ -146,8 +146,14 @@ fn write_surface(area: &web_sys::HtmlTextAreaElement, text: &str, undoable: bool
     if old == text {
         return;
     }
+    // Typing goes to whatever has focus: only the surface itself takes it, never a
+    // field the user moved to meanwhile.
+    let element: &web_sys::Element = area.as_ref();
+    let focused = document()
+        .active_element()
+        .is_some_and(|active| &active == element);
     if undoable {
-        if let Some((start, end, insert)) = surface_change(&old, text) {
+        if let Some((start, end, insert)) = typed_surface_change(&old, text, focused) {
             let _ = area.set_selection_range(start, end);
             let typed = document()
                 .dyn_into::<web_sys::HtmlDocument>()
