@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub mod acl;
 pub mod audit;
 pub mod auth;
+pub mod drive;
 pub mod native;
 pub mod objects;
 mod region;
@@ -20,7 +21,7 @@ pub use region::{HomeRegion, RegionConfig};
 
 macro_rules! ids {
     ($($name:ident),+ $(,)?) => {$(
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub Uuid);
     )+};

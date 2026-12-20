@@ -22,7 +22,7 @@ use super::budgets::{judge, Sandbox, SandboxPolicy, ScanResult, Scanner};
 use crate::audit::AuditChain;
 use crate::authz::policy::AuthzError;
 use crate::clock::Clock;
-use crate::drive::{DriveError, DriveService};
+use crate::drive::version_api::{DriveError, DriveService};
 use crate::middleware::limits::{Limiter, QuotaError, UploadReservation};
 use crate::storage::store::TxScope;
 use crate::upload::quarantine::{Change, Lease, UploadRow, UploadStore, UploadStoreError};

@@ -1,5 +1,7 @@
 //! Maktab authentication cryptography.
 //!
+//! - [`blob`]: Drive workspace-scoped HMAC-SHA256 content keys, RFC 5869 HKDF-SHA256,
+//!   canonical CBOR and Epic 4 §4A `MKS1` chunked AES-256-GCM envelopes.
 //! - [`secret`]: zeroizing secrets, domain-separated regional HMAC-SHA256 handles,
 //!   AES-256-GCM sealing with authenticated context, PKCE `S256` and constant-time equality.
 //! - [`jose`]: a bounded compact JWS parser that accepts only ES256 over P-256, with
@@ -20,6 +22,7 @@
 
 pub mod access_jwt;
 pub mod audit;
+pub mod blob;
 pub mod dpop;
 pub mod envelope;
 pub mod jose;

@@ -82,7 +82,7 @@ BEGIN
         SELECT count(*) = 4 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
           FROM pg_class c
          WHERE c.relnamespace = 'public'::regnamespace
-           AND c.relname IN ('uploads', 'upload_keys', 'parse_jobs', 'outbox')
+           AND c.relname IN ('quarantine_uploads', 'upload_keys', 'parse_jobs', 'upload_outbox')
     ), 'row-level security must be enabled and forced on every upload table';
     ASSERT (
         SELECT count(*) = 6 AND bool_and(c.relrowsecurity)
@@ -128,15 +128,15 @@ SET LOCAL ROLE maktab_app;
 SELECT storage_test_scope(NULL, NULL);
 DO $$
 BEGIN
-    ASSERT (SELECT count(*) FROM uploads) = 0, 'unscoped uploads';
-    ASSERT (SELECT count(*) FROM outbox) = 0, 'unscoped outbox';
+    ASSERT (SELECT count(*) FROM quarantine_uploads) = 0, 'unscoped quarantine_uploads';
+    ASSERT (SELECT count(*) FROM upload_outbox) = 0, 'unscoped upload_outbox';
 END
 $$;
 SELECT storage_test_expect($q$SELECT test_reserve(tid(41), 81, 1, 1)$q$, 'MK401');
 
 -- 3. Tenant 1: a workspace, a key, one Standard and one Vault object.
 SELECT storage_test_scope(tid(1), tid(11));
-INSERT INTO workspaces (tenant_id, workspace_id, home_region)
+INSERT INTO storage_workspaces (tenant_id, workspace_id, home_region)
 VALUES (tid(1), tid(20), 'me-ksa');
 SELECT storage_rotate_active_key(tid(20), tid(31), 1, 'kms://me-ksa/local/standard-test', 1,
                                  wrapped_key(), now() + interval '35 days');
@@ -153,8 +153,8 @@ BEGIN
     ASSERT test_reserve(tid(41), 81, 1, 1) = tid(81), 'reserved';
     -- The same key and request return the original upload.
     ASSERT test_reserve(tid(41), 89, 1, 1) = tid(81), 'replayed';
-    ASSERT (SELECT count(*) FROM uploads) = 1, 'one upload';
-    ASSERT (SELECT state = 'reserved' AND attempts = 0 FROM uploads), 'starts reserved';
+    ASSERT (SELECT count(*) FROM quarantine_uploads) = 1, 'one upload';
+    ASSERT (SELECT state = 'reserved' AND attempts = 0 FROM quarantine_uploads), 'starts reserved';
 END
 $$;
 SELECT storage_test_expect(
@@ -164,13 +164,13 @@ SELECT storage_test_expect(
 SELECT storage_test_expect($q$SELECT test_reserve(tid(42), 89, 9, 1)$q$, 'MK404');
 -- ... and not by a direct row either.
 SELECT storage_test_expect(
-    $q$INSERT INTO uploads (tenant_id, workspace_id, object_id, version, upload_id, actor_id,
+    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, object_id, version, upload_id, actor_id,
                             engine, declared_bytes, dek_id, acl_generation, request_id, op_id,
                             expires_at)
        VALUES (tid(1), tid(20), tid(42), 1, tid(89), tid(11), 'nosos', 10, tid(31), 1,
                tid(91), tid(92), now())$q$, '23503');
 SELECT storage_test_expect(
-    $q$INSERT INTO uploads (tenant_id, workspace_id, object_id, encryption_mode, version,
+    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, object_id, encryption_mode, version,
                             upload_id, actor_id, engine, declared_bytes, dek_id,
                             acl_generation, request_id, op_id, expires_at)
        VALUES (tid(1), tid(20), tid(42), 'vault', 1, tid(89), tid(11), 'nosos', 10, tid(31),
@@ -185,7 +185,7 @@ SELECT storage_test_expect(
            tid(31), 1, tid(91), tid(92), now() + interval '1 day')$q$, '23514');
 -- An upload cannot be inserted in a later state.
 SELECT storage_test_expect(
-    $q$INSERT INTO uploads (tenant_id, workspace_id, object_id, version, upload_id, actor_id,
+    $q$INSERT INTO quarantine_uploads (tenant_id, workspace_id, object_id, version, upload_id, actor_id,
                             engine, declared_bytes, dek_id, acl_generation, request_id, op_id,
                             expires_at, state)
        VALUES (tid(1), tid(20), tid(41), 1, tid(89), tid(11), 'nosos', 10, tid(31), 1,
@@ -193,32 +193,32 @@ SELECT storage_test_expect(
 
 -- 5. State machine: only legal edges, identity is immutable, nothing skips quarantine.
 SELECT storage_test_expect(
-    $q$UPDATE uploads SET state = 'published' WHERE upload_id = tid(81)$q$, 'MK409');
+    $q$UPDATE quarantine_uploads SET state = 'published' WHERE upload_id = tid(81)$q$, 'MK409');
 SELECT storage_test_expect(
-    $q$UPDATE uploads SET state = 'clean', verdict = 'complete'
+    $q$UPDATE quarantine_uploads SET state = 'clean', verdict = 'complete'
         WHERE upload_id = tid(81)$q$, 'MK409');
 SELECT storage_test_expect(
-    $q$UPDATE uploads SET engine = 'rosoom' WHERE upload_id = tid(81)$q$, '42501');
+    $q$UPDATE quarantine_uploads SET engine = 'rosoom' WHERE upload_id = tid(81)$q$, '42501');
 SELECT storage_test_expect(
-    $q$UPDATE uploads SET declared_bytes = 5 WHERE upload_id = tid(81)$q$, '42501');
+    $q$UPDATE quarantine_uploads SET declared_bytes = 5 WHERE upload_id = tid(81)$q$, '42501');
 SELECT storage_test_expect(
     $q$SELECT quarantine_stage(tid(81), 1000, b32(3), b32(4), b32(5))$q$, 'MK409');
-UPDATE uploads SET state = 'receiving' WHERE upload_id = tid(81);
+UPDATE quarantine_uploads SET state = 'receiving' WHERE upload_id = tid(81);
 -- The received length must equal the declared length.
 SELECT storage_test_expect(
     $q$SELECT quarantine_stage(tid(81), 999, b32(3), b32(4), b32(5))$q$, 'MK422');
 SELECT quarantine_stage(tid(81), 1000, b32(3), b32(4), b32(5));
 DO $$
 BEGIN
-    ASSERT (SELECT state = 'quarantined' AND actual_bytes = 1000 FROM uploads
+    ASSERT (SELECT state = 'quarantined' AND actual_bytes = 1000 FROM quarantine_uploads
              WHERE upload_id = tid(81)), 'quarantined';
     ASSERT (SELECT count(*) = 1 AND bool_and(kind = 'scan' AND payload_ref = tid(81))
-              FROM outbox), 'scan outbox entry';
+              FROM upload_outbox), 'scan upload_outbox entry';
 END
 $$;
 -- A quarantined upload cannot be marked clean without a scan.
 SELECT storage_test_expect(
-    $q$UPDATE uploads SET state = 'clean', verdict = 'complete'
+    $q$UPDATE quarantine_uploads SET state = 'clean', verdict = 'complete'
         WHERE upload_id = tid(81)$q$, 'MK409');
 
 -- 6. Leases: one live lease per upload, two live jobs per tenant.
@@ -228,14 +228,14 @@ BEGIN
     ASSERT test_reserve(tid(41), 83, 7, 1) = tid(83), 'third upload';
 END
 $$;
-UPDATE uploads SET state = 'receiving' WHERE upload_id IN (tid(82), tid(83));
+UPDATE quarantine_uploads SET state = 'receiving' WHERE upload_id IN (tid(82), tid(83));
 SELECT quarantine_stage(tid(82), 1000, b32(13), b32(14), b32(15));
 SELECT quarantine_stage(tid(83), 1000, b32(16), b32(17), b32(18));
 DO $$
 BEGIN
     ASSERT quarantine_lease(tid(81), 1, tid(101), now(), now() + interval '60 seconds') = 1,
         'first lease';
-    ASSERT (SELECT state = 'scanning' AND attempts = 1 FROM uploads
+    ASSERT (SELECT state = 'scanning' AND attempts = 1 FROM quarantine_uploads
              WHERE upload_id = tid(81)), 'scanning';
     ASSERT quarantine_lease(tid(82), 1, tid(102), now(), now() + interval '60 seconds') = 1,
         'second lease';
@@ -256,8 +256,8 @@ SELECT storage_test_expect(
                                job_id, lease_until)
        VALUES (tid(1), tid(20), tid(89), 1, 1, tid(109), now())$q$, '23503');
 
--- 7. Publication: pointer, state, derivative outbox and audit record in one step.
-UPDATE uploads SET state = 'clean', verdict = 'complete'
+-- 7. Publication: pointer, state, derivative upload_outbox and audit record in one step.
+UPDATE quarantine_uploads SET state = 'clean', verdict = 'complete'
  WHERE upload_id IN (tid(81), tid(82));
 INSERT INTO write_reservations (tenant_id, workspace_id, object_id, version, purpose, dek_id,
                                 salt, chunk_count, total_len)
@@ -276,11 +276,11 @@ BEGIN
     ASSERT (SELECT count(*) = 0 FROM object_versions), 'no version yet';
     ASSERT quarantine_publish(tid(81), tid(101), 'me-ksa', 1800000000000, 1::smallint,
                tid(31), b32(51), b32(61), b32(71), 1) = 1, 'published';
-    ASSERT (SELECT state = 'published' AND final_ref = b32(61) FROM uploads
+    ASSERT (SELECT state = 'published' AND final_ref = b32(61) FROM quarantine_uploads
              WHERE upload_id = tid(81)), 'upload published';
     ASSERT (SELECT head_version = 1 FROM objects WHERE object_id = tid(41)), 'head moved';
-    ASSERT (SELECT count(*) = 1 FROM outbox WHERE kind = 'derive' AND payload_ref = tid(81)),
-        'derivative outbox entry';
+    ASSERT (SELECT count(*) = 1 FROM upload_outbox WHERE kind = 'derive' AND payload_ref = tid(81)),
+        'derivative upload_outbox entry';
 END
 $$;
 -- Exactly one publication: the racing upload of the same version loses on the head.
@@ -292,10 +292,10 @@ SELECT storage_test_expect(
            tid(31), b32(51), b32(61), b32(71), 1)$q$, 'MK409');
 -- A finished upload never changes.
 SELECT storage_test_expect(
-    $q$UPDATE uploads SET state = 'rejected' WHERE upload_id = tid(81)$q$, 'MK409');
+    $q$UPDATE quarantine_uploads SET state = 'rejected' WHERE upload_id = tid(81)$q$, 'MK409');
 SELECT storage_test_expect(
-    $q$UPDATE uploads SET reason = 'changed' WHERE upload_id = tid(81)$q$, 'MK409');
-UPDATE uploads SET state = 'rejected', reason = 'stale_head' WHERE upload_id = tid(82);
+    $q$UPDATE quarantine_uploads SET reason = 'changed' WHERE upload_id = tid(81)$q$, 'MK409');
+UPDATE quarantine_uploads SET state = 'rejected', reason = 'stale_head' WHERE upload_id = tid(82);
 UPDATE parse_jobs SET released_at = now() WHERE job_id = tid(102);
 -- A stranded lease expires on its own and the upload can be leased again.
 DO $$
@@ -309,7 +309,7 @@ BEGIN
 END
 $$;
 
--- 8. At most 32 unfinished uploads per tenant.
+-- 8. At most 32 unfinished quarantine_uploads per tenant.
 DO $$
 DECLARE
     i integer;
@@ -318,7 +318,7 @@ BEGIN
     FOR i IN 1..31 LOOP
         PERFORM test_reserve(tid(41), 200 + i, 100 + i, 2);
     END LOOP;
-    ASSERT (SELECT count(*) FROM uploads
+    ASSERT (SELECT count(*) FROM quarantine_uploads
              WHERE state NOT IN ('published', 'rejected', 'expired')) = 32, 'queue is full';
 END
 $$;
@@ -384,9 +384,9 @@ SELECT storage_test_expect($q$SELECT count(*) FROM rate_buckets$q$, '42501');
 SELECT storage_test_scope(tid(2), tid(12));
 DO $$
 BEGIN
-    ASSERT (SELECT count(*) FROM uploads) = 0, 'foreign uploads';
+    ASSERT (SELECT count(*) FROM quarantine_uploads) = 0, 'foreign quarantine_uploads';
     ASSERT (SELECT count(*) FROM parse_jobs) = 0, 'foreign jobs';
-    ASSERT (SELECT count(*) FROM outbox) = 0, 'foreign outbox';
+    ASSERT (SELECT count(*) FROM upload_outbox) = 0, 'foreign upload_outbox';
     ASSERT (SELECT count(*) FROM upload_keys) = 0, 'foreign keys';
 END
 $$;
@@ -505,7 +505,7 @@ BEGIN
     ASSERT (SELECT count(*) FROM audit_entries) = 0, 'not another tenant';
 END
 $$;
-SELECT storage_test_expect($q$SELECT count(*) FROM uploads$q$, '42501');
+SELECT storage_test_expect($q$SELECT count(*) FROM quarantine_uploads$q$, '42501');
 RESET ROLE;
 
 ROLLBACK;

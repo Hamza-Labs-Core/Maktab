@@ -13,7 +13,7 @@ use super::telemetry::{self, UploadTrace};
 use crate::audit::{AuditChain, AuditError};
 use crate::authz::policy::{AuthzError, QuarantineTicket, RequestScope};
 use crate::clock::Clock;
-use crate::drive::{DriveError, DriveService, MAX_IDEMPOTENCY_KEY_BYTES};
+use crate::drive::version_api::{DriveError, DriveService, MAX_IDEMPOTENCY_KEY_BYTES};
 use crate::middleware::limits::{Limiter, QuotaError};
 use crate::storage::store::{BlobName, EnvelopePointer, TxScope};
 use crate::worker::budgets::accepts_signature;
@@ -53,7 +53,7 @@ pub struct Lease {
     pub until: UnixTime,
 }
 
-/// `uploads` row.
+/// `quarantine_uploads` row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UploadRow {
     pub upload_id: UploadId,
@@ -82,7 +82,7 @@ pub enum OutboxKind {
     Derive,
 }
 
-/// `outbox` row: opaque pointers only.
+/// `upload_outbox` row: opaque pointers only.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutboxEntry {
     pub tenant: TenantId,
@@ -130,7 +130,7 @@ pub enum Reserved {
     Replayed(UploadRow),
 }
 
-/// Regional upload tables (`uploads`, `parse_jobs`, `outbox`) with forced tenant scope.
+/// Regional upload tables (`quarantine_uploads`, `parse_jobs`, `upload_outbox`) with forced tenant scope.
 pub trait UploadStore: Send + Sync {
     /// The reservation a key already made, if any.
     fn find_key(
@@ -477,7 +477,7 @@ pub struct UploadError {
 impl UploadError {
     pub const fn new(code: UploadErrorCode) -> Self {
         let retry_after_secs = match code {
-            UploadErrorCode::Unavailable => Some(crate::drive::RETRY_AFTER_SECS),
+            UploadErrorCode::Unavailable => Some(crate::drive::version_api::RETRY_AFTER_SECS),
             _ => None,
         };
         Self {

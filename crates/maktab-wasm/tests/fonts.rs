@@ -1,0 +1,521 @@
+//! Font pack verification inside the worker: digests, bounded decompression, schema,
+//! face validation, atomic registration, substitution and the residency guardrails.
+
+mod support;
+
+use maktab_protocol::web::frame::{Command, Op, Reply, Request, TextEdit, Viewport};
+use maktab_protocol::web::pack::{
+    build_container, is_allowlisted_pack_path, parse_container, parse_sha256, FaceFamily,
+    FaceSource, PackId, PackRef, MAX_PACK_COMPRESSED_BYTES, MAX_PACK_FACES, MAX_PACK_RAW_BYTES,
+};
+use maktab_protocol::web::patch::PatchStatus;
+use maktab_protocol::web::{WebEngine, WebErrorCode};
+use maktab_wasm::fonts::{decompress_bounded, sha256, FontStore};
+use support::{
+    arabic_font, base_pack, brotli, face, latin_font, pack, seal, symbols_pack, Harness,
+};
+
+fn insert(id: u8, text: &str) -> Request {
+    Request::Apply(Op {
+        id: [id; 16],
+        command: Command::Text(TextEdit {
+            block: 0,
+            start: 0,
+            end: 0,
+            text: text.into(),
+        }),
+    })
+}
+
+/// The right edge of the page, where a right-to-left line starts.
+fn view() -> Request {
+    Request::Paint(Viewport {
+        x: 752,
+        y: 0,
+        w: 64,
+        h: 48,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    })
+}
+
+#[test]
+fn base_pack_installs_both_faces_atomically() {
+    let mut fonts = FontStore::new();
+    assert_eq!(fonts.epoch(), 0);
+    assert!(!fonts.has(PackId::Base));
+    assert!(fonts.glyph('A').is_none());
+
+    let base = base_pack();
+    let installed = fonts.install(&base.key, &base.compressed).unwrap();
+    assert!(installed.fresh);
+    assert_eq!(installed.id, PackId::Base);
+    assert_eq!(fonts.epoch(), 1);
+    assert_eq!(fonts.faces().count(), 2);
+
+    let latin = fonts.glyph('A').unwrap();
+    assert_eq!(latin.family, FaceFamily::Carlito);
+    assert_eq!(
+        (latin.id, latin.advance, latin.units_per_em),
+        (34, 500, 1000)
+    );
+    let arabic = fonts.glyph('ع').unwrap();
+    assert_eq!(arabic.family, FaceFamily::NotoNaskhArabic);
+    assert_eq!((arabic.id, arabic.advance), (0x3A, 600));
+    assert!(fonts.glyph('☀').is_none());
+
+    // Installing the identical pinned pack again changes nothing.
+    assert!(!fonts.install(&base.key, &base.compressed).unwrap().fresh);
+    assert_eq!(fonts.epoch(), 1);
+    assert_eq!(fonts.faces().count(), 2);
+}
+
+#[test]
+fn corrupt_hashes_and_altered_bytes_fail_closed() {
+    let base = base_pack();
+
+    let mut flipped = base.compressed.clone();
+    flipped[base.compressed.len() / 2] ^= 0x01;
+    let mut wrong_raw = base.key;
+    wrong_raw.raw_sha256[0] ^= 1;
+    let mut wrong_len = base.key;
+    wrong_len.br_len += 1;
+    for (key, bytes) in [
+        (base.key, flipped.as_slice()),
+        (wrong_raw, base.compressed.as_slice()),
+        (wrong_len, base.compressed.as_slice()),
+        (base.key, &base.compressed[..base.compressed.len() - 1]),
+        (base.key, &[][..]),
+    ] {
+        let mut fonts = FontStore::new();
+        assert_eq!(
+            fonts.install(&key, bytes),
+            Err(WebErrorCode::CorruptPack),
+            "pack was accepted"
+        );
+        assert_eq!(fonts.epoch(), 0);
+        assert_eq!(fonts.faces().count(), 0);
+    }
+
+    // A valid Brotli stream of the wrong bytes with a matching compressed digest.
+    let mut other = base.raw.clone();
+    *other.last_mut().unwrap() ^= 0xFF;
+    let compressed = brotli(&other);
+    let key = PackRef {
+        br_len: compressed.len() as u32,
+        br_sha256: sha256(&compressed),
+        ..base.key
+    };
+    assert_eq!(
+        FontStore::new().install(&key, &compressed),
+        Err(WebErrorCode::CorruptPack)
+    );
+}
+
+#[test]
+fn decompression_is_bounded_before_and_while_it_runs() {
+    // Just over 16 MiB of zeros compresses to a few bytes.
+    let bomb = support::brotli_at(&vec![0u8; (16 << 20) + 4096], 1);
+    assert!(bomb.len() < 64 * 1024);
+    assert_eq!(decompress_bounded(&bomb, 1024), Err(WebErrorCode::Limit));
+    assert_eq!(
+        decompress_bounded(&bomb, MAX_PACK_RAW_BYTES as usize),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        decompress_bounded(&bomb, MAX_PACK_RAW_BYTES as usize + 1),
+        Err(WebErrorCode::Limit)
+    );
+
+    let small = brotli(b"0123456789");
+    assert_eq!(decompress_bounded(&small, 10).unwrap(), b"0123456789");
+    assert_eq!(decompress_bounded(&small, 9), Err(WebErrorCode::Limit));
+    assert_eq!(
+        decompress_bounded(&small, 11),
+        Err(WebErrorCode::CorruptPack)
+    );
+    assert!(decompress_bounded(b"not brotli at all", 10).is_err());
+
+    // A reference that understates the decoded length is rejected mid-stream, and one
+    // that declares more than the ceiling is rejected before any byte is read.
+    let base = base_pack();
+    let mut understated = base.key;
+    understated.raw_len -= 1;
+    assert_eq!(
+        FontStore::new().install(&understated, &base.compressed),
+        Err(WebErrorCode::Limit)
+    );
+    for (br_len, raw_len) in [
+        (base.key.br_len, MAX_PACK_RAW_BYTES + 1),
+        (MAX_PACK_COMPRESSED_BYTES + 1, base.key.raw_len),
+    ] {
+        let key = PackRef {
+            br_len,
+            raw_len,
+            ..base.key
+        };
+        assert_eq!(key.validate(), Err(WebErrorCode::Limit));
+        assert_eq!(
+            FontStore::new().install(&key, &base.compressed),
+            Err(WebErrorCode::Limit)
+        );
+    }
+    for key in [
+        PackRef {
+            br_len: 0,
+            ..base.key
+        },
+        PackRef {
+            raw_len: 0,
+            ..base.key
+        },
+        PackRef {
+            version: 0,
+            ..base.key
+        },
+    ] {
+        assert_eq!(key.validate(), Err(WebErrorCode::CorruptPack));
+    }
+}
+
+#[test]
+fn stale_schema_and_mislabelled_containers_are_rejected() {
+    let base = base_pack();
+    let stale = PackRef {
+        schema: 2,
+        ..base.key
+    };
+    assert_eq!(stale.validate(), Err(WebErrorCode::BadVersion));
+    assert_eq!(
+        FontStore::new().install(&stale, &base.compressed),
+        Err(WebErrorCode::BadVersion)
+    );
+
+    // A container whose own schema is newer than this worker understands.
+    let mut raw = base.raw.clone();
+    raw[4] = 2;
+    let newer = seal(PackId::Base, 1, raw);
+    assert_eq!(parse_container(&newer.raw), Err(WebErrorCode::BadVersion));
+    assert_eq!(
+        FontStore::new().install(&newer.key, &newer.compressed),
+        Err(WebErrorCode::BadVersion)
+    );
+
+    // The manifest names one pack or version and the bytes are another.
+    let symbols = symbols_pack();
+    let relabelled = PackRef {
+        id: PackId::Emoji,
+        ..symbols.key
+    };
+    assert_eq!(
+        FontStore::new().install(&relabelled, &symbols.compressed),
+        Err(WebErrorCode::CorruptPack)
+    );
+    let reversioned = PackRef {
+        version: 2,
+        ..symbols.key
+    };
+    assert_eq!(
+        FontStore::new().install(&reversioned, &symbols.compressed),
+        Err(WebErrorCode::CorruptPack)
+    );
+}
+
+#[test]
+fn malformed_containers_never_parse() {
+    let base = base_pack();
+    assert_eq!(parse_container(&base.raw).unwrap().faces.len(), 2);
+    for cut in 0..base.raw.len().min(200) {
+        assert!(parse_container(&base.raw[..cut]).is_err());
+    }
+    let mut trailing = base.raw.clone();
+    trailing.push(0);
+    assert_eq!(parse_container(&trailing), Err(WebErrorCode::CorruptPack));
+    let mut magic = base.raw.clone();
+    magic[0] = b'X';
+    assert_eq!(parse_container(&magic), Err(WebErrorCode::CorruptPack));
+    let mut zero_faces = base.raw.clone();
+    zero_faces[11] = 0;
+    assert_eq!(parse_container(&zero_faces), Err(WebErrorCode::Limit));
+    let mut many_faces = base.raw.clone();
+    many_faces[11] = MAX_PACK_FACES as u8 + 1;
+    assert_eq!(parse_container(&many_faces), Err(WebErrorCode::Limit));
+    // The first face record starts at byte 12. Its offset is at 12 + 8.
+    let mut overlap = base.raw.clone();
+    overlap[20] ^= 1;
+    assert_eq!(parse_container(&overlap), Err(WebErrorCode::CorruptPack));
+    let mut family = base.raw.clone();
+    family[12] = 99;
+    assert_eq!(parse_container(&family), Err(WebErrorCode::CorruptPack));
+}
+
+#[test]
+fn a_pack_with_one_bad_face_registers_nothing() {
+    let garbage = vec![0xEE; 4096];
+    let bad_digest = {
+        let latin = latin_font();
+        let arabic = arabic_font();
+        let sources = [
+            FaceSource {
+                family: FaceFamily::Carlito,
+                weight: 400,
+                italic: false,
+                index: 0,
+                sha256: sha256(&latin),
+                data: &latin,
+            },
+            FaceSource {
+                family: FaceFamily::NotoNaskhArabic,
+                weight: 400,
+                italic: false,
+                index: 0,
+                sha256: [0; 32],
+                data: &arabic,
+            },
+        ];
+        seal(PackId::Base, 1, build_container(PackId::Base, 1, &sources))
+    };
+    let packs = [
+        // Valid first face, unparseable second face.
+        pack(
+            PackId::Base,
+            1,
+            &[
+                face(FaceFamily::Carlito, latin_font()),
+                face(FaceFamily::NotoNaskhArabic, garbage),
+            ],
+        ),
+        bad_digest,
+        // Base without an Arabic face, and Base whose "Arabic" face has no Arabic.
+        pack(PackId::Base, 1, &[face(FaceFamily::Carlito, latin_font())]),
+        pack(
+            PackId::Base,
+            1,
+            &[
+                face(FaceFamily::Carlito, latin_font()),
+                face(FaceFamily::NotoNaskhArabic, latin_font()),
+            ],
+        ),
+    ];
+    for built in &packs {
+        let mut fonts = FontStore::new();
+        assert_eq!(
+            fonts.install(&built.key, &built.compressed),
+            Err(WebErrorCode::CorruptPack)
+        );
+        assert_eq!(fonts.epoch(), 0);
+        assert_eq!(fonts.faces().count(), 0);
+        assert!(fonts.glyph('A').is_none());
+    }
+
+    // A different version of an installed pack would swap outlines under live geometry.
+    let mut fonts = FontStore::new();
+    let base = base_pack();
+    fonts.install(&base.key, &base.compressed).unwrap();
+    let next = pack(
+        PackId::Base,
+        2,
+        &[
+            face(FaceFamily::Carlito, latin_font()),
+            face(FaceFamily::NotoNaskhArabic, arabic_font()),
+        ],
+    );
+    assert_eq!(
+        fonts.install(&next.key, &next.compressed),
+        Err(WebErrorCode::Conflict)
+    );
+    assert_eq!(fonts.epoch(), 1);
+}
+
+#[test]
+fn a_missing_base_pack_blocks_layout_and_keeps_input_intact() {
+    let mut worker = Harness::new(WebEngine::Nosos);
+    assert!(matches!(
+        worker.hello(WebEngine::Nosos, false),
+        Reply::Ready(_)
+    ));
+    assert_eq!(
+        worker.send(Request::New { rtl: true }, None),
+        Reply::NeedPack(PackId::Base)
+    );
+    // An optional pack alone does not unblock layout.
+    assert_eq!(
+        worker.install(&symbols_pack()),
+        Reply::Installed(PackId::Symbols)
+    );
+    assert_eq!(
+        worker.send(Request::New { rtl: true }, None),
+        Reply::NeedPack(PackId::Base)
+    );
+    // A rejected pack is reported with a typed code and still leaves Base missing.
+    let base = base_pack();
+    let mut corrupt = base.compressed.clone();
+    corrupt[10] ^= 0x40;
+    assert_eq!(
+        worker.send(Request::Install(base.key), Some(&corrupt)),
+        Reply::Failed {
+            code: WebErrorCode::CorruptPack,
+            retryable: false
+        }
+    );
+    assert_eq!(
+        worker.send(Request::New { rtl: true }, None),
+        Reply::NeedPack(PackId::Base)
+    );
+    assert_eq!(worker.install(&base), Reply::Installed(PackId::Base));
+    assert!(matches!(
+        worker.send(Request::New { rtl: true }, None),
+        Reply::Opened(_)
+    ));
+}
+
+#[test]
+fn a_late_optional_pack_ends_substitution_and_bumps_the_font_epoch() {
+    let mut worker = Harness::ready(WebEngine::Nosos);
+    assert_eq!(worker.dispatcher.fonts().epoch(), 1);
+
+    // Mixed Arabic, Latin and Arabic-Indic digits are all covered by Base.
+    let Reply::Applied { patch, .. } = worker.send(insert(1, "العَرَبِيَّة A12 ٣٤"), None)
+    else {
+        panic!("not applied");
+    };
+    assert_eq!(patch.status, PatchStatus::Complete);
+    assert!(patch.upserts[0].rtl);
+
+    // A symbol has no face until the Symbols pack arrives: substitution is disclosed.
+    let Reply::Applied { patch, .. } = worker.send(insert(2, "☀ "), None) else {
+        panic!("not applied");
+    };
+    assert_eq!(patch.status, PatchStatus::Substituted);
+    let (Reply::Frame(_), before) = worker.try_send(view(), None).unwrap() else {
+        panic!("no frame");
+    };
+    assert_eq!(worker.try_send(Request::Release(1), None), None);
+
+    // The pack arrives while the logical text is unchanged.
+    let logical = worker.fingerprint();
+    assert_eq!(
+        worker.install(&symbols_pack()),
+        Reply::Installed(PackId::Symbols)
+    );
+    assert_eq!(worker.dispatcher.fonts().epoch(), 2);
+    assert_eq!(worker.fingerprint(), logical);
+    assert_eq!(worker.dispatcher.rev(), 2);
+
+    let Reply::Semantics(patch) = worker.send(
+        Request::Describe(maktab_protocol::web::frame::Window { start: 0, len: 8 }),
+        None,
+    ) else {
+        panic!("no semantics");
+    };
+    assert_eq!(patch.status, PatchStatus::Complete);
+    assert_eq!(patch.upserts[0].text, "☀ العَرَبِيَّة A12 ٣٤");
+    // Geometry from the old epoch is obsolete: the relayout differs.
+    let (Reply::Frame(_), after) = worker.try_send(view(), None).unwrap() else {
+        panic!("no frame");
+    };
+    assert_ne!(before, after);
+}
+
+#[test]
+fn only_pinned_content_addressed_pack_paths_are_fetchable() {
+    let key = base_pack().key;
+    let digest = maktab_protocol::web::pack::hex(&key.br_sha256);
+    let good = format!("/assets/pack-base.{}.bin", &digest[..12]);
+    assert!(is_allowlisted_pack_path(&good, &key));
+    assert_eq!(parse_sha256(&digest), Some(key.br_sha256));
+    assert_eq!(key.cache_key(), format!("1/base/1/{digest}"));
+
+    let wrong_digest = "/assets/pack-base.000000000000.bin".to_owned();
+    let wrong_pack = format!("/assets/pack-emoji.{}.bin", &digest[..12]);
+    for path in [
+        wrong_digest.as_str(),
+        wrong_pack.as_str(),
+        &format!("https://evil.example{good}"),
+        &format!("//evil.example{good}"),
+        &format!("{good}?font=Secret%20Family"),
+        &format!("{good}#x"),
+        &format!("/assets/../{}", &good[1..]),
+        &format!("/assets/pack-base.{}.bin", &digest[..11]),
+        &format!("/assets/pack-base.{}.bin", &digest[..13]),
+        &format!("/assets/pack-base.{}.woff2", &digest[..12]),
+        "/assets/pack-base.bin",
+        "",
+    ] {
+        assert!(!is_allowlisted_pack_path(path, &key), "{path}");
+    }
+    for bad in [
+        "",
+        "abc",
+        &digest[..63],
+        &digest.to_uppercase(),
+        &format!("{digest}0"),
+    ] {
+        assert_eq!(parse_sha256(bad), None);
+    }
+    for id in PackId::ALL {
+        assert_eq!(PackId::parse(id.as_str()), Some(id));
+        assert_eq!(PackId::from_wire(id.wire()), Ok(id));
+    }
+    assert_eq!(PackId::parse("Calibri"), None);
+    assert!(PackId::Base.required());
+    assert!(!PackId::Emoji.required());
+}
+
+/// The worker links no embedded font, system font source, native log writer, thread
+/// pool or shared memory, and no sibling engine.
+#[test]
+fn worker_sources_respect_the_platform_guardrails() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = vec![std::fs::read_to_string(root.join("Cargo.toml")).unwrap()];
+    for dir in ["src", "js"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            sources.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
+        }
+    }
+    let forbidden = [
+        "include_bytes!",
+        "include_str!",
+        ".ttf",
+        ".otf",
+        "fontdb",
+        "load_system_fonts",
+        "tracing-appender",
+        "tracing_appender",
+        "rayon",
+        "std::thread",
+        "std::fs",
+        "std::net",
+        "SharedArrayBuffer",
+        "Atomics",
+        "importScripts",
+        "eval(",
+        "nosos-text",
+        "wathaeq-core",
+        "jadawel-core",
+        "rosoom-core",
+        "slint",
+        "http://",
+        "https://",
+    ];
+    for text in &sources {
+        for needle in forbidden {
+            assert!(!text.contains(needle), "worker source contains {needle}");
+        }
+    }
+
+    // Each entry module imports the shared bootstrap and its own build only.
+    let engines = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"];
+    for engine in engines {
+        let entry = std::fs::read_to_string(root.join("js").join(format!("{engine}.mjs"))).unwrap();
+        assert!(entry.contains(&format!("./maktab-wasm-{engine}.js")));
+        assert!(entry.contains(&format!("./maktab-wasm-{engine}_bg.wasm")));
+        assert_eq!(entry.matches("import ").count(), 2, "{engine}");
+        for sibling in engines.iter().filter(|other| **other != engine) {
+            assert!(
+                !entry.contains(&format!("maktab-wasm-{sibling}")),
+                "{engine} entry loads {sibling}"
+            );
+        }
+    }
+}

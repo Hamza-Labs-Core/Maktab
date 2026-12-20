@@ -1,0 +1,305 @@
+//! Shared fixtures: synthetic fonts, pack builder and a dispatcher harness.
+//! Everything here is synthetic. No real font or document is used by the Rust tests.
+#![allow(dead_code)]
+
+use maktab_protocol::web::frame::{
+    release_tag, Envelope, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
+};
+use maktab_protocol::web::pack::{build_container, FaceFamily, FaceSource, PackId, PackRef};
+use maktab_protocol::web::WebEngine;
+use maktab_wasm::adapter::TestAdapter;
+use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
+use maktab_wasm::fonts::sha256;
+use std::io::Write;
+
+fn be16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn be32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+/// Minimal valid TrueType font mapping `first..=last` to consecutive glyphs with one
+/// fixed advance. It has `cmap`, `head`, `hhea`, `hmtx` and `maxp` only.
+pub fn synthetic_font(first: char, last: char, advance: u16) -> Vec<u8> {
+    let glyphs = (last as u32 - first as u32 + 2) as u16;
+
+    let mut cmap = Vec::new();
+    be16(&mut cmap, 0); // version
+    be16(&mut cmap, 1); // one encoding record
+    be16(&mut cmap, 0); // platform: Unicode
+    be16(&mut cmap, 4); // encoding: full repertoire
+    be32(&mut cmap, 12); // subtable offset
+    be16(&mut cmap, 12); // format 12
+    be16(&mut cmap, 0);
+    be32(&mut cmap, 28); // subtable length
+    be32(&mut cmap, 0); // language
+    be32(&mut cmap, 1); // one group
+    be32(&mut cmap, first as u32);
+    be32(&mut cmap, last as u32);
+    be32(&mut cmap, 1); // first glyph after .notdef
+
+    let mut head = Vec::new();
+    be32(&mut head, 0x0001_0000);
+    be32(&mut head, 0x0001_0000);
+    be32(&mut head, 0);
+    be32(&mut head, 0x5F0F_3CF5);
+    be16(&mut head, 0);
+    be16(&mut head, 1000); // units per em
+    head.extend_from_slice(&[0; 16]); // created, modified
+    for bound in [0i16, -200, 1000, 800] {
+        head.extend_from_slice(&bound.to_be_bytes());
+    }
+    be16(&mut head, 0); // macStyle
+    be16(&mut head, 8); // lowestRecPPEM
+    be16(&mut head, 2); // fontDirectionHint
+    be16(&mut head, 0); // indexToLocFormat
+    be16(&mut head, 0); // glyphDataFormat
+    assert_eq!(head.len(), 54);
+
+    let mut hhea = Vec::new();
+    be32(&mut hhea, 0x0001_0000);
+    hhea.extend_from_slice(&800i16.to_be_bytes());
+    hhea.extend_from_slice(&(-200i16).to_be_bytes());
+    be16(&mut hhea, 0); // lineGap
+    be16(&mut hhea, advance); // advanceWidthMax
+    hhea.extend_from_slice(&[0; 6]); // minLSB, minRSB, xMaxExtent
+    be16(&mut hhea, 1); // caretSlopeRise
+    hhea.extend_from_slice(&[0; 14]); // caretSlopeRun, caretOffset, reserved, format
+    be16(&mut hhea, glyphs); // numberOfHMetrics
+    assert_eq!(hhea.len(), 36);
+
+    let mut hmtx = Vec::new();
+    for _ in 0..glyphs {
+        be16(&mut hmtx, advance);
+        be16(&mut hmtx, 0);
+    }
+
+    let mut maxp = Vec::new();
+    be32(&mut maxp, 0x0000_5000);
+    be16(&mut maxp, glyphs);
+
+    let tables: [(&[u8; 4], Vec<u8>); 5] = [
+        (b"cmap", cmap),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", hmtx),
+        (b"maxp", maxp),
+    ];
+    let mut out = Vec::new();
+    be32(&mut out, 0x0001_0000);
+    be16(&mut out, tables.len() as u16);
+    out.extend_from_slice(&[0; 6]);
+    let mut offset = 12 + tables.len() * 16;
+    for (tag, data) in &tables {
+        out.extend_from_slice(*tag);
+        be32(&mut out, 0);
+        be32(&mut out, offset as u32);
+        be32(&mut out, data.len() as u32);
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+pub fn latin_font() -> Vec<u8> {
+    synthetic_font(' ', '~', 500)
+}
+
+pub fn arabic_font() -> Vec<u8> {
+    synthetic_font('\u{0600}', '\u{06FF}', 600)
+}
+
+pub fn symbols_font() -> Vec<u8> {
+    synthetic_font('\u{2600}', '\u{26FF}', 1000)
+}
+
+pub fn brotli_at(raw: &[u8], quality: u32) -> Vec<u8> {
+    let mut writer = brotli::CompressorWriter::new(Vec::new(), 4096, quality, 22);
+    writer.write_all(raw).unwrap();
+    writer.into_inner()
+}
+
+/// Brotli quality 9, as the staged packs are built.
+pub fn brotli(raw: &[u8]) -> Vec<u8> {
+    brotli_at(raw, 9)
+}
+
+pub struct BuiltPack {
+    pub key: PackRef,
+    pub compressed: Vec<u8>,
+    pub raw: Vec<u8>,
+}
+
+pub struct FaceSpec {
+    pub family: FaceFamily,
+    pub weight: u16,
+    pub italic: bool,
+    pub data: Vec<u8>,
+}
+
+pub fn face(family: FaceFamily, data: Vec<u8>) -> FaceSpec {
+    FaceSpec {
+        family,
+        weight: 400,
+        italic: false,
+        data,
+    }
+}
+
+/// Wrap raw container bytes into a compressed pack with a matching reference.
+pub fn seal(id: PackId, version: u32, raw: Vec<u8>) -> BuiltPack {
+    let compressed = brotli(&raw);
+    BuiltPack {
+        key: PackRef {
+            schema: 1,
+            id,
+            version,
+            br_len: compressed.len() as u32,
+            raw_len: raw.len() as u32,
+            br_sha256: sha256(&compressed),
+            raw_sha256: sha256(&raw),
+        },
+        compressed,
+        raw,
+    }
+}
+
+pub fn pack(id: PackId, version: u32, faces: &[FaceSpec]) -> BuiltPack {
+    let sources: Vec<FaceSource<'_>> = faces
+        .iter()
+        .map(|face| FaceSource {
+            family: face.family,
+            weight: face.weight,
+            italic: face.italic,
+            index: 0,
+            sha256: sha256(&face.data),
+            data: &face.data,
+        })
+        .collect();
+    seal(id, version, build_container(id, version, &sources))
+}
+
+pub fn base_pack() -> BuiltPack {
+    pack(
+        PackId::Base,
+        1,
+        &[
+            face(FaceFamily::Carlito, latin_font()),
+            face(FaceFamily::NotoNaskhArabic, arabic_font()),
+        ],
+    )
+}
+
+pub fn symbols_pack() -> BuiltPack {
+    pack(
+        PackId::Symbols,
+        1,
+        &[face(FaceFamily::NotoSansSymbols2, symbols_font())],
+    )
+}
+
+/// Drives one dispatcher the way the shell does, with correct routing by default.
+pub struct Harness {
+    pub dispatcher: Dispatcher<TestAdapter>,
+    pub session: [u8; 16],
+    pub generation: u32,
+    pub request: u32,
+    pub rev: u32,
+    pub view: u32,
+}
+
+impl Harness {
+    pub fn new(engine: WebEngine) -> Self {
+        Self {
+            dispatcher: Dispatcher::new(engine, release_tag(WEB_RELEASE), TestAdapter::new(engine)),
+            session: [7; 16],
+            generation: 1,
+            request: 0,
+            rev: 0,
+            view: 0,
+        }
+    }
+
+    pub fn envelope(&mut self, body: Request) -> Envelope<Request> {
+        self.request += 1;
+        Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: self.generation,
+            request: self.request,
+            rev: self.rev,
+            view: self.view,
+            body,
+        }
+    }
+
+    pub fn raw(
+        &mut self,
+        header: &[u8],
+        attachment: Option<&[u8]>,
+    ) -> Option<(Envelope<Reply>, Payload)> {
+        let inbound = attachment.map_or(Inbound::None, Inbound::Bytes);
+        let out = self.dispatcher.handle(header, inbound)?;
+        let reply = Envelope::<Reply>::decode(&out.header).expect("replies always decode");
+        if let Reply::Applied { next, .. } = &reply.body {
+            self.rev = *next;
+        }
+        Some((reply, out.payload))
+    }
+
+    pub fn try_send(
+        &mut self,
+        body: Request,
+        attachment: Option<&[u8]>,
+    ) -> Option<(Reply, Payload)> {
+        let header = self.envelope(body).encode().unwrap();
+        self.raw(&header, attachment)
+            .map(|(envelope, payload)| (envelope.body, payload))
+    }
+
+    pub fn send(&mut self, body: Request, attachment: Option<&[u8]>) -> Reply {
+        self.try_send(body, attachment).expect("a reply").0
+    }
+
+    pub fn hello(&mut self, engine: WebEngine, bitmap: bool) -> Reply {
+        self.send(
+            Request::Hello {
+                engine,
+                release: release_tag(WEB_RELEASE),
+                bitmap,
+            },
+            None,
+        )
+    }
+
+    pub fn install(&mut self, pack: &BuiltPack) -> Reply {
+        self.send(Request::Install(pack.key), Some(&pack.compressed))
+    }
+
+    /// Handshake, install the Base pack and create a blank document.
+    pub fn ready(engine: WebEngine) -> Self {
+        let mut harness = Self::new(engine);
+        assert!(matches!(harness.hello(engine, false), Reply::Ready(_)));
+        assert_eq!(
+            harness.install(&base_pack()),
+            Reply::Installed(PackId::Base)
+        );
+        assert!(matches!(
+            harness.send(Request::New { rtl: true }, None),
+            Reply::Opened(_)
+        ));
+        harness
+    }
+
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.dispatcher
+            .document()
+            .fingerprint()
+            .expect("an open document")
+    }
+}

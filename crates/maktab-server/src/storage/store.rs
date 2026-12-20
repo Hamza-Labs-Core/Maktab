@@ -72,7 +72,7 @@ impl core::fmt::Debug for BlobName {
     }
 }
 
-/// `workspaces` row.
+/// `storage_workspaces` row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkspaceRow {
     pub tenant_id: TenantId,
@@ -166,7 +166,7 @@ pub trait StorageStore: Send + Sync {
         workspace: WorkspaceId,
     ) -> Result<Option<WorkspaceRow>, StoreError>;
     fn insert_workspace(&self, tx: &TxScope, row: WorkspaceRow) -> Result<(), StoreError>;
-    /// `UPDATE workspaces SET acl_generation = acl_generation + 1 ... RETURNING`.
+    /// `UPDATE storage_workspaces SET acl_generation = acl_generation + 1 ... RETURNING`.
     fn bump_acl_generation(&self, tx: &TxScope, workspace: WorkspaceId) -> Result<u64, StoreError>;
 
     fn membership(&self, tx: &TxScope, actor: ActorId) -> Result<Option<Membership>, StoreError>;
@@ -178,7 +178,7 @@ pub trait StorageStore: Send + Sync {
         workspace: WorkspaceId,
         object: ObjectId,
     ) -> Result<Option<ObjectRow>, StoreError>;
-    /// `item_ancestors` for `object`, nearest first.
+    /// `object_ancestors` for `object`, nearest first.
     fn ancestors(
         &self,
         tx: &TxScope,

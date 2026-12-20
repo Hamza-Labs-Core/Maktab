@@ -17,12 +17,29 @@ export interface AssetEntry {
   readonly sha256?: string;
 }
 
+/** One pinned public font pack. The gateway serves it like any other listed asset. */
+export interface PackEntry {
+  readonly id: string;
+  readonly schema: number;
+  readonly version: number;
+  readonly path: string;
+  readonly brLen: number;
+  readonly rawLen: number;
+  readonly brSha256: string;
+  readonly rawSha256: string;
+}
+
 export interface ReleaseManifest {
   readonly schema: number;
   readonly release: string;
   readonly protocolVersion: number;
   readonly host: string;
   readonly assets: Readonly<Record<string, AssetEntry>>;
+  /** Eager cold-launcher assets, in load order. */
+  readonly launcher?: readonly string[];
+  /** Pinned entry module of each lazily started engine worker. */
+  readonly workers?: Readonly<Record<string, string>>;
+  readonly packs?: readonly PackEntry[];
 }
 
 export interface AssetsBinding {

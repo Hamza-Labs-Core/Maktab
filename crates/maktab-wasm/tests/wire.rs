@@ -1,0 +1,826 @@
+//! Wire contract of the browser-local worker protocol: golden vectors, canonical
+//! round trips, a deterministic fuzzer and "malformed input cannot mutate state".
+
+mod support;
+
+use maktab_protocol::web::frame::{
+    check_attachment, release_tag, Attachment, Caps, Command, Envelope, EnvelopeHead, FrameMeta,
+    Meta, Op, PdfEdit, PixelMode, Point, Reply, Request, SceneEdit, SheetEdit, TextEdit, Viewport,
+    Window, ENVELOPE_LEN, MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+};
+use maktab_protocol::web::pack::{PackId, PackRef};
+use maktab_protocol::web::patch::{
+    Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
+    MAX_PATCH_NODES,
+};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use maktab_wasm::dispatch::Payload;
+use support::{base_pack, Harness};
+
+fn envelope<T>(body: T) -> Envelope<T> {
+    Envelope {
+        v: PROTOCOL_VERSION,
+        session: [0x11; 16],
+        generation: 2,
+        request: 3,
+        rev: 4,
+        view: 5,
+        body,
+    }
+}
+
+/// `01 00`, sixteen `11`, then generation 2, request 3, revision 4, view 5.
+fn golden_prefix() -> Vec<u8> {
+    let mut bytes = vec![0x01, 0x00];
+    bytes.extend_from_slice(&[0x11; 16]);
+    for field in [2u8, 3, 4, 5] {
+        bytes.extend_from_slice(&[field, 0, 0, 0]);
+    }
+    assert_eq!(bytes.len(), ENVELOPE_LEN);
+    bytes
+}
+
+fn golden(tail: &[u8]) -> Vec<u8> {
+    let mut bytes = golden_prefix();
+    bytes.extend_from_slice(tail);
+    bytes
+}
+
+fn pack_ref() -> PackRef {
+    PackRef {
+        schema: 1,
+        id: PackId::Base,
+        version: 3,
+        br_len: 400,
+        raw_len: 900,
+        br_sha256: [0xB0; 32],
+        raw_sha256: [0xA0; 32],
+    }
+}
+
+fn patch() -> Patch {
+    Patch {
+        rev: 9,
+        view: 5,
+        fingerprint: [0xF1; 32],
+        upserts: vec![
+            Node {
+                id: u64::MAX,
+                role: Role::Paragraph,
+                rtl: true,
+                text: "العَرَبِيَّة A12 ٣٤".into(),
+            },
+            Node {
+                id: 0,
+                role: Role::Cell,
+                rtl: false,
+                text: String::new(),
+            },
+        ],
+        removed: vec![1, u64::MAX - 1],
+        focus: Some(1 << 53),
+        status: PatchStatus::Substituted,
+    }
+}
+
+fn text_op(id: u8, start: u32, end: u32, text: &str) -> Op {
+    Op {
+        id: [id; 16],
+        command: Command::Text(TextEdit {
+            block: 0,
+            start,
+            end,
+            text: text.into(),
+        }),
+    }
+}
+
+fn every_request() -> Vec<Request> {
+    vec![
+        Request::Hello {
+            engine: WebEngine::Wathaeq,
+            release: release_tag(WEB_RELEASE),
+            bitmap: true,
+        },
+        Request::Install(pack_ref()),
+        Request::Open {
+            format: LocalFormat::PlainText,
+            len: 77,
+        },
+        Request::New { rtl: true },
+        Request::Apply(text_op(0xAA, 1, 2, "ع")),
+        Request::Apply(Op {
+            id: [1; 16],
+            command: Command::Pdf(PdfEdit {
+                page: 4,
+                quarter_turns: 3,
+            }),
+        }),
+        Request::Apply(Op {
+            id: [2; 16],
+            command: Command::Sheet(SheetEdit {
+                sheet: 1,
+                row: u32::MAX,
+                col: 16_383,
+                input: "=SUM(A1:A9)".into(),
+            }),
+        }),
+        Request::Apply(Op {
+            id: [3; 16],
+            command: Command::Scene(SceneEdit {
+                node: 0x0102_0304_0506_0708,
+                dx: -40,
+                dy: i32::MAX,
+            }),
+        }),
+        Request::Paint(Viewport {
+            x: -8,
+            y: 1200,
+            w: 1440,
+            h: 900,
+            scale: 3 << 15,
+            font_epoch: 2,
+        }),
+        Request::Hit(Point { x: -1, y: 44 }),
+        Request::Describe(Window {
+            start: 256,
+            len: 64,
+        }),
+        Request::Export(LocalFormat::Csv),
+        Request::Cancel(41),
+        Request::Release(7),
+        Request::Close,
+    ]
+}
+
+fn every_reply() -> Vec<Reply> {
+    let point = TextPoint {
+        block: 2,
+        byte: 19,
+        affinity: Affinity::Upstream,
+    };
+    vec![
+        Reply::Ready(Caps {
+            engine: WebEngine::Shara2e7,
+            release: release_tag(WEB_RELEASE),
+            pixel: PixelMode::Bitmap,
+            frame_credits: 2,
+            max_surface_px: 4 << 20,
+        }),
+        Reply::Installed(PackId::Emoji),
+        Reply::Opened(Meta {
+            format: LocalFormat::Docx,
+            blocks: 12,
+            editable: true,
+            rtl: true,
+            fingerprint: [0x5A; 32],
+        }),
+        Reply::NeedPack(PackId::Base),
+        Reply::Applied {
+            id: [0xAA; 16],
+            next: 10,
+            patch: patch(),
+        },
+        Reply::Frame(FrameMeta {
+            lease: 8,
+            x: -3,
+            y: 600,
+            w: 640,
+            h: 480,
+            stride: 2560,
+            partial: true,
+            mode: PixelMode::StraightRgba8,
+        }),
+        Reply::Selection(Selection {
+            anchor: point,
+            focus: TextPoint {
+                affinity: Affinity::Downstream,
+                ..point
+            },
+        }),
+        Reply::Semantics(patch()),
+        Reply::Bytes { len: 123_456 },
+        Reply::Failed {
+            code: WebErrorCode::Conflict,
+            retryable: true,
+        },
+        Reply::Closed,
+    ]
+}
+
+#[test]
+fn golden_wire_vectors_are_stable() {
+    assert_eq!(envelope(Request::Close).encode().unwrap(), golden(&[0x0C]));
+    assert_eq!(
+        envelope(Request::Release(7)).encode().unwrap(),
+        golden(&[0x0B, 7, 0, 0, 0])
+    );
+    assert_eq!(
+        envelope(Request::Cancel(0x0102_0304)).encode().unwrap(),
+        golden(&[0x0A, 4, 3, 2, 1])
+    );
+    assert_eq!(
+        envelope(Request::New { rtl: true }).encode().unwrap(),
+        golden(&[0x04, 1])
+    );
+
+    let mut hello = vec![0x01, 0x02];
+    hello.extend_from_slice(b"0.2.0-s01-02");
+    hello.extend_from_slice(&[0; 20]);
+    hello.push(1);
+    assert_eq!(
+        envelope(Request::Hello {
+            engine: WebEngine::Wathaeq,
+            release: release_tag(WEB_RELEASE),
+            bitmap: true,
+        })
+        .encode()
+        .unwrap(),
+        golden(&hello)
+    );
+
+    // Text edit: id, family tag 1, block 0, start 1, end 2, then the UTF-8 of "ع".
+    let mut apply = vec![0x05];
+    apply.extend_from_slice(&[0xAA; 16]);
+    apply.push(1);
+    apply.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0xD8, 0xB9]);
+    assert_eq!(
+        envelope(Request::Apply(text_op(0xAA, 1, 2, "ع")))
+            .encode()
+            .unwrap(),
+        golden(&apply)
+    );
+
+    // A 64-bit node identifier keeps all eight bytes, little endian.
+    let mut scene = vec![0x05];
+    scene.extend_from_slice(&[3; 16]);
+    scene.push(4);
+    scene.extend_from_slice(&[8, 7, 6, 5, 4, 3, 2, 1]);
+    scene.extend_from_slice(&(-40i32).to_le_bytes());
+    scene.extend_from_slice(&i32::MAX.to_le_bytes());
+    assert_eq!(
+        envelope(every_request().remove(7)).encode().unwrap(),
+        golden(&scene)
+    );
+
+    assert_eq!(
+        envelope(Reply::Failed {
+            code: WebErrorCode::Conflict,
+            retryable: true,
+        })
+        .encode()
+        .unwrap(),
+        golden(&[0x0A, 8, 1])
+    );
+    assert_eq!(envelope(Reply::Closed).encode().unwrap(), golden(&[0x0B]));
+    assert_eq!(
+        envelope(Reply::NeedPack(PackId::Base)).encode().unwrap(),
+        golden(&[0x04, 1])
+    );
+    assert_eq!(
+        envelope(Reply::Bytes { len: 0x0001_E240 })
+            .encode()
+            .unwrap(),
+        golden(&[0x09, 0x40, 0xE2, 0x01, 0x00])
+    );
+}
+
+#[test]
+fn every_request_and_reply_round_trips_canonically() {
+    for request in every_request() {
+        let sent = envelope(request);
+        let bytes = sent.encode().unwrap();
+        assert!(bytes.len() <= MAX_HEADER_BYTES);
+        let received = Envelope::<Request>::decode(&bytes).unwrap();
+        assert_eq!(received, sent);
+        assert_eq!(received.encode().unwrap(), bytes);
+        assert_eq!(EnvelopeHead::peek(&bytes), Some(sent.head()));
+    }
+    for reply in every_reply() {
+        let sent = envelope(reply);
+        let bytes = sent.encode().unwrap();
+        let received = Envelope::<Reply>::decode(&bytes).unwrap();
+        assert_eq!(received, sent);
+        assert_eq!(received.encode().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn every_truncation_and_any_trailing_byte_is_rejected() {
+    for request in every_request() {
+        let bytes = envelope(request).encode().unwrap();
+        for cut in 0..bytes.len() {
+            assert!(
+                Envelope::<Request>::decode(&bytes[..cut]).is_err(),
+                "prefix of {cut} bytes decoded"
+            );
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert_eq!(
+            Envelope::<Request>::decode(&longer),
+            Err(WebErrorCode::BadFrame)
+        );
+    }
+    for reply in every_reply() {
+        let bytes = envelope(reply).encode().unwrap();
+        for cut in 0..bytes.len() {
+            assert!(Envelope::<Reply>::decode(&bytes[..cut]).is_err());
+        }
+        let mut longer = bytes;
+        longer.push(0);
+        assert!(Envelope::<Reply>::decode(&longer).is_err());
+    }
+}
+
+#[test]
+fn invalid_versions_tags_enums_and_lengths_are_rejected() {
+    let close = envelope(Request::Close).encode().unwrap();
+
+    let mut stale = close.clone();
+    stale[0] = 2;
+    assert_eq!(
+        Envelope::<Request>::decode(&stale),
+        Err(WebErrorCode::BadVersion)
+    );
+
+    for tag in [0u8, 13, 0x7F, 0xFF] {
+        let mut unknown = close.clone();
+        unknown[ENVELOPE_LEN] = tag;
+        assert!(Envelope::<Request>::decode(&unknown).is_err());
+        assert!(Envelope::<Reply>::decode(&unknown).is_err());
+    }
+
+    // Booleans are exactly 0 or 1, so one message has one encoding.
+    let mut odd_bool = envelope(Request::New { rtl: true }).encode().unwrap();
+    *odd_bool.last_mut().unwrap() = 2;
+    assert_eq!(
+        Envelope::<Request>::decode(&odd_bool),
+        Err(WebErrorCode::BadFrame)
+    );
+
+    // Unknown engine, format, pack, pixel mode and error code.
+    let mut engine = envelope(every_request().remove(0)).encode().unwrap();
+    engine[ENVELOPE_LEN + 1] = 6;
+    assert!(Envelope::<Request>::decode(&engine).is_err());
+    let mut format = envelope(Request::Export(LocalFormat::Csv))
+        .encode()
+        .unwrap();
+    format[ENVELOPE_LEN + 1] = 12;
+    assert!(Envelope::<Request>::decode(&format).is_err());
+    let mut pack = envelope(Reply::NeedPack(PackId::Base)).encode().unwrap();
+    pack[ENVELOPE_LEN + 1] = 7;
+    assert!(Envelope::<Reply>::decode(&pack).is_err());
+    let mut code = golden(&[0x0A, 13, 0]);
+    assert!(Envelope::<Reply>::decode(&code).is_err());
+    code[ENVELOPE_LEN + 1] = 0;
+    assert!(Envelope::<Reply>::decode(&code).is_err());
+
+    // A declared text length beyond the buffer, and one beyond the inline limit.
+    let mut apply = envelope(Request::Apply(text_op(1, 0, 0, "abc")))
+        .encode()
+        .unwrap();
+    let len_at = apply.len() - 3 - 4;
+    apply[len_at..len_at + 4].copy_from_slice(&4u32.to_le_bytes());
+    assert_eq!(
+        Envelope::<Request>::decode(&apply),
+        Err(WebErrorCode::BadFrame)
+    );
+    apply[len_at..len_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        Envelope::<Request>::decode(&apply),
+        Err(WebErrorCode::Limit)
+    );
+
+    // Invalid UTF-8, a reversed range and more than three quarter turns.
+    let mut bad_text = envelope(Request::Apply(text_op(1, 0, 0, "ab")))
+        .encode()
+        .unwrap();
+    let last = bad_text.len() - 1;
+    bad_text[last] = 0xFF;
+    assert_eq!(
+        Envelope::<Request>::decode(&bad_text),
+        Err(WebErrorCode::BadFrame)
+    );
+    let mut reversed = golden(&[0x05]);
+    reversed.extend_from_slice(&[9; 16]);
+    reversed.push(1);
+    reversed.extend_from_slice(&[0, 0, 0, 0, 5, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        Envelope::<Request>::decode(&reversed),
+        Err(WebErrorCode::BadFrame)
+    );
+    let mut turns = golden(&[0x05]);
+    turns.extend_from_slice(&[9; 16]);
+    turns.extend_from_slice(&[2, 0, 0, 0, 0, 4]);
+    assert_eq!(
+        Envelope::<Request>::decode(&turns),
+        Err(WebErrorCode::BadFrame)
+    );
+}
+
+#[test]
+fn headers_above_the_control_cap_never_encode_or_decode() {
+    let oversized = text_op(1, 0, 0, &"x".repeat(MAX_HEADER_BYTES));
+    assert_eq!(
+        envelope(Request::Apply(oversized)).encode(),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        Envelope::<Request>::decode(&vec![0u8; MAX_HEADER_BYTES + 1]),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(EnvelopeHead::peek(&vec![1u8; MAX_HEADER_BYTES + 1]), None);
+
+    let mut many = patch();
+    many.upserts = vec![many.upserts[0].clone(); MAX_PATCH_NODES + 1];
+    assert!(!many.within_bounds());
+    let mut long = patch();
+    long.upserts[0].text = "ن".repeat(MAX_NODE_TEXT_BYTES);
+    assert!(!long.within_bounds());
+    assert!(patch().within_bounds());
+}
+
+#[test]
+fn dimensions_are_checked_before_any_surface_exists() {
+    let view = |w, h, scale| {
+        envelope(Request::Paint(Viewport {
+            x: 0,
+            y: 0,
+            w,
+            h,
+            scale,
+            font_epoch: 0,
+        }))
+        .encode()
+        .unwrap()
+    };
+    assert_eq!(
+        Envelope::<Request>::decode(&view(0, 10, 1)),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        Envelope::<Request>::decode(&view(10, 0, 1)),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        Envelope::<Request>::decode(&view(65_536, 65_536, 1)),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        Envelope::<Request>::decode(&view(40_000, 40_000, 1)),
+        Err(WebErrorCode::Limit)
+    );
+    assert_eq!(
+        Envelope::<Request>::decode(&view(10, 10, 0)),
+        Err(WebErrorCode::BadFrame)
+    );
+    assert!(Envelope::<Request>::decode(&view(1, 1, 1)).is_ok());
+
+    // A frame whose stride disagrees with its width would overrun the attachment.
+    let frame = |w, h, stride| {
+        envelope(Reply::Frame(FrameMeta {
+            lease: 1,
+            x: 0,
+            y: 0,
+            w,
+            h,
+            stride,
+            partial: false,
+            mode: PixelMode::StraightRgba8,
+        }))
+        .encode()
+        .unwrap()
+    };
+    assert!(Envelope::<Reply>::decode(&frame(8, 2, 32)).is_ok());
+    assert_eq!(
+        Envelope::<Reply>::decode(&frame(8, 2, 36)),
+        Err(WebErrorCode::BadFrame)
+    );
+    assert_eq!(
+        Envelope::<Reply>::decode(&frame(0, 2, 0)),
+        Err(WebErrorCode::Limit)
+    );
+}
+
+#[test]
+fn attachments_are_typed_and_sized_per_message() {
+    assert_eq!(
+        Request::Install(pack_ref()).expected_attachment(),
+        Attachment::Bytes(400)
+    );
+    assert_eq!(
+        Request::Open {
+            format: LocalFormat::Pdf,
+            len: 9
+        }
+        .expected_attachment(),
+        Attachment::Bytes(9)
+    );
+    for request in every_request() {
+        if !matches!(request, Request::Install(_) | Request::Open { .. }) {
+            assert_eq!(request.expected_attachment(), Attachment::None);
+        }
+    }
+    let frame = |mode| {
+        Reply::Frame(FrameMeta {
+            lease: 1,
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 2,
+            stride: 32,
+            partial: false,
+            mode,
+        })
+    };
+    assert_eq!(
+        frame(PixelMode::Bitmap).expected_attachment(),
+        Attachment::Bitmap
+    );
+    assert_eq!(
+        frame(PixelMode::StraightRgba8).expected_attachment(),
+        Attachment::Bytes(64)
+    );
+    assert_eq!(
+        Reply::Bytes { len: 5 }.expected_attachment(),
+        Attachment::Bytes(5)
+    );
+    assert!(check_attachment(Attachment::Bytes(5), Attachment::Bytes(5)).is_ok());
+    for (expected, actual) in [
+        (Attachment::Bytes(5), Attachment::Bytes(4)),
+        (Attachment::Bytes(5), Attachment::None),
+        (Attachment::None, Attachment::Bytes(0)),
+        (Attachment::Bitmap, Attachment::Bytes(64)),
+        (Attachment::None, Attachment::Bitmap),
+    ] {
+        assert_eq!(
+            check_attachment(expected, actual),
+            Err(WebErrorCode::BadFrame)
+        );
+    }
+}
+
+/// xorshift64*: deterministic, so a failure reproduces from the seed alone.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+#[test]
+fn fuzzed_headers_never_panic_and_only_decode_canonically() {
+    let mut rng = Rng(0x5EED_0102_0304_0506);
+    let requests: Vec<Vec<u8>> = every_request()
+        .into_iter()
+        .map(|r| envelope(r).encode().unwrap())
+        .collect();
+    let replies: Vec<Vec<u8>> = every_reply()
+        .into_iter()
+        .map(|r| envelope(r).encode().unwrap())
+        .collect();
+    for round in 0..40_000 {
+        let pool = if round % 2 == 0 { &requests } else { &replies };
+        let mut bytes = pool[rng.below(pool.len())].clone();
+        for _ in 0..1 + rng.below(4) {
+            match rng.below(4) {
+                0 => {
+                    let at = rng.below(bytes.len());
+                    bytes[at] = rng.next() as u8;
+                }
+                1 => bytes.truncate(rng.below(bytes.len() + 1)),
+                2 => bytes.push(rng.next() as u8),
+                _ => {
+                    let at = rng.below(bytes.len());
+                    bytes[at] ^= 1 << rng.below(8);
+                }
+            }
+            if bytes.is_empty() {
+                bytes.push(0);
+            }
+        }
+        if let Ok(decoded) = Envelope::<Request>::decode(&bytes) {
+            assert_eq!(decoded.encode().unwrap(), bytes);
+        }
+        if let Ok(decoded) = Envelope::<Reply>::decode(&bytes) {
+            assert_eq!(decoded.encode().unwrap(), bytes);
+        }
+        let _ = EnvelopeHead::peek(&bytes);
+    }
+}
+
+fn failed(reply: &Reply) -> (WebErrorCode, bool) {
+    match reply {
+        Reply::Failed { code, retryable } => (*code, *retryable),
+        other => panic!("expected a failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn nothing_is_accepted_before_a_valid_handshake() {
+    let mut worker = Harness::new(WebEngine::Nosos);
+    for request in [
+        Request::New { rtl: false },
+        Request::Close,
+        Request::Paint(Viewport {
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 4,
+            scale: 1,
+            font_epoch: 0,
+        }),
+    ] {
+        assert_eq!(
+            failed(&worker.send(request, None)),
+            (WebErrorCode::BadFrame, false)
+        );
+    }
+    // The wrong engine and a skewed release both stop before any input is transferred.
+    assert_eq!(
+        failed(&worker.hello(WebEngine::Jadawel, true)),
+        (WebErrorCode::Unsupported, false)
+    );
+    assert_eq!(
+        failed(&worker.send(
+            Request::Hello {
+                engine: WebEngine::Nosos,
+                release: release_tag("0.1.0-s01-01"),
+                bitmap: false,
+            },
+            None
+        )),
+        (WebErrorCode::BadVersion, false)
+    );
+    let Reply::Ready(caps) = worker.hello(WebEngine::Nosos, true) else {
+        panic!("handshake failed");
+    };
+    // The worker realm has not proven bitmap transfer here, so it must not claim it.
+    assert_eq!(caps.pixel, PixelMode::StraightRgba8);
+    assert_eq!(caps.frame_credits, 2);
+    assert_eq!(caps.max_surface_px, 4 << 20);
+    assert_eq!(caps.release, release_tag(WEB_RELEASE));
+    // A second handshake cannot rebind the session.
+    assert_eq!(
+        failed(&worker.hello(WebEngine::Nosos, true)),
+        (WebErrorCode::BadFrame, false)
+    );
+}
+
+#[test]
+fn foreign_stale_and_replayed_envelopes_are_isolated() {
+    let mut worker = Harness::ready(WebEngine::Nosos);
+    let before = worker.fingerprint();
+    let op = Request::Apply(text_op(1, 0, 0, "kept"));
+
+    let mut foreign = worker.envelope(op.clone());
+    foreign.session = [8; 16];
+    let (reply, _) = worker.raw(&foreign.encode().unwrap(), None).unwrap();
+    assert_eq!(failed(&reply.body), (WebErrorCode::BadFrame, false));
+
+    let mut stale = worker.envelope(op.clone());
+    stale.generation = 0;
+    let (reply, _) = worker.raw(&stale.encode().unwrap(), None).unwrap();
+    assert_eq!(failed(&reply.body), (WebErrorCode::BadFrame, false));
+
+    let mut replayed = worker.envelope(op.clone());
+    replayed.request = 1;
+    let (reply, _) = worker.raw(&replayed.encode().unwrap(), None).unwrap();
+    assert_eq!(failed(&reply.body), (WebErrorCode::BadFrame, false));
+
+    assert_eq!(worker.fingerprint(), before);
+    assert_eq!(worker.dispatcher.rev(), 0);
+    assert!(matches!(
+        worker.send(op, None),
+        Reply::Applied { next: 1, .. }
+    ));
+    assert_ne!(worker.fingerprint(), before);
+}
+
+#[test]
+fn malformed_and_mismatched_requests_cannot_mutate_state() {
+    let mut worker = Harness::ready(WebEngine::Nosos);
+    assert!(matches!(
+        worker.send(Request::Apply(text_op(1, 0, 0, "مرحبا")), None),
+        Reply::Applied { next: 1, .. }
+    ));
+    let fingerprint = worker.fingerprint();
+    let pack = base_pack();
+
+    // Unexpected, missing and wrongly sized attachments.
+    let rejected = [
+        (Request::Apply(text_op(2, 0, 0, "x")), Some(&b"extra"[..])),
+        (Request::Install(pack.key), None),
+        (Request::Install(pack.key), Some(&pack.compressed[1..])),
+        (
+            Request::Open {
+                format: LocalFormat::PlainText,
+                len: 4,
+            },
+            Some(&b"12345"[..]),
+        ),
+        (Request::Close, Some(&b""[..])),
+    ];
+    for (request, attachment) in rejected {
+        assert_eq!(
+            failed(&worker.send(request, attachment)),
+            (WebErrorCode::BadFrame, false)
+        );
+    }
+
+    // A command from another engine's family, a stale base revision, a range past the
+    // end and a range that splits a character.
+    let scene = Op {
+        id: [5; 16],
+        command: Command::Scene(SceneEdit {
+            node: 1,
+            dx: 1,
+            dy: 1,
+        }),
+    };
+    assert_eq!(
+        failed(&worker.send(Request::Apply(scene), None)),
+        (WebErrorCode::Unsupported, false)
+    );
+    worker.rev = 0;
+    assert_eq!(
+        failed(&worker.send(Request::Apply(text_op(6, 0, 0, "late")), None)),
+        (WebErrorCode::Conflict, true)
+    );
+    worker.rev = 1;
+    for (start, end) in [(0, 99), (1, 2), (11, 11)] {
+        assert_eq!(
+            failed(&worker.send(Request::Apply(text_op(7, start, end, "z")), None)),
+            (WebErrorCode::Conflict, true)
+        );
+    }
+
+    // Garbage, an empty header and an unknown lease.
+    for header in [&b""[..], &[0xFF; 9][..], &[1, 0, 0][..]] {
+        let (reply, payload) = worker.raw(header, None).unwrap();
+        assert!(matches!(reply.body, Reply::Failed { .. }));
+        assert_eq!(payload, Payload::None);
+    }
+    assert_eq!(
+        failed(&worker.send(Request::Release(99), None)),
+        (WebErrorCode::BadFrame, false)
+    );
+    // A second document cannot replace the open one.
+    assert_eq!(
+        failed(&worker.send(Request::New { rtl: false }, None)),
+        (WebErrorCode::Conflict, true)
+    );
+
+    assert_eq!(worker.fingerprint(), fingerprint);
+    assert_eq!(worker.dispatcher.rev(), 1);
+    assert_eq!(worker.dispatcher.live_leases(), 0);
+}
+
+#[test]
+fn duplicate_operation_ids_apply_once_and_collisions_are_refused() {
+    let mut worker = Harness::ready(WebEngine::Nosos);
+    let op = text_op(0x42, 0, 0, "once ");
+    let first = worker.send(Request::Apply(op.clone()), None);
+    let Reply::Applied { id, next, patch } = &first else {
+        panic!("not applied: {first:?}");
+    };
+    assert_eq!((*id, *next), ([0x42; 16], 1));
+    let fingerprint = worker.fingerprint();
+    assert_eq!(patch.fingerprint, fingerprint);
+
+    // A retry, even from a stale base revision, returns the same acknowledgement.
+    worker.rev = 0;
+    assert_eq!(worker.send(Request::Apply(op.clone()), None), first);
+    worker.rev = 1;
+    assert_eq!(worker.send(Request::Apply(op), None), first);
+    assert_eq!(worker.fingerprint(), fingerprint);
+    assert_eq!(worker.dispatcher.rev(), 1);
+
+    // The same identifier with different content is a collision, not a retry.
+    assert_eq!(
+        failed(&worker.send(Request::Apply(text_op(0x42, 0, 0, "twice")), None)),
+        (WebErrorCode::Conflict, false)
+    );
+    assert_eq!(worker.fingerprint(), fingerprint);
+    assert_eq!(worker.dispatcher.rev(), 1);
+}
+
+#[test]
+fn cancel_and_release_are_silent_and_close_resets_the_link() {
+    let mut worker = Harness::ready(WebEngine::Rosoom);
+    assert!(worker.try_send(Request::Cancel(3), None).is_none());
+    assert_eq!(worker.send(Request::Close, None), Reply::Closed);
+    // After `Close` the worker is unlinked again and accepts only a new handshake.
+    assert_eq!(
+        failed(&worker.send(Request::New { rtl: false }, None)),
+        (WebErrorCode::BadFrame, false)
+    );
+}

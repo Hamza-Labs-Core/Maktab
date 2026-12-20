@@ -339,7 +339,9 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.match(log.join("\n"), /shell\.mount/);
     assert.match(log.join("\n"), /file\.pick/);
     assert.doesNotMatch(log.join("\n"), /SECRET_991|CONFIDENTIAL|TOP_SECRET_DOCUMENT_BODY|VAULT_KEY_XYZ|تَقْرِير/);
-    assert.ok(evaluateLauncherBudget(transfers).ok);
+    // Engine workers and font packs load lazily for documents. Only the launcher
+    // assets count against the cold budget.
+    assert.ok(evaluateLauncherBudget(transfers.filter(x => allowed.has(x.path))).ok);
   });
 }
 

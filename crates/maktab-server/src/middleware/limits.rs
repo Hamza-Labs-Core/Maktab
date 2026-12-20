@@ -72,7 +72,7 @@ impl QuotaError {
     pub const fn retry_after_secs(self) -> u64 {
         match self {
             Self::Throttled { retry_after_secs } => retry_after_secs,
-            Self::Unavailable => crate::drive::RETRY_AFTER_SECS,
+            Self::Unavailable => crate::drive::version_api::RETRY_AFTER_SECS,
         }
     }
 }

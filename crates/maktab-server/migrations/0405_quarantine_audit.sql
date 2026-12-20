@@ -1,19 +1,19 @@
--- 0405_quarantine_audit.sql - S04-05 upload quarantine, parse jobs, outbox, rate buckets
+-- 0405_quarantine_audit.sql - S04-05 upload quarantine, parse jobs, upload_outbox, rate buckets
 -- and the hash-chained audit log.
 --
 -- Applied independently in every regional database after 0404_storage.sql. Nothing here
 -- is replicated across regions.
 --
--- * uploads, upload_keys, parse_jobs and outbox ENABLE and FORCE row-level security on
+-- * quarantine_uploads, upload_keys, parse_jobs and upload_outbox ENABLE and FORCE row-level security on
 --   the transaction-local tenant scope. An upload references its object INCLUDING the
 --   Standard mode, so a Vault object can never satisfy the reference and never enters
 --   the pipeline.
 -- * Upload state moves only along the intake state machine, by compare-and-swap. A
 --   terminal state never changes. There is one live lease per upload and profile, at
---   most two live leases and 32 unfinished uploads per tenant.
+--   most two live leases and 32 unfinished quarantine_uploads per tenant.
 -- * The declared length is stored before any byte is staged; a quarantined upload must
 --   carry exactly that many bytes.
--- * outbox rows hold opaque pointers only.
+-- * upload_outbox rows hold opaque pointers only.
 -- * The audit tables are append-only. audit_append is the single write path: it locks
 --   the head, allocates the next gap-free sequence, computes the deterministic CBOR and
 --   SHA-256 record hash in the database and deduplicates one logical event. No role has
@@ -26,24 +26,28 @@
 
 BEGIN;
 
+-- Roles are cluster wide, so concurrent migrations of separate databases may race here.
 DO $$
+DECLARE
+    r text;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maktab_auditor') THEN
-        CREATE ROLE maktab_auditor NOLOGIN NOBYPASSRLS;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maktab_audit_signer') THEN
-        CREATE ROLE maktab_audit_signer NOLOGIN NOBYPASSRLS;
-    END IF;
+    FOREACH r IN ARRAY ARRAY['maktab_auditor', 'maktab_audit_signer'] LOOP
+        BEGIN
+            EXECUTE format('CREATE ROLE %I NOLOGIN NOBYPASSRLS', r);
+        EXCEPTION WHEN duplicate_object OR unique_violation THEN
+            NULL;
+        END;
+    END LOOP;
 END
 $$;
 
 -- Upload intake.
 
-CREATE TABLE uploads (
+CREATE TABLE quarantine_uploads (
     tenant_id       uuid NOT NULL,
     workspace_id    uuid NOT NULL,
     object_id       uuid NOT NULL,
-    -- Standard only: a Vault object cannot satisfy uploads_object_fk.
+    -- Standard only: a Vault object cannot satisfy quarantine_uploads_object_fk.
     encryption_mode encryption_mode NOT NULL DEFAULT 'standard'
                     CHECK (encryption_mode = 'standard'),
     version         bigint NOT NULL CHECK (version >= 1),
@@ -72,18 +76,18 @@ CREATE TABLE uploads (
     expires_at      timestamptz NOT NULL,
     created_at      timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, upload_id),
-    CONSTRAINT uploads_workspace_key UNIQUE (tenant_id, workspace_id, upload_id),
-    CONSTRAINT uploads_object_fk
+    CONSTRAINT quarantine_uploads_workspace_key UNIQUE (tenant_id, workspace_id, upload_id),
+    CONSTRAINT quarantine_uploads_object_fk
         FOREIGN KEY (tenant_id, workspace_id, object_id, encryption_mode)
         REFERENCES objects (tenant_id, workspace_id, object_id, encryption_mode)
         ON DELETE RESTRICT,
-    CONSTRAINT uploads_key_fk FOREIGN KEY (tenant_id, workspace_id, dek_id)
+    CONSTRAINT quarantine_uploads_key_fk FOREIGN KEY (tenant_id, workspace_id, dek_id)
         REFERENCES workspace_keys (tenant_id, workspace_id, dek_id) ON DELETE RESTRICT,
-    CONSTRAINT uploads_member_fk FOREIGN KEY (tenant_id, actor_id)
+    CONSTRAINT quarantine_uploads_member_fk FOREIGN KEY (tenant_id, actor_id)
         REFERENCES org_members (tenant_id, actor_id) ON DELETE RESTRICT,
     -- Engine input caps: 64 MiB Wathaeq and Jadawel, 32 MiB Nosos and Shara2e7, 8 MiB
     -- Rosoom.
-    CONSTRAINT uploads_declared_bounds CHECK (
+    CONSTRAINT quarantine_uploads_declared_bounds CHECK (
         declared_bytes >= 1 AND declared_bytes <= CASE engine
             WHEN 'wathaeq' THEN 67108864
             WHEN 'jadawel' THEN 67108864
@@ -92,15 +96,15 @@ CREATE TABLE uploads (
             ELSE 8388608
         END),
     -- From quarantine on, the staged envelope is complete and exactly as declared.
-    CONSTRAINT uploads_staged_shape CHECK (
+    CONSTRAINT quarantine_uploads_staged_shape CHECK (
         state NOT IN ('quarantined', 'scanning', 'clean', 'published')
         OR (actual_bytes = declared_bytes AND staging_salt IS NOT NULL
             AND staging_ref IS NOT NULL AND sealed_digest IS NOT NULL)),
-    CONSTRAINT uploads_clean_shape CHECK (
+    CONSTRAINT quarantine_uploads_clean_shape CHECK (
         state NOT IN ('clean', 'published') OR verdict = 'complete')
 );
 
-CREATE INDEX uploads_queue_idx ON uploads (state, expires_at);
+CREATE INDEX quarantine_uploads_queue_idx ON quarantine_uploads (state, expires_at);
 
 CREATE TABLE upload_keys (
     tenant_id      uuid NOT NULL,
@@ -110,7 +114,7 @@ CREATE TABLE upload_keys (
     upload_id      uuid NOT NULL,
     PRIMARY KEY (tenant_id, actor_id, key_digest),
     CONSTRAINT upload_keys_upload_fk FOREIGN KEY (tenant_id, upload_id)
-        REFERENCES uploads (tenant_id, upload_id) ON DELETE CASCADE
+        REFERENCES quarantine_uploads (tenant_id, upload_id) ON DELETE CASCADE
 );
 
 CREATE TABLE parse_jobs (
@@ -128,14 +132,14 @@ CREATE TABLE parse_jobs (
     CONSTRAINT parse_jobs_job_key UNIQUE (tenant_id, job_id),
     -- The Standard-only upload is the parent, so no job exists for a Vault object.
     CONSTRAINT parse_jobs_upload_fk FOREIGN KEY (tenant_id, workspace_id, upload_id)
-        REFERENCES uploads (tenant_id, workspace_id, upload_id) ON DELETE CASCADE
+        REFERENCES quarantine_uploads (tenant_id, workspace_id, upload_id) ON DELETE CASCADE
 );
 
 -- One live lease per upload and profile.
 CREATE UNIQUE INDEX parse_jobs_one_live
     ON parse_jobs (tenant_id, upload_id, profile_ver) WHERE released_at IS NULL;
 
-CREATE TABLE outbox (
+CREATE TABLE upload_outbox (
     tenant_id   uuid NOT NULL,
     op_id       uuid NOT NULL,
     kind        text NOT NULL CHECK (kind IN ('scan', 'derive')),
@@ -160,7 +164,7 @@ AS $$
     END;
 $$;
 
-CREATE FUNCTION uploads_guard()
+CREATE FUNCTION quarantine_uploads_guard()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
@@ -193,14 +197,14 @@ BEGIN
 END
 $$;
 
-CREATE TRIGGER uploads_guard BEFORE INSERT OR UPDATE ON uploads
-    FOR EACH ROW EXECUTE FUNCTION uploads_guard();
+CREATE TRIGGER quarantine_uploads_guard BEFORE INSERT OR UPDATE ON quarantine_uploads
+    FOR EACH ROW EXECUTE FUNCTION quarantine_uploads_guard();
 
 DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['uploads', 'upload_keys', 'parse_jobs', 'outbox'] LOOP
+    FOREACH t IN ARRAY ARRAY['quarantine_uploads', 'upload_keys', 'parse_jobs', 'upload_outbox'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format(
@@ -212,13 +216,13 @@ BEGIN
 END
 $$;
 
-GRANT SELECT, INSERT ON uploads, upload_keys, parse_jobs, outbox TO maktab_app;
+GRANT SELECT, INSERT ON quarantine_uploads, upload_keys, parse_jobs, upload_outbox TO maktab_app;
 GRANT UPDATE (state, actual_bytes, staging_salt, staging_ref, sealed_digest, final_ref,
-              attempts, verdict, reason) ON uploads TO maktab_app;
+              attempts, verdict, reason) ON quarantine_uploads TO maktab_app;
 GRANT UPDATE (verdict, released_at) ON parse_jobs TO maktab_app;
 -- Workers read scoped rows only. Every state change goes through the application role
 -- after the supervisor rechecked authorization.
-GRANT SELECT ON uploads, parse_jobs TO maktab_worker;
+GRANT SELECT ON quarantine_uploads, parse_jobs TO maktab_worker;
 
 -- Reserve an upload. Returns the upload identifier: the new one, or the original when
 -- the same key and request were already applied.
@@ -276,12 +280,12 @@ BEGIN
         RAISE EXCEPTION 'head version is stale' USING ERRCODE = 'MK412';
     END IF;
     IF (SELECT count(*)
-          FROM uploads u
+          FROM quarantine_uploads u
          WHERE u.tenant_id = v_tenant
            AND u.state NOT IN ('published', 'rejected', 'expired')) >= 32 THEN
-        RAISE EXCEPTION 'too many unfinished uploads' USING ERRCODE = 'MK429';
+        RAISE EXCEPTION 'too many unfinished quarantine_uploads' USING ERRCODE = 'MK429';
     END IF;
-    INSERT INTO uploads (tenant_id, workspace_id, object_id, version, upload_id, actor_id,
+    INSERT INTO quarantine_uploads (tenant_id, workspace_id, object_id, version, upload_id, actor_id,
                          engine, declared_bytes, dek_id, acl_generation, request_id, op_id,
                          expires_at)
     VALUES (v_tenant, p_workspace, p_object, p_version, p_upload, v_actor, p_engine,
@@ -292,7 +296,7 @@ BEGIN
 END
 $$;
 
--- Receiving to quarantined together with the scan outbox entry.
+-- Receiving to quarantined together with the scan upload_outbox entry.
 CREATE FUNCTION quarantine_stage(
     p_upload uuid,
     p_actual bigint,
@@ -313,7 +317,7 @@ BEGIN
         RAISE EXCEPTION 'no tenant scope' USING ERRCODE = 'MK401';
     END IF;
     SELECT u.declared_bytes, u.op_id INTO v_declared, v_op
-      FROM uploads u
+      FROM quarantine_uploads u
      WHERE u.tenant_id = v_tenant AND u.upload_id = p_upload AND u.state = 'receiving'
        FOR UPDATE;
     IF v_declared IS NULL THEN
@@ -323,11 +327,11 @@ BEGIN
         RAISE EXCEPTION 'received length differs from the declared length'
             USING ERRCODE = 'MK422';
     END IF;
-    UPDATE uploads
+    UPDATE quarantine_uploads
        SET state = 'quarantined', actual_bytes = p_actual, staging_salt = p_salt,
            staging_ref = p_staging_ref, sealed_digest = p_sealed_digest
      WHERE tenant_id = v_tenant AND upload_id = p_upload;
-    INSERT INTO outbox (tenant_id, op_id, kind, payload_ref)
+    INSERT INTO upload_outbox (tenant_id, op_id, kind, payload_ref)
     VALUES (v_tenant, v_op, 'scan', p_upload);
 END
 $$;
@@ -356,7 +360,7 @@ BEGIN
         RAISE EXCEPTION 'no tenant scope' USING ERRCODE = 'MK401';
     END IF;
     SELECT u.workspace_id, u.state, u.attempts INTO v_workspace, v_state, v_attempts
-      FROM uploads u
+      FROM quarantine_uploads u
      WHERE u.tenant_id = v_tenant AND u.upload_id = p_upload
        FOR UPDATE;
     IF v_state IS NULL THEN
@@ -394,7 +398,7 @@ BEGIN
     INSERT INTO parse_jobs (tenant_id, workspace_id, upload_id, profile_ver, attempt, job_id,
                             lease_until)
     VALUES (v_tenant, v_workspace, p_upload, p_profile_ver, v_job_no, p_job, p_lease_until);
-    UPDATE uploads
+    UPDATE quarantine_uploads
        SET attempts = v_attempts,
            state = CASE WHEN v_state = 'clean' THEN 'clean' ELSE 'scanning' END
      WHERE tenant_id = v_tenant AND upload_id = p_upload;
@@ -403,7 +407,7 @@ END
 $$;
 
 -- Publish a clean upload in one transaction: the version pointer, the published state,
--- the derivative outbox entry and the audit record all commit together or not at all.
+-- the derivative upload_outbox entry and the audit record all commit together or not at all.
 -- Returns the new head version.
 CREATE FUNCTION quarantine_publish(
     p_upload uuid,
@@ -423,14 +427,14 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_tenant uuid := storage_tenant();
-    v_upload uploads%ROWTYPE;
+    v_upload quarantine_uploads%ROWTYPE;
     v_head bigint;
 BEGIN
     IF v_tenant IS NULL THEN
         RAISE EXCEPTION 'no tenant scope' USING ERRCODE = 'MK401';
     END IF;
     SELECT * INTO v_upload
-      FROM uploads u
+      FROM quarantine_uploads u
      WHERE u.tenant_id = v_tenant AND u.upload_id = p_upload AND u.state = 'clean'
        FOR UPDATE;
     IF NOT FOUND THEN
@@ -451,13 +455,13 @@ BEGIN
         v_upload.workspace_id, v_upload.object_id, 'standard', v_upload.version, 1::smallint,
         p_schema_ver, p_dek_id, p_salt, p_blob_ref, p_sealed_digest, v_upload.version - 1,
         p_acl_generation);
-    UPDATE uploads
+    UPDATE quarantine_uploads
        SET state = 'published', final_ref = p_blob_ref
      WHERE tenant_id = v_tenant AND upload_id = p_upload;
     UPDATE parse_jobs
        SET released_at = now(), verdict = 'complete'
      WHERE tenant_id = v_tenant AND job_id = p_job;
-    INSERT INTO outbox (tenant_id, op_id, kind, payload_ref)
+    INSERT INTO upload_outbox (tenant_id, op_id, kind, payload_ref)
     VALUES (v_tenant, v_upload.op_id, 'derive', p_upload);
     PERFORM audit_append(p_region, v_tenant, p_time_ms, v_upload.actor_id,
                          'upload_published', p_upload, 'success', 1, v_upload.op_id);

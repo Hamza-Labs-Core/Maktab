@@ -198,7 +198,7 @@ impl StandardRead {
     }
 }
 
-/// Stored identity of one quarantined upload (`uploads` row). It carries no authority:
+/// Stored identity of one quarantined upload (`quarantine_uploads` row). It carries no authority:
 /// a worker redeems it against the current membership, ACL, mode and head.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QuarantineTicket {
