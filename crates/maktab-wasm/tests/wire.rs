@@ -433,14 +433,20 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
         bytes.extend_from_slice(tail);
         golden(&bytes)
     };
+    // Find the paragraph requests by value, not by their place at the end of the
+    // list: other engines append their own requests after them.
     let requests = every_request();
-    let from = requests.len() - 7;
-    let encoded: Vec<Vec<u8>> = requests[from..]
+    let from = requests
+        .iter()
+        .position(|request| matches!(request, Request::Create { .. }))
+        .unwrap();
+    let encoded: Vec<Vec<u8>> = requests[from..from + 7]
         .iter()
         .map(|request| envelope(request.clone()).encode().unwrap())
         .collect();
-    assert_eq!(encoded[0], golden(&[0x0D, 2, 1]));
-    assert_eq!(encoded[1], golden(&[0x0E, 3, 0, 0, 0, 14, 0, 0, 0, 0]));
+    // Wathaeq owns request 13 and reply 12; Create, Locate and Caret come after.
+    assert_eq!(encoded[0], golden(&[0x0E, 2, 1]));
+    assert_eq!(encoded[1], golden(&[0x0F, 3, 0, 0, 0, 14, 0, 0, 0, 0]));
     assert_eq!(encoded[2], op(0xD1, &[1, 1, 0, 0, 0, 6, 0, 0, 0]));
     assert_eq!(encoded[3], op(0xD2, &[2, 2, 0, 0, 0]));
     assert_eq!(
@@ -468,6 +474,12 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
     let sent = envelope(Reply::Caret(caret()));
     let bytes = sent.encode().unwrap();
     assert_eq!(Envelope::<Reply>::decode(&bytes).unwrap(), sent);
+    assert_eq!(&bytes[..=ENVELOPE_LEN], &golden(&[0x0D])[..]);
+    // Wathaeq's shipped request tag stays 13.
+    let inspect = envelope(Request::Pdf(PdfRequest::Inspect))
+        .encode()
+        .unwrap();
+    assert_eq!(&inspect[..=ENVELOPE_LEN], &golden(&[0x0D])[..]);
     for broken in [
         Caret {
             point: TextPoint {
