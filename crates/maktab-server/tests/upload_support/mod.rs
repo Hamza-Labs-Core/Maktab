@@ -71,14 +71,16 @@ impl Scanner for FakeScanner {
 
     fn scan(&self, _bytes: &[u8]) -> ScanResult {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let outage = self
-            .outages
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
-        if outage {
-            return ScanResult::Unavailable;
+        // Take one pending outage, if any is left.
+        let mut left = self.outages.load(Ordering::SeqCst);
+        while left > 0 {
+            let taken =
+                self.outages
+                    .compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst);
+            match taken {
+                Ok(_) => return ScanResult::Unavailable,
+                Err(current) => left = current,
+            }
         }
         *self.result.lock().unwrap()
     }
