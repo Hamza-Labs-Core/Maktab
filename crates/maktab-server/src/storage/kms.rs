@@ -397,6 +397,18 @@ impl StandardKeyBroker {
         )
     }
 
+    /// Key for a worker to authenticate and open bytes already staged in quarantine. The
+    /// generation may have been rotated since, so decrypt rights are enough.
+    pub fn unwrap_staged(&self, grant: &QuarantineWrite) -> Result<DataKey, KeyError> {
+        self.scoped(
+            &grant.tx(),
+            &grant.trace(),
+            grant.scope().workspace_id,
+            grant.dek_id(),
+            false,
+        )
+    }
+
     /// Key of the generation one Drive blob names, for the Drive blob path. A write needs
     /// the active generation; a read accepts a retiring one, so blobs sealed before a
     /// rotation stay readable. The key row is rechecked on every call.

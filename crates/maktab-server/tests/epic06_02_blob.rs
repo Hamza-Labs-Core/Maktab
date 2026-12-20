@@ -13,7 +13,7 @@ use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{grant_token_hash, Es256KeyPair};
 use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::acl::Permissions;
-use maktab_protocol::drive::{BlobPurpose, ItemId};
+use maktab_protocol::drive::{BlobId, BlobPurpose, ItemId, StorageMac};
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobDenyReason, BlobMethod, BlobProofClaims,
     BlobRegion, BlobRepresentation, ByteInterval, RolloutMode, CHANNEL_AUTH_HEADER,
@@ -37,7 +37,7 @@ use maktab_server::drive::share_blob::{
 };
 use maktab_server::drive::share_gateway::{LinkLocation, OpaqueSession};
 use maktab_server::http::{Method, RequestHead};
-use share_db::{try_tx, World};
+use share_db::{intake, try_tx, World};
 use std::marker::PhantomData;
 use std::sync::{Arc, Barrier, RwLock};
 use uuid::Uuid;
@@ -54,9 +54,12 @@ struct BlobSide {
 }
 
 impl BlobSide {
-    /// Connect the store, make the ACL its authority and give `file` stored bytes: a
-    /// native object and a watermarked tile.
+    /// Connect the store, make the ACL its authority and give `file` stored bytes: the
+    /// original of its latest committed version, and a watermarked tile rendered from it.
+    /// A Standard item is served only from such an original and such a tile.
     fn new(w: &World, file: ItemId) -> Self {
+        let (original, original_mac) = committed_blob(w, file, "original");
+        let (tile, tile_mac) = rendered_tile(w, file, original);
         let root = SecretBytes::random(&OsRandom, 32).expect("regional root");
         let store = Arc::new(
             PgDriveStore::connect(
@@ -72,13 +75,6 @@ impl BlobSide {
         store
             .ensure_region_epoch(RolloutMode::Enabled, true)
             .expect("region epoch");
-        let blob_keys = WorkspaceBlobKeys::derive_from_regional_root(
-            HomeRegion::Eu,
-            w.sc.tenant_id,
-            w.sc.workspace_id,
-            &root,
-        )
-        .expect("workspace blob keys");
         store
             .upsert_document(&BlobDocumentRow {
                 tenant_id: w.sc.tenant_id,
@@ -86,13 +82,11 @@ impl BlobSide {
                 doc_id: DocumentId(file.0),
                 object_version: String::from("ver-1"),
                 home_region: HomeRegion::Eu,
-                blob_id: blob_keys.compute_blob_id(BlobPurpose::Original, b"native"),
-                storage_mac: blob_keys.compute_storage_mac(b"native"),
+                blob_id: original,
+                storage_mac: original_mac,
                 total_bytes: 2048,
-                watermarked_tile_blob_id: Some(
-                    blob_keys.compute_blob_id(BlobPurpose::Projection, b"tile"),
-                ),
-                watermarked_tile_storage_mac: Some(blob_keys.compute_storage_mac(b"tile")),
+                watermarked_tile_blob_id: Some(tile),
+                watermarked_tile_storage_mac: Some(tile_mac),
                 watermarked_tile_bytes: Some(512),
             })
             .expect("document storage row");
@@ -200,6 +194,466 @@ impl BlobSide {
             },
         )
     }
+}
+
+/// The original of the latest committed version of `item`, and its storage name.
+fn committed_blob(w: &World, item: ItemId, slot: &str) -> (BlobId, StorageMac) {
+    assert!(
+        matches!(slot, "original" | "projection"),
+        "a version blob slot"
+    );
+    let mut raw = w.db.connect_superuser();
+    let row = raw
+        .query_one(
+            &format!(
+                "SELECT v.{slot}, b.storage_mac \
+                   FROM versions v \
+                   JOIN blobs b \
+                     ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id \
+                    AND b.blob_id = v.{slot} \
+                  WHERE v.tenant_id = $1 AND v.workspace_id = $2 AND v.item_id = $3 \
+                  ORDER BY v.seq DESC \
+                  LIMIT 1"
+            ),
+            &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &item.0],
+        )
+        .expect("a committed version");
+    let blob: Vec<u8> = row.get(0);
+    let mac: Vec<u8> = row.get(1);
+    (
+        BlobId::from_bytes(<[u8; 32]>::try_from(blob.as_slice()).expect("blob id")),
+        StorageMac::from_bytes(<[u8; 32]>::try_from(mac.as_slice()).expect("storage mac")),
+    )
+}
+
+/// The original of the item's first committed version.
+fn earliest_original(w: &World, item: ItemId) -> (BlobId, StorageMac) {
+    let row =
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT v.original, b.storage_mac \
+               FROM versions v \
+               JOIN blobs b \
+                 ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id \
+                AND b.blob_id = v.original \
+              WHERE v.tenant_id = $1 AND v.workspace_id = $2 AND v.item_id = $3 \
+              ORDER BY v.seq \
+              LIMIT 1",
+                &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &item.0],
+            )
+            .expect("a first version");
+    let blob: Vec<u8> = row.get(0);
+    let mac: Vec<u8> = row.get(1);
+    (
+        BlobId::from_bytes(<[u8; 32]>::try_from(blob.as_slice()).expect("blob id")),
+        StorageMac::from_bytes(<[u8; 32]>::try_from(mac.as_slice()).expect("storage mac")),
+    )
+}
+
+/// A watermarked tile of `item`, rendered from `original` by the scanner/render worker,
+/// as production stores one: the envelope is reserved first, then the scanner leases the
+/// derive task of the upload that published `original` and registers the tile through
+/// `quarantine_register_tile`, which writes the `tile` blob and its derivation together.
+fn rendered_tile(w: &World, item: ItemId, original: BlobId) -> (BlobId, StorageMac) {
+    let tile: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("tile id");
+    let mac: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("tile mac");
+    let salt: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("tile salt");
+    let digest: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("tile digest");
+    let object = Uuid::from_bytes(maktab_crypto::random_array(&OsRandom).expect("object id"));
+    let original_id: &[u8] = original.as_bytes();
+    let mut raw = w.db.connect_superuser();
+    let envelope = raw
+        .query_one(
+            "SELECT u.upload_id, b.dek_id, b.key_version, b.schema_ver \
+               FROM quarantine_uploads u \
+               JOIN blobs b \
+                 ON b.tenant_id = u.tenant_id AND b.workspace_id = u.workspace_id \
+                AND b.blob_id = u.final_ref \
+              WHERE u.tenant_id = $1 AND u.workspace_id = $2 AND u.item_id = $3 \
+                AND u.final_ref = $4 AND u.state = 'published'",
+            &[
+                &w.sc.tenant_id.0,
+                &w.sc.workspace_id.0,
+                &item.0,
+                &original_id,
+            ],
+        )
+        .expect("the publication of the original");
+    let upload: Uuid = envelope.get(0);
+    let dek: Uuid = envelope.get(1);
+    let key_version: i32 = envelope.get(2);
+    let schema_ver: i16 = envelope.get(3);
+    raw.execute(
+        "INSERT INTO write_reservations (tenant_id, workspace_id, item_id, object_id, \
+                                         version, purpose, dek_id, salt, chunk_count, \
+                                         total_len) \
+         VALUES ($1, $2, $3, $4, 1, 7, $5, $6, 1, 512)",
+        &[
+            &w.sc.tenant_id.0,
+            &w.sc.workspace_id.0,
+            &item.0,
+            &object,
+            &dek,
+            &salt.as_slice(),
+        ],
+    )
+    .expect("tile envelope reserved");
+    let mut scanner = intake::connect_scanner_raw(&mut raw);
+    let mut tx = intake::scanner_tx(&mut scanner, w.sc, None);
+    tx.query_one("SELECT quarantine_lease_derive($1, $1)", &[&upload])
+        .expect("derive task leased");
+    tx.execute(
+        "SELECT quarantine_register_tile($1, $1, $2, $3, $4, $5, $6, $7, $8, 512, $9)",
+        &[
+            &upload,
+            &schema_ver,
+            &tile.as_slice(),
+            &object,
+            &dek,
+            &key_version,
+            &salt.as_slice(),
+            &mac.as_slice(),
+            &digest.as_slice(),
+        ],
+    )
+    .expect("tile registered");
+    tx.commit().expect("tile committed");
+    (BlobId::from_bytes(tile), StorageMac::from_bytes(mac))
+}
+
+/// A direct upload request of the gateway: one staged part, or the finalize.
+fn upload(blob: &BlobSide, doc: DocumentId, method: BlobMethod) -> IssueGrantRequest {
+    IssueGrantRequest {
+        doc_id: doc,
+        method,
+        representation: BlobRepresentation::StagedPart,
+        range: ByteInterval::new(0, 1023).expect("range"),
+        cnf_jkt: blob.client_key.jwk_thumbprint(),
+        expected_sha256: Some("ab".repeat(32)),
+        upload_id: Some(String::from("direct-up-1")),
+        target_version: Some(String::from("ver-direct")),
+    }
+}
+
+#[test]
+fn a_standard_item_is_never_written_or_served_past_quarantine_by_the_gateway() {
+    let Some(w) = World::new("blobquarantine") else {
+        return;
+    };
+    let file = w.file(w.root, "تقرير.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let owner = blob.account(&w.owner);
+
+    // The gateway's direct upload is for Vault ciphertext: a Standard item refuses both
+    // the part and the finalize, even to its owner.
+    assert_eq!(
+        blob.issue(&owner, &upload(&blob, doc, BlobMethod::PutPart))
+            .unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+    assert_eq!(
+        blob.issue(&owner, &upload(&blob, doc, BlobMethod::FinalizeUpload))
+            .unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+
+    // The committed original is served.
+    let native = blob.read(doc, BlobRepresentation::CiphertextChunk);
+    let held = blob.issue(&owner, &native).expect("the committed original");
+
+    // The database refuses to point the document at bytes no committed version carries,
+    // whoever writes the row: here the store's own upsert, as a finalize would.
+    let blob_keys = WorkspaceBlobKeys::derive_from_regional_root(
+        HomeRegion::Eu,
+        w.sc.tenant_id,
+        w.sc.workspace_id,
+        &SecretBytes::random(&OsRandom, 32).expect("root"),
+    )
+    .expect("keys");
+    let unscanned = BlobDocumentRow {
+        tenant_id: w.sc.tenant_id,
+        workspace_id: w.sc.workspace_id,
+        doc_id: doc,
+        object_version: String::from("ver-unscanned"),
+        home_region: HomeRegion::Eu,
+        blob_id: blob_keys.compute_blob_id(BlobPurpose::Original, b"never scanned"),
+        storage_mac: blob_keys.compute_storage_mac(b"never scanned"),
+        total_bytes: 2048,
+        watermarked_tile_blob_id: None,
+        watermarked_tile_storage_mac: None,
+        watermarked_tile_bytes: None,
+    };
+    assert!(blob.store.upsert_document(&unscanned).is_err());
+
+    // A row that already names such bytes (one written before the gate) serves nothing:
+    // a grant held from before is refused at authorize, and no new read is issued.
+    let mut raw = w.db.connect_superuser();
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations DISABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("disable the gate");
+    let blob_id: &[u8] = unscanned.blob_id.as_bytes();
+    raw.execute(
+        "UPDATE drive_blob_authorizations SET blob_id = $4 \
+          WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+        &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &doc.0, &blob_id],
+    )
+    .expect("an old row");
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("enable the gate");
+    assert!(!blob.authorize(&w, &held, 1).allowed);
+    assert_eq!(
+        blob.issue(&owner, &native).unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+}
+
+/// The viewer tile is served bytes too: it is absent, or a tile the scanner/render worker
+/// registered as rendered from the very original the row serves, under that blob's own
+/// storage address. A version's projection came from the client and was never scanned on
+/// its own, so it is never served as the tile, written by the store or by hand.
+#[test]
+fn a_standard_item_tile_is_only_a_tile_rendered_from_the_served_original() {
+    let Some(w) = World::new("blobtile") else {
+        return;
+    };
+    let file = w.file(w.root, "عرض.docx");
+    w.add_version(file);
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let owner = blob.account(&w.owner);
+    let (original, original_mac) = committed_blob(&w, file, "original");
+    assert_ne!(earliest_original(&w, file).0, original, "two originals");
+    let (projection, projection_mac) = committed_blob(&w, file, "projection");
+    assert_ne!(
+        projection, original,
+        "the version carries its own projection"
+    );
+
+    // The registered tile is served.
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let held = blob.issue(&owner, &tile).expect("the rendered tile");
+
+    let blob_keys = WorkspaceBlobKeys::derive_from_regional_root(
+        HomeRegion::Eu,
+        w.sc.tenant_id,
+        w.sc.workspace_id,
+        &SecretBytes::random(&OsRandom, 32).expect("root"),
+    )
+    .expect("keys");
+    let unscanned_id = blob_keys.compute_blob_id(BlobPurpose::Tile, b"never scanned");
+    let unscanned_mac = blob_keys.compute_storage_mac(b"never scanned");
+    let row = |tile_id, tile_mac| BlobDocumentRow {
+        tenant_id: w.sc.tenant_id,
+        workspace_id: w.sc.workspace_id,
+        doc_id: doc,
+        object_version: String::from("ver-1"),
+        home_region: HomeRegion::Eu,
+        blob_id: original,
+        storage_mac: original_mac,
+        total_bytes: 2048,
+        watermarked_tile_blob_id: tile_id,
+        watermarked_tile_storage_mac: tile_mac,
+        watermarked_tile_bytes: Some(512),
+    };
+    // The store's own upsert cannot make the committed, never scanned projection the
+    // tile ...
+    assert!(blob
+        .store
+        .upsert_document(&row(Some(projection), Some(projection_mac)))
+        .is_err());
+    // ... nor bytes Drive never committed ...
+    assert!(blob
+        .store
+        .upsert_document(&row(Some(unscanned_id), Some(unscanned_mac)))
+        .is_err());
+    // ... nor give the rendered tile another object's address ...
+    let (rendered, rendered_mac) = {
+        let doc_row =
+            w.db.connect_superuser()
+                .query_one(
+                    "SELECT watermarked_tile_blob_id, watermarked_tile_storage_mac \
+                   FROM drive_blob_authorizations \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+                    &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &doc.0],
+                )
+                .expect("row");
+        let id: Vec<u8> = doc_row.get(0);
+        let mac: Vec<u8> = doc_row.get(1);
+        (
+            BlobId::from_bytes(<[u8; 32]>::try_from(id.as_slice()).expect("tile id")),
+            StorageMac::from_bytes(<[u8; 32]>::try_from(mac.as_slice()).expect("tile mac")),
+        )
+    };
+    assert!(blob
+        .store
+        .upsert_document(&row(Some(rendered), Some(unscanned_mac)))
+        .is_err());
+    // ... nor an address with no tile blob behind it.
+    assert!(blob
+        .store
+        .upsert_document(&row(None, Some(rendered_mac)))
+        .is_err());
+    // A tile rendered from the item's earlier original is not this original's tile.
+    let (first, _) = earliest_original(&w, file);
+    let other_tile = rendered_tile(&w, file, first);
+    assert!(blob
+        .store
+        .upsert_document(&row(Some(other_tile.0), Some(other_tile.1)))
+        .is_err());
+    // No tile at all, and the rendered tile, are both fine.
+    blob.store
+        .upsert_document(&row(None, None))
+        .expect("no tile");
+    blob.store
+        .upsert_document(&row(Some(rendered), Some(rendered_mac)))
+        .expect("the rendered tile");
+
+    // A row that already names the unscanned projection as its tile (one written before
+    // the gate) serves nothing: the grant held from before is refused at authorize, and
+    // no new read of the tile or of the document is issued.
+    let mut raw = w.db.connect_superuser();
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations DISABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("disable the gate");
+    let tile_id: &[u8] = projection.as_bytes();
+    let tile_mac: &[u8] = projection_mac.as_bytes();
+    raw.execute(
+        "UPDATE drive_blob_authorizations \
+            SET watermarked_tile_blob_id = $4, watermarked_tile_storage_mac = $5 \
+          WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+        &[
+            &w.sc.tenant_id.0,
+            &w.sc.workspace_id.0,
+            &doc.0,
+            &tile_id,
+            &tile_mac,
+        ],
+    )
+    .expect("an old row");
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("enable the gate");
+    assert!(!blob.authorize(&w, &held, 1).allowed);
+    assert_eq!(
+        blob.issue(&owner, &tile).unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+    assert_eq!(
+        blob.issue(&owner, &blob.read(doc, BlobRepresentation::CiphertextChunk))
+            .unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+}
+
+/// Invalidation takes the gateway's locks in the gateway's order: the access rows, then
+/// the document row. A grant being authorized holds its access row and then asks for the
+/// document row; invalidation waits behind it on the access row instead of holding the
+/// document row it wants, so the two never deadlock.
+#[test]
+fn invalidating_a_gateway_row_locks_in_the_gateways_order() {
+    let Some(w) = World::new("bloblockorder") else {
+        return;
+    };
+    let file = w.file(w.root, "ترتيب.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let owner = blob.account(&w.owner);
+    blob.issue(&owner, &blob.read(doc, BlobRepresentation::CiphertextChunk))
+        .expect("an access row");
+    // Make the row unservable (one written before the gate), so invalidation removes it.
+    let mut raw = w.db.connect_superuser();
+    let never: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("blob id");
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations DISABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("disable the gate");
+    raw.execute(
+        "UPDATE drive_blob_authorizations SET blob_id = $4 \
+          WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+        &[
+            &w.sc.tenant_id.0,
+            &w.sc.workspace_id.0,
+            &doc.0,
+            &never.as_slice(),
+        ],
+    )
+    .expect("an old row");
+    raw.batch_execute(
+        "ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate",
+    )
+    .expect("enable the gate");
+
+    // The authorizing side holds the access row, as `authorize_locked` does first.
+    let mut holder = w.db.connect_superuser();
+    let mut held = holder.transaction().expect("holder");
+    held.query(
+        "SELECT 1 FROM drive_access_grants \
+          WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 FOR UPDATE",
+        &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &doc.0],
+    )
+    .expect("access row locked");
+
+    // Invalidation starts and waits.
+    let mut invalidator = w.db.connect_superuser();
+    let pid: i32 = invalidator
+        .query_one("SELECT pg_backend_pid()", &[])
+        .expect("pid")
+        .get(0);
+    let (tenant, workspace) = (w.sc.tenant_id.0, w.sc.workspace_id.0);
+    let worker = std::thread::spawn(move || {
+        let mut tx = invalidator.transaction().expect("invalidator");
+        tx.execute(
+            "SELECT quarantine_invalidate_gateway($1, $2, $3)",
+            &[&tenant, &workspace, &doc.0],
+        )
+        .expect("invalidated");
+        tx.commit().expect("committed");
+    });
+    let mut watcher = w.db.connect_superuser();
+    let mut waited = false;
+    for _ in 0..200 {
+        let row = watcher
+            .query_one(
+                "SELECT coalesce(wait_event_type = 'Lock', false) \
+                   FROM pg_stat_activity WHERE pid = $1",
+                &[&pid],
+            )
+            .expect("activity");
+        if row.get::<_, bool>(0) {
+            waited = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(waited, "invalidation waits behind the held access row");
+
+    // The document row is still free: the authorizing side takes it without waiting.
+    held.query(
+        "SELECT 1 FROM drive_blob_authorizations \
+          WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 FOR UPDATE NOWAIT",
+        &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &doc.0],
+    )
+    .expect("the document row is not held by invalidation");
+    held.commit().expect("holder done");
+    worker.join().expect("invalidation finished");
+    let left: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM drive_blob_authorizations \
+              WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+            &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &doc.0],
+        )
+        .expect("count")
+        .get(0);
+    assert_eq!(left, 0, "invalidation removed the unservable row");
 }
 
 /// The gateway check for one blob request of a link session.

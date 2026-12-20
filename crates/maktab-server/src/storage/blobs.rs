@@ -32,6 +32,9 @@ pub struct BlobNamespace {
     pub mode: EncryptionMode,
     pub tenant: TenantId,
     pub workspace: WorkspaceId,
+    /// Quarantine staging. It is restricted, never served to readers and never swept by
+    /// the published-blob collector: the upload pipeline owns its lifecycle.
+    pub staging: bool,
 }
 
 /// Opaque client-encrypted Vault bytes. The server can store and return them, nothing
@@ -215,6 +218,7 @@ mod tests {
             mode,
             tenant: TenantId(Uuid::from_u128(1)),
             workspace: WorkspaceId(Uuid::from_u128(workspace)),
+            staging: false,
         }
     }
 

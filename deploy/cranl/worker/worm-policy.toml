@@ -1,0 +1,28 @@
+# Write-once archive of signed audit checkpoints and sealed segments.
+
+home_region = "me-ksa"
+
+[archive]
+bucket_name = "MAKTAB_AUDIT_WORM_BUCKET"
+object_lock = "compliance"
+administered_by = "a team separate from the database administrators"
+writer = "audit checkpointer only"
+overwrite = false
+delete_before_retention = false
+
+[checkpoints]
+interval_secs = 60
+max_records = 1000
+stale_after_secs = 120
+idle_heartbeat = true
+on_stale = "freeze sensitive writes for the affected tenant and alert domestic responders"
+
+[retention]
+min_secs = 31536000
+extend_on = ["legal hold", "customer policy"]
+keep_newest_anchor = true
+
+[verification]
+schedule = "daily and at every restore"
+checks = ["sequence", "links", "head", "signatures", "key history", "heartbeat", "archive"]
+on_mismatch = "preserve evidence, alert, reconcile from the last verified segment"
