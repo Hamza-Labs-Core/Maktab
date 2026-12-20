@@ -827,3 +827,160 @@ fn commit_error_after_journal_append_poisons_actor_and_reopen_recovers_from_jour
     assert!(!recovered.is_poisoned());
     assert!(recovered.project().unwrap().nodes.contains_key(&n1));
 }
+
+/// Wraps a real engine and pretends each import leaves `steps_per_import` slices of replay
+/// work queued, so the actor's pump can be observed without a large remote document.
+struct SteppedReplayEngine {
+    inner: Box<dyn CollabEngine>,
+    steps_per_import: usize,
+    remaining: usize,
+    steps_run: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl CollabEngine for SteppedReplayEngine {
+    fn stamp(&self) -> Stamp {
+        self.inner.stamp()
+    }
+    fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch, CollabError> {
+        self.inner.transact(origin, intent)
+    }
+    fn import(&mut self, raw: &[u8]) -> Result<Applied, CollabError> {
+        let mut applied = self.inner.import(raw)?;
+        self.remaining = self.steps_per_import;
+        applied.pending = applied.pending || self.remaining > 0;
+        Ok(applied)
+    }
+    fn replay_step(&mut self) -> Result<Applied, CollabError> {
+        assert!(self.remaining > 0, "replay_step called with no queued work");
+        self.remaining -= 1;
+        self.steps_run.set(self.steps_run.get() + 1);
+        Ok(Applied {
+            at: self.inner.stamp(),
+            effects: Default::default(),
+            pending: self.remaining > 0,
+            changed: Vec::new(),
+        })
+    }
+    fn has_pending_replay(&self) -> bool {
+        self.remaining > 0
+    }
+    fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>, CollabError> {
+        self.inner.delta(since)
+    }
+    fn checkpoint(&mut self, cut: Cut) -> Result<Checkpoint, CollabError> {
+        self.inner.checkpoint(cut)
+    }
+    fn restore(&mut self, cp: &Checkpoint) -> Result<(), CollabError> {
+        self.inner.restore(cp)
+    }
+    fn project(&self) -> Result<SemanticDoc, CollabError> {
+        self.inner.project()
+    }
+    fn undo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
+        self.inner.undo(origin)
+    }
+    fn redo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
+        self.inner.redo(origin)
+    }
+    fn prepare_transact(
+        &mut self,
+        origin: LocalOrigin,
+        intent: Intent,
+    ) -> Result<PreparedTransaction, CollabError> {
+        self.inner.prepare_transact(origin, intent)
+    }
+    fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction, CollabError> {
+        self.inner.prepare_undo(origin)
+    }
+    fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction, CollabError> {
+        self.inner.prepare_redo(origin)
+    }
+    fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch, CollabError> {
+        self.inner.commit_prepared(prepared)
+    }
+    fn abort_prepared(&mut self) {
+        self.inner.abort_prepared();
+    }
+    fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64, CollabError> {
+        self.inner.peer_clock_in_stamp(stamp, peer)
+    }
+}
+
+#[test]
+fn actor_pumps_queued_replay_through_the_engine_trait_in_bounded_steps() {
+    let doc_id = DocumentId(Uuid::from_u128(0x5D00_0030));
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let cfg_for = |peer: PeerId| EngineConfig {
+        doc_id,
+        codec: Codec::LoroV1,
+        schema: COLLAB_SCHEMA_VERSION,
+        epoch: 1,
+        peer,
+        manifest: Digest([0x67; 32]),
+    };
+
+    // A remote writer produces one update.
+    let mut reg = PeerRegistry::new();
+    let remote_lease = reg.allocate_exclusive(doc_id, "pump-remote").unwrap();
+    let remote_peer = remote_lease.peer();
+    let mut remote = open_engine(cfg_for(remote_peer), caps).unwrap();
+    let base = remote.stamp();
+    remote
+        .transact(
+            LocalOrigin {
+                doc_id,
+                account_id: ActorId(Uuid::from_u128(0xAD00_0031)),
+                peer: remote_peer,
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Owner,
+            },
+            Intent::CreateNode {
+                id: EntityId(Uuid::from_u128(0xED00_0030)),
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    let raw = remote.delta(&base).unwrap();
+
+    let lease = reg.allocate_exclusive(doc_id, "pump-local").unwrap();
+    let peer = lease.peer();
+    let steps_run = std::rc::Rc::new(std::cell::Cell::new(0));
+    let engine = Box::new(SteppedReplayEngine {
+        inner: open_engine(cfg_for(peer), caps).unwrap(),
+        steps_per_import: 3,
+        remaining: 0,
+        steps_run: steps_run.clone(),
+    });
+    let mut actor = DocumentActor::open_with_engine(
+        cfg_for(peer),
+        caps,
+        lease,
+        InMemoryJournalStore::new(),
+        engine,
+    )
+    .unwrap();
+    assert!(!actor.has_pending_replay());
+    assert!(actor.drain_replay(10).unwrap().is_empty());
+
+    let applied = actor.import(&raw).unwrap();
+    assert!(applied.pending, "queued replay is reported as pending");
+    assert!(actor.has_pending_replay());
+
+    // The host pumps in bounded slices; each call runs exactly one engine step.
+    let first = actor.drain_replay(2).unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(steps_run.get(), 2);
+    assert!(actor.has_pending_replay());
+    let rest = actor.drain_replay(usize::MAX).unwrap();
+    assert_eq!(rest.len(), 1);
+    assert!(!rest[0].pending);
+    assert_eq!(steps_run.get(), 3);
+    assert!(!actor.has_pending_replay());
+}

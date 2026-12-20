@@ -3142,3 +3142,221 @@ fn create_attr_delete_in_one_import_emits_no_visible_attr_write() {
         );
     }
 }
+
+fn set_attr(id: EntityId, key: &str, value: &str) -> Intent {
+    Intent::SetAttr {
+        id,
+        key: String::from(key),
+        value: Some(String::from(value)),
+    }
+}
+
+fn paragraph(id: EntityId, parent: Option<EntityId>, index: u32) -> Intent {
+    Intent::CreateNode {
+        id,
+        parent,
+        index: Some(index),
+        node_kind: String::from("paragraph"),
+        attrs: BTreeMap::new(),
+    }
+}
+
+/// A replica that already shares `base` with the writers.
+fn replica_with(
+    codec: Codec,
+    doc: DocumentId,
+    peer: u64,
+    base: &[Vec<u8>],
+) -> Box<dyn CollabEngine> {
+    let mut eng = make_engine(codec, doc, PeerId(peer), 1);
+    for raw in base {
+        eng.import(raw).unwrap();
+    }
+    eng
+}
+
+fn effects_for(applied: &Applied, id: EntityId) -> Vec<(EffectKind, bool, Option<String>)> {
+    let mut out: Vec<_> = applied
+        .effects
+        .effects
+        .iter()
+        .filter(|e| e.entity == id)
+        .map(|e| (e.kind, e.shadowed, e.field.clone()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Shadow detection compares each imported write with the live document, not with what the
+/// importing replica wrote itself:
+/// 1. a concurrent attribute write that loses to one the observer already holds is reported
+///    shadowed with its field;
+/// 2. a create under a parent the observer already saw deleted is a shadowed `NodeCreate`,
+///    never a `NodeMove`;
+/// 3. an attribute write on a node that is already hidden is shadowed and has no visible effect.
+#[test]
+fn round9_shadowed_writes_are_judged_against_live_state_on_both_codecs() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(90);
+        let a = actor_id(9);
+        let n = entity(901);
+        let p = entity(902);
+        let c = entity(903);
+        let q = entity(904);
+        let qc = entity(905);
+
+        let mut author = make_engine(codec, doc, PeerId(72), 1);
+        let mut base = Vec::new();
+        for (g, intent) in [
+            paragraph(n, None, 0),
+            set_attr(n, "color", "red"),
+            paragraph(p, None, 1),
+            paragraph(q, None, 2),
+            paragraph(qc, Some(q), 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            base.push(
+                author
+                    .transact(origin(doc, a, PeerId(72), g as u128 + 1), intent)
+                    .unwrap()
+                    .raw,
+            );
+        }
+
+        // 1. Concurrent `color` writes from writers 71 and 70; 71 wins on both codecs.
+        let mut w71 = replica_with(codec, doc, 71, &base);
+        let mut w70 = replica_with(codec, doc, 70, &base);
+        let b71 = w71
+            .transact(origin(doc, a, PeerId(71), 10), set_attr(n, "color", "blue"))
+            .unwrap();
+        let b70 = w70
+            .transact(
+                origin(doc, a, PeerId(70), 10),
+                set_attr(n, "color", "green"),
+            )
+            .unwrap();
+        let mut obs = replica_with(codec, doc, 73, &base);
+        obs.import(&b71.raw).unwrap();
+        let lost = obs.import(&b70.raw).unwrap();
+        assert_eq!(
+            obs.project().unwrap().nodes[&n]
+                .attrs
+                .get("color")
+                .map(String::as_str),
+            Some("blue"),
+            "{codec:?}: writer 71 wins"
+        );
+        assert_eq!(
+            effects_for(&lost, n),
+            vec![(EffectKind::AttrWrite, true, Some(String::from("color")))],
+            "{codec:?}: the losing write is shadowed with its field"
+        );
+
+        // 2. Create under a parent the observer already saw deleted.
+        let mut w81 = replica_with(codec, doc, 81, &base);
+        let mut w82 = replica_with(codec, doc, 82, &base);
+        let del_p = w81
+            .transact(origin(doc, a, PeerId(81), 11), Intent::DeleteNode { id: p })
+            .unwrap();
+        let make_c = w82
+            .transact(origin(doc, a, PeerId(82), 11), paragraph(c, Some(p), 0))
+            .unwrap();
+        let mut obs = replica_with(codec, doc, 83, &base);
+        obs.import(&del_p.raw).unwrap();
+        let hidden_create = obs.import(&make_c.raw).unwrap();
+        assert!(!obs.project().unwrap().nodes.contains_key(&c));
+        assert_eq!(
+            effects_for(&hidden_create, c),
+            vec![(EffectKind::NodeCreate, true, None)],
+            "{codec:?}: create under a deleted parent is a shadowed NodeCreate"
+        );
+
+        // 3. Attribute write on a node whose parent the observer already saw deleted.
+        let mut w91 = replica_with(codec, doc, 91, &base);
+        let mut w92 = replica_with(codec, doc, 92, &base);
+        let del_q = w91
+            .transact(origin(doc, a, PeerId(91), 12), Intent::DeleteNode { id: q })
+            .unwrap();
+        let attr_qc = w92
+            .transact(
+                origin(doc, a, PeerId(92), 12),
+                set_attr(qc, "align", "start"),
+            )
+            .unwrap();
+        let mut obs = replica_with(codec, doc, 93, &base);
+        obs.import(&del_q.raw).unwrap();
+        let hidden_attr = obs.import(&attr_qc.raw).unwrap();
+        assert!(
+            hidden_attr.effects.effects.iter().all(|e| e.shadowed),
+            "{codec:?}: no visible effect for a write on a hidden node: {:?}",
+            hidden_attr.effects.effects
+        );
+        assert_eq!(
+            effects_for(&hidden_attr, qc),
+            vec![(EffectKind::AttrWrite, true, Some(String::from("align")))],
+            "{codec:?}: the hidden write is shadowed with its field"
+        );
+    }
+}
+
+/// One import that deletes an earlier sibling and then moves a later one under the same
+/// parent: only the intended move and the delete are visible, matching the projection oracle.
+#[test]
+fn round9_delete_then_move_in_one_import_matches_oracle_on_both_codecs() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(91);
+        let a = actor_id(9);
+        let ids: Vec<EntityId> = (0..5).map(|i| entity(910 + i)).collect();
+        let mut writer = make_engine(codec, doc, PeerId(74), 1);
+        let mut base = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            base.push(
+                writer
+                    .transact(
+                        origin(doc, a, PeerId(74), i as u128 + 1),
+                        paragraph(*id, None, i as u32),
+                    )
+                    .unwrap()
+                    .raw,
+            );
+        }
+        let mut reader = replica_with(codec, doc, 75, &base);
+        let since = writer.stamp();
+        writer
+            .transact(
+                origin(doc, a, PeerId(74), 20),
+                Intent::DeleteNode { id: ids[1] },
+            )
+            .unwrap();
+        writer
+            .transact(
+                origin(doc, a, PeerId(74), 21),
+                Intent::MoveNode {
+                    id: ids[4],
+                    new_parent: None,
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let raw = writer.delta(&since).unwrap();
+        let effects =
+            import_and_check_oracle("delete_then_move", codec, reader.as_mut(), &raw, &[ids[4]]);
+        let visible: BTreeSet<(EntityId, EffectKind)> = effects
+            .iter()
+            .filter(|(_, _, shadowed)| !shadowed)
+            .map(|(e, k, _)| (*e, *k))
+            .collect();
+        assert_eq!(
+            visible,
+            BTreeSet::from([
+                (ids[1], EffectKind::NodeDelete),
+                (ids[4], EffectKind::NodeMove)
+            ]),
+            "{codec:?}"
+        );
+        assert_eq!(reader.project().unwrap(), writer.project().unwrap());
+    }
+}

@@ -197,8 +197,9 @@ impl IntentQuery for LoroIntentQuery<'_> {
     fn load_live_nodes(&self) -> BTreeMap<EntityId, Option<EntityId>> {
         let tree = self.doc.get_tree("nodes");
         let mut tid_to_entity: BTreeMap<TreeID, EntityId> = BTreeMap::new();
+        let mut live = LivenessMemo::default();
         for tid in tree.nodes() {
-            if !loro_after_live(&tree, tid) {
+            if !live.after(&tree, tid) {
                 continue;
             }
             if let Ok(meta) = tree.get_meta(tid) {
@@ -962,7 +963,7 @@ impl CollabEngine for LoroEngine {
             at: self.stamp(),
             effects,
             pending,
-            changed,
+            changed: changed.into_iter().collect(),
         })
     }
 
@@ -1138,8 +1139,9 @@ impl CollabEngine for LoroEngine {
 fn find_tree_id(tree: &LoroTree, entity: EntityId) -> Option<TreeID> {
     let target = entity.0.to_string();
     let mut matches: Vec<TreeID> = Vec::new();
+    let mut live = LivenessMemo::default();
     for tid in tree.nodes() {
-        if !loro_after_live(tree, tid) {
+        if !live.after(tree, tid) {
             continue;
         }
         if let Ok(meta) = tree.get_meta(tid) {
@@ -1632,21 +1634,85 @@ fn parse_loro_tree_meta_cid(cid: &str) -> Option<TreeID> {
 type NetTreePos = Option<(TreeParentId, usize)>;
 type NetTreeMap = BTreeMap<TreeID, (NetTreePos, NetTreePos)>;
 
-/// Returns `true` iff `tid` is effectively live in the post-import `LoroTree`
-/// (not deleted itself and reachable from `TreeParentId::Root` through non-deleted ancestors).
-fn loro_after_live(tree: &LoroTree, mut cur: TreeID) -> bool {
-    let mut seen = BTreeSet::new();
-    while seen.insert(cur) {
-        if tree.is_node_deleted(&cur).unwrap_or(true) {
-            return false;
+#[cfg(test)]
+thread_local! {
+    /// Ancestor steps taken by the liveness memos; lets tests bound import work.
+    static LIVENESS_STEPS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_liveness_step() {
+    #[cfg(test)]
+    LIVENESS_STEPS.with(|c| c.set(c.get() + 1));
+}
+
+/// Memoized ancestor-chain liveness. Every node's answer is cached together with every
+/// ancestor visited on the way up, so a batch of queries costs O(distinct nodes walked)
+/// instead of O(queries x depth).
+#[derive(Default)]
+struct LivenessMemo {
+    memo: std::collections::HashMap<TreeID, bool>,
+}
+
+impl LivenessMemo {
+    /// `step(cur)` returns `Ok(answer)` when `cur` decides the result on its own, or
+    /// `Err(parent)` to continue at the parent.
+    fn resolve(
+        &mut self,
+        start: TreeID,
+        mut step: impl FnMut(TreeID) -> core::result::Result<bool, TreeID>,
+    ) -> bool {
+        if let Some(&known) = self.memo.get(&start) {
+            return known;
         }
-        match tree.parent(cur) {
-            Some(TreeParentId::Root) => return true,
-            Some(TreeParentId::Node(pid)) => cur = pid,
-            _ => return false,
+        let mut path: Vec<TreeID> = Vec::new();
+        let mut on_path: std::collections::HashSet<TreeID> = std::collections::HashSet::new();
+        let mut cur = start;
+        let answer = loop {
+            if let Some(&known) = self.memo.get(&cur) {
+                break known;
+            }
+            if !on_path.insert(cur) {
+                // Cycle: never reaches Root.
+                break false;
+            }
+            path.push(cur);
+            count_liveness_step();
+            match step(cur) {
+                Ok(answer) => break answer,
+                Err(parent) => cur = parent,
+            }
+        };
+        for tid in path {
+            self.memo.insert(tid, answer);
         }
+        answer
     }
-    false
+
+    /// `true` iff `tid` is effectively live in the post-import `LoroTree`
+    /// (not deleted itself and reachable from `TreeParentId::Root` through non-deleted ancestors).
+    fn after(&mut self, tree: &LoroTree, tid: TreeID) -> bool {
+        self.resolve(tid, |cur| {
+            if tree.is_node_deleted(&cur).unwrap_or(true) {
+                return Ok(false);
+            }
+            match tree.parent(cur) {
+                Some(TreeParentId::Root) => Ok(true),
+                Some(TreeParentId::Node(pid)) => Err(pid),
+                _ => Ok(false),
+            }
+        })
+    }
+
+    /// `true` iff `tid` was effectively live immediately BEFORE this import
+    /// (its pre-import ancestor chain reached `TreeParentId::Root`).
+    fn before(&mut self, tree: &LoroTree, net_tree: &NetTreeMap, tid: TreeID) -> bool {
+        self.resolve(tid, |cur| match loro_before_parent(tree, net_tree, cur) {
+            Some(TreeParentId::Root) => Ok(true),
+            Some(TreeParentId::Node(pid)) => Err(pid),
+            _ => Ok(false),
+        })
+    }
 }
 
 /// Returns `tid`'s direct parent immediately BEFORE this import, combining `net_tree`'s
@@ -1659,25 +1725,11 @@ fn loro_before_parent(tree: &LoroTree, net_tree: &NetTreeMap, tid: TreeID) -> Op
     }
 }
 
-/// Returns `true` iff `tid` was effectively live immediately BEFORE this import
-/// (its pre-import ancestor chain reached `TreeParentId::Root`).
-fn loro_before_live(tree: &LoroTree, net_tree: &NetTreeMap, mut cur: TreeID) -> bool {
-    let mut seen = BTreeSet::new();
-    while seen.insert(cur) {
-        match loro_before_parent(tree, net_tree, cur) {
-            Some(TreeParentId::Root) => return true,
-            Some(TreeParentId::Node(pid)) => cur = pid,
-            _ => return false,
-        }
-    }
-    false
-}
-
 fn build_loro_import_effects(
     doc: &LoroDoc,
     tid_cache: &mut BTreeMap<TreeID, EntityId>,
     captured: LoroImportEvents,
-) -> (Vec<EntityId>, EffectSet) {
+) -> (BTreeSet<EntityId>, EffectSet) {
     let tree = doc.get_tree("nodes");
     let mut changed = BTreeSet::new();
     let mut effects = EffectSet::default();
@@ -1688,7 +1740,13 @@ fn build_loro_import_effects(
     // recorded `before` slot across subsequent sibling creates/deletes/moves under the same
     // parent so deleting or inserting an earlier sibling never causes a false `NodeMove`, and
     // no-op round-trips (`X -> Q -> X`) or cycle replays (`before == after`) emit nothing.
+    //
+    // A node's recorded `before` parent never changes after its first event, so the slots
+    // are indexed by that parent: each event only revisits the slots under the parent it
+    // removes from or inserts into, never every node the import touched.
     let mut net_tree: NetTreeMap = BTreeMap::new();
+    let mut before_by_parent: std::collections::HashMap<TreeParentId, Vec<TreeID>> =
+        std::collections::HashMap::new();
     let mut saw_create_or_delete: BTreeSet<TreeID> = BTreeSet::new();
     for (tid, action) in captured.tree_items {
         let (step_before, step_after) = match action {
@@ -1711,32 +1769,53 @@ fn build_loro_import_effects(
                 ..
             } => (Some((old_parent, old_index)), Some((parent, index))),
         };
-        net_tree
-            .entry(tid)
-            .and_modify(|(_, after)| *after = step_after)
-            .or_insert((step_before, step_after));
+        match net_tree.entry(tid) {
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                slot.get_mut().1 = step_after;
+            }
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((step_before, step_after));
+                if let Some((p, _)) = step_before {
+                    before_by_parent.entry(p).or_default().push(tid);
+                }
+            }
+        }
 
         // Project every other node's original `before` slot forward through this step's
         // sibling removal/insertion so `before` and `after` are compared in the same post-batch
         // coordinate frame (relative order among surviving siblings).
-        for (&other_tid, (other_before, _)) in &mut net_tree {
-            if other_tid == tid {
-                continue;
-            }
-            if let Some((ref p, ref mut idx)) = other_before {
-                if let Some((rm_p, rm_idx)) = step_before {
-                    if *p == rm_p && rm_idx < *idx {
+        if let Some((rm_p, rm_idx)) = step_before {
+            for other in before_by_parent.get(&rm_p).into_iter().flatten() {
+                if *other == tid {
+                    continue;
+                }
+                if let Some((Some((_, idx)), _)) = net_tree.get_mut(other) {
+                    if rm_idx < *idx {
                         *idx = idx.saturating_sub(1);
                     }
                 }
-                if let Some((ins_p, ins_idx)) = step_after {
-                    if *p == ins_p && ins_idx <= *idx {
+            }
+        }
+        if let Some((ins_p, ins_idx)) = step_after {
+            for other in before_by_parent.get(&ins_p).into_iter().flatten() {
+                if *other == tid {
+                    continue;
+                }
+                if let Some((Some((_, idx)), _)) = net_tree.get_mut(other) {
+                    if ins_idx <= *idx {
                         *idx = idx.saturating_add(1);
                     }
                 }
             }
         }
     }
+
+    // Liveness before and after this import is memoized across every query below, and
+    // descendant walks share one visited set, so the whole pass is O(nodes the import
+    // touched or revived) rather than O(touched x depth).
+    let mut after_live = LivenessMemo::default();
+    let mut before_live = LivenessMemo::default();
+    let mut visited_desc: BTreeSet<TreeID> = BTreeSet::new();
 
     for (&tid, &(before_pos, after_pos)) in &net_tree {
         let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
@@ -1749,8 +1828,8 @@ fn build_loro_import_effects(
             created_or_deleted.insert(entity);
         }
 
-        let was_live = loro_before_live(&tree, &net_tree, tid);
-        let now_live = loro_after_live(&tree, tid);
+        let was_live = before_live.before(&tree, &net_tree, tid);
+        let now_live = after_live.after(&tree, tid);
         match (was_live, now_live) {
             (false, true) => {
                 created_or_deleted.insert(entity);
@@ -1766,17 +1845,18 @@ fn build_loro_import_effects(
                 // Walk live descendants that also transitioned from hidden/deleted to live
                 // (e.g. reviving a deleted ancestor or moving a subtree out from under a
                 // deleted parent, where Loro only emits a tree event for the moved/revived root).
+                // Nodes with their own tree event are handled by this loop, and a subtree that
+                // was already live before the import is skipped whole.
                 let mut stack: Vec<TreeID> =
                     tree.children(TreeParentId::Node(tid)).unwrap_or_default();
-                let mut visited_desc: BTreeSet<TreeID> = BTreeSet::new();
                 while let Some(desc_tid) = stack.pop() {
-                    if !visited_desc.insert(desc_tid) {
+                    if net_tree.contains_key(&desc_tid) || !visited_desc.insert(desc_tid) {
                         continue;
                     }
-                    if !loro_after_live(&tree, desc_tid) {
+                    if !after_live.after(&tree, desc_tid) {
                         continue;
                     }
-                    if loro_before_live(&tree, &net_tree, desc_tid) {
+                    if before_live.before(&tree, &net_tree, desc_tid) {
                         continue;
                     }
                     if let Some(desc_entity) = resolve_tree_meta_entity(&tree, tid_cache, desc_tid)
@@ -1801,10 +1881,10 @@ fn build_loro_import_effects(
                 created_or_deleted.insert(entity);
                 // Root-only subtree-delete contract: suppress `NodeDelete` when the node's
                 // pre-import parent also disappeared (became non-live) in the same import.
-                let parent_also_deleted = matches!(
-                    before_pos,
-                    Some((TreeParentId::Node(pid), _)) if !loro_after_live(&tree, pid)
-                );
+                let parent_also_deleted = match before_pos {
+                    Some((TreeParentId::Node(pid), _)) => !after_live.after(&tree, pid),
+                    _ => false,
+                };
                 if !parent_also_deleted {
                     changed.insert(entity);
                     if seen.insert((entity, EffectKind::NodeDelete)) {
@@ -1840,7 +1920,7 @@ fn build_loro_import_effects(
         let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
-        if created_or_deleted.contains(&entity) || !loro_after_live(&tree, tid) {
+        if created_or_deleted.contains(&entity) || !after_live.after(&tree, tid) {
             continue;
         }
         changed.insert(entity);
@@ -1878,7 +1958,7 @@ fn build_loro_import_effects(
         }
     }
 
-    (changed.into_iter().collect(), effects)
+    (changed, effects)
 }
 
 /// Resolve shadowed writes directly from each newly integrated op's `ContainerID` in O(edit).
@@ -1890,7 +1970,7 @@ fn detect_shadowed_loro_writes(
     tid_cache: &mut BTreeMap<TreeID, EntityId>,
     before_vv: &VersionVector,
     after_vv: &VersionVector,
-    changed: &[EntityId],
+    changed: &BTreeSet<EntityId>,
 ) -> Vec<Effect> {
     let mut out = Vec::new();
     let Ok(schema) = doc.export_json_updates_without_peer_compression(before_vv, after_vv) else {
@@ -1904,6 +1984,7 @@ fn detect_shadowed_loro_writes(
     };
 
     let tree = doc.get_tree("nodes");
+    let mut after_live = LivenessMemo::default();
     let mut seen: BTreeSet<(EntityId, EffectKind, Option<String>)> = BTreeSet::new();
     for change in changes {
         let Some(ops) = change.get("ops").and_then(|v| v.as_array()) else {
@@ -1949,7 +2030,7 @@ fn detect_shadowed_loro_writes(
                             if let Some(key) = content.get("key").and_then(|k| k.as_str()) {
                                 if let Some(attr) = key.strip_prefix("attr:") {
                                     let written = content.get("value").and_then(|v| v.as_str());
-                                    let current = if !loro_after_live(&tree, tid) {
+                                    let current = if !after_live.after(&tree, tid) {
                                         None
                                     } else {
                                         match meta.get(key) {
@@ -2023,4 +2104,73 @@ fn detect_shadowed_loro_writes(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod import_cost_tests {
+    use super::*;
+    use maktab_protocol::collab::COLLAB_SCHEMA_VERSION;
+
+    fn engine(doc: DocumentId, peer: u64) -> LoroEngine {
+        LoroEngine::new(EngineConfig {
+            doc_id: doc,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(peer),
+            manifest: Digest([0x42; 32]),
+        })
+        .expect("loro engine")
+    }
+
+    /// Importing a deep chain costs ancestor steps linear in the chain, not quadratic:
+    /// liveness is memoized and descendant walks share one visited set.
+    #[test]
+    fn loro_deep_chain_import_effects_cost_is_linear() {
+        const DEPTH: u128 = 10_000;
+        let doc = DocumentId(Uuid::from_u128(0x5010_9901));
+        // Build the chain on a bare Loro doc with the engine's node layout: going through
+        // `transact` would spend the time on local intent lookups, not on the import under test.
+        let writer = LoroDoc::new();
+        writer.set_peer_id(41).expect("peer id");
+        let tree = writer.get_tree("nodes");
+        tree.enable_fractional_index(0);
+        let mut parent = TreeParentId::Root;
+        for n in 0..DEPTH {
+            let tid = tree.create(parent).expect("create chain node");
+            let meta = tree.get_meta(tid).expect("meta");
+            meta.insert("entity_id", Uuid::from_u128(0xE0C0_0000 + n).to_string())
+                .expect("entity id");
+            meta.insert("node_kind", "section").expect("node kind");
+            parent = TreeParentId::Node(tid);
+        }
+        writer.commit();
+        let raw = writer
+            .export(ExportMode::all_updates())
+            .expect("export chain");
+
+        let mut reader = engine(doc, 42);
+        LIVENESS_STEPS.with(|c| c.set(0));
+        let started = std::time::Instant::now();
+        let applied = reader.import(&raw).expect("import chain");
+        let elapsed = started.elapsed();
+        let steps = LIVENESS_STEPS.with(|c| c.get());
+
+        let creates = applied
+            .effects
+            .effects
+            .iter()
+            .filter(|e| e.kind == EffectKind::NodeCreate && !e.shadowed)
+            .count();
+        assert_eq!(creates as u128, DEPTH);
+        // Each node is walked at most once per memo (before + after, plus the shadow pass).
+        assert!(
+            steps <= 4 * DEPTH as u64,
+            "liveness walked {steps} ancestor steps for a {DEPTH}-deep chain"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "deep-chain import took {elapsed:?}"
+        );
+    }
 }

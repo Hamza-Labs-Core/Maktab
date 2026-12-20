@@ -264,6 +264,11 @@ impl<S: JournalStore> DocumentActor<S> {
                 engine.import(&entry.batch.raw)?;
             }
         }
+        // Journal replay may leave remote replay work queued; finish it before the actor is
+        // handed out so an opened document always starts from a settled state.
+        while engine.has_pending_replay() {
+            engine.replay_step()?;
+        }
 
         let live_clock = engine.peer_clock_in_stamp(&engine.stamp(), lease.peer())?;
         let persisted_clock = store.max_engine_clock(config.doc_id, lease.peer());
@@ -390,9 +395,37 @@ impl<S: JournalStore> DocumentActor<S> {
         self.commit_prepared_journaled(prepared)
     }
 
+    /// Integrates a remote update. Some codecs (Yrs) cap the replay work one import may do and
+    /// leave the rest queued: the returned effects then cover only the work done so far, and
+    /// the host must pump [`Self::replay_step`] while [`Self::has_pending_replay`] is true.
+    /// Local edits stay available meanwhile; the engine finishes the queued work itself
+    /// before it applies one.
     pub fn import(&mut self, raw: &[u8]) -> Result<Applied, CollabError> {
         self.ensure_healthy()?;
         self.engine.import(raw)
+    }
+
+    /// `true` while queued remote replay work remains (see [`Self::import`]).
+    pub fn has_pending_replay(&self) -> bool {
+        !self.poisoned && self.engine.has_pending_replay()
+    }
+
+    /// Runs one bounded slice of queued remote replay work and returns its effects. The host
+    /// calls this from its event loop between other work while [`Self::has_pending_replay`]
+    /// is true, so a large remote replay never blocks the actor in one call.
+    pub fn replay_step(&mut self) -> Result<Applied, CollabError> {
+        self.ensure_healthy()?;
+        self.engine.replay_step()
+    }
+
+    /// Pumps [`Self::replay_step`] up to `max_steps` times, stopping early once no replay work
+    /// remains, and returns each step's result in order.
+    pub fn drain_replay(&mut self, max_steps: usize) -> Result<Vec<Applied>, CollabError> {
+        let mut out = Vec::new();
+        while out.len() < max_steps && self.has_pending_replay() {
+            out.push(self.replay_step()?);
+        }
+        Ok(out)
     }
 
     pub fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>, CollabError> {

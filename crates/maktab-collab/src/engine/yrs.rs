@@ -6,15 +6,30 @@
 //! is skipped so the entity retains its previous applied parent and fractional `order_key`;
 //! this refines the original S05-01 "detach lowest-ranked edge" wording while preserving all
 //! unresolved inputs for replay). Local placement and list writes advance causal
-//! `rank = max_rank + 1` (checked, never saturating). Remote imports and restores apply identical
-//! corruption validation (valid peer, `1 <= rank <= 2^53 - 1`, canonical map keys, per-peer
-//! strictly increasing placement ranks, and causal-past rank bound) before mutating live state.
-//! Deep Kleppmann suffix replays are never rejected; they are amortized in a persisted replay
-//! queue with a cursor (`<= 2048` log entries per `import`/`replay_pending_step` call) plus an
-//! optional per-writer replay-work quota hook. Deleted parents hide their descendant subtrees,
-//! siblings sort by `(order_key, entity_id)`, delete sets are preserved (`skip_gc: true`),
-//! `Intent::Compound` runs inside one single Yrs transaction, and `CollabError::UnsupportedCut`
-//! is returned for shallow cuts.
+//! `rank = max_rank + 1` (checked, never saturating).
+//!
+//! Untrusted frames are scanned at the lib0 level before integration:
+//! - **Writer identity.** Every placement / list record must name the Yrs client whose item
+//!   carries it (`record.peer == item.id.client`); overwrites resolve their map key through an
+//!   item-key index of integrated items. Replay work is attributed by that client id.
+//! - **Rank admission.** A record's rank may not exceed the number of clock units the doc holds
+//!   after integrating its frame (sum of the state vector). An honest Lamport rank `R` implies
+//!   `R` records exist in its causal past, so honest frames always pass once that past has
+//!   arrived; frames over budget are parked (never rejected) until the doc catches up. A forged
+//!   rank jump can therefore never exhaust the `2^53 - 1` rank space or lock writers out.
+//! - **Quarantine.** A buffered frame whose dependencies are present but which still fails
+//!   validation is dropped and counted; it never fails an unrelated import.
+//!
+//! Replay is one in-place Kleppmann pass over the placement log with a rewind cursor and a
+//! forward cursor (removed entries stay as tombstones until the rewind undoes them). Concurrent
+//! frames merge into the same pass and every `import` / `replay_step` call processes at most
+//! [`MAX_KLEPPMANN_REPLAY_OPS`] log entries; `project()` shows the last fully resolved state
+//! until the pass completes. An optional per-writer quota hook can park one writer's changes on
+//! its own queue without blocking other writers. Local commits finish any outstanding pass and
+//! apply synchronously. Deleted parents hide their descendant subtrees, siblings sort by
+//! `(order_key, entity_id)`, delete sets are preserved (`skip_gc: true`), `Intent::Compound`
+//! runs inside one single Yrs transaction, and `CollabError::UnsupportedCut` is returned for
+//! shallow cuts.
 
 use crate::engine::{
     scalar_to_utf8_offset, validate_intent_read_only, validate_local_origin, validate_stamp_compat,
@@ -30,7 +45,7 @@ use maktab_protocol::collab::{
 };
 use maktab_protocol::DocumentId;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -51,28 +66,30 @@ const IMPORT_OBSERVER_KEY: &[u8] = b"maktab:import_obs";
 
 /// Hard upper bound on buffered unresolved pending updates in `YrsEngine`.
 pub const MAX_YRS_PENDING_UPDATES: usize = 256;
-/// Hard upper bound on total buffered bytes across pending updates and replay queue (4 MiB).
+/// Hard upper bound on total buffered bytes across pending updates (4 MiB). Also bounds the
+/// deferred effect bookkeeping of an in-progress replay pass (exceeding it finishes the pass).
 pub const MAX_YRS_PENDING_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum valid placement/list rank (`2^53 - 1`, matching `MAX_WRITER_PEER_ID`).
 const MAX_PLACEMENT_RANK: u64 = MAX_WRITER_PEER_ID;
-/// Maximum Kleppmann log entries processed per `import` or `replay_pending_step` call.
+/// Maximum Kleppmann log entries processed per `import` or `replay_step` call.
 pub const MAX_KLEPPMANN_REPLAY_OPS: usize = 2_048;
 
-const SIDECAR_V2_MAGIC: &[u8; 4] = b"YRS2";
+const SIDECAR_V3_MAGIC: &[u8; 4] = b"YRS3";
 
-/// Decision returned by a per-writer replay-work quota hook before stepping Kleppmann replay.
-///
-/// Returning [`ReplayQuotaDecision::Defer`] queues the replay work in the persisted replay queue
-/// without rejecting the update; actual rate-limiting stays at the gateway.
+/// Decision returned by a per-writer replay-work quota hook before a writer's placement changes
+/// join the shared Kleppmann replay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplayQuotaDecision {
-    /// Process up to `max_entries` (clamped to [`MAX_KLEPPMANN_REPLAY_OPS`]) in this call.
+    /// Admit the writer's changes now and process at most `max_entries` (clamped to
+    /// [`MAX_KLEPPMANN_REPLAY_OPS`]) log entries in this call.
     Allow { max_entries: usize },
-    /// Defer replay work for this writer into the persisted replay queue (never reject).
+    /// Park this writer's changes on its own queue (never rejected). Other writers proceed; the
+    /// hook is asked again on every later `import` / `replay_step` call.
     Defer,
 }
 
-/// Per-writer replay-work quota hook: `(writer_peer, estimated_replay_entries) -> ReplayQuotaDecision`.
+/// Per-writer replay-work quota hook: `(writer_peer, estimated_replay_entries) -> decision`.
+/// `writer_peer` is the Yrs client id that carried the records (bound to `record.peer`).
 pub type ReplayQuotaHook = Arc<dyn Fn(PeerId, usize) -> ReplayQuotaDecision + Send + Sync>;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -98,14 +115,25 @@ struct ListClaim {
     deleted: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 struct PlacementChange {
     key: String,
     old: Option<PlacementRecord>,
     new: Option<PlacementRecord>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+impl PlacementChange {
+    /// Writer the change is attributed to: the record's `peer`, which validation binds to the
+    /// Yrs client id of the item that carried it.
+    fn writer(&self) -> u64 {
+        self.new
+            .as_ref()
+            .or(self.old.as_ref())
+            .map_or(0, |r| r.peer)
+    }
+}
+
+#[derive(Clone, Debug)]
 struct ListClaimChange {
     key: String,
     old: Option<ListClaim>,
@@ -145,10 +173,13 @@ struct YrsDeltaEffects {
 type PlacementOpKey = (u64, u64, u64, EntityId, String);
 
 #[derive(Clone, Debug)]
-struct PlacementLogEntry {
+struct LogEntry {
     record: PlacementRecord,
     prev_applied: Option<PlacementRecord>,
     was_applied: bool,
+    /// Removed from the doc while inside the applied prefix: kept as a tombstone until the
+    /// rewind undoes its application, then deleted from the log.
+    removed: bool,
 }
 
 fn canonical_placement_key(rec: &PlacementRecord) -> String {
@@ -177,32 +208,253 @@ fn checked_next_rank(max_rank: u64) -> Result<u64> {
     Ok(next)
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct YrsUpdateStats {
-    /// Count of single-item tag-8 (`Any`) blocks in `raw` (every `tree_placements` and
-    /// `list_claims` insert is a tag-8 unit item, even if later deleted under `skip_gc`).
-    tag8_unit_items: u64,
-    /// Total deleted clock length across all DeleteSet ranges in `raw`.
-    ds_deleted_items: u64,
+fn corrupt_update() -> CollabError {
+    CollabError::CorruptInput {
+        code: CorruptInputCode::InvalidUpdateBytes,
+    }
 }
 
-impl YrsUpdateStats {
-    /// Upper bound on items both inserted and deleted within the same frame (e.g. an undone
-    /// placement inside a full snapshot), capped by actual tag-8 unit items so a forged
-    /// DeleteSet cannot inflate the causal-past rank bound.
-    fn deleted_unit_ops_upper_bound(self) -> u64 {
-        self.tag8_unit_items.min(self.ds_deleted_items)
+/// Root map a scanned single-value item writes into.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum MapRoot {
+    NodesMeta,
+    TreePlacements,
+    ListClaims,
+}
+
+impl MapRoot {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "nodes_meta" => Some(Self::NodesMeta),
+            "tree_placements" => Some(Self::TreePlacements),
+            "list_claims" => Some(Self::ListClaims),
+            _ => None,
+        }
     }
+}
+
+/// One single-value (`ItemContent::Any` of length 1) item scanned from raw lib0 v1 bytes.
+#[derive(Clone, Debug)]
+struct ScannedItem {
+    client: u64,
+    clock: u32,
+    origin: Option<(u64, u32)>,
+    right_origin: Option<(u64, u32)>,
+    /// Root type name when the item carries its parent explicitly (no origins).
+    root: Option<String>,
+    /// Map key (`parent_sub`) when carried explicitly.
+    key: Option<String>,
+    /// String payload (every placement record, list claim and attribute value is a string).
+    value: Option<String>,
+}
+
+/// Lib0-level view of one update: single-value items, integrated clock ranges and delete set.
+#[derive(Default)]
+struct FrameScan {
+    items: Vec<ScannedItem>,
+    /// Clock ranges `[start, end)` per client carried by item / GC blocks (not Skip blocks).
+    covered: BTreeMap<u64, Vec<(u32, u32)>>,
+    /// Delete-set ranges `(client, clock, len)`.
+    deletes: Vec<(u64, u32, u32)>,
+}
+
+impl FrameScan {
+    fn covers(&self, client: u64, clock: u32) -> bool {
+        self.covered
+            .get(&client)
+            .is_some_and(|ranges| ranges.iter().any(|&(s, e)| s <= clock && clock < e))
+    }
+
+    fn deletes_id(&self, client: u64, clock: u32) -> bool {
+        self.deletes.iter().any(|&(c, s, len)| {
+            c == client && s <= clock && u64::from(clock) < u64::from(s) + u64::from(len)
+        })
+    }
+
+    /// `true` iff every origin of every scanned single-value item is already integrated or
+    /// carried by this frame. Otherwise Yrs would park those items internally and integrate them
+    /// later without our record validation, so the whole frame waits in `pending_frames`.
+    fn refs_covered(&self, sv: &StateVector) -> bool {
+        self.items.iter().all(|it| {
+            [it.origin, it.right_origin]
+                .into_iter()
+                .flatten()
+                .all(|(c, clock)| clock < sv.get(&ClientID::new(c)) || self.covers(c, clock))
+        })
+    }
+}
+
+/// A scanned item resolved to the root map key it writes.
+#[derive(Clone, Debug)]
+struct ResolvedWrite {
+    client: u64,
+    clock: u32,
+    root: MapRoot,
+    key: Arc<str>,
+    value: Option<String>,
+}
+
+/// `(client, clock) -> (root, key)` for every integrated single-value item of the three record
+/// maps, so map overwrites (which inherit parent and key from their origin item) resolve to the
+/// key they write without access to Yrs internals.
+#[derive(Default)]
+struct ItemKeyIndex {
+    keys: HashMap<(u64, u32), (MapRoot, Arc<str>)>,
+}
+
+impl ItemKeyIndex {
+    /// Resolve every scanned item to `(root, key)` in O(items): explicit parents resolve
+    /// directly; overwrites follow their origin chain through this frame and then the index.
+    fn resolve(&self, scan: &FrameScan) -> Vec<ResolvedWrite> {
+        #[derive(Clone)]
+        enum Slot {
+            Unvisited,
+            InProgress,
+            Done(Option<(MapRoot, Arc<str>)>),
+        }
+        let by_id: HashMap<(u64, u32), usize> = scan
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| ((it.client, it.clock), i))
+            .collect();
+        let mut slots = vec![Slot::Unvisited; scan.items.len()];
+        for start in 0..scan.items.len() {
+            if matches!(slots[start], Slot::Done(_)) {
+                continue;
+            }
+            let mut path: Vec<usize> = Vec::new();
+            let mut cur = start;
+            let result = loop {
+                match &slots[cur] {
+                    Slot::Done(r) => break r.clone(),
+                    Slot::InProgress => break None,
+                    Slot::Unvisited => {}
+                }
+                slots[cur] = Slot::InProgress;
+                path.push(cur);
+                let it = &scan.items[cur];
+                if it.origin.is_none() && it.right_origin.is_none() {
+                    break match (&it.root, &it.key) {
+                        (Some(root), Some(key)) => {
+                            MapRoot::from_name(root).map(|r| (r, Arc::from(key.as_str())))
+                        }
+                        _ => None,
+                    };
+                }
+                let Some(next) = it.origin.or(it.right_origin) else {
+                    break None;
+                };
+                match by_id.get(&next) {
+                    Some(&j) => cur = j,
+                    None => break self.keys.get(&next).cloned(),
+                }
+            };
+            for p in path {
+                slots[p] = Slot::Done(result.clone());
+            }
+        }
+        scan.items
+            .iter()
+            .zip(slots)
+            .filter_map(|(it, slot)| match slot {
+                Slot::Done(Some((root, key))) => Some(ResolvedWrite {
+                    client: it.client,
+                    clock: it.clock,
+                    root,
+                    key,
+                    value: it.value.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn commit(&mut self, writes: &[ResolvedWrite]) {
+        for w in writes {
+            self.keys
+                .insert((w.client, w.clock), (w.root, Arc::clone(&w.key)));
+        }
+    }
+}
+
+/// Writer-identity and field validation over every record item a frame carries (whether or not
+/// it survives integration). Returns the highest placement / list rank carried.
+fn validate_record_writes(writes: &[ResolvedWrite]) -> Result<u64> {
+    let mut max_rank = 0u64;
+    for w in writes {
+        match w.root {
+            MapRoot::TreePlacements => {
+                let rec = w
+                    .value
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<PlacementRecord>(s).ok())
+                    .ok_or_else(corrupt_update)?;
+                validate_placement_record_fields(&w.key, &rec)?;
+                if rec.peer != w.client {
+                    return Err(corrupt_update());
+                }
+                max_rank = max_rank.max(rec.rank);
+            }
+            MapRoot::ListClaims => {
+                let claim = w
+                    .value
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<ListClaim>(s).ok())
+                    .ok_or_else(corrupt_update)?;
+                validate_list_claim_fields(&w.key, &claim)?;
+                if claim.peer != w.client {
+                    return Err(corrupt_update());
+                }
+                max_rank = max_rank.max(claim.rank);
+            }
+            MapRoot::NodesMeta => {}
+        }
+    }
+    Ok(max_rank)
+}
+
+/// Sound rank admission: `max_rank` must not exceed the clock units the doc would hold after
+/// integrating a frame whose state vector is `upper` (sum over clients of the merged vector).
+fn rank_within_clock_budget(max_rank: u64, sv_before: &StateVector, upper: &StateVector) -> bool {
+    if max_rank == 0 {
+        return true;
+    }
+    let mut merged: BTreeMap<u64, u32> = BTreeMap::new();
+    for (client, &clock) in sv_before.iter().chain(upper.iter()) {
+        let slot = merged.entry(client.get()).or_insert(0);
+        *slot = (*slot).max(clock);
+    }
+    let total = merged
+        .values()
+        .fold(0u64, |acc, &clock| acc.saturating_add(u64::from(clock)));
+    max_rank <= total
 }
 
 #[derive(Clone, Debug, Default)]
 struct AdmittedRankState {
-    max_placement_rank: u64,
-    max_list_rank: u64,
     /// Live per-peer placement `(counter -> rank)` map in `self.doc`.
     peer_placement_ranks: BTreeMap<u64, BTreeMap<u64, u64>>,
     /// Live per-peer list claim `(counter -> rank)` map in `self.doc`.
     peer_list_ranks: BTreeMap<u64, BTreeMap<u64, u64>>,
+}
+
+fn rank_map_remove(map: &mut BTreeMap<u64, BTreeMap<u64, u64>>, peer: u64, counter: u64) {
+    if let Some(m) = map.get_mut(&peer) {
+        m.remove(&counter);
+        if m.is_empty() {
+            map.remove(&peer);
+        }
+    }
+}
+
+fn rank_map_insert(
+    map: &mut BTreeMap<u64, BTreeMap<u64, u64>>,
+    peer: u64,
+    counter: u64,
+    rank: u64,
+) {
+    map.entry(peer).or_default().insert(counter, rank);
 }
 
 impl AdmittedRankState {
@@ -213,22 +465,22 @@ impl AdmittedRankState {
         let txn = doc.transact();
         for (_, v) in tp.iter(&txn) {
             if let Some(rec) = parse_placement_out(&v) {
-                state.max_placement_rank = state.max_placement_rank.max(rec.rank);
-                state
-                    .peer_placement_ranks
-                    .entry(rec.peer)
-                    .or_default()
-                    .insert(rec.counter, rec.rank);
+                rank_map_insert(
+                    &mut state.peer_placement_ranks,
+                    rec.peer,
+                    rec.counter,
+                    rec.rank,
+                );
             }
         }
         for (_, v) in lc.iter(&txn) {
             if let Some(claim) = parse_list_claim_out(&v) {
-                state.max_list_rank = state.max_list_rank.max(claim.rank);
-                state
-                    .peer_list_ranks
-                    .entry(claim.peer)
-                    .or_default()
-                    .insert(claim.counter, claim.rank);
+                rank_map_insert(
+                    &mut state.peer_list_ranks,
+                    claim.peer,
+                    claim.counter,
+                    claim.rank,
+                );
             }
         }
         state
@@ -239,37 +491,17 @@ impl AdmittedRankState {
             match ev {
                 RawPlacementEvent::Inserted {
                     record: Some(r), ..
-                } => {
-                    self.max_placement_rank = self.max_placement_rank.max(r.rank);
-                    self.peer_placement_ranks
-                        .entry(r.peer)
-                        .or_default()
-                        .insert(r.counter, r.rank);
-                }
+                } => rank_map_insert(&mut self.peer_placement_ranks, r.peer, r.counter, r.rank),
                 RawPlacementEvent::Updated { old, new, .. } => {
                     if let Some(o) = old {
-                        if let Some(m) = self.peer_placement_ranks.get_mut(&o.peer) {
-                            m.remove(&o.counter);
-                            if m.is_empty() {
-                                self.peer_placement_ranks.remove(&o.peer);
-                            }
-                        }
+                        rank_map_remove(&mut self.peer_placement_ranks, o.peer, o.counter);
                     }
                     if let Some(n) = new {
-                        self.max_placement_rank = self.max_placement_rank.max(n.rank);
-                        self.peer_placement_ranks
-                            .entry(n.peer)
-                            .or_default()
-                            .insert(n.counter, n.rank);
+                        rank_map_insert(&mut self.peer_placement_ranks, n.peer, n.counter, n.rank);
                     }
                 }
                 RawPlacementEvent::Removed { old: Some(o), .. } => {
-                    if let Some(m) = self.peer_placement_ranks.get_mut(&o.peer) {
-                        m.remove(&o.counter);
-                        if m.is_empty() {
-                            self.peer_placement_ranks.remove(&o.peer);
-                        }
-                    }
+                    rank_map_remove(&mut self.peer_placement_ranks, o.peer, o.counter);
                 }
                 _ => {}
             }
@@ -277,36 +509,18 @@ impl AdmittedRankState {
         for ev in &probe.list_claims {
             match ev {
                 RawListClaimEvent::Inserted { claim: Some(c), .. } => {
-                    self.max_list_rank = self.max_list_rank.max(c.rank);
-                    self.peer_list_ranks
-                        .entry(c.peer)
-                        .or_default()
-                        .insert(c.counter, c.rank);
+                    rank_map_insert(&mut self.peer_list_ranks, c.peer, c.counter, c.rank);
                 }
                 RawListClaimEvent::Updated { old, new, .. } => {
                     if let Some(o) = old {
-                        if let Some(m) = self.peer_list_ranks.get_mut(&o.peer) {
-                            m.remove(&o.counter);
-                            if m.is_empty() {
-                                self.peer_list_ranks.remove(&o.peer);
-                            }
-                        }
+                        rank_map_remove(&mut self.peer_list_ranks, o.peer, o.counter);
                     }
                     if let Some(n) = new {
-                        self.max_list_rank = self.max_list_rank.max(n.rank);
-                        self.peer_list_ranks
-                            .entry(n.peer)
-                            .or_default()
-                            .insert(n.counter, n.rank);
+                        rank_map_insert(&mut self.peer_list_ranks, n.peer, n.counter, n.rank);
                     }
                 }
                 RawListClaimEvent::Removed { old: Some(o) } => {
-                    if let Some(m) = self.peer_list_ranks.get_mut(&o.peer) {
-                        m.remove(&o.counter);
-                        if m.is_empty() {
-                            self.peer_list_ranks.remove(&o.peer);
-                        }
-                    }
+                    rank_map_remove(&mut self.peer_list_ranks, o.peer, o.counter);
                 }
                 _ => {}
             }
@@ -316,36 +530,18 @@ impl AdmittedRankState {
     fn apply_cache_delta(&mut self, delta: &YrsCacheDelta) {
         for ch in &delta.placements {
             if let Some(ref o) = ch.old {
-                if let Some(m) = self.peer_placement_ranks.get_mut(&o.peer) {
-                    m.remove(&o.counter);
-                    if m.is_empty() {
-                        self.peer_placement_ranks.remove(&o.peer);
-                    }
-                }
+                rank_map_remove(&mut self.peer_placement_ranks, o.peer, o.counter);
             }
             if let Some(ref n) = ch.new {
-                self.max_placement_rank = self.max_placement_rank.max(n.rank);
-                self.peer_placement_ranks
-                    .entry(n.peer)
-                    .or_default()
-                    .insert(n.counter, n.rank);
+                rank_map_insert(&mut self.peer_placement_ranks, n.peer, n.counter, n.rank);
             }
         }
         for ch in &delta.list_claims {
             if let Some(ref o) = ch.old {
-                if let Some(m) = self.peer_list_ranks.get_mut(&o.peer) {
-                    m.remove(&o.counter);
-                    if m.is_empty() {
-                        self.peer_list_ranks.remove(&o.peer);
-                    }
-                }
+                rank_map_remove(&mut self.peer_list_ranks, o.peer, o.counter);
             }
             if let Some(ref n) = ch.new {
-                self.max_list_rank = self.max_list_rank.max(n.rank);
-                self.peer_list_ranks
-                    .entry(n.peer)
-                    .or_default()
-                    .insert(n.counter, n.rank);
+                rank_map_insert(&mut self.peer_list_ranks, n.peer, n.counter, n.rank);
             }
         }
     }
@@ -394,38 +590,26 @@ type SharedTxShadowProbe = Arc<Mutex<Option<TxShadowProbe>>>;
 
 fn validate_placement_record_fields(key: &str, rec: &PlacementRecord) -> Result<()> {
     if rec.peer == 0 || rec.peer > MAX_WRITER_PEER_ID {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
     if rec.rank == 0 || rec.rank > MAX_PLACEMENT_RANK {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
     if key != canonical_placement_key(rec) {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
     Ok(())
 }
 
 fn validate_list_claim_fields(key: &str, claim: &ListClaim) -> Result<()> {
     if claim.peer == 0 || claim.peer > MAX_WRITER_PEER_ID {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
     if claim.rank == 0 || claim.rank > MAX_PLACEMENT_RANK {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
     if key != canonical_list_claim_key(claim) {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
     Ok(())
 }
@@ -442,18 +626,14 @@ fn check_peer_strictly_increasing_ranks(
     for (&counter, &rank) in added {
         if let Some(prev_r) = prev_added_rank {
             if rank <= prev_r {
-                return Err(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                });
+                return Err(corrupt_update());
             }
         }
         prev_added_rank = Some(rank);
 
         if let Some(ex) = existing {
             if !removed.contains(&counter) && ex.contains_key(&counter) {
-                return Err(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                });
+                return Err(corrupt_update());
             }
             if let Some((_, &prev_r)) = ex
                 .range(..counter)
@@ -461,9 +641,7 @@ fn check_peer_strictly_increasing_ranks(
                 .find(|(k, _)| !removed.contains(k))
             {
                 if rank <= prev_r {
-                    return Err(CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    });
+                    return Err(corrupt_update());
                 }
             }
             if let Some((_, &next_r)) = ex
@@ -471,9 +649,7 @@ fn check_peer_strictly_increasing_ranks(
                 .find(|(k, _)| !removed.contains(k))
             {
                 if rank >= next_r {
-                    return Err(CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    });
+                    return Err(corrupt_update());
                 }
             }
         }
@@ -481,166 +657,77 @@ fn check_peer_strictly_increasing_ranks(
     Ok(())
 }
 
-/// Identical corruption + causal-past rank validation shared by BOTH `import` and `restore`.
-///
-/// Rejects ONLY corruption (never Kleppmann replay depth):
-/// 1. Unparseable placement/list values, invalid peer, `rank == 0` or `rank > 2^53 - 1`, or
-///    non-canonical map keys.
-/// 2. Causal-past rank bound (`rank <= highest_rank_in_causal_past + placement_ops_in_update`)
-///    when `check_causal_bound` is true.
-/// 3. Per-peer strictly increasing placement (and list) ranks ordered by `counter`.
-fn validate_shadow_probe_strict(
-    probe: &TxShadowProbe,
-    stats: YrsUpdateStats,
-    admitted: &AdmittedRankState,
-    check_causal_bound: bool,
-) -> Result<()> {
+/// Identical structural validation over observed map events shared by `import` and `restore`:
+/// parseable records, valid peer and rank range, canonical keys, and per-peer strictly
+/// increasing ranks ordered by `counter`. (Writer identity and rank admission are checked on the
+/// raw frame scan by [`validate_record_writes`] and [`rank_within_clock_budget`].)
+fn validate_shadow_probe_strict(probe: &TxShadowProbe, admitted: &AdmittedRankState) -> Result<()> {
     let mut placement_added_by_peer: BTreeMap<u64, BTreeMap<u64, u64>> = BTreeMap::new();
     let mut placement_removed_by_peer: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    let mut incoming_placement_count = 0u64;
-    let mut max_incoming_placement_rank = 0u64;
 
     for ev in &probe.placements {
-        match ev {
+        let (key, old, new) = match ev {
             RawPlacementEvent::Inserted { key, record } => {
-                let rec = record.as_ref().ok_or(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
-                validate_placement_record_fields(key, rec)?;
-                incoming_placement_count = incoming_placement_count.saturating_add(1);
-                max_incoming_placement_rank = max_incoming_placement_rank.max(rec.rank);
-                if placement_added_by_peer
-                    .entry(rec.peer)
-                    .or_default()
-                    .insert(rec.counter, rec.rank)
-                    .is_some()
-                {
-                    return Err(CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    });
-                }
+                (key, None, Some(record.as_ref().ok_or_else(corrupt_update)?))
             }
-            RawPlacementEvent::Updated { key, old, new } => {
-                let rec = new.as_ref().ok_or(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
-                validate_placement_record_fields(key, rec)?;
-                incoming_placement_count = incoming_placement_count.saturating_add(1);
-                max_incoming_placement_rank = max_incoming_placement_rank.max(rec.rank);
-                if let Some(old_rec) = old {
-                    placement_removed_by_peer
-                        .entry(old_rec.peer)
-                        .or_default()
-                        .insert(old_rec.counter);
-                }
-                if placement_added_by_peer
-                    .entry(rec.peer)
-                    .or_default()
-                    .insert(rec.counter, rec.rank)
-                    .is_some()
-                {
-                    return Err(CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    });
-                }
-            }
-            RawPlacementEvent::Removed { old, .. } => {
-                if let Some(old_rec) = old {
-                    placement_removed_by_peer
-                        .entry(old_rec.peer)
-                        .or_default()
-                        .insert(old_rec.counter);
-                }
+            RawPlacementEvent::Updated { key, old, new } => (
+                key,
+                old.as_ref(),
+                Some(new.as_ref().ok_or_else(corrupt_update)?),
+            ),
+            RawPlacementEvent::Removed { key, old } => (key, old.as_ref(), None),
+        };
+        if let Some(old_rec) = old {
+            placement_removed_by_peer
+                .entry(old_rec.peer)
+                .or_default()
+                .insert(old_rec.counter);
+        }
+        if let Some(rec) = new {
+            validate_placement_record_fields(key, rec)?;
+            if placement_added_by_peer
+                .entry(rec.peer)
+                .or_default()
+                .insert(rec.counter, rec.rank)
+                .is_some()
+            {
+                return Err(corrupt_update());
             }
         }
     }
 
     let mut list_added_by_peer: BTreeMap<u64, BTreeMap<u64, u64>> = BTreeMap::new();
     let mut list_removed_by_peer: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    let mut incoming_list_count = 0u64;
-    let mut max_incoming_list_rank = 0u64;
 
     for ev in &probe.list_claims {
-        match ev {
-            RawListClaimEvent::Inserted { key, claim } => {
-                let c = claim.as_ref().ok_or(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
-                validate_list_claim_fields(key, c)?;
-                incoming_list_count = incoming_list_count.saturating_add(1);
-                max_incoming_list_rank = max_incoming_list_rank.max(c.rank);
-                if list_added_by_peer
-                    .entry(c.peer)
-                    .or_default()
-                    .insert(c.counter, c.rank)
-                    .is_some()
-                {
-                    return Err(CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    });
-                }
-            }
-            RawListClaimEvent::Updated { key, old, new } => {
-                let c = new.as_ref().ok_or(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
-                validate_list_claim_fields(key, c)?;
-                incoming_list_count = incoming_list_count.saturating_add(1);
-                max_incoming_list_rank = max_incoming_list_rank.max(c.rank);
-                if let Some(old_c) = old {
-                    list_removed_by_peer
-                        .entry(old_c.peer)
-                        .or_default()
-                        .insert(old_c.counter);
-                }
-                if list_added_by_peer
-                    .entry(c.peer)
-                    .or_default()
-                    .insert(c.counter, c.rank)
-                    .is_some()
-                {
-                    return Err(CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    });
-                }
-            }
-            RawListClaimEvent::Removed { old } => {
-                if let Some(old_c) = old {
-                    list_removed_by_peer
-                        .entry(old_c.peer)
-                        .or_default()
-                        .insert(old_c.counter);
-                }
-            }
+        let (key, old, new) = match ev {
+            RawListClaimEvent::Inserted { key, claim } => (
+                Some(key),
+                None,
+                Some(claim.as_ref().ok_or_else(corrupt_update)?),
+            ),
+            RawListClaimEvent::Updated { key, old, new } => (
+                Some(key),
+                old.as_ref(),
+                Some(new.as_ref().ok_or_else(corrupt_update)?),
+            ),
+            RawListClaimEvent::Removed { old } => (None, old.as_ref(), None),
+        };
+        if let Some(old_c) = old {
+            list_removed_by_peer
+                .entry(old_c.peer)
+                .or_default()
+                .insert(old_c.counter);
         }
-    }
-
-    if check_causal_bound {
-        let deleted_ops = stats.deleted_unit_ops_upper_bound();
-        if incoming_placement_count > 0 {
-            let placement_ops_bound = incoming_placement_count.saturating_add(deleted_ops);
-            let max_allowed_placement_rank = admitted
-                .max_placement_rank
-                .checked_add(placement_ops_bound)
-                .unwrap_or(MAX_PLACEMENT_RANK)
-                .min(MAX_PLACEMENT_RANK);
-            if max_incoming_placement_rank > max_allowed_placement_rank {
-                return Err(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                });
-            }
-        }
-        if incoming_list_count > 0 {
-            let list_ops_bound = incoming_list_count.saturating_add(deleted_ops);
-            let max_allowed_list_rank = admitted
-                .max_list_rank
-                .checked_add(list_ops_bound)
-                .unwrap_or(MAX_PLACEMENT_RANK)
-                .min(MAX_PLACEMENT_RANK);
-            if max_incoming_list_rank > max_allowed_list_rank {
-                return Err(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                });
+        if let (Some(key), Some(c)) = (key, new) {
+            validate_list_claim_fields(key, c)?;
+            if list_added_by_peer
+                .entry(c.peer)
+                .or_default()
+                .insert(c.counter, c.rank)
+                .is_some()
+            {
+                return Err(corrupt_update());
             }
         }
     }
@@ -683,109 +770,50 @@ fn build_probe_from_doc(doc: &Doc) -> TxShadowProbe {
     probe
 }
 
-fn validate_doc_maps_strict_full(
-    doc: &Doc,
-    stats: YrsUpdateStats,
-    check_causal_bound: bool,
-) -> Result<()> {
+fn validate_doc_maps_strict_full(doc: &Doc) -> Result<()> {
     let probe = build_probe_from_doc(doc);
-    validate_shadow_probe_strict(
-        &probe,
-        stats,
-        &AdmittedRankState::default(),
-        check_causal_bound,
-    )
+    validate_shadow_probe_strict(&probe, &AdmittedRankState::default())
 }
 
-fn validate_raw_update_in_empty_probe(
-    raw: &[u8],
-    admitted: &AdmittedRankState,
-    check_causal_bound: bool,
-) -> Result<TxShadowProbe> {
-    let (upd, stats) = decode_yrs_update_v1_with_stats(raw)?;
+fn validate_raw_update_in_empty_probe(raw: &[u8], admitted: &AdmittedRankState) -> Result<()> {
+    let upd = decode_yrs_update_v1_bounded(raw)?;
     let probe_doc = init_yrs_doc_only(ClientID::new(1));
     probe_doc
         .transact_mut_with(REMOTE_ORIGIN)
         .apply_update(upd)
-        .map_err(|_| CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        })?;
+        .map_err(|_| corrupt_update())?;
     let probe = build_probe_from_doc(&probe_doc);
-    validate_shadow_probe_strict(&probe, stats, admitted, check_causal_bound)?;
-    Ok(probe)
+    validate_shadow_probe_strict(&probe, admitted)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-enum ReplayCursorPhase {
-    Pending,
-    Undoing,
-    Redoing,
+/// Lower bound of the not-yet-applied suffix of the placement log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ReplayFrontier {
+    /// Every log entry is applied.
+    Done,
+    /// Entries inside this lower bound are unapplied; every entry below it is applied.
+    From(Bound<PlacementOpKey>),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct PersistedReplayItem {
-    writer_peer: u64,
-    placements: Vec<PlacementChange>,
-    list_claims: Vec<ListClaimChange>,
-    attr_entities: Vec<EntityId>,
-    new_texts: Vec<EntityId>,
-    text_edits: Vec<EntityId>,
-    shadowed_raw: Option<Vec<u8>>,
-    cursor_phase: ReplayCursorPhase,
-    cursor_key: Option<PlacementOpKey>,
-    byte_size: usize,
-}
-
-impl PersistedReplayItem {
-    fn from_import(
-        writer_peer: u64,
-        delta: YrsCacheDelta,
-        col: YrsImportCollector,
-        shadowed_raw: Option<Vec<u8>>,
-    ) -> Self {
-        let mut item = Self {
-            writer_peer,
-            placements: delta.placements,
-            list_claims: delta.list_claims,
-            attr_entities: col.attr_entities.into_iter().collect(),
-            new_texts: col.new_texts.into_iter().collect(),
-            text_edits: col.text_edits.into_iter().collect(),
-            shadowed_raw,
-            cursor_phase: ReplayCursorPhase::Pending,
-            cursor_key: None,
-            byte_size: 0,
-        };
-        item.byte_size = serde_json::to_vec(&item).map_or(256, |v| v.len());
-        item
-    }
-
-    fn from_local_delta(writer_peer: u64, delta: YrsCacheDelta) -> Self {
-        Self::from_import(writer_peer, delta, YrsImportCollector::default(), None)
-    }
-}
-
-struct ActiveReplayWork {
-    start_key: PlacementOpKey,
-    removed_ops: Vec<PlacementOpKey>,
-    inserted_ops: Vec<(PlacementOpKey, PlacementRecord)>,
-    work_records_by_key: BTreeMap<String, PlacementRecord>,
-    work_log: BTreeMap<PlacementOpKey, PlacementLogEntry>,
-    work_applied: BTreeMap<EntityId, PlacementRecord>,
-    work_applied_children: BTreeMap<EntityId, BTreeSet<EntityId>>,
-    touched_before: BTreeMap<EntityId, (bool, Option<EntityId>)>,
-    phase: ReplayCursorPhase,
-    cursor: Option<PlacementOpKey>,
-}
-
-/// Incrementally maintained Kleppmann movable-tree & list state for O(suffix)/O(touched)
-/// remote import diffs. Replays placement records in `(rank, peer, counter, entity, key)` order
-/// with cycle-skip (exact Kleppmann undo-do-redo over the affected suffix).
-#[derive(Clone, Debug, Default)]
+/// Incrementally maintained Kleppmann movable-tree & list state. Placement records replay in
+/// `(rank, peer, counter, entity, key)` order with cycle-skip. Changes below the applied
+/// frontier rewind the log (undoing applied entries in reverse) and then redo forward; both
+/// cursors live here, so any number of queued changes merge into one bounded pass without
+/// cloning the log or the applied tree. Changes that arrive while a pass is already redoing are
+/// staged and join it as one more lap once the redo reaches the end, so a stream of low-rank
+/// frames never undoes the same redo progress again for each frame.
+#[derive(Clone, Debug)]
 struct YrsResolvedCache {
     records_by_key: BTreeMap<String, PlacementRecord>,
-    log: BTreeMap<PlacementOpKey, PlacementLogEntry>,
+    log: BTreeMap<PlacementOpKey, LogEntry>,
     applied: BTreeMap<EntityId, PlacementRecord>,
     applied_children: BTreeMap<EntityId, BTreeSet<EntityId>>,
+    frontier: ReplayFrontier,
+    rewind_to: Option<PlacementOpKey>,
+    /// Changes received while the pass was redoing; admitted together when the redo finishes.
+    staged: Vec<PlacementChange>,
+    /// Pre-pass `(was_live, applied_parent)` of every entity touched since the last finalize.
+    touched_before: BTreeMap<EntityId, (bool, Option<EntityId>)>,
     resolved_nodes: BTreeMap<EntityId, (Option<EntityId>, String)>,
     /// Resolved sibling sets keyed by resolved parent, ordered by `(order_key, entity_id)`,
     /// so same-parent `order_key` rewrites that do not change relative sibling order among
@@ -797,6 +825,27 @@ struct YrsResolvedCache {
     orphans_by_parent: BTreeMap<EntityId, BTreeSet<EntityId>>,
     list_claims_by_list: BTreeMap<EntityId, BTreeMap<String, ListClaim>>,
     resolved_lists: BTreeMap<EntityId, Vec<(EntityId, String, String)>>,
+}
+
+impl Default for YrsResolvedCache {
+    fn default() -> Self {
+        Self {
+            records_by_key: BTreeMap::new(),
+            log: BTreeMap::new(),
+            applied: BTreeMap::new(),
+            applied_children: BTreeMap::new(),
+            frontier: ReplayFrontier::Done,
+            rewind_to: None,
+            staged: Vec::new(),
+            touched_before: BTreeMap::new(),
+            resolved_nodes: BTreeMap::new(),
+            resolved_children: BTreeMap::new(),
+            orphan_parent: BTreeMap::new(),
+            orphans_by_parent: BTreeMap::new(),
+            list_claims_by_list: BTreeMap::new(),
+            resolved_lists: BTreeMap::new(),
+        }
+    }
 }
 
 impl YrsResolvedCache {
@@ -846,26 +895,27 @@ impl YrsResolvedCache {
         Self::from_maps(placements, list_claims)
     }
 
-    /// Estimate the number of Kleppmann log entries (undo + redo) a set of placement changes
-    /// would touch against the current `log` (clamped at `2 * MAX_KLEPPMANN_REPLAY_OPS + 1`).
-    fn estimate_replay_work(&self, placements: &[PlacementChange]) -> usize {
+    /// Estimate the number of Kleppmann log entries (rewind + redo) a set of placement changes
+    /// would add to the pass (clamped at `2 * MAX_KLEPPMANN_REPLAY_OPS + inserted`).
+    fn estimate_replay_work<'a>(
+        &self,
+        placements: impl IntoIterator<Item = &'a PlacementChange>,
+    ) -> usize {
         let mut min_key: Option<PlacementOpKey> = None;
         let mut inserted_count = 0usize;
         for ch in placements {
-            if let Some(old_rec) = self.records_by_key.get(&ch.key).or(ch.old.as_ref()) {
-                let k = placement_op_key(old_rec, &ch.key);
-                min_key = Some(match min_key {
-                    None => k,
-                    Some(m) => m.min(k),
-                });
-            }
-            if let Some(ref new_rec) = ch.new {
-                inserted_count += 1;
-                let k = placement_op_key(new_rec, &ch.key);
-                min_key = Some(match min_key {
-                    None => k,
-                    Some(m) => m.min(k),
-                });
+            let keys = [
+                self.records_by_key
+                    .get(&ch.key)
+                    .or(ch.old.as_ref())
+                    .map(|r| placement_op_key(r, &ch.key)),
+                ch.new.as_ref().map(|r| placement_op_key(r, &ch.key)),
+            ];
+            inserted_count += usize::from(ch.new.is_some());
+            for k in keys.into_iter().flatten() {
+                if min_key.as_ref().is_none_or(|m| k < *m) {
+                    min_key = Some(k);
+                }
             }
         }
         let Some(start_key) = min_key else {
@@ -879,283 +929,238 @@ impl YrsResolvedCache {
         suffix.saturating_mul(2).saturating_add(inserted_count)
     }
 
-    /// Prepare an isolated `ActiveReplayWork` staging snapshot for amortized stepping without
-    /// modifying `self.resolved_nodes` / `self.resolved_children` until finalization.
-    fn start_active_replay(&self, placements: &[PlacementChange]) -> Option<ActiveReplayWork> {
-        let mut work_records_by_key = self.records_by_key.clone();
-        let mut removed_ops: Vec<PlacementOpKey> = Vec::new();
-        let mut inserted_ops: Vec<(PlacementOpKey, PlacementRecord)> = Vec::new();
-        let mut min_key: Option<PlacementOpKey> = None;
-
-        for ch in placements {
-            if let Some(old_rec) = work_records_by_key
-                .remove(&ch.key)
-                .or_else(|| ch.old.clone())
-            {
-                let k = placement_op_key(&old_rec, &ch.key);
-                min_key = Some(match min_key {
-                    None => k.clone(),
-                    Some(m) => m.min(k.clone()),
-                });
-                removed_ops.push(k);
-            }
-            if let Some(ref new_rec) = ch.new {
-                let k = placement_op_key(new_rec, &ch.key);
-                min_key = Some(match min_key {
-                    None => k.clone(),
-                    Some(m) => m.min(k.clone()),
-                });
-                work_records_by_key.insert(ch.key.clone(), new_rec.clone());
-                inserted_ops.push((k, new_rec.clone()));
-            }
-        }
-
-        let start_key = min_key?;
-        Some(ActiveReplayWork {
-            start_key,
-            removed_ops,
-            inserted_ops,
-            work_records_by_key,
-            work_log: self.log.clone(),
-            work_applied: self.applied.clone(),
-            work_applied_children: self.applied_children.clone(),
-            touched_before: BTreeMap::new(),
-            phase: ReplayCursorPhase::Undoing,
-            cursor: None,
-        })
+    /// `true` when no replay pass is in progress (every log entry is applied).
+    fn is_idle(&self) -> bool {
+        self.rewind_to.is_none() && self.frontier == ReplayFrontier::Done && self.staged.is_empty()
     }
 
-    /// Advance an `ActiveReplayWork` by at most `budget` Kleppmann log entries.
-    /// Returns `(entries_processed, finished)`.
-    fn step_active_replay(&self, work: &mut ActiveReplayWork, budget: usize) -> (usize, bool) {
-        let mut processed = 0usize;
-        if budget == 0 {
-            return (0, false);
-        }
-
-        if work.phase == ReplayCursorPhase::Undoing {
-            let upper = match &work.cursor {
-                None => Bound::Unbounded,
-                Some(c) => Bound::Excluded(c.clone()),
-            };
-            let mut last_key: Option<PlacementOpKey> = None;
-            let mut hit_budget = false;
-            for (k, entry) in work
-                .work_log
-                .range((Bound::Included(work.start_key.clone()), upper))
-                .rev()
-            {
-                if processed >= budget {
-                    hit_budget = true;
-                    break;
-                }
-                if entry.was_applied {
-                    let entity = entry.record.entity;
-                    work.touched_before.entry(entity).or_insert_with(|| {
-                        (
-                            self.resolved_nodes.contains_key(&entity),
-                            work.work_applied.get(&entity).and_then(|r| r.parent),
-                        )
-                    });
-                    set_applied_record(
-                        &mut work.work_applied,
-                        &mut work.work_applied_children,
-                        entity,
-                        entry.prev_applied.clone(),
-                    );
-                }
-                last_key = Some(k.clone());
-                processed += 1;
-            }
-            if hit_budget {
-                if last_key.is_some() {
-                    work.cursor = last_key;
-                }
-                return (processed, false);
-            }
-            for k in core::mem::take(&mut work.removed_ops) {
-                work.work_log.remove(&k);
-            }
-            for (k, rec) in core::mem::take(&mut work.inserted_ops) {
-                work.work_log.insert(
-                    k,
-                    PlacementLogEntry {
-                        record: rec,
-                        prev_applied: None,
-                        was_applied: false,
-                    },
-                );
-            }
-            work.phase = ReplayCursorPhase::Redoing;
-            work.cursor = None;
-        }
-
-        if work.phase == ReplayCursorPhase::Redoing {
-            let lower = match &work.cursor {
-                None => Bound::Included(work.start_key.clone()),
-                Some(c) => Bound::Excluded(c.clone()),
-            };
-            let mut last_key: Option<PlacementOpKey> = None;
-            let mut hit_budget = false;
-            for (k, entry) in work.work_log.range_mut((lower, Bound::Unbounded)) {
-                if processed >= budget {
-                    hit_budget = true;
-                    break;
-                }
-                let entity = entry.record.entity;
-                if placement_would_create_cycle(
-                    &entry.record,
-                    &work.work_applied,
-                    &work.work_applied_children,
-                ) {
-                    entry.was_applied = false;
-                    entry.prev_applied = None;
-                } else {
-                    work.touched_before.entry(entity).or_insert_with(|| {
-                        (
-                            self.resolved_nodes.contains_key(&entity),
-                            work.work_applied.get(&entity).and_then(|r| r.parent),
-                        )
-                    });
-                    let prev = set_applied_record(
-                        &mut work.work_applied,
-                        &mut work.work_applied_children,
-                        entity,
-                        Some(entry.record.clone()),
-                    );
-                    entry.was_applied = true;
-                    entry.prev_applied = prev;
-                }
-                last_key = Some(k.clone());
-                processed += 1;
-            }
-            if hit_budget {
-                if last_key.is_some() {
-                    work.cursor = last_key;
-                }
-                return (processed, false);
-            }
-            return (processed, true);
-        }
-
-        (processed, true)
+    /// `true` once the pass has finished rewinding and is redoing forward.
+    fn is_redoing(&self) -> bool {
+        self.rewind_to.is_none() && self.frontier != ReplayFrontier::Done
     }
 
-    fn commit_active_replay(
-        &mut self,
-        work: ActiveReplayWork,
-    ) -> (Vec<(EntityId, EffectKind)>, BTreeSet<EntityId>) {
-        self.records_by_key = work.work_records_by_key;
-        self.log = work.work_log;
-        self.applied = work.work_applied;
-        self.applied_children = work.work_applied_children;
-        self.finalize_touched_component(work.touched_before)
+    fn in_unapplied(&self, k: &PlacementOpKey) -> bool {
+        match &self.frontier {
+            ReplayFrontier::Done => false,
+            ReplayFrontier::From(Bound::Unbounded) => true,
+            ReplayFrontier::From(Bound::Included(b)) => k >= b,
+            ReplayFrontier::From(Bound::Excluded(b)) => k > b,
+        }
     }
 
-    /// Apply raw map entry changes (Inserted / Updated / Removed) to the cache using
-    /// Kleppmann undo-do-redo over the suffix starting at the earliest affected `OpKey`.
-    fn apply_delta(&mut self, delta: YrsCacheDelta) -> YrsDeltaEffects {
-        let mut removed_ops: Vec<PlacementOpKey> = Vec::new();
-        let mut inserted_ops: Vec<(PlacementOpKey, PlacementRecord)> = Vec::new();
-        let mut min_key: Option<PlacementOpKey> = None;
+    fn request_rewind(&mut self, k: PlacementOpKey) {
+        self.rewind_to = Some(match self.rewind_to.take() {
+            Some(t) if t <= k => t,
+            _ => k,
+        });
+    }
 
-        for ch in delta.placements {
+    /// Admit placement map changes (Inserted / Updated / Removed) into the log. Changes inside
+    /// the unapplied suffix are recorded directly; changes inside the applied prefix become
+    /// unapplied entries or tombstones and request a rewind to their key. O(changes * log N).
+    /// While the pass is redoing (or earlier changes are already staged) the changes are
+    /// staged instead, keeping their arrival order.
+    fn admit_placements(&mut self, changes: Vec<PlacementChange>) {
+        if self.is_redoing() || !self.staged.is_empty() {
+            self.staged.extend(changes);
+            return;
+        }
+        self.admit_now(changes);
+    }
+
+    fn admit_now(&mut self, changes: Vec<PlacementChange>) {
+        for ch in changes {
             if let Some(old_rec) = self.records_by_key.remove(&ch.key).or(ch.old) {
                 let k = placement_op_key(&old_rec, &ch.key);
-                min_key = Some(match min_key {
-                    None => k.clone(),
-                    Some(m) => m.min(k.clone()),
-                });
-                removed_ops.push(k);
+                if self.in_unapplied(&k) {
+                    self.log.remove(&k);
+                } else if let Some(entry) = self.log.get_mut(&k) {
+                    entry.removed = true;
+                    self.request_rewind(k);
+                }
             }
             if let Some(new_rec) = ch.new {
                 let k = placement_op_key(&new_rec, &ch.key);
-                min_key = Some(match min_key {
-                    None => k.clone(),
-                    Some(m) => m.min(k.clone()),
-                });
                 self.records_by_key.insert(ch.key, new_rec.clone());
-                inserted_ops.push((k, new_rec));
-            }
-        }
-
-        let mut tree_effects = Vec::new();
-        let mut created_or_deleted = BTreeSet::new();
-
-        if let Some(start_key) = min_key {
-            // 1. Kleppmann UNDO of the log suffix `>= start_key` in reverse order, capturing each
-            //    touched entity's pre-delta `(was_live, prev_applied_parent)` on first touch.
-            let mut touched_before: BTreeMap<EntityId, (bool, Option<EntityId>)> = BTreeMap::new();
-            for (_, entry) in self.log.range(start_key.clone()..).rev() {
-                if entry.was_applied {
-                    let entity = entry.record.entity;
-                    touched_before.entry(entity).or_insert_with(|| {
-                        (
-                            self.resolved_nodes.contains_key(&entity),
-                            self.applied.get(&entity).and_then(|r| r.parent),
-                        )
-                    });
-                    set_applied_record(
-                        &mut self.applied,
-                        &mut self.applied_children,
-                        entity,
-                        entry.prev_applied.clone(),
+                if self.in_unapplied(&k) {
+                    self.log.insert(
+                        k,
+                        LogEntry {
+                            record: new_rec,
+                            prev_applied: None,
+                            was_applied: false,
+                            removed: false,
+                        },
                     );
-                }
-            }
-
-            // 2. Apply log removals and insertions.
-            for k in removed_ops {
-                self.log.remove(&k);
-            }
-            for (k, rec) in inserted_ops {
-                self.log.insert(
-                    k,
-                    PlacementLogEntry {
-                        record: rec,
-                        prev_applied: None,
-                        was_applied: false,
-                    },
-                );
-            }
-
-            // 3. Kleppmann REDO of the log suffix `>= start_key` in ascending `(rank, peer,
-            //    counter, entity, key)` order, skipping any move that would close a cycle so the
-            //    entity keeps its prior applied placement (`parent` + `order_key`).
-            for (_, entry) in self.log.range_mut(start_key..) {
-                let entity = entry.record.entity;
-                if placement_would_create_cycle(
-                    &entry.record,
-                    &self.applied,
-                    &self.applied_children,
-                ) {
-                    entry.was_applied = false;
-                    entry.prev_applied = None;
                 } else {
-                    touched_before.entry(entity).or_insert_with(|| {
-                        (
-                            self.resolved_nodes.contains_key(&entity),
-                            self.applied.get(&entity).and_then(|r| r.parent),
-                        )
-                    });
-                    let prev = set_applied_record(
-                        &mut self.applied,
-                        &mut self.applied_children,
-                        entity,
-                        Some(entry.record.clone()),
-                    );
-                    entry.was_applied = true;
-                    entry.prev_applied = prev;
+                    match self.log.get_mut(&k) {
+                        Some(entry) => {
+                            // Keep the undo information of the old application; the rewind
+                            // reverts it and the redo applies the new record.
+                            entry.record = new_rec;
+                            entry.removed = false;
+                        }
+                        None => {
+                            self.log.insert(
+                                k.clone(),
+                                LogEntry {
+                                    record: new_rec,
+                                    prev_applied: None,
+                                    was_applied: false,
+                                    removed: false,
+                                },
+                            );
+                        }
+                    }
+                    self.request_rewind(k);
                 }
             }
-
-            let (te, cod) = self.finalize_touched_component(touched_before);
-            tree_effects = te;
-            created_or_deleted = cod;
         }
+    }
 
+    fn touch(&mut self, entity: EntityId) {
+        if !self.touched_before.contains_key(&entity) {
+            let before = (
+                self.resolved_nodes.contains_key(&entity),
+                self.applied.get(&entity).and_then(|r| r.parent),
+            );
+            self.touched_before.insert(entity, before);
+        }
+    }
+
+    fn undo_entry(&mut self, k: &PlacementOpKey) {
+        let Some(entry) = self.log.get_mut(k) else {
+            return;
+        };
+        let removed = entry.removed;
+        let undo = if entry.was_applied {
+            entry.was_applied = false;
+            Some((entry.record.entity, entry.prev_applied.take()))
+        } else {
+            None
+        };
+        if let Some((entity, prev)) = undo {
+            self.touch(entity);
+            set_applied_record(&mut self.applied, &mut self.applied_children, entity, prev);
+        }
+        if removed {
+            self.log.remove(k);
+        }
+    }
+
+    fn redo_entry(&mut self, k: &PlacementOpKey) {
+        let Some(record) = self.log.get(k).map(|e| e.record.clone()) else {
+            return;
+        };
+        let entity = record.entity;
+        let cycle = placement_would_create_cycle(&record, &self.applied, &self.applied_children);
+        let prev = if cycle {
+            None
+        } else {
+            self.touch(entity);
+            set_applied_record(
+                &mut self.applied,
+                &mut self.applied_children,
+                entity,
+                Some(record),
+            )
+        };
+        if let Some(entry) = self.log.get_mut(k) {
+            entry.was_applied = !cycle;
+            entry.prev_applied = prev;
+        }
+    }
+
+    /// Advance the replay pass by at most `budget` log entries (rewind first, then redo).
+    /// Returns `(entries_processed, pass_complete)`.
+    fn step(&mut self, budget: usize) -> (usize, bool) {
+        let mut processed = 0usize;
+        while processed < budget {
+            if let Some(target) = self.rewind_to.clone() {
+                let last = match &self.frontier {
+                    ReplayFrontier::Done => self.log.keys().next_back().cloned(),
+                    ReplayFrontier::From(Bound::Unbounded) => None,
+                    ReplayFrontier::From(Bound::Included(b)) => self
+                        .log
+                        .range(..b.clone())
+                        .next_back()
+                        .map(|(k, _)| k.clone()),
+                    ReplayFrontier::From(Bound::Excluded(b)) => self
+                        .log
+                        .range(..=b.clone())
+                        .next_back()
+                        .map(|(k, _)| k.clone()),
+                };
+                match last {
+                    Some(k) if k >= target => {
+                        self.undo_entry(&k);
+                        self.frontier = ReplayFrontier::From(Bound::Included(k));
+                        processed += 1;
+                    }
+                    _ => {
+                        if self.frontier != ReplayFrontier::From(Bound::Unbounded) {
+                            self.frontier = ReplayFrontier::From(Bound::Included(target));
+                        }
+                        self.rewind_to = None;
+                    }
+                }
+                continue;
+            }
+            let next = match &self.frontier {
+                ReplayFrontier::Done => {
+                    if self.staged.is_empty() {
+                        break;
+                    }
+                    // Next lap of the same pass: the staged changes rewind from here.
+                    let staged = core::mem::take(&mut self.staged);
+                    self.admit_now(staged);
+                    continue;
+                }
+                ReplayFrontier::From(b) => self
+                    .log
+                    .range((b.clone(), Bound::Unbounded))
+                    .next()
+                    .map(|(k, _)| k.clone()),
+            };
+            match next {
+                None => {
+                    self.frontier = ReplayFrontier::Done;
+                    continue;
+                }
+                Some(k) => {
+                    self.redo_entry(&k);
+                    self.frontier = ReplayFrontier::From(Bound::Excluded(k));
+                    processed += 1;
+                }
+            }
+        }
+        if self.rewind_to.is_none() {
+            if let ReplayFrontier::From(b) = &self.frontier {
+                if self
+                    .log
+                    .range((b.clone(), Bound::Unbounded))
+                    .next()
+                    .is_none()
+                {
+                    self.frontier = ReplayFrontier::Done;
+                }
+            }
+        }
+        (processed, self.is_idle())
+    }
+
+    /// Diff the completed pass against the last resolved state (call only when idle).
+    fn finalize(&mut self) -> (Vec<(EntityId, EffectKind)>, BTreeSet<EntityId>) {
+        let touched = core::mem::take(&mut self.touched_before);
+        self.finalize_touched_component(touched)
+    }
+
+    /// Apply raw map entry changes synchronously (admit, run the full pass, finalize).
+    fn apply_delta(&mut self, delta: YrsCacheDelta) -> YrsDeltaEffects {
+        self.admit_placements(delta.placements);
+        let _ = self.step(usize::MAX);
+        let (tree_effects, created_or_deleted) = self.finalize();
         let list_changed = self.apply_list_claims(delta.list_claims);
-
         YrsDeltaEffects {
             tree_effects,
             created_or_deleted,
@@ -1566,6 +1571,85 @@ fn resolve_single_list(
         .collect()
 }
 
+/// Effect bookkeeping that waits for an in-progress replay pass to complete (tree liveness and
+/// winner checks need the resolved tree).
+#[derive(Default)]
+struct DeferredReplayEffects {
+    attr_entities: BTreeSet<EntityId>,
+    /// Attribute writes that landed in `nodes_meta`; shadowed if their node is not visibly
+    /// changed once the pass completes (e.g. written onto an already hidden node).
+    landed_attr_writes: BTreeSet<(EntityId, String)>,
+    /// Placement writes with the shadowed kind they would report (`NodeCreate` for a node's
+    /// creating record, `NodeDelete` for a delete, `NodeMove` otherwise).
+    placement_writes: BTreeMap<EntityId, EffectKind>,
+    bytes: usize,
+}
+
+impl DeferredReplayEffects {
+    fn is_empty(&self) -> bool {
+        self.attr_entities.is_empty()
+            && self.landed_attr_writes.is_empty()
+            && self.placement_writes.is_empty()
+    }
+}
+
+/// Shadow-detection inputs for one integrated frame, computed against the live doc right after
+/// the frame was applied (so overwrites of existing keys are judged against current state).
+#[derive(Default)]
+struct FrameShadowInputs {
+    /// Attribute writes whose written value lost to a concurrent write (`written != current`).
+    lost_attr_writes: BTreeSet<(EntityId, String)>,
+    landed_attr_writes: BTreeSet<(EntityId, String)>,
+    placement_writes: BTreeMap<EntityId, EffectKind>,
+    list_writes: BTreeSet<EntityId>,
+}
+
+/// Collects visible and shadowed effects across one call (deduplicated).
+#[derive(Default)]
+struct ReplayEffectAccumulator {
+    changed: BTreeSet<EntityId>,
+    effects: EffectSet,
+    seen: BTreeSet<(EntityId, EffectKind, Option<String>, bool)>,
+}
+
+impl ReplayEffectAccumulator {
+    fn push(&mut self, eff: Effect) {
+        if !eff.shadowed {
+            self.changed.insert(eff.entity);
+        }
+        if self
+            .seen
+            .insert((eff.entity, eff.kind, eff.field.clone(), eff.shadowed))
+        {
+            self.effects.push(eff);
+        }
+    }
+
+    fn merge(&mut self, changed: Vec<EntityId>, effects: EffectSet) {
+        self.changed.extend(changed);
+        for eff in effects.effects {
+            self.push(eff);
+        }
+    }
+
+    fn push_shadowed(&mut self, entity: EntityId, kind: EffectKind, field: Option<String>) {
+        self.push(Effect {
+            entity,
+            kind,
+            field,
+            shadowed: true,
+        });
+    }
+
+    fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.effects.effects.is_empty()
+    }
+
+    fn finish(self) -> (Vec<EntityId>, EffectSet) {
+        (self.changed.into_iter().collect(), self.effects)
+    }
+}
+
 /// Disposable staging shadow for `prepare_transact` and O(edit) pre-validation on `import`
 /// (no undo manager; aborting a failed transact or rejecting a hostile import marks ONLY this
 /// shadow dirty without disturbing live state or committed undo history).
@@ -1600,14 +1684,22 @@ pub struct YrsEngine {
     undo_tracker: ScopedUndoTracker,
     pending_frames: Vec<PendingYrsFrame>,
     pending_bytes: usize,
+    quarantined_frames: u64,
     scoped_texts: BTreeSet<EntityId>,
     cache_delta: SharedCacheDelta,
     resolved_cache: YrsResolvedCache,
     admitted: AdmittedRankState,
-    replay_queue: VecDeque<PersistedReplayItem>,
-    active_replay: Option<ActiveReplayWork>,
-    replay_queue_bytes: usize,
+    item_index: ItemKeyIndex,
+    /// Placement changes of writers the quota hook deferred, per writer (Yrs client id).
+    parked: BTreeMap<u64, VecDeque<PlacementChange>>,
+    deferred: DeferredReplayEffects,
+    /// Effects of remote work completed outside an `import` / `replay_step` call (a local commit
+    /// finishing the pass), reported by the next call.
+    ready: ReplayEffectAccumulator,
     last_replay_step_ops: usize,
+    /// Smallest `Allow { max_entries }` granted to a writer admitted into the current pass; caps
+    /// every call's step budget until the pass completes.
+    pass_step_cap: usize,
     replay_quota_hook: Option<ReplayQuotaHook>,
     import_collector: SharedImportCollector,
     doc: Doc,
@@ -1643,14 +1735,17 @@ impl YrsEngine {
             undo_tracker: ScopedUndoTracker::new(config.epoch),
             pending_frames: Vec::new(),
             pending_bytes: 0,
+            quarantined_frames: 0,
             scoped_texts: BTreeSet::new(),
             cache_delta,
             resolved_cache: YrsResolvedCache::default(),
             admitted: AdmittedRankState::default(),
-            replay_queue: VecDeque::new(),
-            active_replay: None,
-            replay_queue_bytes: 0,
+            item_index: ItemKeyIndex::default(),
+            parked: BTreeMap::new(),
+            deferred: DeferredReplayEffects::default(),
+            ready: ReplayEffectAccumulator::default(),
             last_replay_step_ops: 0,
+            pass_step_cap: MAX_KLEPPMANN_REPLAY_OPS,
             replay_quota_hook: None,
             import_collector,
             doc,
@@ -1675,79 +1770,40 @@ impl YrsEngine {
 
     /// Install or clear an optional per-writer replay-work quota hook.
     ///
-    /// When the hook returns [`ReplayQuotaDecision::Defer`], placement replay work is queued in
-    /// the persisted replay queue instead of rejected; actual rate-limiting stays at the gateway.
+    /// When the hook returns [`ReplayQuotaDecision::Defer`], that writer's placement changes are
+    /// parked on its own queue (never rejected) while other writers proceed; actual
+    /// rate-limiting stays at the gateway.
     pub fn set_replay_quota_hook(&mut self, hook: Option<ReplayQuotaHook>) {
         self.replay_quota_hook = hook;
     }
 
-    /// Number of queued deferred Kleppmann replay items awaiting completion.
-    pub fn pending_replay_count(&self) -> usize {
-        self.replay_queue.len()
+    /// Number of placement changes currently parked by the quota hook.
+    pub fn parked_replay_changes(&self) -> usize {
+        self.parked.values().map(VecDeque::len).sum()
+    }
+
+    /// Number of buffered frames dropped because they still failed validation once their
+    /// dependencies were present.
+    pub fn quarantined_frames(&self) -> u64 {
+        self.quarantined_frames
+    }
+
+    /// Number of buffered frames waiting for missing dependencies or rank catch-up.
+    pub fn pending_frame_count(&self) -> usize {
+        self.pending_frames.len()
     }
 
     /// Exact number of Kleppmann log entries processed during the most recent `import` or
-    /// `replay_pending_step` call (always `<= MAX_KLEPPMANN_REPLAY_OPS`).
+    /// `replay_step` call (always `<= MAX_KLEPPMANN_REPLAY_OPS`).
     pub fn last_replay_step_ops(&self) -> usize {
         self.last_replay_step_ops
     }
 
-    /// Resume pending dependency replay and amortized Kleppmann placement replay by at most
-    /// [`MAX_KLEPPMANN_REPLAY_OPS`] log entries. Emits deferred effects once a queued replay
-    /// completes; `project()` continues showing the last fully resolved state until then.
-    pub fn replay_pending_step(&mut self) -> Result<Applied> {
-        self.check_not_poisoned()?;
-        self.last_replay_step_ops = 0;
-
-        if !self.pending_frames.is_empty() {
-            self.flush_local_cache_delta();
-            *self
-                .import_collector
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(YrsImportCollector::default());
-            let replay_res = self.replay_pending();
-            let col = self
-                .import_collector
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .unwrap_or_default();
-            let delta = self.drain_cache_delta();
-            for &id in &col.new_texts {
-                self.ensure_text_scoped(id);
-            }
-            if !delta.placements.is_empty()
-                || !delta.list_claims.is_empty()
-                || !col.attr_entities.is_empty()
-                || !col.new_texts.is_empty()
-                || !col.text_edits.is_empty()
-            {
-                let writer = first_placement_peer(&delta.placements);
-                let item = PersistedReplayItem::from_import(writer, delta, col, None);
-                if self
-                    .pending_bytes
-                    .saturating_add(self.replay_queue_bytes)
-                    .saturating_add(item.byte_size)
-                    > MAX_YRS_PENDING_BYTES
-                {
-                    return Err(CollabError::BudgetExceeded);
-                }
-                self.replay_queue_bytes = self.replay_queue_bytes.saturating_add(item.byte_size);
-                self.replay_queue.push_back(item);
-            }
-            replay_res?;
-        }
-
-        let (changed, effects) = self.step_replay_queue();
-        let pending = !self.pending_frames.is_empty()
-            || !self.replay_queue.is_empty()
-            || self.doc.transact().has_missing_updates();
-        Ok(Applied {
-            at: self.stamp(),
-            effects,
-            pending,
-            changed,
-        })
+    fn has_replay_backlog(&self) -> bool {
+        !self.resolved_cache.is_idle()
+            || !self.parked.is_empty()
+            || !self.deferred.is_empty()
+            || !self.ready.is_empty()
     }
 
     fn quota_decision(&self, writer_peer: PeerId, est_entries: usize) -> ReplayQuotaDecision {
@@ -1759,102 +1815,247 @@ impl YrsEngine {
         }
     }
 
-    fn step_replay_queue(&mut self) -> (Vec<EntityId>, EffectSet) {
-        let mut acc = ReplayEffectAccumulator::default();
-        let mut total_processed = 0usize;
-
-        while total_processed < MAX_KLEPPMANN_REPLAY_OPS {
-            let Some(front) = self.replay_queue.front() else {
-                self.active_replay = None;
-                break;
-            };
-            let writer_peer = PeerId(front.writer_peer);
-            let remaining_cap = MAX_KLEPPMANN_REPLAY_OPS - total_processed;
-            let est_work = if self.active_replay.is_some() {
-                remaining_cap
-            } else {
-                self.resolved_cache
-                    .estimate_replay_work(&front.placements)
-                    .max(1)
-            };
-            let step_budget = match self.quota_decision(writer_peer, est_work) {
-                ReplayQuotaDecision::Defer => break,
-                ReplayQuotaDecision::Allow { max_entries } => max_entries.min(remaining_cap),
-            };
-            if step_budget == 0 {
-                break;
+    /// Route remote placement changes by writer: a writer with parked changes keeps FIFO order
+    /// behind them; otherwise the hook admits (capping this call's step budget) or parks them.
+    fn route_placements(&mut self, changes: Vec<PlacementChange>, budget: &mut usize) {
+        let mut by_writer: BTreeMap<u64, Vec<PlacementChange>> = BTreeMap::new();
+        for ch in changes {
+            by_writer.entry(ch.writer()).or_default().push(ch);
+        }
+        for (writer, chs) in by_writer {
+            if let Some(queue) = self.parked.get_mut(&writer) {
+                queue.extend(chs);
+                continue;
             }
-
-            if self.active_replay.is_none() {
-                if let Some(work) = self.resolved_cache.start_active_replay(&front.placements) {
-                    self.active_replay = Some(work);
-                } else {
-                    // No placement entries in this queued item (list/attr/text only): finalize now.
-                    let item = self.replay_queue.pop_front().expect("front item exists");
-                    self.replay_queue_bytes =
-                        self.replay_queue_bytes.saturating_sub(item.byte_size);
-                    let list_changed = self.resolved_cache.apply_list_claims(item.list_claims);
-                    let delta_effects = YrsDeltaEffects {
-                        tree_effects: Vec::new(),
-                        created_or_deleted: BTreeSet::new(),
-                        list_changed,
-                    };
-                    let col = YrsImportCollector {
-                        attr_entities: item.attr_entities.into_iter().collect(),
-                        new_texts: item.new_texts.into_iter().collect(),
-                        text_edits: item.text_edits.into_iter().collect(),
-                    };
-                    let (changed, effects) = build_yrs_import_effects(
-                        delta_effects,
-                        col,
-                        &self.resolved_cache.resolved_nodes,
-                    );
-                    acc.merge(&self.doc, item.shadowed_raw.as_deref(), changed, effects);
-                    continue;
+            let est = self.resolved_cache.estimate_replay_work(&chs);
+            match self.quota_decision(PeerId(writer), est) {
+                ReplayQuotaDecision::Defer => {
+                    self.parked.entry(writer).or_default().extend(chs);
                 }
-            }
-
-            let Some(mut work) = self.active_replay.take() else {
-                break;
-            };
-            let (processed, finished) = self
-                .resolved_cache
-                .step_active_replay(&mut work, step_budget);
-            total_processed = total_processed.saturating_add(processed);
-            if finished {
-                let (tree_effects, created_or_deleted) =
-                    self.resolved_cache.commit_active_replay(work);
-                let item = self.replay_queue.pop_front().expect("front item exists");
-                self.replay_queue_bytes = self.replay_queue_bytes.saturating_sub(item.byte_size);
-                let list_changed = self.resolved_cache.apply_list_claims(item.list_claims);
-                let delta_effects = YrsDeltaEffects {
-                    tree_effects,
-                    created_or_deleted,
-                    list_changed,
-                };
-                let col = YrsImportCollector {
-                    attr_entities: item.attr_entities.into_iter().collect(),
-                    new_texts: item.new_texts.into_iter().collect(),
-                    text_edits: item.text_edits.into_iter().collect(),
-                };
-                let (changed, effects) = build_yrs_import_effects(
-                    delta_effects,
-                    col,
-                    &self.resolved_cache.resolved_nodes,
-                );
-                acc.merge(&self.doc, item.shadowed_raw.as_deref(), changed, effects);
-            } else {
-                if let Some(front_mut) = self.replay_queue.front_mut() {
-                    front_mut.cursor_phase = work.phase;
-                    front_mut.cursor_key = work.cursor.clone();
+                ReplayQuotaDecision::Allow { max_entries } => {
+                    self.pass_step_cap = self.pass_step_cap.min(max_entries);
+                    *budget = (*budget).min(max_entries);
+                    self.resolved_cache.admit_placements(chs);
                 }
-                self.active_replay = Some(work);
-                break;
             }
         }
+    }
 
-        self.last_replay_step_ops = total_processed;
-        acc.finish()
+    /// Ask the hook again for every parked writer; admitted writers join the shared pass.
+    fn admit_parked(&mut self, budget: &mut usize) {
+        let writers: Vec<u64> = self.parked.keys().copied().collect();
+        for writer in writers {
+            let est = self
+                .parked
+                .get(&writer)
+                .map_or(0, |q| self.resolved_cache.estimate_replay_work(q.iter()));
+            match self.quota_decision(PeerId(writer), est) {
+                ReplayQuotaDecision::Defer => {}
+                ReplayQuotaDecision::Allow { max_entries } => {
+                    self.pass_step_cap = self.pass_step_cap.min(max_entries);
+                    *budget = (*budget).min(max_entries);
+                    if let Some(queue) = self.parked.remove(&writer) {
+                        self.resolved_cache
+                            .admit_placements(queue.into_iter().collect());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Step the shared pass by at most `budget` entries; once it completes, emit tree effects
+    /// and resolve every deferred attribute / placement-shadow check into `acc`.
+    fn step_and_finalize(&mut self, budget: usize, acc: &mut ReplayEffectAccumulator) {
+        let (processed, done) = self.resolved_cache.step(budget);
+        self.last_replay_step_ops = self.last_replay_step_ops.saturating_add(processed);
+        if !done {
+            return;
+        }
+        self.pass_step_cap = MAX_KLEPPMANN_REPLAY_OPS;
+        let (tree_effects, created_or_deleted) = self.resolved_cache.finalize();
+        let deferred = core::mem::take(&mut self.deferred);
+        let (changed, effects) = build_yrs_import_effects(
+            YrsDeltaEffects {
+                tree_effects,
+                created_or_deleted,
+                list_changed: BTreeSet::new(),
+            },
+            YrsImportCollector {
+                attr_entities: deferred.attr_entities,
+                ..YrsImportCollector::default()
+            },
+            &self.resolved_cache.resolved_nodes,
+        );
+        acc.merge(changed, effects);
+        for (entity, field) in deferred.landed_attr_writes {
+            if !acc.changed.contains(&entity) {
+                acc.push_shadowed(entity, EffectKind::AttrWrite, Some(field));
+            }
+        }
+        for (entity, kind) in deferred.placement_writes {
+            if !acc.changed.contains(&entity) {
+                acc.push_shadowed(entity, kind, None);
+            }
+        }
+    }
+
+    /// Finish any in-progress pass synchronously, keeping its remote effects for the next
+    /// `import` / `replay_step` result. Used before local work so local edits apply on a fully
+    /// resolved tree and never disappear from `project()`.
+    fn finish_replay_into_ready(&mut self) {
+        if self.resolved_cache.is_idle() && self.deferred.is_empty() {
+            return;
+        }
+        let mut acc = core::mem::take(&mut self.ready);
+        self.step_and_finalize(usize::MAX, &mut acc);
+        self.ready = acc;
+    }
+
+    /// Fold remote cache changes and frame shadow inputs into this call's effects: lists, texts
+    /// and lost writes report immediately; placements join the shared pass (or a parked writer
+    /// queue) and tree / attribute effects report when the pass completes.
+    fn absorb_remote(
+        &mut self,
+        delta: YrsCacheDelta,
+        col: YrsImportCollector,
+        frames: Vec<FrameShadowInputs>,
+        acc: &mut ReplayEffectAccumulator,
+        from_import: bool,
+    ) {
+        let list_changed = self.resolved_cache.apply_list_claims(delta.list_claims);
+        for list_id in list_changed {
+            acc.push(Effect {
+                entity: list_id,
+                kind: EffectKind::ListEdit,
+                field: None,
+                shadowed: false,
+            });
+        }
+        for entity in col.text_edits.iter().chain(col.new_texts.iter()) {
+            acc.push(Effect {
+                entity: *entity,
+                kind: EffectKind::TextEdit,
+                field: None,
+                shadowed: false,
+            });
+        }
+        for frame in frames {
+            for (entity, field) in frame.lost_attr_writes {
+                acc.push_shadowed(entity, EffectKind::AttrWrite, Some(field));
+            }
+            for list_id in frame.list_writes {
+                if !acc.changed.contains(&list_id) {
+                    acc.push_shadowed(list_id, EffectKind::ListEdit, None);
+                }
+            }
+            for (entity, field) in frame.landed_attr_writes {
+                self.deferred.bytes = self.deferred.bytes.saturating_add(32 + field.len());
+                self.deferred.landed_attr_writes.insert((entity, field));
+            }
+            for (entity, kind) in frame.placement_writes {
+                self.deferred.bytes = self.deferred.bytes.saturating_add(32);
+                self.deferred.placement_writes.insert(entity, kind);
+            }
+        }
+        self.deferred.bytes = self
+            .deferred
+            .bytes
+            .saturating_add(16 * col.attr_entities.len());
+        self.deferred.attr_entities.extend(col.attr_entities);
+
+        // An import that finds a pass already running only joins it: the host's `replay_step`
+        // pump advances the pass, so a burst of frames merges into one pass instead of each
+        // import pushing the redo forward only for the next frame to rewind it again.
+        let busy = from_import && !self.resolved_cache.is_idle();
+        let mut budget = self.pass_step_cap.min(MAX_KLEPPMANN_REPLAY_OPS);
+        self.route_placements(delta.placements, &mut budget);
+        self.admit_parked(&mut budget);
+        if busy {
+            budget = 0;
+        }
+        if self.deferred.bytes > MAX_YRS_PENDING_BYTES {
+            // Bound deferred bookkeeping: finish the pass now rather than grow without limit.
+            budget = usize::MAX;
+        }
+        self.step_and_finalize(budget, acc);
+    }
+
+    /// Compute shadow inputs for a frame that was just integrated into `self.doc`.
+    fn frame_shadow_inputs(&self, writes: &[ResolvedWrite], scan: &FrameScan) -> FrameShadowInputs {
+        let mut out = FrameShadowInputs::default();
+        // Each writer's last surviving write per key (earlier writes of the same client to the
+        // same key in this frame were superseded by that client, not shadowed).
+        let mut last: BTreeMap<(MapRoot, Arc<str>, u64), &ResolvedWrite> = BTreeMap::new();
+        for w in writes {
+            if scan.deletes_id(w.client, w.clock) {
+                continue;
+            }
+            let slot = last
+                .entry((w.root, Arc::clone(&w.key), w.client))
+                .or_insert(w);
+            if w.clock > slot.clock {
+                *slot = w;
+            }
+        }
+        let created: BTreeSet<EntityId> = writes
+            .iter()
+            .filter(|w| w.root == MapRoot::NodesMeta)
+            .filter_map(|w| w.key.strip_prefix("kind:"))
+            .filter_map(|id| Uuid::parse_str(id).ok().map(EntityId))
+            .collect();
+        let live_nodes_meta = self.doc.get_or_insert_map("nodes_meta");
+        let txn = self.doc.transact();
+        for ((root, key, _), w) in last {
+            match root {
+                MapRoot::NodesMeta => {
+                    let Some((uuid_str, field)) =
+                        key.strip_prefix("attr:").and_then(|r| r.split_once(':'))
+                    else {
+                        continue;
+                    };
+                    let Ok(uuid) = Uuid::parse_str(uuid_str) else {
+                        continue;
+                    };
+                    let current = match live_nodes_meta.get(&txn, key.as_ref()) {
+                        Some(Out::Any(Any::String(s))) => Some(s.to_string()),
+                        _ => None,
+                    };
+                    let entry = (EntityId(uuid), field.to_string());
+                    if w.value != current {
+                        out.lost_attr_writes.insert(entry);
+                    } else {
+                        out.landed_attr_writes.insert(entry);
+                    }
+                }
+                MapRoot::TreePlacements => {
+                    let Some(rec) = w
+                        .value
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<PlacementRecord>(s).ok())
+                    else {
+                        continue;
+                    };
+                    let kind = if rec.deleted {
+                        EffectKind::NodeDelete
+                    } else if created.contains(&rec.entity) {
+                        EffectKind::NodeCreate
+                    } else {
+                        EffectKind::NodeMove
+                    };
+                    out.placement_writes.insert(rec.entity, kind);
+                }
+                MapRoot::ListClaims => {
+                    if let Some(claim) = w
+                        .value
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<ListClaim>(s).ok())
+                    {
+                        out.list_writes.insert(claim.list_id);
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn check_not_poisoned(&self) -> Result<()> {
@@ -1883,18 +2084,24 @@ impl YrsEngine {
         core::mem::take(&mut *self.cache_delta.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// Apply local placement / list changes synchronously. Any in-progress remote pass is
+    /// finished first (its effects are kept for the next remote call), so the local change is
+    /// visible in `project()` immediately and its own effects are never reported as remote.
     fn flush_local_cache_delta(&mut self) {
         let delta = self.drain_cache_delta();
         if delta.placements.is_empty() && delta.list_claims.is_empty() {
             return;
         }
         self.admitted.apply_cache_delta(&delta);
-        if self.replay_queue.is_empty() {
-            let _ = self.resolved_cache.apply_delta(delta);
-        } else {
-            let item = PersistedReplayItem::from_local_delta(self.peer.0, delta);
-            self.replay_queue_bytes = self.replay_queue_bytes.saturating_add(item.byte_size);
-            self.replay_queue.push_back(item);
+        self.finish_replay_into_ready();
+        let _ = self.resolved_cache.apply_delta(delta);
+    }
+
+    /// Record a frame applied to `self.doc` locally (commit / undo / redo) in the item index.
+    fn index_local_frame(&mut self, raw: &[u8]) {
+        if let Ok(scan) = scan_yrs_update_v1(raw, true) {
+            let writes = self.item_index.resolve(&scan);
+            self.item_index.commit(&writes);
         }
     }
 
@@ -1996,88 +2203,83 @@ impl YrsEngine {
         Ok(self.doc.transact().state_vector() == expected_sv)
     }
 
-    fn replay_pending(&mut self) -> Result<()> {
+    fn keep_pending(&mut self, frame: PendingYrsFrame) {
+        self.pending_bytes = self.pending_bytes.saturating_add(frame.raw.len());
+        self.pending_frames.push(frame);
+    }
+
+    /// Apply `raw` to the lockstep `tx_shadow` and validate the observed map events (canonical
+    /// keys, record fields, per-peer strictly increasing ranks) BEFORE `self.doc` is touched.
+    fn probe_frame(&mut self, raw: &[u8]) -> Result<TxShadowProbe> {
+        self.ensure_tx_shadow_synced()?;
+        let shadow_upd = decode_yrs_update_v1_bounded(raw)?;
+        *self
+            .tx_shadow
+            .probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(TxShadowProbe::default());
+        let apply_res = self
+            .tx_shadow
+            .doc
+            .transact_mut_with(REMOTE_ORIGIN)
+            .apply_update(shadow_upd);
+        let captured = self
+            .tx_shadow
+            .probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default();
+        if apply_res.is_err() {
+            self.tx_shadow.dirty = true;
+            self.tx_shadow.staged = None;
+            return Err(corrupt_update());
+        }
+        if let Err(err) = validate_shadow_probe_strict(&captured, &self.admitted) {
+            self.tx_shadow.dirty = true;
+            self.tx_shadow.staged = None;
+            return Err(err);
+        }
+        Ok(captured)
+    }
+
+    /// Retry buffered frames whose dependencies are now present. Frames still over the rank
+    /// budget stay buffered; frames that fail validation although their dependencies are
+    /// present are quarantined (dropped and counted) so they can never fail an unrelated
+    /// import. Returns the shadow inputs of every frame it integrated.
+    fn replay_pending(&mut self) -> Vec<FrameShadowInputs> {
+        let mut integrated = Vec::new();
         let mut made_progress = true;
         while made_progress && !self.pending_frames.is_empty() {
             made_progress = false;
-            let mut still_pending = Vec::new();
-            let mut still_bytes = 0usize;
             let current_batch = core::mem::take(&mut self.pending_frames);
-            let mut deferred_err: Option<CollabError> = None;
+            self.pending_bytes = 0;
             for frame in current_batch {
                 let sv_before = self.doc.transact().state_vector();
-                // Check cached `lower` state vector BEFORE decoding `frame.raw`.
                 if !sv_covers(&sv_before, &frame.lower) {
-                    still_bytes = still_bytes.saturating_add(frame.raw.len());
-                    still_pending.push(frame);
+                    self.keep_pending(frame);
                     continue;
                 }
-                let (update, stats) = match decode_yrs_update_v1_with_stats(&frame.raw) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        still_bytes = still_bytes.saturating_add(frame.raw.len());
-                        still_pending.push(frame);
-                        if deferred_err.is_none() {
-                            deferred_err = Some(err);
-                        }
-                        continue;
-                    }
+                let Ok((update, scan)) = decode_yrs_update_v1_scanned(&frame.raw) else {
+                    self.quarantined_frames = self.quarantined_frames.saturating_add(1);
+                    continue;
                 };
-                // Pre-validate unblocked pending frames using the exact same corruption +
-                // causal-past validation as `import` before mutating live `self.doc`.
-                let probe_res = if !self.tx_shadow.dirty {
-                    match decode_yrs_update_v1_bounded(&frame.raw) {
-                        Ok(shadow_upd) => {
-                            *self
-                                .tx_shadow
-                                .probe
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) =
-                                Some(TxShadowProbe::default());
-                            let apply_res = self
-                                .tx_shadow
-                                .doc
-                                .transact_mut_with(REMOTE_ORIGIN)
-                                .apply_update(shadow_upd);
-                            let captured = self
-                                .tx_shadow
-                                .probe
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .take()
-                                .unwrap_or_default();
-                            if apply_res.is_err() {
-                                self.tx_shadow.dirty = true;
-                                self.tx_shadow.staged = None;
-                                Err(CollabError::CorruptInput {
-                                    code: CorruptInputCode::InvalidUpdateBytes,
-                                })
-                            } else {
-                                validate_shadow_probe_strict(&captured, stats, &self.admitted, true)
-                                    .map(|()| captured)
-                                    .inspect_err(|_| {
-                                        self.tx_shadow.dirty = true;
-                                        self.tx_shadow.staged = None;
-                                    })
-                            }
-                        }
-                        Err(err) => Err(err),
-                    }
-                } else {
-                    validate_raw_update_in_empty_probe(&frame.raw, &self.admitted, true)
+                if !scan.refs_covered(&sv_before) {
+                    self.keep_pending(frame);
+                    continue;
+                }
+                let writes = self.item_index.resolve(&scan);
+                let Ok(max_rank) = validate_record_writes(&writes) else {
+                    self.quarantined_frames = self.quarantined_frames.saturating_add(1);
+                    continue;
                 };
-                let captured = match probe_res {
-                    Ok(c) => c,
-                    Err(err) => {
-                        // Never silently drop a pending frame: keep it queued and surface the
-                        // typed error if no other pending frames advance its causal past.
-                        still_bytes = still_bytes.saturating_add(frame.raw.len());
-                        still_pending.push(frame);
-                        if deferred_err.is_none() {
-                            deferred_err = Some(err);
-                        }
-                        continue;
-                    }
+                if !rank_within_clock_budget(max_rank, &sv_before, &frame.upper) {
+                    self.keep_pending(frame);
+                    continue;
+                }
+                let Ok(captured) = self.probe_frame(&frame.raw) else {
+                    self.quarantined_frames = self.quarantined_frames.saturating_add(1);
+                    continue;
                 };
                 if self
                     .doc
@@ -2085,86 +2287,106 @@ impl YrsEngine {
                     .apply_update(update)
                     .is_err()
                 {
-                    still_bytes = still_bytes.saturating_add(frame.raw.len());
-                    still_pending.push(frame);
-                    if deferred_err.is_none() {
-                        deferred_err = Some(CollabError::CorruptInput {
-                            code: CorruptInputCode::InvalidUpdateBytes,
-                        });
-                    }
+                    self.quarantined_frames = self.quarantined_frames.saturating_add(1);
+                    self.tx_shadow.dirty = true;
+                    self.tx_shadow.staged = None;
+                    self.undo_shadow.dirty = true;
+                    self.undo_shadow.staged = None;
                     continue;
                 }
                 self.admitted.apply_probe(&captured);
+                self.item_index.commit(&writes);
+                integrated.push(self.frame_shadow_inputs(&writes, &scan));
                 let sv_after = self.doc.transact().state_vector();
                 if sv_after != sv_before {
                     made_progress = true;
                 }
                 if !sv_covers(&sv_after, &frame.upper) {
-                    still_bytes = still_bytes.saturating_add(frame.raw.len());
-                    still_pending.push(frame);
-                }
-            }
-            self.pending_frames = still_pending;
-            self.pending_bytes = still_bytes;
-            if !made_progress {
-                if let Some(err) = deferred_err {
-                    return Err(err);
+                    self.keep_pending(frame);
                 }
             }
         }
-        Ok(())
+        integrated
     }
-}
 
-fn first_placement_peer(placements: &[PlacementChange]) -> u64 {
-    placements
-        .iter()
-        .find_map(|ch| ch.new.as_ref().or(ch.old.as_ref()).map(|r| r.peer))
-        .unwrap_or(0)
-}
-
-#[derive(Default)]
-struct ReplayEffectAccumulator {
-    changed: BTreeSet<EntityId>,
-    effects: EffectSet,
-    seen: BTreeSet<(EntityId, EffectKind, Option<String>, bool)>,
-}
-
-impl ReplayEffectAccumulator {
-    fn merge(
-        &mut self,
-        live_doc: &Doc,
-        shadowed_raw: Option<&[u8]>,
-        changed: Vec<EntityId>,
-        effects: EffectSet,
-    ) {
-        for &id in &changed {
-            self.changed.insert(id);
+    /// Bookkeeping after remote frames were integrated into `self.doc`: scope newly registered
+    /// texts, break local undo capture, and catch both shadows up with an O(edit) diff.
+    fn after_remote_integration(&mut self, col: &YrsImportCollector) {
+        let new_texts: Vec<EntityId> = col.new_texts.iter().copied().collect();
+        for &id in &new_texts {
+            self.ensure_text_scoped(id);
         }
-        for eff in effects.effects {
-            if self
-                .seen
-                .insert((eff.entity, eff.kind, eff.field.clone(), eff.shadowed))
-            {
-                self.effects.push(eff);
+        self.undo_tracker.break_capture();
+        self.last_prepared = None;
+        self.tx_shadow.staged = None;
+        self.undo_shadow.staged = None;
+
+        let live_sv = self.doc.transact().state_vector();
+        if !self.tx_shadow.dirty {
+            let shadow_sv = self.tx_shadow.doc.transact().state_vector();
+            if shadow_sv != live_sv {
+                let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
+                let synced = Update::decode_v1(&diff).ok().is_some_and(|upd| {
+                    self.tx_shadow
+                        .doc
+                        .transact_mut_with(REMOTE_ORIGIN)
+                        .apply_update(upd)
+                        .is_ok()
+                });
+                if !synced {
+                    self.tx_shadow.dirty = true;
+                }
             }
         }
-        if let Some(raw) = shadowed_raw {
-            for shadowed in probe_yrs_shadowed_writes(raw, live_doc, &changed) {
-                if self.seen.insert((
-                    shadowed.entity,
-                    shadowed.kind,
-                    shadowed.field.clone(),
-                    shadowed.shadowed,
-                )) {
-                    self.effects.push(shadowed);
+        if !self.undo_shadow.dirty {
+            let shadow_sv = self.undo_shadow.doc.transact().state_vector();
+            if shadow_sv != live_sv {
+                let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
+                let synced = Update::decode_v1(&diff).ok().is_some_and(|upd| {
+                    self.undo_shadow
+                        .doc
+                        .transact_mut_with(REMOTE_ORIGIN)
+                        .apply_update(upd)
+                        .is_ok()
+                });
+                if !synced {
+                    self.undo_shadow.dirty = true;
                 }
+            }
+            if !self.undo_shadow.dirty {
+                for &id in &new_texts {
+                    self.ensure_undo_shadow_text_scoped(id);
+                }
+                self.undo_shadow.undo_mgr.reset();
             }
         }
     }
 
-    fn finish(self) -> (Vec<EntityId>, EffectSet) {
-        (self.changed.into_iter().collect(), self.effects)
+    fn arm_import_collector(&self) {
+        *self
+            .import_collector
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(YrsImportCollector::default());
+    }
+
+    fn take_import_collector(&self) -> YrsImportCollector {
+        self.import_collector
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default()
+    }
+
+    fn applied_now(&self, changed: Vec<EntityId>, effects: EffectSet) -> Applied {
+        let pending = !self.pending_frames.is_empty()
+            || self.has_replay_backlog()
+            || self.doc.transact().has_missing_updates();
+        Applied {
+            at: self.stamp(),
+            effects,
+            pending,
+            changed,
+        }
     }
 }
 
@@ -2455,6 +2677,7 @@ impl CollabEngine for YrsEngine {
     ) -> Result<PreparedTransaction> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
+        self.finish_replay_into_ready();
         validate_intent_read_only(
             &YrsIntentQuery {
                 doc: &self.doc,
@@ -2515,6 +2738,7 @@ impl CollabEngine for YrsEngine {
     fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
+        self.finish_replay_into_ready();
         let current_doc = self.project()?;
         if let Err(err) = self
             .undo_tracker
@@ -2590,6 +2814,7 @@ impl CollabEngine for YrsEngine {
     fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
+        self.finish_replay_into_ready();
         if let Err(err) = self.undo_tracker.validate_redo(origin, self.epoch) {
             tracing::info!(
                 name: "engine.undo",
@@ -2675,6 +2900,7 @@ impl CollabEngine for YrsEngine {
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
+        self.finish_replay_into_ready();
         validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, &prepared.batch.base)?;
         let expected_sv = decode_yrs_state_vector_v1_bounded(&prepared.batch.base.vector)
             .map_err(|_| CollabError::MissingBase)?;
@@ -2774,6 +3000,7 @@ impl CollabEngine for YrsEngine {
                 if applied.is_err() {
                     return Err(self.poison_on_commit_divergence());
                 }
+                self.index_local_frame(&prepared.batch.raw);
                 self.flush_local_cache_delta();
                 self.claim_counter = self.claim_counter.max(self.tx_shadow.claim_counter);
 
@@ -2852,6 +3079,7 @@ impl CollabEngine for YrsEngine {
                 if applied.is_err() {
                     return Err(self.poison_on_commit_divergence());
                 }
+                self.index_local_frame(&prepared.batch.raw);
                 self.flush_local_cache_delta();
                 let actual_clock = u64::from(self.doc.transact().state_vector().get(&client_id));
                 if actual_clock != prepared.post_engine_clock {
@@ -2904,6 +3132,7 @@ impl CollabEngine for YrsEngine {
                 if applied.is_err() {
                     return Err(self.poison_on_commit_divergence());
                 }
+                self.index_local_frame(&prepared.batch.raw);
                 self.flush_local_cache_delta();
                 let actual_clock = u64::from(self.doc.transact().state_vector().get(&client_id));
                 if actual_clock != prepared.post_engine_clock {
@@ -2963,128 +3192,35 @@ impl CollabEngine for YrsEngine {
             return Err(CollabError::BudgetExceeded);
         }
 
-        let (update, update_stats) = decode_yrs_update_v1_with_stats(raw)?;
+        let (update, scan) = decode_yrs_update_v1_scanned(raw)?;
         let upper = update.state_vector();
         let lower = update.state_vector_lower();
 
         let sv_before = self.doc.transact().state_vector();
-        let missing_dep = !sv_covers(&sv_before, &lower);
+        let missing_dep = !sv_covers(&sv_before, &lower) || !scan.refs_covered(&sv_before);
         let already_buffered = self.pending_frames.iter().any(|p| p.raw == raw);
-
-        // Decide pending count and byte caps (including replay queue bytes) COMPLETELY BEFORE
-        // mutating live `self.doc`.
-        let total_pending_bytes = self.pending_bytes.saturating_add(self.replay_queue_bytes);
         let would_exceed_cap = !already_buffered
             && (self.pending_frames.len() >= MAX_YRS_PENDING_UPDATES
-                || total_pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES);
-        if would_exceed_cap && missing_dep {
-            return Err(CollabError::BudgetExceeded);
-        }
+                || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES);
 
-        let mut captured_probe_opt: Option<TxShadowProbe> = None;
-        if missing_dep {
-            // Out-of-order updates have not yet received their causal past: validate all
-            // non-causal-past corruption rules (peer, rank <= 2^53-1, canonical keys,
-            // intra-batch per-peer strictly increasing ranks); causal-past bound is enforced
-            // when `replay_pending` unblocks the frame.
-            let _ = validate_raw_update_in_empty_probe(raw, &self.admitted, false)?;
-        } else {
-            // Pre-validate `raw` on lockstep `tx_shadow` COMPLETELY BEFORE mutating live
-            // `self.doc`. Rejects ONLY corruption (never replay depth).
-            self.ensure_tx_shadow_synced()?;
-            let shadow_upd = decode_yrs_update_v1_bounded(raw)?;
-            *self
-                .tx_shadow
-                .probe
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(TxShadowProbe::default());
-            let shadow_apply_res = self
-                .tx_shadow
-                .doc
-                .transact_mut_with(REMOTE_ORIGIN)
-                .apply_update(shadow_upd);
-            let captured_probe = self
-                .tx_shadow
-                .probe
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .unwrap_or_default();
-            if shadow_apply_res.is_err() {
-                self.tx_shadow.dirty = true;
-                self.tx_shadow.staged = None;
-                return Err(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                });
-            }
-            if would_exceed_cap && !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper)
-            {
-                self.tx_shadow.dirty = true;
-                self.tx_shadow.staged = None;
+        // Writer identity and record fields of every record item resolvable now (all of them
+        // once dependencies are present), BEFORE any state is touched.
+        let writes = self.item_index.resolve(&scan);
+        let max_rank = validate_record_writes(&writes)?;
+        let over_rank_budget =
+            !missing_dep && !rank_within_clock_budget(max_rank, &sv_before, &upper);
+
+        let mut frames = Vec::new();
+        let (col, delta) = if missing_dep || over_rank_budget {
+            // Buffer without calling `apply_update` so Yrs never creates `Block::Skip` holes or
+            // integrates record items we have not validated yet. Over-budget ranks wait here
+            // until the doc has caught up with their causal past.
+            if would_exceed_cap {
                 return Err(CollabError::BudgetExceeded);
             }
-            if let Err(err) =
-                validate_shadow_probe_strict(&captured_probe, update_stats, &self.admitted, true)
-            {
-                self.tx_shadow.dirty = true;
-                self.tx_shadow.staged = None;
-                return Err(err);
-            }
-            // If this update will enter the persisted replay queue, verify the replay queue byte
-            // budget BEFORE mutating `self.doc` (without penalizing synchronous fast-path frames).
-            let will_queue = if !self.replay_queue.is_empty() {
-                true
-            } else if !captured_probe.placements.is_empty() {
-                let probe_changes: Vec<PlacementChange> = captured_probe
-                    .placements
-                    .iter()
-                    .map(|ev| match ev {
-                        RawPlacementEvent::Inserted { key, record } => PlacementChange {
-                            key: key.clone(),
-                            old: None,
-                            new: record.clone(),
-                        },
-                        RawPlacementEvent::Updated { key, old, new } => PlacementChange {
-                            key: key.clone(),
-                            old: old.clone(),
-                            new: new.clone(),
-                        },
-                        RawPlacementEvent::Removed { key, old } => PlacementChange {
-                            key: key.clone(),
-                            old: old.clone(),
-                            new: None,
-                        },
-                    })
-                    .collect();
-                let est_work = self.resolved_cache.estimate_replay_work(&probe_changes);
-                let writer_peer = PeerId(first_placement_peer(&probe_changes));
-                match self.quota_decision(writer_peer, est_work) {
-                    ReplayQuotaDecision::Defer => true,
-                    ReplayQuotaDecision::Allow { max_entries } => {
-                        est_work > max_entries.min(MAX_KLEPPMANN_REPLAY_OPS)
-                    }
-                }
-            } else {
-                false
-            };
-            if will_queue
-                && total_pending_bytes
-                    .saturating_add(raw.len().saturating_mul(2).saturating_add(256))
-                    > MAX_YRS_PENDING_BYTES
-            {
-                self.tx_shadow.dirty = true;
-                self.tx_shadow.staged = None;
-                return Err(CollabError::BudgetExceeded);
-            }
-            captured_probe_opt = Some(captured_probe);
-        }
-
-        let (collected, cache_delta) = if missing_dep {
-            // Buffer out-of-order updates without calling `apply_update` so Yrs never
-            // creates `Block::Skip` holes or prematurely advances `state_vector()`.
+            validate_raw_update_in_empty_probe(raw, &self.admitted)?;
             if !already_buffered {
-                self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
-                self.pending_frames.push(PendingYrsFrame {
+                self.keep_pending(PendingYrsFrame {
                     raw: raw.to_vec(),
                     lower,
                     upper,
@@ -3092,18 +3228,22 @@ impl CollabEngine for YrsEngine {
             }
             (YrsImportCollector::default(), YrsCacheDelta::default())
         } else {
-            // Ensure no stale local delta sits queued before arming import observers.
+            let captured = self.probe_frame(raw)?;
+            if would_exceed_cap && !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper)
+            {
+                self.tx_shadow.dirty = true;
+                self.tx_shadow.staged = None;
+                return Err(CollabError::BudgetExceeded);
+            }
+            // Ensure no stale local delta sits unapplied before arming import observers.
             self.flush_local_cache_delta();
-            *self
-                .import_collector
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(YrsImportCollector::default());
-
-            let apply_res = self
+            self.arm_import_collector();
+            if self
                 .doc
                 .transact_mut_with(REMOTE_ORIGIN)
-                .apply_update(update);
-            if apply_res.is_err() {
+                .apply_update(update)
+                .is_err()
+            {
                 *self
                     .import_collector
                     .lock()
@@ -3114,221 +3254,73 @@ impl CollabEngine for YrsEngine {
                 self.undo_shadow.dirty = true;
                 self.undo_shadow.staged = None;
                 self.last_prepared = None;
-                return Err(CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                });
+                return Err(corrupt_update());
             }
-            if let Some(ref captured_probe) = captured_probe_opt {
-                self.admitted.apply_probe(captured_probe);
-            }
+            self.admitted.apply_probe(&captured);
+            self.item_index.commit(&writes);
+            frames.push(self.frame_shadow_inputs(&writes, &scan));
 
             let sv_mid = self.doc.transact().state_vector();
             if !sv_covers(&sv_mid, &upper) && !already_buffered {
-                self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
-                self.pending_frames.push(PendingYrsFrame {
+                self.keep_pending(PendingYrsFrame {
                     raw: raw.to_vec(),
                     lower,
                     upper,
                 });
             }
-            let pending_replay_res = self.replay_pending();
-
-            let col = self
-                .import_collector
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .unwrap_or_default();
+            frames.extend(self.replay_pending());
+            let col = self.take_import_collector();
             let delta = self.drain_cache_delta();
-            if let Err(err) = pending_replay_res {
-                // Keep any newly integrated delta consistent in `admitted` and replay queue,
-                // then surface the typed error from `replay_pending` (never silently drop).
-                if !delta.placements.is_empty() || !delta.list_claims.is_empty() {
-                    self.admitted.apply_cache_delta(&delta);
-                    let writer = first_placement_peer(&delta.placements);
-                    let item = PersistedReplayItem::from_import(writer, delta, col, None);
-                    self.replay_queue_bytes =
-                        self.replay_queue_bytes.saturating_add(item.byte_size);
-                    self.replay_queue.push_back(item);
-                }
-                return Err(err);
-            }
+            self.after_remote_integration(&col);
             (col, delta)
         };
 
-        // Scope ONLY newly discovered remote text containers (O(edit) instead of scanning all).
-        let newly_registered_texts: Vec<EntityId> = collected.new_texts.iter().copied().collect();
-        for &id in &newly_registered_texts {
-            self.ensure_text_scoped(id);
-        }
-
-        self.undo_tracker.break_capture();
-        self.last_prepared = None;
-        self.tx_shadow.staged = None;
-        self.undo_shadow.staged = None;
-
-        // Keep lockstep shadows synced on import without cloning the whole doc.
-        if !missing_dep {
-            // `tx_shadow.doc` already applied `raw` during pre-validation; only catch up if
-            // `replay_pending` applied additional buffered frames.
-            if !self.tx_shadow.dirty
-                && self.tx_shadow.doc.transact().state_vector()
-                    != self.doc.transact().state_vector()
-            {
-                let shadow_sv = self.tx_shadow.doc.transact().state_vector();
-                let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
-                if let Ok(upd) = Update::decode_v1(&diff) {
-                    if self
-                        .tx_shadow
-                        .doc
-                        .transact_mut_with(REMOTE_ORIGIN)
-                        .apply_update(upd)
-                        .is_err()
-                    {
-                        self.tx_shadow.dirty = true;
-                    }
-                } else {
-                    self.tx_shadow.dirty = true;
-                }
-            }
-            if !self.undo_shadow.dirty {
-                let applied = decode_yrs_update_v1_bounded(raw).ok().is_some_and(|upd| {
-                    self.undo_shadow
-                        .doc
-                        .transact_mut_with(REMOTE_ORIGIN)
-                        .apply_update(upd)
-                        .is_ok()
-                });
-                if applied {
-                    if self.undo_shadow.doc.transact().state_vector()
-                        != self.doc.transact().state_vector()
-                    {
-                        let shadow_sv = self.undo_shadow.doc.transact().state_vector();
-                        let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
-                        if let Ok(upd) = Update::decode_v1(&diff) {
-                            let _ = self
-                                .undo_shadow
-                                .doc
-                                .transact_mut_with(REMOTE_ORIGIN)
-                                .apply_update(upd);
-                        }
-                    }
-                    for &id in &newly_registered_texts {
-                        self.ensure_undo_shadow_text_scoped(id);
-                    }
-                    self.undo_shadow.undo_mgr.reset();
-                } else {
-                    self.undo_shadow.dirty = true;
-                }
-            }
-        }
-
-        let sv_after = self.doc.transact().state_vector();
-        let has_any_change = !cache_delta.placements.is_empty()
-            || !cache_delta.list_claims.is_empty()
-            || !collected.attr_entities.is_empty()
-            || !collected.new_texts.is_empty()
-            || !collected.text_edits.is_empty()
-            || sv_after != sv_before;
-
-        let (changed, effects) = if self.replay_queue.is_empty() {
-            if cache_delta.placements.is_empty() {
-                let delta_effects = self.resolved_cache.apply_delta(cache_delta);
-                let (changed, mut effects) = build_yrs_import_effects(
-                    delta_effects,
-                    collected,
-                    &self.resolved_cache.resolved_nodes,
-                );
-                if sv_after != sv_before {
-                    for shadowed in probe_yrs_shadowed_writes(raw, &self.doc, &changed) {
-                        effects.push(shadowed);
-                    }
-                }
-                (changed, effects)
-            } else {
-                let writer_peer = PeerId(first_placement_peer(&cache_delta.placements));
-                let est_work = self
-                    .resolved_cache
-                    .estimate_replay_work(&cache_delta.placements);
-                let can_run_sync = match self.quota_decision(writer_peer, est_work) {
-                    ReplayQuotaDecision::Defer => false,
-                    ReplayQuotaDecision::Allow { max_entries } => {
-                        est_work <= max_entries.min(MAX_KLEPPMANN_REPLAY_OPS)
-                    }
-                };
-                if can_run_sync {
-                    self.last_replay_step_ops = est_work;
-                    let delta_effects = self.resolved_cache.apply_delta(cache_delta);
-                    let (changed, mut effects) = build_yrs_import_effects(
-                        delta_effects,
-                        collected,
-                        &self.resolved_cache.resolved_nodes,
-                    );
-                    if sv_after != sv_before {
-                        for shadowed in probe_yrs_shadowed_writes(raw, &self.doc, &changed) {
-                            effects.push(shadowed);
-                        }
-                    }
-                    (changed, effects)
-                } else {
-                    let shadowed_raw = if sv_after != sv_before {
-                        Some(raw.to_vec())
-                    } else {
-                        None
-                    };
-                    let item = PersistedReplayItem::from_import(
-                        writer_peer.0,
-                        cache_delta,
-                        collected,
-                        shadowed_raw,
-                    );
-                    self.replay_queue_bytes =
-                        self.replay_queue_bytes.saturating_add(item.byte_size);
-                    self.replay_queue.push_back(item);
-                    self.step_replay_queue()
-                }
-            }
+        let mut acc = core::mem::take(&mut self.ready);
+        self.absorb_remote(delta, col, frames, &mut acc, true);
+        let (changed, effects) = acc.finish();
+        let applied = self.applied_now(changed, effects);
+        let outcome = if applied.pending {
+            "pending"
         } else {
-            if has_any_change {
-                let writer_peer = first_placement_peer(&cache_delta.placements);
-                let shadowed_raw = if sv_after != sv_before {
-                    Some(raw.to_vec())
-                } else {
-                    None
-                };
-                let item = PersistedReplayItem::from_import(
-                    writer_peer,
-                    cache_delta,
-                    collected,
-                    shadowed_raw,
-                );
-                self.replay_queue_bytes = self.replay_queue_bytes.saturating_add(item.byte_size);
-                self.replay_queue.push_back(item);
-            }
-            self.step_replay_queue()
+            "imported"
         };
-
-        let pending = !self.pending_frames.is_empty()
-            || !self.replay_queue.is_empty()
-            || self.doc.transact().has_missing_updates();
-        let outcome = if pending { "pending" } else { "imported" };
         tracing::info!(
             name: "engine.import",
             codec = Codec::YrsV1.as_str(),
             schema = u64::from(self.schema),
             epoch = u64::from(self.epoch),
-            pending_count = (self.pending_frames.len() + self.replay_queue.len()) as u64,
-            changed_parts = changed.len() as u64,
+            pending_count = (self.pending_frames.len() + self.parked.len()) as u64,
+            changed_parts = applied.changed.len() as u64,
             outcome = outcome,
             reason = "none",
         );
+        Ok(applied)
+    }
 
-        Ok(Applied {
-            at: self.stamp(),
-            effects,
-            pending,
-            changed,
-        })
+    fn replay_step(&mut self) -> Result<Applied> {
+        self.check_not_poisoned()?;
+        self.last_replay_step_ops = 0;
+        let mut frames = Vec::new();
+        let mut col = YrsImportCollector::default();
+        let mut delta = YrsCacheDelta::default();
+        if !self.pending_frames.is_empty() {
+            self.flush_local_cache_delta();
+            self.arm_import_collector();
+            frames = self.replay_pending();
+            col = self.take_import_collector();
+            delta = self.drain_cache_delta();
+            if !frames.is_empty() {
+                self.after_remote_integration(&col);
+            }
+        }
+        let mut acc = core::mem::take(&mut self.ready);
+        self.absorb_remote(delta, col, frames, &mut acc, false);
+        let (changed, effects) = acc.finish();
+        Ok(self.applied_now(changed, effects))
+    }
+
+    fn has_pending_replay(&self) -> bool {
+        self.has_replay_backlog()
     }
 
     fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>> {
@@ -3347,13 +3339,12 @@ impl CollabEngine for YrsEngine {
                     .doc
                     .transact()
                     .encode_state_as_update_v1(&StateVector::default());
-                let pending = if self.pending_frames.is_empty() && self.replay_queue.is_empty() {
+                // Replay progress is not persisted: `restore` re-resolves the tree from the
+                // snapshot in one pass, so only unintegrated frames travel in the sidecar.
+                let pending = if self.pending_frames.is_empty() {
                     None
                 } else {
-                    Some(encode_pending_sidecar_v2(
-                        &self.pending_frames,
-                        &self.replay_queue,
-                    ))
+                    Some(encode_pending_sidecar_v3(&self.pending_frames))
                 };
                 Ok(Checkpoint {
                     at: self.stamp(),
@@ -3377,54 +3368,53 @@ impl CollabEngine for YrsEngine {
         let fresh_cache_delta: SharedCacheDelta = Arc::new(Mutex::new(YrsCacheDelta::default()));
         let fresh_collector: SharedImportCollector = Arc::new(Mutex::new(None));
         let fresh_doc = init_yrs_doc_observed(client_id, &fresh_cache_delta, &fresh_collector);
-        let (snap_update, mut total_stats) = decode_yrs_update_v1_with_stats(&cp.snapshot)?;
+        let mut fresh_index = ItemKeyIndex::default();
+
+        // The snapshot must be self-contained and pass the same writer-identity, record-field
+        // and rank-admission rules as a live import.
+        let (snap_update, snap_scan) = decode_yrs_update_v1_scanned(&cp.snapshot)?;
+        let empty_sv = StateVector::default();
+        if !snap_scan.refs_covered(&empty_sv) {
+            return Err(corrupt_update());
+        }
+        let snap_writes = fresh_index.resolve(&snap_scan);
+        let snap_max_rank = validate_record_writes(&snap_writes)?;
+        if !rank_within_clock_budget(snap_max_rank, &empty_sv, &snap_update.state_vector()) {
+            return Err(corrupt_update());
+        }
         fresh_doc
             .transact_mut_with(REMOTE_ORIGIN)
             .apply_update(snap_update)
-            .map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+            .map_err(|_| corrupt_update())?;
+        fresh_index.commit(&snap_writes);
 
         let mut restored_pending = Vec::new();
         let mut restored_bytes = 0usize;
-        let mut restored_replay_queue: VecDeque<PersistedReplayItem> = VecDeque::new();
-        let mut restored_replay_bytes = 0usize;
         if let Some(ref sidecar) = cp.pending {
-            let (chunks, replay_items, replay_bytes) = decode_pending_sidecar_v2(sidecar)?;
-            restored_replay_bytes = replay_bytes;
-            for raw in chunks {
-                let (upd, chunk_stats) = decode_yrs_update_v1_with_stats(&raw)?;
+            for raw in decode_pending_sidecar_v3(sidecar)? {
+                let (upd, scan) = decode_yrs_update_v1_scanned(&raw)?;
                 let lower = upd.state_vector_lower();
                 let upper = upd.state_vector();
                 let sv_before = fresh_doc.transact().state_vector();
-                let still_unresolved = if sv_covers(&sv_before, &lower) {
+                let writes = fresh_index.resolve(&scan);
+                let max_rank = validate_record_writes(&writes)?;
+                let ready = sv_covers(&sv_before, &lower)
+                    && scan.refs_covered(&sv_before)
+                    && rank_within_clock_budget(max_rank, &sv_before, &upper);
+                let still_unresolved = if ready {
                     fresh_doc
                         .transact_mut_with(REMOTE_ORIGIN)
                         .apply_update(upd)
-                        .map_err(|_| CollabError::CorruptInput {
-                            code: CorruptInputCode::InvalidUpdateBytes,
-                        })?;
-                    total_stats.tag8_unit_items = total_stats
-                        .tag8_unit_items
-                        .saturating_add(chunk_stats.tag8_unit_items);
-                    total_stats.ds_deleted_items = total_stats
-                        .ds_deleted_items
-                        .saturating_add(chunk_stats.ds_deleted_items);
+                        .map_err(|_| corrupt_update())?;
+                    fresh_index.commit(&writes);
                     !sv_covers(&fresh_doc.transact().state_vector(), &upper)
                 } else {
                     true
                 };
                 if still_unresolved {
-                    let _ = validate_raw_update_in_empty_probe(
-                        &raw,
-                        &AdmittedRankState::default(),
-                        false,
-                    )?;
+                    validate_raw_update_in_empty_probe(&raw, &AdmittedRankState::default())?;
                     if restored_pending.len() >= MAX_YRS_PENDING_UPDATES
-                        || restored_bytes
-                            .saturating_add(restored_replay_bytes)
-                            .saturating_add(raw.len())
-                            > MAX_YRS_PENDING_BYTES
+                        || restored_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES
                     {
                         return Err(CollabError::BudgetExceeded);
                     }
@@ -3432,29 +3422,10 @@ impl CollabEngine for YrsEngine {
                     restored_pending.push(PendingYrsFrame { raw, lower, upper });
                 }
             }
-            if restored_bytes.saturating_add(restored_replay_bytes) > MAX_YRS_PENDING_BYTES {
-                return Err(CollabError::BudgetExceeded);
-            }
-            for mut item in replay_items {
-                // Validate persisted replay item records with the exact same field rules.
-                for ch in &item.placements {
-                    if let Some(ref rec) = ch.new {
-                        validate_placement_record_fields(&ch.key, rec)?;
-                    }
-                }
-                for ch in &item.list_claims {
-                    if let Some(ref c) = ch.new {
-                        validate_list_claim_fields(&ch.key, c)?;
-                    }
-                }
-                item.cursor_phase = ReplayCursorPhase::Pending;
-                item.cursor_key = None;
-                restored_replay_queue.push_back(item);
-            }
         }
 
-        // Identical corruption + causal-past + per-peer-strict-rank validation as `import`.
-        validate_doc_maps_strict_full(&fresh_doc, total_stats, true)?;
+        // Identical canonical-key + per-peer-strict-rank validation as `import`.
+        validate_doc_maps_strict_full(&fresh_doc)?;
 
         if !cp.at.vector.is_empty() {
             let expected_sv = decode_yrs_state_vector_v1_bounded(&cp.at.vector)?;
@@ -3504,89 +3475,37 @@ impl CollabEngine for YrsEngine {
             .encode_state_as_update_v1(&StateVector::default());
         let tx_shadow_probe: SharedTxShadowProbe = Arc::new(Mutex::new(None));
         let tx_shadow_doc = init_yrs_tx_shadow_doc(client_id, &tx_shadow_probe);
-        let tx_shadow_upd =
-            Update::decode_v1(&shadow_snap).map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+        let tx_shadow_upd = Update::decode_v1(&shadow_snap).map_err(|_| corrupt_update())?;
         tx_shadow_doc
             .transact_mut_with(REMOTE_ORIGIN)
             .apply_update(tx_shadow_upd)
-            .map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+            .map_err(|_| corrupt_update())?;
         let (undo_shadow_doc, mut undo_shadow_mgr) = init_yrs_doc_and_undo(client_id);
-        let undo_shadow_upd =
-            Update::decode_v1(&shadow_snap).map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+        let undo_shadow_upd = Update::decode_v1(&shadow_snap).map_err(|_| corrupt_update())?;
         undo_shadow_doc
             .transact_mut_with(REMOTE_ORIGIN)
             .apply_update(undo_shadow_upd)
-            .map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+            .map_err(|_| corrupt_update())?;
         for &id in &scoped_texts {
             let text_ref = undo_shadow_doc.get_or_insert_text(format!("text:{}", id.0));
             undo_shadow_mgr.expand_scope(&undo_shadow_doc, &text_ref);
         }
 
-        // Clear any deltas accumulated during restore snapshot replay and rebuild cache once.
-        // If `restored_replay_queue` is non-empty (checkpoint taken mid-replay), roll back the
-        // queued deltas from the initial map view so `resolved_cache` matches the exact last
-        // fully resolved state until `replay_pending_step` drains the queue.
+        // Clear deltas accumulated during restore and resolve the tree once from the doc.
         let _ = core::mem::take(&mut *fresh_cache_delta.lock().unwrap_or_else(|e| e.into_inner()));
         let restored_admitted = AdmittedRankState::from_doc(&fresh_doc);
-        let restored_cache = if restored_replay_queue.is_empty() {
-            YrsResolvedCache::from_doc(&fresh_doc)
-        } else {
-            let tp = fresh_doc.get_or_insert_map("tree_placements");
-            let lc = fresh_doc.get_or_insert_map("list_claims");
-            let txn = fresh_doc.transact();
-            let mut placements: BTreeMap<String, PlacementRecord> = BTreeMap::new();
-            for (k, v) in tp.iter(&txn) {
-                if let Some(rec) = parse_placement_out(&v) {
-                    placements.insert(k.to_string(), rec);
-                }
-            }
-            let mut list_claims: BTreeMap<String, ListClaim> = BTreeMap::new();
-            for (k, v) in lc.iter(&txn) {
-                if let Some(c) = parse_list_claim_out(&v) {
-                    list_claims.insert(k.to_string(), c);
-                }
-            }
-            for item in restored_replay_queue.iter().rev() {
-                for ch in item.placements.iter().rev() {
-                    match &ch.old {
-                        Some(old_rec) => {
-                            placements.insert(ch.key.clone(), old_rec.clone());
-                        }
-                        None => {
-                            placements.remove(&ch.key);
-                        }
-                    }
-                }
-                for ch in item.list_claims.iter().rev() {
-                    match &ch.old {
-                        Some(old_c) => {
-                            list_claims.insert(ch.key.clone(), old_c.clone());
-                        }
-                        None => {
-                            list_claims.remove(&ch.key);
-                        }
-                    }
-                }
-            }
-            YrsResolvedCache::from_maps(placements, list_claims)
-        };
+        let restored_cache = YrsResolvedCache::from_doc(&fresh_doc);
 
         self.doc = fresh_doc;
         self.cache_delta = fresh_cache_delta;
         self.resolved_cache = restored_cache;
         self.admitted = restored_admitted;
-        self.replay_queue = restored_replay_queue;
-        self.active_replay = None;
-        self.replay_queue_bytes = restored_replay_bytes;
+        self.item_index = fresh_index;
+        self.parked.clear();
+        self.deferred = DeferredReplayEffects::default();
+        self.ready = ReplayEffectAccumulator::default();
         self.last_replay_step_ops = 0;
+        self.pass_step_cap = MAX_KLEPPMANN_REPLAY_OPS;
         self.import_collector = fresh_collector;
         self.scoped_texts = scoped_texts.clone();
         self.pending_frames = restored_pending;
@@ -3789,9 +3708,17 @@ impl<'a> Lib0Cursor<'a> {
     }
 
     fn skip_id(&mut self) -> Result<()> {
-        let _client = self.read_client_id()?;
-        let _clock = self.read_var_u32()?;
-        Ok(())
+        self.read_id().map(|_| ())
+    }
+
+    fn read_id(&mut self) -> Result<(u64, u32)> {
+        let client = self.read_client_id()?;
+        let clock = self.read_var_u32()?;
+        Ok((client, clock))
+    }
+
+    fn peek_u8(&self) -> Result<u8> {
+        self.data.get(self.pos).copied().ok_or_else(corrupt_update)
     }
 
     fn skip_any(&mut self, depth: usize) -> Result<()> {
@@ -3847,9 +3774,10 @@ impl<'a> Lib0Cursor<'a> {
 
 /// Structurally pre-validate a Yrs v1 update so malformed varuint counts, >53-bit `ClientID`s,
 /// reserved info bits, or `u32` clock overflows can never trigger unbounded allocations or panics
-/// inside `yrs::Update::decode_v1`. Also collects bounded item/DeleteSet statistics used by the
-/// causal-past rank validator.
-fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
+/// inside `yrs::Update::decode_v1`. With `collect`, also returns every single-value item
+/// (client, clock, origins, explicit root / key, string payload), the clock ranges carried and
+/// the delete set, so record writes can be validated and attributed before integration.
+fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
     if raw.is_empty() {
         return Err(CollabError::CorruptInput {
             code: CorruptInputCode::EmptyPayload,
@@ -3858,7 +3786,7 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
     if raw.len() > MAX_UPDATE_FRAME_BYTES {
         return Err(CollabError::BudgetExceeded);
     }
-    let mut stats = YrsUpdateStats::default();
+    let mut scan = FrameScan::default();
     let mut cur = Lib0Cursor::new(raw);
     let num_clients = cur.read_var_u32()? as usize;
     // Each client section requires at least `num_blocks`, `client_id`, `clock` (3 bytes).
@@ -3869,7 +3797,7 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
     }
     for _ in 0..num_clients {
         let num_blocks = cur.read_var_u32()? as usize;
-        let _client = cur.read_client_id()?;
+        let client = cur.read_client_id()?;
         let mut clock = cur.read_var_u32()?;
         if num_blocks > cur.remaining() {
             return Err(CollabError::CorruptInput {
@@ -3878,9 +3806,11 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
         }
         for _ in 0..num_blocks {
             let info = cur.read_u8()?;
+            let mut is_skip = false;
             let block_len: u32 = match info {
                 // Exact GC (0) or Skip (10) block: upper flag bits must be clear, len > 0.
                 0 | 10 => {
+                    is_skip = info == 10;
                     let len = cur.read_var_u32()?;
                     if len == 0 {
                         return Err(CollabError::CorruptInput {
@@ -3904,15 +3834,24 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
                     }
                     let has_origin = (info & 0b1000_0000) != 0;
                     let has_right_origin = (info & 0b0100_0000) != 0;
-                    if has_origin {
-                        cur.skip_id()?;
-                    }
-                    if has_right_origin {
-                        cur.skip_id()?;
-                    }
+                    let origin = if has_origin {
+                        Some(cur.read_id()?)
+                    } else {
+                        None
+                    };
+                    let right_origin = if has_right_origin {
+                        Some(cur.read_id()?)
+                    } else {
+                        None
+                    };
+                    let mut root: Option<String> = None;
+                    let mut key: Option<String> = None;
                     if !has_origin && !has_right_origin {
                         match cur.read_var_u32()? {
-                            1 => cur.skip_var_bytes()?,
+                            1 => {
+                                let name = cur.read_var_bytes()?;
+                                root = core::str::from_utf8(name).ok().map(String::from);
+                            }
                             0 => cur.skip_id()?,
                             _ => {
                                 return Err(CollabError::CorruptInput {
@@ -3921,7 +3860,8 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
                             }
                         }
                         if (info & 0b0010_0000) != 0 {
-                            cur.skip_var_bytes()?;
+                            let sub = cur.read_var_bytes()?;
+                            key = core::str::from_utf8(sub).ok().map(String::from);
                         }
                     }
                     match tag {
@@ -3998,11 +3938,29 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
                                     code: CorruptInputCode::InvalidUpdateBytes,
                                 });
                             }
-                            for _ in 0..n {
-                                cur.skip_any(0)?;
-                            }
-                            if n == 1 {
-                                stats.tag8_unit_items = stats.tag8_unit_items.saturating_add(1);
+                            if n == 1 && collect {
+                                // `Any::String` (lib0 tag 119) carries every record and value.
+                                let value = if cur.peek_u8()? == 119 {
+                                    let _ = cur.read_u8()?;
+                                    let bytes = cur.read_var_bytes()?;
+                                    core::str::from_utf8(bytes).ok().map(String::from)
+                                } else {
+                                    cur.skip_any(0)?;
+                                    None
+                                };
+                                scan.items.push(ScannedItem {
+                                    client,
+                                    clock,
+                                    origin,
+                                    right_origin,
+                                    root,
+                                    key,
+                                    value,
+                                });
+                            } else {
+                                for _ in 0..n {
+                                    cur.skip_any(0)?;
+                                }
                             }
                             n
                         }
@@ -4020,11 +3978,15 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
                 }
             };
             // `Update::decode` executes `clock += block.len()` without checked arithmetic.
-            clock = clock
+            let end = clock
                 .checked_add(block_len)
                 .ok_or(CollabError::CorruptInput {
                     code: CorruptInputCode::InvalidUpdateBytes,
                 })?;
+            if collect && !is_skip {
+                scan.covered.entry(client).or_default().push((clock, end));
+            }
+            clock = end;
         }
     }
 
@@ -4037,7 +3999,7 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
             });
         }
         for _ in 0..num_ds_clients {
-            let _client = cur.read_client_id()?;
+            let ds_client = cur.read_client_id()?;
             let num_ranges = cur.read_var_u32()? as usize;
             if num_ranges > cur.remaining() / 2 {
                 return Err(CollabError::CorruptInput {
@@ -4053,7 +4015,9 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
                     .ok_or(CollabError::CorruptInput {
                         code: CorruptInputCode::InvalidUpdateBytes,
                     })?;
-                stats.ds_deleted_items = stats.ds_deleted_items.saturating_add(u64::from(ds_len));
+                if collect {
+                    scan.deletes.push((ds_client, ds_clock, ds_len));
+                }
             }
         }
     }
@@ -4062,19 +4026,23 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<YrsUpdateStats> {
             code: CorruptInputCode::InvalidUpdateBytes,
         });
     }
-    Ok(stats)
+    Ok(scan)
 }
 
-fn decode_yrs_update_v1_with_stats(raw: &[u8]) -> Result<(Update, YrsUpdateStats)> {
-    let stats = validate_yrs_update_v1(raw)?;
-    let upd = Update::decode_v1(raw).map_err(|_| CollabError::CorruptInput {
-        code: CorruptInputCode::InvalidUpdateBytes,
-    })?;
-    Ok((upd, stats))
+#[cfg(test)]
+fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
+    scan_yrs_update_v1(raw, true).map(|_| ())
+}
+
+fn decode_yrs_update_v1_scanned(raw: &[u8]) -> Result<(Update, FrameScan)> {
+    let scan = scan_yrs_update_v1(raw, true)?;
+    let upd = Update::decode_v1(raw).map_err(|_| corrupt_update())?;
+    Ok((upd, scan))
 }
 
 fn decode_yrs_update_v1_bounded(raw: &[u8]) -> Result<Update> {
-    decode_yrs_update_v1_with_stats(raw).map(|(upd, _)| upd)
+    scan_yrs_update_v1(raw, false)?;
+    Update::decode_v1(raw).map_err(|_| corrupt_update())
 }
 
 fn decode_yrs_state_vector_v1_bounded(raw: &[u8]) -> Result<StateVector> {
@@ -4129,37 +4097,29 @@ fn collect_text_targets_inner(intent: &Intent, out: &mut Vec<EntityId>) {
     }
 }
 
-fn encode_pending_sidecar_v2(
-    frames: &[PendingYrsFrame],
-    replay_queue: &VecDeque<PersistedReplayItem>,
-) -> Vec<u8> {
+fn encode_pending_sidecar_v3(frames: &[PendingYrsFrame]) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(SIDECAR_V2_MAGIC);
+    out.extend_from_slice(SIDECAR_V3_MAGIC);
     out.extend_from_slice(&(frames.len() as u32).to_be_bytes());
     for frame in frames {
         out.extend_from_slice(&(frame.raw.len() as u32).to_be_bytes());
         out.extend_from_slice(&frame.raw);
     }
-    let replay_json = serde_json::to_vec(replay_queue).unwrap_or_default();
-    out.extend_from_slice(&(replay_json.len() as u32).to_be_bytes());
-    out.extend_from_slice(&replay_json);
     out
 }
 
-fn decode_pending_sidecar_v2(
-    bytes: &[u8],
-) -> Result<(Vec<Vec<u8>>, Vec<PersistedReplayItem>, usize)> {
+/// Decode the pending-frame sidecar (`YRS3` magic, or the legacy magic-less frame list).
+fn decode_pending_sidecar_v3(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
     if bytes.len() < 4 {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
-    let is_v2 = &bytes[0..4] == SIDECAR_V2_MAGIC;
-    let mut pos = if is_v2 { 4usize } else { 0usize };
+    let mut pos = if &bytes[0..4] == SIDECAR_V3_MAGIC {
+        4usize
+    } else {
+        0usize
+    };
     if pos + 4 > bytes.len() {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
     let count =
         u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
@@ -4168,25 +4128,19 @@ fn decode_pending_sidecar_v2(
         return Err(CollabError::BudgetExceeded);
     }
     if count > (bytes.len() - pos) / 4 {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
     let mut total_bytes = 0usize;
     let mut out = Vec::with_capacity(count.min(64));
     for _ in 0..count {
         if pos + 4 > bytes.len() {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            });
+            return Err(corrupt_update());
         }
         let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
             as usize;
         pos += 4;
         if len > MAX_UPDATE_FRAME_BYTES || pos + len > bytes.len() {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            });
+            return Err(corrupt_update());
         }
         total_bytes = total_bytes
             .checked_add(len)
@@ -4197,53 +4151,10 @@ fn decode_pending_sidecar_v2(
         out.push(bytes[pos..pos + len].to_vec());
         pos += len;
     }
-
-    let mut replay_items: Vec<PersistedReplayItem> = Vec::new();
-    let mut replay_bytes = 0usize;
-    if is_v2 {
-        if pos + 4 > bytes.len() {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            });
-        }
-        let replay_len =
-            u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-                as usize;
-        pos += 4;
-        if replay_len > MAX_YRS_PENDING_BYTES || pos + replay_len > bytes.len() {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            });
-        }
-        total_bytes = total_bytes
-            .checked_add(replay_len)
-            .ok_or(CollabError::BudgetExceeded)?;
-        if total_bytes > MAX_YRS_PENDING_BYTES {
-            return Err(CollabError::BudgetExceeded);
-        }
-        if replay_len > 0 {
-            replay_items = serde_json::from_slice(&bytes[pos..pos + replay_len]).map_err(|_| {
-                CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                }
-            })?;
-            for item in &mut replay_items {
-                item.byte_size = serde_json::to_vec(item).map_or(256, |v| v.len());
-                replay_bytes = replay_bytes.saturating_add(item.byte_size);
-            }
-            if replay_bytes > MAX_YRS_PENDING_BYTES {
-                return Err(CollabError::BudgetExceeded);
-            }
-        }
-        pos += replay_len;
-    }
-
     if pos != bytes.len() {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
+        return Err(corrupt_update());
     }
-    Ok((out, replay_items, replay_bytes))
+    Ok(out)
 }
 
 /// Deterministic fractional-index midpoint generator over printable lowercase ASCII (`a..=z`).
@@ -5041,98 +4952,6 @@ fn build_yrs_import_effects(
     (changed.into_iter().collect(), effects)
 }
 
-/// Resolve shadowed writes directly by applying `raw` into a disposable empty probe doc and
-/// checking ONLY the touched keys against `live_doc` in O(edit) (no full projection or fallback).
-fn probe_yrs_shadowed_writes(raw: &[u8], live_doc: &Doc, changed: &[EntityId]) -> Vec<Effect> {
-    let mut out = Vec::new();
-    let Ok(upd) = decode_yrs_update_v1_bounded(raw) else {
-        return out;
-    };
-    let probe = Doc::with_options(DocOptions {
-        client_id: ClientID::new(1),
-        offset_kind: OffsetKind::Bytes,
-        skip_gc: true,
-        ..DocOptions::default()
-    });
-    let nodes_meta = probe.get_or_insert_map("nodes_meta");
-    let tree_placements = probe.get_or_insert_map("tree_placements");
-    let list_claims = probe.get_or_insert_map("list_claims");
-    if probe.transact_mut().apply_update(upd).is_err() {
-        return out;
-    }
-
-    let live_nodes_meta = live_doc.get_or_insert_map("nodes_meta");
-    let live_txn = live_doc.transact();
-    let txn = probe.transact();
-    let mut seen: BTreeSet<(EntityId, EffectKind, Option<String>)> = BTreeSet::new();
-
-    // 1. Exact node attribute writes (`attr:<uuid>:<key>`) checked in O(1) against live `nodes_meta`.
-    for (k, v) in nodes_meta.iter(&txn) {
-        let Some(rest) = k.strip_prefix("attr:") else {
-            continue;
-        };
-        let Some((uuid_str, attr_key)) = rest.split_once(':') else {
-            continue;
-        };
-        let Ok(uuid) = Uuid::parse_str(uuid_str) else {
-            continue;
-        };
-        let entity = EntityId(uuid);
-        let written = match v {
-            Out::Any(Any::String(s)) => Some(s.to_string()),
-            _ => None,
-        };
-        let current = match live_nodes_meta.get(&live_txn, k) {
-            Some(Out::Any(Any::String(s))) => Some(s.to_string()),
-            _ => None,
-        };
-        if !changed.contains(&entity) || written != current {
-            let field = Some(attr_key.to_string());
-            if seen.insert((entity, EffectKind::AttrWrite, field.clone())) {
-                out.push(Effect {
-                    entity,
-                    kind: EffectKind::AttrWrite,
-                    field,
-                    shadowed: true,
-                });
-            }
-        }
-    }
-
-    // 2. Shadowed placement claims (losing concurrent move or delete).
-    for (_, rec) in read_placements_with_keys(&tree_placements, &txn) {
-        let kind = if rec.deleted {
-            EffectKind::NodeDelete
-        } else {
-            EffectKind::NodeMove
-        };
-        if !changed.contains(&rec.entity) && seen.insert((rec.entity, kind, None)) {
-            out.push(Effect {
-                entity: rec.entity,
-                kind,
-                field: None,
-                shadowed: true,
-            });
-        }
-    }
-
-    // 3. Shadowed list claims.
-    for claim in read_list_claims(&list_claims, &txn) {
-        if !changed.contains(&claim.list_id)
-            && seen.insert((claim.list_id, EffectKind::ListEdit, None))
-        {
-            out.push(Effect {
-                entity: claim.list_id,
-                kind: EffectKind::ListEdit,
-                field: None,
-                shadowed: true,
-            });
-        }
-    }
-
-    out
-}
-
 fn yrs_any_to_string(v: &Any) -> Option<String> {
     match v {
         Any::String(s) => Some(s.to_string()),
@@ -5574,10 +5393,10 @@ mod tests {
     fn drain_replay_bounded(eng: &mut YrsEngine, max_per_step: usize) -> Vec<Applied> {
         let mut steps = Vec::new();
         for _ in 0..64 {
-            if eng.pending_replay_count() == 0 {
+            if !eng.has_pending_replay() {
                 break;
             }
-            let applied = eng.replay_pending_step().expect("step replay queue");
+            let applied = eng.replay_step().expect("step replay");
             assert!(
                 eng.last_replay_step_ops() <= max_per_step,
                 "single replay step processed {} entries (limit {max_per_step})",
@@ -5589,60 +5408,47 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(
-            eng.pending_replay_count(),
-            0,
-            "replay queue must drain within bounded steps"
+        assert!(
+            !eng.has_pending_replay(),
+            "replay backlog must drain within bounded steps"
         );
         steps
     }
 
+    fn single_record_raw(peer: u64, entity: EntityId, rank: u64, counter: u64) -> Vec<u8> {
+        let rec = PlacementRecord {
+            entity,
+            parent: None,
+            order_key: String::from("n"),
+            rank,
+            peer,
+            counter,
+            deleted: false,
+        };
+        encode_raw_placements_update(peer, &[(canonical_placement_key(&rec), rec)])
+    }
+
     #[test]
-    fn yrs_causal_past_rank_bound_rejects_jump_and_allows_fresh_join_import_and_restore() {
+    fn yrs_rank_admission_parks_forged_jumps_and_admits_honest_frames_after_catch_up() {
         let mut eng = make_test_yrs_engine(0x7100, PeerId(20));
         let n1 = EntityId(Uuid::from_u128(0x7101));
         let n2 = EntityId(Uuid::from_u128(0x7102));
-
-        let valid_rec = PlacementRecord {
-            entity: n1,
-            parent: None,
-            order_key: String::from("m"),
-            rank: 1,
-            peer: 10,
-            counter: 1,
-            deleted: false,
-        };
-        let valid_raw =
-            encode_raw_placements_update(10, &[(canonical_placement_key(&valid_rec), valid_rec)]);
-        eng.import(&valid_raw).expect("valid initial import");
+        eng.import(&single_record_raw(10, n1, 1, 1))
+            .expect("valid initial import");
 
         let stamp_before = eng.stamp();
         let digest_before = eng.project().expect("project before").canonical_digest();
 
-        // Single-writer jumps (+2^32, >2^53-1, u64::MAX, and even +2 for a 1-op update) must be
-        // rejected identically by BOTH `import` and `restore`, leaving the doc unchanged.
-        for (idx, bad_rank) in [u64::MAX, MAX_PLACEMENT_RANK + 1, 1 + (1u64 << 32), 3]
-            .into_iter()
-            .enumerate()
-        {
+        // Out-of-range ranks are corrupt and rejected identically by `import` and `restore`.
+        for (idx, bad_rank) in [u64::MAX, MAX_PLACEMENT_RANK + 1].into_iter().enumerate() {
             let peer = 30 + idx as u64;
-            let bad_rec = PlacementRecord {
-                entity: n2,
-                parent: None,
-                order_key: String::from("n"),
-                rank: bad_rank,
-                peer,
-                counter: 1,
-                deleted: false,
-            };
-            let raw =
-                encode_raw_placements_update(peer, &[(canonical_placement_key(&bad_rec), bad_rec)]);
+            let raw = single_record_raw(peer, n2, bad_rank, 1);
             assert_eq!(
                 eng.import(&raw),
                 Err(CollabError::CorruptInput {
                     code: CorruptInputCode::InvalidUpdateBytes,
                 }),
-                "causal-past rank jump {bad_rank} must be rejected on import"
+                "rank {bad_rank} must be rejected on import"
             );
             let mut fresh_restore = make_test_yrs_engine(0x7100, PeerId(25));
             assert_eq!(
@@ -5650,41 +5456,94 @@ mod tests {
                 Err(CollabError::CorruptInput {
                     code: CorruptInputCode::InvalidUpdateBytes,
                 }),
-                "causal-past rank jump {bad_rank} must be rejected on restore"
+                "rank {bad_rank} must be rejected on restore"
             );
-            assert_eq!(
-                eng.stamp(),
-                stamp_before,
-                "doc stamp must remain unchanged after rejecting rank {bad_rank}"
-            );
-            assert_eq!(
-                eng.project()
-                    .expect("project after reject")
-                    .canonical_digest(),
-                digest_before,
-                "doc projection must remain unchanged after rejecting rank {bad_rank}"
-            );
+            assert_eq!(eng.stamp(), stamp_before);
         }
 
-        // Subsequent legitimate rank-2 import must succeed cleanly.
-        let ok_rec = PlacementRecord {
-            entity: n2,
-            parent: None,
-            order_key: String::from("n"),
-            rank: 2,
-            peer: 40,
-            counter: 1,
-            deleted: false,
-        };
-        let ok_raw =
-            encode_raw_placements_update(40, &[(canonical_placement_key(&ok_rec), ok_rec)]);
-        eng.import(&ok_raw)
-            .expect("valid follow-up import after rejected rank jumps");
+        // A jump beyond the doc's clock budget (sum of the state vector after integration) is
+        // parked, never integrated: it cannot exhaust the rank space or lock writers out.
+        let jump_raw = single_record_raw(32, n2, 1 + (1u64 << 32), 1);
+        let parked = eng
+            .import(&jump_raw)
+            .expect("an over-budget rank is parked, not rejected");
+        assert!(parked.pending);
+        assert_eq!(eng.pending_frame_count(), 1);
+        assert_eq!(
+            eng.stamp(),
+            stamp_before,
+            "a parked frame never touches the doc"
+        );
+        assert_eq!(
+            eng.project()
+                .expect("project after park")
+                .canonical_digest(),
+            digest_before
+        );
+        let mut fresh_restore = make_test_yrs_engine(0x7100, PeerId(26));
+        assert_eq!(
+            fresh_restore.restore(&full_checkpoint_from_raw(jump_raw)),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            }),
+            "a snapshot whose ranks exceed its own clock budget is corrupt"
+        );
+
+        // A legitimate follow-up import still succeeds and the parked jump stays parked.
+        eng.import(&single_record_raw(40, n2, 2, 1))
+            .expect("valid follow-up import");
         assert!(eng
             .project()
             .expect("project final")
             .nodes
             .contains_key(&n2));
+        assert_eq!(eng.pending_frame_count(), 1);
+
+        // Honest frame arriving BEFORE its causal past: writer 51 saw writer 50's five records
+        // (ranks 1..=5) and wrote rank 6. A fresh replica receiving 51 first parks it and
+        // integrates it as soon as 50's frame arrives (the old receiver-max bound rejected it).
+        let a_entries: Vec<(String, PlacementRecord)> = (1..=5u64)
+            .map(|i| {
+                let rec = PlacementRecord {
+                    entity: EntityId(Uuid::from_u128(0x7120 + u128::from(i))),
+                    parent: None,
+                    order_key: String::from("m"),
+                    rank: i,
+                    peer: 50,
+                    counter: i,
+                    deleted: false,
+                };
+                (canonical_placement_key(&rec), rec)
+            })
+            .collect();
+        let a_raw = encode_raw_placements_update(50, &a_entries);
+        let b_node = EntityId(Uuid::from_u128(0x7130));
+        let b_raw = single_record_raw(51, b_node, 6, 1);
+        let mut catch_up = make_test_yrs_engine(0x7100, PeerId(27));
+        let early = catch_up
+            .import(&b_raw)
+            .expect("early honest frame is parked");
+        assert!(early.pending);
+        assert!(!catch_up
+            .project()
+            .expect("early")
+            .nodes
+            .contains_key(&b_node));
+        let after = catch_up.import(&a_raw).expect("causal past arrives");
+        assert!(
+            !after.pending,
+            "the parked honest frame integrates once its past arrives"
+        );
+        assert_eq!(catch_up.pending_frame_count(), 0);
+        assert_eq!(catch_up.quarantined_frames(), 0);
+        let proj = catch_up.project().expect("caught up");
+        assert!(proj.nodes.contains_key(&b_node));
+        assert_eq!(proj.nodes.len(), 6);
+        assert!(after
+            .effects
+            .effects
+            .iter()
+            .any(|e| e.entity == b_node && e.kind == EffectKind::NodeCreate && !e.shadowed));
 
         // Fresh replica importing a full state snapshot after 2,200 legitimate ops (ranks 1..=2200)
         // must succeed identically on BOTH `import` and `restore`.
@@ -6080,7 +5939,7 @@ mod tests {
             .expect("quota Defer must queue, never reject");
         assert!(deferred.pending);
         assert_eq!(replica_a.last_replay_step_ops(), 0);
-        assert_eq!(replica_a.pending_replay_count(), 1);
+        assert_eq!(replica_a.parked_replay_changes(), 1);
 
         defer_flag.store(false, std::sync::atomic::Ordering::SeqCst);
         let quota_steps = drain_replay_bounded(&mut replica_a, 1_024);
@@ -6253,45 +6112,35 @@ mod tests {
         );
         let ap = live.import(&offline_raw).expect("live import offline op");
         assert!(ap.pending);
-        assert_eq!(live.pending_replay_count(), 1);
+        assert!(live.has_pending_replay());
         assert_eq!(
             live.project().expect("live mid-replay").canonical_digest(),
             pre_digest
         );
 
-        // Checkpoint MID-REPLAY: sidecar must persist the replay queue, and `restore` must match
-        // `live`'s last fully resolved state before replay finishes and converge after draining.
+        // Checkpoint MID-REPLAY: replay progress is not persisted (no frames are pending), and
+        // `restore` resolves the whole tree from the snapshot in one pass.
         let cp = live.checkpoint(Cut::Full).expect("mid-replay checkpoint");
         assert!(
-            cp.pending.is_some(),
-            "checkpoint mid-replay must persist replay queue in pending sidecar"
+            cp.pending.is_none(),
+            "an in-progress replay pass leaves no unintegrated frames to persist"
         );
 
         let mut restored = make_test_yrs_engine(0x7500, PeerId(21));
         restored
             .restore(&cp)
             .expect("restore mid-replay checkpoint");
-        assert_eq!(restored.pending_replay_count(), 1);
-        assert_eq!(
-            restored
-                .project()
-                .expect("restored mid-replay")
-                .canonical_digest(),
-            pre_digest
-        );
+        assert!(!restored.has_pending_replay());
+        assert!(restored
+            .project()
+            .expect("restored")
+            .nodes
+            .contains_key(&offline_node));
 
         let live_steps = drain_replay_bounded(&mut live, MAX_KLEPPMANN_REPLAY_OPS);
-        let restored_steps = drain_replay_bounded(&mut restored, MAX_KLEPPMANN_REPLAY_OPS);
         assert!(live_steps
             .last()
             .expect("live final")
-            .effects
-            .effects
-            .iter()
-            .any(|e| e.entity == offline_node && e.kind == EffectKind::NodeCreate));
-        assert!(restored_steps
-            .last()
-            .expect("restored final")
             .effects
             .effects
             .iter()
@@ -6373,5 +6222,368 @@ mod tests {
             }),
             "non-increasing per-peer placement rank must be rejected identically on restore"
         );
+    }
+
+    fn test_origin(doc_seed: u128, peer: u64, group: u128) -> LocalOrigin {
+        LocalOrigin {
+            doc_id: DocumentId(Uuid::from_u128(doc_seed)),
+            account_id: maktab_protocol::ActorId(Uuid::from_u128(0xA000 + u128::from(peer))),
+            peer: PeerId(peer),
+            action_group: Uuid::from_u128(0x6000 + group),
+            source: maktab_protocol::collab::ActionSource::UserEdit,
+            role: maktab_protocol::DocumentRole::Editor,
+        }
+    }
+
+    fn create_node(id: EntityId, parent: Option<EntityId>) -> Intent {
+        Intent::CreateNode {
+            id,
+            parent,
+            index: Some(0),
+            node_kind: String::from("section"),
+            attrs: BTreeMap::new(),
+        }
+    }
+
+    fn record(entity: EntityId, peer: u64, rank: u64, counter: u64) -> PlacementRecord {
+        PlacementRecord {
+            entity,
+            parent: None,
+            order_key: String::from("n"),
+            rank,
+            peer,
+            counter,
+            deleted: false,
+        }
+    }
+
+    /// Writes `value` under `key` in `tree_placements` from a doc of client `client` that has
+    /// already integrated `base`; returns only the new write (diff against `base`).
+    fn overwrite_after(base: &[u8], client: u64, key: &str, value: &PlacementRecord) -> Vec<u8> {
+        let doc = init_yrs_doc_only(ClientID::new(client));
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(base).expect("decode base"))
+            .expect("apply base");
+        let sv = doc.transact().state_vector();
+        let tp = doc.get_or_insert_map("tree_placements");
+        {
+            let mut txn = doc.transact_mut();
+            tp.insert(&mut txn, key, serde_json::to_string(value).expect("json"));
+        }
+        let diff = doc.transact().encode_diff_v1(&sv);
+        diff
+    }
+
+    fn is_corrupt(res: &Result<Applied>) -> bool {
+        matches!(
+            res,
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        )
+    }
+
+    /// P1-1: a placement record is bound to the Yrs client that carries it, for fresh map
+    /// entries and for overwrites whose key is only reachable through the item's origin.
+    #[test]
+    fn yrs_placement_records_are_bound_to_the_carrying_client() {
+        let mut eng = make_test_yrs_engine(0x7600, PeerId(20));
+        let h_node = EntityId(Uuid::from_u128(0x7601));
+        let forged_node = EntityId(Uuid::from_u128(0x7602));
+
+        let h_rec = record(h_node, 21, 1, 1);
+        let h_key = canonical_placement_key(&h_rec);
+        let h_raw = encode_raw_placements_update(21, &[(h_key.clone(), h_rec)]);
+        eng.import(&h_raw).expect("honest writer 21");
+        let stamp = eng.stamp();
+
+        // Client 22 claims to be writer 21 in a fresh entry: corrupt, nothing integrates.
+        let forged = record(forged_node, 21, 2, 2);
+        let forged_raw =
+            encode_raw_placements_update(22, &[(canonical_placement_key(&forged), forged)]);
+        assert!(is_corrupt(&eng.import(&forged_raw)));
+        assert_eq!(eng.stamp(), stamp);
+
+        // Client 22 overwrites writer 21's entry with a value still naming peer 21. The
+        // overwrite carries no key on the wire (only an origin), so the key comes from the
+        // item index; the forged identity is still caught.
+        let forged_over = record(h_node, 21, 2, 2);
+        let over_raw = overwrite_after(&h_raw, 22, &h_key, &forged_over);
+        assert!(is_corrupt(&eng.import(&over_raw)));
+        assert_eq!(eng.stamp(), stamp);
+
+        // Writer 21's next honest op still integrates.
+        let h2 = EntityId(Uuid::from_u128(0x7603));
+        let h2_rec = record(h2, 21, 2, 2);
+        let h2_raw = overwrite_after(&h_raw, 21, &canonical_placement_key(&h2_rec), &h2_rec);
+        let applied = eng.import(&h2_raw).expect("honest follow-up");
+        assert!(applied
+            .effects
+            .effects
+            .iter()
+            .any(|e| e.entity == h2 && !e.shadowed));
+
+        // The quota hook sees the carrying client, never a claimed peer.
+        let seen: Arc<Mutex<Vec<PeerId>>> = Arc::default();
+        let seen_cb = Arc::clone(&seen);
+        eng.set_replay_quota_hook(Some(Arc::new(move |writer, _| {
+            seen_cb.lock().unwrap().push(writer);
+            ReplayQuotaDecision::Allow {
+                max_entries: MAX_KLEPPMANN_REPLAY_OPS,
+            }
+        })));
+        let w23 = EntityId(Uuid::from_u128(0x7604));
+        eng.import(&single_record_raw(23, w23, 3, 1))
+            .expect("writer 23");
+        assert_eq!(seen.lock().unwrap().as_slice(), &[PeerId(23)]);
+    }
+
+    /// P1-2: a buffered frame that is still invalid once its dependencies arrive is quarantined
+    /// on its own; the import that unblocked it succeeds and later imports keep working.
+    #[test]
+    fn yrs_invalid_buffered_frame_is_quarantined_without_poisoning_later_imports() {
+        const DOC: u128 = 0x7700;
+        let mut eng = make_test_yrs_engine(DOC, PeerId(60));
+        let n61 = EntityId(Uuid::from_u128(0x7701));
+        let rec61 = record(n61, 61, 1, 1);
+        let key61 = canonical_placement_key(&rec61);
+        let frame1 = encode_raw_placements_update(61, &[(key61.clone(), rec61)]);
+        let frame2 = overwrite_after(&frame1, 62, &key61, &record(n61, 61, 2, 2));
+
+        // frame2 arrives first: its origin is unknown, so it waits instead of failing.
+        let early = eng.import(&frame2).expect("missing deps are buffered");
+        assert!(early.pending);
+        assert_eq!(eng.pending_frame_count(), 1);
+
+        // frame1 unblocks frame2, which is still forged: frame1 lands, frame2 is dropped.
+        let applied = eng.import(&frame1).expect("unrelated import never fails");
+        assert!(!applied.pending);
+        assert_eq!(eng.pending_frame_count(), 0);
+        assert_eq!(eng.quarantined_frames(), 1);
+        assert!(applied
+            .effects
+            .effects
+            .iter()
+            .any(|e| e.entity == n61 && e.kind == EffectKind::NodeCreate && !e.shadowed));
+
+        // A later remote writer with a node and text still integrates with full effects.
+        let mut writer = make_test_yrs_engine(DOC, PeerId(64));
+        writer.import(&frame1).expect("writer catches up");
+        let base = writer.stamp();
+        let n64 = EntityId(Uuid::from_u128(0x7702));
+        writer
+            .transact(test_origin(DOC, 64, 1), create_node(n64, None))
+            .expect("create");
+        writer
+            .transact(
+                test_origin(DOC, 64, 2),
+                Intent::TextInsert {
+                    target: n64,
+                    pos: 0,
+                    text: String::from("hello"),
+                },
+            )
+            .expect("text");
+        let later = eng
+            .import(&writer.delta(&base).expect("delta"))
+            .expect("later import");
+        let kinds: BTreeSet<EffectKind> = later
+            .effects
+            .effects
+            .iter()
+            .filter(|e| e.entity == n64 && !e.shadowed)
+            .map(|e| e.kind)
+            .collect();
+        assert!(kinds.contains(&EffectKind::NodeCreate), "{kinds:?}");
+        assert!(kinds.contains(&EffectKind::TextEdit), "{kinds:?}");
+        let later_text = writer.delta(&writer.stamp());
+        assert!(later_text.is_ok());
+    }
+
+    /// P1-3, P2-2, P2-4: a replay backlog drains through the `CollabEngine` trait alone in
+    /// bounded steps; queued frames merge into one pass; a buffered frame unblocked mid-replay
+    /// lands without an error; a local edit applies at once; a deferred writer blocks no one.
+    #[test]
+    fn yrs_replay_backlog_drains_through_the_trait_and_never_blocks_local_or_other_writers() {
+        const DOC: u128 = 0x7800;
+        const REMOTE_OPS: usize = 2_500;
+        let ids: Vec<EntityId> = (0..REMOTE_OPS)
+            .map(|i| EntityId(Uuid::from_u128(0x7800_0000 + i as u128)))
+            .collect();
+        let chunks = build_remote_chain_chunks(10, &ids, 500);
+        let mut concrete = make_test_yrs_engine(DOC, PeerId(20));
+        for chunk in &chunks {
+            assert!(!concrete.import(chunk).expect("chunk").pending);
+        }
+
+        // Many low-rank offline frames from distinct writers, all rewinding the same log.
+        let offline: Vec<(EntityId, Vec<u8>)> = (0..16u64)
+            .map(|i| {
+                let node = EntityId(Uuid::from_u128(0x7810_0000 + u128::from(i)));
+                let rec = PlacementRecord {
+                    entity: node,
+                    parent: Some(ids[0]),
+                    order_key: format!("o{i:02}"),
+                    rank: 2,
+                    peer: 100 + i,
+                    counter: 1,
+                    deleted: false,
+                };
+                let raw =
+                    encode_raw_placements_update(100 + i, &[(canonical_placement_key(&rec), rec)]);
+                (node, raw)
+            })
+            .collect();
+        // A dependent pair from one writer, delivered out of order.
+        let early_node = EntityId(Uuid::from_u128(0x7820_0001));
+        let early_rec = PlacementRecord {
+            entity: early_node,
+            parent: Some(ids[1]),
+            order_key: String::from("e"),
+            rank: 3,
+            peer: 130,
+            counter: 1,
+            deleted: false,
+        };
+        let early_key = canonical_placement_key(&early_rec);
+        let early_raw = encode_raw_placements_update(130, &[(early_key.clone(), early_rec)]);
+        let late_rec = PlacementRecord {
+            entity: early_node,
+            parent: Some(ids[2]),
+            order_key: String::from("e"),
+            rank: 4,
+            peer: 130,
+            counter: 2,
+            deleted: false,
+        };
+        // Writer 130's next op moves the node; its clock range starts where `early` ends, so
+        // it waits for `early`.
+        let late_raw = overwrite_after(
+            &early_raw,
+            130,
+            &canonical_placement_key(&late_rec),
+            &late_rec,
+        );
+
+        let mut total_ops = 0usize;
+        let mut created: BTreeSet<EntityId> = BTreeSet::new();
+        let mut note = |applied: &Applied, ops: usize, total: &mut usize| {
+            assert!(ops <= MAX_KLEPPMANN_REPLAY_OPS);
+            *total += ops;
+            created.extend(
+                applied
+                    .effects
+                    .effects
+                    .iter()
+                    .filter(|e| e.kind == EffectKind::NodeCreate && !e.shadowed)
+                    .map(|e| e.entity),
+            );
+        };
+        let frames = offline
+            .iter()
+            .map(|(_, raw)| raw)
+            .chain([&late_raw, &early_raw]);
+        for raw in frames {
+            // Every frame (including `late`, buffered until `early` arrives) is accepted
+            // through the trait while the backlog is busy.
+            let applied = {
+                let eng: &mut dyn CollabEngine = &mut concrete;
+                eng.import(raw).expect("frame accepted during backlog")
+            };
+            note(&applied, concrete.last_replay_step_ops(), &mut total_ops);
+        }
+        let mut steps = 0;
+        loop {
+            let applied = {
+                let eng: &mut dyn CollabEngine = &mut concrete;
+                if !eng.has_pending_replay() {
+                    break;
+                }
+                eng.replay_step().expect("step")
+            };
+            note(&applied, concrete.last_replay_step_ops(), &mut total_ops);
+            steps += 1;
+            assert!(
+                steps <= 16,
+                "backlog must drain in a bounded number of steps"
+            );
+        }
+        // All queued frames share one pass: each log entry is undone and redone about once,
+        // not once per queued frame.
+        assert!(
+            total_ops <= 2 * (REMOTE_OPS + offline.len() + 2) + 64,
+            "merged replay processed {total_ops} entries"
+        );
+        for (node, _) in &offline {
+            assert!(created.contains(node), "offline node {node:?} created");
+        }
+        assert!(created.contains(&early_node));
+        let proj = concrete.project().expect("project");
+        assert_eq!(proj.nodes.len(), REMOTE_OPS + offline.len() + 1);
+        assert_eq!(concrete.pending_frame_count(), 0);
+        assert_eq!(concrete.quarantined_frames(), 0);
+
+        // A local edit during a backlog is visible at once (it finishes the pass first).
+        let backlog_node = EntityId(Uuid::from_u128(0x7830_0001));
+        let backlog_rec = PlacementRecord {
+            entity: backlog_node,
+            parent: Some(ids[0]),
+            order_key: String::from("b"),
+            rank: 2,
+            peer: 140,
+            counter: 1,
+            deleted: false,
+        };
+        let backlog_raw = encode_raw_placements_update(
+            140,
+            &[(canonical_placement_key(&backlog_rec), backlog_rec)],
+        );
+        let local_node = EntityId(Uuid::from_u128(0x7830_0002));
+        {
+            let eng: &mut dyn CollabEngine = &mut concrete;
+            assert!(eng.import(&backlog_raw).expect("backlog").pending);
+            eng.transact(test_origin(DOC, 20, 1), create_node(local_node, None))
+                .expect("local edit during backlog");
+            let proj = eng.project().expect("project");
+            assert!(proj.nodes.contains_key(&local_node));
+            assert!(proj.nodes.contains_key(&backlog_node));
+            // The finished pass's remote effects wait for the next pump; nothing replays again.
+            let ready = eng.replay_step().expect("deliver ready effects");
+            assert!(!ready.pending);
+            assert!(ready.effects.effects.iter().any(|e| {
+                e.entity == backlog_node && e.kind == EffectKind::NodeCreate && !e.shadowed
+            }));
+            assert!(!eng.has_pending_replay());
+        }
+        assert_eq!(concrete.last_replay_step_ops(), 0);
+
+        // A writer the hook defers is parked; another writer's frame still lands.
+        concrete.set_replay_quota_hook(Some(Arc::new(|writer, _| {
+            if writer == PeerId(31) {
+                ReplayQuotaDecision::Defer
+            } else {
+                ReplayQuotaDecision::Allow {
+                    max_entries: MAX_KLEPPMANN_REPLAY_OPS,
+                }
+            }
+        })));
+        let n31 = EntityId(Uuid::from_u128(0x7840_0031));
+        let n32 = EntityId(Uuid::from_u128(0x7840_0032));
+        let top = (REMOTE_OPS + offline.len() + 8) as u64;
+        let eng: &mut dyn CollabEngine = &mut concrete;
+        eng.import(&single_record_raw(31, n31, top, 1))
+            .expect("deferred writer");
+        let applied32 = eng
+            .import(&single_record_raw(32, n32, top, 1))
+            .expect("other writer");
+        assert!(applied32
+            .effects
+            .effects
+            .iter()
+            .any(|e| e.entity == n32 && e.kind == EffectKind::NodeCreate && !e.shadowed));
+        let proj = eng.project().expect("project");
+        assert!(proj.nodes.contains_key(&n32));
+        assert!(!proj.nodes.contains_key(&n31));
+        assert_eq!(concrete.parked_replay_changes(), 1);
     }
 }

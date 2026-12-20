@@ -7,8 +7,8 @@ pub mod yrs;
 
 use crate::semantic::SemanticDoc;
 use maktab_protocol::collab::{
-    Applied, Batch, Checkpoint, Codec, CollabError, Cut, Digest, EntityId, Intent, IntentErrorCode,
-    LocalOrigin, PeerId, Stamp,
+    Applied, Batch, Checkpoint, Codec, CollabError, Cut, Digest, EffectSet, EntityId, Intent,
+    IntentErrorCode, LocalOrigin, PeerId, Stamp,
 };
 use maktab_protocol::DocumentId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -132,6 +132,25 @@ pub trait CollabEngine {
 
     /// Inspect `stamp` and return the highest applied engine clock for `peer` (0 if absent).
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64>;
+
+    /// Advance bounded background work left by earlier imports (an amortized replay pass,
+    /// buffered frames whose dependencies arrived, writers parked by a quota hook) and report
+    /// the effects that work completed. The owning actor calls this while
+    /// [`Self::has_pending_replay`] is `true`; engines without background work return an empty
+    /// result.
+    fn replay_step(&mut self) -> Result<Applied> {
+        Ok(Applied {
+            at: self.stamp(),
+            effects: EffectSet::default(),
+            pending: false,
+            changed: Vec::new(),
+        })
+    }
+
+    /// `true` while [`Self::replay_step`] still has bounded work to do.
+    fn has_pending_replay(&self) -> bool {
+        false
+    }
 }
 
 /// Validate a UTF-16 code-unit offset against `text` and convert it to a logical Unicode
