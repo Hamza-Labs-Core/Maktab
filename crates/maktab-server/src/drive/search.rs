@@ -1,53 +1,98 @@
 //! ACL-first Arabic and English Drive search service (S06-03).
 //!
-//! Every candidate item is filtered through the S06-02 [`AclAuthority`] and its
-//! [`crate::drive::acl::ShareOrgPolicy`] org ceiling — never a separate authorization path.
-//! Authorized current chunks are materialized before any text matching, scoring, ranking or
-//! pagination runs. Link-only sessions are rejected unconditionally. Pagination cursors are
-//! authenticated with a workspace-keyed MAC bound to actor, filters, query MAC, `acl_epoch`,
+//! Search matches through PostgreSQL's `search_ar`, `search_en` and `search_trgm` GIN
+//! indexes first and intersects candidate items with the exact S06-02 ACL path/boundary/org
+//! ceiling inside a single SQL statement (`permitted_items AS MATERIALIZED`) before any
+//! scoring, ranking, pagination or suggestion extraction runs.
+//!
+//! Link-only sessions are rejected unconditionally through the same S06-02 [`decide`] matrix.
+//! Pagination cursors are authenticated with a workspace-keyed MAC bound to scope
+//! (`region`, `tenant_id`, `workspace_id`), actor, filters, query MAC, `acl_epoch`,
 //! `normalizer_rev` and the last `(score, item_id)` key; stale epochs are rejected and
 //! winners are reauthorized against the primary before release.
 
 use crate::clock::Clock;
-use crate::drive::acl::{decide, AclAuthority, Actor, Authority, Authorizer, LinkCap};
-use crate::drive::indexer::SearchChunkRow;
-use crate::drive::{DriveDbRole, DriveError, DriveItemRow, ScopedTx};
+use crate::drive::acl::{
+    cap_role, decide, AclAuthority, Actor, Authority, Authorizer, LinkCap, Standing,
+};
+use crate::drive::indexer::{OutboxLeaseRow, SearchChunkRow};
+use crate::drive::{DriveDbRole, DriveError, ScopedTx};
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::{base64url_decode, base64url_encode, constant_time_eq, Mac32};
+use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    AclEpoch, DriveErrorCode, DriveScope, ItemId, ItemKind, Revision, VersionId,
+    AclEpoch, DriveErrorCode, DriveScope, EventId, ItemId, ItemKind, Revision, VersionId,
 };
 use maktab_protocol::search::{
-    escape_and_isolate_snippet, find_literal_byte_ranges, fold_query, split_mixed_script_query,
-    ByteRange, SearchElapsedBucket, SearchField, SearchHit, SearchLocator, SearchMatchKind,
-    SearchRequest, SearchResponse, SearchSnippet, SearchTelemetryOutcome, MAX_SNIPPET_CHARS,
+    escape_and_isolate_snippet, find_literal_byte_ranges, fold_query, fold_query_arabic_light,
+    is_fuzzy_eligible, normalize_for_search, split_mixed_script_query, ByteRange,
+    SearchElapsedBucket, SearchField, SearchHit, SearchLocator, SearchMatchKind, SearchRequest,
+    SearchResponse, SearchSnippet, SearchSuggestion, SearchTelemetryOutcome, MAX_SNIPPET_CHARS,
     NORMALIZER_REV,
 };
-use maktab_protocol::sharing::ShareAction;
+use maktab_protocol::sharing::{ShareAction, ShareRole};
 use maktab_protocol::ActorId;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// Default bounded batch size for streaming authorized item UUIDs into the `permitted` CTE.
-pub const DEFAULT_SEARCH_BATCH_SIZE: usize = 1_000;
 
 /// Maximum literal match highlights extracted per returned snippet.
 const MAX_HIGHLIGHTS_PER_SNIPPET: usize = 16;
 
-/// One winning chunk returned from a single authorized batch query.
+/// Maximum consecutive SQL keyset fetch rounds when winners on a page fail re-authorization,
+/// preventing both premature pagination termination and unbounded scanning.
+const MAX_REAUTH_ROUNDS: usize = 8;
+
+/// Strict word-similarity threshold (`pg_trgm.strict_word_similarity_threshold`) used for
+/// fuzzy typo matching. Calibrated on PostgreSQL 16 so typos like `mangment` -> `management`
+/// (~0.43) and `contarct` -> `contract` (~0.385) match while unrelated words like
+/// `report` -> `import` (~0.27) do not.
+pub const FUZZY_STRICT_WORD_THRESHOLD: &str = "0.38";
+
+/// Looser `strict_word_similarity` threshold used ONLY over ACL-authorized chunks to build
+/// "Did you mean ...?" suggestions when exact/stem hits are absent.
+pub const SUGGESTION_STRICT_WORD_THRESHOLD: &str = "0.28";
+
+/// Minimum local trigram Dice similarity between a query token and a candidate word from an
+/// authorized chunk before emitting a "Did you mean ...?" suggestion.
+const MIN_SUGGESTION_TOKEN_SIMILARITY: f64 = 0.25;
+
+/// One winning chunk returned from the single-SQL index-backed ACL-filtered query.
 #[derive(Clone, Debug)]
 pub struct SearchBatchHit {
     pub item_id: ItemId,
     pub version_id: VersionId,
+    pub kind: ItemKind,
     pub part: i32,
     pub field: SearchField,
     pub locator_json: String,
     pub original_text: String,
     pub score: f64,
+    pub is_exact_or_stem: bool,
 }
 
-/// Transactional PostgreSQL operations backing ACL-first search and indexing.
+/// Parameters for the single-SQL index-backed ACL-filtered search and suggestion queries.
+#[derive(Clone, Debug)]
+pub struct SqlSearchParams<'a> {
+    pub actor_id: ActorId,
+    pub group_ids: &'a [Uuid],
+    pub is_member: bool,
+    pub min_role_rank: i16,
+    pub ar_light_query: &'a str,
+    pub folded_query: &'a str,
+    pub mixed_ar: Option<&'a str>,
+    pub mixed_en: Option<&'a str>,
+    pub fuzzy_eligible: bool,
+    pub normalizer_rev: i32,
+    pub app: Option<ItemKind>,
+    pub folder: Option<ItemId>,
+    pub after_score: Option<f64>,
+    pub after_item_id: Option<ItemId>,
+    pub limit: u32,
+}
+
+/// Transactional PostgreSQL operations backing ACL-filtered search, indexing and the
+/// `drive.index.version` outbox worker.
 pub trait SearchTxBackend {
     /// Atomically replace every `search_chunks` row of `item_id` inside the scoped transaction.
     fn replace_search_chunks(
@@ -57,45 +102,40 @@ pub trait SearchTxBackend {
         chunks: &[SearchChunkRow],
     ) -> Result<(), DriveError>;
 
-    /// List live, non-vault, non-folder items with a committed `head_id` in scope (optionally
-    /// narrowed by `app` kind and/or live `folder` subtree via `item_ancestors`).
-    ///
-    /// Returns candidate rows ONLY for ACL evaluation through [`AclAuthority`]; none of these
-    /// items are matched, scored or exposed until authorized.
-    fn list_searchable_candidates(
+    /// Read the server-managed `drive_items.content_revision` (bumped only on title/head
+    /// changes, never on move, boundary, owner transfer or trash/restore).
+    fn get_item_content_revision(
         &mut self,
         scope: DriveScope,
-        app: Option<ItemKind>,
-        folder: Option<ItemId>,
-    ) -> Result<Vec<DriveItemRow>, DriveError>;
+        item_id: ItemId,
+    ) -> Result<Revision, DriveError>;
 
-    /// Execute the ACL-first `WITH permitted AS MATERIALIZED (...)` query over a bounded batch
-    /// of already-authorized item IDs.
-    #[allow(clippy::too_many_arguments)]
-    fn search_permitted_batch(
+    /// Execute the single-SQL index-backed, ACL-filtered search query: matches via `search_ar`,
+    /// `search_en` and `search_trgm` GIN indexes, intersects with the S06-02 ACL path/boundary
+    /// inside `permitted_items AS MATERIALIZED`, and returns keyset-paginated item winners.
+    fn search_acl_filtered(
         &mut self,
         scope: DriveScope,
-        permitted_ids: &[ItemId],
-        folded_query: &str,
-        mixed_ar: Option<&str>,
-        mixed_en: Option<&str>,
-        normalizer_rev: i32,
+        params: &SqlSearchParams<'_>,
     ) -> Result<Vec<SearchBatchHit>, DriveError>;
 
-    /// Return `EXPLAIN (FORMAT JSON)` for the exact ACL-first query over `permitted_ids` so
-    /// tests and rollout checks can assert the `permitted` materialization barrier.
-    fn explain_permitted_batch(
+    /// Execute `EXPLAIN (FORMAT TEXT)` on the exact single-SQL ACL-filtered query.
+    fn explain_acl_filtered(
         &mut self,
         scope: DriveScope,
-        permitted_ids: &[ItemId],
-        folded_query: &str,
-        mixed_ar: Option<&str>,
-        mixed_en: Option<&str>,
-        normalizer_rev: i32,
+        params: &SqlSearchParams<'_>,
     ) -> Result<String, DriveError>;
 
+    /// Fetch up to `limit` top ACL-authorized chunks matching at the looser suggestion
+    /// threshold when exact/stem hits are absent, for "Did you mean ...?" extraction.
+    fn suggest_acl_filtered(
+        &mut self,
+        scope: DriveScope,
+        params: &SqlSearchParams<'_>,
+    ) -> Result<Vec<(ItemId, String)>, DriveError>;
+
     /// List live, non-vault, non-folder items whose `head_id` lacks chunks at `normalizer_rev`
-    /// or lags behind `drive_items.revision`.
+    /// or lags behind `drive_items.content_revision`.
     fn list_items_needing_reindex(
         &mut self,
         scope: DriveScope,
@@ -104,15 +144,53 @@ pub trait SearchTxBackend {
 
     /// Count stored `search_chunks` rows for one item (used by verification and purge checks).
     fn count_item_chunks(&mut self, scope: DriveScope, item_id: ItemId) -> Result<u64, DriveError>;
+
+    /// Lease up to `limit` due outbox events for `topic` using `FOR UPDATE SKIP LOCKED`,
+    /// incrementing `attempts` and setting `lease_id` and `lease_until`.
+    fn lease_outbox_events(
+        &mut self,
+        scope: DriveScope,
+        topic: &str,
+        lease_id: Uuid,
+        now: UnixTime,
+        lease_until: UnixTime,
+        limit: u32,
+    ) -> Result<Vec<OutboxLeaseRow>, DriveError>;
+
+    /// Mark a leased outbox event completed (`done_at = now`).
+    fn complete_outbox_event(
+        &mut self,
+        scope: DriveScope,
+        event_id: EventId,
+        lease_id: Uuid,
+        now: UnixTime,
+    ) -> Result<(), DriveError>;
+
+    /// Release a leased outbox event for retry at `next_due_at`.
+    fn retry_outbox_event(
+        &mut self,
+        scope: DriveScope,
+        event_id: EventId,
+        lease_id: Uuid,
+        next_due_at: UnixTime,
+    ) -> Result<(), DriveError>;
+
+    /// Mark a leased outbox event dead-lettered (`dead_at = now`) after exhausting retries.
+    fn dead_letter_outbox_event(
+        &mut self,
+        scope: DriveScope,
+        event_id: EventId,
+        lease_id: Uuid,
+        now: UnixTime,
+    ) -> Result<(), DriveError>;
 }
 
-/// Regional ACL-first Drive search service.
+/// Regional ACL-filtered Drive search service.
 pub struct SearchService {
     authority: Arc<AclAuthority>,
     clock: Arc<dyn Clock>,
     keys: WorkspaceBlobKeys,
     normalizer_rev: i32,
-    batch_size: usize,
 }
 
 impl SearchService {
@@ -126,18 +204,11 @@ impl SearchService {
             clock,
             keys,
             normalizer_rev: NORMALIZER_REV,
-            batch_size: DEFAULT_SEARCH_BATCH_SIZE,
         }
     }
 
     pub fn with_normalizer_rev(mut self, rev: i32) -> Self {
         self.normalizer_rev = rev.max(1);
-        self
-    }
-
-    /// Override the per-batch UUID limit (useful for multi-batch merge tests).
-    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
-        self.batch_size = batch_size.max(1);
         self
     }
 
@@ -171,16 +242,19 @@ impl SearchService {
         )
         .entered();
 
-        if tx.role() != DriveDbRole::App {
-            self.emit_authorize(auth_start, SearchTelemetryOutcome::Denied);
-            return Err(DriveError::new(DriveErrorCode::Forbidden));
-        }
-        if !actor.tenant_bound {
+        if tx.role() != DriveDbRole::App || !actor.tenant_bound {
             self.emit_authorize(auth_start, SearchTelemetryOutcome::Denied);
             return Err(DriveError::new(DriveErrorCode::Forbidden));
         }
 
-        // 1. Validate query bounds & fold query. Reject blank after folding and > 256 scalars.
+        // Verify workspace key scope matches the transaction scope before minting/verifying cursors.
+        if !self.keys_match_scope(scope) {
+            self.emit_authorize(auth_start, SearchTelemetryOutcome::Denied);
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+
+        // 1. Validate query bounds & normalize (light Arabic for stemming, full fold for
+        //    English / trigram / literal matching).
         let limit = match request.validate_bounds() {
             Ok(limit) => limit,
             Err(code) => {
@@ -188,38 +262,42 @@ impl SearchService {
                 return Err(DriveError::new(code));
             }
         };
-        let Some(folded_query) = fold_query(&request.q) else {
+        let (Some(folded_query), Some(ar_light_query)) =
+            (fold_query(&request.q), fold_query_arabic_light(&request.q))
+        else {
             self.emit_authorize(auth_start, SearchTelemetryOutcome::Rejected);
             return Err(DriveError::new(DriveErrorCode::InvalidInput));
         };
 
-        // 2. Read primary ACL epoch and check actor membership + org search policy ceiling.
+        // 2. Read primary ACL epoch, actor standing/groups, and workspace org ceiling.
         let epoch = AclAuthority::primary_epoch(tx.backend(), scope).map_err(|d| {
             self.emit_authorize(auth_start, SearchTelemetryOutcome::Denied);
             DriveError::from(d)
         })?;
-        // Verify active, unexpired workspace standing before touching any candidates.
-        let (_principal, _valid_until) = self
+        let (principal, _valid_until) = self
             .authority
             .principal_in(tx.backend(), scope, actor.actor_id)
             .map_err(|d| {
                 self.emit_authorize(auth_start, SearchTelemetryOutcome::Denied);
                 DriveError::from(d)
             })?;
-        if self.authority.policy().search_min_role.is_none() {
+        let Some(policy_min) = self.authority.policy().search_min_role else {
             self.emit_authorize(auth_start, SearchTelemetryOutcome::Denied);
             return Err(DriveError::new(DriveErrorCode::Forbidden));
-        }
+        };
+        let workspace = tx.backend().get_workspace(scope)?;
 
-        // 3. Validate and authenticate pagination cursor (bound to actor, filters, query MAC,
-        //    primary acl_epoch and normalizer_rev). Reject stale epochs immediately.
-        let query_mac = self
-            .keys
-            .compute_request_mac("drive.search.query.v1", &[folded_query.as_bytes()]);
-        let after_key = match request.cursor.as_deref() {
+        // 3. Validate and authenticate pagination cursor (bound to workspace scope, actor,
+        //    filters, query MAC, primary acl_epoch and normalizer_rev).
+        let query_mac = self.keys.compute_request_mac(
+            "drive.search.query.v1",
+            &[ar_light_query.as_bytes(), folded_query.as_bytes()],
+        );
+        let initial_after = match request.cursor.as_deref() {
             Some(cursor) => {
                 let decoded = decode_search_cursor(
                     &self.keys,
+                    scope,
                     actor.actor_id,
                     request.app,
                     request.folder,
@@ -261,37 +339,8 @@ impl SearchService {
                 DriveError::from(d)
             })?;
         }
-
-        // 5. Compute eligible item IDs through the exact S06-02 ACL resolver + org ceiling.
-        let candidates =
-            tx.backend()
-                .list_searchable_candidates(scope, request.app, request.folder)?;
-        let mut allowed_meta: BTreeMap<ItemId, (ItemKind, Option<VersionId>, Revision)> =
-            BTreeMap::new();
-        let mut allowed_ids: Vec<ItemId> = Vec::new();
-        for item in candidates {
-            if item.vault || item.kind.is_folder() || item.trashed_at.is_some() {
-                continue;
-            }
-            let Ok(effective) =
-                self.authority
-                    .resolve_in(tx.backend(), scope, actor.actor_id, item.item_id, false)
-            else {
-                continue;
-            };
-            let auth = Authority::Account {
-                item_id: item.item_id,
-                effective,
-            };
-            if decide(&auth, ShareAction::Search, self.authority.policy()).is_ok() {
-                allowed_ids.push(item.item_id);
-                allowed_meta.insert(item.item_id, (item.kind, item.head_id, item.revision));
-            }
-        }
         self.emit_authorize(auth_start, SearchTelemetryOutcome::Authorized);
 
-        // 6. Execute batched ACL-first queries where ONLY authorized current chunks enter
-        //    matching, scoring and ranking.
         let rank_start = self.clock.now();
         let _rank_span = tracing::info_span!(
             "search.rank",
@@ -301,115 +350,156 @@ impl SearchService {
         )
         .entered();
 
-        if allowed_ids.is_empty() {
+        // Intersect policy search_min_role with workspace.ceiling (same cap_role as S06-02).
+        let Some(min_role_rank) = minimum_uncapped_role_rank(policy_min, workspace.ceiling) else {
             self.emit_rank(rank_start, 0, SearchTelemetryOutcome::Ranked);
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 next_cursor: None,
+                suggestion: None,
             });
-        }
+        };
 
-        let mixed = split_mixed_script_query(&folded_query);
-        let mixed_ar = mixed.as_ref().map(|(a, _)| a.as_str());
-        let mixed_en = mixed.as_ref().map(|(_, e)| e.as_str());
-
-        let mut winners: Vec<SearchBatchHit> = Vec::new();
-        for batch in allowed_ids.chunks(self.batch_size) {
-            let batch_hits = tx.backend().search_permitted_batch(
-                scope,
-                batch,
-                &folded_query,
-                mixed_ar,
-                mixed_en,
-                self.normalizer_rev,
-            )?;
-            winners.extend(batch_hits);
-        }
-
-        // 7. Merge batch winners deterministically: score DESC, then item UUID ASC.
-        winners.sort_by(|a, b| {
-            canonical_score_bits(b.score)
-                .cmp(&canonical_score_bits(a.score))
-                .then_with(|| a.item_id.cmp(&b.item_id))
-        });
-
-        // Apply keyset pagination filter if a cursor was supplied.
-        if let Some((last_score_bits, last_item_id)) = after_key {
-            winners.retain(|hit| {
-                let bits = canonical_score_bits(hit.score);
-                bits < last_score_bits || (bits == last_score_bits && hit.item_id > last_item_id)
-            });
-        }
+        // 5. Execute single-SQL index-backed ACL-filtered search with bounded keyset re-fetch
+        //    so pagination never stops early if winners fail primary re-authorization.
+        let group_ids: Vec<Uuid> = principal.groups.iter().map(|g| g.0).collect();
+        let is_member = principal.standing == Standing::Member;
+        let (mixed_ar_owned, mixed_en_owned) =
+            build_mixed_script_pair(&ar_light_query, &folded_query);
+        let fuzzy_eligible = is_fuzzy_eligible(&folded_query);
 
         let page_len = limit as usize;
-        let has_more = winners.len() > page_len;
-        winners.truncate(page_len);
+        let mut released_hits: Vec<SearchHit> = Vec::with_capacity(page_len);
+        let mut released_originals: Vec<String> = Vec::new();
+        let mut exact_stem_count: usize = 0;
+        let mut scan_after = initial_after;
+        let mut last_cursor_key: Option<(u64, ItemId)> = None;
+        let mut has_more = false;
+        let mut seen_items: BTreeSet<ItemId> = BTreeSet::new();
 
-        // 8. Re-check primary acl_epoch and reauthorize every winning item before release.
-        let epoch_after = AclAuthority::primary_epoch(tx.backend(), scope).map_err(|d| {
-            self.emit_rank(rank_start, 0, SearchTelemetryOutcome::Denied);
-            DriveError::from(d)
-        })?;
-        if epoch_after != epoch {
-            self.emit_rank(rank_start, 0, SearchTelemetryOutcome::Rejected);
-            return Err(DriveError::new(DriveErrorCode::Conflict));
-        }
-
-        let mut released_hits: Vec<SearchHit> = Vec::with_capacity(winners.len());
-        let mut last_released_key: Option<(u64, ItemId)> = None;
-
-        for hit in winners {
-            let Some(live_row) = tx.backend().get_item(scope, hit.item_id)? else {
-                continue;
-            };
-            if live_row.vault
-                || live_row.trashed_at.is_some()
-                || live_row.head_id != Some(hit.version_id)
-                || !tx.backend().is_item_live(scope, hit.item_id)?
-            {
-                continue;
+        for _round in 0..MAX_REAUTH_ROUNDS {
+            let needed = page_len.saturating_sub(released_hits.len());
+            if needed == 0 {
+                break;
             }
-            let Ok(eff) =
-                self.authority
-                    .resolve_in(tx.backend(), scope, actor.actor_id, hit.item_id, false)
-            else {
-                continue;
+            let fetch_limit = u32::try_from(needed.saturating_add(1)).unwrap_or(u32::MAX);
+            let params = SqlSearchParams {
+                actor_id: principal.actor_id,
+                group_ids: &group_ids,
+                is_member,
+                min_role_rank,
+                ar_light_query: &ar_light_query,
+                folded_query: &folded_query,
+                mixed_ar: mixed_ar_owned.as_deref(),
+                mixed_en: mixed_en_owned.as_deref(),
+                fuzzy_eligible,
+                normalizer_rev: self.normalizer_rev,
+                app: request.app,
+                folder: request.folder,
+                after_score: scan_after.map(|(bits, _)| f64::from_bits(bits)),
+                after_item_id: scan_after.map(|(_, id)| id),
+                limit: fetch_limit,
             };
-            let auth = Authority::Account {
-                item_id: hit.item_id,
-                effective: eff,
-            };
-            if self
-                .authority
-                .require(tx, &auth, ShareAction::Search)
-                .is_err()
-            {
-                continue;
+            let mut batch = tx.backend().search_acl_filtered(scope, &params)?;
+
+            // Re-check primary acl_epoch before releasing any winners.
+            let epoch_after = AclAuthority::primary_epoch(tx.backend(), scope).map_err(|d| {
+                self.emit_rank(rank_start, 0, SearchTelemetryOutcome::Denied);
+                DriveError::from(d)
+            })?;
+            if epoch_after != epoch {
+                self.emit_rank(rank_start, 0, SearchTelemetryOutcome::Rejected);
+                return Err(DriveError::new(DriveErrorCode::Conflict));
             }
 
-            let kind = allowed_meta
-                .get(&hit.item_id)
-                .map(|(k, _, _)| *k)
-                .unwrap_or(live_row.kind);
-            let locator: SearchLocator =
-                serde_json::from_str(&hit.locator_json).unwrap_or(SearchLocator::Title);
-            let snippet = build_snippet(&hit.original_text, &folded_query);
+            let batch_has_more = batch.len() > needed;
+            if batch_has_more {
+                batch.truncate(needed);
+            }
+            if batch.is_empty() {
+                has_more = false;
+                break;
+            }
 
-            last_released_key = Some((canonical_score_bits(hit.score), hit.item_id));
-            released_hits.push(SearchHit {
-                item_id: hit.item_id,
-                version_id: hit.version_id,
-                kind,
-                field: hit.field,
-                locator,
-                snippet,
-            });
+            let mut advanced = false;
+            for hit in batch {
+                let hit_key = (canonical_score_bits(hit.score), hit.item_id);
+                scan_after = Some(hit_key);
+                advanced = true;
+                if !seen_items.insert(hit.item_id) {
+                    continue;
+                }
+
+                let Some(live_row) = tx.backend().get_item(scope, hit.item_id)? else {
+                    continue;
+                };
+                if live_row.vault
+                    || live_row.trashed_at.is_some()
+                    || live_row.head_id != Some(hit.version_id)
+                    || !tx.backend().is_item_live(scope, hit.item_id)?
+                {
+                    continue;
+                }
+                let Ok(eff) = self.authority.resolve_in(
+                    tx.backend(),
+                    scope,
+                    actor.actor_id,
+                    hit.item_id,
+                    false,
+                ) else {
+                    continue;
+                };
+                let auth = Authority::Account {
+                    item_id: hit.item_id,
+                    effective: eff,
+                };
+                if self
+                    .authority
+                    .require(tx, &auth, ShareAction::Search)
+                    .is_err()
+                {
+                    continue;
+                }
+
+                let locator: SearchLocator =
+                    serde_json::from_str(&hit.locator_json).unwrap_or(SearchLocator::Title);
+                let snippet = build_snippet(&hit.original_text, &folded_query);
+                if hit.is_exact_or_stem {
+                    exact_stem_count += 1;
+                }
+                released_originals.push(hit.original_text);
+                last_cursor_key = Some(hit_key);
+                released_hits.push(SearchHit {
+                    item_id: hit.item_id,
+                    version_id: hit.version_id,
+                    kind: live_row.kind,
+                    field: hit.field,
+                    locator,
+                    snippet,
+                });
+                if released_hits.len() >= page_len {
+                    break;
+                }
+            }
+
+            has_more = batch_has_more;
+            if released_hits.len() >= page_len || !batch_has_more || !advanced {
+                break;
+            }
         }
 
+        // If every scanned winner failed re-auth and we hit MAX_REAUTH_ROUNDS while rows remain,
+        // emit the last scanned key so the caller can continue pagination without stalling.
+        let cursor_key = if released_hits.is_empty() {
+            scan_after
+        } else {
+            last_cursor_key.or(scan_after)
+        };
         let next_cursor = if has_more {
-            last_released_key.map(|(score_bits, item_id)| {
+            cursor_key.map(|(score_bits, item_id)| {
                 encode_search_cursor(
                     &self.keys,
+                    scope,
                     actor.actor_id,
                     request.app,
                     request.folder,
@@ -424,6 +514,58 @@ impl SearchService {
             None
         };
 
+        // 6. Optional "Did you mean ...?" suggestion on page 1 when exact/stem hits are absent,
+        //    derived strictly from ACL-authorized chunks (never from hidden items).
+        let suggestion = if request.cursor.is_none() && fuzzy_eligible && exact_stem_count == 0 {
+            let mut suggestion = extract_suggestion_from_texts(&folded_query, &released_originals);
+            if suggestion.is_none() && released_hits.is_empty() {
+                let suggest_params = SqlSearchParams {
+                    actor_id: principal.actor_id,
+                    group_ids: &group_ids,
+                    is_member,
+                    min_role_rank,
+                    ar_light_query: &ar_light_query,
+                    folded_query: &folded_query,
+                    mixed_ar: mixed_ar_owned.as_deref(),
+                    mixed_en: mixed_en_owned.as_deref(),
+                    fuzzy_eligible: true,
+                    normalizer_rev: self.normalizer_rev,
+                    app: request.app,
+                    folder: request.folder,
+                    after_score: None,
+                    after_item_id: None,
+                    limit: 5,
+                };
+                let candidates = tx.backend().suggest_acl_filtered(scope, &suggest_params)?;
+                let mut auth_texts = Vec::new();
+                for (item_id, text) in candidates {
+                    if let Ok(eff) = self.authority.resolve_in(
+                        tx.backend(),
+                        scope,
+                        actor.actor_id,
+                        item_id,
+                        false,
+                    ) {
+                        let auth = Authority::Account {
+                            item_id,
+                            effective: eff,
+                        };
+                        if self
+                            .authority
+                            .require(tx, &auth, ShareAction::Search)
+                            .is_ok()
+                        {
+                            auth_texts.push(text);
+                        }
+                    }
+                }
+                suggestion = extract_suggestion_from_texts(&folded_query, &auth_texts);
+            }
+            suggestion
+        } else {
+            None
+        };
+
         self.emit_rank(
             rank_start,
             released_hits.len() as u64,
@@ -433,61 +575,66 @@ impl SearchService {
         Ok(SearchResponse {
             hits: released_hits,
             next_cursor,
+            suggestion,
         })
     }
 
-    /// Inspect PostgreSQL's `EXPLAIN (FORMAT JSON)` for the exact ACL-first query executed for
-    /// `actor` and `request`, allowing CI and rollout tests to verify the `permitted`
-    /// materialization barrier before matching/scoring.
+    /// Inspect PostgreSQL's `EXPLAIN (FORMAT TEXT)` for the exact single-SQL index-backed
+    /// ACL-filtered search query executed for `actor` and `request`.
     pub fn explain_plan(
         &self,
         tx: &mut ScopedTx<'_>,
         actor: &Actor,
         request: &SearchRequest,
     ) -> Result<String, DriveError> {
-        let _limit = request.validate_bounds().map_err(DriveError::new)?;
+        let limit = request.validate_bounds().map_err(DriveError::new)?;
         let folded_query =
             fold_query(&request.q).ok_or_else(|| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let ar_light_query = fold_query_arabic_light(&request.q)
+            .ok_or_else(|| DriveError::new(DriveErrorCode::InvalidInput))?;
         let scope = tx.scope();
-        let candidates =
-            tx.backend()
-                .list_searchable_candidates(scope, request.app, request.folder)?;
-        let mut allowed_ids = Vec::new();
-        for item in candidates {
-            if item.vault || item.kind.is_folder() || item.trashed_at.is_some() {
-                continue;
-            }
-            if let Ok(effective) =
-                self.authority
-                    .resolve_in(tx.backend(), scope, actor.actor_id, item.item_id, false)
-            {
-                let auth = Authority::Account {
-                    item_id: item.item_id,
-                    effective,
-                };
-                if decide(&auth, ShareAction::Search, self.authority.policy()).is_ok() {
-                    allowed_ids.push(item.item_id);
-                }
-            }
-        }
-        let mixed = split_mixed_script_query(&folded_query);
-        let mixed_ar = mixed.as_ref().map(|(a, _)| a.as_str());
-        let mixed_en = mixed.as_ref().map(|(_, e)| e.as_str());
-        tx.backend().explain_permitted_batch(
-            scope,
-            &allowed_ids,
-            &folded_query,
-            mixed_ar,
-            mixed_en,
-            self.normalizer_rev,
-        )
+        let (principal, _) = self
+            .authority
+            .principal_in(tx.backend(), scope, actor.actor_id)?;
+        let policy_min = self
+            .authority
+            .policy()
+            .search_min_role
+            .ok_or_else(|| DriveError::new(DriveErrorCode::Forbidden))?;
+        let workspace = tx.backend().get_workspace(scope)?;
+        let min_role_rank = minimum_uncapped_role_rank(policy_min, workspace.ceiling)
+            .ok_or_else(|| DriveError::new(DriveErrorCode::Forbidden))?;
+
+        let group_ids: Vec<Uuid> = principal.groups.iter().map(|g| g.0).collect();
+        let (mixed_ar_owned, mixed_en_owned) =
+            build_mixed_script_pair(&ar_light_query, &folded_query);
+        let params = SqlSearchParams {
+            actor_id: principal.actor_id,
+            group_ids: &group_ids,
+            is_member: principal.standing == Standing::Member,
+            min_role_rank,
+            ar_light_query: &ar_light_query,
+            folded_query: &folded_query,
+            mixed_ar: mixed_ar_owned.as_deref(),
+            mixed_en: mixed_en_owned.as_deref(),
+            fuzzy_eligible: is_fuzzy_eligible(&folded_query),
+            normalizer_rev: self.normalizer_rev,
+            app: request.app,
+            folder: request.folder,
+            after_score: None,
+            after_item_id: None,
+            limit: limit.saturating_add(1),
+        };
+        tx.backend().explain_acl_filtered(scope, &params)
     }
 
-    fn emit_authorize(
-        &self,
-        started: maktab_protocol::auth::UnixTime,
-        outcome: SearchTelemetryOutcome,
-    ) {
+    fn keys_match_scope(&self, scope: DriveScope) -> bool {
+        self.keys.region() == scope.region
+            && self.keys.tenant_id() == scope.tenant_id
+            && self.keys.workspace_id() == scope.workspace_id
+    }
+
+    fn emit_authorize(&self, started: UnixTime, outcome: SearchTelemetryOutcome) {
         let elapsed_ms = self
             .clock
             .now()
@@ -504,12 +651,7 @@ impl SearchService {
         );
     }
 
-    fn emit_rank(
-        &self,
-        started: maktab_protocol::auth::UnixTime,
-        returned_count: u64,
-        outcome: SearchTelemetryOutcome,
-    ) {
+    fn emit_rank(&self, started: UnixTime, returned_count: u64, outcome: SearchTelemetryOutcome) {
         let elapsed_ms = self
             .clock
             .now()
@@ -528,8 +670,143 @@ impl SearchService {
     }
 }
 
+/// Find the smallest uncapped [`ShareRole`] rank whose capped role under `ceiling` satisfies
+/// `policy_min.max(ShareRole::Viewer)`. Returns `None` when the org ceiling forbids search.
+fn minimum_uncapped_role_rank(
+    policy_min: ShareRole,
+    ceiling: maktab_protocol::acl::Permissions,
+) -> Option<i16> {
+    let required = policy_min.max(ShareRole::Viewer);
+    [
+        ShareRole::Viewer,
+        ShareRole::Commenter,
+        ShareRole::Editor,
+        ShareRole::Owner,
+    ]
+    .into_iter()
+    .find(|&role| cap_role(role, ceiling) >= required)
+    .map(ShareRole::rank)
+}
+
+/// Build mixed-script `(arabic_light_tokens, english_folded_tokens)` when a query mixes
+/// Arabic and Latin scripts.
+fn build_mixed_script_pair(ar_light: &str, folded: &str) -> (Option<String>, Option<String>) {
+    let Some((_, en_part)) = split_mixed_script_query(folded) else {
+        return (None, None);
+    };
+    let ar_part = split_mixed_script_query(ar_light)
+        .map(|(a, _)| a)
+        .unwrap_or_else(|| String::from(ar_light));
+    (Some(ar_part), Some(en_part))
+}
+
+/// Extract a "Did you mean ...?" suggestion from ACL-authorized chunk texts by replacing
+/// each misspelled query token with the closest authorized vocabulary word.
+fn extract_suggestion_from_texts(
+    folded_query: &str,
+    authorized_texts: &[String],
+) -> Option<SearchSuggestion> {
+    if authorized_texts.is_empty() {
+        return None;
+    }
+    let query_tokens: Vec<&str> = folded_query.split_whitespace().collect();
+    if query_tokens.is_empty() {
+        return None;
+    }
+
+    // Collect distinct candidate words `(folded, display)` strictly from authorized texts.
+    let mut vocab: Vec<(String, String)> = Vec::new();
+    let mut seen_folded: BTreeSet<String> = BTreeSet::new();
+    for text in authorized_texts {
+        for raw_word in text.split(|c: char| !c.is_alphanumeric()) {
+            if raw_word.chars().count() < 3 {
+                continue;
+            }
+            let (folded_word, _) = normalize_for_search(raw_word);
+            if folded_word.chars().count() < 3 || folded_word.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if seen_folded.insert(folded_word.clone()) {
+                vocab.push((folded_word, String::from(raw_word)));
+            }
+        }
+    }
+    if vocab.is_empty() {
+        return None;
+    }
+
+    let mut suggested_tokens = Vec::with_capacity(query_tokens.len());
+    let mut changed = false;
+
+    for &qtok in &query_tokens {
+        if qtok.chars().all(|c| c.is_ascii_digit()) {
+            suggested_tokens.push(String::from(qtok));
+            continue;
+        }
+        // Keep exact vocabulary matches as-is.
+        if let Some((_, disp)) = vocab.iter().find(|(f, _)| f == qtok) {
+            suggested_tokens.push(disp.clone());
+            continue;
+        }
+        let mut best: Option<(f64, &str)> = None;
+        for (cand_folded, cand_disp) in &vocab {
+            let sim = trigram_dice_similarity(qtok, cand_folded);
+            if sim >= MIN_SUGGESTION_TOKEN_SIMILARITY && best.is_none_or(|(b, _)| sim > b) {
+                best = Some((sim, cand_disp.as_str()));
+            }
+        }
+        if let Some((_, best_disp)) = best {
+            suggested_tokens.push(String::from(best_disp));
+            changed = true;
+        } else {
+            suggested_tokens.push(String::from(qtok));
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+    let candidate = suggested_tokens.join(" ");
+    let (candidate_folded, _) = normalize_for_search(&candidate);
+    if candidate_folded == folded_query {
+        return None;
+    }
+    Some(SearchSuggestion {
+        text: candidate.clone(),
+        query: candidate,
+    })
+}
+
+fn trigram_set(word: &str) -> BTreeSet<[char; 3]> {
+    let mut padded = Vec::with_capacity(word.chars().count() + 3);
+    padded.push(' ');
+    padded.push(' ');
+    padded.extend(word.chars());
+    padded.push(' ');
+    let mut out = BTreeSet::new();
+    for win in padded.windows(3) {
+        out.insert([win[0], win[1], win[2]]);
+    }
+    out
+}
+
+fn trigram_dice_similarity(a: &str, b: &str) -> f64 {
+    let ta = trigram_set(a);
+    let tb = trigram_set(b);
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let inter = ta.intersection(&tb).count() as f64;
+    let union = ta.union(&tb).count() as f64;
+    if union == 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
 /// Convert a non-negative finite score to a total-order sortable `u64` key so `score DESC`
-/// pagination is completely deterministic across floats and batches.
+/// pagination is completely deterministic across floats.
 fn canonical_score_bits(score: f64) -> u64 {
     if !score.is_finite() || score <= 0.0 {
         0
@@ -612,6 +889,7 @@ const CURSOR_TOTAL_LEN: usize = 52;
 #[allow(clippy::too_many_arguments)]
 fn encode_search_cursor(
     keys: &WorkspaceBlobKeys,
+    scope: DriveScope,
     actor_id: ActorId,
     app: Option<ItemKind>,
     folder: Option<ItemId>,
@@ -626,13 +904,14 @@ fn encode_search_cursor(
     payload.extend_from_slice(&normalizer_rev.to_be_bytes());
     payload.extend_from_slice(&last_score_bits.to_be_bytes());
     payload.extend_from_slice(last_item_id.0.as_bytes());
-    let mac = cursor_mac(keys, actor_id, app, folder, query_mac, &payload);
+    let mac = cursor_mac(keys, scope, actor_id, app, folder, query_mac, &payload);
     payload.extend_from_slice(&mac.as_bytes()[..16]);
     base64url_encode(&payload)
 }
 
 fn decode_search_cursor(
     keys: &WorkspaceBlobKeys,
+    scope: DriveScope,
     actor_id: ActorId,
     app: Option<ItemKind>,
     folder: Option<ItemId>,
@@ -645,7 +924,7 @@ fn decode_search_cursor(
         return Err(DriveError::new(DriveErrorCode::InvalidInput));
     }
     let (payload, tag) = raw.split_at(CURSOR_PAYLOAD_LEN);
-    let expected = cursor_mac(keys, actor_id, app, folder, query_mac, payload);
+    let expected = cursor_mac(keys, scope, actor_id, app, folder, query_mac, payload);
     if !constant_time_eq(tag, &expected.as_bytes()[..16]) {
         return Err(DriveError::new(DriveErrorCode::InvalidInput));
     }
@@ -670,6 +949,7 @@ fn decode_search_cursor(
 
 fn cursor_mac(
     keys: &WorkspaceBlobKeys,
+    scope: DriveScope,
     actor_id: ActorId,
     app: Option<ItemKind>,
     folder: Option<ItemId>,
@@ -682,6 +962,9 @@ fn cursor_mac(
     keys.compute_request_mac(
         CURSOR_DOMAIN,
         &[
+            scope.region.as_str().as_bytes(),
+            scope.tenant_id.0.as_bytes(),
+            scope.workspace_id.0.as_bytes(),
             actor_id.0.as_bytes(),
             app_bytes,
             folder_slice,

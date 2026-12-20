@@ -23,9 +23,12 @@ use crate::drive::blobs::{ByteStream, DriveBlobService, StagedBlob, UploadLease}
 use crate::drive::indexer::{
     enqueue_index_event_in, BlockVisibility, ExtractableBlock, ProjectionDocument,
 };
+pub use crate::drive::template_sanitize::{
+    is_supported_template_kind, sanitize_template_blob, sanitize_template_bytes,
+};
 use crate::drive::{BlobRow, DriveDbRole, DriveError, NewDriveItem, NewVersionRow, ScopedTx};
 use core::fmt;
-use maktab_crypto::blob::WorkspaceBlobKeys;
+use maktab_crypto::blob::{WorkspaceBlobKeys, MKS1_SCHEMA_VER};
 use maktab_crypto::{constant_time_eq, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
@@ -176,96 +179,22 @@ pub trait Gallery {
     ) -> Result<ItemId, DriveError>;
 }
 
-/// Keys stripped from JSON payloads during template sanitization so source ACLs, discussions,
-/// external references, signatures, secrets and revision history never enter a template or clone.
-const FORBIDDEN_TEMPLATE_KEYS: &[&str] = &[
-    "acls",
-    "acl_entries",
-    "grants",
-    "discussions",
-    "comments",
-    "comment_threads",
-    "mentions",
-    "external_refs",
-    "external_references",
-    "signatures",
-    "sign_envelopes",
-    "history",
-    "revision_history",
-    "parent_version",
-    "restored_from",
-    "secrets",
-    "hidden_blocks",
-];
-
-/// Sanitize a version payload for template publishing or instantiation.
-///
-/// For JSON objects, recursively removes source ACLs, discussions/comments, external
-/// references, signatures, secrets and revision history, strips non-visible projection
-/// blocks, and stamps fresh `doc_id` and `crdt_id` identities when provided.
-pub fn sanitize_template_bytes(
-    raw: &[u8],
-    fresh_doc_id: Option<ItemId>,
-    fresh_crdt_id: Option<Uuid>,
-) -> Vec<u8> {
-    let Ok(mut value) = serde_json::from_slice::<Value>(raw) else {
-        return raw.to_vec();
-    };
-    sanitize_json_value(&mut value);
-    if let Value::Object(ref mut obj) = value {
-        if let Some(doc_id) = fresh_doc_id {
-            obj.insert(String::from("doc_id"), Value::String(doc_id.0.to_string()));
-        }
-        if let Some(crdt_id) = fresh_crdt_id {
-            obj.insert(String::from("crdt_id"), Value::String(crdt_id.to_string()));
-        }
-    }
-    serde_json::to_vec(&value).unwrap_or_else(|_| raw.to_vec())
-}
-
-fn sanitize_json_value(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for key in FORBIDDEN_TEMPLATE_KEYS {
-                map.remove(*key);
-            }
-            // Strip non-visible projection blocks if this object carries a `blocks` array.
-            if let Some(Value::Array(blocks)) = map.get_mut("blocks") {
-                blocks.retain(|entry| {
-                    entry
-                        .get("visibility")
-                        .and_then(Value::as_str)
-                        .is_none_or(|v| v == "visible")
-                });
-            }
-            for child in map.values_mut() {
-                sanitize_json_value(child);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                sanitize_json_value(item);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Extract a bounded, escaped, bidi-isolated preview excerpt from sanitized projection bytes.
-fn build_preview_excerpt(sanitized_projection: &[u8]) -> String {
-    let raw_text = if let Ok(doc) = ProjectionDocument::from_json_bytes(sanitized_projection) {
-        doc.blocks
-            .into_iter()
-            .filter(|b| b.visibility == BlockVisibility::Visible)
-            .map(|b| b.text)
-            .collect::<Vec<_>>()
-            .join(" — ")
-    } else {
-        String::from_utf8_lossy(sanitized_projection).into_owned()
-    };
+///
+/// Strictly parses as [`ProjectionDocument`]; never falls back to `from_utf8_lossy` on raw bytes.
+fn build_preview_excerpt(sanitized_projection: &[u8]) -> Result<String, DriveError> {
+    let doc = ProjectionDocument::from_json_bytes(sanitized_projection)
+        .map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+    let raw_text = doc
+        .blocks
+        .into_iter()
+        .filter(|b| b.visibility == BlockVisibility::Visible)
+        .map(|b| b.text)
+        .collect::<Vec<_>>()
+        .join(" — ");
     let bounded: String = raw_text.chars().take(MAX_SNIPPET_CHARS).collect();
     let (escaped, _) = escape_and_isolate_snippet(&bounded, &[]);
-    escaped
+    Ok(escaped)
 }
 
 /// Curated bilingual template definition seeded through the normal publish pipeline.
@@ -431,8 +360,14 @@ impl TemplateService {
             row.version_id,
             BlobPurpose::Projection,
         )?;
-        let sanitized = sanitize_template_bytes(projection.expose(), None, None);
-        let preview_excerpt = build_preview_excerpt(&sanitized);
+        let sanitized = sanitize_template_blob(
+            app,
+            BlobPurpose::Projection,
+            projection.expose(),
+            None,
+            None,
+        )?;
+        let preview_excerpt = build_preview_excerpt(&sanitized)?;
         Ok(TemplatePreviewResponse {
             summary: row.to_summary(app, locale),
             preview_excerpt,
@@ -478,15 +413,16 @@ impl TemplateService {
             return Err(DriveError::new(DriveErrorCode::Forbidden));
         }
 
-        // 3. Private Vault and folders are strictly excluded from templates.
+        // 3. Private Vault, folders and formats without an allowlist sanitizer are refused.
         if item.vault {
             return Err(DriveError::new(DriveErrorCode::VaultBoundaryViolation));
         }
-        if item.kind.is_folder() {
+        if !is_supported_template_kind(item.kind) {
             return Err(DriveError::new(DriveErrorCode::InvalidInput));
         }
 
-        // 4. Resolve and pin the immutable source version.
+        // 4. Resolve and pin the immutable source version, and verify every blob can be
+        //    rebuilt strictly through the per-engine allowlist sanitizer.
         let pinned_version_id = request
             .version_id
             .or(item.head_id)
@@ -497,6 +433,21 @@ impl TemplateService {
         else {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         };
+        for purpose in [
+            BlobPurpose::Original,
+            BlobPurpose::Snapshot,
+            BlobPurpose::Manifest,
+            BlobPurpose::Projection,
+        ] {
+            let raw = self.blobs.read_version_blob(
+                tx,
+                actor.actor_id,
+                item.item_id,
+                pinned_version_id,
+                purpose,
+            )?;
+            let _ = sanitize_template_blob(item.kind, purpose, raw.expose(), None, None)?;
+        }
 
         // 5. Idempotency check (after fresh Owner authorization).
         let req_mac = publish_request_mac(&self.keys, item.item_id, pinned_version_id, request);
@@ -830,8 +781,13 @@ impl TemplateService {
                 template_row.version_id,
                 purpose,
             )?;
-            let clean =
-                sanitize_template_bytes(raw.expose(), Some(new_item_id), Some(fresh_crdt_id));
+            let clean = sanitize_template_blob(
+                source_kind,
+                purpose,
+                raw.expose(),
+                Some(new_item_id),
+                Some(fresh_crdt_id),
+            )?;
             Ok((purpose, clean))
         })
         .collect::<Result<Vec<(BlobPurpose, Vec<u8>)>, DriveError>>()?;
@@ -849,6 +805,22 @@ impl TemplateService {
             return Err(DriveError::new(DriveErrorCode::QuotaExceeded));
         }
 
+        // 8. Create the independent item first so `item_identities` exists in `tx` for
+        //    Standard `write_reservations` and `blobs` foreign keys, then stage & commit
+        //    its sanitized blobs and first immutable VersionKind::Template version.
+        let _new_row = tx.backend().insert_child_item(
+            scope,
+            &NewDriveItem {
+                item_id: new_item_id,
+                parent_id: dest_folder.item_id,
+                kind: source_kind,
+                name: cmd.request.name.trim().to_owned(),
+                owner_id: cmd.actor.actor_id,
+                boundary: AccessBoundary::Inherit,
+                vault: false,
+            },
+        )?;
+
         let lease = UploadLease {
             op_id: cmd.op_id,
             actor_id: cmd.actor.actor_id,
@@ -859,10 +831,12 @@ impl TemplateService {
         };
         let mut staged: Vec<StagedBlob> = Vec::with_capacity(4);
         for (purpose, bytes) in sanitized_parts {
-            staged.push(
-                self.blobs
-                    .stage_sync(&lease, purpose, ByteStream::from_bytes(bytes))?,
-            );
+            staged.push(self.blobs.stage_sync_in(
+                tx,
+                &lease,
+                purpose,
+                ByteStream::from_bytes(bytes),
+            )?);
         }
 
         // Insert newly staged ready blobs and charge only newly stored content bytes while
@@ -884,6 +858,8 @@ impl TemplateService {
                 let row = BlobRow {
                     blob_id: s.blob_id,
                     object_id: s.object_id,
+                    item_id: new_item_id,
+                    vault: false,
                     dek_id: s.dek_id,
                     key_version: s.key_version,
                     salt: s.salt,
@@ -892,6 +868,8 @@ impl TemplateService {
                     storage_mac: s.storage_mac,
                     size_bytes: size_i64,
                     state: BlobState::Ready,
+                    schema_ver: MKS1_SCHEMA_VER as i16,
+                    sealed_digest: s.sealed_digest,
                 };
                 if tx.backend().insert_blob_ready(scope, &row)? {
                     newly_charged = newly_charged
@@ -903,20 +881,6 @@ impl TemplateService {
         tx.backend()
             .adjust_workspace_counters(scope, newly_charged, -total_i64)?;
 
-        // 8. Create the independent item (inherits destination rights only, drops source ACLs)
-        //    and its first immutable VersionKind::Template version.
-        let _new_row = tx.backend().insert_child_item(
-            scope,
-            &NewDriveItem {
-                item_id: new_item_id,
-                parent_id: dest_folder.item_id,
-                kind: source_kind,
-                name: cmd.request.name.trim().to_owned(),
-                owner_id: cmd.actor.actor_id,
-                boundary: AccessBoundary::Inherit,
-                vault: false,
-            },
-        )?;
         let (_seq, revision) = tx.backend().insert_version_and_advance_head(
             scope,
             &NewVersionRow {
@@ -1065,23 +1029,39 @@ impl TemplateService {
                 expires_at: now.plus(300),
                 vault: false,
             };
+            tx.backend().insert_child_item(
+                scope,
+                &NewDriveItem {
+                    item_id,
+                    parent_id: templates_folder,
+                    kind: seed.app,
+                    name: String::from(seed.source_file_name),
+                    owner_id: owner.actor_id,
+                    boundary: AccessBoundary::Inherit,
+                    vault: false,
+                },
+            )?;
             let staged = [
-                self.blobs.stage_sync(
+                self.blobs.stage_sync_in(
+                    tx,
                     &lease,
                     BlobPurpose::Original,
                     ByteStream::from_bytes(proj_bytes.clone()),
                 )?,
-                self.blobs.stage_sync(
+                self.blobs.stage_sync_in(
+                    tx,
                     &lease,
                     BlobPurpose::Snapshot,
                     ByteStream::from_bytes(meta_bytes.clone()),
                 )?,
-                self.blobs.stage_sync(
+                self.blobs.stage_sync_in(
+                    tx,
                     &lease,
                     BlobPurpose::Manifest,
                     ByteStream::from_bytes(meta_bytes),
                 )?,
-                self.blobs.stage_sync(
+                self.blobs.stage_sync_in(
+                    tx,
                     &lease,
                     BlobPurpose::Projection,
                     ByteStream::from_bytes(proj_bytes),
@@ -1095,6 +1075,8 @@ impl TemplateService {
                     let row = BlobRow {
                         blob_id: s.blob_id,
                         object_id: s.object_id,
+                        item_id,
+                        vault: false,
                         dek_id: s.dek_id,
                         key_version: s.key_version,
                         salt: s.salt,
@@ -1103,6 +1085,8 @@ impl TemplateService {
                         storage_mac: s.storage_mac,
                         size_bytes: size_i64,
                         state: BlobState::Ready,
+                        schema_ver: MKS1_SCHEMA_VER as i16,
+                        sealed_digest: s.sealed_digest,
                     };
                     if tx.backend().insert_blob_ready(scope, &row)? {
                         newly_charged += size_i64;
@@ -1111,19 +1095,6 @@ impl TemplateService {
             }
             tx.backend()
                 .adjust_workspace_counters(scope, newly_charged, -total_bytes)?;
-
-            tx.backend().insert_child_item(
-                scope,
-                &NewDriveItem {
-                    item_id,
-                    parent_id: templates_folder,
-                    kind: seed.app,
-                    name: String::from(seed.source_file_name),
-                    owner_id: owner.actor_id,
-                    boundary: AccessBoundary::Inherit,
-                    vault: false,
-                },
-            )?;
             let frontier = maktab_crypto::random_array::<16>(self.rng.as_ref())
                 .map_err(|_| DriveErrorCode::Unavailable)?
                 .to_vec();

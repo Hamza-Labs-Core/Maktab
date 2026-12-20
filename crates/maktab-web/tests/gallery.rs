@@ -5,11 +5,12 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{ItemId, ItemKind, VersionId};
 use maktab_protocol::search::{
     escape_and_isolate_snippet, find_literal_byte_ranges, SearchField, SearchHit, SearchLocator,
-    SearchMatchKind, SearchSnippet, TemplateCategory, TemplateEditionSummary, TemplateId,
+    SearchMatchKind, SearchSnippet, SearchSuggestion, TemplateCategory, TemplateEditionSummary,
+    TemplateId,
 };
 use maktab_web::gallery::{
-    category_label, format_locator, format_page_results_status, format_search_hit,
-    format_template_card, gallery_category_tabs,
+    category_label, format_gallery_suggestion, format_locator, format_page_results_status,
+    format_search_hit, format_search_suggestion, format_template_card, gallery_category_tabs,
 };
 use maktab_web::locale::{verify_locale_key_parity, Direction, Locale, LocaleStrings};
 use uuid::Uuid;
@@ -113,7 +114,51 @@ fn search_hit_views_preserve_literal_highlights_escape_html_and_use_locale_digit
         .snippet_parts
         .iter()
         .any(|p| p.highlighted && p.text == "إِدَارَة ١۲"));
-    assert!(ar.snippet_parts.iter().all(|p| !p.text.contains("<b>")));
+    // DOM text-node parts decode wire HTML entities once so `<` / `&` never double-escape
+    // to literal `&lt;` / `&amp;` when rendered without innerHTML.
+    let joined: String = ar.snippet_parts.iter().map(|p| p.text.as_str()).collect();
+    assert!(joined.contains("<b>إِدَارَة ١۲</b>"), "joined={joined:?}");
+    assert!(!joined.contains("&lt;b&gt;"), "double-escaped: {joined:?}");
+    assert!(!ar.aria_label.contains("&lt;b&gt;"));
+
+    // Literal `&lt;` in source text decodes back to `&lt;` (single non-recursive pass).
+    let raw_amp = "R&D &lt;team&gt;";
+    let (esc_amp, _) = escape_and_isolate_snippet(raw_amp, &[]);
+    let amp_hit = SearchHit {
+        snippet: SearchSnippet {
+            text: esc_amp,
+            highlight_ranges: Vec::new(),
+            original_ranges: Vec::new(),
+            match_kind: SearchMatchKind::StemOrFuzzy,
+        },
+        ..hit.clone()
+    };
+    let amp_view = format_search_hit(&amp_hit, Locale::En);
+    assert_eq!(
+        amp_view.snippet_parts[0].text,
+        "\u{2068}R&D &lt;team&gt;\u{2069}"
+    );
+
+    // Bilingual "Did you mean ...?" formatting for Search and Templates Gallery.
+    let sug = SearchSuggestion {
+        text: String::from("management"),
+        query: String::from("management"),
+    };
+    let sug_en = format_search_suggestion(&sug, Locale::En);
+    assert_eq!(sug_en.direction, Direction::Ltr);
+    assert!(sug_en.prompt.starts_with("Did you mean "));
+    assert!(sug_en.prompt.contains("management"));
+    assert_eq!(sug_en.suggestion_query, "management");
+
+    let sug_ar = format_search_suggestion(&sug, Locale::Ar);
+    assert_eq!(sug_ar.direction, Direction::Rtl);
+    assert!(sug_ar.prompt.contains("هل تقصد"));
+    assert!(sug_ar.prompt.contains("management"));
+
+    let gal_en = format_gallery_suggestion(&sug, Locale::En);
+    assert!(gal_en.prompt.contains("Did you mean template"));
+    let gal_ar = format_gallery_suggestion(&sug, Locale::Ar);
+    assert!(gal_ar.prompt.contains("هل تقصد قالب"));
 
     let en = format_search_hit(&hit, Locale::En);
     assert_eq!(en.direction, Direction::Ltr);

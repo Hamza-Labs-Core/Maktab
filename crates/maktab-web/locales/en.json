@@ -159,9 +159,11 @@
   "driveSearchPlaceholder": "Search your permitted files in Arabic or English...",
   "driveSearchLabel": "Search Maktab Drive",
   "driveSearchNoResults": "No matching results",
+  "driveSearchDidYouMean": "Did you mean \"{query}\"?",
   "galleryTitle": "Templates Gallery",
   "galleryAllCategories": "All categories",
   "galleryUseTemplate": "Use template",
   "galleryPreview": "Preview",
-  "galleryEmpty": "No templates available in this category"
+  "galleryEmpty": "No templates available in this category",
+  "galleryDidYouMean": "Did you mean template \"{query}\"?"
 }

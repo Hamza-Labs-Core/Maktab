@@ -1,4 +1,5 @@
-//! Workspace-private blob HMACs, Epic 4 §4A MKS1 chunked AES-256-GCM envelopes,
+//! Workspace-private blob HMACs, the Drive API of the Epic 4 §4A MKS1 envelope (one
+//! codec, [`crate::envelope`]),
 //! RFC 5869 HKDF-SHA256, canonical RFC 8949 CBOR and KMS DEK wrapping (S06-01).
 //!
 //! Two workspace-private MAC keys ensure deduplication survives randomized encryption
@@ -6,13 +7,15 @@
 //! - `blob_id = HMAC-SHA-256(K_dedup[workspace, purpose], SHA-256(bytes))`
 //! - `storage_mac = HMAC-SHA-256(workspace_address_key, SHA-256(sealed_bytes))`
 
+use crate::envelope::{self, StandardContext};
 use crate::{sha256, CryptoError, Mac32, SecretBytes, SecureRandom};
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit};
 use core::fmt;
 use hmac::{Hmac, Mac};
 use maktab_protocol::drive::{BlobId, BlobPurpose, DekId, EventId, ObjectId, StorageMac};
-use maktab_protocol::{HomeRegion, TenantId, WorkspaceId};
+use maktab_protocol::objects::{ObjectScope, Purpose};
+use maktab_protocol::{HomeRegion, KeyId, TenantId, WorkspaceId};
 use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -775,36 +778,36 @@ impl BlobEnvelopeContext {
         ])
     }
 
-    /// Per-write AES-256 key derived via HKDF-SHA256 with `CBOR(["maktab.standard.key.v1", region, dek_id, A])`.
-    fn derive_write_key(
-        &self,
-        dek: &SecretBytes,
-        salt: &[u8; MKS1_SALT_LEN],
-    ) -> Result<[u8; 32], CryptoError> {
-        if dek.len() != DEK_LEN {
-            return Err(CryptoError::InvalidKey);
-        }
-        let info = CborVal::Array(vec![
-            CborVal::Text(String::from("maktab.standard.key.v1")),
-            CborVal::Text(self.region.as_str().to_owned()),
-            CborVal::Bytes(self.dek_id.0.as_bytes().to_vec()),
-            self.canonical_a(),
-        ])
-        .encode();
-        Ok(hkdf_sha256_32(salt, dek.expose(), &info))
+    /// The same context for the one `MKS1` codec in [`crate::envelope`].
+    fn standard(&self) -> Result<StandardContext, CryptoError> {
+        let purpose = u8::try_from(self.purpose.code())
+            .ok()
+            .and_then(Purpose::from_code)
+            .ok_or(CryptoError::Open)?;
+        let schema_ver = u16::try_from(self.schema_ver).map_err(|_| CryptoError::Open)?;
+        Ok(StandardContext {
+            region: self.region,
+            dek_id: KeyId(self.dek_id.0),
+            scope: ObjectScope {
+                tenant_id: self.tenant_id,
+                workspace_id: self.workspace_id,
+                object_id: maktab_protocol::ObjectId(self.object_id.0),
+                version: self.object_version,
+                purpose,
+                schema_ver,
+            },
+        })
     }
+}
 
-    fn header_val(&self, salt: &[u8; MKS1_SALT_LEN], count: u64, total_len: u64) -> CborVal {
-        CborVal::Array(vec![
-            CborVal::Text(String::from(MKS1_MAGIC)),
-            CborVal::Text(self.region.as_str().to_owned()),
-            CborVal::Bytes(self.dek_id.0.as_bytes().to_vec()),
-            CborVal::Bytes(salt.to_vec()),
-            self.canonical_a(),
-            CborVal::Uint(count),
-            CborVal::Uint(total_len),
-        ])
+/// The workspace key as the fixed-size array the codec takes, zeroized on drop.
+fn dek_array(dek: &SecretBytes) -> Result<Zeroizing<[u8; DEK_LEN]>, CryptoError> {
+    if dek.len() != DEK_LEN {
+        return Err(CryptoError::InvalidKey);
     }
+    let mut key = Zeroizing::new([0u8; DEK_LEN]);
+    key.copy_from_slice(dek.expose());
+    Ok(key)
 }
 
 /// Parsed public dimensions from an `MKS1` wire header.
@@ -815,19 +818,11 @@ pub struct Mks1HeaderSummary {
     pub salt: [u8; MKS1_SALT_LEN],
 }
 
-fn chunk_nonce(index: u64) -> [u8; NONCE_LEN] {
-    let full = u128::from(index).to_be_bytes();
-    core::array::from_fn(|i| full[i + 4])
-}
-
-fn chunk_aad(header: &CborVal, index: u64) -> Vec<u8> {
-    CborVal::Array(vec![header.clone(), CborVal::Uint(index)]).encode()
-}
-
-/// Seal plaintext (or opaque Vault ciphertext) into an Epic 4 §4A `MKS1` chunked envelope.
+/// Seal plaintext into an Epic 4 §4A `MKS1` chunked envelope with [`crate::envelope`].
 ///
 /// Uses `chunk_size <= 4 MiB`, at most 16,384 chunks (including 1 chunk for empty data),
-/// per-write HKDF-SHA256 key, index nonces `0x00000000 || u64be(index)`, and AAD `CBOR([H, index])`.
+/// a per-write HKDF-SHA256 key, index nonces `0x00000000 || u64be(index)` and AAD
+/// `CBOR([H, index])`. `salt` must be fresh and already reserved.
 pub fn seal_standard_envelope(
     dek: &SecretBytes,
     salt: [u8; MKS1_SALT_LEN],
@@ -835,125 +830,30 @@ pub fn seal_standard_envelope(
     plaintext: &[u8],
     chunk_size: usize,
 ) -> Result<Vec<u8>, CryptoError> {
-    if chunk_size == 0 || chunk_size > MKS1_MAX_CHUNK_BYTES {
-        return Err(CryptoError::Seal);
-    }
-    let count = if plaintext.is_empty() {
-        1u64
-    } else {
-        let chunks = plaintext.len().div_ceil(chunk_size) as u64;
-        if chunks > MKS1_MAX_CHUNKS {
-            return Err(CryptoError::Seal);
-        }
-        chunks
-    };
-    let total_len = plaintext.len() as u64;
-    let mut write_key = ctx.derive_write_key(dek, &salt)?;
-    let cipher =
-        <Aes256Gcm as KeyInit>::new_from_slice(&write_key).map_err(|_| CryptoError::InvalidKey)?;
-    write_key.zeroize();
-
-    let header = ctx.header_val(&salt, count, total_len);
-    let mut out = header.encode();
-
-    for index in 0..count {
-        let start = (index as usize).saturating_mul(chunk_size);
-        let end = start.saturating_add(chunk_size).min(plaintext.len());
-        let slice = &plaintext[start..end];
-        let nonce = chunk_nonce(index);
-        let aad = chunk_aad(&header, index);
-        let encrypted = cipher
-            .encrypt(
-                &nonce.into(),
-                Payload {
-                    msg: slice,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| CryptoError::Seal)?;
-        if encrypted.len() < MKS1_TAG_LEN {
-            return Err(CryptoError::Seal);
-        }
-        let split = encrypted.len() - MKS1_TAG_LEN;
-        let (ct, tag) = encrypted.split_at(split);
-        let record = CborVal::Array(vec![
-            CborVal::Uint(index),
-            CborVal::Bytes(ct.to_vec()),
-            CborVal::Bytes(tag.to_vec()),
-        ]);
-        record.encode_into(&mut out);
-    }
-    Ok(out)
+    let key = dek_array(dek)?;
+    let context = ctx.standard().map_err(|_| CryptoError::Seal)?;
+    envelope::seal_chunked(&context, &key, &salt, plaintext, chunk_size)
+        .map_err(|_| CryptoError::Seal)
 }
 
-/// Inspect and validate the wire header of an `MKS1` envelope against the expected
-/// database-derived context. Does not decrypt chunks; call [`open_standard_envelope`]
-/// to authenticate all chunk tags.
+/// Validate header, bounds, order and lengths of an `MKS1` envelope against the expected
+/// database-derived context, without a key. Call [`open_standard_envelope`] to
+/// authenticate the chunk tags.
 pub fn inspect_standard_envelope_header(
     expected_ctx: &BlobEnvelopeContext,
     expected_salt: Option<[u8; MKS1_SALT_LEN]>,
     sealed: &[u8],
-) -> Result<(Mks1HeaderSummary, CborVal, usize), CryptoError> {
-    let (header_val, rest) = CborVal::decode_next(sealed)?;
-    let header_len = sealed.len() - rest.len();
-    let CborVal::Array(ref items) = header_val else {
-        return Err(CryptoError::Open);
-    };
-    if items.len() != 7 {
+) -> Result<Mks1HeaderSummary, CryptoError> {
+    let layout =
+        envelope::inspect(&expected_ctx.standard()?, sealed).map_err(|_| CryptoError::Open)?;
+    if expected_salt.is_some_and(|salt| salt != layout.salt) {
         return Err(CryptoError::Open);
     }
-    let CborVal::Text(ref magic) = items[0] else {
-        return Err(CryptoError::Open);
-    };
-    if magic != MKS1_MAGIC {
-        return Err(CryptoError::Open);
-    }
-    let CborVal::Text(ref region_str) = items[1] else {
-        return Err(CryptoError::Open);
-    };
-    if region_str != expected_ctx.region.as_str() {
-        return Err(CryptoError::Open);
-    }
-    let CborVal::Bytes(ref dek_bytes) = items[2] else {
-        return Err(CryptoError::Open);
-    };
-    if dek_bytes.as_slice() != expected_ctx.dek_id.0.as_bytes() {
-        return Err(CryptoError::Open);
-    }
-    let CborVal::Bytes(ref salt_bytes) = items[3] else {
-        return Err(CryptoError::Open);
-    };
-    let salt =
-        <[u8; MKS1_SALT_LEN]>::try_from(salt_bytes.as_slice()).map_err(|_| CryptoError::Open)?;
-    if let Some(exp) = expected_salt {
-        if salt != exp {
-            return Err(CryptoError::Open);
-        }
-    }
-    if items[4] != expected_ctx.canonical_a() {
-        return Err(CryptoError::Open);
-    }
-    let CborVal::Uint(chunk_count) = items[5] else {
-        return Err(CryptoError::Open);
-    };
-    let CborVal::Uint(total_len) = items[6] else {
-        return Err(CryptoError::Open);
-    };
-    if chunk_count == 0 || chunk_count > MKS1_MAX_CHUNKS {
-        return Err(CryptoError::Open);
-    }
-    if total_len == 0 && chunk_count != 1 {
-        return Err(CryptoError::Open);
-    }
-    Ok((
-        Mks1HeaderSummary {
-            chunk_count,
-            total_len,
-            salt,
-        },
-        header_val,
-        header_len,
-    ))
+    Ok(Mks1HeaderSummary {
+        chunk_count: layout.chunks,
+        total_len: layout.total_len,
+        salt: layout.salt,
+    })
 }
 
 /// Open and fully authenticate an `MKS1` envelope against the expected context derived
@@ -968,62 +868,11 @@ pub fn open_standard_envelope(
     expected_salt: Option<[u8; MKS1_SALT_LEN]>,
     sealed: &[u8],
 ) -> Result<SecretBytes, CryptoError> {
-    let (summary, header_val, header_len) =
-        inspect_standard_envelope_header(expected_ctx, expected_salt, sealed)?;
-    let mut write_key = expected_ctx.derive_write_key(dek, &summary.salt)?;
-    let cipher =
-        <Aes256Gcm as KeyInit>::new_from_slice(&write_key).map_err(|_| CryptoError::InvalidKey)?;
-    write_key.zeroize();
-
-    let total_usize = usize::try_from(summary.total_len).map_err(|_| CryptoError::Open)?;
-    let mut plaintext = Vec::with_capacity(total_usize.min(sealed.len()));
-    let mut cursor = &sealed[header_len..];
-
-    for expected_index in 0..summary.chunk_count {
-        let (record, next) = CborVal::decode_next(cursor).map_err(|_| CryptoError::Open)?;
-        cursor = next;
-        let CborVal::Array(mut fields) = record else {
-            return Err(CryptoError::Open);
-        };
-        if fields.len() != 3 {
-            return Err(CryptoError::Open);
-        }
-        let CborVal::Bytes(tag) = fields.pop().ok_or(CryptoError::Open)? else {
-            return Err(CryptoError::Open);
-        };
-        let CborVal::Bytes(mut ct) = fields.pop().ok_or(CryptoError::Open)? else {
-            return Err(CryptoError::Open);
-        };
-        let CborVal::Uint(index) = fields.pop().ok_or(CryptoError::Open)? else {
-            return Err(CryptoError::Open);
-        };
-        if index != expected_index || tag.len() != MKS1_TAG_LEN || ct.len() > MKS1_MAX_CHUNK_BYTES {
-            return Err(CryptoError::Open);
-        }
-        if summary.total_len > 0 && ct.is_empty() {
-            return Err(CryptoError::Open);
-        }
-        ct.extend_from_slice(&tag);
-        let nonce = chunk_nonce(index);
-        let aad = chunk_aad(&header_val, index);
-        let decrypted = cipher
-            .decrypt(
-                &nonce.into(),
-                Payload {
-                    msg: &ct,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| CryptoError::Open)?;
-        plaintext.extend_from_slice(&decrypted);
-    }
-
-    if !cursor.is_empty() || plaintext.len() as u64 != summary.total_len {
-        plaintext.zeroize();
-        return Err(CryptoError::Open);
-    }
-
-    Ok(SecretBytes::new(plaintext))
+    let key = dek_array(dek)?;
+    inspect_standard_envelope_header(expected_ctx, expected_salt, sealed)?;
+    let mut plaintext =
+        envelope::open(&expected_ctx.standard()?, &key, sealed).map_err(|_| CryptoError::Open)?;
+    Ok(SecretBytes::new(core::mem::take(&mut *plaintext)))
 }
 
 fn cbor_complete_len(input: &[u8], depth: usize) -> Result<Option<usize>, CryptoError> {
@@ -1118,9 +967,8 @@ pub struct Mks1StreamOpener {
     dek: SecretBytes,
     expected_ctx: BlobEnvelopeContext,
     expected_salt: Option<[u8; MKS1_SALT_LEN]>,
-    header_val: Option<CborVal>,
     summary: Option<Mks1HeaderSummary>,
-    cipher: Option<Aes256Gcm>,
+    cipher: Option<envelope::RecordCipher>,
     next_index: u64,
     plaintext_written: u64,
     buf: Vec<u8>,
@@ -1139,7 +987,6 @@ impl Mks1StreamOpener {
             dek: dek.clone(),
             expected_ctx,
             expected_salt,
-            header_val: None,
             summary: None,
             cipher: None,
             next_index: 0,
@@ -1162,25 +1009,35 @@ impl Mks1StreamOpener {
         }
         self.buf.extend_from_slice(wire_slice);
 
-        if self.header_val.is_none() {
+        if self.cipher.is_none() {
             let Some(hdr_len) = cbor_complete_len(&self.buf, 0)? else {
                 return Ok(Ok(()));
             };
-            let (summary, header_val, parsed_len) = inspect_standard_envelope_header(
-                &self.expected_ctx,
-                self.expected_salt,
-                &self.buf[..hdr_len],
-            )?;
-            if parsed_len != hdr_len {
+            // The one codec checks the header against the expected context and rebuilds
+            // it from the expected values; the bytes on the wire must be exactly those.
+            let context = self.expected_ctx.standard()?;
+            let layout = envelope::inspect_header(&context, &self.buf[..hdr_len])
+                .map_err(|_| CryptoError::Open)?;
+            if self.expected_salt.is_some_and(|salt| salt != layout.salt) {
                 return Err(CryptoError::Open);
             }
-            let mut write_key = self
-                .expected_ctx
-                .derive_write_key(&self.dek, &summary.salt)?;
-            let cipher = <Aes256Gcm as KeyInit>::new_from_slice(&write_key)
-                .map_err(|_| CryptoError::InvalidKey)?;
-            write_key.zeroize();
-            self.header_val = Some(header_val);
+            let summary = Mks1HeaderSummary {
+                chunk_count: layout.chunks,
+                total_len: layout.total_len,
+                salt: layout.salt,
+            };
+            let key = dek_array(&self.dek)?;
+            let cipher = envelope::RecordCipher::new(
+                &context,
+                &key,
+                &layout.salt,
+                layout.chunks,
+                layout.total_len,
+            )
+            .map_err(|_| CryptoError::Open)?;
+            if cipher.header() != &self.buf[..hdr_len] {
+                return Err(CryptoError::Open);
+            }
             self.summary = Some(summary);
             self.cipher = Some(cipher);
             self.buf.drain(..hdr_len);
@@ -1204,7 +1061,7 @@ impl Mks1StreamOpener {
             let CborVal::Bytes(tag) = fields.pop().ok_or(CryptoError::Open)? else {
                 return Err(CryptoError::Open);
             };
-            let CborVal::Bytes(mut ct) = fields.pop().ok_or(CryptoError::Open)? else {
+            let CborVal::Bytes(ct) = fields.pop().ok_or(CryptoError::Open)? else {
                 return Err(CryptoError::Open);
             };
             let CborVal::Uint(index) = fields.pop().ok_or(CryptoError::Open)? else {
@@ -1219,18 +1076,9 @@ impl Mks1StreamOpener {
             if summary.total_len > 0 && ct.is_empty() {
                 return Err(CryptoError::Open);
             }
-            ct.extend_from_slice(&tag);
-            let nonce = chunk_nonce(index);
-            let aad = chunk_aad(self.header_val.as_ref().ok_or(CryptoError::Open)?, index);
             let cipher = self.cipher.as_ref().ok_or(CryptoError::Open)?;
-            let mut decrypted = cipher
-                .decrypt(
-                    &nonce.into(),
-                    Payload {
-                        msg: &ct,
-                        aad: &aad,
-                    },
-                )
+            let decrypted = cipher
+                .open_record(index, &ct, &tag)
                 .map_err(|_| CryptoError::Open)?;
             self.next_index += 1;
             self.plaintext_written = self
@@ -1238,7 +1086,7 @@ impl Mks1StreamOpener {
                 .checked_add(decrypted.len() as u64)
                 .ok_or(CryptoError::Open)?;
             let cb_res = on_plaintext(&decrypted);
-            decrypted.zeroize();
+            drop(decrypted);
             if let Err(err) = cb_res {
                 return Ok(Err(err));
             }
@@ -1344,9 +1192,8 @@ pub fn mks1_exact_wire_len(
 /// Produces byte-for-byte identical output to [`seal_standard_envelope`] while holding
 /// only one `<= 4 MiB` plaintext/ciphertext chunk in memory at a time.
 pub struct Mks1StreamSealer {
-    header: CborVal,
     header_bytes: Option<Vec<u8>>,
-    cipher: Aes256Gcm,
+    cipher: envelope::RecordCipher,
     chunk_size: usize,
     chunk_count: u64,
     total_len: u64,
@@ -1374,15 +1221,12 @@ impl Mks1StreamSealer {
             }
             chunks
         };
-        let mut write_key = ctx.derive_write_key(dek, &salt)?;
-        let cipher = <Aes256Gcm as KeyInit>::new_from_slice(&write_key)
-            .map_err(|_| CryptoError::InvalidKey)?;
-        write_key.zeroize();
-
-        let header = ctx.header_val(&salt, chunk_count, total_len);
-        let header_bytes = header.encode();
+        let key = dek_array(dek)?;
+        let context = ctx.standard().map_err(|_| CryptoError::Seal)?;
+        let cipher = envelope::RecordCipher::new(&context, &key, &salt, chunk_count, total_len)
+            .map_err(|_| CryptoError::Seal)?;
+        let header_bytes = cipher.header().to_vec();
         Ok(Self {
-            header,
             header_bytes: Some(header_bytes),
             cipher,
             chunk_size,
@@ -1427,30 +1271,10 @@ impl Mks1StreamSealer {
         }
 
         let index = self.next_index;
-        let nonce = chunk_nonce(index);
-        let aad = chunk_aad(&self.header, index);
-        let encrypted = self
+        let out = self
             .cipher
-            .encrypt(
-                &nonce.into(),
-                Payload {
-                    msg: plaintext_chunk,
-                    aad: &aad,
-                },
-            )
+            .seal_record(index, plaintext_chunk)
             .map_err(|_| CryptoError::Seal)?;
-        if encrypted.len() < MKS1_TAG_LEN {
-            return Err(CryptoError::Seal);
-        }
-        let split = encrypted.len() - MKS1_TAG_LEN;
-        let (ct, tag) = encrypted.split_at(split);
-        let mut out = Vec::with_capacity(ct.len() + MKS1_TAG_LEN + 32);
-        CborVal::Array(vec![
-            CborVal::Uint(index),
-            CborVal::Bytes(ct.to_vec()),
-            CborVal::Bytes(tag.to_vec()),
-        ])
-        .encode_into(&mut out);
 
         self.next_index += 1;
         self.plaintext_sealed = new_total;
@@ -1519,14 +1343,6 @@ mod tests {
             "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
         );
         assert_eq!(hkdf_sha256_32(&[], &ikm, &[]).as_slice(), &okm3[..32]);
-
-        // MKS1 chunk nonce KATs: 0x00000000 || u64be(index).
-        assert_eq!(chunk_nonce(0), [0u8; NONCE_LEN]);
-        assert_eq!(chunk_nonce(1), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-        assert_eq!(
-            chunk_nonce(0x0102_0304_0506_0708),
-            [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]
-        );
     }
 
     #[test]
@@ -1636,8 +1452,7 @@ mod tests {
 
         // Empty data uses 1 authenticated chunk.
         let sealed_empty = seal_standard_envelope(&dek, salt, &ctx, b"", 16).unwrap();
-        let (hdr, _, _) =
-            inspect_standard_envelope_header(&ctx, Some(salt), &sealed_empty).unwrap();
+        let hdr = inspect_standard_envelope_header(&ctx, Some(salt), &sealed_empty).unwrap();
         assert_eq!(hdr.chunk_count, 1);
         assert_eq!(hdr.total_len, 0);
         assert_eq!(
@@ -1650,7 +1465,7 @@ mod tests {
         // Multi-chunk round trip (3 chunks of 16 bytes + 5 byte tail = 53 bytes).
         let data = b"0123456789abcdef0123456789ABCDEF0123456789abcdef12345";
         let sealed = seal_standard_envelope(&dek, salt, &ctx, data, 16).unwrap();
-        let (hdr2, _, _) = inspect_standard_envelope_header(&ctx, Some(salt), &sealed).unwrap();
+        let hdr2 = inspect_standard_envelope_header(&ctx, Some(salt), &sealed).unwrap();
         assert_eq!(hdr2.chunk_count, 4);
         assert_eq!(hdr2.total_len, data.len() as u64);
         assert_eq!(

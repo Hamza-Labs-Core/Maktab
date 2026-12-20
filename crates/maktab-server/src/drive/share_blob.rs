@@ -54,7 +54,7 @@ pub(crate) fn link_subject_of(link: Uuid) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 mod projection {
     use super::{LINK_SUBJECT_PREFIX, USER_SUBJECT_PREFIX};
-    use crate::drive::acl::{AclAuthority, BlobAccess, Denied, RowLock};
+    use crate::drive::acl::{cap_role, AclAuthority, BlobAccess, Denied, RowLock};
     use crate::drive::share_gateway::link_scope_allows;
     use crate::drive::{DriveError, ScopedTx};
     use maktab_protocol::drive::{DriveErrorCode, ItemId};
@@ -102,8 +102,9 @@ mod projection {
         let Some(link_id) = link_of_subject(subject) else {
             return Ok(None);
         };
-        let epoch = match AclAuthority::primary_epoch(tx.backend(), scope) {
-            Ok(epoch) => u64::try_from(epoch.0).map_err(|_| unavailable())?,
+        // The account path is capped inside the resolver; a link is capped here.
+        let (epoch, ceiling) = match AclAuthority::primary_policy(tx.backend(), scope) {
+            Ok((epoch, ceiling)) => (u64::try_from(epoch.0).map_err(|_| unavailable())?, ceiling),
             Err(Denied::Unavailable) => return Err(unavailable()),
             Err(_) => return Ok(None),
         };
@@ -113,7 +114,8 @@ mod projection {
         else {
             return Ok(None);
         };
-        if !link.is_live(authority.now()) || link.role == ShareRole::None {
+        let role = cap_role(link.role, ceiling);
+        if !link.is_live(authority.now()) || role == ShareRole::None {
             return Ok(None);
         }
         let path = tx.backend().acl_path(scope, item_id)?;
@@ -122,7 +124,7 @@ mod projection {
         }
         Ok(Some(BlobAccess {
             actor: link_id,
-            role: link.role,
+            role,
             view_only: link.tiles_only,
             generation: epoch,
             expires_at: Some(link.expires_at),

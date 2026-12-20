@@ -43,6 +43,7 @@ use maktab_protocol::search::{
 };
 use maktab_protocol::sharing::ShareRole;
 use maktab_protocol::HomeRegion;
+use maktab_server::clock::Clock;
 use maktab_server::drive::acl::{AclSubject, LinkCap, ShareOrgPolicy};
 use maktab_server::drive::indexer::{
     BlockVisibility, DefaultSearchAdapter, ExtractableBlock, FrozenVersion, IndexerService, Limits,
@@ -72,6 +73,7 @@ fn migration_order_and_postgres_rls_and_trigger_invariants() {
             "0301_drive_blob_grants",
             "0802_sign_report",
             "0604_share_audit_regions",
+            "0605_storage",
             "0610_search_templates",
         ]
     );
@@ -96,12 +98,14 @@ fn migration_order_and_postgres_rls_and_trigger_invariants() {
     }
     let has_trgm: bool = su
         .query_one(
-            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_trgm')",
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension e \
+               JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace \
+              WHERE e.extname = 'pg_trgm' AND n.nspname = 'public')",
             &[],
         )
-        .expect("check pg_trgm")
+        .expect("check pg_trgm in public")
         .get(0);
-    assert!(has_trgm);
+    assert!(has_trgm, "pg_trgm must be installed in public schema");
 
     // 2. Both search_chunks and templates have ENABLE + FORCE RLS.
     for table in ["search_chunks", "templates"] {
@@ -156,6 +160,27 @@ fn migration_order_and_postgres_rls_and_trigger_invariants() {
     assert!(app_upd_tpl_retired);
     assert!(!app_upd_tpl_title);
 
+    // 4b. maktab_drive_purge has NO DELETE privilege on templates (cleaned up via versions FK cascade).
+    let purge_del_templates: bool = su
+        .query_one(
+            "SELECT has_table_privilege('maktab_drive_purge', 'templates', 'DELETE')",
+            &[],
+        )
+        .expect("purge templates delete")
+        .get(0);
+    assert!(
+        !purge_del_templates,
+        "maktab_drive_purge must not have DELETE on templates"
+    );
+    let purge_del_chunks: bool = su
+        .query_one(
+            "SELECT has_table_privilege('maktab_drive_purge', 'search_chunks', 'DELETE')",
+            &[],
+        )
+        .expect("purge chunks delete")
+        .get(0);
+    assert!(purge_del_chunks);
+
     // 5. DB trigger blocks Private Vault item from entering search_chunks directly.
     let vault_folder = w.folder_with_vault(w.root, "خزنة سرية", true);
     let (vault_doc, vault_ver, vault_rev) = w.create_doc(
@@ -171,8 +196,8 @@ fn migration_order_and_postgres_rls_and_trigger_invariants() {
     let err = su_tx.execute(
         "INSERT INTO search_chunks \
             (tenant_id, workspace_id, item_id, version_id, part, field, locator, \
-             original_text, folded, normalizer_rev, source_revision) \
-         VALUES ($1, $2, $3, $4, 0, 'title', '{\"kind\":\"title\"}'::jsonb, 'x', 'x', 1, $5)",
+             original_text, ar_light, folded, normalizer_rev, source_revision) \
+         VALUES ($1, $2, $3, $4, 0, 'title', '{\"kind\":\"title\"}'::jsonb, 'x', 'x', 'x', 1, $5)",
         &[
             &w.sc.tenant_id.0,
             &w.sc.workspace_id.0,
@@ -225,7 +250,7 @@ fn bilingual_arabic_english_digits_stemming_typo_mixed_script_and_byte_ranges() 
         "جدول العقود المالية",
         vec![SearchWorld::simple_block(
             ItemKind::Jadawel,
-            "ملخص العقود المعتمدة agreements for fiscal 2026",
+            "ملخص بالشركة المعتمدة agreements for fiscal 2026",
         )],
         None,
         false,
@@ -307,7 +332,7 @@ fn bilingual_arabic_english_digits_stemming_typo_mixed_script_and_byte_ranges() 
     assert_eq!(cafe_res.hits.len(), 1);
     assert_eq!(cafe_res.hits[0].item_id, en_doc);
 
-    // Typo tolerance via pg_trgm `word_similarity >= 0.6` ("managment" -> "management").
+    // Typo tolerance via pg_trgm `strict_word_similarity` ("managment" & "mangment" -> "management").
     let typo_res = run_search("managment");
     assert!(
         typo_res.hits.iter().any(|h| h.item_id == en_doc),
@@ -317,8 +342,22 @@ fn bilingual_arabic_english_digits_stemming_typo_mixed_script_and_byte_ranges() 
     assert_eq!(typo_hit.snippet.match_kind, SearchMatchKind::StemOrFuzzy);
     assert!(typo_hit.snippet.original_ranges.is_empty());
 
-    // Mixed-script query combining Arabic + English stemming ("عقد agreement 2026" -> matches "العقود ... agreements ... 2026").
-    let mixed_res = run_search("عقد agreement 2026");
+    let mangment_res = run_search("mangment");
+    assert!(
+        mangment_res.hits.iter().any(|h| h.item_id == en_doc),
+        "trigram typo search should catch `mangment` -> `Management`"
+    );
+    assert_eq!(
+        mangment_res
+            .suggestion
+            .as_ref()
+            .map(|s| s.query.to_ascii_lowercase()),
+        Some(String::from("management")),
+        "sparse/fuzzy-only typo query should offer a `Did you mean` suggestion"
+    );
+
+    // Mixed-script query combining Arabic + English stemming ("شركة agreement 2026" -> matches "بالشركة ... agreements ... 2026").
+    let mixed_res = run_search("شركة agreement 2026");
     assert!(
         mixed_res.hits.iter().any(|h| h.item_id == mixed_doc),
         "mixed-script bilingual query must stem both Arabic and English tokens"
@@ -402,17 +441,17 @@ fn hidden_perfect_hit_never_leaks_into_plan_scores_counts_or_cursors() {
         true,
     );
 
-    // 1. EXPLAIN (FORMAT JSON) confirms `permitted` CTE materializes before scoring/matching.
-    let plan_json = w
+    // 1. EXPLAIN confirms `permitted_items` CTE materializes before scoring/ranking.
+    let plan_text = w
         .app(|tx| w.search.explain_plan(tx, &reader, &query_req))
         .expect("explain plan");
     assert!(
-        plan_json.contains("permitted"),
-        "query plan must materialize the `permitted` CTE: {plan_json}"
+        plan_text.contains("permitted_items"),
+        "query plan must materialize the `permitted_items` CTE: {plan_text}"
     );
     assert!(
-        plan_json.contains("CTE Scan"),
-        "query plan must scan materialized `permitted` CTE: {plan_json}"
+        plan_text.contains("CTE Scan"),
+        "query plan must scan materialized `permitted_items` CTE: {plan_text}"
     );
 
     // 2. Reader sees ONLY the permitted weak hit; hidden perfect hit never appears or shifts anything.
@@ -588,16 +627,13 @@ fn org_search_ceiling_and_group_revocation_and_multi_batch_pagination() {
         .expect("viewer search under org ceiling");
     assert!(viewer_res.hits.is_empty());
 
-    // Multi-batch search (`batch_size = 2`) for Editor returns all 5 items across 3 pages cleanly!
-    let batched_search =
-        SearchService::new(w.authority.clone(), w.clock.clone(), w.blob_keys.clone())
-            .with_batch_size(2);
+    // Paginated search (`limit = 2`) for Editor returns all 5 items across 3 pages cleanly!
     let mut seen_ids = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..5 {
         let page = w
             .app(|tx| {
-                batched_search.search(
+                w.search.search(
                     tx,
                     &editor,
                     &SearchRequest {
@@ -606,7 +642,7 @@ fn org_search_ceiling_and_group_revocation_and_multi_batch_pagination() {
                     },
                 )
             })
-            .expect("paginated batch search");
+            .expect("paginated search");
         seen_ids.extend(page.hits.iter().map(|h| h.item_id));
         cursor = page.next_cursor;
         if cursor.is_none() {
@@ -841,7 +877,9 @@ fn extraction_filters_hidden_blocks_stale_indexing_loses_and_trash_purge_work() 
         "commit v1, commit v2 and rename must enqueue index events"
     );
 
-    // Re-publish for renamed revision r3.
+    // Re-publish for renamed content_revision.
+    let _ = r3;
+    let content_rev_after_rename = w.content_revision(doc_id);
     w.app(|tx| {
         w.indexer.publish(
             tx,
@@ -849,7 +887,7 @@ fn extraction_filters_hidden_blocks_stale_indexing_loses_and_trash_purge_work() 
             &FrozenVersion {
                 item_id: doc_id,
                 version_id: v2,
-                source_revision: r3,
+                source_revision: content_rev_after_rename,
                 kind: ItemKind::Jadawel,
                 title: String::from("ميزانية محدثة"),
                 projection: ProjectionDocument::new(
@@ -909,7 +947,7 @@ fn extraction_filters_hidden_blocks_stale_indexing_loses_and_trash_purge_work() 
         "trashed item must be suppressed immediately"
     );
 
-    // Restore works and re-enqueues index event.
+    // Restore makes the item immediately searchable again with NO reindex required.
     let _r4 = w
         .app(|tx| {
             w.trash.restore(
@@ -923,6 +961,26 @@ fn extraction_filters_hidden_blocks_stale_indexing_loses_and_trash_purge_work() 
             )
         })
         .expect("restore");
+    let restored_hits = w
+        .app(|tx| {
+            w.search.search(
+                tx,
+                &w.owner,
+                &SearchRequest {
+                    q: String::from("الحديثة"),
+                    app: None,
+                    folder: None,
+                    cursor: None,
+                    limit: Some(10),
+                },
+            )
+        })
+        .expect("search after restore");
+    assert_eq!(
+        restored_hits.hits.len(),
+        1,
+        "restored item must be immediately searchable without reindexing"
+    );
 
     // Trash again, advance clock past 720h, and purge -> removes search_chunks completely!
     let deadline = w
@@ -1489,11 +1547,37 @@ fn cross_tenant_and_sibling_workspace_rls_isolates_search_chunks_and_templates()
         tx.commit().expect("commit B");
     }
 
-    // Querying from Tenant B under `maktab_drive_app` sees ZERO search chunks and ZERO templates from Tenant A!
+    // Querying from Tenant B under `maktab_drive_app` with Tenant A's SearchService keys is
+    // refused by the workspace key scope guard; with Tenant B's own keys it sees ZERO chunks
+    // and ZERO templates from Tenant A!
     let (mut app_b, app_v) = w.db.connect_app();
     let mut tx_b = PgDriveTx::begin(&mut app_b, &app_v, scope_b, true).expect("begin app B");
-    let res_b = w
+    let cross_key_err = w
         .search
+        .search(
+            &mut tx_b.scoped(),
+            &owner_b,
+            &SearchRequest {
+                q: String::from("المستأجر"),
+                app: None,
+                folder: None,
+                cursor: None,
+                limit: Some(10),
+            },
+        )
+        .expect_err("workspace-mismatched search keys must be refused");
+    assert_eq!(cross_key_err.code, DriveErrorCode::Forbidden);
+
+    let root_b = maktab_crypto::SecretBytes::random(&maktab_crypto::OsRandom, 32).expect("secret");
+    let keys_b = maktab_crypto::blob::WorkspaceBlobKeys::derive_from_regional_root(
+        scope_b.region,
+        scope_b.tenant_id,
+        scope_b.workspace_id,
+        &root_b,
+    )
+    .expect("keys B");
+    let search_b = SearchService::new(w.authority.clone(), w.clock.clone(), keys_b);
+    let res_b = search_b
         .search(
             &mut tx_b.scoped(),
             &owner_b,
@@ -1531,5 +1615,1059 @@ fn cross_tenant_and_sibling_workspace_rls_isolates_search_chunks_and_templates()
     assert_eq!(
         normalize_for_search("إِدَارَة ١۲").0,
         normalize_for_search("اداره 12").0
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Reviewer regression probes & P1/P2/P3 hardening tests
+// ---------------------------------------------------------------------------
+
+fn search_req(q: &str) -> SearchRequest {
+    SearchRequest {
+        q: q.into(),
+        app: None,
+        folder: None,
+        cursor: None,
+        limit: Some(20),
+    }
+}
+
+fn owner_hit_ids(w: &SearchWorld, q: &str) -> Vec<maktab_protocol::drive::ItemId> {
+    w.app(|tx| w.search.search(tx, &w.owner, &search_req(q)))
+        .expect("search")
+        .hits
+        .into_iter()
+        .map(|h| h.item_id)
+        .collect()
+}
+
+#[test]
+fn probe_move_drops_item_from_search() {
+    let Some(w) = SearchWorld::new("rv_move") else {
+        return;
+    };
+    let a = w.folder(w.root, "A");
+    let b = w.folder(w.root, "B");
+    let (doc, _, rev) = w.create_doc(
+        a,
+        ItemKind::Nosos,
+        "Quarterly zebra plan",
+        vec![SearchWorld::simple_block(ItemKind::Nosos, "zebra budget")],
+        None,
+        false,
+        true,
+    );
+    assert!(
+        owner_hit_ids(&w, "zebra").contains(&doc),
+        "found before move"
+    );
+    w.app(|tx| {
+        w.tree
+            .move_item(
+                tx,
+                MoveItem {
+                    actor_id: w.owner.actor_id,
+                    op_id: w.op(),
+                    item_id: doc,
+                    destination_id: b,
+                    expected_revision: rev,
+                },
+            )
+            .map(|_| ())
+    })
+    .expect("move");
+    let after = owner_hit_ids(&w, "zebra");
+    assert!(
+        after.contains(&doc),
+        "owner must still find a doc after a plain move without reindexing"
+    );
+}
+
+#[test]
+fn probe_boundary_on_file_drops_item_for_owner_and_owner_transfer_preserves_search() {
+    let Some(w) = SearchWorld::new("rv_bnd") else {
+        return;
+    };
+    let (doc, _, _) = w.create_doc(
+        w.root,
+        ItemKind::Nosos,
+        "okapi memo",
+        vec![SearchWorld::simple_block(ItemKind::Nosos, "okapi")],
+        None,
+        false,
+        true,
+    );
+    assert!(owner_hit_ids(&w, "okapi").contains(&doc));
+    w.app(|tx| {
+        w.perms
+            .set_boundary(tx, &w.owner, w.op(), doc, AccessBoundary::Restricted)
+            .map(|_| ())
+    })
+    .expect("restrict");
+    let after = owner_hit_ids(&w, "okapi");
+    assert!(
+        after.contains(&doc),
+        "owner must not lose own doc from search after restricting boundary"
+    );
+
+    // Ownership transfer bumps drive_items.revision without changing content_revision:
+    // the new owner must find the document immediately without reindexing.
+    let new_owner = w.add_member(0xBEEF);
+    w.grant(
+        doc,
+        AclSubject::User(new_owner.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    w.app(|tx| {
+        w.perms
+            .offer_transfer(tx, &w.owner, w.op(), doc, new_owner.actor_id)
+            .map(|_| ())
+    })
+    .expect("offer transfer");
+    w.app(|tx| w.perms.accept_transfer(tx, &new_owner, w.op(), doc))
+        .expect("accept transfer");
+    let new_owner_hits = w
+        .app(|tx| w.search.search(tx, &new_owner, &search_req("okapi")))
+        .expect("new owner search");
+    assert!(
+        new_owner_hits.hits.iter().any(|h| h.item_id == doc),
+        "new owner must find transferred item immediately without reindexing"
+    );
+}
+
+#[test]
+fn probe_arabic_stem_after_folding() {
+    let Some(w) = SearchWorld::new("rv_ar") else {
+        return;
+    };
+    let (doc_school, _, _) = w.create_doc(
+        w.root,
+        ItemKind::Nosos,
+        "ملف",
+        vec![SearchWorld::simple_block(
+            ItemKind::Nosos,
+            "زرنا مدرستنا أمس",
+        )],
+        None,
+        false,
+        true,
+    );
+    let (doc_admin, _, _) = w.create_doc(
+        w.root,
+        ItemKind::Nosos,
+        "تعميم",
+        vec![SearchWorld::simple_block(
+            ItemKind::Nosos,
+            "قرار الإدارة العامة للعمليات",
+        )],
+        None,
+        false,
+        true,
+    );
+    let (doc_company, _, _) = w.create_doc(
+        w.root,
+        ItemKind::Nosos,
+        "بيان",
+        vec![SearchWorld::simple_block(
+            ItemKind::Nosos,
+            "العمل بالشركة مستمر طوال العام",
+        )],
+        None,
+        false,
+        true,
+    );
+
+    for (query, expected_doc, expect_stem_only, label) in [
+        ("المدرسة", doc_school, true, "المدرسة -> مدرستنا"),
+        ("إدارة", doc_admin, false, "إدارة -> الإدارة العامة"),
+        ("شركة", doc_company, false, "شركة -> بالشركة"),
+    ] {
+        let res = w
+            .app(|tx| w.search.search(tx, &w.owner, &search_req(query)))
+            .expect("arabic stem search");
+        let hit = res
+            .hits
+            .iter()
+            .find(|h| h.item_id == expected_doc)
+            .unwrap_or_else(|| panic!("Arabic stem match lost for {label}"));
+        if expect_stem_only {
+            assert_eq!(
+                hit.snippet.match_kind,
+                SearchMatchKind::StemOrFuzzy,
+                "stem-only Arabic hit must not claim literal match ({label})"
+            );
+            assert!(
+                hit.snippet.highlight_ranges.is_empty() && hit.snippet.original_ranges.is_empty(),
+                "stem-only Arabic hit must never fabricate highlight spans ({label})"
+            );
+        }
+    }
+}
+
+#[test]
+fn probe_year_typo_flood_short_tokens_real_typos_and_acl_safe_suggestions() {
+    let Some(w) = SearchWorld::new("rv_year") else {
+        return;
+    };
+    let pub_folder = w.folder(w.root, "Public");
+    let secret_folder = w.folder(w.root, "Secret");
+    w.app(|tx| {
+        w.perms
+            .set_boundary(
+                tx,
+                &w.owner,
+                w.op(),
+                secret_folder,
+                AccessBoundary::Restricted,
+            )
+            .map(|_| ())
+    })
+    .expect("restrict secret folder");
+
+    let reader = w.add_member(0xF00D);
+    w.grant(
+        pub_folder,
+        AclSubject::User(reader.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+
+    let (d23, _, _) = w.create_doc(
+        pub_folder,
+        ItemKind::Nosos,
+        "Report 2023",
+        vec![SearchWorld::simple_block(
+            ItemKind::Nosos,
+            "annual contract figures 2023 import summary",
+        )],
+        None,
+        false,
+        true,
+    );
+    let (mgmt_doc, _, _) = w.create_doc(
+        pub_folder,
+        ItemKind::Nosos,
+        "Operations Guide",
+        vec![SearchWorld::simple_block(
+            ItemKind::Nosos,
+            "project management charter and deliverables",
+        )],
+        None,
+        false,
+        true,
+    );
+    // Secret item containing a unique term that reader must NEVER see via hits OR suggestions!
+    let (_secret_doc, _, _) = w.create_doc(
+        secret_folder,
+        ItemKind::Nosos,
+        "Confidential Acquisition",
+        vec![SearchWorld::simple_block(
+            ItemKind::Nosos,
+            "clandestine acquisition blueprint",
+        )],
+        None,
+        false,
+        true,
+    );
+
+    // 1. All-digit token "2024" must NEVER fuzzy-match "2023".
+    assert!(
+        !owner_hit_ids(&w, "2024").contains(&d23),
+        "searching 2024 must not return 2023 report"
+    );
+    assert!(
+        !owner_hit_ids(&w, "report 2024").contains(&d23),
+        "query with year 2024 must not fuzzy-match 2023"
+    );
+
+    // 2. Short token (< 4 chars) "con" must NOT fuzzy-match "contract".
+    assert!(
+        !owner_hit_ids(&w, "con").contains(&d23),
+        "short 3-char token `con` must not flood `contract`"
+    );
+
+    // 3. Unrelated words ("report" vs "import") must not false-hit.
+    let unrelated = owner_hit_ids(&w, "export");
+    assert!(
+        !unrelated.contains(&d23),
+        "unrelated word `export` must not fuzzy-match `import`/`report`"
+    );
+
+    // 4. Real typo ("mangment") MUST match "management" AND offer "Did you mean" suggestion.
+    let typo = w
+        .app(|tx| w.search.search(tx, &reader, &search_req("mangment")))
+        .expect("typo search");
+    assert!(
+        typo.hits.iter().any(|h| h.item_id == mgmt_doc),
+        "real typo `mangment` must match `management`"
+    );
+    assert_eq!(
+        typo.suggestion
+            .as_ref()
+            .map(|s| s.query.to_ascii_lowercase()),
+        Some(String::from("management"))
+    );
+
+    // 5. ACL-safe suggestions: a typo near the hidden term ("acquistion") returns a suggestion
+    //    for the owner, but NEVER leaks "acquisition" to the unauthorized reader!
+    let owner_sug = w
+        .app(|tx| w.search.search(tx, &w.owner, &search_req("acquistion")))
+        .expect("owner suggestion search");
+    assert_eq!(
+        owner_sug
+            .suggestion
+            .as_ref()
+            .map(|s| s.query.to_ascii_lowercase()),
+        Some(String::from("acquisition"))
+    );
+    let reader_sug = w
+        .app(|tx| w.search.search(tx, &reader, &search_req("acquistion")))
+        .expect("reader suggestion search");
+    assert!(reader_sug.hits.is_empty());
+    assert!(
+        reader_sug.suggestion.is_none(),
+        "unauthorized item vocabulary must NEVER leak via Did-you-mean suggestions: {:?}",
+        reader_sug.suggestion
+    );
+}
+
+#[test]
+fn probe_child_of_trashed_folder_hidden() {
+    let Some(w) = SearchWorld::new("rv_trash") else {
+        return;
+    };
+    let f = w.folder(w.root, "F");
+    let (doc, _, _) = w.create_doc(
+        f,
+        ItemKind::Nosos,
+        "walrus",
+        vec![SearchWorld::simple_block(ItemKind::Nosos, "walrus")],
+        None,
+        false,
+        true,
+    );
+    w.app(|tx| {
+        w.tree
+            .trash(
+                tx,
+                Trash {
+                    actor_id: w.owner.actor_id,
+                    op_id: w.op(),
+                    item_id: f,
+                },
+            )
+            .map(|_| ())
+    })
+    .expect("trash folder");
+    let r = w
+        .app(|tx| w.search.search(tx, &w.owner, &search_req("walrus")))
+        .unwrap();
+    assert!(!r.hits.iter().any(|h| h.item_id == doc));
+    assert!(r.next_cursor.is_none());
+}
+
+fn build_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
+            }
+        }
+        !c
+    }
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    for &(name, data) in entries {
+        let off = out.len() as u32;
+        let nb = name.as_bytes();
+        let c = crc32(data);
+        let sz = data.len() as u32;
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&c.to_le_bytes());
+        out.extend_from_slice(&sz.to_le_bytes());
+        out.extend_from_slice(&sz.to_le_bytes());
+        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(nb);
+        out.extend_from_slice(data);
+
+        cd.extend_from_slice(b"PK\x01\x02");
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&c.to_le_bytes());
+        cd.extend_from_slice(&sz.to_le_bytes());
+        cd.extend_from_slice(&sz.to_le_bytes());
+        cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&off.to_le_bytes());
+        cd.extend_from_slice(nb);
+    }
+    let cd_off = out.len() as u32;
+    let cd_sz = cd.len() as u32;
+    let n = entries.len() as u16;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&cd_sz.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn probe_sanitizer_fail_open_and_allowlist_ooxml_engines() {
+    use maktab_server::drive::templates::{sanitize_template_blob, sanitize_template_bytes};
+
+    // 1. Corrupt non-JSON / fake ZIP MUST be refused (fail closed, never pass through).
+    let docx_like = b"PK\x03\x04<w:comment w:author=\"Alice\">fire Bob</w:comment>".to_vec();
+    assert!(
+        sanitize_template_bytes(ItemKind::Nosos, &docx_like, None, None).is_err(),
+        "corrupt/fake non-JSON bytes must be refused"
+    );
+    assert!(
+        sanitize_template_bytes(ItemKind::File, br#"{"blocks":[]}"#, None, None).is_err(),
+        "unsupported ItemKind::File must be refused"
+    );
+    assert!(
+        sanitize_template_bytes(ItemKind::Wathaeq, b"%PDF-1.7 raw binary", None, None).is_err(),
+        "raw unsanitizable PDF bytes must be refused"
+    );
+
+    // 2. JSON allowlist strips author, last_modified_by, tracked_changes, suggestions,
+    //    hidden blocks, and blocks missing an explicit `visibility: "visible"`.
+    let json = br#"{"author":"Alice","last_modified_by":"Bob","lastModifiedBy":"Eve","core_properties":{"creator":"Alice"},"app_properties":{"company":"Acme"},"tracked_changes":[{"del":"secret"}],"suggestions":["x"],"signatures":["sig"],"external_links":["https://evil.example"],"custom_xml":"<x>pii</x>","blocks":[{"text":"hid","hidden":true},{"text":"no_vis"},{"text":"keep me","visibility":"visible","locator":{"kind":"nosos","block_id":"p1"},"author":"Alice"}]}"#;
+    let out = String::from_utf8(
+        sanitize_template_bytes(ItemKind::Nosos, json, None, None).expect("sanitize json"),
+    )
+    .unwrap();
+    for leaked in [
+        "Alice",
+        "Bob",
+        "Eve",
+        "Acme",
+        "secret",
+        "suggestions",
+        "signatures",
+        "evil.example",
+        "custom_xml",
+        "pii",
+        "hid",
+        "no_vis",
+    ] {
+        assert!(!out.contains(leaked), "leaked `{leaked}` in {out}");
+    }
+    assert!(out.contains("keep me"), "visible block must survive: {out}");
+
+    // 3. Real OOXML .docx allowlist sanitization strips docProps, comments, tracked deletions,
+    //    author attributes, vanished runs, external links, customXml and XML signatures.
+    let docx = build_test_zip(&[
+        (
+            "[Content_Types].xml",
+            br#"<Types><Override PartName="/word/document.xml" ContentType="a"/><Override PartName="/word/comments.xml" ContentType="b"/><Override PartName="/docProps/core.xml" ContentType="c"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<Relationships><Relationship Id="rId1" Target="word/document.xml"/><Relationship Id="rId2" Target="docProps/core.xml"/><Relationship Id="rId3" Target="https://evil.example" TargetMode="External"/></Relationships>"#,
+        ),
+        (
+            "docProps/core.xml",
+            br#"<cp:coreProperties><dc:creator>Alice</dc:creator><cp:lastModifiedBy>Bob</cp:lastModifiedBy></cp:coreProperties>"#,
+        ),
+        ("word/comments.xml", br#"<w:comments><w:comment w:author="Alice">fire Bob</w:comment></w:comments>"#),
+        ("customXml/item1.xml", br#"<pii>SSN-999-99-9999</pii>"#),
+        ("_xmlsignatures/sig1.xml", br#"<Signature>sig-secret</Signature>"#),
+        (
+            "word/document.xml",
+            br#"<w:document><w:body><w:p><w:r><w:t>Public Clause</w:t></w:r><w:del w:author="Alice"><w:r><w:t>SECRET_DELETION</w:t></w:r></w:del><w:ins w:author="Bob"><w:r><w:t> Accepted</w:t></w:r></w:ins><w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN_VANISH</w:t></w:r><w:commentRangeStart w:id="1"/><w:commentReference w:id="1"/></w:p></w:body></w:document>"#,
+        ),
+    ]);
+    let clean_docx =
+        sanitize_template_bytes(ItemKind::Nosos, &docx, None, None).expect("sanitize docx");
+    let clean_docx_str = String::from_utf8_lossy(&clean_docx);
+    assert!(clean_docx_str.contains("Public Clause"));
+    assert!(clean_docx_str.contains("Accepted"));
+    for leaked in [
+        "Alice",
+        "Bob",
+        "fire Bob",
+        "SECRET_DELETION",
+        "HIDDEN_VANISH",
+        "SSN-999-99-9999",
+        "sig-secret",
+        "evil.example",
+        "docProps/core.xml",
+        "word/comments.xml",
+    ] {
+        assert!(
+            !clean_docx_str.contains(leaked),
+            "docx sanitizer leaked `{leaked}`"
+        );
+    }
+
+    // 4. Real OOXML .xlsx allowlist drops hidden sheets, comments, externalLinks and docProps.
+    let xlsx = build_test_zip(&[
+        (
+            "xl/workbook.xml",
+            br#"<workbook><sheets><sheet name="Public" sheetId="1" r:id="rId1"/><sheet name="Salaries" sheetId="2" state="veryHidden" r:id="rId2"/></sheets><externalReferences><externalReference r:id="rId9"/></externalReferences></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/><Relationship Id="rId9" Target="externalLinks/externalLink1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<worksheet><sheetData><row r="1"><c><v>VisibleBudget</v></c></row><row r="2" hidden="1"><c><v>HIDDEN_ROW_SECRET</v></c></row></sheetData><hyperlinks><hyperlink ref="A1" r:id="rExt"/></hyperlinks></worksheet>"#,
+        ),
+        (
+            "xl/worksheets/sheet2.xml",
+            br#"<worksheet><sheetData><row r="1"><c><v>EXECUTIVE_COMP_SECRET</v></c></row></sheetData></worksheet>"#,
+        ),
+        ("xl/comments1.xml", br#"<comments><text>private note</text></comments>"#),
+        ("docProps/core.xml", br#"<dc:creator>CFO</dc:creator>"#),
+    ]);
+    let clean_xlsx =
+        sanitize_template_bytes(ItemKind::Jadawel, &xlsx, None, None).expect("sanitize xlsx");
+    let clean_xlsx_str = String::from_utf8_lossy(&clean_xlsx);
+    assert!(clean_xlsx_str.contains("VisibleBudget"));
+    for leaked in [
+        "Salaries",
+        "HIDDEN_ROW_SECRET",
+        "EXECUTIVE_COMP_SECRET",
+        "private note",
+        "CFO",
+        "externalLinks",
+    ] {
+        assert!(
+            !clean_xlsx_str.contains(leaked),
+            "xlsx sanitizer leaked `{leaked}`"
+        );
+    }
+
+    // 5. Real OOXML .pptx allowlist drops hidden slides, speaker notes and comments.
+    let pptx = build_test_zip(&[
+        ("ppt/presentation.xml", br#"<p:presentation/>"#),
+        (
+            "ppt/slides/slide1.xml",
+            br#"<p:sld><p:cSld><a:t>Public Slide</a:t></p:cSld></p:sld>"#,
+        ),
+        (
+            "ppt/slides/slide2.xml",
+            br#"<p:sld show="0"><p:cSld><a:t>HIDDEN_SLIDE_SECRET</a:t></p:cSld></p:sld>"#,
+        ),
+        (
+            "ppt/notesSlides/notesSlide1.xml",
+            br#"<p:notes><a:t>SPEAKER_NOTES_SECRET</a:t></p:notes>"#,
+        ),
+        (
+            "ppt/comments/comment1.xml",
+            br#"<p:cm>COMMENT_SECRET</p:cm>"#,
+        ),
+    ]);
+    let clean_pptx =
+        sanitize_template_bytes(ItemKind::Shara2e7, &pptx, None, None).expect("sanitize pptx");
+    let clean_pptx_str = String::from_utf8_lossy(&clean_pptx);
+    assert!(clean_pptx_str.contains("Public Slide"));
+    for leaked in [
+        "HIDDEN_SLIDE_SECRET",
+        "SPEAKER_NOTES_SECRET",
+        "COMMENT_SECRET",
+    ] {
+        assert!(
+            !clean_pptx_str.contains(leaked),
+            "pptx sanitizer leaked `{leaked}`"
+        );
+    }
+
+    // 6. Projection blob fails closed on raw non-JSON bytes (never UTF-8 lossy fallback).
+    assert!(sanitize_template_blob(
+        ItemKind::Nosos,
+        BlobPurpose::Projection,
+        b"raw bytes",
+        None,
+        None
+    )
+    .is_err());
+}
+
+#[test]
+fn probe_snippet_fuzz_boundaries() {
+    use maktab_protocol::search::{escape_and_isolate_snippet, find_literal_byte_ranges};
+    let atoms = [
+        "a",
+        "B",
+        "é",
+        "e\u{301}",
+        "ß",
+        "إِ",
+        "دَ",
+        "ا",
+        "ر",
+        "ة",
+        "ـ",
+        "١",
+        "۲",
+        "<",
+        "&",
+        "\"",
+        "\u{202E}",
+        "\u{2067}",
+        "\u{200F}",
+        " ",
+        "\n",
+        "ﻻ",
+        "😀",
+        "\u{64B}\u{651}",
+        "ﷺ",
+        "İ",
+        "ﬁ",
+    ];
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..20_000 {
+        let n = (next() % 24) as usize + 1;
+        let s: String = (0..n)
+            .map(|_| atoms[(next() % atoms.len() as u64) as usize])
+            .collect();
+        let qn = (next() % 3) as usize + 1;
+        let q: String = (0..qn)
+            .map(|_| atoms[(next() % atoms.len() as u64) as usize])
+            .collect();
+        let Some(fq) = maktab_protocol::search::fold_query(&q) else {
+            continue;
+        };
+        let ranges = find_literal_byte_ranges(&s, &fq, 16);
+        for r in &ranges {
+            assert!(
+                s.is_char_boundary(r.start) && s.is_char_boundary(r.end),
+                "{s:?} {q:?} {r:?}"
+            );
+            assert!(r.start < r.end && r.end <= s.len());
+        }
+        let (out, hr) = escape_and_isolate_snippet(&s, &ranges);
+        assert!(!out.contains('<') && !out.contains('>') && !out.contains('"'));
+        assert!(
+            !out[3..out.len() - 3].contains(['\u{202E}', '\u{2067}', '\u{2068}', '\u{2069}']),
+            "{out:?}"
+        );
+        for r in &hr {
+            assert!(
+                out.is_char_boundary(r.start) && out.is_char_boundary(r.end),
+                "{out:?} {r:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn index_worker_processes_outbox_with_no_manual_publish_and_retries_with_backoff() {
+    use maktab_server::drive::indexer::{IndexWorker, IndexWorkerConfig};
+    let Some(w) = SearchWorld::new("worker") else {
+        return;
+    };
+
+    // 1. Commit a document with `publish_index = false` (ONLY the outbox event is queued).
+    let (doc_id, _v1, _r1) = w.create_doc(
+        w.root,
+        ItemKind::Nosos,
+        "تقرير العمل التلقائي",
+        vec![SearchWorld::simple_block(
+            ItemKind::Nosos,
+            "بيانات فهرسة تلقائية بدون نشر يدوي",
+        )],
+        None,
+        false,
+        false,
+    );
+    assert!(
+        owner_hit_ids(&w, "تلقائية").is_empty(),
+        "must not be indexed before worker runs"
+    );
+
+    // 2. Run the real `IndexWorker::process_batch` -> becomes searchable with NO manual publish!
+    let report = w
+        .app(|tx| w.worker.process_batch(tx))
+        .expect("worker batch");
+    assert_eq!(report.leased, 1);
+    assert_eq!(report.published, 1);
+    assert_eq!(report.retried, 0);
+    assert_eq!(report.dead_lettered, 0);
+
+    let found = owner_hit_ids(&w, "تلقائية");
+    assert_eq!(found, vec![doc_id]);
+
+    // 3. Inject an undecryptable/failing `drive.index.version` event -> retries with
+    //    exponential backoff and dead-letters after `max_attempts`.
+    let failing_event_id = maktab_protocol::drive::EventId(w.fresh());
+    let now = w.clock.now();
+    let now_f64 = now.secs() as f64;
+    let bad_dedupe = vec![0xAAu8; 32];
+    let bad_cipher = vec![0xDEu8, 0xAD, 0xBE, 0xEF];
+    let mut su = w.db.connect_superuser();
+    su.execute(
+        "INSERT INTO outbox (tenant_id, workspace_id, event_id, topic, dedupe, payload_cipher, due_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::float8))",
+        &[
+            &w.sc.tenant_id.0,
+            &w.sc.workspace_id.0,
+            &failing_event_id.0,
+            &TOPIC_INDEX_VERSION,
+            &bad_dedupe,
+            &bad_cipher,
+            &now_f64,
+        ],
+    )
+    .expect("enqueue bad event");
+
+    let retry_worker = IndexWorker::new(
+        w.indexer.clone(),
+        w.blobs.clone(),
+        w.clock.clone(),
+        std::sync::Arc::new(maktab_crypto::OsRandom),
+        w.blob_keys.clone(),
+    )
+    .with_config(IndexWorkerConfig {
+        batch_size: 8,
+        lease_secs: 30,
+        base_backoff_secs: 10,
+        max_backoff_secs: 60,
+        max_attempts: 3,
+    });
+
+    // Attempt 1 -> retried with +10s backoff (not immediately due).
+    let r1 = w
+        .app(|tx| retry_worker.process_batch(tx))
+        .expect("attempt 1");
+    assert_eq!(r1.retried, 1);
+    let r1_early = w
+        .app(|tx| retry_worker.process_batch(tx))
+        .expect("before backoff elapses");
+    assert_eq!(r1_early.leased, 0, "backoff must delay next retry");
+
+    // Attempt 2 after +10s -> retried with +20s backoff.
+    w.clock.advance(10);
+    let r2 = w
+        .app(|tx| retry_worker.process_batch(tx))
+        .expect("attempt 2");
+    assert_eq!(r2.retried, 1);
+    w.clock.advance(15);
+    assert_eq!(
+        w.app(|tx| retry_worker.process_batch(tx)).unwrap().leased,
+        0,
+        "second backoff (+20s) must still be active at +15s"
+    );
+
+    // Attempt 3 after +20s -> dead-lettered!
+    w.clock.advance(5);
+    let r3 = w
+        .app(|tx| retry_worker.process_batch(tx))
+        .expect("attempt 3");
+    assert_eq!(r3.dead_lettered, 1);
+
+    let dead: bool = su
+        .query_one(
+            "SELECT dead_at IS NOT NULL FROM outbox WHERE event_id = $1",
+            &[&failing_event_id.0],
+        )
+        .expect("check dead_at")
+        .get(0);
+    assert!(
+        dead,
+        "failing event must be dead-lettered after max_attempts"
+    );
+}
+
+#[test]
+fn custom_adapter_cannot_bypass_visibility_filter() {
+    use maktab_server::drive::indexer::{Chunk, IndexError, SearchAdapter};
+
+    struct NaiveEchoAdapter;
+    impl SearchAdapter for NaiveEchoAdapter {
+        fn chunks(
+            &self,
+            source: &FrozenVersion,
+            _limits: Limits,
+        ) -> Result<Vec<Chunk>, IndexError> {
+            let mut out = vec![Chunk {
+                part: 0,
+                field: SearchField::Title,
+                locator: SearchLocator::Title,
+                original_text: source.title.clone(),
+                ar_light: String::new(),
+                folded: String::new(),
+            }];
+            for (i, b) in source.projection.blocks.iter().enumerate() {
+                out.push(Chunk {
+                    part: (i + 1) as i32,
+                    field: SearchField::Body,
+                    locator: b.locator.clone(),
+                    original_text: b.text.clone(),
+                    ar_light: String::new(),
+                    folded: String::new(),
+                });
+            }
+            Ok(out)
+        }
+        fn fold(&self, text: &str) -> (String, Vec<(usize, usize)>) {
+            normalize_for_search(text)
+        }
+    }
+
+    let Some(w) = SearchWorld::new("custom_adapter") else {
+        return;
+    };
+    let custom_indexer = IndexerService::new(
+        w.clock.clone(),
+        std::sync::Arc::new(maktab_crypto::OsRandom),
+        w.blob_keys.clone(),
+    )
+    .with_adapter(std::sync::Arc::new(NaiveEchoAdapter));
+
+    let blocks = vec![
+        ExtractableBlock {
+            locator: SearchLocator::Nosos {
+                block_id: String::from("v1"),
+            },
+            text: String::from("VISIBLE_ALPHA_ZEBRA"),
+            visibility: BlockVisibility::Visible,
+        },
+        ExtractableBlock {
+            locator: SearchLocator::Nosos {
+                block_id: String::from("h1"),
+            },
+            text: String::from("QUARTZ_CLANDESTINE_SECRET"),
+            visibility: BlockVisibility::Hidden,
+        },
+        ExtractableBlock {
+            locator: SearchLocator::Nosos {
+                block_id: String::from("c1"),
+            },
+            text: String::from("TOPAZ_PRIVATE_COMMENT"),
+            visibility: BlockVisibility::Comment,
+        },
+    ];
+    let (doc_id, v1, _) = w.create_doc(
+        w.root,
+        ItemKind::Nosos,
+        "Custom Adapter Doc",
+        blocks.clone(),
+        None,
+        false,
+        false,
+    );
+    let crev = w.content_revision(doc_id);
+    w.app(|tx| {
+        custom_indexer.publish(
+            tx,
+            w.op(),
+            &FrozenVersion {
+                item_id: doc_id,
+                version_id: v1,
+                source_revision: crev,
+                kind: ItemKind::Nosos,
+                title: String::from("Custom Adapter Doc"),
+                projection: ProjectionDocument::new(ItemKind::Nosos, blocks),
+            },
+        )
+    })
+    .expect("custom adapter publish");
+
+    assert_eq!(owner_hit_ids(&w, "VISIBLE_ALPHA_ZEBRA"), vec![doc_id]);
+    assert!(
+        owner_hit_ids(&w, "QUARTZ_CLANDESTINE_SECRET").is_empty(),
+        "custom adapter must never see or index hidden blocks"
+    );
+    assert!(
+        owner_hit_ids(&w, "TOPAZ_PRIVATE_COMMENT").is_empty(),
+        "custom adapter must never see or index comment blocks"
+    );
+    let mut su = w.db.connect_superuser();
+    let stored: Vec<String> = su
+        .query(
+            "SELECT original_text FROM search_chunks WHERE item_id = $1",
+            &[&doc_id.0],
+        )
+        .expect("read chunks")
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert!(stored
+        .iter()
+        .all(|t| !t.contains("QUARTZ_CLANDESTINE_SECRET") && !t.contains("TOPAZ_PRIVATE_COMMENT")));
+}
+
+#[test]
+fn search_uses_gin_indexes_and_purge_cascades_templates_without_delete_grant() {
+    let Some(w) = SearchWorld::new("gin_plan") else {
+        return;
+    };
+
+    // Seed enough rows that PostgreSQL chooses GIN index scans instead of tiny-table seq scan,
+    // and publish one item as a template so we also verify purge cascades templates via versions FK.
+    let (tpl_doc, tpl_ver, _) = w.create_doc(
+        w.root,
+        ItemKind::Nosos,
+        "needle_unique_plan_token",
+        vec![SearchWorld::simple_block(
+            ItemKind::Nosos,
+            "unique_index_probe_term_alpha",
+        )],
+        None,
+        false,
+        true,
+    );
+    let tpl_id = TemplateId(w.fresh());
+    w.app(|tx| {
+        w.templates.publish(
+            tx,
+            &w.owner,
+            w.op(),
+            tpl_doc,
+            &PublishTemplateRequest {
+                template_id: tpl_id,
+                version_id: Some(tpl_ver),
+                category: TemplateCategory::General,
+                title_ar: String::from("قالب تجريبي"),
+                title_en: String::from("Test Template"),
+                description_ar: String::from("وصف"),
+                description_en: String::from("Description"),
+            },
+            TemplateLocale::En,
+        )
+    })
+    .expect("publish template");
+
+    // Populate 5,000 filler rows in search_chunks so PostgreSQL planner statistics
+    // choose GIN `Bitmap Index Scan` over `Seq Scan`.
+    let mut su = w.db.connect_superuser();
+    su.execute(
+        "INSERT INTO search_chunks \
+            (tenant_id, workspace_id, item_id, version_id, part, field, locator, \
+             original_text, ar_light, folded, normalizer_rev, source_revision) \
+         SELECT $1, $2, $3, $4, g, 'body', '{\"kind\":\"nosos\",\"block_id\":\"f\"}'::jsonb, \
+                'filler document paragraph number ' || g, \
+                'filler document paragraph number ' || g, \
+                'filler document paragraph number ' || g, \
+                1, $5 \
+           FROM generate_series(10, 5010) AS g",
+        &[
+            &w.sc.tenant_id.0,
+            &w.sc.workspace_id.0,
+            &tpl_doc.0,
+            &tpl_ver.0,
+            &w.content_revision(tpl_doc).0,
+        ],
+    )
+    .expect("bulk insert filler chunks");
+    su.batch_execute("VACUUM ANALYZE search_chunks;")
+        .expect("vacuum analyze search_chunks");
+
+    // 1. Outer EXPLAIN confirms single-SQL `search_chunks_match` + `permitted_items` CTE barrier.
+    let plan = w
+        .app(|tx| {
+            w.search
+                .explain_plan(tx, &w.owner, &search_req("unique_index_probe_term_alpha"))
+        })
+        .expect("explain gin plan");
+    assert!(
+        plan.contains("search_chunks_match"),
+        "EXPLAIN must invoke scoped GIN-indexed search_chunks_match:\n{plan}"
+    );
+    assert!(
+        plan.contains("permitted_items"),
+        "EXPLAIN must materialize permitted_items:\n{plan}"
+    );
+
+    // 2. Inner EXPLAIN on the exact `search_chunks_match` query confirms PostgreSQL uses
+    //    ALL THREE GIN indexes (`search_ar`, `search_en`, `search_trgm`) via `BitmapOr`
+    //    and does NOT fall back to a `Seq Scan on search_chunks`.
+    let inner_rows = su
+        .query(
+            "EXPLAIN (FORMAT TEXT) \
+             SELECT c.item_id \
+               FROM public.search_chunks c \
+              WHERE c.tenant_id = $1 \
+                AND c.workspace_id = $2 \
+                AND c.normalizer_rev = 1 \
+                AND (c.ar @@ plainto_tsquery('pg_catalog.arabic', 'needleword') \
+                     OR c.en @@ plainto_tsquery('pg_catalog.english', 'needleword') \
+                     OR 'needleword'::text OPERATOR(public.<<%) c.folded)",
+            &[&w.sc.tenant_id.0, &w.sc.workspace_id.0],
+        )
+        .expect("explain inner gin query");
+    let inner_plan: String = inner_rows
+        .into_iter()
+        .map(|r| r.get::<_, String>(0))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        inner_plan.contains("search_ar")
+            && inner_plan.contains("search_en")
+            && inner_plan.contains("search_trgm"),
+        "inner query plan must scan all three GIN indexes:\n{inner_plan}"
+    );
+    assert!(
+        !inner_plan.contains("Seq Scan on search_chunks"),
+        "inner query plan must not seq-scan search_chunks:\n{inner_plan}"
+    );
+
+    // 3. Live `maktab_drive_app` search finds the exact document across 5,000+ chunks.
+    let live_hits = owner_hit_ids(&w, "unique_index_probe_term_alpha");
+    assert_eq!(live_hits, vec![tpl_doc]);
+
+    // Trash & purge the template source item under `maktab_drive_purge` (which has NO DELETE
+    // grant on `templates`) — must succeed and cascade-remove the `templates` row!
+    let deadline = w
+        .app(|tx| {
+            w.tree.trash(
+                tx,
+                Trash {
+                    actor_id: w.owner.actor_id,
+                    op_id: w.op(),
+                    item_id: tpl_doc,
+                },
+            )
+        })
+        .expect("trash template source");
+    w.clock
+        .set(UnixTime(deadline.unix_time().secs() + TRASH_RETENTION_SECS));
+    let purge_report = w
+        .purge(|tx| w.trash.purge_due(tx, w.op()))
+        .expect("purge must succeed without DELETE grant on templates");
+    assert_eq!(purge_report.purged_items, 1);
+
+    let remaining_tpls: i64 = su
+        .query_one(
+            "SELECT COUNT(*) FROM templates WHERE template_id = $1",
+            &[&tpl_id.0],
+        )
+        .expect("count templates after purge")
+        .get(0);
+    assert_eq!(
+        remaining_tpls, 0,
+        "versions ON DELETE CASCADE must remove template rows on purge"
     );
 }

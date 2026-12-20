@@ -159,9 +159,11 @@
   "driveSearchPlaceholder": "ابحث في ملفاتك المتاحة بالعربية أو الإنجليزية...",
   "driveSearchLabel": "البحث في ملفات مكتب",
   "driveSearchNoResults": "لا توجد نتائج مطابقة",
+  "driveSearchDidYouMean": "هل تقصد «{query}»؟",
   "galleryTitle": "معرض القوالب",
   "galleryAllCategories": "كل التصنيفات",
   "galleryUseTemplate": "استخدام القالب",
   "galleryPreview": "معاينة",
-  "galleryEmpty": "لا توجد قوالب متاحة في هذا التصنيف"
+  "galleryEmpty": "لا توجد قوالب متاحة في هذا التصنيف",
+  "galleryDidYouMean": "هل تقصد قالب «{query}»؟"
 }

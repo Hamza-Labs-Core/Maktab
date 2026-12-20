@@ -8,7 +8,7 @@ use crate::locale::{format_localized_count, isolate_bidi_text, Direction, Locale
 use maktab_protocol::drive::{ItemId, ItemKind, VersionId};
 use maktab_protocol::search::{
     ByteRange, SearchField, SearchHit, SearchLocator, SearchMatchKind, SearchSnippet,
-    TemplateCategory, TemplateEditionSummary, TemplateId, TemplateLocale,
+    SearchSuggestion, TemplateCategory, TemplateEditionSummary, TemplateId, TemplateLocale,
 };
 
 /// Convert the web shell [`Locale`] to the protocol [`TemplateLocale`].
@@ -135,7 +135,9 @@ pub fn format_template_card(summary: &TemplateEditionSummary, locale: Locale) ->
     }
 }
 
-/// One escaped snippet segment for safe DOM rendering without innerHTML injection.
+/// One plain, bidi-isolated snippet segment for safe DOM text-node rendering (never
+/// `innerHTML`). Wire HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#x27;`) are decoded
+/// once so text nodes do not double-escape them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnippetPart {
     pub text: String,
@@ -162,7 +164,8 @@ pub fn format_search_hit(hit: &SearchHit, locale: Locale) -> SearchHitView {
     let app = app_label(hit.kind, locale);
     let locator_label = format_locator(&hit.locator, locale);
     let snippet_parts = build_snippet_parts(&hit.snippet);
-    let aria_label = format!("{app} · {locator_label} · {}", hit.snippet.text);
+    let plain_snippet = decode_wire_html_entities(&hit.snippet.text);
+    let aria_label = format!("{app} · {locator_label} · {plain_snippet}");
     SearchHitView {
         item_id: hit.item_id,
         version_id: hit.version_id,
@@ -224,11 +227,15 @@ pub fn format_locator(locator: &SearchLocator, locale: Locale) -> String {
     }
 }
 
-/// Split an escaped, bidi-isolated [`SearchSnippet`] into plain/highlighted parts.
+/// Split a wire [`SearchSnippet`] into plain/highlighted segments for DOM text-node rendering.
+///
+/// Decodes the five wire HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#x27;`) in a
+/// single non-recursive pass per slice so text nodes never double-escape them while keeping
+/// Unicode FSI/PDI bidi isolation intact.
 pub fn build_snippet_parts(snippet: &SearchSnippet) -> Vec<SnippetPart> {
     if snippet.match_kind != SearchMatchKind::Literal || snippet.highlight_ranges.is_empty() {
         return vec![SnippetPart {
-            text: snippet.text.clone(),
+            text: decode_wire_html_entities(&snippet.text),
             highlighted: false,
         }];
     }
@@ -246,23 +253,94 @@ pub fn build_snippet_parts(snippet: &SearchSnippet) -> Vec<SnippetPart> {
         }
         if *start > cursor {
             parts.push(SnippetPart {
-                text: String::from(&text[cursor..*start]),
+                text: decode_wire_html_entities(&text[cursor..*start]),
                 highlighted: false,
             });
         }
         parts.push(SnippetPart {
-            text: String::from(&text[*start..*end]),
+            text: decode_wire_html_entities(&text[*start..*end]),
             highlighted: true,
         });
         cursor = *end;
     }
     if cursor < text.len() {
         parts.push(SnippetPart {
-            text: String::from(&text[cursor..]),
+            text: decode_wire_html_entities(&text[cursor..]),
             highlighted: false,
         });
     }
     parts
+}
+
+/// Decode the five HTML entities emitted by `escape_and_isolate_snippet` in a single
+/// non-recursive left-to-right pass for DOM text nodes (never `innerHTML`).
+fn decode_wire_html_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        if let Some(tail) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&quot;") {
+            out.push('"');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&#x27;") {
+            out.push('\'');
+            rest = tail;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Accessible "Did you mean ...?" suggestion banner for Drive Search or Templates Gallery.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DidYouMeanView {
+    pub prompt: String,
+    pub suggestion_query: String,
+    pub direction: Direction,
+    pub aria_label: String,
+}
+
+/// Format a Drive Search "Did you mean ...?" suggestion in Arabic or English with bidi
+/// isolation on the suggested term.
+pub fn format_search_suggestion(suggestion: &SearchSuggestion, locale: Locale) -> DidYouMeanView {
+    let strings = LocaleStrings::load(locale);
+    let isolated = isolate_bidi_text(&suggestion.text);
+    let prompt = strings
+        .drive_search_did_you_mean
+        .replace("{query}", &isolated);
+    DidYouMeanView {
+        aria_label: prompt.clone(),
+        prompt,
+        suggestion_query: suggestion.query.clone(),
+        direction: locale.dir(),
+    }
+}
+
+/// Format a Templates Gallery "Did you mean ...?" suggestion in Arabic or English with bidi
+/// isolation on the suggested term.
+pub fn format_gallery_suggestion(suggestion: &SearchSuggestion, locale: Locale) -> DidYouMeanView {
+    let strings = LocaleStrings::load(locale);
+    let isolated = isolate_bidi_text(&suggestion.text);
+    let prompt = strings.gallery_did_you_mean.replace("{query}", &isolated);
+    DidYouMeanView {
+        aria_label: prompt.clone(),
+        prompt,
+        suggestion_query: suggestion.query.clone(),
+        direction: locale.dir(),
+    }
 }
 
 /// Format localized returned-hit summary (for current page only; never implies excluded totals).

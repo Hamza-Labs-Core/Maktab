@@ -300,11 +300,34 @@ pub struct SearchHit {
     pub snippet: SearchSnippet,
 }
 
+/// "Did you mean ...?" spelling suggestion derived strictly from ACL-authorized chunks
+/// when exact/stem hits are absent or sparse. Never formats into `Debug`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SearchSuggestion {
+    /// Display suggestion term (escaped/bidi-safe plain text from an authorized chunk).
+    pub text: String,
+    /// Query string to re-run when the user accepts the suggestion.
+    pub query: String,
+}
+
+impl fmt::Debug for SearchSuggestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SearchSuggestion")
+            .field("text", &REDACTED)
+            .field("query", &REDACTED)
+            .finish()
+    }
+}
+
 /// Paginated response of `POST W/search`. Deliberately omits total or excluded counts.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
     pub next_cursor: Option<String>,
+    /// Optional "Did you mean ...?" suggestion computed solely from authorized content
+    /// when exact/stem matches are absent or sparse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<SearchSuggestion>,
 }
 
 impl fmt::Debug for SearchResponse {
@@ -312,6 +335,7 @@ impl fmt::Debug for SearchResponse {
         f.debug_struct("SearchResponse")
             .field("hit_count", &self.hits.len())
             .field("has_next_cursor", &self.next_cursor.is_some())
+            .field("has_suggestion", &self.suggestion.is_some())
             .finish()
     }
 }
@@ -629,6 +653,87 @@ mod normalize {
         }
     }
 
+    /// Lightly normalize text for `pg_catalog.arabic` Snowball stemming:
+    /// - Groups combining marks with their base character and applies NFC
+    /// - Strips tatweel (`U+0640`) and harakat/tashkeel (`U+064B..=U+065F`, `U+0670`, `U+06D6..=U+06ED`)
+    /// - Maps Arabic-Indic (`٠..٩`) and Persian (`۰..۹`) digits -> ASCII (`0..9`)
+    /// - Case-folds Latin letters
+    /// - Preserves `ة` (`U+0629`), `ى` (`U+0649`) and hamza forms so `pg_catalog.arabic`
+    ///   stems words like `المدرسة`/`مدرستنا`, `الإدارة`/`إدارة` and `بالشركة`/`شركة` accurately.
+    pub fn normalize_arabic_light(input: &str) -> String {
+        let mut normalized = String::with_capacity(input.len());
+        let chars: Vec<(usize, char)> = input.char_indices().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let (byte_idx, ch) = chars[i];
+            let mut group_end = byte_idx + ch.len_utf8();
+            let mut next = i + 1;
+            while next < chars.len() && is_combining_mark(chars[next].1) {
+                let (nb, nc) = chars[next];
+                group_end = nb + nc.len_utf8();
+                next += 1;
+            }
+            let cluster = &input[byte_idx..group_end];
+            for nfc_ch in cluster.nfc() {
+                if is_ignored_arabic_mark(nfc_ch) {
+                    continue;
+                }
+                let mapped = map_digits_only(nfc_ch);
+                for folded in mapped.case_fold() {
+                    normalized.push(folded);
+                }
+            }
+            i = next;
+        }
+        normalized
+    }
+
+    fn map_digits_only(ch: char) -> char {
+        match ch {
+            '\u{0660}'..='\u{0669}' => char::from(b'0' + (ch as u32 - 0x0660) as u8),
+            '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (ch as u32 - 0x06F0) as u8),
+            other => other,
+        }
+    }
+
+    /// Lightly normalize and trim a search query for `pg_catalog.arabic` stemming.
+    /// Returns `None` if blank after normalization.
+    pub fn fold_query_arabic_light(raw: &str) -> Option<String> {
+        let light = normalize_arabic_light(raw);
+        let collapsed: Vec<&str> = light.split_whitespace().collect();
+        if collapsed.is_empty() {
+            None
+        } else {
+            Some(collapsed.join(" "))
+        }
+    }
+
+    /// Minimum Unicode scalar length before fuzzy trigram matching applies.
+    pub const MIN_FUZZY_QUERY_CHARS: usize = 4;
+
+    /// Return whether a folded query is eligible for trigram fuzzy matching.
+    ///
+    /// Fuzzy matching is suppressed when:
+    /// - Any whitespace token consists solely of ASCII digits (e.g. years like `"2024"`
+    ///   must never fuzzy-match `"2023"`), OR
+    /// - The query (or any token in it) is shorter than [`MIN_FUZZY_QUERY_CHARS`] (4 chars),
+    ///   so short prefixes like `"con"` do not flood unrelated words like `"contract"`.
+    pub fn is_fuzzy_eligible(folded_query: &str) -> bool {
+        let tokens: Vec<&str> = folded_query.split_whitespace().collect();
+        if tokens.is_empty() || folded_query.chars().count() < MIN_FUZZY_QUERY_CHARS {
+            return false;
+        }
+        for tok in &tokens {
+            if tok.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            if tok.chars().count() < MIN_FUZZY_QUERY_CHARS {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Normalize and trim a search query. Returns `None` if blank after folding.
     pub fn fold_query(raw: &str) -> Option<String> {
         let (folded, _) = normalize_for_search(raw);
@@ -734,7 +839,8 @@ mod normalize {
 
 #[cfg(feature = "std")]
 pub use normalize::{
-    find_literal_byte_ranges, fold_query, normalize_for_search, split_mixed_script_query,
+    find_literal_byte_ranges, fold_query, fold_query_arabic_light, is_fuzzy_eligible,
+    normalize_arabic_light, normalize_for_search, split_mixed_script_query, MIN_FUZZY_QUERY_CHARS,
 };
 
 #[cfg(all(test, feature = "std"))]
@@ -834,5 +940,38 @@ mod tests {
             over_limit.validate_bounds(),
             Err(DriveErrorCode::InvalidInput)
         );
+    }
+
+    #[test]
+    fn light_arabic_normalization_preserves_taa_marbuta_and_alef_maqsura() {
+        assert_eq!(normalize_arabic_light("الْمَدْرَسَـة ١٢"), "المدرسة 12");
+        assert_eq!(normalize_arabic_light("إِدَارَة مُستَشْفَى"), "إدارة مستشفى");
+        assert_eq!(
+            fold_query_arabic_light("  الشَّرِكَةُ  ۲۰۲۶ "),
+            Some(String::from("الشركة 2026"))
+        );
+    }
+
+    #[test]
+    fn fuzzy_eligibility_excludes_digits_and_short_tokens() {
+        assert!(!is_fuzzy_eligible("2024"));
+        assert!(!is_fuzzy_eligible("report 2024"));
+        assert!(!is_fuzzy_eligible("con"));
+        assert!(!is_fuzzy_eligible("abc"));
+        assert!(!is_fuzzy_eligible("a management"));
+        assert!(is_fuzzy_eligible("mangment"));
+        assert!(is_fuzzy_eligible("contarct"));
+        assert!(is_fuzzy_eligible("الاداره"));
+        assert!(is_fuzzy_eligible("project mangment"));
+    }
+
+    #[test]
+    fn search_suggestion_redacts_debug_output() {
+        let s = SearchSuggestion {
+            text: String::from("secret-term"),
+            query: String::from("secret-term"),
+        };
+        let dbg = format!("{s:?}");
+        assert!(!dbg.contains("secret-term"));
     }
 }

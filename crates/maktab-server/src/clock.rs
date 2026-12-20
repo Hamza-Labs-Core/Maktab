@@ -5,6 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> UnixTime;
+
+    /// Milliseconds since the Unix epoch, for durations and audit timestamps.
+    fn now_ms(&self) -> u64 {
+        self.now().secs().saturating_mul(1000)
+    }
 }
 
 /// Atomic test clock that only moves when told to.
@@ -45,5 +50,12 @@ impl Clock for SystemClock {
                 .map(|elapsed| elapsed.as_secs())
                 .unwrap_or_default(),
         )
+    }
+
+    fn now_ms(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or_default()
     }
 }

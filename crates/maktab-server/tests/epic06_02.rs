@@ -106,7 +106,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         assert_eq!(ids.iter().filter(|listed| **listed == id).count(), 1);
     }
     // The audit regions migration widens a table of 0301_drive_blob_grants, so it runs
-    // after it, and 0610_search_templates follows it.
+    // after it; only storage and search/templates migrations, appended later, follow it.
     let blob = ids
         .iter()
         .position(|id| *id == "0301_drive_blob_grants")
@@ -116,6 +116,9 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         .position(|id| *id == "0604_share_audit_regions")
         .expect("0604_share_audit_regions is listed");
     assert!(blob < regions);
+    assert!(ids[regions + 1..]
+        .iter()
+        .all(|id| id.starts_with("0605_") || id.starts_with("0606_") || id.starts_with("0610_")));
     assert_eq!(
         ids,
         [
@@ -127,6 +130,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0301_drive_blob_grants",
             "0802_sign_report",
             "0604_share_audit_regions",
+            "0605_storage",
             "0610_search_templates",
         ]
     );
@@ -2288,8 +2292,9 @@ fn a_link_never_reaches_private_vault_content() {
         superuser
             .execute(
                 "INSERT INTO drive_items \
-                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, vault) \
-                 VALUES ($1, $2, $3, $4, 'folder', 'vault', $5, true)",
+                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, \
+                     encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 'folder', 'vault', $5, 'vault')",
                 &[
                     &w.sc.tenant_id.0,
                     &w.sc.workspace_id.0,

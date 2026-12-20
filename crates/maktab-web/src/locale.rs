@@ -312,11 +312,13 @@ pub struct LocaleStrings {
     pub drive_search_placeholder: String,
     pub drive_search_label: String,
     pub drive_search_no_results: String,
+    pub drive_search_did_you_mean: String,
     pub gallery_title: String,
     pub gallery_all_categories: String,
     pub gallery_use_template: String,
     pub gallery_preview: String,
     pub gallery_empty: String,
+    pub gallery_did_you_mean: String,
 }
 
 impl LocaleStrings {

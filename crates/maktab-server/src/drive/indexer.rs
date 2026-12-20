@@ -7,6 +7,7 @@
 //! prior rows atomically, and discards stale attempts.
 
 use crate::clock::Clock;
+use crate::drive::blobs::DriveBlobService;
 use crate::drive::{DriveDbRole, DriveError, DriveTxBackend, OutboxInsert, ScopedTx};
 use core::fmt;
 use maktab_crypto::blob::WorkspaceBlobKeys;
@@ -16,8 +17,8 @@ use maktab_protocol::drive::{
     DriveErrorCode, DriveScope, EventId, ItemId, ItemKind, Revision, VersionId,
 };
 use maktab_protocol::search::{
-    normalize_for_search, SearchElapsedBucket, SearchField, SearchLocator, SearchTelemetryOutcome,
-    MAX_SEARCH_CHUNK_BYTES, NORMALIZER_REV,
+    normalize_arabic_light, normalize_for_search, SearchElapsedBucket, SearchField, SearchLocator,
+    SearchTelemetryOutcome, MAX_SEARCH_CHUNK_BYTES, NORMALIZER_REV,
 };
 use maktab_protocol::OperationId;
 use serde::{Deserialize, Serialize};
@@ -146,13 +147,16 @@ impl Default for Limits {
     }
 }
 
-/// One extracted, pre-folded chunk ready for `search_chunks`.
+/// One extracted, pre-normalized chunk ready for `search_chunks`.
 #[derive(Clone, Eq, PartialEq)]
 pub struct Chunk {
     pub part: i32,
     pub field: SearchField,
     pub locator: SearchLocator,
     pub original_text: String,
+    /// Lightly normalized text preserving `ة` and `ى` for `pg_catalog.arabic` Snowball stemming.
+    pub ar_light: String,
+    /// Fully folded text for `pg_catalog.english`, `pg_trgm` fuzzy matching and literal matching.
     pub folded: String,
 }
 
@@ -176,6 +180,7 @@ pub struct SearchChunkRow {
     pub field: SearchField,
     pub locator_json: String,
     pub original_text: String,
+    pub ar_light: String,
     pub folded: String,
     pub normalizer_rev: i32,
     pub source_revision: Revision,
@@ -253,12 +258,14 @@ impl DefaultSearchAdapter {
 
         let mut chunks = Vec::new();
         let title_text = truncate_utf8(&source.title, max_chunk_bytes);
+        let title_ar_light = normalize_arabic_light(title_text);
         let (title_folded, _) = self.fold(title_text);
         chunks.push(Chunk {
             part: 0,
             field: SearchField::Title,
             locator: SearchLocator::Title,
             original_text: String::from(title_text),
+            ar_light: title_ar_light,
             folded: title_folded,
         });
 
@@ -294,12 +301,14 @@ impl DefaultSearchAdapter {
                     truncated = true;
                     break;
                 }
+                let ar_light = normalize_arabic_light(slice);
                 let (folded, _) = self.fold(slice);
                 chunks.push(Chunk {
                     part: next_part,
                     field: SearchField::Body,
                     locator: block.locator.clone(),
                     original_text: String::from(slice),
+                    ar_light,
                     folded,
                 });
                 total_body_bytes = total_body_bytes.saturating_add(slice.len());
@@ -420,6 +429,16 @@ impl IndexerService {
         self.normalizer_rev
     }
 
+    /// Read an item's live `content_revision` (bumped only on title/head changes).
+    pub fn content_revision(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        item_id: ItemId,
+    ) -> Result<Revision, DriveError> {
+        let scope = tx.scope();
+        tx.backend().get_item_content_revision(scope, item_id)
+    }
+
     /// Lock the workspace and item, compare live `head_id`, `revision`, Vault and Trash
     /// eligibility, replace prior `search_chunks` atomically, and discard stale attempts.
     pub fn publish(
@@ -469,8 +488,13 @@ impl IndexerService {
             });
         }
 
-        // 3. Compare live head_id and source_revision; discard stale attempts.
-        if item.head_id != Some(source.version_id) || item.revision != source.source_revision {
+        // 3. Compare live head_id and content_revision; discard stale attempts.
+        //    Non-content updates (move, boundary, owner transfer, trash/restore) do not bump
+        //    `content_revision`, so chunks stay valid without churn.
+        let live_content_rev = tx
+            .backend()
+            .get_item_content_revision(scope, item.item_id)?;
+        if item.head_id != Some(source.version_id) || live_content_rev != source.source_revision {
             self.emit_publish(started, SearchTelemetryOutcome::StaleDiscarded);
             return Ok(IndexPublishReport {
                 outcome: SearchTelemetryOutcome::StaleDiscarded,
@@ -480,21 +504,36 @@ impl IndexerService {
             });
         }
 
-        // 4. Extract visible chunks in logical order using the sandboxed adapter.
+        // 4. Filter to visible blocks BEFORE invoking any adapter (default or custom) so
+        //    custom adapters can never see or index hidden, redacted, comment, secret or
+        //    formula-source blocks.
+        let visible_blocks: Vec<ExtractableBlock> = source
+            .projection
+            .blocks
+            .iter()
+            .filter(|b| b.visibility == BlockVisibility::Visible)
+            .cloned()
+            .collect();
         let effective_source = FrozenVersion {
             title: item.name.clone(),
+            projection: ProjectionDocument {
+                schema_version: source.projection.schema_version,
+                kind: source.projection.kind,
+                blocks: visible_blocks,
+            },
             ..source.clone()
         };
+        let max_chunk_bytes = self.limits.max_chunk_bytes.min(MAX_SEARCH_CHUNK_BYTES);
         let (chunks, truncated) = {
             let default = DefaultSearchAdapter;
             let extracted = default
                 .extract_with_status(&effective_source, self.limits)
                 .map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
-            // Allow custom adapters to supply chunks while preserving title/truncation invariants.
             let adapter_chunks = self
                 .adapter
                 .chunks(&effective_source, self.limits)
                 .map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+            validate_adapter_chunks(&adapter_chunks, self.limits, max_chunk_bytes)?;
             (adapter_chunks, extracted.truncated)
         };
 
@@ -502,6 +541,10 @@ impl IndexerService {
         for chunk in chunks {
             let locator_json = serde_json::to_string(&chunk.locator)
                 .map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+            // Recompute normalized text defensively so custom adapters cannot inject
+            // unnormalized or divergent searchable terms.
+            let ar_light = normalize_arabic_light(&chunk.original_text);
+            let (folded, _) = normalize_for_search(&chunk.original_text);
             rows.push(SearchChunkRow {
                 item_id: item.item_id,
                 version_id: source.version_id,
@@ -509,9 +552,10 @@ impl IndexerService {
                 field: chunk.field,
                 locator_json,
                 original_text: chunk.original_text,
-                folded: chunk.folded,
+                ar_light,
+                folded,
                 normalizer_rev: self.normalizer_rev,
-                source_revision: item.revision,
+                source_revision: live_content_rev,
             });
         }
 
@@ -625,4 +669,275 @@ pub(crate) fn enqueue_index_event_in(
             due_at: now,
         },
     )
+}
+
+fn validate_adapter_chunks(
+    chunks: &[Chunk],
+    limits: Limits,
+    max_chunk_bytes: usize,
+) -> Result<(), DriveError> {
+    if chunks.is_empty() {
+        return Err(DriveError::new(DriveErrorCode::InvalidInput));
+    }
+    let mut total_body_bytes = 0usize;
+    let mut body_count = 0usize;
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let expected_part =
+            i32::try_from(idx).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        if chunk.part != expected_part || chunk.original_text.len() > max_chunk_bytes {
+            return Err(DriveError::new(DriveErrorCode::InvalidInput));
+        }
+        if idx == 0 {
+            if chunk.field != SearchField::Title || chunk.locator != SearchLocator::Title {
+                return Err(DriveError::new(DriveErrorCode::InvalidInput));
+            }
+        } else {
+            if chunk.field != SearchField::Body {
+                return Err(DriveError::new(DriveErrorCode::InvalidInput));
+            }
+            body_count += 1;
+            total_body_bytes = total_body_bytes.saturating_add(chunk.original_text.len());
+            if body_count > limits.max_body_chunks || total_body_bytes > limits.max_total_bytes {
+                return Err(DriveError::new(DriveErrorCode::InvalidInput));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One leased row from `outbox` handed to [`IndexWorker`].
+#[derive(Clone)]
+pub struct OutboxLeaseRow {
+    pub event_id: EventId,
+    pub topic: String,
+    pub payload_cipher: Vec<u8>,
+    pub attempts: i32,
+}
+
+impl fmt::Debug for OutboxLeaseRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutboxLeaseRow")
+            .field("event_id", &self.event_id)
+            .field("topic", &self.topic)
+            .field("attempts", &self.attempts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Retry, lease and dead-letter settings for [`IndexWorker`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexWorkerConfig {
+    /// Maximum events leased per batch.
+    pub batch_size: u32,
+    /// Duration of one worker lease in seconds.
+    pub lease_secs: u64,
+    /// Initial retry backoff in seconds (doubled on each failure up to `max_backoff_secs`).
+    pub base_backoff_secs: u64,
+    /// Upper bound on exponential retry backoff in seconds.
+    pub max_backoff_secs: u64,
+    /// Attempts before an event is marked dead-lettered (`dead_at = now`).
+    pub max_attempts: i32,
+}
+
+impl Default for IndexWorkerConfig {
+    fn default() -> Self {
+        Self {
+            batch_size: 32,
+            lease_secs: 30,
+            base_backoff_secs: 5,
+            max_backoff_secs: 300,
+            max_attempts: 5,
+        }
+    }
+}
+
+impl IndexWorkerConfig {
+    /// Compute bounded exponential backoff in seconds for `attempt` (1-indexed).
+    pub fn backoff_secs(self, attempt: i32) -> u64 {
+        let shift = u32::try_from(attempt.saturating_sub(1))
+            .unwrap_or(0)
+            .min(20);
+        let mult = 1u64.checked_shl(shift).unwrap_or(u64::MAX);
+        self.base_backoff_secs
+            .saturating_mul(mult)
+            .min(self.max_backoff_secs.max(1))
+    }
+}
+
+/// Outcome counters from one [`IndexWorker::process_batch`] pass.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IndexWorkerReport {
+    pub leased: usize,
+    pub published: usize,
+    pub discarded: usize,
+    pub retried: usize,
+    pub dead_lettered: usize,
+}
+
+#[derive(Deserialize)]
+struct IndexEventPayload {
+    item_id: Uuid,
+    version_id: Uuid,
+    #[serde(default)]
+    vault: bool,
+}
+
+/// Regional outbox consumer for `drive.index.version` that decrypts queued events, loads
+/// the committed Standard projection blob, calls [`IndexerService::publish`], and applies
+/// exponential backoff retries and dead-lettering on repeated failures.
+pub struct IndexWorker {
+    indexer: Arc<IndexerService>,
+    blobs: Arc<DriveBlobService>,
+    clock: Arc<dyn Clock>,
+    rng: Arc<dyn SecureRandom>,
+    keys: WorkspaceBlobKeys,
+    config: IndexWorkerConfig,
+}
+
+impl IndexWorker {
+    pub fn new(
+        indexer: Arc<IndexerService>,
+        blobs: Arc<DriveBlobService>,
+        clock: Arc<dyn Clock>,
+        rng: Arc<dyn SecureRandom>,
+        keys: WorkspaceBlobKeys,
+    ) -> Self {
+        Self {
+            indexer,
+            blobs,
+            clock,
+            rng,
+            keys,
+            config: IndexWorkerConfig::default(),
+        }
+    }
+
+    pub fn with_config(mut self, config: IndexWorkerConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Lease up to `config.batch_size` due `drive.index.version` events and process them.
+    pub fn process_batch(&self, tx: &mut ScopedTx<'_>) -> Result<IndexWorkerReport, DriveError> {
+        if tx.role() != DriveDbRole::App {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+        let scope = tx.scope();
+        let now = self.clock.now();
+        let lease_id = Uuid::from_bytes(
+            maktab_crypto::random_array::<16>(self.rng.as_ref())
+                .map_err(|_| DriveErrorCode::Unavailable)?,
+        );
+        let lease_until = now.plus(self.config.lease_secs.max(1));
+        let leased = tx.backend().lease_outbox_events(
+            scope,
+            TOPIC_INDEX_VERSION,
+            lease_id,
+            now,
+            lease_until,
+            self.config.batch_size.max(1),
+        )?;
+
+        let mut report = IndexWorkerReport {
+            leased: leased.len(),
+            ..IndexWorkerReport::default()
+        };
+
+        for event in leased {
+            match self.handle_event(tx, &event) {
+                Ok(EventOutcome::Published) => {
+                    tx.backend()
+                        .complete_outbox_event(scope, event.event_id, lease_id, now)?;
+                    report.published += 1;
+                }
+                Ok(EventOutcome::Discarded) => {
+                    tx.backend()
+                        .complete_outbox_event(scope, event.event_id, lease_id, now)?;
+                    report.discarded += 1;
+                }
+                Err(_) => {
+                    if event.attempts >= self.config.max_attempts.max(1) {
+                        tx.backend().dead_letter_outbox_event(
+                            scope,
+                            event.event_id,
+                            lease_id,
+                            now,
+                        )?;
+                        report.dead_lettered += 1;
+                    } else {
+                        let delay = self.config.backoff_secs(event.attempts);
+                        tx.backend().retry_outbox_event(
+                            scope,
+                            event.event_id,
+                            lease_id,
+                            now.plus(delay),
+                        )?;
+                        report.retried += 1;
+                    }
+                }
+            }
+        }
+
+        Ok(report)
+    }
+
+    fn handle_event(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        event: &OutboxLeaseRow,
+    ) -> Result<EventOutcome, DriveError> {
+        let scope = tx.scope();
+        let plain = self
+            .keys
+            .open_outbox_payload(TOPIC_INDEX_VERSION, event.event_id, &event.payload_cipher)
+            .map_err(|_| DriveError::new(DriveErrorCode::Conflict))?;
+        let payload: IndexEventPayload = serde_json::from_slice(plain.expose())
+            .map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        if payload.vault {
+            return Ok(EventOutcome::Discarded);
+        }
+
+        let item_id = ItemId(payload.item_id);
+        let version_id = VersionId(payload.version_id);
+
+        let Some(item) = tx.backend().get_item(scope, item_id)? else {
+            return Ok(EventOutcome::Discarded);
+        };
+        if item.vault || item.kind.is_folder() || !tx.backend().is_item_live(scope, item.item_id)? {
+            return Ok(EventOutcome::Discarded);
+        }
+        if item.head_id != Some(version_id) {
+            return Ok(EventOutcome::Discarded);
+        }
+
+        let live_content_rev = tx
+            .backend()
+            .get_item_content_revision(scope, item.item_id)?;
+        let proj_bytes = self
+            .blobs
+            .read_projection_for_indexer(tx, item.item_id, version_id)?;
+        let projection = ProjectionDocument::from_json_bytes(proj_bytes.expose())
+            .map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let frozen = FrozenVersion {
+            item_id: item.item_id,
+            version_id,
+            source_revision: live_content_rev,
+            kind: item.kind,
+            title: item.name,
+            projection,
+        };
+        let op_id = OperationId(event.event_id.0);
+        let published = self.indexer.publish(tx, op_id, &frozen)?;
+        match published.outcome {
+            SearchTelemetryOutcome::Published | SearchTelemetryOutcome::Partial => {
+                Ok(EventOutcome::Published)
+            }
+            _ => Ok(EventOutcome::Discarded),
+        }
+    }
+}
+
+enum EventOutcome {
+    Published,
+    Discarded,
 }

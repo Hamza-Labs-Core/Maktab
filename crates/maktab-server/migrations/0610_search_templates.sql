@@ -1,8 +1,8 @@
 -- 0610_search_templates.sql - S06-03 Arabic/English ACL-filtered search chunks and
 -- bilingual Templates Gallery.
 --
--- Applied independently on each regional primary after 0604_share_audit_regions.sql.
--- Nothing here is replicated across regions.
+-- Applied independently on each regional primary after 0604_share_audit_regions.sql
+-- and 0605_storage.sql. Nothing here is replicated across regions.
 --
 -- * Must run as a superuser (never a runtime login role): it installs `pg_trgm` into
 --   `public` and verifies the regional database provides `pg_catalog.arabic`,
@@ -22,6 +22,8 @@ BEGIN;
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
 
 DO $$
+DECLARE
+    v_ctype text;
 BEGIN
     IF NOT EXISTS (
         SELECT 1
@@ -41,13 +43,46 @@ BEGIN
     END IF;
     IF NOT EXISTS (
         SELECT 1
-          FROM pg_catalog.pg_extension
-         WHERE extname = 'pg_trgm'
+          FROM pg_catalog.pg_extension e
+          JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+         WHERE e.extname = 'pg_trgm'
+           AND n.nspname = 'public'
     ) THEN
-        RAISE EXCEPTION 'regional PostgreSQL missing pg_trgm extension';
+        RAISE EXCEPTION 'regional PostgreSQL missing pg_trgm extension in public schema';
+    END IF;
+    SELECT datctype
+      INTO v_ctype
+      FROM pg_catalog.pg_database
+     WHERE datname = pg_catalog.current_database();
+    IF v_ctype IS NULL OR v_ctype IN ('C', 'POSIX') THEN
+        RAISE WARNING 'database ctype "%" does not support Arabic pg_trgm trigrams; use a UTF-8 locale (e.g. en_US.UTF-8 or C.UTF-8) for Arabic fuzzy search',
+            coalesce(v_ctype, '<null>');
     END IF;
 END
 $$;
+
+-- Track content/title revisions separately from ACL, move, boundary, owner or trash mutations
+-- so search chunks remain valid across non-content Drive updates.
+ALTER TABLE drive_items
+    ADD COLUMN content_revision bigint NOT NULL DEFAULT 1 CHECK (content_revision > 0);
+
+CREATE FUNCTION bump_drive_content_revision() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NEW.content_revision IS DISTINCT FROM OLD.content_revision THEN
+        RAISE EXCEPTION 'drive_items.content_revision is server-managed';
+    END IF;
+    IF NEW.name IS DISTINCT FROM OLD.name
+       OR NEW.head_id IS DISTINCT FROM OLD.head_id THEN
+        NEW.content_revision := OLD.content_revision + 1;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER track_drive_content_revision BEFORE UPDATE ON drive_items
+    FOR EACH ROW EXECUTE FUNCTION bump_drive_content_revision();
 
 CREATE TABLE search_chunks (
     tenant_id uuid NOT NULL,
@@ -58,10 +93,11 @@ CREATE TABLE search_chunks (
     field text NOT NULL CHECK (field IN ('title', 'body')),
     locator jsonb NOT NULL CHECK (jsonb_typeof(locator) = 'object'),
     original_text text NOT NULL CHECK (octet_length(original_text) <= 8192),
+    ar_light text NOT NULL,
     folded text NOT NULL,
     normalizer_rev integer NOT NULL CHECK (normalizer_rev > 0),
     source_revision bigint NOT NULL CHECK (source_revision > 0),
-    ar tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.arabic'::regconfig, folded)) STORED,
+    ar tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.arabic'::regconfig, ar_light)) STORED,
     en tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.english'::regconfig, folded)) STORED,
     PRIMARY KEY (tenant_id, workspace_id, item_id, version_id, part),
     FOREIGN KEY (tenant_id, workspace_id, item_id, version_id)
@@ -99,6 +135,166 @@ $$;
 
 CREATE TRIGGER check_search_chunk BEFORE INSERT OR UPDATE ON search_chunks
     FOR EACH ROW EXECUTE FUNCTION guard_search_chunk();
+
+-- Scoped, search_path-pinned SECURITY DEFINER index-lookup helpers for `search_chunks`.
+-- PostgreSQL's `ts_match_vq` (`@@`) and `pg_trgm` (`<<%`) operators are not marked
+-- `LEAKPROOF`, so RLS on `search_chunks` would otherwise prevent the planner from using
+-- the `search_ar`, `search_en` and `search_trgm` GIN indexes. Each helper validates the
+-- exact `maktab.tenant_id`, `maktab.workspace_id` and `maktab.region` scope against
+-- `workspaces.home_region` before reading any row, returns only rows in that workspace,
+-- and is executable ONLY by `maktab_drive_app` (never `PUBLIC` or `maktab_drive_locator`).
+-- All downstream `drive_items`, `item_ancestors` and `acl_entries` joins still execute
+-- directly under `maktab_drive_app` with `FORCE ROW LEVEL SECURITY`.
+CREATE FUNCTION search_chunks_match(
+    p_ar_light text,
+    p_folded text,
+    p_normalizer_rev integer,
+    p_fuzzy boolean,
+    p_mixed_ar text DEFAULT NULL,
+    p_mixed_en text DEFAULT NULL
+) RETURNS TABLE (
+    item_id uuid,
+    version_id uuid,
+    part integer,
+    field text,
+    locator_json text,
+    original_text text,
+    folded text,
+    ar tsvector,
+    en tsvector,
+    source_revision bigint,
+    is_exact_or_stem boolean
+) LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_tenant uuid := nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid;
+    v_workspace uuid := nullif(pg_catalog.current_setting('maktab.workspace_id', true), '')::uuid;
+    v_region text := pg_catalog.current_setting('maktab.region', true);
+BEGIN
+    IF v_tenant IS NULL OR v_workspace IS NULL OR v_region IS NULL OR v_region = '' THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.workspaces w
+         WHERE w.tenant_id = v_tenant
+           AND w.workspace_id = v_workspace
+           AND w.home_region = v_region
+    ) THEN
+        RETURN;
+    END IF;
+
+    IF p_mixed_ar IS NOT NULL AND p_mixed_en IS NOT NULL THEN
+        IF p_fuzzy THEN
+            RETURN QUERY
+            SELECT c.item_id, c.version_id, c.part, c.field, c.locator::text,
+                   c.original_text, c.folded, c.ar, c.en, c.source_revision,
+                   (c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
+                    OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
+                    OR (c.ar @@ plainto_tsquery('pg_catalog.arabic', p_mixed_ar)
+                        AND c.en @@ plainto_tsquery('pg_catalog.english', p_mixed_en)))
+              FROM public.search_chunks c
+             WHERE c.tenant_id = v_tenant
+               AND c.workspace_id = v_workspace
+               AND c.normalizer_rev = p_normalizer_rev
+               AND (
+                   c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
+                   OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
+                   OR (c.ar @@ plainto_tsquery('pg_catalog.arabic', p_mixed_ar)
+                       AND c.en @@ plainto_tsquery('pg_catalog.english', p_mixed_en))
+                   OR p_folded OPERATOR(public.<<%) c.folded
+               );
+        ELSE
+            RETURN QUERY
+            SELECT c.item_id, c.version_id, c.part, c.field, c.locator::text,
+                   c.original_text, c.folded, c.ar, c.en, c.source_revision,
+                   true
+              FROM public.search_chunks c
+             WHERE c.tenant_id = v_tenant
+               AND c.workspace_id = v_workspace
+               AND c.normalizer_rev = p_normalizer_rev
+               AND (
+                   c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
+                   OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
+                   OR (c.ar @@ plainto_tsquery('pg_catalog.arabic', p_mixed_ar)
+                       AND c.en @@ plainto_tsquery('pg_catalog.english', p_mixed_en))
+               );
+        END IF;
+    ELSE
+        IF p_fuzzy THEN
+            RETURN QUERY
+            SELECT c.item_id, c.version_id, c.part, c.field, c.locator::text,
+                   c.original_text, c.folded, c.ar, c.en, c.source_revision,
+                   (c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
+                    OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded))
+              FROM public.search_chunks c
+             WHERE c.tenant_id = v_tenant
+               AND c.workspace_id = v_workspace
+               AND c.normalizer_rev = p_normalizer_rev
+               AND (
+                   c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
+                   OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
+                   OR p_folded OPERATOR(public.<<%) c.folded
+               );
+        ELSE
+            RETURN QUERY
+            SELECT c.item_id, c.version_id, c.part, c.field, c.locator::text,
+                   c.original_text, c.folded, c.ar, c.en, c.source_revision,
+                   true
+              FROM public.search_chunks c
+             WHERE c.tenant_id = v_tenant
+               AND c.workspace_id = v_workspace
+               AND c.normalizer_rev = p_normalizer_rev
+               AND (
+                   c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
+                   OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
+               );
+        END IF;
+    END IF;
+END;
+$$;
+
+CREATE FUNCTION search_chunks_suggest(
+    p_folded text,
+    p_normalizer_rev integer
+) RETURNS TABLE (
+    item_id uuid,
+    version_id uuid,
+    part integer,
+    original_text text,
+    folded text,
+    source_revision bigint
+) LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_tenant uuid := nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid;
+    v_workspace uuid := nullif(pg_catalog.current_setting('maktab.workspace_id', true), '')::uuid;
+    v_region text := pg_catalog.current_setting('maktab.region', true);
+BEGIN
+    IF v_tenant IS NULL OR v_workspace IS NULL OR v_region IS NULL OR v_region = '' THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.workspaces w
+         WHERE w.tenant_id = v_tenant
+           AND w.workspace_id = v_workspace
+           AND w.home_region = v_region
+    ) THEN
+        RETURN;
+    END IF;
+
+    RETURN QUERY
+    SELECT c.item_id, c.version_id, c.part, c.original_text, c.folded, c.source_revision
+      FROM public.search_chunks c
+     WHERE c.tenant_id = v_tenant
+       AND c.workspace_id = v_workspace
+       AND c.normalizer_rev = p_normalizer_rev
+       AND p_folded OPERATOR(public.<<%) c.folded;
+END;
+$$;
 
 CREATE TABLE templates (
     tenant_id uuid NOT NULL,
@@ -203,7 +399,10 @@ ALTER POLICY drive_only ON search_chunks TO maktab_drive_app, maktab_drive_purge
 ALTER POLICY drive_only ON templates TO maktab_drive_app, maktab_drive_purge, maktab_drive_admin;
 
 REVOKE ALL ON FUNCTION
+    bump_drive_content_revision(),
     guard_search_chunk(),
+    search_chunks_match(text, text, integer, boolean, text, text),
+    search_chunks_suggest(text, integer),
     guard_template_insert(),
     guard_template_update()
 FROM PUBLIC;
@@ -211,12 +410,16 @@ FROM PUBLIC;
 REVOKE ALL ON search_chunks, templates FROM PUBLIC;
 
 -- Runtime application role: atomic chunk replacement (no UPDATE on chunks),
--- immutable template publishing and column-scoped one-way retirement (`retired_at`).
+-- GIN-indexed scoped search helpers, immutable template publishing and column-scoped
+-- one-way retirement (`retired_at`).
 GRANT SELECT, INSERT, DELETE ON search_chunks TO maktab_drive_app;
+GRANT EXECUTE ON FUNCTION search_chunks_match(text, text, integer, boolean, text, text) TO maktab_drive_app;
+GRANT EXECUTE ON FUNCTION search_chunks_suggest(text, integer) TO maktab_drive_app;
 GRANT SELECT, INSERT ON templates TO maktab_drive_app;
 GRANT UPDATE (retired_at) ON templates TO maktab_drive_app;
 
--- Purge/GC sweeper role: removes search chunks and template bindings of purged items.
-GRANT SELECT, DELETE ON search_chunks, templates TO maktab_drive_purge;
+-- Purge/GC sweeper role: removes search chunks of purged items (`templates` rows bound to
+-- purged versions are removed via the `versions` ON DELETE CASCADE foreign key).
+GRANT SELECT, DELETE ON search_chunks TO maktab_drive_purge;
 
 COMMIT;

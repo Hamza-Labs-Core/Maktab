@@ -8,12 +8,16 @@
 
 #![allow(dead_code)]
 
-use maktab_crypto::blob::{DekContext, InMemoryKmsBroker, KmsKeyBroker, WorkspaceBlobKeys};
+#[path = "drive_keys.rs"]
+mod drive_keys;
+
+use drive_keys::TestWorkspaceKeys;
+use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::share::ShareKeys;
 use maktab_crypto::{OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    BlobPurpose, DekId, DriveScope, ItemId, ItemKind, Revision, VersionId, VersionKind,
+    BlobPurpose, DriveScope, ItemId, ItemKind, Revision, VersionId, VersionKind,
 };
 use maktab_protocol::search::SearchLocator;
 use maktab_protocol::sharing::{GroupId, PutPermissionRequest, ShareRole};
@@ -25,7 +29,8 @@ use maktab_server::drive::acl::{
 };
 use maktab_server::drive::blobs::{ByteStream, DriveBlobService, UploadLease, VersionParts};
 use maktab_server::drive::indexer::{
-    BlockVisibility, ExtractableBlock, FrozenVersion, IndexerService, ProjectionDocument,
+    BlockVisibility, ExtractableBlock, FrozenVersion, IndexWorker, IndexerService,
+    ProjectionDocument,
 };
 use maktab_server::drive::pg::{
     apply_all_migrations, verify_locator_login, verify_runtime_login_role, PgDriveTx,
@@ -257,7 +262,8 @@ pub struct SearchWorld {
     pub tree: DriveTreeService,
     pub trash: DriveTrashService,
     pub perms: PermissionsService,
-    pub indexer: IndexerService,
+    pub indexer: Arc<IndexerService>,
+    pub worker: IndexWorker,
     pub search: SearchService,
     pub templates: TemplateService,
     pub root: ItemId,
@@ -314,34 +320,21 @@ impl SearchWorld {
             &root_secret,
         )
         .expect("blob keys");
-        let kek = SecretBytes::random(&OsRandom, 32).expect("regional kek");
-        let dek = SecretBytes::random(&OsRandom, 32).expect("workspace dek");
-        let kms = Arc::new(
-            InMemoryKmsBroker::new(sc.region, kek, Box::new(OsRandom)).expect("kms broker"),
-        );
-        let dek_id = DekId(Uuid::from_u128(0xDE1));
-        let wrapped_dek = kms
-            .wrap_dek(
-                &DekContext {
-                    region: sc.region,
-                    tenant_id: sc.tenant_id,
-                    workspace_id: sc.workspace_id,
-                    dek_id,
-                    key_version: 1,
-                },
-                &dek,
-            )
-            .expect("wrap dek");
+        let workspace_keys = Arc::new(TestWorkspaceKeys::new(
+            sc.region,
+            db.connect_app(),
+            db.connect_admin(),
+            clock.clone(),
+        ));
         let storage = Arc::new(InMemoryObjectStorage::new());
         let blobs = Arc::new(DriveBlobService::new(
             authority.clone(),
             Arc::new(InMemoryRetentionHolds::new()),
-            kms,
+            workspace_keys.clone(),
             storage.clone(),
             clock.clone(),
             Arc::new(OsRandom),
             blob_keys.clone(),
-            wrapped_dek,
             8 * 1024 * 1024,
         ));
         let quota = DriveQuotaService::new(
@@ -365,7 +358,18 @@ impl SearchWorld {
         );
         let outbox = ShareOutbox::new(share_keys.clone(), Arc::new(OsRandom));
         let perms = PermissionsService::new(authority.clone(), outbox);
-        let indexer = IndexerService::new(clock.clone(), Arc::new(OsRandom), blob_keys.clone());
+        let indexer = Arc::new(IndexerService::new(
+            clock.clone(),
+            Arc::new(OsRandom),
+            blob_keys.clone(),
+        ));
+        let worker = IndexWorker::new(
+            indexer.clone(),
+            blobs.clone(),
+            clock.clone(),
+            Arc::new(OsRandom),
+            blob_keys.clone(),
+        );
         let search = SearchService::new(authority.clone(), clock.clone(), blob_keys.clone());
         let templates = TemplateService::new(
             authority.clone(),
@@ -392,6 +396,7 @@ impl SearchWorld {
             trash,
             perms,
             indexer,
+            worker,
             search,
             templates,
             root,
@@ -432,6 +437,7 @@ impl SearchWorld {
             )
             .expect("register owner");
             tx.commit().expect("commit bootstrap");
+            drive_keys::install_generation(client, verified, workspace_keys.kms(), sc, 1);
         }
 
         Some(world)
@@ -444,6 +450,11 @@ impl SearchWorld {
 
     pub fn op(&self) -> OperationId {
         OperationId(self.fresh())
+    }
+
+    pub fn content_revision(&self, item_id: ItemId) -> Revision {
+        self.app(|tx| self.indexer.content_revision(tx, item_id))
+            .expect("get content_revision")
     }
 
     pub fn app<T>(
@@ -723,10 +734,11 @@ impl SearchWorld {
             .expect("finalize version");
 
         if publish_index && !vault {
+            let content_rev = self.content_revision(item_id);
             let frozen = FrozenVersion {
                 item_id,
                 version_id,
-                source_revision: commit.revision,
+                source_revision: content_rev,
                 kind,
                 title: String::from(title),
                 projection,

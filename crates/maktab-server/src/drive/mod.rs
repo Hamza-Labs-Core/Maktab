@@ -25,13 +25,18 @@ pub mod quota;
 pub mod search;
 pub mod share_blob;
 pub mod share_gateway;
+pub mod template_sanitize;
 pub mod templates;
 pub mod tiles;
 pub mod trash;
 pub mod tree;
+/// HTTP adapter of the S04-04 object and version storage API.
+pub mod version_api;
+/// S04-04 object creation and immutable-mode version storage.
+pub mod versions;
 
 use core::fmt;
-use maktab_crypto::Mac32;
+use maktab_crypto::{Mac32, SecretBytes};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     AccessBoundary, AclEpoch, BlobId, BlobPurpose, BlobState, Deadline, DekId, DocEpoch,
@@ -120,6 +125,8 @@ pub struct WorkspaceRow {
     pub quota_bytes: i64,
     pub used_bytes: i64,
     pub reserved_bytes: i64,
+    /// Organization ceiling (`workspaces.ceiling_bits`) intersected with every role.
+    pub ceiling: maktab_protocol::acl::Permissions,
 }
 
 /// Row representation of `drive_items`.
@@ -187,18 +194,79 @@ pub struct NewDriveItem {
 }
 
 /// Row representation of `blobs`.
+///
+/// `vault` mirrors `blobs.encryption_mode`, which the database ties to the mode of the
+/// item that stored the blob. A Standard blob carries its wrapped-key reference and
+/// salt; a Vault blob carries none, because the server holds no key for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlobRow {
     pub blob_id: BlobId,
     pub object_id: ObjectId,
-    pub dek_id: DekId,
-    pub key_version: i32,
-    pub salt: [u8; 32],
+    /// The item that first stored the blob.
+    pub item_id: ItemId,
+    pub vault: bool,
+    pub dek_id: Option<DekId>,
+    pub key_version: Option<i32>,
+    pub salt: Option<[u8; 32]>,
     pub purpose: BlobPurpose,
     pub object_version: i64,
     pub storage_mac: StorageMac,
     pub size_bytes: i64,
     pub state: BlobState,
+    pub schema_ver: i16,
+    /// SHA-256 of the stored bytes.
+    pub sealed_digest: [u8; 32],
+}
+
+/// Salt and complete write dimensions of one Standard envelope, recorded in
+/// `write_reservations` before any byte is encrypted. `(dek_id, salt)` is unique for
+/// ever, so a key and nonce pair is never used for two different plaintexts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NewReservation {
+    pub item_id: ItemId,
+    pub object_id: ObjectId,
+    pub object_version: i64,
+    pub purpose: BlobPurpose,
+    pub dek_id: DekId,
+    pub salt: [u8; 32],
+    pub chunk_count: i32,
+    pub total_len: i64,
+}
+
+/// The active key generation of a workspace, unwrapped for one write.
+pub struct ActiveWorkspaceKey {
+    pub dek_id: DekId,
+    /// Generation number, stored as `blobs.key_version`.
+    pub key_version: i32,
+    pub key: SecretBytes,
+}
+
+/// Workspace keys of the Standard blob path.
+///
+/// The blob service holds no key of its own. It asks for the active generation when it
+/// seals and for the generation a stored blob names (`blobs.dek_id`) when it opens, so a
+/// blob sealed before a key rotation stays readable while its generation is retiring.
+/// On PostgreSQL this is `storage::pg::PgWorkspaceKeys`: key rows come from
+/// `workspace_keys`, and plaintext keys come from the S04-04 key broker, which rechecks
+/// the row on every call and keeps a key in zeroizing memory for at most 60 seconds.
+pub trait WorkspaceKeys: Send + Sync {
+    /// The single generation new envelopes are sealed under.
+    fn active(&self, scope: DriveScope, actor: ActorId) -> Result<ActiveWorkspaceKey, DriveError>;
+    /// The generation `dek_id` of this workspace, while it may still decrypt.
+    fn for_blob(
+        &self,
+        scope: DriveScope,
+        actor: ActorId,
+        dek_id: DekId,
+    ) -> Result<SecretBytes, DriveError>;
+    /// Durably reserve `(dek_id, salt)` and the write dimensions. Called before the
+    /// envelope is sealed; reuse of a pair is a conflict.
+    fn reserve(
+        &self,
+        scope: DriveScope,
+        actor: ActorId,
+        reservation: &NewReservation,
+    ) -> Result<(), DriveError>;
 }
 
 /// Row representation of `uploads`.
@@ -452,6 +520,15 @@ pub trait DriveTxBackend:
         scope: DriveScope,
         blob_id: BlobId,
     ) -> Result<Option<BlobRow>, DriveError>;
+    /// Record a Standard write reservation inside the current transaction.
+    fn reserve_write(
+        &mut self,
+        scope: DriveScope,
+        reservation: &NewReservation,
+    ) -> Result<(), DriveError>;
+    /// Insert a ready blob. A Standard blob must name a `(dek_id, salt)` that was
+    /// reserved for exactly this envelope before it was sealed
+    /// ([`WorkspaceKeys::reserve`]); a Vault blob has no reservation.
     fn insert_blob_ready(&mut self, scope: DriveScope, blob: &BlobRow) -> Result<bool, DriveError>;
     fn insert_version_and_advance_head(
         &mut self,
