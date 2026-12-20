@@ -24,6 +24,8 @@ import {
   stagedDocument,
   stagedLauncher,
 } from "./measure-transfer.ts";
+import { auditIcons } from "./icons.ts";
+import { dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -45,6 +47,19 @@ const SCRIPT_SVG = Buffer.from(
   </svg>`,
   "utf8",
 );
+
+/** Three pages of boxes joined by bent lines: fine to draw, too many for the editing tools to list. */
+function largeDrawio(): Buffer {
+  const bends = `<Array as="points">${'<mxPoint x="5" y="9"/>'.repeat(12)}</Array>`;
+  const pages = Array.from({ length: 3 }, (_, p) => {
+    const cells = Array.from({ length: 500 }, (_, i) =>
+      `<mxCell id="n${i}" value="${i}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="${(i % 25) * 70}" y="${Math.floor(i / 25) * 50}" width="60" height="40" as="geometry"/></mxCell>`
+      + `<mxCell id="e${i}" value="" style="rounded=0;html=1;" edge="1" parent="1" source="n${i}" target="n${(i + 1) % 500}"><mxGeometry relative="1" as="geometry">${bends}</mxGeometry></mxCell>`,
+    ).join("");
+    return `<diagram id="p${p}" name="p${p}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram>`;
+  }).join("");
+  return Buffer.from(`<mxfile>${pages}</mxfile>`, "utf8");
+}
 
 async function serve(t: TestContext) {
   const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
@@ -310,8 +325,10 @@ for (const engine of [chromium, firefox, webkit]) {
       mimeType: "image/svg+xml",
       buffer: SCRIPT_SVG,
     });
-    await page.waitForTimeout(300);
+    // Refused, not only slow: the message is on screen before the script is looked for.
+    await page.locator('#enginePanel[data-engine-status="stopped"]').waitFor();
     assert.equal(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss), undefined);
+    assert.equal(await page.locator("#enginePanel script, #pdfViewport script").count(), 0);
 
     // Forced StraightRgba8 fallback path renders Rosoom cleanly.
     const rgbaCtx = await openApp(browser, origin, true);
@@ -339,5 +356,138 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assertSceneTelemetryRedacted(log);
+  });
+  test(name + " diagram handles, saved labels and icons follow PowerPoint", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+    });
+    const item = (i: number) =>
+      page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(i).locator("button");
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+    await item(0).click();
+    const box = "#rosoomSelectionOverlay";
+    await page.locator(box).waitFor();
+
+    // Every control and handle is an icon whose tooltip is its name, in both languages.
+    for (const lang of ["ar", "en"]) {
+      await setLang(page, lang);
+      const ids = (await auditIcons(page, lang)).map(i => i.id);
+      for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomSaveDrawio", "rosoomResizeHandle-nw", "rosoomRotateHandle"]) {
+        assert.ok(ids.includes(id), id + " should be an icon with a tooltip");
+      }
+      const handles = await handleNames(page, box);
+      assert.equal(handles.length, 13, "8 sizes, 1 turn and 4 connectors");
+      assert.equal(new Set(handles.map(h => h.label)).size, 13, "each handle has its own name");
+    }
+
+    const at = async () => [
+      await num(page, box, "data-node-x"), await num(page, box, "data-node-y"),
+      await num(page, box, "data-node-w"), await num(page, box, "data-node-h"),
+    ];
+    const [x, y, w, h] = await at();
+    // The left edge moves and the right edge stays.
+    await dragBy(page, "#rosoomResizeHandle-w", -40, 25);
+    await waitNum(page, box, "data-node-x", x - 40);
+    assert.deepEqual(await at(), [x - 40, y, w + 40, h]);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-x", x);
+
+    // Shift keeps the proportions from a corner.
+    await dragBy(page, "#rosoomResizeHandle", 80, 0, { keys: ["Shift"] });
+    await waitNum(page, box, "data-node-w", w + 80);
+    assert.ok(Math.abs((await num(page, box, "data-node-h")) - h * (w + 80) / w) <= 2);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-w", w);
+
+    // Alt turns the 10 px grid off.
+    await dragBy(page, "#rosoomResizeHandle", 33, 13, { keys: ["Alt"] });
+    await waitNum(page, box, "data-node-w", w + 33, 1);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-w", w);
+
+    // Shift turns in 15 degree steps.
+    await dragBy(page, "#rosoomRotateHandle", 90, 30, { keys: ["Shift"] });
+    await page.waitForFunction(() => {
+      const turn = Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-angle"));
+      return turn > 0 && turn % 15 === 0;
+    });
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-angle", 0, 0);
+
+    // A shaky click, the right button and Escape leave the shape where it was.
+    await dragBy(page, "#rosoomResizeHandle", 2, 2);
+    await dragBy(page, "#rosoomResizeHandle", 60, 60, { button: "right" });
+    await page.keyboard.press("Escape");
+    await dragBy(page, "#rosoomResizeHandle", 60, 60, { release: false });
+    await waitNum(page, box, "data-node-w", w + 60);
+    await page.keyboard.press("Escape");
+    await waitNum(page, box, "data-node-w", w, 0);
+    await page.mouse.up();
+    // A nudge after them is the only new edit, so nothing was sent in between.
+    await page.locator("#rosoomNudgeRight").click();
+    await waitNum(page, box, "data-node-x", x + 10);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-x", x);
+    assert.deepEqual(await at(), [x, y, w, h]);
+
+    // A label typed and left without pressing the check is saved, and Undo shows it gone.
+    const before = await page.locator("#rosoomLabelInput").inputValue();
+    await page.locator("#rosoomLabelInput").fill("typed and left");
+    await item(1).click();
+    await page.locator("#rosoomOutlineList").getByText("typed and left").waitFor();
+    await item(0).click();
+    assert.equal(await page.locator("#rosoomLabelInput").inputValue(), "typed and left");
+    await page.locator("#rosoomUndo:enabled").click();
+    await page.waitForFunction(
+      old => (document.querySelector("#rosoomLabelInput") as HTMLInputElement | null)?.value === old,
+      before,
+    );
+    // Typed and saved at once: the file has it.
+    await page.locator("#rosoomLabelInput").fill("in the file");
+    const [saved] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#rosoomSaveDrawio").click(),
+    ]);
+    assert.match((await readDownload(saved)).toString("utf8"), /in the file/);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a diagram too large for the editing tools opens with a clear read-only message", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    const big = largeDrawio();
+    assert.ok(big.length > 700_000);
+    await page.locator("#fileInput").setInputFiles({
+      name: "big.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: big,
+    });
+    for (const [lang, words] of [["en", /too large to edit here/], ["ar", /أكبر من أن يُحرَّر/]] as const) {
+      await setLang(page, lang);
+      await page.locator("#rosoomViewOnlyBanner").waitFor();
+      assert.match(await page.locator("#rosoomViewOnlyBanner").innerText(), words);
+    }
+    // The diagram itself is on screen, and nothing offers to edit it.
+    await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+    for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomDelete", "rosoomLabelInput"]) {
+      assert.ok(await page.locator("#" + id).isDisabled(), id + " must be off");
+    }
+    const [copy] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#rosoomSaveDrawio").click(),
+    ]);
+    assert.ok((await readDownload(copy)).length > 100_000);
+    // A document that fits does not keep the message.
+    await closeDoc(page);
+    await page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+    assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
+    assert.deepEqual(errors, []);
   });
 }

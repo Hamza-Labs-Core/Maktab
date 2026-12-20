@@ -199,6 +199,10 @@ impl Shara2e7EditorState {
         }
         self.detail_limit_exceeded = false;
         let slide_changed = self.active_detail.as_ref().map(|d| d.id) != Some(detail.id);
+        let had_shapes = self
+            .active_detail
+            .as_ref()
+            .is_some_and(|d| !d.shapes.is_empty());
         let target_is_editor_slide = self.active_slide == Some(detail.id);
         if target_is_editor_slide {
             let rev = self.rev();
@@ -207,7 +211,9 @@ impl Shara2e7EditorState {
                 .filter(|id| !slide_changed && detail.shapes.iter().any(|sh| sh.id == *id));
             let selected = match self.selected_shape {
                 Some(id) if detail.shapes.iter().any(|sh| sh.id == id) => Some(id),
-                None if !slide_changed => None,
+                // Nothing was selected on purpose. Shapes are listed only while editing, so
+                // the first list after Edit selects the first one.
+                None if !slide_changed && had_shapes => None,
                 _ => detail.shapes.first().map(|sh| sh.id),
             };
             if selected != self.selected_shape {

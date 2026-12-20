@@ -142,7 +142,10 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
             .and_then(|w| w.document())
             .and_then(|d| d.document_element());
         if let Some(root) = root.filter(|_| !is_fullscreen()) {
-            request_fullscreen(&root, move |granted| refused.set(!granted));
+            request_fullscreen(&root, move |granted| {
+                // The second click of a double-click is refused once the first one worked.
+                refused.set(!granted && !is_fullscreen());
+            });
         }
     };
     // The button leaves the slide after a while and comes back with the pointer.

@@ -28,6 +28,8 @@ import {
   stagedDocument,
   stagedLauncher,
 } from "./measure-transfer.ts";
+import { auditIcons } from "./icons.ts";
+import { dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -302,20 +304,31 @@ for (const engine of [chromium, firefox, webkit]) {
     await reopenedPopup.locator('#audienceView[data-audience-connected="true"]:not([data-audience-frames="0"])').waitFor();
     await page.locator('#presenterConsole[data-present-state="live"]').waitFor();
 
-    // P2.3: Fullscreen refusal reports `fullscreen_denied` and switches cleanly to inline audience-only view.
+    // P2.3: A full screen refusal is said in the audience window. The window, the console
+    // and the notes all stay.
+    const popupLog: string[] = [];
+    reopenedPopup.on("console", msg => popupLog.push(msg.text()));
     await reopenedPopup.evaluate(() => {
       Element.prototype.requestFullscreen = () => Promise.reject(new DOMException("denied", "NotAllowedError"));
     });
     await page.locator("#presenterFullscreenBtn").click();
-    await page.locator('#inlineAudienceView[data-fallback-reason="fullscreen_denied"]').waitFor();
+    assert.match(await page.locator("#presenterFullscreenNote").innerText(), /Click for full screen/);
+    await reopenedPopup.locator("#audienceFullscreenBtn").click();
+    await reopenedPopup.locator("#audienceFullscreenNote:not(:empty)").waitFor();
+    assert.match(await reopenedPopup.locator("#audienceFullscreenNote").innerText(), /did not allow full screen/);
     assert.ok(
-      log.some(line => line.includes('"fallback_reason":"fullscreen_denied"')),
+      popupLog.some(line => line.includes('"fallback_reason":"fullscreen_denied"')),
       "expected telemetry with fallback_reason=fullscreen_denied",
     );
-    const fsFallbackDump = await page.evaluate(
-      () => document.documentElement.innerHTML + "\n" + document.body.innerText,
-    );
-    assert.ok(!fsFallbackDump.includes(SECRET_NOTE_SENTINEL), "secret note leaked on fullscreen denial fallback!");
+    assert.equal(reopenedPopup.isClosed(), false, "a refusal must not close the audience window");
+    assert.equal(await page.locator("#inlineAudienceView").count(), 0);
+    assert.equal(await page.locator("#presenterConsole").getAttribute("data-present-state"), "live");
+    assert.ok((await page.locator("#presenterNotes").innerText()).includes(SECRET_NOTE_SENTINEL));
+    await page.locator("#presenterConsole").focus();
+    await page.keyboard.press("PageDown");
+    await page.locator(`#presenterConsole[data-present-slide="${slide3Id}"]`).waitFor();
+    await page.keyboard.press("PageUp");
+    await page.locator(`#presenterConsole[data-present-slide="${slide1Id}"]`).waitFor();
 
     // Escape exits cleanly and returns focus to #shara2e7PresentBtn.
     await page.keyboard.press("Escape");
@@ -450,6 +463,14 @@ for (const engine of [chromium, firefox, webkit]) {
       await trapCtx.page.waitForTimeout(120);
     }
     await trapCtx.page.locator('#inlineAudienceView[data-present-state="recovering"][data-present-blanked="true"]').waitFor();
+    // Black, White, the pause key and the buttons cannot bring the show back.
+    for (const key of ["b", "w", "b", "k", "PageDown"]) await trapCtx.page.keyboard.press(key);
+    for (const btn of ["Next", "Prev", "Blank", "White"]) {
+      assert.ok(await trapCtx.page.locator(`#inlineAudience${btn}Btn`).isDisabled(), btn + " must wait for Resume");
+    }
+    await trapCtx.page.locator(
+      '#inlineAudienceView[data-present-state="recovering"][data-present-blank-mode="black"]',
+    ).waitFor();
     const crashDump = await trapCtx.page.evaluate(
       () => document.documentElement.innerHTML + "\n" + document.body.innerText,
     );
@@ -461,5 +482,180 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assertPresenterTelemetryRedacted(log);
+  });
+  test(name + " the show: full screen from the audience window, keys on focused buttons, reload while paused or blank, end card", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { context, page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "notes.pptx",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      buffer: notesPptx,
+    });
+    await page.locator('#shara2e7Editor[data-deck-slides="3"]').waitFor();
+    // The audience window speaks the language of the presenter's window.
+    await page.locator('#langToggle[data-lang="ar"]').click();
+    await page.locator('html[lang="ar"]').waitFor();
+    const [popup] = await Promise.all([context.waitForEvent("page"), page.locator("#shara2e7PresentBtn").click()]);
+    const console_ = page.locator("#presenterConsole");
+    const audience = popup.locator("#audienceView");
+    await page.locator('#presenterConsole[data-present-state="live"]').waitFor();
+    await popup.locator('#audienceView:not([data-audience-frames="0"])').waitFor();
+    assert.equal(await popup.evaluate(() => document.documentElement.lang + document.documentElement.dir), "arrtl");
+    const prompt = popup.locator("#audienceFullscreenBtn");
+    assert.match(await prompt.innerText(), /انقر لملء الشاشة/);
+    await auditIcons(page, "ar");
+
+    // A click, F and a double-click ask in this window. Chromium and Firefox really go
+    // full screen without a display. WebKit may refuse a second window: then it says so.
+    const full = popup.locator('#audienceView[data-audience-fullscreen="true"]');
+    const windowed = popup.locator('#audienceView[data-audience-fullscreen="false"]');
+    const refusal = popup.locator("#audienceFullscreenNote:not(:empty)");
+    const asks = [
+      () => prompt.click(),
+      () => popup.keyboard.press("f"),
+      () => audience.dblclick({ position: { x: 60, y: 60 } }),
+    ];
+    await popup.bringToFront();
+    for (const ask of asks) {
+      await ask();
+      if (name === "webkit") {
+        await full.or(refusal).first().waitFor();
+      } else {
+        await full.waitFor();
+        assert.ok(await popup.evaluate(() => document.fullscreenElement === document.documentElement));
+        assert.ok(await prompt.isHidden(), "the prompt is gone in full screen");
+      }
+      if (await full.count()) {
+        await popup.keyboard.press("F");
+        await windowed.waitFor();
+        await prompt.waitFor();
+      }
+      assert.equal(popup.isClosed(), false);
+      assert.equal(await console_.getAttribute("data-present-state"), "live");
+      assert.equal(await page.locator("#presenterNotes").count(), 1);
+    }
+
+    // Enter and Space press the button that has the focus. They do not change the slide.
+    await page.bringToFront();
+    const first = await console_.getAttribute("data-present-slide");
+    for (const [key, state] of [["Enter", "paused"], ["Space", "live"], ["Space", "paused"]] as const) {
+      await page.locator("#presenterPauseBtn").focus();
+      await page.keyboard.press(key);
+      await page.locator(`#presenterConsole[data-present-state="${state}"]`).waitFor();
+      assert.equal(await console_.getAttribute("data-present-slide"), first);
+    }
+    await page.locator("#presenterWhiteBtn").focus();
+    await page.keyboard.press("Enter");
+    await popup.locator('#audienceView[data-audience-blank-mode="white"]').waitFor();
+
+    // Paused and white. Reloading the audience window changes neither, nor the timer.
+    const time = await page.locator("#presenterTimer").innerText();
+    await popup.reload();
+    await popup.locator('#audienceView[data-audience-connected="true"][data-audience-blank-mode="white"]').waitFor();
+    await page.waitForTimeout(1_200);
+    assert.equal(await console_.getAttribute("data-present-state"), "paused");
+    assert.equal(await console_.getAttribute("data-present-blank-mode"), "white");
+    assert.equal(await page.locator("#presenterTimer").innerText(), time);
+    await page.locator("#presenterPauseBtn").click();
+    await page.locator('#presenterConsole[data-present-state="live"][data-present-blank-mode="white"]').waitFor();
+
+    // With the focus on the console itself, Space goes on. Past the last slide comes the
+    // end card, and one more Next leaves the show.
+    await console_.focus();
+    await page.keyboard.press("Space");
+    await page.locator(`#presenterConsole:not([data-present-slide="${first}"])`).waitFor();
+    await page.keyboard.press("Space");
+    await page.locator('#presenterConsole[data-present-end-card="true"]').waitFor();
+    const closed = popup.waitForEvent("close");
+    await page.keyboard.press("Space");
+    await page.locator("#shara2e7PresentBtn:focus").waitFor();
+    await closed;
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " slides: text is saved on leaving, Undo fills the box, handles follow PowerPoint, icons in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "notes.pptx",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      buffer: notesPptx,
+    });
+    await page.locator("#shara2e7BeginEdit").click();
+    await page.locator('#shara2e7Editor[data-deck-editing="true"]').waitFor();
+    const value = (id: string, want: string) => page.waitForFunction(
+      ([el, text]) => (document.getElementById(el!) as HTMLInputElement | null)?.value === text,
+      [id, want],
+    );
+    const slide = (i: number) => page.locator("#shara2e7SlideList .slide-sorter-item").nth(i).locator(".slide-select-btn");
+    const shape = (i: number) => page.locator("#shara2e7ShapeList button").nth(i);
+    const box = "#shara2e7SelectionOverlay";
+    await page.locator(box).waitFor();
+
+    for (const lang of ["ar", "en"]) {
+      await page.evaluate(() => document.documentElement.lang) === lang
+        || await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+      await page.locator(`html[lang="${lang}"]`).waitFor();
+      await page.waitForFunction(
+        ar => /[\u0600-\u06FF]/.test(document.querySelector("#shara2e7RotateHandle")?.getAttribute("aria-label") ?? "") === ar,
+        lang === "ar",
+      );
+      const ids = (await auditIcons(page, lang)).map(i => i.id);
+      for (const id of ["shara2e7PresentBtn", "shara2e7AddSlide", "shara2e7SavePptx", "shara2e7ResizeHandle-n"]) {
+        assert.ok(ids.includes(id), id + " should be an icon with a tooltip");
+      }
+      const names = await handleNames(page, box);
+      assert.equal(names.length, 9, "8 sizes and 1 turn");
+      assert.equal(new Set(names.map(h => h.label)).size, 9);
+    }
+
+    // Text and notes typed and left for another slide are there on the way back.
+    await page.locator("#shara2e7ShapeText").fill("typed and left");
+    await page.locator("#shara2e7NotesInput").fill("said and left");
+    await slide(2).click();
+    await page.waitForFunction(() =>
+      (document.getElementById("shara2e7NotesInput") as HTMLTextAreaElement | null)?.value !== "said and left");
+    await slide(0).click();
+    await value("shara2e7ShapeText", "typed and left");
+    await value("shara2e7NotesInput", "said and left");
+
+    // The same when another shape is selected. Undo shows the older text in the box.
+    await page.locator("#shara2e7AddShape").click();
+    await shape(1).waitFor();
+    await shape(0).click();
+    await value("shara2e7ShapeText", "typed and left");
+    await page.locator("#shara2e7ShapeText").fill("second text");
+    await shape(1).click();
+    await shape(0).click();
+    await value("shara2e7ShapeText", "second text");
+    await page.locator("#shara2e7Undo:enabled").click();
+    await value("shara2e7ShapeText", "typed and left");
+
+    // The top edge moves, the bottom edge stays.
+    const at = async () => [
+      await num(page, box, "data-shape-x"), await num(page, box, "data-shape-y"),
+      await num(page, box, "data-shape-w"), await num(page, box, "data-shape-h"),
+    ];
+    const [x, y, w, h] = await at();
+    await dragBy(page, "#shara2e7ResizeHandle-n", 30, -30, { keys: ["Alt"] });
+    await page.waitForFunction(
+      old => Number(document.querySelector("#shara2e7SelectionOverlay")?.getAttribute("data-shape-h")) > old + 5, h);
+    const taller = await at();
+    assert.ok(Math.abs(taller[1]! + taller[3]! - (y! + h!)) <= 2, "the bottom edge stays");
+    assert.deepEqual([taller[0], taller[2]], [x, w]);
+    await page.locator("#shara2e7Undo:enabled").click();
+    await waitNum(page, box, "data-shape-h", h!);
+
+    // A shaky click and the right button change nothing: the next Undo takes back the
+    // text, not a move.
+    await dragBy(page, "#shara2e7ResizeHandle", 2, 1);
+    await dragBy(page, "#shara2e7ResizeHandle", 40, 40, { button: "right" });
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await at(), [x, y, w, h]);
+    assert.deepEqual(errors, []);
   });
 }

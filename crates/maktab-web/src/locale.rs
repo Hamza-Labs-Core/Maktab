@@ -144,9 +144,31 @@ pub fn format_localized_count(locale: Locale, value: usize) -> String {
 pub const AR_JSON: &str = include_str!("../locales/ar.json");
 pub const EN_JSON: &str = include_str!("../locales/en.json");
 
+/// Declares the catalog and the one list of its fields that loading, cloning and
+/// comparing walk. Derived code for each of these would handle every field on its own,
+/// which costs the launcher download several kilobytes.
+macro_rules! locale_strings {
+    ($(#[$meta:meta])* pub struct $name:ident { $(pub $field:ident: String,)* }) => {
+        $(#[$meta])*
+        pub struct $name { $(pub $field: String,)* }
+
+        impl $name {
+            const FIELDS: &'static [&'static str] = &[$(stringify!($field)),*];
+
+            fn slots(&self) -> [&String; Self::FIELDS.len()] {
+                [$(&self.$field),*]
+            }
+
+            fn slots_mut(&mut self) -> [&mut String; Self::FIELDS.len()] {
+                [$(&mut self.$field),*]
+            }
+        }
+    };
+}
+
+locale_strings! {
 /// Typed catalog of localized UI strings loaded from `locales/{ar,en}.json`.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Default, Eq)]
 pub struct LocaleStrings {
     pub brand: String,
     pub host_tag: String,
@@ -190,13 +212,9 @@ pub struct LocaleStrings {
     pub type_sign: String,
     pub cloud_title: String,
     pub cloud_sub: String,
-    #[serde(rename = "regionSA")]
     pub region_sa: String,
-    #[serde(rename = "regionEU")]
     pub region_eu: String,
-    #[serde(rename = "regionUS")]
     pub region_us: String,
-    #[serde(rename = "regionAE")]
     pub region_ae: String,
     pub coming_soon: String,
     pub shortcuts_title: String,
@@ -411,6 +429,30 @@ pub struct LocaleStrings {
     pub present_fullscreen_refused: String,
     pub audience_fullscreen: String,
 }
+}
+
+impl Clone for LocaleStrings {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        for (to, from) in copy.slots_mut().into_iter().zip(self.slots()) {
+            to.clone_from(from);
+        }
+        copy
+    }
+}
+
+impl PartialEq for LocaleStrings {
+    fn eq(&self, other: &Self) -> bool {
+        self.slots() == other.slots()
+    }
+}
+
+/// True when the JSON key `key` names the field `field`: `regionSA` is `region_sa`.
+fn names_field(key: &str, field: &str) -> bool {
+    key.bytes()
+        .map(|b| b.to_ascii_lowercase())
+        .eq(field.bytes().filter(|b| *b != b'_'))
+}
 
 impl LocaleStrings {
     /// Load the strongly-typed string catalog for the selected locale.
@@ -419,7 +461,17 @@ impl LocaleStrings {
             Locale::Ar => AR_JSON,
             Locale::En => EN_JSON,
         };
-        serde_json::from_str(raw).expect("embedded locale JSON must match LocaleStrings schema")
+        let mut catalog: BTreeMap<String, String> =
+            serde_json::from_str(raw).expect("embedded locale JSON must be text by key");
+        let mut strings = Self::default();
+        for (slot, field) in strings.slots_mut().into_iter().zip(Self::FIELDS) {
+            let key = catalog.keys().find(|key| names_field(key, field)).cloned();
+            *slot = key
+                .and_then(|key| catalog.remove(&key))
+                .unwrap_or_else(|| panic!("no text for {field} in the locale JSON"));
+        }
+        assert!(catalog.is_empty(), "the locale JSON has an unknown key");
+        strings
     }
 }
 

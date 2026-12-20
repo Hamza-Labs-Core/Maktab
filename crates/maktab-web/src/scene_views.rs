@@ -1918,9 +1918,12 @@ impl SceneSurface {
     }
 
     /// A press that may start a drag: the main button of the first pointer, while no
-    /// other pointer is dragging.
+    /// other pointer is dragging. A new press of the same pointer replaces a drag whose
+    /// release never arrived.
     fn may_start(&self, ev: &PointerEvent) -> bool {
-        ev.button() == 0 && ev.is_primary() && self.gesture().is_none()
+        ev.button() == 0
+            && ev.is_primary()
+            && self.gesture().is_none_or(|g| g.follows(ev.pointer_id()))
     }
 
     /// Press on the page: select the shape under the pointer and get ready to move it.

@@ -199,10 +199,8 @@ fn pointer_drag_resize_rotate_and_port_connect_gestures_commit_single_revision_b
     );
 
     // Rosoom state: move, resize handle, rotate handle, port-to-port connector drag, cancel, restart.
-    let mut state = RosoomEditorState {
-        snap_grid: 10.0,
-        ..Default::default()
-    };
+    let mut state = RosoomEditorState::default();
+    assert_eq!(state.snap_grid, 10.0);
     state.on_summary(sample_diagram(3, false));
 
     // Resize handle drag -> Resize SceneOp.
@@ -854,4 +852,21 @@ fn a_document_whose_tools_cannot_load_is_read_only_until_they_do() {
     more.slides[0].shape_count = 3;
     slides.on_summary(more);
     assert!(slides.has_unlisted_shapes());
+}
+
+#[test]
+fn the_first_shape_is_selected_when_editing_starts() {
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(1));
+    let mut viewing = detail(11, ["a", "b"], "n");
+    viewing.shapes.clear();
+    state.on_slide_detail(viewing);
+    assert_eq!(state.selected_shape, None);
+    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    assert_eq!(state.selected_shape, Some(1100));
+    assert_eq!(state.shape_text.text, "a");
+    // Cleared by hand, it stays cleared.
+    state.select_shape(None);
+    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    assert_eq!(state.selected_shape, None);
 }

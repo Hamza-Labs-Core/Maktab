@@ -470,6 +470,12 @@ fn resume_after_a_closed_window_goes_live_when_the_new_window_connects() {
     ctrl.audience_connected(10_000);
     assert_eq!(ctrl.state(), PresentState::Recovering);
 
+    // A fault while the new window opens needs a Resume of its own.
+    ctrl.resume_when_connected();
+    ctrl.on_worker_fault(11_000);
+    ctrl.audience_connected(12_000);
+    assert_eq!(ctrl.state(), PresentState::Recovering);
+
     // Resume pressed outside a recovery is not remembered for the next one.
     let mut live = PresenterController::default();
     live.start(&deck, None, 0).unwrap();

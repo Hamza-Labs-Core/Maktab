@@ -487,6 +487,7 @@ impl PresenterController {
             self.timer_anchor_ms = None;
             self.blank_mode = BlankMode::Black;
             self.state = PresentState::Recovering;
+            self.resume_on_connect = false;
             self.fallback_reason = SceneFallbackReason::WorkerTrap;
             self.emit_telemetry("present_recover", SceneFallbackReason::WorkerTrap, "ok");
         }
@@ -501,6 +502,7 @@ impl PresenterController {
             self.timer_anchor_ms = None;
             self.blank_mode = BlankMode::Black;
             self.state = PresentState::Recovering;
+            self.resume_on_connect = false;
             self.fallback_reason = SceneFallbackReason::PopupClosed;
             self.emit_telemetry("present_recover", SceneFallbackReason::PopupClosed, "ok");
         }

@@ -1984,9 +1984,6 @@ pub fn AppShell() -> impl IntoView {
         restore_focus();
     };
     let close_to_launcher = move || {
-        if !save_scene_text() {
-            return;
-        }
         let requested = supervisor.write_value().request_close();
         if requested.is_ok() && !supervisor.read_value().pending_close() {
             changed_document(None);
