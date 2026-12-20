@@ -282,7 +282,9 @@ CREATE TRIGGER workspaces_ceiling_moves_epoch BEFORE UPDATE OF ceiling_bits ON w
 -- new state. Runs as maktab_epoch_fence_definer because the role that moves the epoch
 -- has no right on the gateway's table. That role's only policy admits the rows of the
 -- workspace named in `maktab.epoch_fence`, which is set here for the one UPDATE and
--- cleared right after it.
+-- cleared right after it. A revoked row is left as it is: it grants nothing to fence,
+-- and its generation is the epoch from which a restore reconcile lets the ACL decide
+-- again (`blob_access_project` lifts a revocation only for a newer epoch).
 CREATE FUNCTION workspaces_epoch_fences_gateway()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -294,7 +296,8 @@ BEGIN
         NEW.tenant_id::text || '/' || NEW.workspace_id::text, true);
     UPDATE public.drive_access_grants
        SET generation = generation + 1, updated_at = pg_catalog.clock_timestamp()
-     WHERE tenant_id = NEW.tenant_id AND workspace_id = NEW.workspace_id;
+     WHERE tenant_id = NEW.tenant_id AND workspace_id = NEW.workspace_id
+       AND NOT revoked;
     PERFORM pg_catalog.set_config('maktab.epoch_fence', '', true);
     RETURN NULL;
 END
@@ -1048,7 +1051,7 @@ ALTER FUNCTION storage_create_object(uuid, encryption_mode, uuid, text, text, te
 -- bound to no Drive scope at all, so the policy cannot go through drive_scope(). It goes
 -- through the fence's own setting instead, which names exactly one workspace.
 ALTER FUNCTION workspaces_epoch_fences_gateway() OWNER TO maktab_epoch_fence_definer;
-GRANT SELECT (tenant_id, workspace_id, generation) ON drive_access_grants
+GRANT SELECT (tenant_id, workspace_id, generation, revoked) ON drive_access_grants
     TO maktab_epoch_fence_definer;
 GRANT UPDATE (generation, updated_at) ON drive_access_grants TO maktab_epoch_fence_definer;
 CREATE POLICY drive_access_grants_epoch_fence ON drive_access_grants
