@@ -372,7 +372,8 @@ impl KeyRotation {
         limit: usize,
     ) -> Result<usize, RotationError> {
         self.check(admin)?;
-        let workspace = self.workspace(admin)?;
+        // The workspace must exist in this region; its legal hold is the collector's concern.
+        self.workspace(admin)?;
         let old_row = self.key_row(admin, old)?;
         if old_row.status != KeyStatus::Retiring {
             return Err(RotationError::State);
@@ -417,7 +418,6 @@ impl KeyRotation {
                 (&old_key, &new_key),
                 active.dek_id,
                 &row,
-                workspace.legal_hold,
             )? {
                 swapped += 1;
             }
@@ -434,7 +434,6 @@ impl KeyRotation {
         keys: (&DataKey, &DataKey),
         new_dek: KeyId,
         row: &VersionRow,
-        legal_hold: bool,
     ) -> Result<bool, RotationError> {
         let (old_key, new_key) = keys;
         let tx = admin.tx();
@@ -511,12 +510,13 @@ impl KeyRotation {
             .store
             .swap_envelope(&tx, &scope, row.pointer.sealed_digest, pointer)
             .map_err(store_failure)?;
-        if swapped {
-            // Superseded ciphertext is kept while a legal hold applies.
-            if !legal_hold {
-                let _ = self.rt.blobs.delete(namespace, &row.pointer.blob_ref);
-            }
-        } else {
+        // The superseded ciphertext is never deleted here. The swap belongs to the
+        // caller's transaction, which can still roll back and leave the old pointer in
+        // place; deleting its bytes now would make that version unreadable. Once the swap
+        // is committed nothing references them, and the orphan collector
+        // (`collect_unreferenced`, which also honours legal holds) removes them.
+        if !swapped {
+            // Never referenced by any row: the compare-and-swap lost.
             let _ = self.rt.blobs.delete(namespace, &blob_ref);
         }
         Ok(swapped)

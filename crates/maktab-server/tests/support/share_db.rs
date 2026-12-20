@@ -558,6 +558,19 @@ impl World {
         try_tx(client, verified, self.sc, f).expect("identity projection")
     }
 
+    /// Set the organization ceiling the way the storage admin does (S04-04), which moves
+    /// the workspace ACL epoch in the same statement.
+    pub fn set_ceiling(&self, ceiling: maktab_protocol::acl::Permissions) {
+        let mut guard = self.admin.lock().unwrap_or_else(|e| e.into_inner());
+        let (client, verified) = &mut *guard;
+        let mut tx =
+            maktab_server::storage::pg::PgStorageTx::begin(client, verified, self.sc, None)
+                .expect("admin storage transaction");
+        tx.set_workspace_policy(ceiling, false)
+            .expect("organization ceiling");
+        tx.commit().expect("commit the ceiling");
+    }
+
     pub fn locate<T>(&self, f: impl FnOnce(&mut dyn ShareLocator) -> T) -> T {
         let mut guard = self.locator.lock().unwrap_or_else(|e| e.into_inner());
         let (client, verified) = &mut *guard;

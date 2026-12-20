@@ -801,6 +801,16 @@ impl DriveBlobService {
         {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
+        // The organization ceiling bounds every authorizer, not only the ACL resolver
+        // (which also caps the role by it): no READ in the ceiling, no read.
+        if !tx
+            .backend()
+            .get_workspace(scope)?
+            .ceiling
+            .contains(maktab_protocol::acl::Permissions::READ)
+        {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        }
         let Some(version) = tx.backend().get_version(scope, item_id, version_id)? else {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         };

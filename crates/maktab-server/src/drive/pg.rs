@@ -354,6 +354,11 @@ fn row_to_workspace(row: &Row) -> Result<WorkspaceRow, DriveError> {
         quota_bytes: row.get(4),
         used_bytes: row.get(5),
         reserved_bytes: row.get(6),
+        // An unknown bit pattern is a corrupt row: fail closed.
+        ceiling: u32::try_from(row.get::<_, i32>(7))
+            .ok()
+            .and_then(maktab_protocol::acl::Permissions::from_bits)
+            .ok_or_else(|| DriveError::new(DriveErrorCode::Unavailable))?,
     })
 }
 
@@ -490,7 +495,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2 \
                   FOR UPDATE",
@@ -505,7 +510,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2",
                 &[&scope.tenant_id.0, &scope.workspace_id.0],

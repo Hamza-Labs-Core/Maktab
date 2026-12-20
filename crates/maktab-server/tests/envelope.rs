@@ -399,9 +399,10 @@ fn dek_rotation_reencrypts_in_the_background_and_retires_after_retention() {
     }
     // Four writes, one crashed attempt and three re-encryptions each reserved a salt.
     assert_eq!(world.store.reservation_count(), 8);
-    // The crashed attempt left one unreferenced blob for collection.
-    assert_eq!(world.blobs.len(), 5);
-    assert_eq!(world.drive.collect_unreferenced(&admin).ok(), Some(1));
+    // The crashed attempt left one unreferenced blob, and the three superseded envelopes
+    // are left to the collector rather than deleted before their swap committed.
+    assert_eq!(world.blobs.len(), 8);
+    assert_eq!(world.drive.collect_unreferenced(&admin).ok(), Some(4));
     assert_eq!(world.blobs.len(), 4);
 
     // Retirement waits for backup retention and for legal holds.
@@ -481,6 +482,45 @@ fn held_originals_restore_byte_identical_from_a_domestic_backup() {
         InMemoryBlobStore::restore(HomeRegion::Eu, &objects).err(),
         Some(BlobError::Residency)
     );
+}
+
+#[test]
+fn a_rolled_back_envelope_swap_still_reads_the_original_ciphertext() {
+    let world = World::new(KSA);
+    let (owner, ws, old) = world.provision();
+    let object = world.create(&owner, ws, EncryptionMode::Standard, None);
+    world.write(&owner, ws, object, 0, CANARY).unwrap();
+    let admin = world.admin(&owner, ws);
+    world.rotation.rotate_dek(&admin).unwrap();
+    // The database as it stood before the pointer swap.
+    let before_swap = world.store.backup();
+    assert_eq!(
+        world.rotation.reencrypt_batch(&admin, old.dek_id, 10),
+        Ok(1)
+    );
+    assert_ne!(
+        world.version_row(&owner, ws, object, 1).pointer.dek_id,
+        Some(old.dek_id)
+    );
+
+    // The swap's transaction rolls back: the database returns to the old pointer while
+    // the object store keeps everything the rotation did to it.
+    let rolled_back = World::from_parts(
+        KSA,
+        world.clock.clone(),
+        Arc::new(InMemoryStorageStore::restore(&before_swap)),
+        world.blobs.clone(),
+        world.kms.clone(),
+        Arc::new(maktab_crypto::OsRandom),
+    );
+    assert_eq!(
+        rolled_back
+            .version_row(&owner, ws, object, 1)
+            .pointer
+            .dek_id,
+        Some(old.dek_id)
+    );
+    assert_eq!(rolled_back.read(&owner, ws, object, 1).unwrap(), CANARY);
 }
 
 #[test]

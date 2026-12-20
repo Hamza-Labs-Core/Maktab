@@ -7,6 +7,7 @@
 - **Wave** · 4A, P0, estimated 7–9 engineering days.
 - **Depends on** · S00-02 region and telemetry contracts, S04-01 authenticated actor and S04-03 binding policy for enterprise tenants. Provides typed storage boundary for S04-05 quarantine and S04-06 Vault.
 - **Scope** · TLS 1.3, Standard workspace keys, tenant authorization, authenticated storage, rotation and fail-closed mode enforcement.
+- **Status** · **Not done.** In review as PR #14. The regional KMS/HSM backends are selected by configuration name only (`kms://<region>/<provider>/<key>`; no real KMS or HSM is contacted, `LocalKms` is a refused-in-production stand-in), and the scanner, sandbox, HSM signer and WORM backends this story feeds (S04-05) are likewise names only. The story is not done until those backends are real and exercised.
 
 ## User/Security Story
 
