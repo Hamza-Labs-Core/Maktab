@@ -17,6 +17,7 @@ use maktab_crypto::share::{PasscodeProfile, ShareKeys, ShareToken};
 use maktab_crypto::{OsRandom, SecretBytes, SecretString, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{BlobPurpose, DriveScope, ItemId, ItemKind, VersionId, VersionKind};
+use maktab_protocol::drive_gateway::BlobRegion;
 use maktab_protocol::sharing::{
     ChallengeId, CreateLinkRequest, GateErrorCode, GroupId, LinkAudience, LinkId,
     PermissionsResponse, PutPermissionRequest, ShareRole,
@@ -30,6 +31,7 @@ use maktab_server::drive::acl::{
 use maktab_server::drive::blobs::{
     ByteStream, DriveBlobService, StagedBlob, UploadLease, VersionParts,
 };
+use maktab_server::drive::gateway::ObjectLockedLedgerSink;
 use maktab_server::drive::invites::{
     BasicMailboxCanonicalizer, InMemoryMailer, InviteService, VerifiedIdentity,
 };
@@ -218,6 +220,10 @@ impl TestDb {
     }
 
     /// Connection string of the application login, for a store that connects itself.
+    pub fn admin_role_url(&self) -> &str {
+        &self.admin_role_url
+    }
+
     pub fn app_url(&self) -> &str {
         &self.app_url
     }
@@ -361,6 +367,8 @@ pub struct World {
     pub clock: Arc<ManualClock>,
     pub cache: Arc<PermissionCache>,
     pub authority: Arc<AclAuthority>,
+    /// The region's object-locked revocation ledger, shared with the blob gateway.
+    pub ledger: Arc<ObjectLockedLedgerSink>,
     pub keys: ShareKeys,
     pub mailer: Arc<InMemoryMailer>,
     pub tree: DriveTreeService,
@@ -392,8 +400,12 @@ impl World {
         let sc = scope(0x7E57_0001, 0x0000_0101);
         let clock = Arc::new(ManualClock::new(now_unix()));
         let cache = Arc::new(PermissionCache::new());
-        let authority =
-            Arc::new(AclAuthority::new(clock.clone(), policy).with_cache(cache.clone()));
+        let ledger = Arc::new(ObjectLockedLedgerSink::new(BlobRegion::Eu));
+        let authority = Arc::new(
+            AclAuthority::new(clock.clone(), policy)
+                .with_cache(cache.clone())
+                .with_revocation_ledger(ledger.clone()),
+        );
         let root_secret = SecretBytes::random(&OsRandom, 32).expect("regional root");
         let keys = ShareKeys::from_regional_root(sc.region, &root_secret).expect("share keys");
         let mailer = Arc::new(InMemoryMailer::new());
@@ -427,6 +439,7 @@ impl World {
             clock,
             cache,
             authority,
+            ledger,
             keys,
             mailer,
             root,
@@ -499,8 +512,13 @@ impl World {
             },
         )
         .expect("bootstrap workspace");
-        IdentityFence::put_member(&mut tx.scoped(), owner.actor_id, member_row())
-            .expect("owner membership");
+        IdentityFence::put_member(
+            &mut tx.scoped(),
+            &self.authority,
+            owner.actor_id,
+            member_row(),
+        )
+        .expect("owner membership");
         tx.commit().expect("commit bootstrap");
     }
 
@@ -575,6 +593,16 @@ impl World {
     }
 
     /// One identity-projection transaction under `maktab_drive_admin`.
+    /// One identity-projection transaction: committed on `Ok`, rolled back on `Err`.
+    pub fn try_admin<T>(
+        &self,
+        f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>,
+    ) -> Result<T, DriveError> {
+        let mut guard = self.admin.lock().unwrap_or_else(|e| e.into_inner());
+        let (client, verified) = &mut *guard;
+        try_tx(client, verified, self.sc, f)
+    }
+
     pub fn admin<T>(&self, f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>) -> T {
         let mut guard = self.admin.lock().unwrap_or_else(|e| e.into_inner());
         let (client, verified) = &mut *guard;
@@ -589,7 +617,7 @@ impl World {
         let mut tx =
             maktab_server::storage::pg::PgStorageTx::begin(client, verified, self.sc, None)
                 .expect("admin storage transaction");
-        tx.set_workspace_policy(ceiling, false)
+        tx.set_workspace_policy(&self.authority, ceiling, false)
             .expect("organization ceiling");
         tx.commit().expect("commit the ceiling");
     }
@@ -603,13 +631,13 @@ impl World {
 
     pub fn add_member(&self, id: u128) -> Actor {
         let who = actor(id);
-        self.admin(|tx| IdentityFence::put_member(tx, who.actor_id, member_row()));
+        self.admin(|tx| IdentityFence::put_member(tx, &self.authority, who.actor_id, member_row()));
         who
     }
 
     pub fn add_guest(&self, id: u128) -> Actor {
         let who = actor(id);
-        self.admin(|tx| IdentityFence::put_member(tx, who.actor_id, guest_row()));
+        self.admin(|tx| IdentityFence::put_member(tx, &self.authority, who.actor_id, guest_row()));
         who
     }
 

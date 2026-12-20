@@ -225,7 +225,8 @@ impl<'a> PgDriveTx<'a> {
         Ok(Self { scope, role, tx })
     }
 
-    /// The underlying transaction, for the restricted functions of other modules.
+    /// The underlying transaction, for the restricted functions of other modules and the
+    /// blob gateway's own statements in the same unit of work (the restore reconcile).
     pub(crate) fn raw(&mut self) -> &mut Transaction<'a> {
         &mut self.tx
     }
@@ -302,6 +303,8 @@ pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
             "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
             "MK404" => return DriveError::new(DriveErrorCode::NotFound),
             "MK409" => return DriveError::new(DriveErrorCode::Conflict),
+            // The restore fence of 0607_restore_reconcile_fence.sql.
+            "MK503" => return DriveError::restore_pending(),
             // Upload intake guards of 0606_quarantine_audit.sql.
             "MK412" => return DriveError::new(DriveErrorCode::RevisionConflict),
             "MK422" => return DriveError::new(DriveErrorCode::InvalidInput),
@@ -359,7 +362,12 @@ fn parse_bytes32(slice: &[u8]) -> Result<[u8; 32], DriveError> {
     <[u8; 32]>::try_from(slice).map_err(|_| DriveError::new(DriveErrorCode::Unavailable))
 }
 
+/// A workspace row, refused while the workspace's restore reconcile is pending: until
+/// then its ACL may still grant what the revocation ledger took away.
 fn row_to_workspace(row: &Row) -> Result<WorkspaceRow, DriveError> {
+    if row.get::<_, bool>(8) {
+        return Err(DriveError::restore_pending());
+    }
     let tenant: Uuid = row.get(0);
     let workspace: Uuid = row.get(1);
     let region_str: String = row.get(2);
@@ -514,7 +522,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits, reconcile_pending \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2 \
                   FOR UPDATE",
@@ -529,7 +537,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits, reconcile_pending \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2",
                 &[&scope.tenant_id.0, &scope.workspace_id.0],
@@ -888,6 +896,17 @@ impl DriveTxBackend for PgDriveTx<'_> {
         item_id: ItemId,
         dest_id: ItemId,
     ) -> Result<Revision, DriveError> {
+        let revision = self.move_subtree_fenced(scope, item_id, dest_id)?;
+        self.bump_acl_epoch(scope)?;
+        Ok(revision)
+    }
+
+    fn move_subtree_fenced(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        dest_id: ItemId,
+    ) -> Result<Revision, DriveError> {
         self.tx
             .execute(
                 "DELETE FROM item_ancestors e USING item_ancestors a, item_ancestors d \
@@ -925,13 +944,6 @@ impl DriveTxBackend for PgDriveTx<'_> {
                     &item_id.0,
                     &dest_id.0,
                 ],
-            )
-            .map_err(map_pg_err)?;
-        self.tx
-            .execute(
-                "UPDATE workspaces SET acl_epoch = acl_epoch + 1 \
-                  WHERE tenant_id = $1 AND workspace_id = $2",
-                &[&scope.tenant_id.0, &scope.workspace_id.0],
             )
             .map_err(map_pg_err)?;
         Ok(Revision(rev_row.get(0)))
