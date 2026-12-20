@@ -144,6 +144,17 @@ AS $$
             'import', b32(p_blob), b32(p_blob), b32(p_blob), b32(p_blob));
 $$;
 
+-- A reserved envelope of item 41 for one blob slot (`p_code`, as in write_reservations).
+CREATE FUNCTION test_slot_reservation(p_object integer, p_salt integer, p_code smallint)
+RETURNS void
+LANGUAGE sql
+AS $$
+    INSERT INTO write_reservations (tenant_id, workspace_id, item_id, object_id, version,
+                                    purpose, dek_id, salt, chunk_count, total_len)
+    VALUES (tid(1), tid(20), tid(41), tid(p_object), 1, p_code, tid(31), b32(p_salt), 1,
+            1000);
+$$;
+
 -- A ready Standard blob of item 41 with its own reservation: `p_purpose` names the slot.
 CREATE FUNCTION test_blob(p_blob integer, p_object integer, p_salt integer, p_purpose text,
                           p_mac integer)
@@ -153,10 +164,7 @@ AS $$
 DECLARE
     v_code smallint := CASE p_purpose WHEN 'projection' THEN 5 WHEN 'tile' THEN 7 END;
 BEGIN
-    INSERT INTO write_reservations (tenant_id, workspace_id, item_id, object_id, version,
-                                    purpose, dek_id, salt, chunk_count, total_len)
-    VALUES (tid(1), tid(20), tid(41), tid(p_object), 1, v_code, tid(31), b32(p_salt), 1,
-            1000);
+    PERFORM test_slot_reservation(p_object, p_salt, v_code);
     INSERT INTO blobs (tenant_id, workspace_id, blob_id, object_id, dek_id, key_version, salt,
                        purpose, object_version, storage_mac, size_bytes, state, item_id,
                        encryption_mode, purpose_code, schema_ver, sealed_digest)
@@ -183,7 +191,9 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION s_register_tile(p_item uuid, p_original bytea, p_tile bytea)
+-- The derive task's steps, as the scanner. A tile `n` is sealed under its own reserved
+-- envelope (object tid(n), salt b32(n)) and stored under the mac b32(p_mac).
+CREATE FUNCTION s_lease_derive(p_upload uuid, p_lease uuid)
 RETURNS void
 LANGUAGE plpgsql
 AS $$
@@ -191,7 +201,35 @@ DECLARE
     v_role text := current_user;
 BEGIN
     SET LOCAL ROLE maktab_scanner;
-    PERFORM quarantine_register_tile(p_item, p_original, p_tile);
+    PERFORM quarantine_lease_derive(p_upload, p_lease);
+    EXECUTE format('SET LOCAL ROLE %I', v_role);
+END
+$$;
+
+CREATE FUNCTION s_register_tile(p_upload uuid, p_lease uuid, p_tile integer, p_mac integer)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_role text := current_user;
+BEGIN
+    SET LOCAL ROLE maktab_scanner;
+    PERFORM quarantine_register_tile(p_upload, p_lease, 1::smallint, b32(p_tile), tid(p_tile),
+                                     tid(31), 1, b32(p_tile), b32(p_mac), 512,
+                                     b32(p_mac + 100));
+    EXECUTE format('SET LOCAL ROLE %I', v_role);
+END
+$$;
+
+CREATE FUNCTION s_finish_derive(p_upload uuid, p_lease uuid)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_role text := current_user;
+BEGIN
+    SET LOCAL ROLE maktab_scanner;
+    PERFORM quarantine_finish_derive(p_upload, p_lease);
     EXECUTE format('SET LOCAL ROLE %I', v_role);
 END
 $$;
@@ -716,6 +754,21 @@ INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_reg
                                        object_version, blob_id, storage_mac, total_bytes)
 VALUES (tid(1), tid(20), tid(41), 'eu', 'v3', b32(63), b32(73), 1000);
 ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate;
+INSERT INTO drive_access_grants (tenant_id, workspace_id, doc_id, subject_id, actor_id, role)
+VALUES (tid(1), tid(20), tid(41), 'owner:withdraw', tid(11), 'owner');
+-- The restricted functions' owner locks the access rows (in the gateway's lock order)
+-- under the bound scope, and can write nothing to them.
+SET LOCAL ROLE maktab_intake_definer;
+SELECT t_assert((SELECT count(*) = 1 FROM (
+                    SELECT 1 FROM drive_access_grants
+                     WHERE tenant_id = tid(1) AND workspace_id = tid(20) AND doc_id = tid(41)
+                       FOR UPDATE) l),
+                'the definer locks the access rows of its scope');
+SELECT storage_test_expect(
+    $q$UPDATE drive_access_grants SET updated_at = now() WHERE doc_id = tid(41)$q$, '42501');
+SELECT storage_test_expect(
+    $q$UPDATE drive_access_grants SET revoked = true WHERE doc_id = tid(41)$q$, '42501');
+RESET ROLE;
 SET LOCAL ROLE maktab_drive_app;
 -- Drive reaped the upload without committing a version.
 UPDATE uploads SET state = 'expired' WHERE op_id = tid(1084);
@@ -731,6 +784,10 @@ BEGIN
     ASSERT (SELECT count(*) = 0 FROM quarantine_withdraw_orphans(10)), 'only once';
 END
 $$;
+RESET ROLE;
+SELECT t_assert((SELECT count(*) = 0 FROM drive_access_grants WHERE doc_id = tid(41)),
+                'the withdrawal, run as the request role, took the access rows with it');
+SET LOCAL ROLE maktab_drive_app;
 -- A withdrawn original admits no version.
 SELECT storage_test_expect($q$SELECT test_version(203, 3, 1084, 63)$q$, 'MK409');
 RESET ROLE;
@@ -772,7 +829,8 @@ SELECT storage_test_expect(
 --   b32(144) mac b32(145): a ready tile of item 41 whose registration names item 43;
 --   b32(146) mac b32(147): a ready tile of item 41 registered from b32(62), which no
 --                          version carries.
-SELECT test_blob(140, 140, 140, 'tile', 141);
+SELECT test_slot_reservation(140, 140, 7::smallint);
+SELECT test_slot_reservation(148, 148, 7::smallint);
 SELECT test_blob(142, 142, 142, 'projection', 143);
 SELECT test_blob(144, 144, 144, 'tile', 145);
 SELECT test_blob(146, 146, 146, 'tile', 147);
@@ -781,22 +839,113 @@ INSERT INTO versions (tenant_id, workspace_id, item_id, version_id, seq, author_
                       frontier, kind, original, snapshot, manifest, projection)
 VALUES (tid(1), tid(20), tid(41), tid(204), 3, tid(11), tid(1090), '\x00', 'import',
         b32(61), b32(61), b32(61), b32(142));
--- Only the scanner registers a tile, and only a ready `tile` blob of the item, rendered
--- from a committed original of that item.
+-- The request role never makes a tile: not as a blob of its own, not as a registration,
+-- not through the scanner's functions.
 SET LOCAL ROLE maktab_drive_app;
+SELECT storage_test_scope(tid(1), tid(11));
+SELECT test_slot_reservation(149, 149, 7::smallint);
 SELECT storage_test_expect(
-    $q$SELECT quarantine_register_tile(tid(41), b32(61), b32(140))$q$, '42501');
+    $q$INSERT INTO blobs (tenant_id, workspace_id, blob_id, object_id, dek_id, key_version, salt,
+                          purpose, object_version, storage_mac, size_bytes, state, item_id,
+                          encryption_mode, purpose_code, schema_ver, sealed_digest)
+       VALUES (tid(1), tid(20), b32(149), tid(149), tid(31), 1, b32(149), 'tile', 1, b32(150),
+               512, 'ready', tid(41), 'standard', 7, 1, b32(250))$q$, '42501');
 SELECT storage_test_expect($q$INSERT INTO drive_tile_derivatives (tenant_id, workspace_id,
                                          item_id, original, tile)
                               VALUES (tid(1), tid(20), tid(41), b32(61), b32(142))$q$,
                            '42501');
+SELECT storage_test_expect($q$SELECT quarantine_lease_derive(tid(81), tid(301))$q$, '42501');
+SELECT storage_test_expect(
+    $q$SELECT quarantine_register_tile(tid(81), tid(301), 1::smallint, b32(140), tid(140),
+                                       tid(31), 1, b32(140), b32(141), 512, b32(241))$q$,
+    '42501');
 RESET ROLE;
-SELECT storage_test_expect($q$SELECT s_register_tile(tid(41), b32(61), b32(142))$q$, 'MK409');
-SELECT storage_test_expect($q$SELECT s_register_tile(tid(41), b32(62), b32(140))$q$, 'MK409');
-SELECT storage_test_expect($q$SELECT s_register_tile(tid(43), b32(61), b32(140))$q$, 'MK409');
-SELECT s_register_tile(tid(41), b32(61), b32(140));
-SELECT s_register_tile(tid(41), b32(61), b32(140));
-SELECT t_assert((SELECT count(*) = 1 FROM drive_tile_derivatives), 'registered once');
+-- The scanner registers only while it holds the live lease of the derive task of the
+-- published upload whose original it rendered (upload 81 published b32(61)).
+SELECT storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 140, 141)$q$, 'MK409');
+SELECT s_lease_derive(tid(81), tid(301));
+SELECT storage_test_expect($q$SELECT s_lease_derive(tid(81), tid(302))$q$, 'MK409');
+SELECT storage_test_expect($q$SELECT s_register_tile(tid(81), tid(302), 140, 141)$q$, 'MK409');
+-- Upload 84 was withdrawn: its derive task can be leased but renders nothing.
+SELECT s_lease_derive(tid(84), tid(303));
+SELECT storage_test_expect($q$SELECT s_register_tile(tid(84), tid(303), 140, 141)$q$, 'MK409');
+DO $$
+BEGIN
+    -- A lapsed lease registers nothing.
+    BEGIN
+        UPDATE outbox SET lease_until = clock_timestamp() - interval '1 second'
+         WHERE topic = 'upload.derive' AND dedupe = uuid_send(tid(81));
+        PERFORM storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 140, 141)$q$,
+                                    'MK409');
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'MKT01';
+    EXCEPTION WHEN SQLSTATE 'MKT01' THEN NULL;
+    END;
+    -- Nor does a task given up as dead ...
+    BEGIN
+        UPDATE outbox SET dead_at = clock_timestamp()
+         WHERE topic = 'upload.derive' AND dedupe = uuid_send(tid(81));
+        PERFORM storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 140, 141)$q$,
+                                    'MK409');
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'MKT01';
+    EXCEPTION WHEN SQLSTATE 'MKT01' THEN NULL;
+    END;
+    -- ... nor one that is finished but still carries the lease ...
+    BEGIN
+        UPDATE outbox SET done_at = clock_timestamp()
+         WHERE topic = 'upload.derive' AND dedupe = uuid_send(tid(81));
+        PERFORM storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 140, 141)$q$,
+                                    'MK409');
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'MKT01';
+    EXCEPTION WHEN SQLSTATE 'MKT01' THEN NULL;
+    END;
+    -- ... nor a lease of the upload's scan entry instead of its derive task ...
+    BEGIN
+        UPDATE outbox SET lease_id = tid(309)
+         WHERE topic = 'upload.derive' AND dedupe = uuid_send(tid(81));
+        UPDATE outbox SET lease_id = tid(301),
+                          lease_until = clock_timestamp() + interval '1 minute',
+                          done_at = NULL, dead_at = NULL
+         WHERE topic = 'upload.scan' AND dedupe = uuid_send(tid(81));
+        PERFORM storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 140, 141)$q$,
+                                    'MK409');
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'MKT01';
+    EXCEPTION WHEN SQLSTATE 'MKT01' THEN NULL;
+    END;
+    -- ... nor an upload that is no longer published, though its original is still ready
+    -- (another version may carry it) ...
+    BEGIN
+        ALTER TABLE quarantine_uploads DISABLE TRIGGER quarantine_uploads_guard;
+        UPDATE quarantine_uploads SET state = 'withdrawn' WHERE upload_id = tid(81);
+        PERFORM storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 140, 141)$q$,
+                                    'MK409');
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'MKT01';
+    EXCEPTION WHEN SQLSTATE 'MKT01' THEN NULL;
+    END;
+    -- ... nor a lease of an original that is no longer ready.
+    BEGIN
+        UPDATE blobs SET state = 'deleting' WHERE blob_id = b32(61);
+        PERFORM storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 140, 141)$q$,
+                                    'MK409');
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'MKT01';
+    EXCEPTION WHEN SQLSTATE 'MKT01' THEN NULL;
+    END;
+END
+$$;
+SELECT s_register_tile(tid(81), tid(301), 140, 141);
+SELECT t_assert((SELECT purpose = 'tile' AND purpose_code = 7 AND state = 'ready'
+                        AND encryption_mode = 'standard' AND item_id = tid(41)
+                        AND storage_mac = b32(141)
+                   FROM blobs WHERE blob_id = b32(140))
+                AND (SELECT count(*) = 1 FROM drive_tile_derivatives
+                      WHERE tile = b32(140) AND original = b32(61) AND item_id = tid(41)),
+                'the tile blob and its registration are written together');
+-- A tile is stored once.
+SELECT storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 140, 141)$q$, '23505');
+-- Only the lease holder finishes the task, and a finished task registers nothing more.
+SELECT storage_test_expect($q$SELECT s_finish_derive(tid(81), tid(302))$q$, 'MK409');
+SELECT s_finish_derive(tid(81), tid(301));
+SELECT storage_test_expect($q$SELECT s_register_tile(tid(81), tid(301), 148, 149)$q$, 'MK409');
+SELECT storage_test_expect($q$SELECT s_finish_derive(tid(81), tid(301))$q$, 'MK409');
 -- The gate's own conditions, each with a registration the function would refuse.
 INSERT INTO drive_tile_derivatives (tenant_id, workspace_id, item_id, original, tile)
 VALUES (tid(1), tid(20), tid(43), b32(61), b32(144)),

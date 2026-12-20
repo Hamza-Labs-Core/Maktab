@@ -898,6 +898,13 @@ DECLARE
 BEGIN
     SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
       FROM public.quarantine_scope() s;
+    -- The workspace row first, as publish, withdrawal and Drive do: a rejection may
+    -- invalidate the gateway row, so it must not hold the upload row while a sharing
+    -- change holds the workspace and waits for it.
+    PERFORM 1
+       FROM workspaces w
+      WHERE w.tenant_id = v_tenant AND w.workspace_id = v_workspace
+        FOR UPDATE;
     IF p_verdict IS NULL OR p_verdict NOT IN (
         'complete', 'unsafe', 'limit_exceeded', 'incomplete', 'unavailable') THEN
         RAISE EXCEPTION 'unknown verdict' USING ERRCODE = 'MK409';
@@ -966,6 +973,11 @@ DECLARE
 BEGIN
     SELECT s.o_tenant, s.o_workspace, s.o_actor INTO v_tenant, v_workspace, v_actor
       FROM public.quarantine_scope() s;
+    -- The workspace row first (see quarantine_complete).
+    PERFORM 1
+       FROM workspaces w
+      WHERE w.tenant_id = v_tenant AND w.workspace_id = v_workspace
+        FOR UPDATE;
     SELECT u.state, u.actor_id, u.op_id, u.item_id INTO v_state, v_uploader, v_op, v_item
       FROM quarantine_uploads u
      WHERE u.tenant_id = v_tenant AND u.workspace_id = v_workspace AND u.upload_id = p_upload
@@ -1353,9 +1365,11 @@ CREATE TRIGGER uploads_commit_gate BEFORE INSERT OR UPDATE ON uploads
 -- Watermarked viewer tiles are server-rendered derivatives of a committed original. A
 -- version's projection, snapshot and manifest come from the client with the original
 -- and are never scanned on their own, so none of them is ever served as a tile. A tile
--- is a `tile`-purpose blob that the scanner/render worker registered here against the
--- original it rendered from, after that original left quarantine. Rows are never
--- changed. They go with the item or either blob.
+-- is a `tile`-purpose blob that only the scanner/render worker creates, through
+-- quarantine_register_tile, while it holds the derive task of the published upload whose
+-- original it rendered: the blob and this row are written together. The request role
+-- cannot insert a `tile` blob at all. Rows are never changed. They go with the item or
+-- either blob.
 CREATE TABLE drive_tile_derivatives (
     tenant_id    uuid NOT NULL,
     workspace_id uuid NOT NULL,
@@ -1381,11 +1395,119 @@ CREATE POLICY drive_tile_derivatives_definer ON drive_tile_derivatives
 GRANT SELECT ON drive_tile_derivatives TO maktab_drive_app;
 GRANT SELECT, INSERT ON drive_tile_derivatives TO maktab_intake_definer;
 
--- The scanner/render worker registers a tile it rendered. The original must be the
--- original of a committed version of a Standard item whose blob is ready (it left
--- quarantine). The tile must be a ready Standard `tile` blob of the same item. A tile
--- derives from one original only: registering it again for another original is refused.
-CREATE FUNCTION quarantine_register_tile(p_item uuid, p_original bytea, p_tile bytea)
+-- The derive task of a published upload (`upload.derive` in the outbox, queued by
+-- quarantine_publish) is the render work for its tiles. The scanner leases it for 15
+-- minutes (again with the same lease id, to extend; another id only once it lapsed),
+-- registers what it rendered while the lease is live, and finishes it.
+CREATE FUNCTION quarantine_lease_derive(p_upload uuid, p_lease uuid)
+RETURNS timestamptz
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_tenant uuid;
+    v_workspace uuid;
+    v_now timestamptz := pg_catalog.clock_timestamp();
+    v_until timestamptz := pg_catalog.clock_timestamp() + interval '15 minutes';
+BEGIN
+    SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
+      FROM public.quarantine_scope() s;
+    IF p_lease IS NULL THEN
+        RAISE EXCEPTION 'a lease needs an id' USING ERRCODE = 'MK409';
+    END IF;
+    UPDATE public.outbox o
+       SET lease_id = p_lease, lease_until = v_until
+     WHERE o.tenant_id = v_tenant AND o.workspace_id = v_workspace
+       AND o.topic = 'upload.derive' AND o.dedupe = pg_catalog.uuid_send(p_upload)
+       AND o.done_at IS NULL AND o.dead_at IS NULL
+       AND (o.lease_id IS NULL OR o.lease_id = p_lease OR o.lease_until <= v_now);
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'the derive task is not open or is leased by another job'
+            USING ERRCODE = 'MK409';
+    END IF;
+    RETURN v_until;
+END
+$$;
+
+-- The scanner/render worker stores a tile it rendered from a published original. It
+-- must hold the live lease of that upload's derive task. The function writes the `tile`
+-- blob itself (the envelope was reserved before it was sealed, as for every Drive blob)
+-- and records it as rendered from the upload's original, which must still be ready. The
+-- workspace row comes first, as in publish, and the stored bytes are charged.
+CREATE FUNCTION quarantine_register_tile(
+    p_upload uuid,
+    p_lease uuid,
+    p_schema_ver smallint,
+    p_tile bytea,
+    p_object_id uuid,
+    p_dek_id uuid,
+    p_key_version integer,
+    p_salt bytea,
+    p_storage_mac bytea,
+    p_size bigint,
+    p_sealed_digest bytea
+)
+RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_tenant uuid;
+    v_workspace uuid;
+    v_now timestamptz;
+    v_item uuid;
+    v_original bytea;
+BEGIN
+    SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
+      FROM public.quarantine_scope() s;
+    PERFORM 1
+       FROM public.workspaces w
+      WHERE w.tenant_id = v_tenant AND w.workspace_id = v_workspace
+        FOR UPDATE;
+    v_now := pg_catalog.clock_timestamp();
+    SELECT u.item_id, u.final_ref INTO v_item, v_original
+      FROM public.quarantine_uploads u
+     WHERE u.tenant_id = v_tenant AND u.workspace_id = v_workspace
+       AND u.upload_id = p_upload AND u.state = 'published';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'tiles are rendered only from a published upload'
+            USING ERRCODE = 'MK409';
+    END IF;
+    PERFORM 1
+       FROM public.outbox o
+      WHERE o.tenant_id = v_tenant AND o.workspace_id = v_workspace
+        AND o.topic = 'upload.derive' AND o.dedupe = pg_catalog.uuid_send(p_upload)
+        AND o.done_at IS NULL AND o.dead_at IS NULL
+        AND o.lease_id = p_lease AND o.lease_until > v_now
+        FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'the job does not hold the derive task' USING ERRCODE = 'MK409';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.blobs b
+         WHERE b.tenant_id = v_tenant AND b.workspace_id = v_workspace
+           AND b.blob_id = v_original AND b.state = 'ready'
+    ) THEN
+        RAISE EXCEPTION 'the original is no longer ready' USING ERRCODE = 'MK409';
+    END IF;
+    INSERT INTO public.blobs (tenant_id, workspace_id, blob_id, object_id, dek_id, key_version,
+                              salt, purpose, object_version, storage_mac, size_bytes, state,
+                              item_id, encryption_mode, purpose_code, schema_ver,
+                              sealed_digest)
+    VALUES (v_tenant, v_workspace, p_tile, p_object_id, p_dek_id, p_key_version, p_salt,
+            'tile', 1, p_storage_mac, p_size, 'ready', v_item, 'standard', 7, p_schema_ver,
+            p_sealed_digest);
+    INSERT INTO public.drive_tile_derivatives (tenant_id, workspace_id, item_id, original, tile)
+    VALUES (v_tenant, v_workspace, v_item, v_original, p_tile);
+    UPDATE public.workspaces
+       SET used_bytes = used_bytes + p_size
+     WHERE tenant_id = v_tenant AND workspace_id = v_workspace;
+END
+$$;
+
+-- The derive task is done: its lease ends and no further tile is registered for it.
+CREATE FUNCTION quarantine_finish_derive(p_upload uuid, p_lease uuid)
 RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
@@ -1396,42 +1518,14 @@ DECLARE
 BEGIN
     SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
       FROM public.quarantine_scope() s;
-    IF NOT EXISTS (
-        SELECT 1
-          FROM public.drive_items i
-          JOIN public.versions v
-            ON v.tenant_id = i.tenant_id AND v.workspace_id = i.workspace_id
-           AND v.item_id = i.item_id
-          JOIN public.blobs b
-            ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id
-           AND b.blob_id = v.original
-         WHERE i.tenant_id = v_tenant AND i.workspace_id = v_workspace
-           AND i.item_id = p_item AND i.encryption_mode = 'standard'
-           AND v.original = p_original AND b.state = 'ready'
-    ) THEN
-        RAISE EXCEPTION 'a tile is rendered only from a committed original that left quarantine'
-            USING ERRCODE = 'MK409';
-    END IF;
-    IF NOT EXISTS (
-        SELECT 1
-          FROM public.blobs b
-         WHERE b.tenant_id = v_tenant AND b.workspace_id = v_workspace
-           AND b.blob_id = p_tile AND b.item_id = p_item AND b.purpose = 'tile'
-           AND b.encryption_mode = 'standard' AND b.state = 'ready'
-    ) THEN
-        RAISE EXCEPTION 'a tile is a ready Standard tile blob of the same item'
-            USING ERRCODE = 'MK409';
-    END IF;
-    INSERT INTO public.drive_tile_derivatives (tenant_id, workspace_id, item_id, original, tile)
-    VALUES (v_tenant, v_workspace, p_item, p_original, p_tile)
-    ON CONFLICT (tenant_id, workspace_id, tile) DO NOTHING;
-    IF NOT EXISTS (
-        SELECT 1
-          FROM public.drive_tile_derivatives t
-         WHERE t.tenant_id = v_tenant AND t.workspace_id = v_workspace AND t.tile = p_tile
-           AND t.item_id = p_item AND t.original = p_original
-    ) THEN
-        RAISE EXCEPTION 'a tile derives from one original' USING ERRCODE = 'MK409';
+    UPDATE public.outbox o
+       SET done_at = pg_catalog.clock_timestamp(), lease_until = NULL
+     WHERE o.tenant_id = v_tenant AND o.workspace_id = v_workspace
+       AND o.topic = 'upload.derive' AND o.dedupe = pg_catalog.uuid_send(p_upload)
+       AND o.done_at IS NULL AND o.dead_at IS NULL
+       AND o.lease_id = p_lease AND o.lease_until > pg_catalog.clock_timestamp();
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'the job does not hold the derive task' USING ERRCODE = 'MK409';
     END IF;
 END
 $$;
@@ -2295,7 +2389,10 @@ REVOKE ALL ON FUNCTION
     drive_blob_servable(uuid, uuid, uuid, bytea, bytea, bytea, bytea),
     drive_blob_authorizations_gate(),
     quarantine_invalidate_gateway(uuid, uuid, uuid),
-    quarantine_register_tile(uuid, bytea, bytea),
+    quarantine_lease_derive(uuid, uuid),
+    quarantine_register_tile(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea,
+        bigint, bytea),
+    quarantine_finish_derive(uuid, uuid),
     quota_charge(text, bytea, bigint, bigint, bigint),
     quota_refund(text, bytea, bigint, bigint),
     audit_reject_change(),
@@ -2327,7 +2424,12 @@ ALTER FUNCTION
         bigint)
     OWNER TO maktab_intake_definer;
 ALTER FUNCTION quarantine_withdraw_orphans(integer) OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_register_tile(uuid, bytea, bytea) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_lease_derive(uuid, uuid) OWNER TO maktab_intake_definer;
+ALTER FUNCTION
+    quarantine_register_tile(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea,
+        bigint, bytea)
+    OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_finish_derive(uuid, uuid) OWNER TO maktab_intake_definer;
 ALTER FUNCTION quarantine_active_jobs() OWNER TO maktab_intake_definer;
 ALTER FUNCTION quota_charge(text, bytea, bigint, bigint, bigint) OWNER TO maktab_intake_definer;
 ALTER FUNCTION quota_refund(text, bytea, bigint, bigint) OWNER TO maktab_intake_definer;
@@ -2351,18 +2453,26 @@ GRANT UPDATE (used_bytes, reserved_bytes) ON workspaces TO maktab_intake_definer
 GRANT UPDATE (reserved) ON uploads TO maktab_intake_definer;
 GRANT INSERT ON blobs, outbox TO maktab_intake_definer;
 GRANT UPDATE (state) ON blobs TO maktab_intake_definer;
-GRANT UPDATE (attempts, due_at, done_at, dead_at) ON outbox TO maktab_intake_definer;
+GRANT UPDATE (attempts, due_at, done_at, dead_at, lease_id, lease_until) ON outbox
+    TO maktab_intake_definer;
+-- Only the scanner/render worker makes tiles (quarantine_register_tile): the request role
+-- never inserts a `tile` blob, whatever else its policies allow.
+CREATE POLICY blobs_no_request_tiles ON blobs AS RESTRICTIVE FOR INSERT TO maktab_drive_app
+    WITH CHECK (purpose <> 'tile');
 -- Withdrawal and rejection remove a gateway row that no longer names servable bytes.
 GRANT SELECT, DELETE ON drive_blob_authorizations TO maktab_intake_definer;
 CREATE POLICY drive_blob_auth_intake ON drive_blob_authorizations TO maktab_intake_definer
     USING (drive_scope(tenant_id, workspace_id));
 -- ... after locking its access rows, in the gateway's lock order. The lock needs an
--- UPDATE right on one column; nothing is ever updated.
+-- UPDATE right on one column and an UPDATE policy; that policy admits no new row, so
+-- nothing can ever be written.
 GRANT SELECT (tenant_id, workspace_id, doc_id, subject_id) ON drive_access_grants
     TO maktab_intake_definer;
 GRANT UPDATE (updated_at) ON drive_access_grants TO maktab_intake_definer;
-CREATE POLICY drive_access_grants_intake ON drive_access_grants TO maktab_intake_definer
-    USING (drive_scope(tenant_id, workspace_id));
+CREATE POLICY drive_access_grants_intake ON drive_access_grants FOR SELECT
+    TO maktab_intake_definer USING (drive_scope(tenant_id, workspace_id));
+CREATE POLICY drive_access_grants_intake_lock ON drive_access_grants FOR UPDATE
+    TO maktab_intake_definer USING (drive_scope(tenant_id, workspace_id)) WITH CHECK (false);
 GRANT EXECUTE ON FUNCTION
     drive_scope(uuid, uuid),
     drive_blob_servable(uuid, uuid, uuid, bytea, bytea, bytea, bytea),
@@ -2429,7 +2539,10 @@ GRANT EXECUTE ON FUNCTION
     quarantine_reject(uuid, uuid, text, text),
     quarantine_publish(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea, bytea,
         bigint),
-    quarantine_register_tile(uuid, bytea, bytea)
+    quarantine_lease_derive(uuid, uuid),
+    quarantine_register_tile(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea,
+        bigint, bytea),
+    quarantine_finish_derive(uuid, uuid)
 TO maktab_scanner;
 
 -- The purge role expires stale uploads and takes back orphaned publications.

@@ -37,7 +37,7 @@ use maktab_server::drive::share_blob::{
 };
 use maktab_server::drive::share_gateway::{LinkLocation, OpaqueSession};
 use maktab_server::http::{Method, RequestHead};
-use share_db::{try_tx, World};
+use share_db::{intake, try_tx, World};
 use std::marker::PhantomData;
 use std::sync::{Arc, Barrier, RwLock};
 use uuid::Uuid;
@@ -226,10 +226,34 @@ fn committed_blob(w: &World, item: ItemId, slot: &str) -> (BlobId, StorageMac) {
     )
 }
 
-/// A watermarked tile of `item`, rendered from `original` by the scanner/render worker:
-/// a ready Standard `tile` blob of the item (with its write reservation), registered in
-/// `drive_tile_derivatives` as derived from that original. Written as the superuser; the
-/// registration function and its checks are covered by the SQL assertions.
+/// The original of the item's first committed version.
+fn earliest_original(w: &World, item: ItemId) -> (BlobId, StorageMac) {
+    let row =
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT v.original, b.storage_mac \
+               FROM versions v \
+               JOIN blobs b \
+                 ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id \
+                AND b.blob_id = v.original \
+              WHERE v.tenant_id = $1 AND v.workspace_id = $2 AND v.item_id = $3 \
+              ORDER BY v.seq \
+              LIMIT 1",
+                &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &item.0],
+            )
+            .expect("a first version");
+    let blob: Vec<u8> = row.get(0);
+    let mac: Vec<u8> = row.get(1);
+    (
+        BlobId::from_bytes(<[u8; 32]>::try_from(blob.as_slice()).expect("blob id")),
+        StorageMac::from_bytes(<[u8; 32]>::try_from(mac.as_slice()).expect("storage mac")),
+    )
+}
+
+/// A watermarked tile of `item`, rendered from `original` by the scanner/render worker,
+/// as production stores one: the envelope is reserved first, then the scanner leases the
+/// derive task of the upload that published `original` and registers the tile through
+/// `quarantine_register_tile`, which writes the `tile` blob and its derivation together.
 fn rendered_tile(w: &World, item: ItemId, original: BlobId) -> (BlobId, StorageMac) {
     let tile: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("tile id");
     let mac: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("tile mac");
@@ -238,58 +262,61 @@ fn rendered_tile(w: &World, item: ItemId, original: BlobId) -> (BlobId, StorageM
     let object = Uuid::from_bytes(maktab_crypto::random_array(&OsRandom).expect("object id"));
     let original_id: &[u8] = original.as_bytes();
     let mut raw = w.db.connect_superuser();
-    let mut tx = raw.transaction().expect("tile transaction");
-    tx.execute(
+    let envelope = raw
+        .query_one(
+            "SELECT u.upload_id, b.dek_id, b.key_version, b.schema_ver \
+               FROM quarantine_uploads u \
+               JOIN blobs b \
+                 ON b.tenant_id = u.tenant_id AND b.workspace_id = u.workspace_id \
+                AND b.blob_id = u.final_ref \
+              WHERE u.tenant_id = $1 AND u.workspace_id = $2 AND u.item_id = $3 \
+                AND u.final_ref = $4 AND u.state = 'published'",
+            &[
+                &w.sc.tenant_id.0,
+                &w.sc.workspace_id.0,
+                &item.0,
+                &original_id,
+            ],
+        )
+        .expect("the publication of the original");
+    let upload: Uuid = envelope.get(0);
+    let dek: Uuid = envelope.get(1);
+    let key_version: i32 = envelope.get(2);
+    let schema_ver: i16 = envelope.get(3);
+    raw.execute(
         "INSERT INTO write_reservations (tenant_id, workspace_id, item_id, object_id, \
                                          version, purpose, dek_id, salt, chunk_count, \
                                          total_len) \
-         SELECT b.tenant_id, b.workspace_id, b.item_id, $4, b.object_version, 7, b.dek_id, \
-                $5, 1, 512 \
-           FROM blobs b \
-          WHERE b.tenant_id = $1 AND b.workspace_id = $2 AND b.blob_id = $3",
+         VALUES ($1, $2, $3, $4, 1, 7, $5, $6, 1, 512)",
         &[
             &w.sc.tenant_id.0,
             &w.sc.workspace_id.0,
-            &original_id,
+            &item.0,
             &object,
+            &dek,
             &salt.as_slice(),
         ],
     )
-    .expect("tile reservation");
+    .expect("tile envelope reserved");
+    let mut scanner = intake::connect_scanner_raw(&mut raw);
+    let mut tx = intake::scanner_tx(&mut scanner, w.sc, None);
+    tx.query_one("SELECT quarantine_lease_derive($1, $1)", &[&upload])
+        .expect("derive task leased");
     tx.execute(
-        "INSERT INTO blobs (tenant_id, workspace_id, blob_id, object_id, dek_id, key_version, \
-                            salt, purpose, object_version, storage_mac, size_bytes, state, \
-                            item_id, encryption_mode, purpose_code, schema_ver, \
-                            sealed_digest) \
-         SELECT b.tenant_id, b.workspace_id, $4, $5, b.dek_id, b.key_version, $6, 'tile', \
-                b.object_version, $7, 512, 'ready', b.item_id, b.encryption_mode, 7, \
-                b.schema_ver, $8 \
-           FROM blobs b \
-          WHERE b.tenant_id = $1 AND b.workspace_id = $2 AND b.blob_id = $3",
+        "SELECT quarantine_register_tile($1, $1, $2, $3, $4, $5, $6, $7, $8, 512, $9)",
         &[
-            &w.sc.tenant_id.0,
-            &w.sc.workspace_id.0,
-            &original_id,
+            &upload,
+            &schema_ver,
             &tile.as_slice(),
             &object,
+            &dek,
+            &key_version,
             &salt.as_slice(),
             &mac.as_slice(),
             &digest.as_slice(),
         ],
     )
-    .expect("tile blob");
-    tx.execute(
-        "INSERT INTO drive_tile_derivatives (tenant_id, workspace_id, item_id, original, tile) \
-         VALUES ($1, $2, $3, $4, $5)",
-        &[
-            &w.sc.tenant_id.0,
-            &w.sc.workspace_id.0,
-            &item.0,
-            &original_id,
-            &tile.as_slice(),
-        ],
-    )
-    .expect("tile registration");
+    .expect("tile registered");
     tx.commit().expect("tile committed");
     (BlobId::from_bytes(tile), StorageMac::from_bytes(mac))
 }
@@ -396,10 +423,12 @@ fn a_standard_item_tile_is_only_a_tile_rendered_from_the_served_original() {
     };
     let file = w.file(w.root, "عرض.docx");
     w.add_version(file);
+    w.add_version(file);
     let doc = DocumentId(file.0);
     let blob = BlobSide::new(&w, file);
     let owner = blob.account(&w.owner);
     let (original, original_mac) = committed_blob(&w, file, "original");
+    assert_ne!(earliest_original(&w, file).0, original, "two originals");
     let (projection, projection_mac) = committed_blob(&w, file, "projection");
     assert_ne!(
         projection, original,
@@ -470,8 +499,9 @@ fn a_standard_item_tile_is_only_a_tile_rendered_from_the_served_original() {
         .store
         .upsert_document(&row(None, Some(rendered_mac)))
         .is_err());
-    // A tile rendered from another original of the item is not this original's tile.
-    let other_tile = rendered_tile(&w, file, projection);
+    // A tile rendered from the item's earlier original is not this original's tile.
+    let (first, _) = earliest_original(&w, file);
+    let other_tile = rendered_tile(&w, file, first);
     assert!(blob
         .store
         .upsert_document(&row(Some(other_tile.0), Some(other_tile.1)))
