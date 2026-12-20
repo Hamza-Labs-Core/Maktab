@@ -96,7 +96,8 @@ fn classify(text: &[u8]) -> Vec<Kind> {
                 if j >= text.len() {
                     break;
                 }
-                if text[j] == b'"' && text[j + 1..].iter().take(hashes).all(|b| *b == b'#')
+                if text[j] == b'"'
+                    && text[j + 1..].iter().take(hashes).all(|b| *b == b'#')
                     && text.len() >= j + 1 + hashes
                 {
                     break;
@@ -166,9 +167,19 @@ fn ident(word: &str) -> &str {
 
 /// Whether a word names a table built at run time.
 fn is_dynamic(word: &str) -> bool {
-    ["{", "%", "$", "&", "||", "+", "format", "quote_ident", "concat"]
-        .iter()
-        .any(|marker| word.starts_with(marker))
+    [
+        "{",
+        "%",
+        "$",
+        "&",
+        "||",
+        "+",
+        "format",
+        "quote_ident",
+        "concat",
+    ]
+    .iter()
+    .any(|marker| word.starts_with(marker))
 }
 
 /// The writes of one normalized body to `tables`.
@@ -223,8 +234,8 @@ pub fn references(code: &str, name: &str) -> bool {
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     code.match_indices(name).any(|(at, _)| {
         let end = at + name.len();
-        let bounded = (at == 0 || !is_ident(bytes[at - 1]))
-            && (end == bytes.len() || !is_ident(bytes[end]));
+        let bounded =
+            (at == 0 || !is_ident(bytes[at - 1])) && (end == bytes.len() || !is_ident(bytes[end]));
         bounded && !code[..at].trim_end().ends_with("fn")
     })
 }

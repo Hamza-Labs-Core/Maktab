@@ -6,8 +6,8 @@
 //! requests succeed at most once.
 
 use super::ledger::{
-    entries_for, newest, IdentityLedgerEntry, IdentityReconcile, IdentityRecorder,
-    IdentityRestore, IdentityRevocation, IdentityTables,
+    entries_for, newest, IdentityLedgerEntry, IdentityReconcile, IdentityRecorder, IdentityRestore,
+    IdentityRevocation, IdentityTables,
 };
 use super::{MemberStatus, Membership, OrgBinding, OrgHandle};
 use maktab_crypto::{Mac32, SealedBox};
@@ -617,7 +617,9 @@ impl IdentityRestore for InMemoryAuthStore {
         let region = self.recorder.as_ref().map(|r| r.ledger().region());
         let entries = entries_for(ledger, region, IdentityTables::Sessions);
         if !state.restore_pending
-            && entries.iter().all(|entry| state.applied.contains(&entry.entry_id))
+            && entries
+                .iter()
+                .all(|entry| state.applied.contains(&entry.entry_id))
         {
             return Ok(IdentityReconcile::default());
         }

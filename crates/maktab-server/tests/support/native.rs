@@ -391,7 +391,12 @@ impl Native {
             config.access_audience(),
             vec![signer.verification_key()],
         ));
-        let store = Arc::new(InMemoryNativeStore::new());
+        let store = Arc::new(InMemoryNativeStore::new().with_identity_ledger(
+            maktab_server::auth::ledger::IdentityRecorder::new(
+                h.identity_ledger.clone(),
+                Arc::new(OsRandom),
+            ),
+        ));
         let audit = Arc::new(InMemoryAudit::default());
         let runtime = NativeRuntime {
             auth,

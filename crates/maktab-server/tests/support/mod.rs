@@ -24,6 +24,7 @@ use maktab_protocol::auth::{
 use maktab_protocol::{ActorId, HomeRegion, TenantId, WorkspaceRole};
 use maktab_server::auth::csrf::CSRF_HEADER;
 use maktab_server::auth::discovery::{DiscoveryCache, DISCOVERY_PATH, JWKS_PATH};
+use maktab_server::auth::ledger::{IdentityRecorder, ObjectLockedIdentityLedger};
 use maktab_server::auth::oidc::{OidcRelyingParty, RelyingPartyConfig, StartRequest, START_PATH};
 use maktab_server::auth::session::{ActiveSession, InMemoryStreams, SessionError};
 use maktab_server::auth::store::InMemoryAuthStore;
@@ -676,6 +677,8 @@ pub struct Harness {
     pub region: HomeRegion,
     pub clock: Arc<ManualClock>,
     pub store: Arc<InMemoryAuthStore>,
+    /// The region's identity ledger, outside the store: a restore never touches it.
+    pub identity_ledger: Arc<ObjectLockedIdentityLedger>,
     pub streams: Arc<InMemoryStreams>,
     pub idp: Arc<FakeIdp>,
     pub runtime: AuthRuntime,
@@ -706,7 +709,13 @@ impl Harness {
 
     pub fn with(environment: AuthEnvironment, region: HomeRegion, mode: OrgIdentityMode) -> Self {
         let clock = Arc::new(ManualClock::new(UnixTime(START_TIME)));
-        let store = Arc::new(InMemoryAuthStore::new());
+        let identity_ledger = Arc::new(ObjectLockedIdentityLedger::new(region));
+        let store = Arc::new(
+            InMemoryAuthStore::new().with_identity_ledger(IdentityRecorder::new(
+                identity_ledger.clone(),
+                Arc::new(OsRandom),
+            )),
+        );
         let streams = Arc::new(InMemoryStreams::default());
         let client_secret = random_token();
         let idp = Arc::new(FakeIdp::new(environment, clock.clone(), &client_secret));
@@ -759,6 +768,7 @@ impl Harness {
             region,
             clock,
             store,
+            identity_ledger,
             streams,
             idp,
             runtime,

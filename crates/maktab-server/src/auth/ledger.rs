@@ -241,7 +241,8 @@ impl IdentityRecorder {
 
     /// A fresh entry id.
     pub fn entry_id(&self) -> Result<Uuid, StoreError> {
-        let bytes: [u8; 16] = random_array(self.rng.as_ref()).map_err(|_| StoreError::Unavailable)?;
+        let bytes: [u8; 16] =
+            random_array(self.rng.as_ref()).map_err(|_| StoreError::Unavailable)?;
         Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
     }
 

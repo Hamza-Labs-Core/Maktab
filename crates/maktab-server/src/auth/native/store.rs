@@ -7,8 +7,8 @@
 //! lock, which gives the same atomicity.
 
 use crate::auth::ledger::{
-    entries_for, newest, IdentityLedgerEntry, IdentityReconcile, IdentityRecorder,
-    IdentityRestore, IdentityRevocation, IdentityTables,
+    entries_for, newest, IdentityLedgerEntry, IdentityReconcile, IdentityRecorder, IdentityRestore,
+    IdentityRevocation, IdentityTables,
 };
 use crate::auth::store::StoreError;
 use maktab_crypto::dpop::Thumbprint;
@@ -632,7 +632,11 @@ impl NativeStore for InMemoryNativeStore {
         if !state.devices.contains_key(&(tenant, device)) {
             return Ok(None);
         }
-        self.record(&mut state, IdentityRevocation::Device { tenant, device }, now)?;
+        self.record(
+            &mut state,
+            IdentityRevocation::Device { tenant, device },
+            now,
+        )?;
         Ok(revoke_device_locked(&mut state, tenant, device, now))
     }
 
@@ -725,7 +729,9 @@ impl IdentityRestore for InMemoryNativeStore {
         let region = self.recorder.as_ref().map(|r| r.ledger().region());
         let entries = entries_for(ledger, region, IdentityTables::Native);
         if !state.restore_pending
-            && entries.iter().all(|entry| state.applied.contains(&entry.entry_id))
+            && entries
+                .iter()
+                .all(|entry| state.applied.contains(&entry.entry_id))
         {
             return Ok(IdentityReconcile::default());
         }

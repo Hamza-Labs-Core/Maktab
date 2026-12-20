@@ -799,7 +799,12 @@ impl DriveAuthorizer for TestAuthorizer {
     }
 
     /// No ACL tables, so no ledger.
-    fn record_purge(&self, _: &mut ScopedTx<'_>, _: &[ItemId], _: AclEpoch) -> Result<(), DriveError> {
+    fn record_purge(
+        &self,
+        _: &mut ScopedTx<'_>,
+        _: &[ItemId],
+        _: AclEpoch,
+    ) -> Result<(), DriveError> {
         Ok(())
     }
 }

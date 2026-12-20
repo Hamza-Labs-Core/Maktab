@@ -16,7 +16,7 @@ use crate::db::BEGIN_APP_TRANSACTION_SQL;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::{HomeRegion, TenantId};
 use postgres::{Client, Transaction};
-use std::collections::{HashSet, BTreeSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;

@@ -847,14 +847,10 @@ const OPS: &[Op] = &[
     },
     Op {
         then: |s| s.take_out_of_trash(s.shared, None),
-        ..op(
-            "folder deleted permanently",
-            &["Trashed", "Purged"],
-            |s| {
-                s.trash(s.shared);
-                s.purge(4);
-            },
-        )
+        ..op("folder deleted permanently", &["Trashed", "Purged"], |s| {
+            s.trash(s.shared);
+            s.purge(4);
+        })
     },
     Op {
         first: |s| s.trash(s.report),
@@ -1539,8 +1535,14 @@ fn the_guard_sees_split_quoted_lower_case_and_dynamic_writes() {
     // A name passed on rather than called.
     let code = "fn caller() { let f = Store::acl_delete_entry; tx.map(f) }";
     assert!(write_guard::references(code, "acl_delete_entry"));
-    assert!(!write_guard::references("fn acl_delete_entry() {}", "acl_delete_entry"));
-    assert!(!write_guard::references("x.acl_delete_entry_all()", "acl_delete_entry"));
+    assert!(!write_guard::references(
+        "fn acl_delete_entry() {}",
+        "acl_delete_entry"
+    ));
+    assert!(!write_guard::references(
+        "x.acl_delete_entry_all()",
+        "acl_delete_entry"
+    ));
 }
 
 /// A folder trashed on its own, inside one that is purged before it, is kept, in the root.
@@ -1690,7 +1692,10 @@ fn a_restore_keeps_passcode_lockouts_and_the_link_ceiling() {
         .iter()
         .filter(|(_, (.., until))| until.is_some())
         .collect();
-    assert!(!locked.is_empty(), "the guesser was made to wait: {before:?}");
+    assert!(
+        !locked.is_empty(),
+        "the guesser was made to wait: {before:?}"
+    );
     let (_, day_failures, alerted) = before.1.expect("the link's count");
     assert!(day_failures >= 12 && alerted.is_some(), "{before:?}");
     let kinds: BTreeSet<&str> = s
@@ -1701,7 +1706,11 @@ fn a_restore_keeps_passcode_lockouts_and_the_link_ceiling() {
     assert_eq!(kinds, BTreeSet::from(COUNTER_KINDS), "ledger entries");
 
     s.restore("backup");
-    assert_eq!(counters(&s), Counters::default(), "the backup has no counts");
+    assert_eq!(
+        counters(&s),
+        Counters::default(),
+        "the backup has no counts"
+    );
     assert_eq!(s.fence(), 1, "startup fences the workspace");
     s.reconcile();
     let after = counters(&s);
@@ -1715,7 +1724,10 @@ fn a_restore_keeps_passcode_lockouts_and_the_link_ceiling() {
     }
     let (_, kept, kept_alert) = after.1.expect("the link's count is kept");
     assert!(kept >= 12 && kept_alert == alerted, "{after:?}");
-    assert!(!attempt(&right), "the guesser still waits after the restore");
+    assert!(
+        !attempt(&right),
+        "the guesser still waits after the restore"
+    );
     // Applied once: a second reconcile changes nothing.
     s.reconcile();
     assert_eq!(counters(&s), after);

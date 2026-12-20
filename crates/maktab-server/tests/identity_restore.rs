@@ -1,0 +1,1417 @@
+//! Sign-outs, device removals, membership endings and binding changes survive a database
+//! restore (S04-01, S04-02, S06-02 follow-up).
+//!
+//! A session stolen and signed out after the backup must not work again after a restore.
+//! Every way a session, a native sign-in, a device, a membership or an organization binding
+//! is ended writes an entry to the region's identity ledger, outside the database. After a
+//! restore nothing serves until the reconcile has made every entry the database lacks
+//! again and signed out every session issued before the restore point.
+//!
+//! [`IDENTITY_OPS`] runs every kind of revocation against PostgreSQL across a restore.
+//! [`IDENTITY_SQL_WRITES`], [`APP_PRIVILEGES`] and [`MEMORY_WRITES`] keep the list complete:
+//! a new function, grant or store method that ends one of these without a ledger entry fails
+//! the guards here until it has a row or a reason.
+//!
+//! The PostgreSQL tests run against `DATABASE_URL`. With `MAKTAB_REQUIRE_POSTGRES=1` (Linux
+//! CI) a missing `DATABASE_URL` fails them instead of skipping them.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+#[path = "support/share_db.rs"]
+mod share_db;
+mod support;
+#[path = "support/write_guard.rs"]
+mod write_guard;
+
+use maktab_crypto::{Mac32, OsRandom, SecureRandom};
+use maktab_protocol::auth::{Issuer, ReturnRoute, UnixTime, UpstreamSid};
+use maktab_protocol::native::NativeError;
+use maktab_protocol::{ActorId, DeviceId, HomeRegion, TenantId};
+use maktab_server::auth::ledger::{
+    reconcile_region, IdentityLedgerEntry, IdentityLedgerSink, IdentityRestore, IdentityRevocation,
+    ObjectLockedIdentityLedger, IDENTITY_KINDS,
+};
+use maktab_server::auth::native::revocation::DEVICES_PATH_PREFIX;
+use maktab_server::auth::pg_restore::PgIdentityRestore;
+use maktab_server::auth::session::SessionError;
+use maktab_server::auth::store::AuthStore;
+use maktab_server::auth::MemberStatus;
+use maktab_server::db::BEGIN_APP_TRANSACTION_SQL;
+use maktab_server::http::{Method, RequestHead};
+use postgres::{Client, NoTls, Transaction};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::SystemTime;
+use support::native::{Installation, Native};
+use support::Harness;
+use uuid::Uuid;
+
+const LOGOUT_PATH: &str = "/auth/logout";
+
+// ---------------------------------------------------------------------------------------
+// The serving path, end to end (in-memory stores behind the real session and native code).
+// ---------------------------------------------------------------------------------------
+
+fn csrf(h: &Harness, cookie: &str) -> String {
+    h.bootstrap(cookie).csrf_token
+}
+
+#[test]
+fn a_stolen_session_signed_out_after_the_backup_stays_signed_out() {
+    let h = Harness::new();
+    // The victim signs in; a thief copies the cookie.
+    let victim = h.login(ReturnRoute::Home).unwrap();
+    let stolen = victim.session_cookie.clone();
+    let token = csrf(&h, &victim.session_cookie);
+    let backup = h.store.snapshot();
+
+    // After the backup the victim notices and signs out. The stolen cookie stops working.
+    h.rp.sessions()
+        .logout(&h.mutation(LOGOUT_PATH, &victim.session_cookie, &token))
+        .unwrap();
+    assert_eq!(
+        h.authenticate(&stolen).err(),
+        Some(SessionError::Unauthenticated)
+    );
+    assert_eq!(h.identity_ledger.read_all().unwrap().len(), 1);
+
+    // The database goes back to the backup: the session row is live again.
+    h.store.restore(&backup);
+    assert!(h.store.sessions().iter().all(|s| s.revoked_at.is_none()));
+    // Until the reconcile has run, nothing is served and no one can sign in.
+    assert_eq!(
+        h.authenticate(&stolen).err(),
+        Some(SessionError::Unavailable)
+    );
+    assert!(h.login(ReturnRoute::Home).is_err());
+
+    let done = reconcile_region(&[&*h.store], &*h.identity_ledger, h.now()).unwrap();
+    assert_eq!(done.redone, 1);
+    assert!(done.lifted);
+    assert!(!h.store.restore_pending());
+
+    // The thief's copy stays signed out; the victim signs in again and is served.
+    assert_eq!(
+        h.authenticate(&stolen).err(),
+        Some(SessionError::Unauthenticated)
+    );
+    let fresh = h.login(ReturnRoute::Home).unwrap();
+    assert!(h.authenticate(&fresh.session_cookie).is_ok());
+    // A second run changes nothing.
+    let again = reconcile_region(&[&*h.store], &*h.identity_ledger, h.now()).unwrap();
+    assert_eq!(
+        (again.redone, again.signed_out, again.lifted),
+        (0, 0, false)
+    );
+    assert!(h.authenticate(&fresh.session_cookie).is_ok());
+}
+
+#[test]
+fn a_session_the_ledger_never_saw_is_signed_out_by_the_restore() {
+    let h = Harness::new();
+    let before = h.login(ReturnRoute::Home).unwrap();
+    let backup = h.store.snapshot();
+    h.clock.advance(60);
+    // Nothing was revoked: the ledger is empty, yet every session the backup holds may
+    // have been stolen, rotated or ended in a way that left no entry. All sign in again.
+    h.store.restore(&backup);
+    let done = reconcile_region(&[&*h.store], &*h.identity_ledger, h.now()).unwrap();
+    assert_eq!(done.redone, 0);
+    assert_eq!(done.signed_out, 1);
+    assert_eq!(
+        h.authenticate(&before.session_cookie).err(),
+        Some(SessionError::Unauthenticated)
+    );
+}
+
+#[test]
+fn an_upstream_sign_out_after_the_backup_stays() {
+    // A password change or an account closed at the identity provider reaches the region as
+    // a back-channel sign-out of the upstream session.
+    let h = Harness::new();
+    let session = h.login(ReturnRoute::Home).unwrap();
+    let backup = h.store.snapshot();
+    let sid = UpstreamSid::new(&h.idp.sid()).unwrap();
+    assert_eq!(h.rp.sessions().revoke_upstream_sid(&sid).unwrap(), 1);
+    h.store.restore(&backup);
+    assert_eq!(
+        h.authenticate(&session.session_cookie).err(),
+        Some(SessionError::Unavailable)
+    );
+    let entries = h.identity_ledger.read_all().unwrap();
+    assert_eq!(entries[0].revocation.kind(), "sessions_for_sid");
+    assert!(h.store.fence_unreconciled(&entries).unwrap());
+    let done = reconcile_region(&[&*h.store], &*h.identity_ledger, h.now()).unwrap();
+    assert_eq!(done.redone, 1);
+    assert!(!h.store.fence_unreconciled(&entries).unwrap());
+    assert_eq!(
+        h.authenticate(&session.session_cookie).err(),
+        Some(SessionError::Unauthenticated)
+    );
+}
+
+#[test]
+fn a_suspended_or_removed_member_stays_out_after_a_restore() {
+    for status in [MemberStatus::Suspended, MemberStatus::Removed] {
+        let h = Harness::new();
+        let session = h.login(ReturnRoute::Home).unwrap();
+        let backup = h.store.snapshot();
+        h.store
+            .end_membership(h.tenant, h.actor, status, h.now())
+            .unwrap();
+        assert!(h.authenticate(&session.session_cookie).is_err());
+        assert!(h.login(ReturnRoute::Home).is_err());
+
+        h.store.restore(&backup);
+        reconcile_region(&[&*h.store], &*h.identity_ledger, h.now()).unwrap();
+        assert!(
+            h.authenticate(&session.session_cookie).is_err(),
+            "{status:?}"
+        );
+        assert!(h.login(ReturnRoute::Home).is_err(), "{status:?}");
+    }
+}
+
+#[test]
+fn a_binding_change_stays_after_a_restore() {
+    for enabled in [true, false] {
+        let h = Harness::new();
+        let session = h.login(ReturnRoute::Home).unwrap();
+        let ver = h
+            .store
+            .binding_for_tenant(h.tenant)
+            .unwrap()
+            .unwrap()
+            .binding_ver;
+        let backup = h.store.snapshot();
+        h.store
+            .change_binding(h.tenant, ver + 1, enabled, h.now())
+            .unwrap();
+        assert!(h.authenticate(&session.session_cookie).is_err());
+
+        h.store.restore(&backup);
+        reconcile_region(&[&*h.store], &*h.identity_ledger, h.now()).unwrap();
+        let binding = h.store.binding_for_tenant(h.tenant).unwrap().unwrap();
+        assert_eq!(binding.binding_ver, ver + 1);
+        assert_eq!(binding.enabled, enabled);
+        assert!(h.authenticate(&session.session_cookie).is_err());
+        if enabled {
+            assert!(h.login(ReturnRoute::Home).is_ok());
+        } else {
+            assert!(h.rp.preflight(&h.get("/auth/login"), &h.org).is_err());
+        }
+    }
+}
+
+fn browser_session(native: &Native) -> (String, String) {
+    let logged_in = native.h.login(ReturnRoute::Home).unwrap();
+    let csrf = csrf(&native.h, &logged_in.session_cookie);
+    (logged_in.session_cookie, csrf)
+}
+
+fn delete_head(native: &Native, device: DeviceId, cookie: &str, csrf: &str) -> RequestHead {
+    let path = format!("{DEVICES_PATH_PREFIX}{}", device.0);
+    native
+        .h
+        .with_session(
+            RequestHead::new(Method::Delete, path)
+                .with_header("host", native.h.site().host())
+                .with_header("origin", native.h.site().origin())
+                .with_header("sec-fetch-site", "same-origin"),
+            cookie,
+        )
+        .with_header(maktab_server::auth::csrf::CSRF_HEADER, csrf)
+}
+
+fn native_stores(native: &Native) -> [&dyn IdentityRestore; 2] {
+    [&*native.h.store, &*native.store]
+}
+
+#[test]
+fn a_device_removed_after_the_backup_stays_removed() {
+    let native = Native::new();
+    native.h.idp.set_amr(&["pwd", "mfa"]);
+    let installation = Installation::new();
+    let tokens = native.login(&installation).unwrap();
+    let (cookie, csrf) = browser_session(&native);
+    let sessions_backup = native.h.store.snapshot();
+    let native_backup = native.store.snapshot();
+
+    let response = native
+        .authority
+        .remove_device(
+            &delete_head(&native, tokens.device_id, &cookie, &csrf),
+            native.h.rp.sessions(),
+        )
+        .unwrap();
+    assert_eq!(response.status, 204);
+
+    native.h.store.restore(&sessions_backup);
+    native.store.restore(&native_backup);
+    assert!(native.store.devices()[0].is_active());
+    // Fenced: the stolen tokens of the removed device are refused even before the reconcile.
+    assert!(native
+        .authority
+        .authorize(&native.resource(&installation, &tokens.access_token, "/api/me"))
+        .is_err());
+    assert!(native
+        .refresh_with(&native.authority, &installation, &tokens.refresh_token)
+        .is_err());
+    assert!(native.login(&Installation::new()).is_err());
+
+    let done = reconcile_region(
+        &native_stores(&native),
+        &*native.h.identity_ledger,
+        native.h.now(),
+    )
+    .unwrap();
+    assert_eq!(done.redone, 1);
+    assert!(!native.store.devices()[0].is_active());
+    assert_eq!(
+        native.refresh_with(&native.authority, &installation, &tokens.refresh_token),
+        Err(NativeError::InvalidGrant)
+    );
+    assert_eq!(
+        native.authority.authorize(&native.resource(
+            &installation,
+            &tokens.access_token,
+            "/api/me"
+        )),
+        Err(NativeError::InvalidToken)
+    );
+    // Another installation signs in as usual.
+    assert!(native.login(&Installation::new()).is_ok());
+}
+
+#[test]
+fn a_reused_refresh_secret_after_the_backup_stays_revoked() {
+    let native = Native::new();
+    let installation = Installation::new();
+    let first = native.login(&installation).unwrap();
+    let second = native
+        .refresh_with(&native.authority, &installation, &first.refresh_token)
+        .unwrap();
+    let sessions_backup = native.h.store.snapshot();
+    let native_backup = native.store.snapshot();
+    assert_eq!(
+        native.refresh_with(&native.authority, &installation, &first.refresh_token),
+        Err(NativeError::InvalidGrant)
+    );
+    assert!(native.store.families()[0].revoked_at.is_some());
+
+    native.h.store.restore(&sessions_backup);
+    native.store.restore(&native_backup);
+    assert!(native.store.families()[0].revoked_at.is_none());
+    let done = reconcile_region(
+        &native_stores(&native),
+        &*native.h.identity_ledger,
+        native.h.now(),
+    )
+    .unwrap();
+    assert_eq!(done.redone, 1);
+    assert!(native.store.families()[0].revoked_at.is_some());
+    assert_eq!(
+        native.refresh_with(&native.authority, &installation, &second.refresh_token),
+        Err(NativeError::InvalidGrant)
+    );
+}
+
+#[test]
+fn a_native_upstream_sign_out_after_the_backup_stays() {
+    let native = Native::new();
+    native.h.rp.sessions().add_sid_revocation(Arc::new(
+        maktab_server::auth::native::NativeSidRevocation::new(native.store.clone(), HomeRegion::Eu),
+    ));
+    let installation = Installation::new();
+    let tokens = native.login(&installation).unwrap();
+    let sessions_backup = native.h.store.snapshot();
+    let native_backup = native.store.snapshot();
+    let sid = UpstreamSid::new(&native.idp.sid).unwrap();
+    native.h.rp.sessions().revoke_upstream_sid(&sid).unwrap();
+    let kinds: BTreeSet<&str> = native
+        .h
+        .identity_ledger
+        .read_all()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.revocation.kind())
+        .collect();
+    assert!(kinds.contains("families_for_sid"), "{kinds:?}");
+
+    native.h.store.restore(&sessions_backup);
+    native.store.restore(&native_backup);
+    reconcile_region(
+        &native_stores(&native),
+        &*native.h.identity_ledger,
+        native.h.now(),
+    )
+    .unwrap();
+    assert!(native.store.families()[0].revoked_at.is_some());
+    assert_eq!(
+        native.refresh_with(&native.authority, &installation, &tokens.refresh_token),
+        Err(NativeError::InvalidGrant)
+    );
+}
+
+#[test]
+fn without_the_ledger_a_sign_out_still_works_and_lasting_changes_are_refused() {
+    let native = Native::new();
+    native.h.idp.set_amr(&["pwd", "mfa"]);
+    let installation = Installation::new();
+    let tokens = native.login(&installation).unwrap();
+    let (cookie, csrf) = browser_session(&native);
+    let h = &native.h;
+    h.identity_ledger.set_failing(true);
+
+    // Removing a device, ending a membership or changing a binding would outlive the
+    // restore's sign-out, so each is refused until the ledger takes it.
+    assert!(native
+        .authority
+        .remove_device(
+            &delete_head(&native, tokens.device_id, &cookie, &csrf),
+            h.rp.sessions(),
+        )
+        .is_err());
+    assert!(native.store.devices()[0].is_active());
+    assert!(h
+        .store
+        .end_membership(h.tenant, h.actor, MemberStatus::Suspended, h.now())
+        .is_err());
+    assert!(h
+        .store
+        .change_binding(h.tenant, 99, false, h.now())
+        .is_err());
+    assert!(h.authenticate(&cookie).is_ok());
+
+    // A sign-out goes ahead: refusing it would leave a stolen session working now.
+    h.rp.sessions()
+        .logout(&h.mutation(LOGOUT_PATH, &cookie, &csrf))
+        .unwrap();
+    assert_eq!(
+        h.authenticate(&cookie).err(),
+        Some(SessionError::Unauthenticated)
+    );
+
+    h.identity_ledger.set_failing(false);
+    assert!(h
+        .store
+        .end_membership(h.tenant, h.actor, MemberStatus::Suspended, h.now())
+        .is_ok());
+}
+
+// ---------------------------------------------------------------------------------------
+// PostgreSQL: every kind of revocation across a restore.
+// ---------------------------------------------------------------------------------------
+
+const ISS: &str = "https://auth.qa.hamzalabs.dev";
+const T: Uuid = Uuid::from_u128(0x1D_0001);
+const A: Uuid = Uuid::from_u128(0x1D_00A1);
+const D: Uuid = Uuid::from_u128(0x1D_00D1);
+const F: Uuid = Uuid::from_u128(0x1D_00F1);
+const HANDLE: [u8; 32] = [0x11; 32];
+const SID: [u8; 32] = [0x22; 32];
+const JKT: [u8; 32] = [0x33; 32];
+const SPENT: [u8; 32] = [0x44; 32];
+const LIVE: [u8; 32] = [0x45; 32];
+
+/// The identity tables a restore takes back, and the restore state with them.
+const RESTORED: [&str; 13] = [
+    "org_identity_bindings",
+    "identities",
+    "org_members",
+    "login_tx",
+    "web_sessions",
+    "socket_tickets",
+    "devices",
+    "native_tx",
+    "grant_families",
+    "refreshes",
+    "dpop_replay",
+    "auth_ledger_applied",
+    "auth_restore_state",
+];
+
+/// A database with every migration and a runtime login for `maktab_app`.
+struct IdentityDb {
+    db: share_db::TestDb,
+    app_url: String,
+}
+
+impl IdentityDb {
+    fn create(suffix: &str) -> Option<Self> {
+        let db = share_db::TestDb::create(suffix)?;
+        let login = "maktab_test_identity_restore_login";
+        // One password for the shared role, whichever test sets it first or last.
+        static CREDENTIAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let credential = CREDENTIAL.get_or_init(|| {
+            OsRandom
+                .generate(24)
+                .unwrap()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        });
+        let mut superuser = db.connect_superuser();
+        let name: String = superuser
+            .query_one("SELECT current_database()", &[])
+            .unwrap()
+            .get(0);
+        superuser
+            .batch_execute(&format!(
+                "DO $$ BEGIN \
+                     CREATE ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$; \
+                 ALTER ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS \
+                     PASSWORD '{credential}'; \
+                 GRANT maktab_app TO {login} WITH INHERIT FALSE, SET TRUE; \
+                 GRANT CONNECT ON DATABASE {name} TO {login};"
+            ))
+            .unwrap();
+        let (_, host_and_db) = db.app_url().split_once('@').unwrap();
+        let app_url = format!("postgres://{login}:{credential}@{host_and_db}");
+        let this = Self { db, app_url };
+        this.seed();
+        Some(this)
+    }
+
+    fn superuser(&self) -> Client {
+        self.db.connect_superuser()
+    }
+
+    fn app(&self) -> Client {
+        Client::connect(&self.app_url, NoTls).expect("connect identity login")
+    }
+
+    fn restore(&self) -> PgIdentityRestore {
+        PgIdentityRestore::new(HomeRegion::Eu, self.app())
+    }
+
+    /// One organization, one member with a browser session, a device and a native sign-in
+    /// whose first refresh secret is spent. Kept as `seed_*` copies: the backup.
+    fn seed(&self) {
+        let mut su = self.superuser();
+        su.execute(
+            "INSERT INTO org_identity_bindings \
+                 (tenant_id, org_handle, region, environment, identity_mode, binding_ver, enabled) \
+             VALUES ($1, 'restore-test', 'eu', 'qa', 'default_hamza_sso', 1, true)",
+            &[&T],
+        )
+        .unwrap();
+        su.execute(
+            "INSERT INTO identities (id, iss, sub) VALUES ($1, $2, 'restore-subject')",
+            &[&A, &ISS],
+        )
+        .unwrap();
+        su.execute(
+            "INSERT INTO org_members (tenant_id, actor_id, role, status) \
+             VALUES ($1, $2, 'member', 'active')",
+            &[&T, &A],
+        )
+        .unwrap();
+        insert_session(&mut su, &HANDLE, "1 hour").unwrap();
+        su.execute(
+            "INSERT INTO devices (tenant_id, actor_id, device_id, jkt, client, status, created_at) \
+             VALUES ($1, $2, $3, $4, 1, 'active', now() - interval '1 hour')",
+            &[&T, &A, &D, &JKT.as_slice()],
+        )
+        .unwrap();
+        su.execute(
+            "INSERT INTO grant_families (id, tenant_id, device_id, sid_mac, jkt, policy_ver, \
+                 assurance, auth_time, created_at, absolute_until) \
+             VALUES ($1, $2, $3, $4, $5, 1, 2, now() - interval '1 hour', \
+                 now() - interval '1 hour', now() + interval '30 days')",
+            &[&F, &T, &D, &SID.as_slice(), &JKT.as_slice()],
+        )
+        .unwrap();
+        su.execute(
+            "INSERT INTO refreshes (handle_mac, family_id, generation, created_at, spent_at, \
+                 idle_until) \
+             VALUES ($1, $3, 0, now() - interval '1 hour', now() - interval '30 minutes', \
+                 now() + interval '1 day'), \
+                    ($2, $3, 1, now() - interval '30 minutes', NULL, now() + interval '1 day')",
+            &[&SPENT.as_slice(), &LIVE.as_slice(), &F],
+        )
+        .unwrap();
+        let mut copies = String::new();
+        for table in RESTORED {
+            copies += &format!("CREATE TABLE seed_{table} AS SELECT * FROM {table}; ");
+        }
+        su.batch_execute(&copies).unwrap();
+    }
+
+    /// Take every identity table back to the seed, as a restore of the backup does.
+    fn restore_backup(&self) {
+        let mut sql = String::from("BEGIN; SET LOCAL session_replication_role = replica; ");
+        for table in RESTORED.iter().rev() {
+            sql += &format!("DELETE FROM {table}; ");
+        }
+        for table in RESTORED {
+            sql += &format!("INSERT INTO {table} SELECT * FROM seed_{table}; ");
+        }
+        sql += "COMMIT;";
+        self.superuser().batch_execute(&sql).unwrap();
+    }
+}
+
+/// A browser session of the seeded member, issued `age` ago.
+fn insert_session(
+    client: &mut impl postgres::GenericClient,
+    handle: &[u8],
+    age: &str,
+) -> Result<u64, postgres::Error> {
+    let csrf = [0x55u8; 32];
+    client.execute(
+        &format!(
+            "INSERT INTO web_sessions (handle_mac, session_id, tenant_id, actor_id, issuer, \
+                 sid_mac, csrf_mac, assurance, auth_time, binding_ver, created_at, idle_until, \
+                 absolute_until) \
+             VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, $6, 2, now() - interval '{age}', 1, \
+                 now() - interval '{age}', now() + interval '1 hour', now() + interval '2 hours')"
+        ),
+        &[&handle, &T, &A, &ISS, &SID.as_slice(), &csrf.as_slice()],
+    )
+}
+
+fn app_tx(client: &mut Client) -> Transaction<'_> {
+    let mut tx = client.transaction().unwrap();
+    tx.batch_execute(BEGIN_APP_TRANSACTION_SQL).unwrap();
+    tx.query_one(
+        "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true)",
+        &[&T.to_string()],
+    )
+    .unwrap();
+    tx
+}
+
+fn fresh() -> Uuid {
+    let bytes: [u8; 16] = OsRandom.generate(16).unwrap().try_into().unwrap();
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+
+fn now() -> UnixTime {
+    UnixTime(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+}
+
+fn flag(client: &mut Client, sql: &str) -> bool {
+    client.query_one(sql, &[]).unwrap().get(0)
+}
+
+/// One revocation of the identity tables, through its restricted function as the app role.
+struct IdentityOp {
+    name: &'static str,
+    /// Run it under ledger entry `entry`; the revocation the caller appends to the ledger.
+    run: fn(&mut Transaction<'_>, Uuid) -> IdentityRevocation,
+    /// Whether what it took away is gone (checked on the database as superuser).
+    holds: fn(&mut Client) -> bool,
+}
+
+fn session_revoked(client: &mut Client) -> bool {
+    flag(
+        client,
+        "SELECT revoked_at IS NOT NULL FROM web_sessions WHERE handle_mac = '\\x1111111111111111111111111111111111111111111111111111111111111111'",
+    )
+}
+
+fn family_revoked(client: &mut Client) -> bool {
+    flag(
+        client,
+        "SELECT revoked_at IS NOT NULL FROM grant_families \
+         WHERE id = '00000000-0000-0000-0000-0000001d00f1'",
+    )
+}
+
+const IDENTITY_OPS: &[IdentityOp] = &[
+    IdentityOp {
+        name: "sign-out",
+        run: |tx, entry| {
+            let n: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM auth_revoke_session($1, $2)",
+                    &[&HANDLE.as_slice(), &entry],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(n, 1);
+            IdentityRevocation::Session {
+                tenant: TenantId(T),
+                handle_mac: Mac32::from_bytes(HANDLE),
+            }
+        },
+        holds: session_revoked,
+    },
+    IdentityOp {
+        name: "upstream sign-out (password change, account closed)",
+        run: |tx, entry| {
+            let n: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM auth_revoke_sessions_for_sid($1, $2, $3)",
+                    &[&ISS, &SID.as_slice(), &entry],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(n, 1);
+            IdentityRevocation::SessionsForSid {
+                issuer: Issuer::parse(ISS).unwrap(),
+                sid_mac: Mac32::from_bytes(SID),
+            }
+        },
+        holds: session_revoked,
+    },
+    IdentityOp {
+        name: "member suspended",
+        run: |tx, entry| {
+            let done: bool = tx
+                .query_one(
+                    "SELECT auth_end_membership($1, $2, 'suspended', $3)",
+                    &[&T, &A, &entry],
+                )
+                .unwrap()
+                .get(0);
+            assert!(done);
+            IdentityRevocation::Member {
+                tenant: TenantId(T),
+                actor: ActorId(A),
+                status: MemberStatus::Suspended,
+            }
+        },
+        holds: |client| {
+            flag(
+                client,
+                "SELECT status = 'suspended' FROM org_members \
+                 WHERE actor_id = '00000000-0000-0000-0000-0000001d00a1'",
+            )
+        },
+    },
+    IdentityOp {
+        name: "member removed (account deleted)",
+        run: |tx, entry| {
+            let done: bool = tx
+                .query_one(
+                    "SELECT auth_end_membership($1, $2, 'removed', $3)",
+                    &[&T, &A, &entry],
+                )
+                .unwrap()
+                .get(0);
+            assert!(done);
+            IdentityRevocation::Member {
+                tenant: TenantId(T),
+                actor: ActorId(A),
+                status: MemberStatus::Removed,
+            }
+        },
+        holds: |client| {
+            flag(
+                client,
+                "SELECT status = 'removed' FROM org_members \
+                 WHERE actor_id = '00000000-0000-0000-0000-0000001d00a1'",
+            )
+        },
+    },
+    IdentityOp {
+        name: "binding moved",
+        run: |tx, entry| {
+            let done: bool = tx
+                .query_one("SELECT auth_lower_binding($1, 2, true, $2)", &[&T, &entry])
+                .unwrap()
+                .get(0);
+            assert!(done);
+            IdentityRevocation::Binding {
+                tenant: TenantId(T),
+                binding_ver: 2,
+                enabled: true,
+            }
+        },
+        holds: |client| flag(client, "SELECT binding_ver = 2 FROM org_identity_bindings"),
+    },
+    IdentityOp {
+        name: "binding turned off",
+        run: |tx, entry| {
+            let done: bool = tx
+                .query_one("SELECT auth_lower_binding($1, 1, false, $2)", &[&T, &entry])
+                .unwrap()
+                .get(0);
+            assert!(done);
+            IdentityRevocation::Binding {
+                tenant: TenantId(T),
+                binding_ver: 1,
+                enabled: false,
+            }
+        },
+        holds: |client| flag(client, "SELECT NOT enabled FROM org_identity_bindings"),
+    },
+    IdentityOp {
+        name: "native sign-out",
+        run: |tx, entry| {
+            let done: bool = tx
+                .query_one("SELECT auth_revoke_family($1, $2, $3)", &[&T, &F, &entry])
+                .unwrap()
+                .get(0);
+            assert!(done);
+            IdentityRevocation::Family {
+                tenant: TenantId(T),
+                family: F,
+            }
+        },
+        holds: family_revoked,
+    },
+    IdentityOp {
+        name: "refresh secret reused",
+        run: |tx, entry| {
+            let outcome: String = tx
+                .query_one(
+                    "SELECT auth_rotate_refresh($1, $2, $3, $4)",
+                    &[
+                        &SPENT.as_slice(),
+                        &JKT.as_slice(),
+                        &[0x46u8; 32].as_slice(),
+                        &entry,
+                    ],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(outcome, "reused");
+            IdentityRevocation::Family {
+                tenant: TenantId(T),
+                family: F,
+            }
+        },
+        holds: family_revoked,
+    },
+    IdentityOp {
+        name: "native upstream sign-out",
+        run: |tx, entry| {
+            let n: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM auth_revoke_families_for_sid($1, $2)",
+                    &[&SID.as_slice(), &entry],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(n, 1);
+            IdentityRevocation::FamiliesForSid {
+                sid_mac: Mac32::from_bytes(SID),
+            }
+        },
+        holds: family_revoked,
+    },
+    IdentityOp {
+        name: "device removed",
+        run: |tx, entry| {
+            let n: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM auth_revoke_device($1, $2, $3)",
+                    &[&T, &D, &entry],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(n, 1);
+            IdentityRevocation::Device {
+                tenant: TenantId(T),
+                device: DeviceId(D),
+            }
+        },
+        holds: |client| {
+            flag(
+                client,
+                "SELECT status = 'revoked' FROM devices \
+                 WHERE device_id = '00000000-0000-0000-0000-0000001d00d1'",
+            )
+        },
+    },
+];
+
+/// Run `op` as the app role and append its entry to `ledger`, as the stores do.
+fn run_op(db: &IdentityDb, ledger: &ObjectLockedIdentityLedger, op: &IdentityOp) -> Uuid {
+    let entry = fresh();
+    let mut app = db.app();
+    let mut tx = app_tx(&mut app);
+    let revocation = (op.run)(&mut tx, entry);
+    ledger
+        .append_locked(&IdentityLedgerEntry {
+            entry_id: entry,
+            region: HomeRegion::Eu,
+            revoked_at: now(),
+            revocation,
+        })
+        .unwrap();
+    tx.commit().unwrap();
+    entry
+}
+
+#[test]
+fn every_identity_revocation_survives_a_restore() {
+    let Some(db) = IdentityDb::create("identity_ops") else {
+        return;
+    };
+    let names: BTreeSet<&str> = IDENTITY_OPS.iter().map(|op| op.name).collect();
+    assert_eq!(names.len(), IDENTITY_OPS.len(), "row names are unique");
+    let mut kinds = BTreeSet::new();
+    for op in IDENTITY_OPS {
+        let ledger = ObjectLockedIdentityLedger::new(HomeRegion::Eu);
+        db.restore_backup();
+        let mut su = db.superuser();
+        assert!(
+            !(op.holds)(&mut su),
+            "{}: already holds in the backup",
+            op.name
+        );
+        let entry = run_op(&db, &ledger, op);
+        assert!((op.holds)(&mut su), "{}: did not take effect", op.name);
+        let entries = ledger.read_all().unwrap();
+        kinds.insert(entries[0].revocation.kind());
+
+        // The restore: the change is gone from the database, not from the ledger.
+        db.restore_backup();
+        assert!(!(op.holds)(&mut su), "{}: the restore kept it", op.name);
+        let restore = db.restore();
+        // Startup finds an entry the database lacks and fences the store.
+        assert!(restore.fence_unreconciled(&entries).unwrap(), "{}", op.name);
+        restore.mark_restored().unwrap();
+        let done = restore.reconcile_identity(&entries, now()).unwrap();
+        assert_eq!(done.redone, 1, "{}", op.name);
+        assert!(done.lifted);
+        assert!((op.holds)(&mut su), "{}: not made again", op.name);
+        assert!(flag(
+            &mut su,
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM auth_ledger_applied WHERE entry_id = '{entry}')"
+            )
+        ));
+        assert!(!flag(
+            &mut su,
+            "SELECT reconcile_pending FROM auth_restore_state"
+        ));
+        assert!(!restore.fence_unreconciled(&entries).unwrap());
+    }
+    let all: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
+    assert_eq!(kinds, all, "every kind of identity revocation has a row");
+}
+
+#[test]
+fn a_stolen_session_stays_signed_out_across_a_postgres_restore() {
+    let Some(db) = IdentityDb::create("identity_stolen") else {
+        return;
+    };
+    let ledger = ObjectLockedIdentityLedger::new(HomeRegion::Eu);
+    db.restore_backup();
+    let mut app = db.app();
+    let find = |app: &mut Client, handle: &[u8]| -> Vec<bool> {
+        let mut tx = app_tx(app);
+        let rows = tx
+            .query(
+                "SELECT revoked_at IS NULL FROM auth_find_session($1)",
+                &[&handle],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
+    };
+    assert_eq!(find(&mut app, &HANDLE), [true]);
+    run_op(&db, &ledger, &IDENTITY_OPS[0]);
+    assert_eq!(find(&mut app, &HANDLE), [false]);
+
+    db.restore_backup();
+    let restore = db.restore();
+    let entries = ledger.read_all().unwrap();
+    assert!(restore.fence_unreconciled(&entries).unwrap());
+    // The row is live again in the table, but nothing serves it while fenced.
+    assert!(!session_revoked(&mut db.superuser()));
+    assert!(find(&mut app, &HANDLE).is_empty());
+    {
+        let mut tx = app_tx(&mut app);
+        let err = insert_session(&mut tx, &[0x12; 32], "1 minute").unwrap_err();
+        assert_eq!(err.code().map(|code| code.code()), Some("MK503"), "{err}");
+    }
+    {
+        let mut tx = app_tx(&mut app);
+        let outcome: String = tx
+            .query_one(
+                "SELECT auth_rotate_refresh($1, $2, $3, $4)",
+                &[
+                    &LIVE.as_slice(),
+                    &JKT.as_slice(),
+                    &[0x47u8; 32].as_slice(),
+                    &fresh(),
+                ],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(outcome, "invalid");
+    }
+
+    let done = restore.reconcile_identity(&entries, now()).unwrap();
+    assert_eq!(done.redone, 1);
+    // The session is ended by its entry; the native sign-in of the backup, which no entry
+    // names, is signed out by the safe default.
+    assert_eq!(done.signed_out, 1);
+    assert_eq!(find(&mut app, &HANDLE), [false]);
+    assert!(family_revoked(&mut db.superuser()));
+    // New sign-ins work, and the device stays enrolled.
+    {
+        let mut tx = app_tx(&mut app);
+        insert_session(&mut tx, &[0x13; 32], "0 seconds").unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(find(&mut app, &[0x13; 32]), [true]);
+    assert!(flag(
+        &mut db.superuser(),
+        "SELECT bool_and(status = 'active') FROM devices"
+    ));
+    let again = restore.reconcile_identity(&entries, now()).unwrap();
+    assert_eq!(
+        (again.redone, again.signed_out, again.lifted),
+        (0, 0, false)
+    );
+    assert_eq!(find(&mut app, &[0x13; 32]), [true]);
+}
+
+#[test]
+fn a_revocation_without_its_ledger_entry_is_refused() {
+    let Some(db) = IdentityDb::create("identity_refused") else {
+        return;
+    };
+    db.restore_backup();
+    let mut app = db.app();
+    let refused = |app: &mut Client, sql: &str| {
+        let mut tx = app_tx(app);
+        assert!(tx.batch_execute(sql).is_err(), "{sql}");
+    };
+    let handle = "'\\x1111111111111111111111111111111111111111111111111111111111111111'::bytea";
+    // No entry, no change.
+    refused(
+        &mut app,
+        &format!("SELECT * FROM auth_revoke_session({handle}, NULL)"),
+    );
+    refused(
+        &mut app,
+        "SELECT auth_end_membership('00000000-0000-0000-0000-0000001d0001', \
+             '00000000-0000-0000-0000-0000001d00a1', 'suspended', NULL)",
+    );
+    // The functions of 0401/0402 without an entry are gone.
+    refused(
+        &mut app,
+        "SELECT * FROM auth_revoke_device('00000000-0000-0000-0000-0000001d0001', \
+             '00000000-0000-0000-0000-0000001d00d1')",
+    );
+    refused(
+        &mut app,
+        &format!("SELECT * FROM auth_revoke_sessions_for_sid('{ISS}', {handle})"),
+    );
+    // The app role cannot end anything by writing the tables itself.
+    refused(&mut app, "UPDATE web_sessions SET revoked_at = now()");
+    refused(&mut app, "DELETE FROM web_sessions");
+    refused(&mut app, "UPDATE grant_families SET revoked_at = now()");
+    refused(
+        &mut app,
+        "UPDATE devices SET status = 'revoked', revoked_at = now()",
+    );
+    refused(&mut app, "UPDATE org_members SET status = 'removed'");
+    refused(&mut app, "UPDATE org_identity_bindings SET enabled = false");
+    refused(
+        &mut app,
+        "UPDATE auth_restore_state SET reconcile_pending = false",
+    );
+    refused(&mut app, "DELETE FROM auth_ledger_applied");
+    // Extending a session is still the app's own write.
+    let mut tx = app_tx(&mut app);
+    tx.batch_execute("UPDATE web_sessions SET idle_until = idle_until")
+        .unwrap();
+    tx.commit().unwrap();
+    assert!(!session_revoked(&mut db.superuser()));
+    assert!(!flag(
+        &mut db.superuser(),
+        "SELECT EXISTS (SELECT 1 FROM auth_ledger_applied)"
+    ));
+}
+
+// ---------------------------------------------------------------------------------------
+// Guards: a new way to end something without a ledger entry fails here.
+// ---------------------------------------------------------------------------------------
+
+/// The tables sign-in and its revocations are decided from.
+const IDENTITY_TABLES: [&str; 11] = [
+    "org_identity_bindings",
+    "identities",
+    "org_members",
+    "login_tx",
+    "web_sessions",
+    "socket_tickets",
+    "devices",
+    "native_tx",
+    "grant_families",
+    "refreshes",
+    "dpop_replay",
+];
+
+/// What the app role may write itself, with why it takes nothing away that a restore could
+/// bring back. Everything else goes through a function of [`IDENTITY_SQL_WRITES`].
+const APP_PRIVILEGES: &[(&str, &str, &str)] = &[
+    ("devices", "INSERT", "enrolls a device"),
+    ("login_tx", "INSERT", "starts a sign-in"),
+    (
+        "login_tx",
+        "UPDATE",
+        "spends a sign-in transaction; the reconcile ends every open one",
+    ),
+    ("native_tx", "INSERT", "starts a native sign-in"),
+    (
+        "native_tx",
+        "UPDATE",
+        "spends a native sign-in transaction; the reconcile ends every open one",
+    ),
+    (
+        "socket_tickets",
+        "DELETE",
+        "spends a ticket; the reconcile ends every one",
+    ),
+    ("socket_tickets", "INSERT", "issues a ticket"),
+    ("web_sessions", "INSERT", "signs in"),
+    (
+        "web_sessions",
+        "UPDATE(idle_until)",
+        "extends a session; the reconcile signs out every restored one",
+    ),
+];
+
+#[test]
+fn the_app_role_writes_identity_tables_only_as_listed() {
+    let Some(db) = IdentityDb::create("identity_grants") else {
+        return;
+    };
+    let mut su = db.superuser();
+    let mut tables: Vec<String> = IDENTITY_TABLES.iter().map(|t| (*t).to_owned()).collect();
+    tables.extend(["auth_ledger_applied", "auth_restore_state"].map(String::from));
+    let mut found = BTreeSet::new();
+    for row in su
+        .query(
+            "SELECT c.relname::text, p.privilege \
+               FROM pg_catalog.pg_class c \
+              CROSS JOIN pg_catalog.unnest(ARRAY['INSERT', 'DELETE', 'TRUNCATE']) AS p(privilege) \
+              WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY ($1) \
+                AND pg_catalog.has_table_privilege('maktab_app', c.oid, p.privilege)",
+            &[&tables],
+        )
+        .unwrap()
+    {
+        found.insert(format!(
+            "{} {}",
+            row.get::<_, String>(0),
+            row.get::<_, String>(1)
+        ));
+    }
+    for row in su
+        .query(
+            "SELECT c.relname::text, \
+                    pg_catalog.string_agg(a.attname::text, ',' ORDER BY a.attname) \
+                        FILTER (WHERE pg_catalog.has_column_privilege( \
+                            'maktab_app', c.oid, a.attnum, 'UPDATE')), \
+                    pg_catalog.bool_and(pg_catalog.has_column_privilege( \
+                            'maktab_app', c.oid, a.attnum, 'UPDATE')) \
+               FROM pg_catalog.pg_class c \
+               JOIN pg_catalog.pg_attribute a \
+                 ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+              WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY ($1) \
+              GROUP BY c.relname",
+            &[&tables],
+        )
+        .unwrap()
+    {
+        let table: String = row.get(0);
+        let columns: Option<String> = row.get(1);
+        let every: bool = row.get(2);
+        match (columns, every) {
+            (Some(_), true) => found.insert(format!("{table} UPDATE")),
+            (Some(columns), false) => found.insert(format!("{table} UPDATE({columns})")),
+            (None, _) => false,
+        };
+    }
+    let listed: BTreeSet<String> = APP_PRIVILEGES
+        .iter()
+        .map(|(table, privilege, why)| {
+            assert!(!why.is_empty());
+            format!("{table} {privilege}")
+        })
+        .collect();
+    assert_eq!(
+        found, listed,
+        "the app role's writes to identity tables changed; a write that can end a session, \
+         device, membership or binding goes through a function that takes a ledger entry"
+    );
+}
+
+/// How a write is accounted for.
+enum Why {
+    /// It ends something, under a ledger entry: the [`IDENTITY_OPS`] rows (or, for the
+    /// in-memory stores, the [`IDENTITY_KINDS`]) that cover it.
+    Rows(&'static [&'static str]),
+    /// It takes nothing away a restore could bring back, and why.
+    No(&'static str),
+}
+use Why::{No, Rows};
+
+/// Every migration function and one-off statement that writes an identity table.
+const IDENTITY_SQL_WRITES: &[(&str, Why)] = &[
+    (
+        "0401_identity.sql::auth_consume_login_tx",
+        No("replaced in 0609; spends a sign-in transaction"),
+    ),
+    (
+        "0401_identity.sql::auth_revoke_sessions_for_sid",
+        No("dropped in 0609 for the version that takes a ledger entry"),
+    ),
+    (
+        "0401_identity.sql::auth_consume_socket_ticket",
+        No("replaced in 0609; spends a ticket"),
+    ),
+    (
+        "0401_identity.sql::auth_purge_expired",
+        No("deletes only what has already expired"),
+    ),
+    (
+        "0402_devices.sql::auth_consume_native_tx",
+        No("replaced in 0609; spends a native sign-in transaction"),
+    ),
+    (
+        "0402_devices.sql::auth_reserve_dpop_jti",
+        No("records a proof as seen; a restore only forgets proofs of signed-out sign-ins"),
+    ),
+    (
+        "0402_devices.sql::auth_rotate_refresh",
+        No("dropped in 0609 for the version that takes a ledger entry"),
+    ),
+    (
+        "0402_devices.sql::auth_revoke_device",
+        No("dropped in 0609 for the version that takes a ledger entry"),
+    ),
+    (
+        "0402_devices.sql::auth_revoke_families_for_sid",
+        No("dropped in 0609 for the version that takes a ledger entry"),
+    ),
+    (
+        "0402_devices.sql::auth_claim_device_poll",
+        No("paces device-code polling"),
+    ),
+    (
+        "0402_devices.sql::auth_set_device_poll",
+        No("paces device-code polling"),
+    ),
+    (
+        "0402_devices.sql::auth_purge_native_expired",
+        No("deletes only what has already expired"),
+    ),
+    (
+        "0609_identity_restore.sql::auth_consume_login_tx",
+        No("spends a sign-in transaction"),
+    ),
+    (
+        "0609_identity_restore.sql::auth_consume_socket_ticket",
+        No("spends a ticket"),
+    ),
+    (
+        "0609_identity_restore.sql::auth_consume_native_tx",
+        No("spends a native sign-in transaction"),
+    ),
+    (
+        "0609_identity_restore.sql::auth_rotate_refresh",
+        Rows(&["refresh secret reused"]),
+    ),
+    (
+        "0609_identity_restore.sql::auth_revoke_session",
+        Rows(&["sign-out"]),
+    ),
+    (
+        "0609_identity_restore.sql::auth_revoke_sessions_for_sid",
+        Rows(&["upstream sign-out (password change, account closed)"]),
+    ),
+    (
+        "0609_identity_restore.sql::auth_revoke_family",
+        Rows(&["native sign-out"]),
+    ),
+    (
+        "0609_identity_restore.sql::auth_revoke_families_for_sid",
+        Rows(&["native upstream sign-out"]),
+    ),
+    (
+        "0609_identity_restore.sql::auth_revoke_device",
+        Rows(&["device removed"]),
+    ),
+    (
+        "0609_identity_restore.sql::auth_end_membership",
+        Rows(&["member suspended", "member removed (account deleted)"]),
+    ),
+    (
+        "0609_identity_restore.sql::auth_lower_binding",
+        Rows(&["binding moved", "binding turned off"]),
+    ),
+    (
+        "0609_identity_restore.sql::auth_restore_lift",
+        No("the restore reconcile's own sign-out, after every entry is applied"),
+    ),
+];
+
+#[test]
+fn every_migration_that_writes_an_identity_table_is_accounted_for() {
+    let mut found = BTreeMap::new();
+    for body in write_guard::sql_functions() {
+        let writes = write_guard::writes(&body.sql, &IDENTITY_TABLES);
+        assert!(
+            !writes.dynamic,
+            "{} writes a table named at run time; write the table out",
+            body.at
+        );
+        if !writes.tables.is_empty() {
+            found.insert(body.at.clone(), body.sql.clone());
+        }
+    }
+    let listed: BTreeSet<&str> = IDENTITY_SQL_WRITES.iter().map(|(at, _)| *at).collect();
+    let found_names: BTreeSet<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        found_names, listed,
+        "the migrations' writes to identity tables changed; if a new one ends a session, \
+         sign-in, device, membership or binding, give it a ledger entry (`p_entry`, \
+         `auth_record_applied`) and a row in IDENTITY_OPS"
+    );
+    let rows: BTreeSet<&str> = IDENTITY_OPS.iter().map(|op| op.name).collect();
+    let mut used = BTreeSet::new();
+    for (at, why) in IDENTITY_SQL_WRITES {
+        match why {
+            Rows(names) => {
+                assert!(
+                    found[*at].contains("auth_record_applied p_entry"),
+                    "{at} ends something without recording its ledger entry"
+                );
+                for name in *names {
+                    assert!(rows.contains(name), "{at}: no row named {name}");
+                    used.insert(*name);
+                }
+            }
+            No(reason) => assert!(!reason.is_empty(), "{at}"),
+        }
+    }
+    assert_eq!(used, rows, "every row belongs to a write");
+}
+
+/// Changes in the in-memory stores (and any other code in `src/auth`) that end a session,
+/// sign-in, device, membership or binding.
+const MEMORY_PATTERNS: [&str; 9] = [
+    "revoked_at = Some",
+    ".status = ",
+    "binding_ver = ",
+    "enabled = false",
+    "sessions.remove",
+    "families.remove",
+    "devices.remove",
+    "memberships.remove",
+    "orgs.remove",
+];
+
+/// Every function of `src/auth` that makes one of those changes. `Rows` names the
+/// [`IDENTITY_KINDS`] it makes; it, or every caller of it, records a ledger entry.
+const MEMORY_WRITES: &[(&str, Why)] = &[
+    ("auth/store.rs::rotate_session", Rows(&["session"])),
+    ("auth/store.rs::revoke_session_locked", Rows(&["session"])),
+    (
+        "auth/store.rs::revoke_sid_locked",
+        Rows(&["sessions_for_sid"]),
+    ),
+    ("auth/store.rs::end_member_locked", Rows(&["member"])),
+    ("auth/store.rs::lower_binding_locked", Rows(&["binding"])),
+    (
+        "auth/store.rs::set_binding_ver",
+        No("a fixture for tests, like put_org: serving code never calls it"),
+    ),
+    (
+        "auth/store.rs::reconcile_identity",
+        No("the restore reconcile: makes entries again and signs out restored sessions"),
+    ),
+    (
+        "auth/native/store.rs::revoke_family_locked",
+        Rows(&["family"]),
+    ),
+    (
+        "auth/native/store.rs::revoke_device_locked",
+        Rows(&["device"]),
+    ),
+    (
+        "auth/native/store.rs::revoke_sid_locked",
+        Rows(&["families_for_sid"]),
+    ),
+    (
+        "auth/native/store.rs::reconcile_identity",
+        No("the restore reconcile: makes entries again and signs out restored sign-ins"),
+    ),
+];
+
+#[test]
+fn every_identity_revocation_in_the_stores_is_recorded() {
+    let bodies: Vec<_> = write_guard::rust_functions()
+        .into_iter()
+        .filter(|body| body.at.starts_with("auth/"))
+        .collect();
+    let found: BTreeSet<&str> = bodies
+        .iter()
+        .filter(|body| MEMORY_PATTERNS.iter().any(|p| body.code.contains(p)))
+        .map(|body| body.at.as_str())
+        .collect();
+    let listed: BTreeSet<&str> = MEMORY_WRITES.iter().map(|(at, _)| *at).collect();
+    assert_eq!(
+        found, listed,
+        "the identity stores' revocations changed; record a new one in the identity ledger \
+         and list it in MEMORY_WRITES"
+    );
+    let kinds: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
+    let mut used = BTreeSet::new();
+    for (at, why) in MEMORY_WRITES {
+        let Rows(names) = why else {
+            // A fixture is never called from serving code.
+            let (_, name) = at.split_once("::").unwrap();
+            if !name.starts_with("reconcile_identity") {
+                let callers: Vec<&str> = write_guard::rust_functions()
+                    .iter()
+                    .filter(|b| b.at != *at && write_guard::references(&b.code, name))
+                    .map(|b| b.at.clone())
+                    .collect::<Vec<_>>()
+                    .leak()
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                assert!(callers.is_empty(), "{at} is called by {callers:?}");
+            }
+            continue;
+        };
+        for name in *names {
+            assert!(kinds.contains(name), "{at}: no kind named {name}");
+            used.insert(*name);
+        }
+        let (_, name) = at.split_once("::").unwrap();
+        // A trait method has its declaration as a body of the same name too.
+        if bodies
+            .iter()
+            .any(|body| body.at == *at && body.code.contains("record("))
+        {
+            continue;
+        }
+        // Recorded by every caller, or the restore reconcile making an entry again.
+        let callers: Vec<&str> = bodies
+            .iter()
+            .filter(|b| b.at != *at && write_guard::references(&b.code, name))
+            .map(|b| b.at.as_str())
+            .collect();
+        assert!(!callers.is_empty(), "{at} has no caller");
+        for caller in callers {
+            let recorded = bodies
+                .iter()
+                .any(|b| b.at == caller && b.code.contains("record("));
+            assert!(
+                recorded || caller.ends_with("::reconcile_identity"),
+                "{caller} ends something through {at} without a ledger entry"
+            );
+        }
+    }
+    assert_eq!(used, kinds, "every kind has a store write");
+}
