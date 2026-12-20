@@ -152,6 +152,8 @@ pub struct SessionSupervisor<P: SessionPort> {
     editable: bool,
     /// The engine edits this document in place and writes the file itself.
     engine_writer: bool,
+    /// A slide or diagram editor holds edits or typing not yet saved as a file.
+    scene_unsaved: bool,
     /// Revision the retained engine-written file belongs to.
     draft_rev: u32,
     in_flight_save: Option<SaveTicket>,
@@ -184,6 +186,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
             restart_succeeded: false,
             editable: false,
             engine_writer: false,
+            scene_unsaved: false,
             draft_rev: 0,
             in_flight_save: None,
             automatic_restarts_in_episode: 0,
@@ -263,7 +266,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                     .active_source
                     .as_ref()
                     .is_some_and(|source| source.can_export() || self.engine_writer),
-            is_dirty: self.state.is_dirty(),
+            is_dirty: self.has_unsaved(),
             is_saving: self.state.phase == Phase::Saving,
             is_recovering: self.state.phase == Phase::Recovering,
             is_composing,
@@ -345,7 +348,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         if self.in_flight_save.is_some() || self.pending_replace.is_some() {
             return Err(WebErrorCode::Conflict);
         }
-        if self.state.is_dirty() {
+        if self.has_unsaved() {
             self.pending_close = true;
             self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
             return Ok(());
@@ -380,7 +383,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         let Some(next) = self.queued_activations.pop_front() else {
             return Ok(());
         };
-        if self.state.is_dirty() && self.active_source.is_some() {
+        if self.has_unsaved() && self.active_source.is_some() {
             self.pending_replace = Some(next);
             self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
             return Ok(());
@@ -412,6 +415,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 self.draft_bytes = source.original_bytes.clone();
                 self.editable = source.can_edit_text();
                 self.engine_writer = false;
+                self.scene_unsaved = false;
                 self.draft_rev = 0;
                 self.restart_succeeded = false;
                 self.active_source = Some(source);
@@ -487,6 +491,17 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     pub fn engine_writer(&self) -> bool {
         self.engine_writer
+    }
+
+    /// The slide or diagram editor holds edits or typing not saved as a file, or no
+    /// longer does. Closing or replacing the document asks first while it does.
+    pub fn set_scene_unsaved(&mut self, on: bool) {
+        self.scene_unsaved = on && self.active_source.is_some();
+    }
+
+    /// Edits that closing or replacing the document would lose.
+    pub fn has_unsaved(&self) -> bool {
+        self.state.is_dirty() || self.scene_unsaved
     }
 
     /// True while the retained file is older than the document. Saving waits for it.
@@ -945,11 +960,12 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     /// Close the active document, dropping all local buffers and handles after confirmation.
     pub fn close_document(&mut self, allow_discard_dirty: bool) -> Result<(), WebErrorCode> {
-        if self.state.is_dirty() && !allow_discard_dirty {
+        if self.has_unsaved() && !allow_discard_dirty {
             return Err(WebErrorCode::Conflict);
         }
         self.editable = false;
         self.engine_writer = false;
+        self.scene_unsaved = false;
         self.draft_rev = 0;
         self.restart_succeeded = false;
         self.last_announcement = None;

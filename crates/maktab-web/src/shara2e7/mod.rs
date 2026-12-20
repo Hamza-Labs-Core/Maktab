@@ -36,6 +36,10 @@ pub struct Shara2e7EditorState {
     pub simplified_copy_acknowledged: bool,
     pub worker_restarted_notice: bool,
     pub presenter: PresenterController,
+    /// Revision last saved as a presentation.
+    pub saved_rev: u32,
+    /// Text typed for a shape or slide that an edit, such as Undo, removed.
+    pub text_discarded: bool,
 }
 
 impl Default for Shara2e7EditorState {
@@ -56,6 +60,8 @@ impl Default for Shara2e7EditorState {
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
             presenter: PresenterController::default(),
+            saved_rev: 0,
+            text_discarded: false,
         }
     }
 }
@@ -118,6 +124,17 @@ impl Shara2e7EditorState {
         self.summary.as_ref().map_or(0, |s| s.rev)
     }
 
+    /// Edits or typing not yet saved as a presentation.
+    pub fn has_unsaved_work(&self) -> bool {
+        let edited = self
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.editing && s.dirty && s.rev != self.saved_rev);
+        let typed =
+            self.can_edit_slide_text() && (self.shape_text.is_unsaved() || self.notes.is_unsaved());
+        edited || typed
+    }
+
     /// Take every text typed but not yet in the document, as edits to send. Leaving a
     /// slide or a shape saves its text, as PowerPoint does.
     pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
@@ -163,6 +180,7 @@ impl Shara2e7EditorState {
             .active_slide
             .is_some_and(|id| summary.slides.iter().any(|s| s.id == id));
         if !active_still_exists {
+            self.text_discarded |= self.shape_text.is_unsaved() || self.notes.is_unsaved();
             self.active_slide = summary.slides.first().map(|s| s.id);
             self.active_detail = None;
             self.detail_limit_exceeded = false;
@@ -217,6 +235,9 @@ impl Shara2e7EditorState {
                 _ => detail.shapes.first().map(|sh| sh.id),
             };
             if selected != self.selected_shape {
+                // The shape being typed in is gone from this slide.
+                self.text_discarded |=
+                    !slide_changed && self.selected_shape.is_some() && self.shape_text.is_unsaved();
                 self.gesture = None;
                 self.active_guides.clear();
             }

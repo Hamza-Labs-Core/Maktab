@@ -790,3 +790,53 @@ fn failed_replacement_during_recovery_preserves_recovering_phase() {
     assert!(!sup.mark_session_recovered(sup.state().generation));
     assert!(sup.prepare_recovery_copy().is_ok());
 }
+
+#[test]
+fn an_edited_deck_or_diagram_asks_before_it_is_closed_or_replaced() {
+    for (engine, name) in [
+        (WebEngine::Shara2e7, "Deck.pptx"),
+        (WebEngine::Rosoom, "Diagram.drawio"),
+    ] {
+        let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+        // Nothing to lose before an open document.
+        sup.set_scene_unsaved(true);
+        assert!(!sup.has_unsaved(), "{name}");
+        sup.launch_engine(engine, name).unwrap();
+        assert!(!sup.has_unsaved(), "{name}");
+
+        // An edit on the slide or the diagram never reaches the text draft, yet counts.
+        sup.set_scene_unsaved(true);
+        assert!(sup.has_unsaved(), "{name}");
+        assert!(sup.command_context(false).is_dirty, "{name}");
+        assert_eq!(sup.close_document(false), Err(WebErrorCode::Conflict));
+        sup.request_close().unwrap();
+        assert!(sup.pending_close(), "{name}: closing asks first");
+        sup.cancel_replace_dirty();
+        assert!(sup.active_source().is_some(), "{name}");
+
+        // Opening another file asks too, and keeps the edited one when told to.
+        let other = LocalSource::from_bytes(
+            "other.txt",
+            b"other",
+            4,
+            PickerMode::Input,
+            false,
+            DEFAULT_SESSION_MEMORY_ALLOWANCE,
+        )
+        .unwrap();
+        sup.enqueue_sources([other]).unwrap();
+        assert!(
+            sup.pending_replace().is_some(),
+            "{name}: replacing asks first"
+        );
+        sup.cancel_replace_dirty();
+        assert_eq!(sup.active_source().unwrap().display_name, name);
+
+        // Saved, it closes without asking.
+        sup.set_scene_unsaved(false);
+        assert!(!sup.has_unsaved(), "{name}");
+        sup.request_close().unwrap();
+        assert!(!sup.pending_close(), "{name}");
+        assert!(sup.active_source().is_none(), "{name}");
+    }
+}

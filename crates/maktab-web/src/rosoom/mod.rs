@@ -29,6 +29,10 @@ pub struct RosoomEditorState {
     pub inspect_failed: Option<WebErrorCode>,
     pub simplified_copy_acknowledged: bool,
     pub worker_restarted_notice: bool,
+    /// Revision last saved in the diagram's own format.
+    pub saved_rev: u32,
+    /// Text typed for a node or connector that an edit, such as Undo, removed.
+    pub text_discarded: bool,
 }
 
 impl Default for RosoomEditorState {
@@ -47,6 +51,8 @@ impl Default for RosoomEditorState {
             inspect_failed: None,
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
+            saved_rev: 0,
+            text_discarded: false,
         }
     }
 }
@@ -78,6 +84,15 @@ impl RosoomEditorState {
             .find(|n| n.id == node)
     }
 
+    /// Edits or typing not yet saved in the diagram's own format.
+    pub fn has_unsaved_work(&self) -> bool {
+        let edited = self
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.editable && s.dirty && s.rev != self.saved_rev);
+        edited || (self.can_edit() && self.label.is_unsaved())
+    }
+
     pub fn on_summary(&mut self, summary: DiagramSummary) {
         if summary.pages.iter().all(|p| p.index != self.active_page) {
             self.active_page = summary.pages.first().map_or(0, |p| p.index);
@@ -98,6 +113,7 @@ impl RosoomEditorState {
                 SceneTarget::Shape { .. } => false,
             };
             if !exists {
+                self.text_discarded |= self.label.is_unsaved();
                 self.selected = None;
                 self.gesture = None;
                 self.active_guides.clear();

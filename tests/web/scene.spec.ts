@@ -512,11 +512,55 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.match(await page.locator("#rosoomLabelInput").inputValue(), /12345/);
   });
 
-  // The shell decides where its digit keys work. It limits them to the launcher in #27.
   test(name + " digits 1 to 5 pressed on the diagram, its list and its buttons keep it open", async t => {
     const { page, open } = await openPorts(t);
     for (const place of ["#pdfViewport", "#rosoomOutlineList button", "#rosoomAddRect"]) {
       await digitsKeepTheFile(page, place, "ports.drawio", open);
     }
+  });
+
+  test(name + " an edited diagram asks before it is closed or replaced; a key on a selected node types its label", async t => {
+    const { page, open } = await openPorts(t);
+    const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
+    const stay = dialog.getByRole("button", { name: "Stay on current file", exact: true });
+    const label = page.locator("#rosoomLabelInput");
+    // A key pressed on the canvas with a node selected starts its label, as in PowerPoint.
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("7");
+    await page.locator("#rosoomLabelInput:focus").waitFor();
+    assert.equal(await label.inputValue(), "7");
+    await page.keyboard.type("ب");
+    assert.equal(await label.inputValue(), "7ب");
+    // Typed text counts as an edit, sent or not.
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    await page.locator("#btnCloseDoc").click();
+    await dialog.waitFor();
+    await stay.click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator(open).waitFor();
+
+    // An edit made with a button.
+    await page.locator("#rosoomAddRect").click();
+    const edited = '#rosoomEditor[data-rosoom-nodes="3"]';
+    await page.locator(edited).waitFor();
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    // Opening another file asks first and keeps the edited diagram when told to.
+    await page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+    });
+    await dialog.waitFor();
+    await stay.click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.locator(edited).count(), 1);
+    // Closing asks too.
+    await page.locator("#btnCloseDoc").click();
+    await dialog.waitFor();
+    await stay.click();
+    await page.locator(edited).waitFor();
+
+    // Saved as a diagram, it closes without asking.
+    await Promise.all([page.waitForEvent("download"), page.locator("#rosoomSaveDrawio").click()]);
+    await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+    await closeDoc(page);
   });
 }

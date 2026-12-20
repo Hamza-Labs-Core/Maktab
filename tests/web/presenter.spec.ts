@@ -331,6 +331,10 @@ for (const engine of [chromium, firefox, webkit]) {
     });
     await page.locator("#presenterFullscreenBtn").click();
     assert.match(await page.locator("#presenterFullscreenNote").innerText(), /Click for full screen/);
+    // The show is live, so the button is off the slide until the pointer moves.
+    await reopenedPopup.locator('#audienceView[data-audience-prompt="idle"]').waitFor();
+    await reopenedPopup.mouse.move(40, 40);
+    await reopenedPopup.mouse.move(80, 80);
     await reopenedPopup.locator("#audienceFullscreenBtn").click();
     await reopenedPopup.locator("#audienceFullscreenNote:not(:empty)").waitFor();
     assert.match(await reopenedPopup.locator("#audienceFullscreenNote").innerText(), /did not allow full screen/);
@@ -523,6 +527,14 @@ for (const engine of [chromium, firefox, webkit]) {
     await popup.locator('#audienceView:not([data-audience-frames="0"])').waitFor();
     assert.equal(await popup.evaluate(() => document.documentElement.lang + document.documentElement.dir), "arrtl");
     const prompt = popup.locator("#audienceFullscreenBtn");
+    // Once the first slide is shown the button leaves it at once: nothing covers the show.
+    await popup.locator('#audienceView[data-audience-prompt="idle"]').waitFor();
+    await prompt.waitFor({ state: "hidden" });
+    // Moving the pointer brings it back.
+    await popup.mouse.move(40, 40);
+    await popup.mouse.move(80, 80);
+    await popup.locator('#audienceView[data-audience-prompt="shown"]').waitFor();
+    await prompt.waitFor();
     assert.match(await prompt.innerText(), /انقر لملء الشاشة/);
     await auditIcons(page, "ar");
 
@@ -694,11 +706,58 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator('#presenterConsole[data-present-state="live"]').count(), 1);
   });
 
-  // The shell decides where its digit keys work. It limits them to the launcher in #27.
   test(name + " digits 1 to 5 pressed on the slide, the lists and the buttons keep the deck open", async t => {
     const { page, open } = await openNotes(t);
     for (const place of ["#pdfViewport", "#shara2e7SlideList .slide-select-btn", "#shara2e7AddSlide"]) {
       await digitsKeepTheFile(page, place, "notes.pptx", open);
     }
+  });
+
+  test(name + " an edited deck asks before it is closed or replaced; a key on a selected shape types its text", async t => {
+    const { page, open } = await openNotes(t);
+    const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
+    const stay = dialog.getByRole("button", { name: "Stay on current file", exact: true });
+    const text = page.locator("#shara2e7ShapeText");
+    // A key pressed on the slide with a shape selected starts its text, as in PowerPoint.
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("7");
+    await page.locator("#shara2e7ShapeText:focus").waitFor();
+    assert.equal(await text.inputValue(), "7");
+    await page.keyboard.type("ب");
+    assert.equal(await text.inputValue(), "7ب");
+    // Typed text counts as an edit, sent or not.
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    await page.locator("#btnCloseDoc").click();
+    await dialog.waitFor();
+    await stay.click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator(open).waitFor();
+
+    // An edit made with a button.
+    await page.locator("#shara2e7AddSlide").click();
+    const edited = '#shara2e7Editor[data-deck-slides="4"]';
+    await page.locator(edited).waitFor();
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    // Opening another file asks first and keeps the edited deck when told to.
+    await page.locator("#fileInput").setInputFiles({
+      name: "notes.pptx",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      buffer: notesPptx,
+    });
+    await dialog.waitFor();
+    await stay.click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.locator(edited).count(), 1);
+    // Closing asks too.
+    await page.locator("#btnCloseDoc").click();
+    await dialog.waitFor();
+    await stay.click();
+    await page.locator(edited).waitFor();
+
+    // Saved as a presentation, it closes without asking.
+    await Promise.all([page.waitForEvent("download"), page.locator("#shara2e7SavePptx").click()]);
+    await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+    await page.locator("#btnCloseDoc").click();
+    await page.locator("#btnOpenTop:focus").waitFor();
   });
 }
