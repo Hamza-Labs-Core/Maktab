@@ -838,7 +838,7 @@ fn key_administration_needs_an_admin_role_and_recent_strong_authentication() {
     assert_eq!(admin.expires_at(), world.now().plus(KEY_ADMIN_TTL_SECS));
     assert_eq!(code(world.read(&operator, ws, object, 1)), NOT_FOUND);
     assert_eq!(
-        authz.evaluate(&operator, ws, object, None).err(),
+        authz.evaluate(&operator, ws, object).err(),
         Some(AuthzError::NotFound)
     );
     assert_eq!(

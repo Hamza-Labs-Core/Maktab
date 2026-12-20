@@ -126,6 +126,47 @@ $$;
 
 GRANT USAGE ON SCHEMA public TO maktab_worker, maktab_indexer;
 
+-- Owner of the SECURITY DEFINER functions of this file. It is not a superuser, does not
+-- bypass row-level security and owns no table, so those functions run under the same
+-- scope policies as the request that calls them. No login is ever a member of it.
+DO $$
+DECLARE
+    v_oid oid;
+    v_ok boolean;
+BEGIN
+    BEGIN
+        CREATE ROLE maktab_storage_definer
+            NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION NOINHERIT;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+        NULL;
+    END;
+    SELECT oid, NOT (rolsuper OR rolbypassrls OR rolcanlogin OR rolcreaterole OR rolcreatedb
+                     OR rolreplication)
+      INTO v_oid, v_ok
+      FROM pg_catalog.pg_roles
+     WHERE rolname = 'maktab_storage_definer';
+    IF v_oid IS NULL OR NOT v_ok THEN
+        RAISE EXCEPTION 'maktab_storage_definer must be NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION';
+    END IF;
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_auth_members m
+         WHERE m.member = v_oid OR m.roleid = v_oid
+    ) THEN
+        RAISE EXCEPTION 'maktab_storage_definer must have no members and belong to no role';
+    END IF;
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_class c
+         WHERE c.relowner = v_oid
+    ) THEN
+        RAISE EXCEPTION 'maktab_storage_definer must not own a table';
+    END IF;
+END
+$$;
+
+GRANT USAGE ON SCHEMA public TO maktab_storage_definer;
+
 -- The one-step blob migration below cannot derive sealed digests for existing rows.
 DO $$
 BEGIN
@@ -930,6 +971,20 @@ GRANT EXECUTE ON FUNCTION
     storage_swap_envelope(bytea, bytea, uuid, integer, bytea, bytea, bytea),
     storage_rotate_active_key(uuid, bigint, text, integer, bytea, timestamptz)
 TO maktab_drive_admin;
+
+-- The definer role: exactly what blobs_guard and storage_create_object read and write,
+-- still filtered by the scope policies. Locking a key row FOR SHARE needs an UPDATE right
+-- on one column; neither function updates a key, and workspace_keys_guard would refuse.
+ALTER FUNCTION blobs_guard() OWNER TO maktab_storage_definer;
+ALTER FUNCTION storage_create_object(uuid, encryption_mode, uuid, text, text, text, bytea)
+    OWNER TO maktab_storage_definer;
+GRANT USAGE ON TYPE encryption_mode, workspace_key_status TO maktab_storage_definer;
+GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid), storage_actor(), storage_require_scope()
+    TO maktab_storage_definer;
+GRANT SELECT ON workspaces, workspace_keys TO maktab_storage_definer;
+GRANT UPDATE (retain_until) ON workspace_keys TO maktab_storage_definer;
+GRANT SELECT, INSERT ON drive_items, item_ancestors, item_identities, idempotency_keys
+    TO maktab_storage_definer;
 
 -- Workers read scoped rows only. A derivative is published by the request role after
 -- the worker's job authorization has been redeemed, so a worker can never change ACLs,

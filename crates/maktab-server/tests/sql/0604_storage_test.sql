@@ -183,6 +183,24 @@ SELECT t_assert((
       FROM pg_class c
      WHERE c.relnamespace = 'public'::regnamespace AND c.relname = 'group_members'
 ), 'one group membership table');
+-- SECURITY DEFINER functions of this file are owned by a role that is not a superuser,
+-- cannot log in, does not bypass row-level security and owns no table.
+SELECT t_assert((
+    SELECT count(*) = 2 AND bool_and(r.rolname = 'maktab_storage_definer'
+                                     AND NOT r.rolsuper AND NOT r.rolbypassrls
+                                     AND NOT r.rolcanlogin)
+      FROM pg_proc p
+      JOIN pg_roles r ON r.oid = p.proowner
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND p.prosecdef
+       AND p.proname IN ('blobs_guard', 'storage_create_object')
+), 'definer functions are owned by the definer role');
+SELECT t_assert((
+    SELECT count(*) = 0
+      FROM pg_class c
+      JOIN pg_roles r ON r.oid = c.relowner
+     WHERE r.rolname = 'maktab_storage_definer'
+), 'the definer role owns no table');
 -- Every function of 0601_drive.sql and 0604_storage.sql pins a search_path that ends in
 -- pg_temp, except the inlineable row-level scope predicate.
 SELECT t_assert((
