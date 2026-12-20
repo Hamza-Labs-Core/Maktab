@@ -105,6 +105,8 @@ impl RolePosture {
 mod tests {
     use super::*;
 
+    type Case = (fn(&mut RolePosture), RolePostureError);
+
     fn good() -> RolePosture {
         RolePosture {
             superuser: false,
@@ -120,7 +122,7 @@ mod tests {
     #[test]
     fn accepts_only_the_single_non_inheriting_service_membership() {
         assert_eq!(good().verify(), Ok(()));
-        let cases: [(fn(&mut RolePosture), RolePostureError); 8] = [
+        let cases: [Case; 8] = [
             (|p| p.superuser = true, RolePostureError::Privileged),
             (|p| p.bypass_rls = true, RolePostureError::Privileged),
             (|p| p.inherits = true, RolePostureError::Inherits),
