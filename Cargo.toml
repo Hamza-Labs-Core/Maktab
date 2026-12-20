@@ -5,6 +5,7 @@ members = [
     "crates/maktab-server",
     "crates/maktab-sign-pki",
     "crates/maktab-telemetry",
+    "crates/maktab-wasm",
     "crates/maktab-web",
 ]
 exclude = ["spikes/crdt-bench", "spikes/uniffi-swift6", "spikes/cranl-ops"]

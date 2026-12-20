@@ -35,7 +35,15 @@ impl Visit for SafeFields {
         // S08-02 sign diagnostics carry revision indexes and trust/policy versions only.
         if matches!(
             field.name(),
-            "duration_ms" | "attempts" | "revision" | "policy_version" | "trust_version"
+            "duration_ms"
+                | "attempts"
+                | "revision"
+                | "policy_version"
+                | "trust_version"
+                // S01-02 worker events carry bounded counters and public pack sizes only.
+                | "generation"
+                | "byte_len"
+                | "replay_count"
         ) {
             self.0.insert(field.name().into(), value.into());
         }
@@ -123,10 +131,38 @@ impl Visit for SafeFields {
                         | "timed_out"
                         | "cancelled"
                 )
-        ) || sign_code(field.name(), value)
+        ) || worker_code(field.name(), value)
+            || sign_code(field.name(), value)
         {
             self.0.insert(field.name().into(), value.into());
         }
+    }
+}
+
+/// S01-02 worker events (`worker.start`, `pack.verify`, `render.frame`, `worker.trap`
+/// and `worker.replay`) may carry only fixed public identifiers. Document fingerprints,
+/// font names from a document and JS stack text never match and are dropped.
+fn worker_code(name: &str, value: &str) -> bool {
+    match name {
+        "pack_id" => maktab_protocol::web::pack::PackId::parse(value).is_some(),
+        "source" => matches!(value, "cache" | "network" | "memory"),
+        "mode" => matches!(value, "bitmap" | "straight_rgba8"),
+        "duration_bucket" => {
+            matches!(value, "lt_16ms" | "lt_100ms" | "lt_1s" | "lt_5s" | "ge_5s")
+        }
+        "fault" => matches!(
+            value,
+            "worker_error" | "message_error" | "bootstrap" | "decode" | "watchdog" | "transfer"
+        ),
+        "outcome" => matches!(value, "evicted" | "diverged" | "stopped"),
+        // Only the public release manifest digest, which is the same for every visitor.
+        "manifest_sha256" => {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+        _ => false,
     }
 }
 

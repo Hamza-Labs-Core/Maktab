@@ -237,6 +237,17 @@ pub struct LocaleStrings {
     pub theme_to_dark: String,
     pub saved_on_device: String,
     pub titlebar_label: String,
+    pub engine_label: String,
+    pub engine_starting: String,
+    pub engine_loading_fonts: String,
+    pub engine_opening: String,
+    pub engine_recovering: String,
+    pub engine_ready: String,
+    pub engine_fonts_unavailable: String,
+    pub engine_stopped: String,
+    pub engine_retry: String,
+    pub engine_recover_edits: String,
+    pub engine_substituted: String,
 }
 
 impl LocaleStrings {

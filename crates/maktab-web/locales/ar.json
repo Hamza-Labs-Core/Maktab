@@ -83,5 +83,16 @@
   "themeToLight": "التبديل إلى المظهر الفاتح",
   "themeToDark": "التبديل إلى المظهر الداكن",
   "savedOnDevice": "محفوظ على جهازك",
-  "titlebarLabel": "شريط عنوان مكتب"
+  "titlebarLabel": "شريط عنوان مكتب",
+  "engineLabel": "المعاينة المعروضة",
+  "engineStarting": "جارٍ تشغيل المحرك…",
+  "engineLoadingFonts": "جارٍ تحميل الخطوط",
+  "engineOpening": "جارٍ فتح المستند…",
+  "engineRecovering": "جارٍ الاستعادة بعد مشكلة…",
+  "engineReady": "المعاينة جاهزة",
+  "engineFontsUnavailable": "تعذّر تحميل الخطوط. ملفك ما زال مفتوحًا هنا.",
+  "engineStopped": "توقفت المعاينة. تعديلاتك محفوظة في هذا التبويب.",
+  "engineRetry": "إعادة المحاولة",
+  "engineRecoverEdits": "استعادة التعديلات",
+  "engineSubstituted": "بعض النص يستخدم خطًا بديلًا."
 }

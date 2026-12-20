@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { stageRelease } from "../scripts/stage-release.ts";
+import { BASE_FACES, sealPack } from "../scripts/build-pack.ts";
+import { brotliDecompressSync } from "node:zlib";
 import { stagedLauncher } from "../../../tests/web/measure-transfer.ts";
 import { describe, it } from "node:test";
 import {
@@ -350,4 +352,59 @@ it("fails closed on ASSETS errors, HTML fallbacks and every HEAD error", async (
       assert.doesNotMatch(await response.text(), /private|html|secret/);
     }
   }
+});
+
+it("builds font pack containers with the exact layout the worker parses and verifies", () => {
+  const data = [Buffer.from("synthetic-face-one"), Buffer.from("face-two")];
+  const built = sealPack("base", 1, 7, BASE_FACES.map((input, index) => ({ input, data: data[index] })));
+  const raw = built.raw;
+  const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  // Head: magic, schema, pack, version, face count.
+  assert.equal(raw.subarray(0, 4).toString("latin1"), "MKFP");
+  assert.deepEqual([raw.readUInt16LE(4), raw.readUInt8(6), raw.readUInt32LE(7), raw.readUInt8(11)], [1, 1, 7, 2]);
+  // 48-byte records: family, weight, italic, index, offset, length, SHA-256.
+  let offset = 12 + 2 * 48;
+  data.forEach((face, index) => {
+    const at = 12 + index * 48;
+    assert.deepEqual(
+      [raw.readUInt8(at), raw.readUInt16LE(at + 1), raw.readUInt8(at + 3), raw.readUInt32LE(at + 4),
+        raw.readUInt32LE(at + 8), raw.readUInt32LE(at + 12)],
+      [index + 1, 400, 0, 0, offset, face.length]);
+    assert.equal(raw.subarray(at + 16, at + 48).toString("hex"), digest(face));
+    assert.deepEqual(raw.subarray(offset, offset + face.length), face);
+    offset += face.length;
+  });
+  assert.equal(offset, raw.length, "faces are contiguous and nothing trails them");
+  // The descriptor pins both the compressed and the raw bytes.
+  assert.deepEqual(brotliDecompressSync(built.compressed), raw);
+  assert.deepEqual(built.descriptor, { id: "base", schema: 1, version: 7, brLen: built.compressed.length,
+    rawLen: raw.length, brSha256: digest(built.compressed), rawSha256: digest(raw) });
+  // The Base pack is exactly the two regular faces office layout depends on.
+  assert.deepEqual(BASE_FACES.map(face => [face.family, face.weight, face.italic]),
+    [["Carlito", 400, false], ["Noto Naskh Arabic", 400, false]]);
+  for (const face of BASE_FACES) assert.match(face.sha256, /^[0-9a-f]{64}$/);
+});
+
+it("stages lazy engine workers and packs outside the launcher and pins every module", () => {
+  const stage = readFileSync(new URL("../scripts/stage-release.ts", import.meta.url), "utf8");
+  // The shell reads worker and pack paths only from the integrity-checked manifest.
+  assert.match(stage, /integrity: "sha256-" \+ digest/);
+  assert.match(stage, /globalThis\.maktabManifest = Object\.freeze\(\{ json: await response\.text\(\), sha256: hex \}\)/);
+  assert.match(stage, /if \(entry\.includes\('"\.\/'\)\) throw Error\("Unpinned worker import/);
+  for (const engine of ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"]) {
+    const entry = readFileSync(new URL(`../../../crates/maktab-wasm/js/${engine}.mjs`, import.meta.url), "utf8");
+    // One static graph per engine: its own glue, its own WASM and the shared bootstrap.
+    const specifiers = [...entry.matchAll(/"(\.\/[^"]+)"/g)].map(match => match[1]).sort();
+    assert.deepEqual(specifiers, ["./bootstrap.mjs", `./maktab-wasm-${engine}.js`, `./maktab-wasm-${engine}_bg.wasm`]);
+    assert.doesNotMatch(entry, /importScripts|https?:|location|searchParams/);
+  }
+  const bootstrap = readFileSync(new URL("../../../crates/maktab-wasm/js/bootstrap.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(bootstrap, /\bimport\b|https?:|console\.|\.message|\.stack/);
+  assert.match(bootstrap, /postMessage\(\{ fatal: "bootstrap" \}\)/);
+  // Committed default manifest and HTML agree on the release the workers are built for.
+  const html = readFileSync(new URL("../../../crates/maktab-web/index.html", import.meta.url), "utf8");
+  const frame = readFileSync(new URL("../../../crates/maktab-protocol/src/web/frame.rs", import.meta.url), "utf8");
+  const release = /name="maktab-release" content="([^"]+)"/.exec(html)![1];
+  assert.equal(DEFAULT_MANIFEST.release, release);
+  assert.ok(frame.includes(`pub const WEB_RELEASE: &str = "${release}";`));
 });

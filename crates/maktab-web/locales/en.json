@@ -83,5 +83,16 @@
   "themeToLight": "Switch to light theme",
   "themeToDark": "Switch to dark theme",
   "savedOnDevice": "Saved on this device",
-  "titlebarLabel": "Maktab title bar"
+  "titlebarLabel": "Maktab title bar",
+  "engineLabel": "Rendered preview",
+  "engineStarting": "Starting the engine…",
+  "engineLoadingFonts": "Loading fonts",
+  "engineOpening": "Opening the document…",
+  "engineRecovering": "Recovering after a problem…",
+  "engineReady": "Preview ready",
+  "engineFontsUnavailable": "Fonts could not be loaded. Your file is still open here.",
+  "engineStopped": "The preview stopped. Your edits are kept in this tab.",
+  "engineRetry": "Retry",
+  "engineRecoverEdits": "Recover edits",
+  "engineSubstituted": "Some text uses a substitute font."
 }

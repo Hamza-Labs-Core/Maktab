@@ -2,13 +2,22 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AssetEntry, ReleaseManifest } from "../src/index.ts";
+import type { AssetEntry, PackEntry, ReleaseManifest } from "../src/index.ts";
+import { buildBasePack } from "./build-pack.ts";
 
 const web = fileURLToPath(new URL("../../../crates/maktab-web/", import.meta.url));
 const output = fileURLToPath(new URL("../public/", import.meta.url));
 const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
-export function stageRelease(build: string, dir = output) {
+export const ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"] as const;
+
+/** Lazy document runtime: per-engine wasm-bindgen output and the pinned upstream fonts. */
+export interface EngineInputs {
+  readonly workers: string;
+  readonly fonts: string;
+}
+
+export function stageRelease(build: string, dir = output, engines?: EngineInputs) {
   const manifestPath = join(dir, "manifest.json");
   const assets: Record<string, AssetEntry> = {
     "/": { contentType: "text/html; charset=utf-8", immutable: false },
@@ -26,11 +35,17 @@ export function stageRelease(build: string, dir = output) {
     }
   }
   const launcher: string[] = [];
-  function emit(stem: string, ext: string, contentType: string, data: Buffer | string) {
+  // Content-addressed, immutable and listed in the manifest, but fetched only when a
+  // document needs it. Nothing emitted here is part of the cold launcher.
+  function emitLazy(stem: string, ext: string, contentType: string, data: Buffer | string) {
     const digest = sha(data);
     const path = `/assets/${stem}.${digest.slice(0, 12)}.${ext}`;
     writeFileSync(join(dir, path), data);
     assets[path] = { contentType, immutable: true, sha256: digest };
+    return path;
+  }
+  function emit(stem: string, ext: string, contentType: string, data: Buffer | string) {
+    const path = emitLazy(stem, ext, contentType, data);
     launcher.push(path);
     return path;
   }
@@ -61,13 +76,42 @@ const hex = document.querySelector('meta[name="maktab-manifest-sha256"]').conten
 const digest = btoa(String.fromCharCode(...hex.match(/../g).map(pair => parseInt(pair, 16))));
 const response = await fetch("/manifest.json", { integrity: "sha256-" + digest, credentials: "omit" });
 if (!response.ok) throw Error("Release unavailable");
-await response.json();
+// The body is verified against the HTML pin as it is read. The shell takes worker
+// and font pack paths only from this text.
+globalThis.maktabManifest = Object.freeze({ json: await response.text(), sha256: hex });
 await init({ module_or_path: "${binary}" });
 `);
+  const workers: Record<string, string> = {};
+  const packs: PackEntry[] = [];
+  if (engines) {
+    const sources = fileURLToPath(new URL("../../../crates/maktab-wasm/js/", import.meta.url));
+    const bootstrap = emitLazy("worker-boot", "js", jsType, readFileSync(join(sources, "bootstrap.mjs"), "utf8"));
+    for (const engine of ENGINES) {
+      const name = "maktab-wasm-" + engine;
+      const code = readFileSync(join(engines.workers, name + "_bg.wasm"));
+      if (!WebAssembly.validate(code)) throw Error("Invalid worker WASM: " + engine);
+      const wasmPath = emitLazy(name + "_bg", "wasm", "application/wasm", code);
+      const bindings = readFileSync(join(engines.workers, name + ".js"), "utf8");
+      if (/\bfrom\s*["']\.|\bimport\s*\(/.test(bindings)) throw Error("Worker glue must be self-contained: " + engine);
+      const gluePath = emitLazy(name, "js", jsType, bindings.replaceAll(name + "_bg.wasm", wasmPath));
+      // Each entry module names exactly its own three pinned assets.
+      const entry = readFileSync(join(sources, engine + ".mjs"), "utf8")
+        .replace('"./bootstrap.mjs"', JSON.stringify(bootstrap))
+        .replace(`"./${name}.js"`, JSON.stringify(gluePath))
+        .replace(`"./${name}_bg.wasm"`, JSON.stringify(wasmPath));
+      if (entry.includes('"./')) throw Error("Unpinned worker import: " + engine);
+      workers[engine] = emitLazy("worker-" + engine, "js", jsType, entry);
+    }
+    const base = buildBasePack(engines.fonts);
+    const path = emitLazy("pack-base", "bin", "application/octet-stream", base.compressed);
+    if (!path.includes(base.descriptor.brSha256.slice(0, 12))) throw Error("Pack path must carry its digest");
+    emitLazy("pack-base-licenses", "txt", "text/plain; charset=utf-8", base.licenses);
+    packs.push({ ...base.descriptor, path });
+  }
   const html = readFileSync(join(web, "index.html"), "utf8");
   const release = html.match(/name="maktab-release" content="([^"]+)"/)?.[1];
   if (!release || !html.includes("{{manifest-sha256}}")) throw Error("Missing release metadata");
-  const manifest = { schema: 1, release, protocolVersion: 1, host: "maktab.hamzalabs.dev", launcher, assets };
+  const manifest = { schema: 1, release, protocolVersion: 1, host: "maktab.hamzalabs.dev", launcher, assets, workers, packs };
   const json = JSON.stringify(manifest, null, 2) + "\n";
   writeFileSync(manifestPath, json);
   writeFileSync(join(dir, "index.html"), html.replace("{{manifest-sha256}}", sha(json))
@@ -77,5 +121,7 @@ await init({ module_or_path: "${binary}" });
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (!process.argv[2]) throw Error("Expected wasm-bindgen output directory");
-  stageRelease(process.argv[2], process.argv[3]);
+  const [, , build, dir, workers, fonts] = process.argv;
+  if (Boolean(workers) !== Boolean(fonts)) throw Error("Expected both worker output and font directories");
+  stageRelease(build, dir, workers && fonts ? { workers, fonts } : undefined);
 }

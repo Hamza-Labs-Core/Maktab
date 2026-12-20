@@ -1,0 +1,771 @@
+//! Browser glue between the worker supervisor and a real module worker.
+//!
+//! This file performs the steps the sans-I/O state machines ask for and nothing else:
+//! it starts and terminates workers from pinned paths, posts headers with transferred
+//! copies, arms watchdogs, reads and writes the public pack cache and draws frames.
+//! Exception text, stacks and message contents never reach telemetry: every browser
+//! failure is reduced to a fixed fault kind.
+
+use crate::compositor;
+use crate::font_cache::{
+    fetch_pack, IdbPackStore, LoadAction, PackLoader, PackSource, ReleaseManifest,
+};
+use crate::recovery::DocSource;
+use crate::supervisor::{
+    diff_text_edit, Arrived, EngineStatus, Fault, HostAction, WorkerSupervisor,
+};
+use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
+use leptos::prelude::{request_animation_frame, set_timeout};
+use maktab_protocol::web::frame::{Command, PixelMode, Viewport, MAX_HEADER_BYTES};
+use maktab_protocol::web::patch::{Patch, PatchStatus};
+use maktab_protocol::web::{WebEngine, WebErrorCode};
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+use wasm_bindgen::prelude::Closure;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::spawn_local;
+use web_sys::{
+    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, Worker, WorkerOptions, WorkerType,
+};
+
+/// Element identifiers owned by the engine panel.
+pub const CANVAS_ID: &str = "engineCanvas";
+pub const SEMANTICS_ID: &str = "engineSemantics";
+
+/// Surface used when the canvas has not been laid out yet.
+const FALLBACK_SURFACE: (u32, u32) = (640, 160);
+
+/// What the shell renders about the engine surface. It holds no document content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EngineView {
+    pub active: bool,
+    pub status: EngineStatus,
+    pub generation: u32,
+    pub rev: u32,
+    pub frames: u64,
+    pub drafts: bool,
+    pub mode: Option<PixelMode>,
+    pub pack_source: Option<PackSource>,
+    pub substituted: bool,
+    pub in_sync: bool,
+}
+
+impl Default for EngineView {
+    fn default() -> Self {
+        Self {
+            active: false,
+            status: EngineStatus::Starting,
+            generation: 0,
+            rev: 0,
+            frames: 0,
+            drafts: false,
+            mode: None,
+            pack_source: None,
+            substituted: false,
+            in_sync: true,
+        }
+    }
+}
+
+struct Running {
+    generation: u32,
+    worker: Worker,
+    _message: Closure<dyn FnMut(MessageEvent)>,
+    _error: Closure<dyn FnMut(Event)>,
+    _message_error: Closure<dyn FnMut(MessageEvent)>,
+}
+
+impl Running {
+    fn stop(self) {
+        self.worker.set_onmessage(None);
+        self.worker.set_onerror(None);
+        self.worker.set_onmessageerror(None);
+        self.worker.terminate();
+    }
+}
+
+struct Inner {
+    manifest: Option<ReleaseManifest>,
+    loader: Option<PackLoader>,
+    store: Option<IdbPackStore>,
+    store_tried: bool,
+    supervisor: Option<WorkerSupervisor>,
+    running: Option<Running>,
+    /// Text the worker has been sent, for text engines only.
+    shadow: Option<String>,
+    /// Latest committed text of the shell.
+    latest: Option<String>,
+    pack_source: Option<PackSource>,
+    substituted: bool,
+    last_view: EngineView,
+    on_view: Rc<dyn Fn(EngineView)>,
+}
+
+/// Owner of at most one engine worker for the active document.
+#[derive(Clone)]
+pub struct EngineHost(Rc<RefCell<Inner>>);
+
+fn random_session(fallback: [u8; 16]) -> [u8; 16] {
+    let mut nonce = [0u8; 16];
+    let filled = web_sys::window()
+        .and_then(|window| window.crypto().ok())
+        .is_some_and(|crypto| crypto.get_random_values_with_u8_array(&mut nonce).is_ok());
+    if filled {
+        nonce
+    } else {
+        fallback
+    }
+}
+
+fn pinned_manifest() -> Result<ReleaseManifest, WebErrorCode> {
+    // The launcher stores the text it fetched under the HTML integrity pin.
+    let pinned = Reflect::get(&js_sys::global(), &"maktabManifest".into())
+        .map_err(|_| WebErrorCode::BadVersion)?;
+    let field = |name: &str| {
+        Reflect::get(&pinned, &name.into())
+            .ok()
+            .and_then(|value| value.as_string())
+            .ok_or(WebErrorCode::BadVersion)
+    };
+    ReleaseManifest::parse(&field("json")?, &field("sha256")?)
+}
+
+fn canvas() -> Option<HtmlCanvasElement> {
+    web_sys::window()?
+        .document()?
+        .get_element_by_id(CANVAS_ID)?
+        .dyn_into()
+        .ok()
+}
+
+/// Project a bounded patch as text nodes. Nothing from a worker is parsed as markup.
+fn project(patch: &Patch) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Some(mirror) = document.get_element_by_id(SEMANTICS_ID) else {
+        return;
+    };
+    for id in &patch.removed {
+        if let Some(node) = document.get_element_by_id(&format!("engine-node-{id}")) {
+            node.remove();
+        }
+    }
+    for node in &patch.upserts {
+        let id = format!("engine-node-{}", node.id);
+        let element = match document.get_element_by_id(&id) {
+            Some(element) => element,
+            None => {
+                let Ok(element) = document.create_element("p") else {
+                    continue;
+                };
+                element.set_id(&id);
+                if mirror.append_child(&element).is_err() {
+                    continue;
+                }
+                element
+            }
+        };
+        let _ = element.set_attribute("dir", if node.rtl { "rtl" } else { "ltr" });
+        element.set_text_content(Some(&node.text));
+    }
+}
+
+fn clear_surface() {
+    if let Some(mirror) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(SEMANTICS_ID))
+    {
+        mirror.set_text_content(None);
+    }
+    if let Some(canvas) = canvas() {
+        // Assigning the width resets the backing store.
+        canvas.set_width(canvas.width());
+    }
+}
+
+impl EngineHost {
+    pub fn new(on_view: impl Fn(EngineView) + 'static) -> Self {
+        let host = Self(Rc::new(RefCell::new(Inner {
+            manifest: None,
+            loader: None,
+            store: None,
+            store_tried: false,
+            supervisor: None,
+            running: None,
+            shadow: None,
+            latest: None,
+            pack_source: None,
+            substituted: false,
+            last_view: EngineView::default(),
+            on_view: Rc::new(on_view),
+        })));
+        host.listen("visibilitychange", true, |host| {
+            let visible = web_sys::window()
+                .and_then(|window| window.document())
+                .is_none_or(|document| !document.hidden());
+            let actions = host.with_supervisor(|supervisor| supervisor.set_visible(visible));
+            host.run(actions, None);
+        });
+        host.listen("resize", false, EngineHost::measure);
+        host
+    }
+
+    /// One page-lifetime listener that does not keep the host alive.
+    fn listen(&self, event: &str, on_document: bool, handler: fn(&EngineHost)) {
+        let weak = Rc::downgrade(&self.0);
+        let listener = Closure::<dyn FnMut()>::new(move || {
+            if let Some(inner) = weak.upgrade() {
+                handler(&EngineHost(inner));
+            }
+        });
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let function = listener.as_ref().unchecked_ref();
+        let _ = if on_document {
+            window
+                .document()
+                .map(|document| document.add_event_listener_with_callback(event, function))
+        } else {
+            Some(window.add_event_listener_with_callback(event, function))
+        };
+        listener.forget();
+    }
+
+    fn weak(&self) -> Weak<RefCell<Inner>> {
+        Rc::downgrade(&self.0)
+    }
+
+    fn with_supervisor(
+        &self,
+        act: impl FnOnce(&mut WorkerSupervisor) -> Vec<HostAction>,
+    ) -> Vec<HostAction> {
+        self.0
+            .borrow_mut()
+            .supervisor
+            .as_mut()
+            .map(act)
+            .unwrap_or_default()
+    }
+
+    fn publish(&self) {
+        let (view, notify) = {
+            let mut inner = self.0.borrow_mut();
+            let view = match inner.supervisor.as_ref() {
+                Some(supervisor) => EngineView {
+                    active: true,
+                    status: supervisor.status(),
+                    generation: supervisor.generation(),
+                    rev: supervisor.rev(),
+                    frames: supervisor.ledger().presented(),
+                    drafts: !supervisor.drafts().is_empty(),
+                    mode: supervisor.caps().map(|caps| caps.pixel),
+                    pack_source: inner.pack_source,
+                    substituted: inner.substituted,
+                    in_sync: inner.shadow == inner.latest,
+                },
+                None => EngineView::default(),
+            };
+            if inner.last_view == view {
+                return;
+            }
+            inner.last_view = view;
+            (view, inner.on_view.clone())
+        };
+        notify(view);
+    }
+
+    fn stopped(&self, code: WebErrorCode) {
+        let notify = {
+            let mut inner = self.0.borrow_mut();
+            inner.last_view = EngineView {
+                active: true,
+                status: EngineStatus::Stopped(code),
+                ..EngineView::default()
+            };
+            (inner.last_view, inner.on_view.clone())
+        };
+        (notify.1)(notify.0);
+    }
+
+    /// Start a worker for a newly opened document. `text` is the editable text of a
+    /// text engine, if the shell edits it through its own input surface.
+    pub fn open(
+        &self,
+        engine: WebEngine,
+        source: DocSource,
+        text: Option<String>,
+        session: [u8; 16],
+    ) {
+        self.close();
+        let prepared = {
+            let mut inner = self.0.borrow_mut();
+            if inner.manifest.is_none() {
+                inner.manifest = pinned_manifest().ok();
+            }
+            inner.manifest.as_ref().map(|manifest| {
+                (
+                    manifest.worker(engine).map(str::to_owned),
+                    manifest
+                        .packs()
+                        .iter()
+                        .map(|pack| pack.key)
+                        .collect::<Vec<_>>(),
+                    PackLoader::new(manifest),
+                )
+            })
+        };
+        let Some((path, packs, loader)) = prepared else {
+            return self.stopped(WebErrorCode::BadVersion);
+        };
+        let Some(path) = path else {
+            return self.stopped(WebErrorCode::Unsupported);
+        };
+        let mut supervisor = WorkerSupervisor::new(
+            engine,
+            path,
+            packs,
+            random_session(session),
+            compositor::supports_bitmap(),
+        );
+        let actions = supervisor.start(source);
+        {
+            let mut inner = self.0.borrow_mut();
+            if inner.loader.is_none() {
+                inner.loader = Some(loader);
+            }
+            inner.supervisor = Some(supervisor);
+            inner.shadow = text.clone();
+            inner.latest = text;
+            inner.pack_source = None;
+            inner.substituted = false;
+        }
+        self.run(actions, None);
+        let weak = self.weak();
+        request_animation_frame(move || {
+            if let Some(inner) = weak.upgrade() {
+                EngineHost(inner).measure();
+            }
+        });
+    }
+
+    /// End the session. The worker, the journal and every draft are dropped.
+    pub fn close(&self) {
+        let actions = self.with_supervisor(WorkerSupervisor::close);
+        self.run(actions, None);
+        {
+            let mut inner = self.0.borrow_mut();
+            if let Some(running) = inner.running.take() {
+                running.stop();
+            }
+            inner.supervisor = None;
+            inner.shadow = None;
+            inner.latest = None;
+        }
+        clear_surface();
+        self.publish();
+    }
+
+    /// The shell committed new text. The difference is sent as one edit.
+    pub fn set_text(&self, text: &str) {
+        {
+            let mut inner = self.0.borrow_mut();
+            if inner.shadow.is_none() || inner.latest.as_deref() == Some(text) {
+                return;
+            }
+            inner.latest = Some(text.to_owned());
+        }
+        self.run(Vec::new(), None);
+    }
+
+    /// Restart explicitly after the worker stopped or the fonts failed to load.
+    pub fn retry(&self) {
+        let actions = self.with_supervisor(WorkerSupervisor::retry);
+        self.run(actions, None);
+    }
+
+    /// Send the edits again that were in flight when a worker was lost.
+    pub fn recover_edits(&self) {
+        let actions = self.with_supervisor(WorkerSupervisor::retry_drafts);
+        self.run(actions, None);
+    }
+
+    /// Local recovery copy with the original and every acknowledged and pending edit.
+    pub fn recovery_copy(&self) -> Option<Vec<u8>> {
+        self.0
+            .borrow()
+            .supervisor
+            .as_ref()
+            .and_then(WorkerSupervisor::recovery_copy)
+    }
+
+    /// Size the backing store to the laid out canvas and request that viewport.
+    fn measure(&self) {
+        let Some(canvas) = canvas() else {
+            return;
+        };
+        if self.0.borrow().supervisor.is_none() {
+            return;
+        }
+        let ratio = web_sys::window()
+            .map_or(1.0, |window| window.device_pixel_ratio())
+            .clamp(1.0, 4.0);
+        let scaled = |css: i32| (f64::from(css.max(0)) * ratio).round() as u32;
+        let (mut w, mut h) = (
+            scaled(canvas.client_width()),
+            scaled(canvas.client_height()),
+        );
+        if w == 0 || h == 0 {
+            (w, h) = FALLBACK_SURFACE;
+        }
+        // Keep the visible surface a single tile.
+        while u64::from(w) * u64::from(h) > u64::from(compositor::MAX_SURFACE_PX) {
+            h /= 2;
+        }
+        if canvas.width() != w {
+            canvas.set_width(w);
+        }
+        if canvas.height() != h {
+            canvas.set_height(h);
+        }
+        let viewport = Viewport {
+            x: 0,
+            y: 0,
+            w,
+            h,
+            scale: (ratio * f64::from(Viewport::UNIT_SCALE)) as u32,
+            font_epoch: 0,
+        };
+        let actions = self.with_supervisor(|supervisor| supervisor.set_viewport(viewport));
+        self.run(actions, None);
+    }
+
+    /// Send the difference between what the worker has and the latest shell text.
+    fn flush_text(&self) -> Vec<HostAction> {
+        let mut inner = self.0.borrow_mut();
+        let inner = &mut *inner;
+        let (Some(shadow), Some(latest), Some(supervisor)) = (
+            inner.shadow.as_ref(),
+            inner.latest.as_ref(),
+            inner.supervisor.as_mut(),
+        ) else {
+            return Vec::new();
+        };
+        let Some(edit) = diff_text_edit(shadow, latest, 0) else {
+            return Vec::new();
+        };
+        // A refusal here leaves the shadow alone, so the next flush sends the whole
+        // difference again once the worker can take edits.
+        match supervisor.edit(Command::Text(edit)) {
+            Ok(actions) => {
+                inner.shadow = Some(latest.clone());
+                actions
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Perform supervisor actions. `payload` is the transferable of the message that
+    /// produced them, if any. It is drawn or closed exactly once.
+    fn run(&self, actions: Vec<HostAction>, payload: Option<&JsValue>) {
+        let mut queue: std::collections::VecDeque<HostAction> = actions.into();
+        let mut consumed = payload.is_none();
+        loop {
+            let Some(action) = queue.pop_front() else {
+                let more = self.flush_text();
+                if more.is_empty() {
+                    break;
+                }
+                queue.extend(more);
+                continue;
+            };
+            match action {
+                HostAction::Spawn { generation, path } => {
+                    if !self.spawn(generation, &path) {
+                        queue.extend(self.with_supervisor(|supervisor| {
+                            supervisor.fault(generation, Fault::Bootstrap)
+                        }));
+                    }
+                }
+                HostAction::Terminate { generation } => {
+                    let running = {
+                        let mut inner = self.0.borrow_mut();
+                        if inner.running.as_ref().map(|run| run.generation) == Some(generation) {
+                            inner.running.take()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(running) = running {
+                        running.stop();
+                    }
+                }
+                HostAction::Post {
+                    generation,
+                    header,
+                    attachment,
+                } => {
+                    if !self.post(generation, &header, attachment.as_deref()) {
+                        queue.extend(self.with_supervisor(|supervisor| {
+                            supervisor.fault(generation, Fault::Transfer)
+                        }));
+                    }
+                }
+                HostAction::Watch {
+                    generation,
+                    request,
+                    ms,
+                } => {
+                    let weak = self.weak();
+                    set_timeout(
+                        move || {
+                            if let Some(inner) = weak.upgrade() {
+                                let host = EngineHost(inner);
+                                let actions = host.with_supervisor(|supervisor| {
+                                    supervisor.timed_out(generation, request)
+                                });
+                                host.run(actions, None);
+                            }
+                        },
+                        Duration::from_millis(u64::from(ms)),
+                    );
+                }
+                HostAction::LoadPack(id) => {
+                    let steps = self
+                        .0
+                        .borrow_mut()
+                        .loader
+                        .as_mut()
+                        .map(|loader| loader.request(id))
+                        .unwrap_or_default();
+                    self.load(steps);
+                }
+                HostAction::Draw { frame, dx, dy } => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        match canvas() {
+                            Some(canvas) => {
+                                let _ = compositor::draw(&canvas, &frame, payload, dx, dy);
+                            }
+                            None => compositor::dispose(payload),
+                        }
+                    }
+                }
+                HostAction::Discard => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        compositor::dispose(payload);
+                    }
+                }
+                HostAction::Patch(patch) => {
+                    if patch.status == PatchStatus::Substituted {
+                        self.0.borrow_mut().substituted = true;
+                    }
+                    project(&patch);
+                }
+                HostAction::EditRejected(_) => {
+                    // The worker no longer matches the shell text. Stop sending edits
+                    // instead of building on a state the user is not looking at.
+                    self.0.borrow_mut().shadow = None;
+                }
+                HostAction::Exported { .. } | HostAction::ExportFailed(_) => {
+                    consumed = true;
+                }
+                HostAction::Selection(_) | HostAction::Status(_) => {}
+            }
+        }
+        if let Some(payload) = payload.filter(|_| !consumed) {
+            compositor::dispose(payload);
+        }
+        self.publish();
+    }
+
+    fn spawn(&self, generation: u32, path: &str) -> bool {
+        let options = WorkerOptions::new();
+        options.set_type(WorkerType::Module);
+        let Ok(worker) = Worker::new_with_options(path, &options) else {
+            return false;
+        };
+        let weak = self.weak();
+        let message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+            if let Some(inner) = weak.upgrade() {
+                EngineHost(inner).on_message(generation, &event.data());
+            }
+        });
+        let fault = |kind: Fault| {
+            let weak = self.weak();
+            move || {
+                if let Some(inner) = weak.upgrade() {
+                    let host = EngineHost(inner);
+                    let actions =
+                        host.with_supervisor(|supervisor| supervisor.fault(generation, kind));
+                    host.run(actions, None);
+                }
+            }
+        };
+        let on_error = fault(Fault::WorkerError);
+        let error = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            // The event carries a message and a location. Neither is read or logged.
+            event.prevent_default();
+            on_error();
+        });
+        let on_message_error = fault(Fault::MessageError);
+        let message_error =
+            Closure::<dyn FnMut(MessageEvent)>::new(move |_: MessageEvent| on_message_error());
+        worker.set_onmessage(Some(message.as_ref().unchecked_ref()));
+        worker.set_onerror(Some(error.as_ref().unchecked_ref()));
+        worker.set_onmessageerror(Some(message_error.as_ref().unchecked_ref()));
+        let previous = self.0.borrow_mut().running.replace(Running {
+            generation,
+            worker,
+            _message: message,
+            _error: error,
+            _message_error: message_error,
+        });
+        if let Some(previous) = previous {
+            previous.stop();
+        }
+        true
+    }
+
+    fn post(&self, generation: u32, header: &[u8], attachment: Option<&[u8]>) -> bool {
+        let inner = self.0.borrow();
+        let Some(running) = inner
+            .running
+            .as_ref()
+            .filter(|run| run.generation == generation)
+        else {
+            // The generation is already gone. Its supervisor state was invalidated.
+            return true;
+        };
+        let message = Object::new();
+        let transfer = Array::new();
+        // Fresh JS-owned copies: nothing transferred aliases WASM memory, and the
+        // retained original stays available for a restart.
+        let header: JsValue = Uint8Array::from(header).buffer().into();
+        let _ = Reflect::set(&message, &"header".into(), &header);
+        transfer.push(&header);
+        if let Some(bytes) = attachment {
+            let payload: JsValue = Uint8Array::from(bytes).buffer().into();
+            let _ = Reflect::set(&message, &"payload".into(), &payload);
+            transfer.push(&payload);
+        }
+        running
+            .worker
+            .post_message_with_transfer(&message, &transfer)
+            .is_ok()
+    }
+
+    fn on_message(&self, generation: u32, data: &JsValue) {
+        let field = |name: &str| Reflect::get(data, &name.into()).unwrap_or(JsValue::UNDEFINED);
+        if field("booted").is_truthy() {
+            let actions = self.with_supervisor(|supervisor| supervisor.booted(generation));
+            return self.run(actions, None);
+        }
+        if !field("fatal").is_undefined() {
+            let actions =
+                self.with_supervisor(|supervisor| supervisor.fault(generation, Fault::Bootstrap));
+            return self.run(actions, None);
+        }
+        // An oversized or missing header decodes as an empty one and is a fault.
+        let header = match field("header").dyn_into::<ArrayBuffer>() {
+            Ok(buffer) if buffer.byte_length() as usize <= MAX_HEADER_BYTES => {
+                Uint8Array::new(&buffer).to_vec()
+            }
+            _ => Vec::new(),
+        };
+        let payload = field("payload");
+        let arrived = if payload.is_undefined() || payload.is_null() {
+            Arrived::None
+        } else if let Some(buffer) = payload.dyn_ref::<ArrayBuffer>() {
+            Arrived::Bytes(buffer.byte_length())
+        } else if payload.is_instance_of::<ImageBitmap>() {
+            Arrived::Bitmap
+        } else {
+            Arrived::Other
+        };
+        let actions =
+            self.with_supervisor(|supervisor| supervisor.reply(generation, &header, arrived));
+        self.run(actions, Some(&payload));
+    }
+
+    async fn store(&self) -> Option<IdbPackStore> {
+        if !self.0.borrow().store_tried {
+            let opened = IdbPackStore::open().await.ok();
+            let mut inner = self.0.borrow_mut();
+            inner.store_tried = true;
+            inner.store = opened;
+        }
+        self.0.borrow().store.clone()
+    }
+
+    fn with_loader(&self, act: impl FnOnce(&mut PackLoader) -> Vec<LoadAction>) -> Vec<LoadAction> {
+        self.0
+            .borrow_mut()
+            .loader
+            .as_mut()
+            .map(act)
+            .unwrap_or_default()
+    }
+
+    /// Perform pack loader steps. Each asynchronous step reports back and continues.
+    fn load(&self, steps: Vec<LoadAction>) {
+        for step in steps {
+            let host = self.clone();
+            match step {
+                LoadAction::ReadCache { id, key } => spawn_local(async move {
+                    let result = match host.store().await {
+                        Some(store) => store.read(&key).await,
+                        None => Err(WebErrorCode::Permission),
+                    };
+                    let next = host.with_loader(|loader| loader.cache_read(id, result));
+                    host.load(next);
+                }),
+                LoadAction::Fetch {
+                    id,
+                    path,
+                    bypass_cache,
+                } => spawn_local(async move {
+                    let result = fetch_pack(&path, bypass_cache).await;
+                    let next = host.with_loader(|loader| loader.fetched(id, result));
+                    host.load(next);
+                }),
+                LoadAction::Evict { key } => spawn_local(async move {
+                    if let Some(store) = host.store().await {
+                        let _ = store.evict(&key).await;
+                    }
+                }),
+                LoadAction::Prune { keep } => spawn_local(async move {
+                    if let Some(store) = host.store().await {
+                        let _ = store.prune(&keep).await;
+                    }
+                }),
+                LoadAction::Put { id, key, bytes } => spawn_local(async move {
+                    let stored = match host.store().await {
+                        Some(store) => store.put(&key, &bytes).await.is_ok(),
+                        None => false,
+                    };
+                    if !stored {
+                        let next = host.with_loader(|loader| loader.put_failed(id));
+                        host.load(next);
+                    }
+                }),
+                LoadAction::Deliver {
+                    id, bytes, source, ..
+                } => {
+                    self.0.borrow_mut().pack_source = Some(source);
+                    let actions =
+                        self.with_supervisor(|supervisor| supervisor.pack_loaded(id, bytes));
+                    self.run(actions, None);
+                }
+                LoadAction::Fail { id, code, .. } => {
+                    let actions =
+                        self.with_supervisor(|supervisor| supervisor.pack_failed(id, code));
+                    self.run(actions, None);
+                }
+            }
+        }
+    }
+}
