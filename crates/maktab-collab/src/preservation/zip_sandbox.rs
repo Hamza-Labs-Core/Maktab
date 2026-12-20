@@ -68,8 +68,16 @@ pub fn read_zip_entries(
             code: CorruptInputCode::InvalidArchive,
         });
     }
+    // Every ZIP central directory header is at least 46 bytes; reject impossible entry counts
+    // before pre-allocating.
+    let max_possible_entries = cd_size / 46;
+    if total_entries > max_possible_entries {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidArchive,
+        });
+    }
 
-    let mut entries = Vec::with_capacity(total_entries);
+    let mut entries = Vec::with_capacity(total_entries.min(256));
     let mut seen_names = std::collections::BTreeSet::new();
     let mut total_uncompressed = 0usize;
     let mut cursor = cd_offset;
@@ -186,7 +194,9 @@ pub fn read_zip_entries(
             METHOD_DEFLATED => {
                 let cap = budgets.max_entry_uncompressed_bytes;
                 let mut decoder = DeflateDecoder::new(compressed).take((cap + 1) as u64);
-                let mut decoded = Vec::with_capacity(uncomp_size.min(cap));
+                // Cap initial pre-allocation so a tiny corrupt deflate stream declaring a
+                // multi-megabyte `uncomp_size` grows incrementally instead of reserving `cap`.
+                let mut decoded = Vec::with_capacity(uncomp_size.min(cap).min(64 * 1024));
                 decoder
                     .read_to_end(&mut decoded)
                     .map_err(|_| CollabError::CorruptInput {

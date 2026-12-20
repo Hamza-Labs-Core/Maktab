@@ -265,6 +265,10 @@ impl<'a> CborReader<'a> {
         Self { data, pos: 0 }
     }
 
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
     fn take(&mut self, len: usize) -> Result<&'a [u8], CollabError> {
         let end = self.pos.checked_add(len).ok_or(CollabError::CorruptInput {
             code: CorruptInputCode::InvalidCbor,
@@ -364,6 +368,13 @@ impl<'a> CborReader<'a> {
                 let count = usize::try_from(len_or_val).map_err(|_| CollabError::BudgetExceeded)?;
                 if count > 64 {
                     return Err(CollabError::BudgetExceeded);
+                }
+                // Each map entry needs at least 2 bytes (key + value); never pre-allocate
+                // beyond remaining input bytes.
+                if count > self.remaining() / 2 {
+                    return Err(CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidCbor,
+                    });
                 }
                 let mut entries: Vec<(String, CborVal)> = Vec::with_capacity(count);
                 let mut prev_key: Option<String> = None;

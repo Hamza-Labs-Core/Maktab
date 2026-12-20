@@ -23,9 +23,6 @@ use uuid::Uuid;
 
 const EXCLUDED_ORIGIN_PREFIX: &str = "maktab:excluded:";
 const LOCAL_ORIGIN_PREFIX: &str = "maktab:local:";
-/// Large merge interval so consecutive transactions sharing the same `LocalOrigin::action_group`
-/// merge into one undo step, while explicit `record_new_checkpoint()` breaks groups.
-const UNDO_MERGE_INTERVAL_MS: i64 = 3_600_000;
 
 struct LoroShadow {
     undo_mgr: UndoManager,
@@ -204,7 +201,9 @@ fn init_loro_doc(peer: PeerId) -> Result<LoroDoc> {
 
 fn init_undo_manager(doc: &LoroDoc) -> UndoManager {
     let mut mgr = UndoManager::new(doc);
-    mgr.set_merge_interval(UNDO_MERGE_INTERVAL_MS);
+    // Disable time-based merging and use explicit `group_start()` / `group_end()` keyed by
+    // `LocalOrigin::action_group` so distinct groups never merge regardless of wall-clock speed.
+    mgr.set_merge_interval(0);
     mgr.add_exclude_origin_prefix(EXCLUDED_ORIGIN_PREFIX);
     mgr
 }
@@ -239,14 +238,16 @@ impl CollabEngine for LoroEngine {
         let origin_tag = if origin.source.is_undoable() {
             let (account_reset, new_group) = self.undo_tracker.preview_local_edit(origin);
             if account_reset {
+                self.shadow.undo_mgr.group_end();
                 self.shadow.undo_mgr.clear();
             }
             if new_group {
-                let _ = self.shadow.undo_mgr.record_new_checkpoint();
+                self.shadow.undo_mgr.group_end();
+                let _ = self.shadow.undo_mgr.group_start();
             }
             format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
         } else {
-            let _ = self.shadow.undo_mgr.record_new_checkpoint();
+            self.shadow.undo_mgr.group_end();
             format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
         };
 
@@ -317,6 +318,7 @@ impl CollabEngine for LoroEngine {
         self.ensure_shadow_synced()?;
         let base_stamp = self.stamp();
         let base_vv = self.doc.oplog_vv();
+        self.shadow.undo_mgr.group_end();
         let undone = self
             .shadow
             .undo_mgr
@@ -387,6 +389,7 @@ impl CollabEngine for LoroEngine {
         self.ensure_shadow_synced()?;
         let base_stamp = self.stamp();
         let base_vv = self.doc.oplog_vv();
+        self.shadow.undo_mgr.group_end();
         let redone = self
             .shadow
             .undo_mgr
@@ -460,14 +463,16 @@ impl CollabEngine for LoroEngine {
                 let origin_tag = if origin.source.is_undoable() {
                     let (account_reset, new_group) = self.undo_tracker.preview_local_edit(origin);
                     if account_reset {
+                        self.undo_mgr.group_end();
                         self.undo_mgr.clear();
                     }
                     if new_group {
-                        let _ = self.undo_mgr.record_new_checkpoint();
+                        self.undo_mgr.group_end();
+                        let _ = self.undo_mgr.group_start();
                     }
                     format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
                 } else {
-                    let _ = self.undo_mgr.record_new_checkpoint();
+                    self.undo_mgr.group_end();
                     format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
                 };
 
@@ -511,6 +516,7 @@ impl CollabEngine for LoroEngine {
                 let current_doc = self.project()?;
                 self.undo_tracker
                     .validate_undo(origin, self.epoch, &current_doc)?;
+                self.undo_mgr.group_end();
                 let undone = self.undo_mgr.undo().map_err(|_| CollabError::BlockedUndo {
                     reason: UndoBlockReason::EmptyStack,
                 })?;
@@ -547,6 +553,7 @@ impl CollabEngine for LoroEngine {
             }
             PreparedKind::Redo => {
                 self.undo_tracker.validate_redo(origin, self.epoch)?;
+                self.undo_mgr.group_end();
                 let redone = self.undo_mgr.redo().map_err(|_| CollabError::BlockedUndo {
                     reason: UndoBlockReason::EmptyStack,
                 })?;
@@ -622,7 +629,7 @@ impl CollabEngine for LoroEngine {
 
         // Remote changes always break local undo capture.
         self.undo_tracker.break_capture();
-        let _ = self.undo_mgr.record_new_checkpoint();
+        self.undo_mgr.group_end();
         self.shadow.staged = None;
         if !self.shadow.dirty {
             if self
@@ -631,7 +638,7 @@ impl CollabEngine for LoroEngine {
                 .import_with(raw, "maktab:excluded:remote")
                 .is_ok()
             {
-                let _ = self.shadow.undo_mgr.record_new_checkpoint();
+                self.shadow.undo_mgr.group_end();
             } else {
                 self.shadow.dirty = true;
             }

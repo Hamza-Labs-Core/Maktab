@@ -195,8 +195,8 @@ impl YrsEngine {
 
     fn matches_live_base(&self, base: &Stamp) -> Result<bool> {
         validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, base)?;
-        let expected_sv =
-            StateVector::decode_v1(&base.vector).map_err(|_| CollabError::MissingBase)?;
+        let expected_sv = decode_yrs_state_vector_v1_bounded(&base.vector)
+            .map_err(|_| CollabError::MissingBase)?;
         Ok(self.doc.transact().state_vector() == expected_sv)
     }
 
@@ -208,7 +208,7 @@ impl YrsEngine {
             let mut still_bytes = 0usize;
             let current_batch = core::mem::take(&mut self.pending_raw);
             for raw in current_batch {
-                let Ok(update) = Update::decode_v1(&raw) else {
+                let Ok(update) = decode_yrs_update_v1_bounded(&raw) else {
                     continue;
                 };
                 let lower = update.state_vector_lower();
@@ -507,15 +507,12 @@ impl CollabEngine for YrsEngine {
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
         validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
         validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, &prepared.batch.base)?;
-        let expected_sv = StateVector::decode_v1(&prepared.batch.base.vector)
+        let expected_sv = decode_yrs_state_vector_v1_bounded(&prepared.batch.base.vector)
             .map_err(|_| CollabError::MissingBase)?;
         if self.doc.transact().state_vector() != expected_sv {
             return Err(CollabError::MissingBase);
         }
-        let prepared_upd =
-            Update::decode_v1(&prepared.batch.raw).map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+        let prepared_upd = decode_yrs_update_v1_bounded(&prepared.batch.raw)?;
         let client_id = peer_to_client_id(self.peer)?;
 
         let origin = prepared.origin;
@@ -695,9 +692,7 @@ impl CollabEngine for YrsEngine {
             return Err(CollabError::BudgetExceeded);
         }
 
-        let update = Update::decode_v1(raw).map_err(|_| CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        })?;
+        let update = decode_yrs_update_v1_bounded(raw)?;
         let upper = update.state_vector();
         let lower = update.state_vector_lower();
 
@@ -715,9 +710,7 @@ impl CollabEngine for YrsEngine {
             }
             if !sv_covers(&sv_before, &upper) {
                 let probe = clone_yrs_doc(&self.doc, self.peer)?;
-                let probe_upd = Update::decode_v1(raw).map_err(|_| CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
+                let probe_upd = decode_yrs_update_v1_bounded(raw)?;
                 probe
                     .transact_mut_with(REMOTE_ORIGIN)
                     .apply_update(probe_upd)
@@ -773,7 +766,7 @@ impl CollabEngine for YrsEngine {
         // Keep lockstep shadow synced on import without cloning the whole doc.
         self.shadow.staged = None;
         if !missing_dep && !self.shadow.dirty {
-            let shadow_applied = Update::decode_v1(raw).ok().is_some_and(|upd| {
+            let shadow_applied = decode_yrs_update_v1_bounded(raw).ok().is_some_and(|upd| {
                 self.shadow
                     .doc
                     .transact_mut_with(REMOTE_ORIGIN)
@@ -837,8 +830,8 @@ impl CollabEngine for YrsEngine {
 
     fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>> {
         validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, since)?;
-        let since_sv =
-            StateVector::decode_v1(&since.vector).map_err(|_| CollabError::MissingBase)?;
+        let since_sv = decode_yrs_state_vector_v1_bounded(&since.vector)
+            .map_err(|_| CollabError::MissingBase)?;
         Ok(self.doc.transact().encode_diff_v1(&since_sv))
     }
 
@@ -875,10 +868,7 @@ impl CollabEngine for YrsEngine {
 
         let client_id = peer_to_client_id(self.peer)?;
         let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id);
-        let snap_update =
-            Update::decode_v1(&cp.snapshot).map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+        let snap_update = decode_yrs_update_v1_bounded(&cp.snapshot)?;
         fresh_doc
             .transact_mut_with(REMOTE_ORIGIN)
             .apply_update(snap_update)
@@ -891,9 +881,7 @@ impl CollabEngine for YrsEngine {
         if let Some(ref sidecar) = cp.pending {
             let chunks = decode_pending_sidecar(sidecar)?;
             for raw in chunks {
-                let upd = Update::decode_v1(&raw).map_err(|_| CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
+                let upd = decode_yrs_update_v1_bounded(&raw)?;
                 let lower = upd.state_vector_lower();
                 let upper = upd.state_vector();
                 let sv_before = fresh_doc.transact().state_vector();
@@ -921,10 +909,7 @@ impl CollabEngine for YrsEngine {
         }
 
         if !cp.at.vector.is_empty() {
-            let expected_sv =
-                StateVector::decode_v1(&cp.at.vector).map_err(|_| CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
+            let expected_sv = decode_yrs_state_vector_v1_bounded(&cp.at.vector)?;
             if fresh_doc.transact().state_vector() != expected_sv {
                 return Err(CollabError::CorruptInput {
                     code: CorruptInputCode::DigestMismatch,
@@ -1024,7 +1009,8 @@ impl CollabEngine for YrsEngine {
         if stamp.vector.is_empty() {
             return Ok(0);
         }
-        let sv = StateVector::decode_v1(&stamp.vector).map_err(|_| CollabError::MissingBase)?;
+        let sv = decode_yrs_state_vector_v1_bounded(&stamp.vector)
+            .map_err(|_| CollabError::MissingBase)?;
         let cid = peer_to_client_id(peer)?;
         Ok(u64::from(sv.get(&cid)))
     }
@@ -1065,6 +1051,334 @@ impl IntentQuery for YrsIntentQuery<'_> {
         let claims = read_list_claims(&list_claims, &txn);
         resolve_lists(&claims).get(&list_id).map_or(0, Vec::len)
     }
+}
+
+const MAX_YRS_ANY_DEPTH: usize = 32;
+
+/// Zero-allocation cursor over untrusted lib0 v1 bytes used to bound every length/count field
+/// against remaining input bytes BEFORE handing the slice to `yrs::Update::decode_v1` or
+/// `yrs::StateVector::decode_v1` (which pre-allocate from untrusted varuint counts).
+struct Lib0Cursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Lib0Cursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
+    fn read_u8(&mut self) -> Result<u8> {
+        let b = *self.data.get(self.pos).ok_or(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn skip(&mut self, n: usize) -> Result<()> {
+        let end = self.pos.checked_add(n).ok_or(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        if end > self.data.len() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+        self.pos = end;
+        Ok(())
+    }
+
+    fn read_varuint(&mut self) -> Result<u64> {
+        let mut out = 0u64;
+        let mut shift = 0u32;
+        for _ in 0..10 {
+            let byte = self.read_u8()?;
+            let chunk = u64::from(byte & 0x7f);
+            if shift == 63 && chunk > 1 {
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                });
+            }
+            out |= chunk << shift;
+            if (byte & 0x80) == 0 {
+                return Ok(out);
+            }
+            shift += 7;
+        }
+        Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })
+    }
+
+    fn skip_varint(&mut self) -> Result<()> {
+        for _ in 0..10 {
+            let byte = self.read_u8()?;
+            if (byte & 0x80) == 0 {
+                return Ok(());
+            }
+        }
+        Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })
+    }
+
+    fn skip_var_bytes(&mut self) -> Result<()> {
+        let len = usize::try_from(self.read_varuint()?).map_err(|_| CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        self.skip(len)
+    }
+
+    fn skip_id(&mut self) -> Result<()> {
+        let _client = self.read_varuint()?;
+        let _clock = self.read_varuint()?;
+        Ok(())
+    }
+
+    fn skip_any(&mut self, depth: usize) -> Result<()> {
+        if depth > MAX_YRS_ANY_DEPTH {
+            return Err(CollabError::BudgetExceeded);
+        }
+        let tag = self.read_u8()?;
+        match tag {
+            127 | 126 | 121 | 120 => Ok(()),
+            125 => self.skip_varint(),
+            124 => self.skip(4),
+            123 | 122 => self.skip(8),
+            119 | 116 => self.skip_var_bytes(),
+            118 => {
+                let len = usize::try_from(self.read_varuint()?).map_err(|_| {
+                    CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    }
+                })?;
+                if len > self.remaining() / 2 {
+                    return Err(CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    });
+                }
+                for _ in 0..len {
+                    self.skip_var_bytes()?;
+                    self.skip_any(depth + 1)?;
+                }
+                Ok(())
+            }
+            117 => {
+                let len = usize::try_from(self.read_varuint()?).map_err(|_| {
+                    CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    }
+                })?;
+                if len > self.remaining() {
+                    return Err(CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    });
+                }
+                for _ in 0..len {
+                    self.skip_any(depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            }),
+        }
+    }
+}
+
+/// Structurally pre-validate a Yrs v1 update so malformed varuint counts can never trigger
+/// unbounded `with_capacity` allocations inside `yrs::Update::decode_v1`.
+fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
+    if raw.is_empty() {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::EmptyPayload,
+        });
+    }
+    if raw.len() > MAX_UPDATE_FRAME_BYTES {
+        return Err(CollabError::BudgetExceeded);
+    }
+    let mut cur = Lib0Cursor::new(raw);
+    let num_clients =
+        usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+    // Each client section requires at least `num_blocks`, `client_id`, `clock` (3 bytes).
+    if num_clients > cur.remaining() / 3 {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
+    for _ in 0..num_clients {
+        let num_blocks =
+            usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        let _client = cur.read_varuint()?;
+        let _clock = cur.read_varuint()?;
+        if num_blocks > cur.remaining() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+        for _ in 0..num_blocks {
+            let info = cur.read_u8()?;
+            let tag = info & 0b0001_1111;
+            match tag {
+                // GC (0) or Skip (10) block.
+                0 | 10 => {
+                    let _len = cur.read_varuint()?;
+                }
+                // Item block (1..=9).
+                1..=9 => {
+                    let has_origin = (info & 0b1000_0000) != 0;
+                    let has_right_origin = (info & 0b0100_0000) != 0;
+                    if has_origin {
+                        cur.skip_id()?;
+                    }
+                    if has_right_origin {
+                        cur.skip_id()?;
+                    }
+                    if !has_origin && !has_right_origin {
+                        match cur.read_varuint()? {
+                            1 => cur.skip_var_bytes()?,
+                            0 => cur.skip_id()?,
+                            _ => {
+                                return Err(CollabError::CorruptInput {
+                                    code: CorruptInputCode::InvalidUpdateBytes,
+                                });
+                            }
+                        }
+                        if (info & 0b0010_0000) != 0 {
+                            cur.skip_var_bytes()?;
+                        }
+                    }
+                    match tag {
+                        1 => {
+                            let _len = cur.read_varuint()?;
+                        }
+                        2 => {
+                            let n = usize::try_from(cur.read_varuint()?).map_err(|_| {
+                                CollabError::CorruptInput {
+                                    code: CorruptInputCode::InvalidUpdateBytes,
+                                }
+                            })?;
+                            if n > cur.remaining() {
+                                return Err(CollabError::CorruptInput {
+                                    code: CorruptInputCode::InvalidUpdateBytes,
+                                });
+                            }
+                            for _ in 0..n {
+                                cur.skip_var_bytes()?;
+                            }
+                        }
+                        3..=5 => cur.skip_var_bytes()?,
+                        6 => {
+                            cur.skip_var_bytes()?;
+                            cur.skip_var_bytes()?;
+                        }
+                        7 => {
+                            let type_ref = cur.read_varuint()?;
+                            if type_ref == 3 || type_ref == 5 {
+                                cur.skip_var_bytes()?;
+                            }
+                        }
+                        8 => {
+                            let n = usize::try_from(cur.read_varuint()?).map_err(|_| {
+                                CollabError::CorruptInput {
+                                    code: CorruptInputCode::InvalidUpdateBytes,
+                                }
+                            })?;
+                            if n > cur.remaining() {
+                                return Err(CollabError::CorruptInput {
+                                    code: CorruptInputCode::InvalidUpdateBytes,
+                                });
+                            }
+                            for _ in 0..n {
+                                cur.skip_any(0)?;
+                            }
+                        }
+                        9 => {
+                            cur.skip_var_bytes()?;
+                            cur.skip_any(0)?;
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                _ => {
+                    return Err(CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    });
+                }
+            }
+        }
+    }
+
+    // Optional DeleteSet section.
+    if cur.remaining() > 0 {
+        let num_ds_clients =
+            usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        if num_ds_clients > cur.remaining() / 2 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+        for _ in 0..num_ds_clients {
+            let _client = cur.read_varuint()?;
+            let num_ranges =
+                usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+            if num_ranges > cur.remaining() / 2 {
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                });
+            }
+            for _ in 0..num_ranges {
+                let _clock = cur.read_varuint()?;
+                let _len = cur.read_varuint()?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode_yrs_update_v1_bounded(raw: &[u8]) -> Result<Update> {
+    validate_yrs_update_v1(raw)?;
+    Update::decode_v1(raw).map_err(|_| CollabError::CorruptInput {
+        code: CorruptInputCode::InvalidUpdateBytes,
+    })
+}
+
+fn decode_yrs_state_vector_v1_bounded(raw: &[u8]) -> Result<StateVector> {
+    if raw.len() > MAX_UPDATE_FRAME_BYTES {
+        return Err(CollabError::BudgetExceeded);
+    }
+    if !raw.is_empty() {
+        let mut cur = Lib0Cursor::new(raw);
+        let num_clients =
+            usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        if num_clients > cur.remaining() / 2 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+        for _ in 0..num_clients {
+            let _client = cur.read_varuint()?;
+            let _clock = cur.read_varuint()?;
+        }
+    }
+    StateVector::decode_v1(raw).map_err(|_| CollabError::CorruptInput {
+        code: CorruptInputCode::InvalidUpdateBytes,
+    })
 }
 
 fn clone_yrs_doc(doc: &Doc, peer: PeerId) -> Result<Doc> {
@@ -1134,9 +1448,14 @@ fn decode_pending_sidecar(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
     if count > MAX_YRS_PENDING_UPDATES {
         return Err(CollabError::BudgetExceeded);
     }
+    if count > (bytes.len() - 4) / 4 {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
     let mut pos = 4usize;
     let mut total_bytes = 0usize;
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::with_capacity(count.min(64));
     for _ in 0..count {
         if pos + 4 > bytes.len() {
             return Err(CollabError::CorruptInput {
@@ -1948,7 +2267,7 @@ fn probe_yrs_shadowed_writes(
     changed: &[EntityId],
 ) -> Vec<Effect> {
     let mut out = Vec::new();
-    let Ok(upd) = Update::decode_v1(raw) else {
+    let Ok(upd) = decode_yrs_update_v1_bounded(raw) else {
         return out;
     };
     let probe = Doc::with_options(DocOptions {

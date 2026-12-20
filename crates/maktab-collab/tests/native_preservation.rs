@@ -668,3 +668,40 @@ fn xml_well_formedness_and_opc_part_normalization_handle_entities_quotes_and_per
     let exported = build_export(&req, &plan).unwrap();
     verify_export(&req, &plan, &exported).expect("single-quoted external rel and OPC norm pass");
 }
+
+#[test]
+fn fuzz_oom_reproducer_and_oversized_length_prefixes_fail_closed_without_allocation() {
+    use maktab_protocol::collab::decode_offer_cbor;
+
+    // 1. Exact libFuzzer OOM artifact (`oom-d9927d2fdc50d35a6aa649b7912c0ccb74cf804c`):
+    //    4-byte lib0 varuint `[0x8e, 0x99, 0x8d, 0x34]` decodes to 109,268,110 clients and
+    //    previously triggered a 5.5 GB `malloc(5502926864)` inside `yrs::Update::decode_v1`.
+    let oom_artifact: &[u8] = &[0x8e, 0x99, 0x8d, 0x34];
+    fuzz_entry(oom_artifact);
+
+    // 2. Additional hostile varuint / length-prefix payloads targeting Yrs block counts,
+    //    Yrs delete sets, CBOR maps, and ZIP central directory entry counts.
+    let hostile_payloads: &[&[u8]] = &[
+        &[0xff, 0xff, 0xff, 0xff, 0x0f],       // 4 GiB client count
+        &[0x01, 0xff, 0xff, 0xff, 0xff, 0x07], // 1 client, 2 GiB block count
+        &[0x00, 0xff, 0xff, 0xff, 0xff, 0x07], // 0 clients, 2 GiB delete-set client count
+        &[0x00, 0x01, 0x01, 0xff, 0xff, 0xff, 0xff, 0x07], // 1 DS client, 2 GiB range count
+        &[0xba, 0xff, 0xff, 0xff, 0xff],       // CBOR map with u32::MAX entries
+        &[0xb8, 0x40],                         // CBOR map claiming 64 entries in 0 remaining bytes
+    ];
+    for payload in hostile_payloads {
+        fuzz_entry(payload);
+    }
+
+    // CBOR map claiming more entries than remaining bytes must fail closed.
+    assert!(decode_offer_cbor(&[0xb8, 0x40]).is_err());
+    assert!(decode_offer_cbor(&[0xba, 0xff, 0xff, 0xff, 0xff]).is_err());
+
+    // ZIP EOCD claiming 100 entries inside a 0-byte central directory must fail closed.
+    let mut bogus_eocd = vec![0u8; 22];
+    bogus_eocd[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+    bogus_eocd[10..12].copy_from_slice(&100u16.to_le_bytes());
+    bogus_eocd[12..16].copy_from_slice(&0u32.to_le_bytes());
+    bogus_eocd[16..20].copy_from_slice(&0u32.to_le_bytes());
+    assert!(read_zip_archive(&bogus_eocd, SandboxBudgets::default()).is_err());
+}

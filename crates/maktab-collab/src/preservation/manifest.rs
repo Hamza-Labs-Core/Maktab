@@ -6,6 +6,9 @@ use maktab_protocol::collab::{
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Maximum number of native parts accepted in a single preservation manifest.
+pub const MAX_MANIFEST_PARTS: usize = 4096;
+
 /// Compute the canonical SHA-256 digest of a `Manifest` for binding into `Checkpoint::manifest`.
 pub fn manifest_digest(manifest: &Manifest) -> Digest {
     let mut h = Sha256::new();
@@ -84,6 +87,9 @@ pub fn validate_manifest(manifest: &Manifest, source_len: u64) -> Result<(), Col
                 None,
             )],
         });
+    }
+    if manifest.parts.len() > MAX_MANIFEST_PARTS {
+        return Err(CollabError::BudgetExceeded);
     }
 
     let mut part_index: BTreeMap<&str, usize> = BTreeMap::new();

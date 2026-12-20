@@ -1164,6 +1164,39 @@ fn commit_prepared_rejects_intervening_import_and_invalid_compound_leaves_zero_m
 }
 
 #[test]
+fn yrs_import_and_restore_reject_hostile_varuint_oom_payloads_before_allocation() {
+    use maktab_protocol::collab::CorruptInputCode;
+
+    let doc = doc_id(92);
+    let mut eng = make_engine(Codec::YrsV1, doc, PeerId(10), 1);
+
+    // Exact libFuzzer OOM crash artifact `oom-d9927d2fdc50d35a6aa649b7912c0ccb74cf804c`.
+    for hostile in [
+        &[0x8eu8, 0x99, 0x8d, 0x34][..],
+        &[0xff, 0xff, 0xff, 0xff, 0x0f],
+        &[0x01, 0xff, 0xff, 0xff, 0xff, 0x07],
+        &[0x00, 0xff, 0xff, 0xff, 0xff, 0x07],
+        &[0x00, 0x01, 0x01, 0xff, 0xff, 0xff, 0xff, 0x07],
+    ] {
+        assert_eq!(
+            eng.import(hostile),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        );
+        // Hostile StateVector bytes passed to `delta()` must also fail closed without OOM.
+        let bad_stamp = Stamp {
+            codec: Codec::YrsV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            vector: hostile.to_vec(),
+            frontier: hostile.to_vec(),
+        };
+        assert_eq!(eng.delta(&bad_stamp), Err(CollabError::MissingBase));
+    }
+}
+
+#[test]
 fn bilingual_messages_and_shortcuts_cover_en_ltr_and_ar_rtl() {
     for msg in CollabMessage::ALL {
         let en = msg.text(Locale::En);
