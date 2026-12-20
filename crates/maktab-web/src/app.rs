@@ -17,6 +17,13 @@ use crate::commands::{
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
 use crate::icons;
+use crate::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
+use crate::jadawel::grid::{GridKeyOutcome, JadawelGridState};
+use crate::jadawel::semantics::{
+    announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
+    project_accessible_rows,
+};
+use crate::jadawel::{a1_address, local_civil_date};
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
@@ -33,13 +40,16 @@ use crate::wathaeq::organizer::{
 use crate::wathaeq::search::WathaeqSearchState;
 use crate::wathaeq::semantics::{format_page_position, format_partial_reason, PdfSemanticsStore};
 use crate::wathaeq::viewer::{LinkActivation, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
-use crate::worker_host::{EngineHost, EngineView, PdfHostEvent, CANVAS_ID, SEMANTICS_ID};
+use crate::worker_host::{
+    EngineHost, EngineView, PdfHostEvent, SheetHostEvent, CANVAS_ID, SEMANTICS_ID,
+};
 use js_sys::Array;
 use leptos::ev;
 use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
 use maktab_protocol::web::pdf::{LinkKind, PageSlotId, PdfReadOnlyReason, UnlockInput};
+use maktab_protocol::web::sheet::{CellValueState, GridEdit, RowId};
 use maktab_protocol::web::{
     LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
@@ -190,6 +200,16 @@ pub fn AppShell() -> impl IntoView {
     };
     let pdf_dragged_slot = StoredValue::new_local(None::<PageSlotId>);
     let pdf_edit_pending = StoredValue::new_local(false);
+    let is_sheet_document = RwSignal::new(false);
+    let sheet_grid = RwSignal::new(JadawelGridState::default());
+    let sheet_formula = RwSignal::new(FormulaBarState::default());
+    let sheet_name_input = RwSignal::new(String::from("A1"));
+    let sheet_zoom_input = RwSignal::new(String::from("100%"));
+    let sheet_live = RwSignal::new(String::new());
+    let sheet_formula_ref = NodeRef::<Input>::new();
+    let sheet_inline_ref = NodeRef::<Input>::new();
+    let sheet_grid_ref = NodeRef::<leptos::html::Div>::new();
+    let sheet_extend_next_hit = StoredValue::new_local(false);
     let initial_theme = initial_theme();
     apply_document_theme(initial_theme);
     let theme = RwSignal::new(initial_theme);
@@ -463,6 +483,159 @@ pub fn AppShell() -> impl IntoView {
                 scrub_pdf_unlock_value();
             }
         });
+    let sync_sheet_viewport = move || {
+        let dark = theme.get_untracked() == Theme::Dark;
+        let vp = sheet_grid
+            .try_update(|g| {
+                g.dark = dark;
+                g.to_viewport()
+            })
+            .unwrap_or_else(|| sheet_grid.with_untracked(JadawelGridState::to_viewport));
+        let addr = a1_address(vp.active_row.0, vp.active_col.0);
+        sheet_name_input.set(addr);
+        sheet_zoom_input.set(format!(
+            "{}%",
+            sheet_grid.with_untracked(JadawelGridState::zoom_percent)
+        ));
+        engine_host.get_value().sheet_sync_viewport(vp);
+    };
+    let apply_sheet_edit = move |edit: GridEdit| {
+        if let Err(code) = engine_host.get_value().sheet_edit(edit) {
+            let s = strings.get_untracked();
+            if code == WebErrorCode::Permission {
+                announce_error(s.sheet_protected_edit_refused);
+            } else {
+                announce_error(s.save_failed);
+            }
+        }
+    };
+    let handle_formula_commit = move |action: FormulaCommitAction| match action {
+        FormulaCommitAction::None => {}
+        FormulaCommitAction::Commit {
+            edit,
+            move_row,
+            move_col,
+        } => {
+            apply_sheet_edit(edit);
+            if move_row != 0 || move_col != 0 {
+                sheet_grid.update(|g| {
+                    let nr = (i64::from(g.active_row) + i64::from(move_row)).max(0) as u32;
+                    let nc = (i64::from(g.active_col) + i64::from(move_col)).max(0) as u32;
+                    g.select_cell(nr, nc, false);
+                });
+                sync_sheet_viewport();
+            }
+            if let Some(grid_el) = sheet_grid_ref.get_untracked() {
+                let _ = grid_el.focus();
+            }
+        }
+        FormulaCommitAction::NoChange { move_row, move_col } => {
+            if move_row != 0 || move_col != 0 {
+                sheet_grid.update(|g| {
+                    let nr = (i64::from(g.active_row) + i64::from(move_row)).max(0) as u32;
+                    let nc = (i64::from(g.active_col) + i64::from(move_col)).max(0) as u32;
+                    g.select_cell(nr, nc, false);
+                });
+                sync_sheet_viewport();
+            }
+            if let Some(grid_el) = sheet_grid_ref.get_untracked() {
+                let _ = grid_el.focus();
+            }
+        }
+        FormulaCommitAction::Cancel => {
+            if let Some(grid_el) = sheet_grid_ref.get_untracked() {
+                let _ = grid_el.focus();
+            }
+        }
+    };
+    engine_host
+        .get_value()
+        .set_sheet_listener(move |event| match event {
+            SheetHostEvent::Workbook(summary) => {
+                let loc = locale.get_untracked();
+                let recalc_msg = announce_recalc_status(loc, summary.recalc);
+                sheet_grid.update(|g| g.on_summary(summary));
+                sheet_live.set(recalc_msg);
+                sync_sheet_viewport();
+            }
+            SheetHostEvent::Grid(patch) => {
+                let loc = locale.get_untracked();
+                let active = patch.active;
+                let active_raw = patch.active_raw.clone();
+                let announcement = announce_active_cell(
+                    loc,
+                    patch.active_row_index,
+                    patch.active_col_index,
+                    &patch.active_display,
+                    patch.active_state,
+                );
+                let addr = a1_address(patch.active_row_index, patch.active_col_index);
+                sheet_grid.update(|g| g.on_patch(patch));
+                sheet_formula.update(|f| f.hydrate(active, &active_raw));
+                sheet_name_input.set(addr);
+                sheet_live.set(announcement);
+            }
+            SheetHostEvent::Hit(hit) => {
+                let extend = sheet_extend_next_hit.get_value();
+                sheet_extend_next_hit.set_value(false);
+                let moved = sheet_grid
+                    .try_update(|g| g.on_hit(&hit, extend))
+                    .unwrap_or(false);
+                if moved {
+                    if let Some(cell) = hit.hit {
+                        sheet_formula.update(|f| f.hydrate(cell, &hit.raw));
+                    }
+                    sync_sheet_viewport();
+                }
+            }
+            SheetHostEvent::Cell(detail) => {
+                sheet_formula.update(|f| f.hydrate(detail.at, &detail.raw));
+            }
+            SheetHostEvent::EditRejected(code) => {
+                let s = strings.get_untracked();
+                if code == WebErrorCode::Permission {
+                    announce_error(s.sheet_protected_edit_refused);
+                } else {
+                    announce_error(s.save_failed);
+                }
+            }
+            SheetHostEvent::Exported { format, bytes } => {
+                let base_name = supervisor
+                    .read_value()
+                    .active_source()
+                    .map(suggested_name)
+                    .unwrap_or_else(|| format!("maktab-copy.{}", format.extension()));
+                let name = crate::files::sanitize_download_name(&base_name, format);
+                if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    let msg = strings.get_untracked().toast_download_offered;
+                    set_status_live.set(msg.clone());
+                    set_status_assertive.set(false);
+                    set_toast_message.set(Some(msg));
+                } else {
+                    announce_error(strings.get_untracked().save_failed);
+                }
+            }
+            SheetHostEvent::ExportFailed(code) => {
+                let s = strings.get_untracked();
+                if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
+                    announce_error(s.sheet_export_refused);
+                } else {
+                    announce_error(s.save_failed);
+                }
+            }
+            SheetHostEvent::Conflict => {
+                sheet_grid.update(|g| g.recovery_conflict = true);
+                announce_error(strings.get_untracked().sheet_conflict_banner);
+            }
+            SheetHostEvent::WorkerRestarted => {
+                // Preserve any unsent draft as a visible conflict candidate without auto-replaying.
+                sheet_formula.update(|f| {
+                    if f.editing && f.draft != f.committed_raw {
+                        f.conflict_candidate = Some(f.draft.clone());
+                    }
+                });
+            }
+        });
     let apply_pdf_edit = move |edit: PdfEdit| {
         if pdf_edit_pending.get_value()
             || !pdf_viewer.with_untracked(WathaeqViewerState::can_organize)
@@ -536,6 +709,11 @@ pub fn AppShell() -> impl IntoView {
                 if is_pdf_document.get_untracked() != pdf_doc {
                     is_pdf_document.set(pdf_doc);
                 }
+                let sheet_doc =
+                    source.engine == WebEngine::Jadawel && !source.original_bytes.is_empty();
+                if is_sheet_document.get_untracked() != sheet_doc {
+                    is_sheet_document.set(sheet_doc);
+                }
                 let text = source.can_edit_text()
                     && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
                 if engine_session.get_value() != Some(st.session) {
@@ -547,6 +725,11 @@ pub fn AppShell() -> impl IntoView {
                     pdf_page_input.set(String::new());
                     pdf_page_live.set(String::new());
                     scrub_pdf_unlock_value();
+                    sheet_grid.update(JadawelGridState::reset);
+                    sheet_formula.update(FormulaBarState::reset);
+                    sheet_name_input.set(String::from("A1"));
+                    sheet_zoom_input.set(String::from("100%"));
+                    sheet_live.set(String::new());
                     let document = if source.original_bytes.is_empty() {
                         DocSource::Blank {
                             rtl: st.locale == Locale::Ar,
@@ -572,6 +755,9 @@ pub fn AppShell() -> impl IntoView {
                 if is_pdf_document.get_untracked() {
                     is_pdf_document.set(false);
                 }
+                if is_sheet_document.get_untracked() {
+                    is_sheet_document.set(false);
+                }
                 if engine_session.get_value().is_some() {
                     engine_session.set_value(None);
                     pdf_edit_pending.set_value(false);
@@ -579,6 +765,8 @@ pub fn AppShell() -> impl IntoView {
                     pdf_search.update(WathaeqSearchState::clear);
                     pdf_semantics.update(PdfSemanticsStore::clear);
                     scrub_pdf_unlock_value();
+                    sheet_grid.update(JadawelGridState::reset);
+                    sheet_formula.update(FormulaBarState::reset);
                     engine_host.get_value().close();
                 }
             }
@@ -797,6 +985,20 @@ pub fn AppShell() -> impl IntoView {
                 return;
             }
             if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
+                announce_error(strings.get_untracked().save_failed);
+            }
+            return;
+        }
+        if is_sheet_document.get_untracked() {
+            let fmt = sheet_grid
+                .with_untracked(|g| g.summary.as_ref().map(|s| s.source_format))
+                .unwrap_or(LocalFormat::Xlsx);
+            let export_fmt = if fmt == LocalFormat::Csv {
+                LocalFormat::Csv
+            } else {
+                LocalFormat::Xlsx
+            };
+            if engine_host.get_value().export(export_fmt).is_err() {
                 announce_error(strings.get_untracked().save_failed);
             }
             return;
@@ -1811,7 +2013,7 @@ pub fn AppShell() -> impl IntoView {
                             class="editor-surface"
                             id="editorSurface"
                             node_ref=editor_ref
-                            hidden=move || is_pdf_document.get()
+                            hidden=move || is_pdf_document.get() || is_sheet_document.get()
                             spellcheck="false"
                             aria-label=move || strings.get().editor_label
                             readonly=move || !editable.get() || has_dirty_prompt.get()
@@ -2472,6 +2674,517 @@ pub fn AppShell() -> impl IntoView {
                                 </div>
                             </section>
                         </Show>
+                        <Show when=move || is_sheet_document.get()>
+                            <section
+                                class="sheet-workspace"
+                                id="jadawelWorkspace"
+                                aria-label=move || strings.get().sheet_workspace_label
+                                data-sheet-rtl=move || sheet_grid.with(|g| g.is_rtl().to_string())
+                                data-sheet-editable=move || sheet_grid.with(|g| g.is_editable().to_string())
+                                data-sheet-protected=move || sheet_grid.with(|g| g.is_protected().to_string())
+                                data-sheet-truncated=move || sheet_grid.with(|g| g.is_truncated().to_string())
+                                data-sheet-active=move || sheet_grid.with(|g| a1_address(g.active_row, g.active_col))
+                                data-sheet-zoom=move || sheet_grid.with(|g| g.zoom_percent().to_string())
+                                data-sheet-cache-only=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.cache_only).to_string())
+                                data-sheet-incomplete=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.incomplete).to_string())
+                                data-sheet-active-state=move || sheet_grid.with(|g| g.patch.as_ref().map_or("literal", |p| p.active_state.as_str()))
+                                data-sheet-conflict=move || sheet_grid.with(|g| g.recovery_conflict.to_string())
+                                data-sheet-cells-projected=move || sheet_grid.with(|g| g.patch.as_ref().map_or(0, |p| p.cells.len()).to_string())
+                            >
+                                <div class="sheet-toolbar" id="sheetToolbar" role="toolbar" aria-label=move || strings.get().sheet_toolbar_label>
+                                    <div class="sheet-toolbar-group">
+                                        <form
+                                            class="sheet-toolbar-group"
+                                            id="sheetNameBoxForm"
+                                            on:submit=move |ev: ev::SubmitEvent| {
+                                                ev.prevent_default();
+                                                let raw = sheet_name_input.get_untracked();
+                                                if sheet_grid.try_update(|g| g.jump_to_a1(&raw)).unwrap_or(false) {
+                                                    sync_sheet_viewport();
+                                                }
+                                            }
+                                        >
+                                            <input
+                                                type="text"
+                                                id="sheetNameBox"
+                                                class="sheet-name-box"
+                                                dir="ltr"
+                                                autocomplete="off"
+                                                spellcheck="false"
+                                                aria-label=move || strings.get().sheet_name_box_label
+                                                prop:value=move || sheet_name_input.get()
+                                                on:input=move |ev| sheet_name_input.set(event_target_value(&ev))
+                                            />
+                                        </form>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="sheetZoomOut"
+                                            on:click=move |_| {
+                                                if sheet_grid.try_update(JadawelGridState::zoom_out).unwrap_or(false) {
+                                                    sync_sheet_viewport();
+                                                }
+                                            }
+                                        >
+                                            {move || strings.get().pdf_zoom_out}
+                                        </button>
+                                        <form
+                                            class="sheet-toolbar-group"
+                                            id="sheetZoomForm"
+                                            on:submit=move |ev: ev::SubmitEvent| {
+                                                ev.prevent_default();
+                                                let raw = sheet_zoom_input.get_untracked();
+                                                if sheet_grid.try_update(|g| g.set_zoom_percent_input(&raw)).unwrap_or(false) {
+                                                    sync_sheet_viewport();
+                                                }
+                                            }
+                                        >
+                                            <input
+                                                type="text"
+                                                id="sheetZoomInput"
+                                                class="sheet-zoom-input"
+                                                inputmode="numeric"
+                                                autocomplete="off"
+                                                aria-label=move || strings.get().sheet_zoom_label
+                                                prop:value=move || sheet_zoom_input.get()
+                                                on:input=move |ev| sheet_zoom_input.set(event_target_value(&ev))
+                                            />
+                                        </form>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="sheetZoomIn"
+                                            on:click=move |_| {
+                                                if sheet_grid.try_update(JadawelGridState::zoom_in).unwrap_or(false) {
+                                                    sync_sheet_viewport();
+                                                }
+                                            }
+                                        >
+                                            {move || strings.get().pdf_zoom_in}
+                                        </button>
+                                    </div>
+                                    <div class="sheet-toolbar-group">
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="sheetRecalcBtn"
+                                            on:click=move |_| {
+                                                apply_sheet_edit(GridEdit::Recalculate {
+                                                    date: local_civil_date(),
+                                                });
+                                            }
+                                        >
+                                            {move || strings.get().sheet_recalc}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="sheetUndoBtn"
+                                            disabled=move || sheet_grid.with(|g| !g.is_editable() || !g.patch.as_ref().is_some_and(|p| p.can_undo))
+                                            on:click=move |_| apply_sheet_edit(GridEdit::Undo)
+                                        >
+                                            {move || strings.get().pdf_undo}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="sheetRedoBtn"
+                                            disabled=move || sheet_grid.with(|g| !g.is_editable() || !g.patch.as_ref().is_some_and(|p| p.can_redo))
+                                            on:click=move |_| apply_sheet_edit(GridEdit::Redo { date: Some(local_civil_date()) })
+                                        >
+                                            {move || strings.get().pdf_redo}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="sheetFillDownBtn"
+                                            disabled=move || sheet_grid.with(|g| {
+                                                let (r0, _, r1, _) = g.selection_bounds();
+                                                !g.is_editable() || r1 <= r0
+                                            })
+                                            on:click=move |_| {
+                                                let (sheet, r0, c0, r1, c1) = sheet_grid.with_untracked(|g| {
+                                                    let (r0, c0, r1, c1) = g.selection_bounds();
+                                                    (g.active_sheet, r0, c0, r1, c1)
+                                                });
+                                                if r1 > r0 {
+                                                    apply_sheet_edit(GridEdit::FillRange {
+                                                        sheet,
+                                                        src_row: RowId(r0),
+                                                        src_col: maktab_protocol::web::sheet::ColId(c0),
+                                                        dst_start_row: RowId(r0),
+                                                        dst_start_col: maktab_protocol::web::sheet::ColId(c0),
+                                                        dst_end_row: RowId(r1),
+                                                        dst_end_col: maktab_protocol::web::sheet::ColId(c1),
+                                                        date: local_civil_date(),
+                                                    });
+                                                }
+                                            }
+                                        >
+                                            {move || strings.get().sheet_fill_down}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-primary btn-xs"
+                                            id="sheetExportXlsx"
+                                            on:click=move |_| {
+                                                if engine_host.get_value().export(LocalFormat::Xlsx).is_err() {
+                                                    announce_error(strings.get_untracked().save_failed);
+                                                }
+                                            }
+                                        >
+                                            {move || strings.get().sheet_export_xlsx}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="sheetExportCsv"
+                                            on:click=move |_| {
+                                                let active = sheet_grid.with_untracked(|g| g.active_sheet);
+                                                sheet_grid.update(|g| g.pending_csv_confirm = Some(active));
+                                            }
+                                        >
+                                            {move || strings.get().sheet_export_csv}
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="sheet-formula-row" id="sheetFormulaBarWrap">
+                                    <span class="sheet-fx-badge" aria-hidden="true">"fx"</span>
+                                    <input
+                                        type="text"
+                                        id="sheetFormulaInput"
+                                        class="sheet-formula-input"
+                                        node_ref=sheet_formula_ref
+                                        autocomplete="off"
+                                        spellcheck="false"
+                                        dir=move || {
+                                            let rtl = sheet_grid.with(JadawelGridState::is_rtl);
+                                            sheet_formula.with(|f| f.input_dir(rtl))
+                                        }
+                                        data-formula-mode=move || sheet_formula.with(|f| f.is_formula().to_string())
+                                        aria-label=move || strings.get().sheet_formula_bar_label
+                                        placeholder=move || strings.get().sheet_formula_placeholder
+                                        readonly=move || !sheet_grid.with(JadawelGridState::is_editable)
+                                        prop:value=move || sheet_formula.with(|f| f.draft.clone())
+                                        on:compositionstart=move |_| sheet_formula.update(FormulaBarState::on_composition_start)
+                                        on:compositionend=move |ev: ev::CompositionEvent| {
+                                            let val = ev
+                                                .target()
+                                                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                                .map(|el| el.value())
+                                                .unwrap_or_default();
+                                            sheet_formula.update(|f| f.on_composition_end(val));
+                                        }
+                                        on:input=move |ev| {
+                                            let val = event_target_value(&ev);
+                                            sheet_formula.update(|f| f.on_input(val));
+                                        }
+                                        on:keydown=move |ev: ev::KeyboardEvent| {
+                                            let rtl = sheet_grid.with_untracked(JadawelGridState::is_rtl);
+                                            let action = sheet_formula
+                                                .try_update(|f| {
+                                                    f.handle_key(
+                                                        &ev.key(),
+                                                        ev.shift_key(),
+                                                        ev.is_composing(),
+                                                        rtl,
+                                                        local_civil_date(),
+                                                    )
+                                                })
+                                                .unwrap_or(FormulaCommitAction::None);
+                                            if action != FormulaCommitAction::None {
+                                                ev.prevent_default();
+                                                handle_formula_commit(action);
+                                            }
+                                        }
+                                    />
+                                    <span class="sheet-state-pill" id="sheetValueStateBadge">
+                                        {move || {
+                                            let loc = locale.get();
+                                            let st = sheet_grid.with(|g| {
+                                                g.patch.as_ref().map_or(CellValueState::Literal, |p| p.active_state)
+                                            });
+                                            cell_state_label(loc, st)
+                                        }}
+                                    </span>
+                                </div>
+
+                                <div class="sheet-banners">
+                                    <Show when=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.cache_only))>
+                                        <div class="pdf-banner" id="sheetCacheOnlyBanner" role="status">
+                                            <span>{move || strings.get().sheet_cache_only_banner}</span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.incomplete))>
+                                        <div class="pdf-banner pdf-banner-error" id="sheetIncompleteBanner" role="status">
+                                            <span>{move || strings.get().sheet_incomplete_banner}</span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || sheet_grid.with(JadawelGridState::is_protected)>
+                                        <div class="pdf-banner" id="sheetProtectedBanner" role="status">
+                                            <span>{move || strings.get().sheet_protected_banner}</span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || sheet_grid.with(JadawelGridState::is_truncated)>
+                                        <div class="pdf-banner pdf-banner-error" id="sheetTruncatedBanner" role="status">
+                                            <span>{move || strings.get().sheet_truncated_banner}</span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || sheet_grid.with(|g| g.summary.as_ref().is_some_and(|s| s.has_external_refs))>
+                                        <div class="pdf-banner" id="sheetExternalRefsBanner" role="status">
+                                            <span>{move || strings.get().sheet_external_refs_banner}</span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || sheet_grid.with(|g| g.recovery_conflict)>
+                                        <div class="pdf-banner pdf-banner-error" id="sheetConflictBanner" role="alert">
+                                            <span>{move || strings.get().sheet_conflict_banner}</span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || sheet_formula.with(|f| f.conflict_candidate.is_some())>
+                                        <div class="pdf-banner" id="sheetDraftCandidateBanner" role="status">
+                                            <span>{move || strings.get().sheet_draft_candidate}</span>
+                                            <button
+                                                type="button"
+                                                class="btn btn-secondary btn-xs"
+                                                id="sheetReapplyDraft"
+                                                on:click=move |_| {
+                                                    sheet_formula.update(|f| {
+                                                        let _ = f.restore_conflict_candidate();
+                                                    });
+                                                }
+                                            >
+                                                {move || strings.get().sheet_reapply_draft}
+                                            </button>
+                                        </div>
+                                    </Show>
+                                </div>
+
+                                <Show when=move || sheet_grid.with(|g| g.pending_csv_confirm.is_some())>
+                                    <div class="confirm-dialog" id="sheetCsvConfirmDialog" role="alertdialog" aria-labelledby="sheetCsvConfirmTitle">
+                                        <div class="recovery-copy">
+                                            <span class="recovery-title" id="sheetCsvConfirmTitle">{move || strings.get().sheet_csv_confirm_title}</span>
+                                            <span class="recovery-hint">{move || strings.get().sheet_csv_confirm_body}</span>
+                                        </div>
+                                        <div class="pdf-dialog-row">
+                                            <button
+                                                type="button"
+                                                class="btn btn-secondary btn-xs"
+                                                id="sheetCsvCancelBtn"
+                                                on:click=move |_| sheet_grid.update(|g| g.pending_csv_confirm = None)
+                                            >
+                                                {move || strings.get().pdf_password_cancel}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn btn-primary btn-xs"
+                                                id="sheetCsvConfirmBtn"
+                                                on:click=move |_| {
+                                                    let target = sheet_grid.with_untracked(|g| g.pending_csv_confirm);
+                                                    sheet_grid.update(|g| g.pending_csv_confirm = None);
+                                                    if let Some(sheet) = target {
+                                                        if engine_host.get_value().sheet_export_delimited(sheet, b',').is_err() {
+                                                            announce_error(strings.get_untracked().sheet_export_refused);
+                                                        }
+                                                    }
+                                                }
+                                            >
+                                                {move || strings.get().sheet_csv_confirm_btn}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </Show>
+
+                                <div
+                                    class="sheet-a11y-grid"
+                                    id="jadawelGrid"
+                                    node_ref=sheet_grid_ref
+                                    role="grid"
+                                    tabindex="0"
+                                    dir=move || if sheet_grid.with(JadawelGridState::is_rtl) { "rtl" } else { "ltr" }
+                                    aria-label=move || strings.get().sheet_grid_label
+                                    aria-rowcount=move || sheet_grid.with(|g| g.max_rows().to_string())
+                                    aria-colcount=move || sheet_grid.with(|g| g.max_cols().to_string())
+                                    aria-activedescendant=move || sheet_grid.with(|g| cell_dom_id(g.active_row, g.active_col))
+                                    on:keydown=move |ev: ev::KeyboardEvent| {
+                                        if sheet_formula.with_untracked(|f| f.inline_open) {
+                                            return;
+                                        }
+                                        let outcome = sheet_grid
+                                            .try_update(|g| {
+                                                g.handle_key(
+                                                    &ev.key(),
+                                                    ev.ctrl_key() || ev.meta_key(),
+                                                    ev.shift_key(),
+                                                    ev.alt_key(),
+                                                    ev.is_composing(),
+                                                    local_civil_date(),
+                                                )
+                                            })
+                                            .unwrap_or(GridKeyOutcome::Ignored);
+                                        match outcome {
+                                            GridKeyOutcome::Ignored => {}
+                                            GridKeyOutcome::ViewportChanged => {
+                                                ev.prevent_default();
+                                                sync_sheet_viewport();
+                                            }
+                                            GridKeyOutcome::BeginInlineEdit { initial } => {
+                                                ev.prevent_default();
+                                                sheet_formula.update(|f| f.begin_edit(initial.as_deref(), true));
+                                                request_animation_frame(move || {
+                                                    if let Some(input) = sheet_inline_ref.get_untracked() {
+                                                        let _ = input.focus();
+                                                    }
+                                                });
+                                            }
+                                            GridKeyOutcome::ApplyEdit(edit) => {
+                                                ev.prevent_default();
+                                                apply_sheet_edit(edit);
+                                            }
+                                        }
+                                    }
+                                >
+                                    {move || {
+                                        let rows = sheet_grid.with(|g| {
+                                            g.patch.as_ref().map(project_accessible_rows).unwrap_or_default()
+                                        });
+                                        rows.into_iter().map(|row| {
+                                            view! {
+                                                <div
+                                                    class="sheet-a11y-row"
+                                                    role="row"
+                                                    aria-rowindex=row.aria_rowindex.to_string()
+                                                >
+                                                    {row.cells.into_iter().map(|cell| {
+                                                        let r_idx = cell.row_index;
+                                                        let c_idx = cell.col_index;
+                                                        let dir = if cell.rtl { "rtl" } else { "ltr" };
+                                                        let state_str = cell.state.as_str();
+                                                        let rowspan = cell.aria_rowspan.map(|n| n.to_string());
+                                                        let colspan = cell.aria_colspan.map(|n| n.to_string());
+                                                        view! {
+                                                            <div
+                                                                class="sheet-a11y-cell"
+                                                                class:active=cell.active
+                                                                id=cell.dom_id
+                                                                role="gridcell"
+                                                                dir=dir
+                                                                aria-colindex=cell.aria_colindex.to_string()
+                                                                aria-rowspan=rowspan
+                                                                aria-colspan=colspan
+                                                                aria-selected=if cell.active { "true" } else { "false" }
+                                                                data-cell-addr=cell.address
+                                                                data-cell-state=state_str
+                                                                on:click=move |ev: ev::MouseEvent| {
+                                                                    sheet_grid.update(|g| g.select_cell(r_idx, c_idx, ev.shift_key()));
+                                                                    sync_sheet_viewport();
+                                                                }
+                                                                on:dblclick=move |_| {
+                                                                    if sheet_grid.with_untracked(JadawelGridState::is_editable) {
+                                                                        sheet_grid.update(|g| g.select_cell(r_idx, c_idx, false));
+                                                                        sheet_formula.update(|f| f.begin_edit(None, true));
+                                                                        request_animation_frame(move || {
+                                                                            if let Some(input) = sheet_inline_ref.get_untracked() {
+                                                                                let _ = input.focus();
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                }
+                                                            >
+                                                                {cell.display}
+                                                            </div>
+                                                        }
+                                                    }).collect_view()}
+                                                </div>
+                                            }
+                                        }).collect_view()
+                                    }}
+                                </div>
+
+                                <Show when=move || sheet_formula.with(|f| f.inline_open)>
+                                    <div class="sheet-inline-editor-wrap" id="sheetInlineEditorWrap">
+                                        <input
+                                            type="text"
+                                            id="sheetInlineEditor"
+                                            class="sheet-formula-input"
+                                            node_ref=sheet_inline_ref
+                                            autocomplete="off"
+                                            spellcheck="false"
+                                            dir=move || {
+                                                let rtl = sheet_grid.with(JadawelGridState::is_rtl);
+                                                sheet_formula.with(|f| f.input_dir(rtl))
+                                            }
+                                            aria-label=move || strings.get().sheet_inline_editor_label
+                                            prop:value=move || sheet_formula.with(|f| f.draft.clone())
+                                            on:compositionstart=move |_| sheet_formula.update(FormulaBarState::on_composition_start)
+                                            on:compositionend=move |ev: ev::CompositionEvent| {
+                                                let val = ev
+                                                    .target()
+                                                    .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                                    .map(|el| el.value())
+                                                    .unwrap_or_default();
+                                                sheet_formula.update(|f| f.on_composition_end(val));
+                                            }
+                                            on:input=move |ev| {
+                                                let val = event_target_value(&ev);
+                                                sheet_formula.update(|f| f.on_input(val));
+                                            }
+                                            on:keydown=move |ev: ev::KeyboardEvent| {
+                                                let rtl = sheet_grid.with_untracked(JadawelGridState::is_rtl);
+                                                let action = sheet_formula
+                                                    .try_update(|f| {
+                                                        f.handle_key(
+                                                            &ev.key(),
+                                                            ev.shift_key(),
+                                                            ev.is_composing(),
+                                                            rtl,
+                                                            local_civil_date(),
+                                                        )
+                                                    })
+                                                    .unwrap_or(FormulaCommitAction::None);
+                                                if action != FormulaCommitAction::None {
+                                                    ev.prevent_default();
+                                                    handle_formula_commit(action);
+                                                }
+                                            }
+                                        />
+                                    </div>
+                                </Show>
+
+                                <div class="sheet-tabs-row" id="sheetTabs" role="tablist" aria-label=move || strings.get().sheet_tabs_label>
+                                    {move || {
+                                        let tabs = sheet_grid.with(|g| {
+                                            g.summary.as_ref().map(|s| s.sheets.clone()).unwrap_or_default()
+                                        });
+                                        let active_id = sheet_grid.with(|g| g.active_sheet);
+                                        tabs.into_iter().map(|tab| {
+                                            let id = tab.id;
+                                            let is_active = id == active_id;
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-secondary btn-xs sheet-tab"
+                                                    class:active=is_active
+                                                    role="tab"
+                                                    aria-selected=if is_active { "true" } else { "false" }
+                                                    data-sheet-tab=id.0.to_string()
+                                                    on:click=move |_| {
+                                                        if sheet_grid.try_update(|g| g.select_sheet(id)).unwrap_or(false) {
+                                                            sync_sheet_viewport();
+                                                        }
+                                                    }
+                                                >
+                                                    <bdi>{tab.name}</bdi>
+                                                </button>
+                                            }
+                                        }).collect_view()
+                                    }}
+                                    <span class="pdf-meta-chip" id="sheetLiveStatus" role="status" aria-live="polite">
+                                        {move || sheet_live.get()}
+                                    </span>
+                                </div>
+                            </section>
+                        </Show>
                         // Pixels come from the engine worker. The canvas belongs to the
                         // shell, so a stopped worker never strands it.
                         <section
@@ -2510,7 +3223,44 @@ pub fn AppShell() -> impl IntoView {
                                     }
                                 }
                             >
-                                <canvas class="engine-canvas" id=CANVAS_ID aria-hidden="true"></canvas>
+                                <canvas
+                                    class="engine-canvas"
+                                    id=CANVAS_ID
+                                    aria-hidden="true"
+                                    on:click=move |ev: ev::MouseEvent| {
+                                        if !is_sheet_document.get_untracked() {
+                                            return;
+                                        }
+                                        let Some(el) = ev
+                                            .target()
+                                            .and_then(|t| t.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+                                        else {
+                                            return;
+                                        };
+                                        let rect = el.get_bounding_client_rect();
+                                        let x = (ev.client_x() as f64 - rect.left()).round() as i32;
+                                        let y = (ev.client_y() as f64 - rect.top()).round() as i32;
+                                        sheet_extend_next_hit.set_value(ev.shift_key());
+                                        let vp = sheet_grid
+                                            .try_update(|g| {
+                                                g.viewport_w = rect.width().round().max(64.0) as u32;
+                                                g.viewport_h = rect.height().round().max(64.0) as u32;
+                                                g.to_viewport()
+                                            })
+                                            .unwrap_or_else(|| sheet_grid.with_untracked(JadawelGridState::to_viewport));
+                                        engine_host.get_value().sheet_hit_test(vp, x, y);
+                                    }
+                                    on:wheel=move |ev: ev::WheelEvent| {
+                                        if !is_sheet_document.get_untracked() {
+                                            return;
+                                        }
+                                        ev.prevent_default();
+                                        let dx = ev.delta_x().round() as i32;
+                                        let dy = ev.delta_y().round() as i32;
+                                        sheet_grid.update(|g| g.scroll_by(dx, dy));
+                                        sync_sheet_viewport();
+                                    }
+                                ></canvas>
                                 <Show when=move || is_pdf_document.get()>
                                     <div class="pdf-overlay" id="pdfOverlay">
                                         {move || {

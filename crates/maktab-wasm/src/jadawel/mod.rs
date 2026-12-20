@@ -1,0 +1,1113 @@
+//! Jadawel spreadsheet engine session for the dedicated `jadawel` WASM worker.
+//!
+//! Delegates spreadsheet parsing, editing, recalculation, layout and rendering to
+//! upstream `jadawel-core` and `jadawel-render` with zero bundled fonts and an
+//! injected browser clock (`performance.now()` + local JS `Date` calendar date).
+//!
+//! Loading is strictly cache-first (zero formula evaluation on open). Truncated
+//! workbooks and protected sheets enforce read-only boundaries. Delimited export
+//! (`write_delimited`) is gated behind explicit single-sheet conversion with formula
+//! injection neutralization.
+
+pub mod clock;
+pub mod grid;
+
+use crate::dispatch::EngineSession;
+use crate::fonts::{sha256, FontStore};
+use crate::limits::{duration_bucket, Limits};
+use crate::pixels::{checked_len, Surface};
+use clock::{emit_clock_invalid, to_core_date, WorkerCalcClock};
+use grid::{
+    all_sheet_summaries, build_layout, cell_detail_at, cell_raw_input, hit_test_grid,
+    project_grid_patch, recalc_status, shift_formula_for_fill, to_core_viewport, SheetIdMap,
+    MAX_FILL_CELLS,
+};
+use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate};
+use jadawel_core::edit::EditSession;
+use jadawel_core::error::JadawelError;
+use jadawel_core::formula::{EvalLimits, RecalcReport};
+use jadawel_core::layout::GridLayout;
+use jadawel_core::model::{CellValue, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
+use jadawel_core::parser::parse_bytes;
+use jadawel_core::security::SecurityLimits;
+use jadawel_core::write::{write_delimited, write_xlsx, CsvExportOptions};
+use jadawel_render::{FontRegistry, RenderTheme, Renderer};
+use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::patch::{
+    Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
+};
+use maktab_protocol::web::sheet::{
+    CellDetail, CellRef, ColId, DeadlineOutcome, GridEdit, GridHit, GridPatch, GridViewport, RowId,
+    SheetCacheState, SheetExportMode, SheetId, WorkbookSummary,
+};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use std::sync::Arc;
+
+/// Browser worker security limits aligned with `WebEngine::Jadawel` ceilings.
+pub fn web_jadawel_limits() -> SecurityLimits {
+    SecurityLimits {
+        max_input_bytes: WebEngine::Jadawel.max_file_bytes(),
+        ..SecurityLimits::default()
+    }
+}
+
+/// Format hint passed to `parse_bytes` (never the real user filename).
+fn format_hint(format: LocalFormat) -> &'static str {
+    match format {
+        LocalFormat::Xlsx => "workbook.xlsx",
+        LocalFormat::Ods => "workbook.ods",
+        LocalFormat::Csv => "sheet.csv",
+        _ => "workbook.xlsx",
+    }
+}
+
+fn direction_str(rtl: bool) -> &'static str {
+    if rtl {
+        "rtl"
+    } else {
+        "ltr"
+    }
+}
+
+/// Map `JadawelError` to a typed protocol error code without exposing raw engine messages.
+fn map_jadawel_error(err: &JadawelError) -> WebErrorCode {
+    match err {
+        JadawelError::InvalidClock(clock_err) => {
+            emit_clock_invalid(*clock_err);
+            WebErrorCode::Conflict
+        }
+        JadawelError::SecurityLimit(_) => WebErrorCode::Limit,
+        JadawelError::UnsupportedFormat => WebErrorCode::Unsupported,
+        JadawelError::MalformedArchive(_)
+        | JadawelError::MalformedXml { .. }
+        | JadawelError::MalformedContent(_) => WebErrorCode::Unsupported,
+        JadawelError::FormulaParse(_) | JadawelError::FormulaEval(_) => WebErrorCode::Conflict,
+        JadawelError::Io(_) => WebErrorCode::Unsupported,
+    }
+}
+
+/// Register every verified font pack face into `jadawel_render`'s runtime `FontRegistry`
+/// so Arabic + Latin cells shape exclusively from external packs.
+fn register_fonts(fonts: &FontStore) {
+    let registry = FontRegistry::default();
+    for face in fonts.faces() {
+        let _ = registry.register(
+            face.family.name(),
+            face.weight,
+            face.italic,
+            face.data(),
+            face.index,
+        );
+    }
+}
+
+/// Deterministic canonical state fingerprint covering workbook structure, formulas,
+/// cached/evaluated values, and recalculation outcome. Local only, never logged.
+pub fn workbook_fingerprint(
+    format: LocalFormat,
+    wb: &Workbook,
+    recalc: &RecalcReport,
+    cache_only: bool,
+) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(512);
+    buf.extend_from_slice(b"jadawel-state-v1");
+    buf.extend_from_slice(format.as_str().as_bytes());
+    buf.push(u8::from(wb.date_1904));
+    buf.push(u8::from(cache_only));
+    buf.push(u8::from(recalc.timed_out));
+    buf.extend_from_slice(&(recalc.unsupported_cells as u64).to_le_bytes());
+    buf.extend_from_slice(&(recalc.circular_cells as u64).to_le_bytes());
+    buf.extend_from_slice(&(wb.sheets.len() as u64).to_le_bytes());
+    for sheet in &wb.sheets {
+        buf.extend_from_slice(&(sheet.name.len() as u64).to_le_bytes());
+        buf.extend_from_slice(sheet.name.as_bytes());
+        buf.push(u8::from(sheet.right_to_left));
+        buf.push(u8::from(sheet.protected));
+        buf.push(u8::from(sheet.truncated));
+        buf.extend_from_slice(&sheet.freeze_panes.frozen_rows.to_le_bytes());
+        buf.extend_from_slice(&sheet.freeze_panes.frozen_cols.to_le_bytes());
+        buf.extend_from_slice(&(sheet.cells.len() as u64).to_le_bytes());
+        for (&(r, c), cell) in &sheet.cells {
+            buf.extend_from_slice(&r.to_le_bytes());
+            buf.extend_from_slice(&c.to_le_bytes());
+            match &cell.formula {
+                Some(f) => {
+                    buf.push(1);
+                    buf.extend_from_slice(&(f.len() as u64).to_le_bytes());
+                    buf.extend_from_slice(f.as_bytes());
+                }
+                None => buf.push(0),
+            }
+            match &cell.value {
+                CellValue::Empty => buf.push(0),
+                CellValue::Number(n) => {
+                    buf.push(1);
+                    // Canonicalize -0.0 to +0.0 for deterministic fingerprints.
+                    let norm = if *n == 0.0 { 0.0 } else { *n };
+                    buf.extend_from_slice(&norm.to_bits().to_le_bytes());
+                }
+                CellValue::Text(s) => {
+                    buf.push(2);
+                    buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                    buf.extend_from_slice(s.as_bytes());
+                }
+                CellValue::RichText(runs) => {
+                    buf.push(3);
+                    buf.extend_from_slice(&(runs.len() as u64).to_le_bytes());
+                    for run in runs.iter() {
+                        buf.extend_from_slice(&(run.text.len() as u64).to_le_bytes());
+                        buf.extend_from_slice(run.text.as_bytes());
+                    }
+                }
+                CellValue::Bool(b) => {
+                    buf.push(4);
+                    buf.push(u8::from(*b));
+                }
+                CellValue::Error(e) => {
+                    buf.push(5);
+                    buf.extend_from_slice(e.as_str().as_bytes());
+                }
+            }
+        }
+    }
+    sha256(&buf)
+}
+
+/// Stateful Jadawel spreadsheet session inside the dedicated `jadawel` WASM worker.
+pub struct JadawelSession {
+    original_format: LocalFormat,
+    original_bytes: Vec<u8>,
+    edit: Option<EditSession>,
+    editable: bool,
+    cache_only: bool,
+    sheet_ids: SheetIdMap,
+    active_sheet: SheetId,
+    active_viewport: GridViewport,
+    layout_cache: Option<(usize, u64, GridLayout)>,
+    renderer: Renderer,
+    last_font_epoch: u32,
+    security_limits: SecurityLimits,
+    eval_limits: EvalLimits,
+    calc_clock: Arc<dyn CalcClock>,
+    telemetry_clock: fn() -> u64,
+}
+
+fn zero_clock() -> u64 {
+    0
+}
+
+impl Default for JadawelSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JadawelSession {
+    pub fn new() -> Self {
+        Self::with_clock(Arc::new(WorkerCalcClock))
+    }
+
+    /// Construct a session with an injected [`CalcClock`] (for deterministic clock tests).
+    pub fn with_clock(calc_clock: Arc<dyn CalcClock>) -> Self {
+        Self {
+            original_format: LocalFormat::Xlsx,
+            original_bytes: Vec::new(),
+            edit: None,
+            editable: false,
+            cache_only: true,
+            sheet_ids: SheetIdMap::default(),
+            active_sheet: SheetId(1),
+            active_viewport: GridViewport {
+                sheet: SheetId(1),
+                scroll_x: 0,
+                scroll_y: 0,
+                width_px: 800,
+                height_px: 480,
+                zoom_q: Viewport::UNIT_SCALE,
+                active_row: RowId(0),
+                active_col: ColId(0),
+                sel_anchor_row: 0,
+                sel_anchor_col: 0,
+                sel_focus_row: 0,
+                sel_focus_col: 0,
+                dark: false,
+            },
+            layout_cache: None,
+            renderer: Renderer::new(),
+            last_font_epoch: 0,
+            security_limits: web_jadawel_limits(),
+            eval_limits: EvalLimits::default(),
+            calc_clock,
+            telemetry_clock: zero_clock,
+        }
+    }
+
+    /// Override formula evaluation budgets (defaults match engine defaults: 500k steps,
+    /// depth 64, 2s deadline, 200k range elements).
+    pub fn set_eval_limits(&mut self, limits: EvalLimits) {
+        self.eval_limits = limits.clone();
+        if let Some(edit) = self.edit.as_mut() {
+            edit.set_eval_limits(limits);
+        }
+    }
+
+    /// Override parser security limits (for bounded security/truncation tests).
+    pub fn set_security_limits(&mut self, limits: SecurityLimits) {
+        self.security_limits = limits;
+    }
+
+    /// Replace the injected calculation clock on an open or unopened session.
+    pub fn set_calc_clock(&mut self, calc_clock: Arc<dyn CalcClock>) {
+        self.calc_clock = calc_clock.clone();
+        if let Some(edit) = self.edit.as_mut() {
+            edit.set_clock(calc_clock);
+        }
+    }
+
+    fn elapsed_bucket(&self, started: u64) -> &'static str {
+        duration_bucket((self.telemetry_clock)().saturating_sub(started))
+    }
+
+    fn session(&self) -> Result<&EditSession, WebErrorCode> {
+        self.edit.as_ref().ok_or(WebErrorCode::Conflict)
+    }
+
+    fn session_mut(&mut self) -> Result<&mut EditSession, WebErrorCode> {
+        self.edit.as_mut().ok_or(WebErrorCode::Conflict)
+    }
+
+    fn fingerprint(&self) -> Result<[u8; 32], WebErrorCode> {
+        let sess = self.session()?;
+        Ok(workbook_fingerprint(
+            self.original_format,
+            sess.workbook(),
+            sess.recalc_report(),
+            self.cache_only,
+        ))
+    }
+
+    fn layout_for(&mut self, sheet_idx: usize) -> Result<GridLayout, WebErrorCode> {
+        let rev = self.session()?.revision();
+        if let Some((cached_idx, cached_rev, ref layout)) = self.layout_cache {
+            if cached_idx == sheet_idx && cached_rev == rev {
+                return Ok(layout.clone());
+            }
+        }
+        let sheet = self
+            .session()?
+            .workbook()
+            .sheets
+            .get(sheet_idx)
+            .ok_or(WebErrorCode::Conflict)?;
+        let layout = build_layout(sheet, self.editable);
+        self.layout_cache = Some((sheet_idx, rev, layout.clone()));
+        Ok(layout)
+    }
+
+    fn emit_recalc_event(&self, report: &RecalcReport, started: u64) {
+        let cache_state = if report.incomplete() {
+            SheetCacheState::Incomplete
+        } else {
+            SheetCacheState::Fresh
+        };
+        let deadline_outcome = if report.timed_out {
+            if report.steps_used >= self.eval_limits.max_steps {
+                DeadlineOutcome::StepLimit
+            } else {
+                DeadlineOutcome::TimedOut
+            }
+        } else {
+            DeadlineOutcome::Ok
+        };
+        tracing::info!(
+            name: "formula.recalc",
+            engine = "jadawel",
+            evaluated_cells = report.evaluated_cells as u64,
+            circular_cells = report.circular_cells as u64,
+            unsupported_cells = report.unsupported_cells as u64,
+            steps_used = report.steps_used as u64,
+            cache_state = cache_state.as_str(),
+            deadline_outcome = deadline_outcome.as_str(),
+            duration_bucket = self.elapsed_bucket(started),
+            outcome = "ok",
+            "workbook recalculated"
+        );
+    }
+
+    fn apply_set_input(
+        &mut self,
+        sheet_idx: usize,
+        row: u32,
+        col: u32,
+        raw: &str,
+        date: CoreCivilDate,
+    ) -> Result<RecalcReport, WebErrorCode> {
+        if !self.editable {
+            return Err(WebErrorCode::Permission);
+        }
+        let started = (self.telemetry_clock)();
+        let sess = self.session_mut()?;
+        if sess
+            .workbook()
+            .sheets
+            .get(sheet_idx)
+            .is_none_or(|sh| sh.protected)
+        {
+            return Err(WebErrorCode::Permission);
+        }
+        let report = sess
+            .set_cell_input_on(sheet_idx, row, col, raw, date)
+            .map_err(|e| map_jadawel_error(&e))?;
+        self.cache_only = false;
+        self.layout_cache = None;
+        self.emit_recalc_event(&report, started);
+        Ok(report)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_fill_range(
+        &mut self,
+        sheet_idx: usize,
+        src_row: u32,
+        src_col: u32,
+        dst_r0: u32,
+        dst_c0: u32,
+        dst_r1: u32,
+        dst_c1: u32,
+        date: CoreCivilDate,
+    ) -> Result<RecalcReport, WebErrorCode> {
+        if !self.editable {
+            return Err(WebErrorCode::Permission);
+        }
+        let (r_lo, r_hi) = (dst_r0.min(dst_r1), dst_r0.max(dst_r1));
+        let (c_lo, c_hi) = (dst_c0.min(dst_c1), dst_c0.max(dst_c1));
+        if r_hi >= MAX_EXCEL_ROWS || c_hi >= MAX_EXCEL_COLS {
+            return Err(WebErrorCode::Conflict);
+        }
+        let area = (u64::from(r_hi - r_lo) + 1).saturating_mul(u64::from(c_hi - c_lo) + 1);
+        if area == 0 || area > MAX_FILL_CELLS as u64 {
+            return Err(WebErrorCode::Limit);
+        }
+        let raw_src = {
+            let sess = self.session()?;
+            let sh = sess
+                .workbook()
+                .sheets
+                .get(sheet_idx)
+                .ok_or(WebErrorCode::Conflict)?;
+            if sh.protected {
+                return Err(WebErrorCode::Permission);
+            }
+            cell_raw_input(sh, src_row, src_col)
+        };
+        let started = (self.telemetry_clock)();
+        let mut last_report = RecalcReport::default();
+        for r in r_lo..=r_hi {
+            for c in c_lo..=c_hi {
+                if r == src_row && c == src_col {
+                    continue;
+                }
+                let dr = i64::from(r) - i64::from(src_row);
+                let dc = i64::from(c) - i64::from(src_col);
+                let target_raw = shift_formula_for_fill(&raw_src, dr, dc);
+                last_report = self
+                    .session_mut()?
+                    .set_cell_input_on(sheet_idx, r, c, &target_raw, date)
+                    .map_err(|e| map_jadawel_error(&e))?;
+            }
+        }
+        self.cache_only = false;
+        self.layout_cache = None;
+        self.emit_recalc_event(&last_report, started);
+        Ok(last_report)
+    }
+}
+
+impl EngineSession for JadawelSession {
+    fn set_clock(&mut self, clock: fn() -> u64) {
+        self.telemetry_clock = clock;
+    }
+
+    fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
+        if format.engine() != WebEngine::Jadawel {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let started = (self.telemetry_clock)();
+        let wb = parse_bytes(bytes, Some(format_hint(format)), &self.security_limits)
+            .map_err(|e| map_jadawel_error(&e))?;
+        let sheet_count = wb.sheets.len();
+        let cell_count: usize = wb.sheets.iter().map(|s| s.cells.len()).sum();
+        let rtl = wb.sheets.first().is_some_and(|s| s.right_to_left);
+
+        let mut sess = EditSession::from_workbook(wb);
+        sess.set_clock(Arc::clone(&self.calc_clock));
+        sess.set_eval_limits(self.eval_limits.clone());
+        // Cache-first open: NEVER evaluate formulas automatically on open.
+        let editable = sess.ensure_editable().is_ok();
+        let sheet_ids = SheetIdMap::from_sheet_count(sheet_count);
+        let active_sheet = sheet_ids.first_id();
+        let fp = workbook_fingerprint(format, sess.workbook(), sess.recalc_report(), true);
+
+        self.original_format = format;
+        self.original_bytes = bytes.to_vec();
+        self.edit = Some(sess);
+        self.editable = editable;
+        self.cache_only = true;
+        self.sheet_ids = sheet_ids;
+        self.active_sheet = active_sheet;
+        self.active_viewport.sheet = active_sheet;
+        self.active_viewport.scroll_x = 0;
+        self.active_viewport.scroll_y = 0;
+        self.active_viewport.active_row = RowId(0);
+        self.active_viewport.active_col = ColId(0);
+        self.active_viewport.sel_anchor_row = 0;
+        self.active_viewport.sel_anchor_col = 0;
+        self.active_viewport.sel_focus_row = 0;
+        self.active_viewport.sel_focus_col = 0;
+        self.layout_cache = None;
+
+        tracing::info!(
+            name: "grid.open",
+            engine = "jadawel",
+            sheet_count = sheet_count as u64,
+            cell_count = cell_count as u64,
+            cache_state = SheetCacheState::CacheOnly.as_str(),
+            direction = direction_str(rtl),
+            duration_bucket = self.elapsed_bucket(started),
+            outcome = "ok",
+            "workbook opened cache-first"
+        );
+
+        Ok(Meta {
+            format,
+            blocks: sheet_count.min(u32::MAX as usize) as u32,
+            editable,
+            rtl,
+            fingerprint: fp,
+        })
+    }
+
+    fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
+        let started = (self.telemetry_clock)();
+        let mut sess = EditSession::new_blank(rtl);
+        sess.set_clock(Arc::clone(&self.calc_clock));
+        sess.set_eval_limits(self.eval_limits.clone());
+        let sheet_ids = SheetIdMap::from_sheet_count(sess.workbook().sheets.len());
+        let active_sheet = sheet_ids.first_id();
+        let fp = workbook_fingerprint(
+            LocalFormat::Xlsx,
+            sess.workbook(),
+            sess.recalc_report(),
+            false,
+        );
+
+        self.original_format = LocalFormat::Xlsx;
+        self.original_bytes.clear();
+        self.edit = Some(sess);
+        self.editable = true;
+        self.cache_only = false;
+        self.sheet_ids = sheet_ids;
+        self.active_sheet = active_sheet;
+        self.active_viewport.sheet = active_sheet;
+        self.active_viewport.scroll_x = 0;
+        self.active_viewport.scroll_y = 0;
+        self.active_viewport.active_row = RowId(0);
+        self.active_viewport.active_col = ColId(0);
+        self.layout_cache = None;
+
+        tracing::info!(
+            name: "grid.open",
+            engine = "jadawel",
+            sheet_count = 1u64,
+            cell_count = 0u64,
+            cache_state = SheetCacheState::Fresh.as_str(),
+            direction = direction_str(rtl),
+            duration_bucket = self.elapsed_bucket(started),
+            outcome = "ok",
+            "blank workbook created"
+        );
+
+        Ok(Meta {
+            format: LocalFormat::Xlsx,
+            blocks: 1,
+            editable: true,
+            rtl,
+            fingerprint: fp,
+        })
+    }
+
+    fn apply(&mut self, op: &Op, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        let (focus_node, patch_status) = match &op.command {
+            Command::Sheet(edit) => {
+                let sheet_idx = edit.sheet as usize;
+                let date = self.calc_clock.local_date().map_err(|err| {
+                    emit_clock_invalid(err);
+                    WebErrorCode::Conflict
+                })?;
+                let report =
+                    self.apply_set_input(sheet_idx, edit.row, edit.col, &edit.input, date)?;
+                let sess = self.session()?;
+                let display = sess
+                    .workbook()
+                    .sheets
+                    .get(sheet_idx)
+                    .map(|sh| sh.formatted_cell_text(edit.row, edit.col, sess.workbook()))
+                    .unwrap_or_default();
+                let rtl = sess
+                    .workbook()
+                    .sheets
+                    .get(sheet_idx)
+                    .is_some_and(|sh| sh.right_to_left);
+                let node = Node {
+                    id: (u64::from(edit.row) << 32) | u64::from(edit.col),
+                    role: Role::Cell,
+                    rtl,
+                    text: display,
+                };
+                let status = if report.incomplete() {
+                    PatchStatus::Partial
+                } else {
+                    PatchStatus::Complete
+                };
+                (Some(node), status)
+            }
+            Command::Grid(edit) => match edit {
+                GridEdit::SetInput { at, raw, date } => {
+                    let (sheet_idx, row, col) = self.sheet_ids.resolve_cell(*at)?;
+                    let core_date = to_core_date(*date)?;
+                    let report = self.apply_set_input(sheet_idx, row, col, raw, core_date)?;
+                    let sess = self.session()?;
+                    let sh = &sess.workbook().sheets[sheet_idx];
+                    let node = Node {
+                        id: (u64::from(row) << 32) | u64::from(col),
+                        role: Role::Cell,
+                        rtl: sh.right_to_left,
+                        text: sh.formatted_cell_text(row, col, sess.workbook()),
+                    };
+                    let status = if report.incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (Some(node), status)
+                }
+                GridEdit::Recalculate { date } => {
+                    let core_date = to_core_date(*date)?;
+                    let started = (self.telemetry_clock)();
+                    let report = self
+                        .session_mut()?
+                        .recalculate_with_date(Some(core_date))
+                        .map_err(|e| map_jadawel_error(&e))?;
+                    self.cache_only = false;
+                    self.layout_cache = None;
+                    self.emit_recalc_event(&report, started);
+                    let status = if report.incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
+                }
+                GridEdit::Undo => {
+                    if !self.editable {
+                        return Err(WebErrorCode::Permission);
+                    }
+                    let changed = self.session_mut()?.undo();
+                    if !changed {
+                        return Err(WebErrorCode::Conflict);
+                    }
+                    self.layout_cache = None;
+                    let status = if self.session()?.recalc_report().incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
+                }
+                GridEdit::Redo { date } => {
+                    if !self.editable {
+                        return Err(WebErrorCode::Permission);
+                    }
+                    let changed = self.session_mut()?.redo();
+                    if !changed {
+                        return Err(WebErrorCode::Conflict);
+                    }
+                    if let Some(d) = date {
+                        let core_date = to_core_date(*d)?;
+                        let started = (self.telemetry_clock)();
+                        let report = self
+                            .session_mut()?
+                            .recalculate_with_date(Some(core_date))
+                            .map_err(|e| map_jadawel_error(&e))?;
+                        self.cache_only = false;
+                        self.emit_recalc_event(&report, started);
+                    }
+                    self.layout_cache = None;
+                    let status = if self.session()?.recalc_report().incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
+                }
+                GridEdit::ClearRange {
+                    sheet,
+                    start_row,
+                    start_col,
+                    end_row,
+                    end_col,
+                    date,
+                } => {
+                    if !self.editable {
+                        return Err(WebErrorCode::Permission);
+                    }
+                    let sheet_idx = self
+                        .sheet_ids
+                        .index_of(*sheet)
+                        .ok_or(WebErrorCode::Conflict)?;
+                    if self
+                        .session()?
+                        .workbook()
+                        .sheets
+                        .get(sheet_idx)
+                        .is_none_or(|sh| sh.protected)
+                    {
+                        return Err(WebErrorCode::Permission);
+                    }
+                    let core_date = to_core_date(*date)?;
+                    let started = (self.telemetry_clock)();
+                    let sess = self.session_mut()?;
+                    sess.set_civil_date(Some(core_date));
+                    let res =
+                        sess.clear_range(sheet_idx, start_row.0, start_col.0, end_row.0, end_col.0);
+                    sess.set_civil_date(None);
+                    let report = res.map_err(|e| map_jadawel_error(&e))?;
+                    self.cache_only = false;
+                    self.layout_cache = None;
+                    self.emit_recalc_event(&report, started);
+                    let status = if report.incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
+                }
+                GridEdit::FillRange {
+                    sheet,
+                    src_row,
+                    src_col,
+                    dst_start_row,
+                    dst_start_col,
+                    dst_end_row,
+                    dst_end_col,
+                    date,
+                } => {
+                    let sheet_idx = self
+                        .sheet_ids
+                        .index_of(*sheet)
+                        .ok_or(WebErrorCode::Conflict)?;
+                    let core_date = to_core_date(*date)?;
+                    let report = self.apply_fill_range(
+                        sheet_idx,
+                        src_row.0,
+                        src_col.0,
+                        dst_start_row.0,
+                        dst_start_col.0,
+                        dst_end_row.0,
+                        dst_end_col.0,
+                        core_date,
+                    )?;
+                    let status = if report.incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
+                }
+            },
+            _ => return Err(WebErrorCode::Unsupported),
+        };
+
+        let fp = self.fingerprint()?;
+        let focus = focus_node.as_ref().map(|n| n.id);
+        let upserts = focus_node.into_iter().collect();
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: fp,
+            upserts,
+            removed: Vec::new(),
+            focus,
+            status: patch_status,
+        })
+    }
+
+    fn paint(
+        &mut self,
+        view: Viewport,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        let started = (self.telemetry_clock)();
+        let len = checked_len(view.w, view.h, limits.max_surface_px)?;
+        if fonts.epoch() != self.last_font_epoch {
+            register_fonts(fonts);
+            self.renderer.shaper().clear_cache();
+            self.last_font_epoch = fonts.epoch();
+        }
+        let sheet_idx = self
+            .sheet_ids
+            .index_of(self.active_viewport.sheet)
+            .unwrap_or(0);
+        let layout = self.layout_for(sheet_idx)?;
+
+        // Compute DPR from wire viewport vs logical CSS dimensions while keeping exact
+        // `view.w x view.h` backing-store dimensions.
+        let mut core_vp = to_core_viewport(&self.active_viewport);
+        let dpr = ((f64::from(view.w) / f64::from(core_vp.width.max(1.0))) as f32).clamp(0.5, 3.0);
+        core_vp.width = view.w as f32 / dpr;
+        core_vp.height = view.h as f32 / dpr;
+
+        let theme = if self.active_viewport.dark {
+            RenderTheme::dark()
+        } else {
+            RenderTheme::light()
+        };
+
+        let (dl, pixmap) = {
+            let sess = self.session()?;
+            let wb = sess.workbook();
+            let sheet = wb.sheets.get(sheet_idx).ok_or(WebErrorCode::Conflict)?;
+            let dl = layout.build_display_list(wb, sheet, &core_vp, self.renderer.shaper());
+            let pixmap = self.renderer.render(&dl, &theme, dpr);
+            (dl, pixmap)
+        };
+
+        // Blit into an exact `view.w x view.h` premultiplied RGBA8 surface.
+        let mut data = Vec::new();
+        data.try_reserve_exact(len)
+            .map_err(|_| WebErrorCode::Limit)?;
+        data.resize(len, 255);
+        let src = pixmap.data();
+        let copy_w = (view.w.min(pixmap.width()) as usize) * 4;
+        let copy_h = view.h.min(pixmap.height()) as usize;
+        let src_stride = (pixmap.width() as usize) * 4;
+        let dst_stride = (view.w as usize) * 4;
+        for y in 0..copy_h {
+            let s_off = y * src_stride;
+            let d_off = y * dst_stride;
+            data[d_off..d_off + copy_w].copy_from_slice(&src[s_off..s_off + copy_w]);
+        }
+
+        let visible_rows = dl
+            .visible_row_range
+            .1
+            .saturating_sub(dl.visible_row_range.0)
+            .saturating_add(1);
+        let visible_cols = dl
+            .visible_col_range
+            .1
+            .saturating_sub(dl.visible_col_range.0)
+            .saturating_add(1);
+        tracing::info!(
+            name: "grid.paint",
+            engine = "jadawel",
+            visible_cells = u64::from(visible_rows).saturating_mul(u64::from(visible_cols)),
+            duration_bucket = self.elapsed_bucket(started),
+            outcome = "ok",
+            "grid painted"
+        );
+
+        Ok(Surface {
+            w: view.w,
+            h: view.h,
+            stride: view.w * 4,
+            premultiplied: true,
+            partial: dl.cells_truncated,
+            data,
+        })
+    }
+
+    fn describe(&self, window: Window, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        let sess = self.session()?;
+        let wb = sess.workbook();
+        let sheet_idx = self.sheet_ids.index_of(self.active_sheet).unwrap_or(0);
+        let sheet = wb.sheets.get(sheet_idx).ok_or(WebErrorCode::Conflict)?;
+        let start = window.start as usize;
+        let len = (window.len as usize).min(MAX_PATCH_NODES);
+        let upserts: Vec<Node> = sheet
+            .cells
+            .iter()
+            .skip(start)
+            .take(len)
+            .map(|(&(r, c), _)| Node {
+                id: (u64::from(r) << 32) | u64::from(c),
+                role: Role::Cell,
+                rtl: sheet.right_to_left,
+                text: sheet.formatted_cell_text(r, c, wb),
+            })
+            .collect();
+        let status =
+            if start.saturating_add(len) < sheet.cells.len() || sess.recalc_report().incomplete() {
+                PatchStatus::Partial
+            } else {
+                PatchStatus::Complete
+            };
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: self.fingerprint()?,
+            upserts,
+            removed: Vec::new(),
+            focus: None,
+            status,
+        })
+    }
+
+    fn hit(&self, point: Point, _fonts: &FontStore) -> Result<Selection, WebErrorCode> {
+        let hit = self.sheet_hit_test(&self.active_viewport, point.x, point.y)?;
+        let cell = hit.hit.ok_or(WebErrorCode::Conflict)?;
+        let pt = TextPoint {
+            block: cell.row.0,
+            byte: cell.col.0,
+            affinity: Affinity::Downstream,
+        };
+        Ok(Selection {
+            anchor: pt,
+            focus: pt,
+        })
+    }
+
+    fn export(&self, format: LocalFormat) -> Result<Vec<u8>, WebErrorCode> {
+        let started = (self.telemetry_clock)();
+        let sess = self.session()?;
+        // Unchanged workbook returns exact original bytes without re-serialization.
+        if !sess.is_dirty() && format == self.original_format && !self.original_bytes.is_empty() {
+            tracing::info!(
+                name: "sheet.export",
+                engine = "jadawel",
+                export_mode = SheetExportMode::Unchanged.as_str(),
+                byte_len = self.original_bytes.len() as u64,
+                duration_bucket = self.elapsed_bucket(started),
+                outcome = "ok",
+                "exported unchanged workbook bytes"
+            );
+            return Ok(self.original_bytes.clone());
+        }
+
+        // Refuse silent simplification or truncated workbook loss.
+        if !self.editable || sess.ensure_editable().is_err() {
+            tracing::warn!(
+                name: "sheet.export",
+                engine = "jadawel",
+                export_mode = SheetExportMode::Refused.as_str(),
+                duration_bucket = self.elapsed_bucket(started),
+                outcome = "failed",
+                code = WebErrorCode::UnsafeExport.as_str(),
+                "refused export of truncated or non-editable workbook"
+            );
+            return Err(WebErrorCode::UnsafeExport);
+        }
+
+        match format {
+            LocalFormat::Xlsx => {
+                let bytes = write_xlsx(sess.workbook()).map_err(|e| map_jadawel_error(&e))?;
+                tracing::info!(
+                    name: "sheet.export",
+                    engine = "jadawel",
+                    export_mode = SheetExportMode::Xlsx.as_str(),
+                    byte_len = bytes.len() as u64,
+                    duration_bucket = self.elapsed_bucket(started),
+                    outcome = "ok",
+                    "exported xlsx workbook"
+                );
+                Ok(bytes)
+            }
+            LocalFormat::Csv
+                if self.original_format == LocalFormat::Csv
+                    && sess.workbook().sheets.len() == 1 =>
+            {
+                let opts = CsvExportOptions {
+                    neutralize_formula_injection: true,
+                    ..CsvExportOptions::default()
+                };
+                let bytes =
+                    write_delimited(sess.workbook(), 0, opts).map_err(|e| map_jadawel_error(&e))?;
+                tracing::info!(
+                    name: "sheet.export",
+                    engine = "jadawel",
+                    export_mode = SheetExportMode::Delimited.as_str(),
+                    byte_len = bytes.len() as u64,
+                    duration_bucket = self.elapsed_bucket(started),
+                    outcome = "ok",
+                    "exported single-sheet csv"
+                );
+                Ok(bytes)
+            }
+            _ => {
+                tracing::warn!(
+                    name: "sheet.export",
+                    engine = "jadawel",
+                    export_mode = SheetExportMode::Refused.as_str(),
+                    duration_bucket = self.elapsed_bucket(started),
+                    outcome = "failed",
+                    code = WebErrorCode::UnsafeExport.as_str(),
+                    "refused implicit lossy spreadsheet conversion"
+                );
+                Err(WebErrorCode::UnsafeExport)
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        self.edit = None;
+        self.original_bytes.clear();
+        self.layout_cache = None;
+        self.editable = false;
+        self.cache_only = true;
+    }
+
+    fn sheet_inspect(&self) -> Result<WorkbookSummary, WebErrorCode> {
+        let sess = self.session()?;
+        let wb = sess.workbook();
+        let sheets = all_sheet_summaries(wb, &self.sheet_ids, self.editable);
+        Ok(WorkbookSummary {
+            sheets,
+            active_sheet: self.active_sheet,
+            editable: self.editable,
+            truncated: !wb.truncation_warnings.is_empty() || wb.sheets.iter().any(|s| s.truncated),
+            date_1904: wb.date_1904,
+            has_external_refs: !wb.external_references.is_empty(),
+            can_undo: sess.can_undo(),
+            can_redo: sess.can_redo(),
+            source_format: self.original_format,
+            recalc: recalc_status(sess.recalc_report(), self.cache_only),
+            fingerprint: self.fingerprint()?,
+        })
+    }
+
+    fn sheet_sync_viewport(&mut self, vp: &GridViewport) -> Result<GridPatch, WebErrorCode> {
+        let sheet_idx = self
+            .sheet_ids
+            .index_of(vp.sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        if vp.active_row.0 >= MAX_EXCEL_ROWS || vp.active_col.0 >= MAX_EXCEL_COLS {
+            return Err(WebErrorCode::Conflict);
+        }
+        self.active_sheet = vp.sheet;
+        self.active_viewport = *vp;
+        let layout = self.layout_for(sheet_idx)?;
+        let core_vp = to_core_viewport(vp);
+        let sess = self.session()?;
+        let wb = sess.workbook();
+        let sheet = &wb.sheets[sheet_idx];
+        let dl = layout.build_display_list(wb, sheet, &core_vp, self.renderer.shaper());
+        let fp = workbook_fingerprint(
+            self.original_format,
+            wb,
+            sess.recalc_report(),
+            self.cache_only,
+        );
+        Ok(project_grid_patch(
+            wb,
+            vp.sheet,
+            sheet_idx,
+            &layout,
+            &dl,
+            vp.active_row.0,
+            vp.active_col.0,
+            sess.recalc_report(),
+            self.cache_only,
+            sess.can_undo(),
+            sess.can_redo(),
+            fp,
+        ))
+    }
+
+    fn sheet_hit_test(
+        &self,
+        vp: &GridViewport,
+        x_px: i32,
+        y_px: i32,
+    ) -> Result<GridHit, WebErrorCode> {
+        let sheet_idx = self
+            .sheet_ids
+            .index_of(vp.sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        let sess = self.session()?;
+        let wb = sess.workbook();
+        let sheet = &wb.sheets[sheet_idx];
+        let layout = build_layout(sheet, self.editable);
+        Ok(hit_test_grid(
+            wb,
+            vp.sheet,
+            sheet_idx,
+            &layout,
+            vp,
+            x_px,
+            y_px,
+            sess.recalc_report(),
+            self.cache_only,
+        ))
+    }
+
+    fn sheet_cell_detail(&self, at: CellRef) -> Result<CellDetail, WebErrorCode> {
+        let (sheet_idx, row, col) = self.sheet_ids.resolve_cell(at)?;
+        let sess = self.session()?;
+        let wb = sess.workbook();
+        let sheet = &wb.sheets[sheet_idx];
+        let layout = build_layout(sheet, self.editable);
+        Ok(cell_detail_at(
+            wb,
+            at.sheet,
+            sheet_idx,
+            &layout,
+            row,
+            col,
+            sess.recalc_report(),
+            self.cache_only,
+        ))
+    }
+
+    fn sheet_export_delimited(
+        &self,
+        sheet: SheetId,
+        delimiter: u8,
+    ) -> Result<Vec<u8>, WebErrorCode> {
+        let started = (self.telemetry_clock)();
+        let sheet_idx = self
+            .sheet_ids
+            .index_of(sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        let sess = self.session()?;
+        if sess.ensure_editable().is_err() {
+            tracing::warn!(
+                name: "sheet.export",
+                engine = "jadawel",
+                export_mode = SheetExportMode::Refused.as_str(),
+                duration_bucket = self.elapsed_bucket(started),
+                outcome = "failed",
+                code = WebErrorCode::UnsafeExport.as_str(),
+                "refused delimited export of truncated workbook"
+            );
+            return Err(WebErrorCode::UnsafeExport);
+        }
+        let opts = CsvExportOptions {
+            delimiter,
+            neutralize_formula_injection: true,
+            ..CsvExportOptions::default()
+        };
+        let bytes =
+            write_delimited(sess.workbook(), sheet_idx, opts).map_err(|e| map_jadawel_error(&e))?;
+        tracing::info!(
+            name: "sheet.export",
+            engine = "jadawel",
+            export_mode = SheetExportMode::Delimited.as_str(),
+            byte_len = bytes.len() as u64,
+            duration_bucket = self.elapsed_bucket(started),
+            outcome = "ok",
+            "exported explicit delimited sheet"
+        );
+        Ok(bytes)
+    }
+}

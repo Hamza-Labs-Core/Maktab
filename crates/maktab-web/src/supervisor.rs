@@ -28,6 +28,10 @@ use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
+use maktab_protocol::web::sheet::{
+    CellDetail, CellRef, GridHit, GridPatch, GridViewport, SheetId, SheetReply, SheetRequest,
+    WorkbookSummary,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -41,6 +45,8 @@ pub const BOOT_WATCHDOG_MS: u32 = 15_000;
 pub const OPEN_WATCHDOG_MS: u32 = 30_000;
 /// An edit, a replayed edit or one tile may take this long.
 pub const EDIT_WATCHDOG_MS: u32 = 5_000;
+/// Spreadsheet recalculation watchdog (strictly above the engine's 2s internal deadline).
+pub const CALC_WATCHDOG_MS: u32 = 10_000;
 /// Edits waiting behind the one in flight.
 pub const MAX_QUEUED_EDITS: usize = 64;
 /// Automatic restarts between explicit starts and retries. A worker that keeps
@@ -204,6 +210,16 @@ pub enum HostAction {
     },
     /// A delayed PDF tile from an older view or revision was closed and discarded.
     PdfTileDiscarded,
+    /// Jadawel workbook metadata, sheet list and recalculation summary.
+    SheetWorkbook(WorkbookSummary),
+    /// Jadawel bounded virtual grid patch for the active viewport.
+    SheetGrid(GridPatch),
+    /// Jadawel viewport hit-test result.
+    SheetHit(GridHit),
+    /// Jadawel cell detail for formula bar hydration.
+    SheetCell(CellDetail),
+    /// Replay after a Jadawel worker crash diverged from the acknowledged calculation outcome.
+    SheetConflict,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -223,6 +239,10 @@ enum Pending {
     PdfUnlock,
     PdfSearch,
     PdfTile { req: PdfTileRequest, retries: u8 },
+    SheetInspect,
+    SheetSync,
+    SheetHit,
+    SheetCell,
 }
 
 struct InFlight {
@@ -681,11 +701,16 @@ impl WorkerSupervisor {
             return self.become_ready(out);
         };
         self.stage = Stage::Replaying;
+        let timeout = if matches!(op.command, Command::Grid(_)) {
+            CALC_WATCHDOG_MS
+        } else {
+            EDIT_WATCHDOG_MS
+        };
         let sent = self.send(
             out,
             Request::Apply(op),
             None,
-            Some((Pending::Replay(index), EDIT_WATCHDOG_MS)),
+            Some((Pending::Replay(index), timeout)),
         );
         if sent.is_err() {
             self.diverged(out);
@@ -706,6 +731,9 @@ impl WorkerSupervisor {
             );
         }
         // Never continue from a state that differs from what the user was shown.
+        if self.engine == WebEngine::Jadawel {
+            out.push(HostAction::SheetConflict);
+        }
         self.stop(out, EngineStatus::Stopped(WebErrorCode::Conflict));
     }
 
@@ -740,6 +768,14 @@ impl WorkerSupervisor {
                 Request::Pdf(PdfRequest::Inspect),
                 None,
                 Some((Pending::PdfInspect, OPEN_WATCHDOG_MS)),
+            );
+        }
+        if self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                out,
+                Request::Sheet(SheetRequest::Inspect),
+                None,
+                Some((Pending::SheetInspect, OPEN_WATCHDOG_MS)),
             );
         }
         self.schedule_paint(out);
@@ -963,6 +999,7 @@ impl WorkerSupervisor {
             Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Pdf(edit) => !edit.is_within_limits(),
             Command::Scene(_) => false,
+            Command::Grid(edit) => !edit.is_within_limits(),
         };
         if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
             return Err(WebErrorCode::Limit);
@@ -999,11 +1036,16 @@ impl WorkerSupervisor {
                 return;
             }
         };
+        let timeout = if matches!(op.command, Command::Grid(_)) {
+            CALC_WATCHDOG_MS
+        } else {
+            EDIT_WATCHDOG_MS
+        };
         let sent = self.send(
             out,
             Request::Apply(op.clone()),
             None,
-            Some((Pending::Edit, EDIT_WATCHDOG_MS)),
+            Some((Pending::Edit, timeout)),
         );
         match sent {
             Ok(_) => self.in_flight = Some(InFlight { op, reserved }),
@@ -1235,6 +1277,95 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Request fresh Jadawel workbook metadata and recalculation status.
+    pub fn sheet_inspect(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::Inspect),
+                None,
+                Some((Pending::SheetInspect, OPEN_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Synchronize the Jadawel viewport and retrieve the bounded accessible grid patch.
+    pub fn sheet_sync_viewport(&mut self, vp: GridViewport) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::SyncViewport(vp)),
+                None,
+                Some((Pending::SheetSync, EDIT_WATCHDOG_MS)),
+            );
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
+    /// Hit-test CSS viewport coordinates in the active Jadawel sheet.
+    pub fn sheet_hit_test(
+        &mut self,
+        viewport: GridViewport,
+        x_px: i32,
+        y_px: i32,
+    ) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::HitTest {
+                    viewport,
+                    x_px,
+                    y_px,
+                }),
+                None,
+                Some((Pending::SheetHit, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Inspect one cell for formula bar hydration.
+    pub fn sheet_cell_detail(&mut self, at: CellRef) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::CellDetail { at }),
+                None,
+                Some((Pending::SheetCell, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Explicitly export one Jadawel sheet as delimited text (CSV/TSV) with formula neutralization.
+    pub fn sheet_export_delimited(
+        &mut self,
+        sheet: SheetId,
+        delimiter: u8,
+    ) -> Result<Vec<HostAction>, WebErrorCode> {
+        if self.stage != Stage::Ready
+            || self.engine != WebEngine::Jadawel
+            || self.in_flight.is_some()
+            || !self.queued.is_empty()
+        {
+            return Err(WebErrorCode::Conflict);
+        }
+        let mut out = Vec::new();
+        self.send(
+            &mut out,
+            Request::Sheet(SheetRequest::ExportDelimited { sheet, delimiter }),
+            None,
+            Some((Pending::Export(LocalFormat::Csv), OPEN_WATCHDOG_MS)),
+        )?;
+        Ok(out)
+    }
+
     fn pump_pdf_tiles(&mut self, out: &mut Vec<HostAction>) {
         if self.stage != Stage::Ready || !self.visible {
             return;
@@ -1384,6 +1515,14 @@ impl WorkerSupervisor {
                         Some((Pending::PdfInspect, EDIT_WATCHDOG_MS)),
                     );
                 }
+                if self.engine == WebEngine::Jadawel {
+                    let _ = self.send(
+                        &mut out,
+                        Request::Sheet(SheetRequest::Inspect),
+                        None,
+                        Some((Pending::SheetInspect, EDIT_WATCHDOG_MS)),
+                    );
+                }
                 self.pump_edits(&mut out);
                 self.schedule_paint(&mut out);
             }
@@ -1482,6 +1621,22 @@ impl WorkerSupervisor {
                 }
                 self.pump_pdf_tiles(&mut out);
             }
+            (Pending::SheetInspect, Reply::Sheet(SheetReply::Workbook(summary))) => {
+                out.push(HostAction::SheetWorkbook(summary));
+            }
+            (Pending::SheetSync, Reply::Sheet(SheetReply::Grid(patch))) => {
+                out.push(HostAction::SheetGrid(patch));
+            }
+            (Pending::SheetHit, Reply::Sheet(SheetReply::Hit(hit))) => {
+                out.push(HostAction::SheetHit(hit));
+            }
+            (Pending::SheetCell, Reply::Sheet(SheetReply::Cell(cell))) => {
+                out.push(HostAction::SheetCell(cell));
+            }
+            (
+                Pending::SheetInspect | Pending::SheetSync | Pending::SheetHit | Pending::SheetCell,
+                Reply::Failed { .. },
+            ) => {}
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
                 if let Pending::Export(_) = pending {

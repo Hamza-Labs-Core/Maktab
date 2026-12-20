@@ -17,6 +17,7 @@ pub mod files;
 pub mod font_cache;
 pub mod graphemes;
 pub mod icons;
+pub mod jadawel;
 pub mod locale;
 pub mod overlay;
 pub mod recovery;

@@ -210,7 +210,12 @@ impl PdfRig {
                     | HostAction::Patch(_)
                     | HostAction::Selection(_)
                     | HostAction::EditRejected(_)
-                    | HostAction::PdfUnlockFailed(_) => {}
+                    | HostAction::PdfUnlockFailed(_)
+                    | HostAction::SheetWorkbook(_)
+                    | HostAction::SheetGrid(_)
+                    | HostAction::SheetHit(_)
+                    | HostAction::SheetCell(_)
+                    | HostAction::SheetConflict => {}
                 }
             }
             assert!(

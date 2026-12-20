@@ -55,12 +55,18 @@ jobs:
             TREE="$(cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e normal)"
             # Each worker carries at most its own engine crate. No worker carries a
             # sibling engine, a UI toolkit, a runtime or system fonts.
-            FORBIDDEN=(jadawel-core rosoom-core shara2e7 slint loro yrs tokio rayon fontdb "rsa v0.")
+            FORBIDDEN=(rosoom-core shara2e7 slint loro yrs tokio rayon fontdb "rsa v0.")
             if [ "$engine" != nosos ]; then
-              FORBIDDEN+=(nosos-text nosos-core nosos-render)
+              FORBIDDEN+=(nosos-core nosos-render)
+            fi
+            if [ "$engine" != nosos ] && [ "$engine" != jadawel ]; then
+              FORBIDDEN+=(nosos-text)
             fi
             if [ "$engine" != wathaeq ]; then
               FORBIDDEN+=(wathaeq-core wathaeq-render)
+            fi
+            if [ "$engine" != jadawel ]; then
+              FORBIDDEN+=(jadawel-core jadawel-render)
             fi
             for crate in "${FORBIDDEN[@]}"; do
               if grep -Fq "$crate" <<< "$TREE"; then
@@ -69,11 +75,13 @@ jobs:
               fi
             done
           done
-          # The engine is built without the fonts it can bundle.
-          if cargo tree -p maktab-wasm --features nosos --target wasm32-unknown-unknown -e features | grep -F "bundled-fonts"; then
-            echo "The Nosos worker must not bundle fonts" >&2
-            exit 1
-          fi
+          # The engines are built without the fonts they can bundle.
+          for engine in nosos jadawel; do
+            if cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e features | grep -F "bundled-fonts"; then
+              echo "The $engine worker must not bundle fonts" >&2
+              exit 1
+            fi
+          done
           if cargo check -p maktab-wasm --features nosos,jadawel --target wasm32-unknown-unknown 2> target/union-features.log; then
             echo "A worker build with two engines must be rejected" >&2
             exit 1
@@ -111,7 +119,7 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
           npx playwright install --with-deps chromium firefox webkit
-          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/wathaeq.spec.ts
+          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts
 
   # The Nosos engine behind the worker session, natively, with the real Base pack
   # fonts. The workspace jobs build without the engine feature, so it is linted and
@@ -150,3 +158,16 @@ jobs:
       - run: cargo clippy -p maktab-wasm --features wathaeq --all-targets -- -D warnings
       - name: Test the worker crate with the Wathaeq engine
         run: cargo test -p maktab-wasm --features wathaeq
+
+  # The Jadawel spreadsheet engine behind the worker session, natively. The workspace
+  # jobs build without the engine feature, so it is linted and tested here.
+  jadawel-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - run: cargo clippy -p maktab-wasm --features jadawel --all-targets -- -D warnings
+      - name: Test the worker crate with the Jadawel engine
+        run: cargo test -p maktab-wasm --features jadawel

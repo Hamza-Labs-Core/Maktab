@@ -474,6 +474,7 @@ fn worker_sources_respect_the_platform_guardrails() {
     let mut rest = String::new();
     let mut nosos_crates = 0;
     let mut wathaeq_crates = 0;
+    let mut jadawel_crates = 0;
     for line in manifest.lines() {
         if line.starts_with("nosos-") {
             nosos_crates += 1;
@@ -519,6 +520,28 @@ fn worker_sources_respect_the_platform_guardrails() {
                 line,
                 "wathaeq = [\"dep:wathaeq-core\", \"dep:wathaeq-render\"]"
             );
+        } else if line.starts_with("jadawel-") {
+            jadawel_crates += 1;
+            for needle in [
+                "git = \"https://github.com/Hamza-Labs-Core/Jadawel\"",
+                "default-features = false",
+                "optional = true",
+            ] {
+                assert!(line.contains(needle), "{line}");
+            }
+            let rev = line
+                .split("rev = \"")
+                .nth(1)
+                .and_then(|tail| tail.split('"').next());
+            assert!(
+                rev.is_some_and(|rev| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{line}"
+            );
+        } else if line.starts_with("jadawel = [") {
+            assert_eq!(
+                line,
+                "jadawel = [\"dep:jadawel-core\", \"dep:jadawel-render\"]"
+            );
         } else {
             rest.push_str(line);
             rest.push('\n');
@@ -526,6 +549,7 @@ fn worker_sources_respect_the_platform_guardrails() {
     }
     assert_eq!(nosos_crates, 3);
     assert_eq!(wathaeq_crates, 2);
+    assert_eq!(jadawel_crates, 2);
 
     let mut source_files = Vec::new();
     let mut stack = vec![root.join("src"), root.join("js")];
@@ -574,9 +598,13 @@ fn worker_sources_respect_the_platform_guardrails() {
         "worker Cargo.toml contains extra wathaeq-core reference"
     );
     let wathaeq_dir = root.join("src").join("wathaeq");
+    let jadawel_dir = root.join("src").join("jadawel");
     let nosos_file = root.join("src").join("nosos.rs");
     for (path, text) in &source_files {
         for needle in always_forbidden {
+            if needle == "jadawel-core" && path.starts_with(&jadawel_dir) {
+                continue;
+            }
             assert!(
                 !text.contains(needle),
                 "worker source {} contains {needle}",
@@ -597,7 +625,21 @@ fn worker_sources_respect_the_platform_guardrails() {
                 );
             }
         }
-        if path != &nosos_file {
+        if !path.starts_with(&jadawel_dir) {
+            for engine_crate in [
+                "jadawel-core",
+                "jadawel_core",
+                "jadawel-render",
+                "jadawel_render",
+            ] {
+                assert!(
+                    !text.contains(engine_crate),
+                    "non-jadawel worker source {} contains {engine_crate}",
+                    path.display()
+                );
+            }
+        }
+        if path != &nosos_file && !path.starts_with(&jadawel_dir) {
             for engine_crate in [
                 "nosos-core",
                 "nosos_core",
@@ -609,6 +651,15 @@ fn worker_sources_respect_the_platform_guardrails() {
                 assert!(
                     !text.contains(engine_crate),
                     "non-nosos worker source {} contains {engine_crate}",
+                    path.display()
+                );
+            }
+        }
+        if path.starts_with(&jadawel_dir) {
+            for engine_crate in ["nosos-core", "nosos_core", "nosos-render", "nosos_render"] {
+                assert!(
+                    !text.contains(engine_crate),
+                    "jadawel worker source {} contains {engine_crate}",
                     path.display()
                 );
             }

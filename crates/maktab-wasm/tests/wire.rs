@@ -995,3 +995,240 @@ fn cancel_and_release_are_silent_and_close_resets_the_link() {
         (WebErrorCode::BadFrame, false)
     );
 }
+
+#[test]
+fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
+    use maktab_protocol::web::sheet::{
+        CellDetail, CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdit,
+        GridHit, GridPatch, GridViewport, RecalcStatus, RowId, SheetId, SheetReply, SheetRequest,
+        SheetTabSummary, WorkbookSummary,
+    };
+
+    let date = CivilDate::new(2024, 2, 29).unwrap();
+    assert!(CivilDate::new(2023, 2, 29).is_err());
+
+    let vp = GridViewport {
+        sheet: SheetId(1),
+        scroll_x: 64,
+        scroll_y: 48,
+        width_px: 800,
+        height_px: 480,
+        zoom_q: Viewport::UNIT_SCALE,
+        active_row: RowId(2),
+        active_col: ColId(1),
+        sel_anchor_row: 1,
+        sel_anchor_col: 0,
+        sel_focus_row: 2,
+        sel_focus_col: 1,
+        dark: false,
+    };
+
+    let requests = [
+        Request::Apply(Op {
+            id: [91; 16],
+            command: Command::Grid(GridEdit::SetInput {
+                at: CellRef::new(1, 0, 0),
+                raw: "=SUM(A1:A3)".into(),
+                date,
+            }),
+        }),
+        Request::Apply(Op {
+            id: [92; 16],
+            command: Command::Grid(GridEdit::Recalculate { date }),
+        }),
+        Request::Apply(Op {
+            id: [93; 16],
+            command: Command::Grid(GridEdit::Undo),
+        }),
+        Request::Apply(Op {
+            id: [94; 16],
+            command: Command::Grid(GridEdit::Redo { date: Some(date) }),
+        }),
+        Request::Apply(Op {
+            id: [95; 16],
+            command: Command::Grid(GridEdit::ClearRange {
+                sheet: SheetId(1),
+                start_row: RowId(0),
+                start_col: ColId(0),
+                end_row: RowId(2),
+                end_col: ColId(2),
+                date,
+            }),
+        }),
+        Request::Apply(Op {
+            id: [96; 16],
+            command: Command::Grid(GridEdit::FillRange {
+                sheet: SheetId(1),
+                src_row: RowId(0),
+                src_col: ColId(0),
+                dst_start_row: RowId(0),
+                dst_start_col: ColId(0),
+                dst_end_row: RowId(5),
+                dst_end_col: ColId(0),
+                date,
+            }),
+        }),
+        Request::Sheet(SheetRequest::Inspect),
+        Request::Sheet(SheetRequest::SyncViewport(vp)),
+        Request::Sheet(SheetRequest::HitTest {
+            viewport: vp,
+            x_px: 120,
+            y_px: 48,
+        }),
+        Request::Sheet(SheetRequest::CellDetail {
+            at: CellRef::new(1, 2, 3),
+        }),
+        Request::Sheet(SheetRequest::ExportDelimited {
+            sheet: SheetId(1),
+            delimiter: b',',
+        }),
+    ];
+    for req in requests {
+        let env = Envelope {
+            v: PROTOCOL_VERSION,
+            session: [5; 16],
+            generation: 1,
+            request: 1,
+            rev: 0,
+            view: 1,
+            body: req,
+        };
+        let encoded = env.encode().unwrap();
+        let decoded = Envelope::<Request>::decode(&encoded).unwrap();
+        assert_eq!(decoded, env);
+    }
+
+    let replies = [
+        Reply::Sheet(SheetReply::Workbook(WorkbookSummary {
+            sheets: vec![SheetTabSummary {
+                id: SheetId(1),
+                index: 0,
+                name: "الميزانية".into(),
+                rtl: true,
+                protected: false,
+                truncated: false,
+                frozen_rows: 1,
+                frozen_cols: 1,
+                row_count: 1000,
+                col_count: 26,
+                total_width_px: 1664,
+                total_height_px: 24000,
+                header_col_width: 50,
+                header_row_height: 24,
+            }],
+            active_sheet: SheetId(1),
+            editable: true,
+            truncated: false,
+            date_1904: false,
+            has_external_refs: false,
+            can_undo: true,
+            can_redo: false,
+            source_format: LocalFormat::Xlsx,
+            recalc: RecalcStatus {
+                evaluated: 3,
+                circular: 0,
+                unsupported: 1,
+                timed_out: false,
+                incomplete: true,
+                cache_only: false,
+            },
+            fingerprint: [7; 32],
+        })),
+        Reply::Sheet(SheetReply::Grid(GridPatch {
+            sheet: SheetId(1),
+            rtl: true,
+            protected: false,
+            active: CellRef::new(1, 0, 0),
+            active_row_index: 0,
+            active_col_index: 0,
+            active_raw: "=TODAY()".into(),
+            active_display: "45351".into(),
+            active_is_formula: true,
+            active_state: CellValueState::Calculated,
+            active_merge: Some(CellSpan {
+                row_span: 2,
+                col_span: 2,
+            }),
+            visible_row_start: 0,
+            visible_row_end: 10,
+            visible_col_start: 0,
+            visible_col_end: 5,
+            frozen_rows: 1,
+            frozen_cols: 1,
+            total_rows: 1000,
+            total_cols: 26,
+            total_width_px: 1664,
+            total_height_px: 24000,
+            cells: vec![CellSummary {
+                at: CellRef::new(1, 0, 0),
+                row_index: 0,
+                col_index: 0,
+                display: "45351".into(),
+                is_formula: true,
+                state: CellValueState::Calculated,
+                rtl: false,
+                merge: None,
+            }],
+            recalc: RecalcStatus::default(),
+            can_undo: true,
+            can_redo: false,
+            cells_truncated: false,
+            fingerprint: [8; 32],
+        })),
+        Reply::Sheet(SheetReply::Hit(GridHit {
+            hit: Some(CellRef::new(1, 1, 1)),
+            row_index: 1,
+            col_index: 1,
+            merge: None,
+            raw: "123".into(),
+            display: "123".into(),
+            is_formula: false,
+            state: CellValueState::Literal,
+            in_frozen_row: false,
+            in_frozen_col: false,
+        })),
+        Reply::Sheet(SheetReply::Cell(CellDetail {
+            at: CellRef::new(1, 1, 1),
+            row_index: 1,
+            col_index: 1,
+            raw: "123".into(),
+            display: "123".into(),
+            is_formula: false,
+            state: CellValueState::Literal,
+            protected: false,
+            merge: None,
+        })),
+    ];
+    for reply in replies {
+        let env = Envelope {
+            v: PROTOCOL_VERSION,
+            session: [5; 16],
+            generation: 1,
+            request: 1,
+            rev: 1,
+            view: 1,
+            body: reply,
+        };
+        let encoded = env.encode().unwrap();
+        let decoded = Envelope::<Reply>::decode(&encoded).unwrap();
+        assert_eq!(decoded, env);
+    }
+
+    // Out-of-bounds zoom (below 0.25x) is rejected as BadFrame.
+    let bad_vp = GridViewport { zoom_q: 1, ..vp };
+    let bad_bytes = Envelope {
+        v: PROTOCOL_VERSION,
+        session: [5; 16],
+        generation: 1,
+        request: 1,
+        rev: 0,
+        view: 1,
+        body: Request::Sheet(SheetRequest::SyncViewport(bad_vp)),
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(
+        Envelope::<Request>::decode(&bad_bytes),
+        Err(WebErrorCode::BadFrame)
+    );
+}

@@ -11,6 +11,7 @@
 use super::pack::{PackId, PackRef};
 use super::patch::{Patch, Selection};
 pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
+pub use super::sheet::{GridEdit, SheetReply, SheetRequest};
 use super::{LocalFormat, WebEngine, WebErrorCode};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -94,6 +95,8 @@ pub enum Command {
     Pdf(PdfEdit),
     Sheet(SheetEdit),
     Scene(SceneEdit),
+    /// Journaled Jadawel grid operations carrying validated civil dates (wire tag `7`).
+    Grid(GridEdit),
 }
 
 /// Command family accepted by an engine.
@@ -121,7 +124,7 @@ impl Command {
         match self {
             Self::Text(_) => CommandFamily::Text,
             Self::Pdf(_) => CommandFamily::Pdf,
-            Self::Sheet(_) => CommandFamily::Sheet,
+            Self::Sheet(_) | Self::Grid(_) => CommandFamily::Sheet,
             Self::Scene(_) => CommandFamily::Scene,
         }
     }
@@ -240,6 +243,8 @@ pub enum Request {
     Release(u32),
     Close,
     Pdf(PdfRequest),
+    /// Jadawel spreadsheet inspection, viewport sync, hit-testing and delimited export (wire tag `16`).
+    Sheet(SheetRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -265,6 +270,8 @@ pub enum Reply {
     },
     Closed,
     Pdf(PdfReply),
+    /// Jadawel spreadsheet reply (wire tag `14`).
+    Sheet(SheetReply),
 }
 
 /// The typed transferable that accompanies one header.
@@ -303,6 +310,7 @@ impl Request {
             Self::Release(_) => "release",
             Self::Close => "close",
             Self::Pdf(_) => "pdf",
+            Self::Sheet(_) => "sheet",
         }
     }
 }
@@ -598,6 +606,14 @@ const FORMATS: [LocalFormat; 11] = [
     LocalFormat::PlainText,
 ];
 
+pub(crate) fn format_tag_pub(format: LocalFormat) -> u8 {
+    format_tag(format)
+}
+
+pub(crate) fn format_from_pub(tag: u8) -> Result<LocalFormat, WebErrorCode> {
+    format_from(tag)
+}
+
 fn format_tag(format: LocalFormat) -> u8 {
     FORMATS
         .iter()
@@ -685,6 +701,10 @@ fn write_op(w: &mut Writer, op: &Op) {
             w.i32(edit.dx);
             w.i32(edit.dy);
         }
+        Command::Grid(edit) => {
+            w.u8(7);
+            edit.write(w);
+        }
     }
 }
 
@@ -717,6 +737,7 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
             dx: r.i32()?,
             dy: r.i32()?,
         }),
+        7 => Command::Grid(GridEdit::read(r)?),
         _ => return Err(WebErrorCode::BadFrame),
     };
     Ok(Op { id, command })
@@ -808,6 +829,10 @@ impl WireBody for Request {
                 w.u8(13);
                 pdf.write(w);
             }
+            Self::Sheet(sheet) => {
+                w.u8(16);
+                sheet.write(w);
+            }
         }
     }
 
@@ -839,6 +864,7 @@ impl WireBody for Request {
             11 => Self::Release(r.u32()?),
             12 => Self::Close,
             13 => Self::Pdf(PdfRequest::read(r)?),
+            16 => Self::Sheet(SheetRequest::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -910,6 +936,10 @@ impl WireBody for Reply {
                 w.u8(12);
                 pdf.write(w);
             }
+            Self::Sheet(sheet) => {
+                w.u8(14);
+                sheet.write(w);
+            }
         }
     }
 
@@ -970,6 +1000,7 @@ impl WireBody for Reply {
             },
             11 => Self::Closed,
             12 => Self::Pdf(PdfReply::read(r)?),
+            14 => Self::Sheet(SheetReply::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }

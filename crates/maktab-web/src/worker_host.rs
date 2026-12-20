@@ -27,6 +27,9 @@ use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
     UnlockInput,
 };
+use maktab_protocol::web::sheet::{
+    CellDetail, CellRef, GridEdit, GridHit, GridPatch, GridViewport, SheetId, WorkbookSummary,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -72,6 +75,20 @@ pub enum PdfHostEvent {
         bytes: Vec<u8>,
     },
     ExportFailed(WebErrorCode),
+    WorkerRestarted,
+}
+
+/// Events delivered from the engine host to Jadawel grid and formula-bar state.
+#[derive(Clone, Debug)]
+pub enum SheetHostEvent {
+    Workbook(WorkbookSummary),
+    Grid(GridPatch),
+    Hit(GridHit),
+    Cell(CellDetail),
+    EditRejected(WebErrorCode),
+    Exported { format: LocalFormat, bytes: Vec<u8> },
+    ExportFailed(WebErrorCode),
+    Conflict,
     WorkerRestarted,
 }
 
@@ -161,6 +178,7 @@ struct Inner {
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
     on_pdf: Option<Rc<dyn Fn(PdfHostEvent)>>,
+    on_sheet: Option<Rc<dyn Fn(SheetHostEvent)>>,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -268,6 +286,7 @@ impl EngineHost {
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
             on_pdf: None,
+            on_sheet: None,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -455,6 +474,61 @@ impl EngineHost {
         if let Some(cb) = cb {
             cb(event);
         }
+    }
+
+    pub fn set_sheet_listener(&self, listener: impl Fn(SheetHostEvent) + 'static) {
+        self.0.borrow_mut().on_sheet = Some(Rc::new(listener));
+    }
+
+    fn emit_sheet(&self, event: SheetHostEvent) {
+        let cb = self.0.borrow().on_sheet.clone();
+        if let Some(cb) = cb {
+            cb(event);
+        }
+    }
+
+    /// Submit one journaled Jadawel grid edit (carrying a validated CivilDate when applicable).
+    pub fn sheet_edit(&self, edit: GridEdit) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.edit(Command::Grid(edit))?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Synchronize the Jadawel viewport and retrieve the bounded accessible grid patch.
+    pub fn sheet_sync_viewport(&self, vp: GridViewport) {
+        let actions = self.with_supervisor(|supervisor| supervisor.sheet_sync_viewport(vp));
+        self.run(actions, None);
+    }
+
+    /// Hit-test CSS viewport coordinates in the active Jadawel sheet.
+    pub fn sheet_hit_test(&self, vp: GridViewport, x_px: i32, y_px: i32) {
+        let actions = self.with_supervisor(|supervisor| supervisor.sheet_hit_test(vp, x_px, y_px));
+        self.run(actions, None);
+    }
+
+    /// Request raw/display cell details for formula bar hydration.
+    pub fn sheet_cell_detail(&self, at: CellRef) {
+        let actions = self.with_supervisor(|supervisor| supervisor.sheet_cell_detail(at));
+        self.run(actions, None);
+    }
+
+    /// Explicitly export one Jadawel sheet as delimited CSV/TSV with formula neutralization.
+    pub fn sheet_export_delimited(
+        &self,
+        sheet: SheetId,
+        delimiter: u8,
+    ) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.sheet_export_delimited(sheet, delimiter)?
+        };
+        self.run(actions, None);
+        Ok(())
     }
 
     /// Submit one slot-based PDF organizer edit to the active Wathaeq worker.
@@ -921,15 +995,27 @@ impl EngineHost {
                     // instead of building on a state the user is not looking at.
                     self.0.borrow_mut().shadow = None;
                     self.emit_pdf(PdfHostEvent::EditRejected(code));
+                    self.emit_sheet(SheetHostEvent::EditRejected(code));
                 }
                 HostAction::Exported { format, .. } => {
                     if let Some(payload) = payload.filter(|_| !consumed) {
                         consumed = true;
                         if let Some(buffer) = payload.dyn_ref::<ArrayBuffer>() {
                             let bytes = Uint8Array::new(buffer).to_vec();
-                            self.emit_pdf(PdfHostEvent::Exported { format, bytes });
+                            let engine = self
+                                .0
+                                .borrow()
+                                .supervisor
+                                .as_ref()
+                                .map(WorkerSupervisor::engine);
+                            if engine == Some(WebEngine::Jadawel) {
+                                self.emit_sheet(SheetHostEvent::Exported { format, bytes });
+                            } else {
+                                self.emit_pdf(PdfHostEvent::Exported { format, bytes });
+                            }
                         } else {
                             self.emit_pdf(PdfHostEvent::ExportFailed(WebErrorCode::BadFrame));
+                            self.emit_sheet(SheetHostEvent::ExportFailed(WebErrorCode::BadFrame));
                         }
                     } else {
                         consumed = true;
@@ -938,6 +1024,7 @@ impl EngineHost {
                 HostAction::ExportFailed(code) => {
                     consumed = true;
                     self.emit_pdf(PdfHostEvent::ExportFailed(code));
+                    self.emit_sheet(SheetHostEvent::ExportFailed(code));
                 }
                 HostAction::PdfDocument(summary) => {
                     {
@@ -975,7 +1062,23 @@ impl EngineHost {
                             inner.pdf_cache_rev = None;
                         }
                         self.emit_pdf(PdfHostEvent::WorkerRestarted);
+                        self.emit_sheet(SheetHostEvent::WorkerRestarted);
                     }
+                }
+                HostAction::SheetWorkbook(summary) => {
+                    self.emit_sheet(SheetHostEvent::Workbook(summary));
+                }
+                HostAction::SheetGrid(patch) => {
+                    self.emit_sheet(SheetHostEvent::Grid(patch));
+                }
+                HostAction::SheetHit(hit) => {
+                    self.emit_sheet(SheetHostEvent::Hit(hit));
+                }
+                HostAction::SheetCell(detail) => {
+                    self.emit_sheet(SheetHostEvent::Cell(detail));
+                }
+                HostAction::SheetConflict => {
+                    self.emit_sheet(SheetHostEvent::Conflict);
                 }
                 HostAction::Selection(_) => {}
             }

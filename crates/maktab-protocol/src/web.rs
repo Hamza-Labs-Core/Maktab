@@ -12,6 +12,7 @@ pub mod frame;
 pub mod pack;
 pub mod patch;
 pub mod pdf;
+pub mod sheet;
 pub mod text;
 
 /// Default tab memory allowance for local anonymous sessions (64 MiB).

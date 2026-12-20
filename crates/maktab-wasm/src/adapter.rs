@@ -316,6 +316,27 @@ impl EngineSession for TestAdapter {
                     text: edit.input.clone(),
                 }
             }
+            Command::Grid(edit) => match edit {
+                maktab_protocol::web::sheet::GridEdit::SetInput { at, raw, .. } => {
+                    let key = (at.sheet.0, at.row.0, at.col.0);
+                    if doc.cells.len() >= MAX_ENTRIES && !doc.cells.contains_key(&key) {
+                        return Err(WebErrorCode::Limit);
+                    }
+                    doc.cells.insert(key, raw.clone());
+                    Node {
+                        id: (u64::from(at.row.0) << 32) | u64::from(at.col.0),
+                        role: Role::Cell,
+                        rtl: text_is_rtl(raw),
+                        text: raw.clone(),
+                    }
+                }
+                _ => Node {
+                    id: 0,
+                    role: Role::Cell,
+                    rtl: doc.rtl,
+                    text: String::new(),
+                },
+            },
             Command::Pdf(edit) => {
                 let (page, quarter_turns) = match edit {
                     PdfEdit::Rotate(slots, delta) => {

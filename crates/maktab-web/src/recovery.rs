@@ -68,6 +68,10 @@ impl Journal {
             Command::Sheet(edit) => edit.input.capacity(),
             Command::Pdf(edit) => edit.heap_bytes(),
             Command::Scene(_) => 0,
+            Command::Grid(edit) => match edit {
+                maktab_protocol::web::sheet::GridEdit::SetInput { raw, .. } => raw.capacity(),
+                _ => 0,
+            },
         };
         std::mem::size_of::<Entry>() + heap
     }

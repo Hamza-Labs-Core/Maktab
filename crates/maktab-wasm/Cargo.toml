@@ -12,12 +12,14 @@ workspace = true
 [features]
 nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text"]
 wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
-jadawel = []
+jadawel = ["dep:jadawel-core", "dep:jadawel-render"]
 rosoom = []
 shara2e7 = []
 
 [dependencies]
 brotli-decompressor = "5"
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "ba58938f337a2878faa8e4c7097995719ce994b7", default-features = false, optional = true }
+jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "ba58938f337a2878faa8e4c7097995719ce994b7", default-features = false, optional = true }
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
 nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7c711e1824c8392f459d7e8879f23f80a1a4a063", default-features = false, optional = true }
@@ -42,6 +44,7 @@ web-sys = { version = "0.3", features = [
     "MessageEvent",
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2d",
+    "Performance",
     "WorkerGlobalScope",
 ] }
 
@@ -65,3 +68,19 @@ required-features = ["wathaeq"]
 [[test]]
 name = "pdf_telemetry"
 required-features = ["wathaeq"]
+
+[[test]]
+name = "grid"
+required-features = ["jadawel"]
+
+[[test]]
+name = "clock"
+required-features = ["jadawel"]
+
+[[test]]
+name = "recalc"
+required-features = ["jadawel"]
+
+[[test]]
+name = "jadawel_telemetry"
+required-features = ["jadawel"]

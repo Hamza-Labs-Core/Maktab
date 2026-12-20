@@ -13,6 +13,8 @@
 pub mod adapter;
 pub mod dispatch;
 pub mod fonts;
+#[cfg(feature = "jadawel")]
+pub mod jadawel;
 pub mod limits;
 #[cfg(feature = "nosos")]
 pub mod nosos;
@@ -49,7 +51,9 @@ compile_error!(
 pub type Session = nosos::NososAdapter;
 #[cfg(feature = "wathaeq")]
 pub type Session = wathaeq::WathaeqSession;
-#[cfg(not(any(feature = "nosos", feature = "wathaeq")))]
+#[cfg(feature = "jadawel")]
+pub type Session = jadawel::JadawelSession;
+#[cfg(not(any(feature = "nosos", feature = "wathaeq", feature = "jadawel")))]
 pub type Session = adapter::TestAdapter;
 
 /// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
@@ -67,7 +71,15 @@ pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
 }
 
 /// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
-#[cfg(not(any(feature = "nosos", feature = "wathaeq")))]
+#[cfg(feature = "jadawel")]
+pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
+    let mut sess = jadawel::JadawelSession::new();
+    crate::dispatch::EngineSession::set_clock(&mut sess, clock);
+    sess
+}
+
+/// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
+#[cfg(not(any(feature = "nosos", feature = "wathaeq", feature = "jadawel")))]
 pub fn session(engine: WebEngine, _clock: fn() -> u64) -> Session {
     adapter::TestAdapter::new(engine)
 }

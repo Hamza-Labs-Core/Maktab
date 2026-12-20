@@ -207,7 +207,12 @@ impl Rig {
                 | HostAction::PdfSearch(_)
                 | HostAction::PdfUnlockFailed(_)
                 | HostAction::DrawPdfTile { .. }
-                | HostAction::PdfTileDiscarded => {}
+                | HostAction::PdfTileDiscarded
+                | HostAction::SheetWorkbook(_)
+                | HostAction::SheetGrid(_)
+                | HostAction::SheetHit(_)
+                | HostAction::SheetCell(_)
+                | HostAction::SheetConflict => {}
             }
         }
         assert!(
