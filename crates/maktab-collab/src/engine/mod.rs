@@ -165,6 +165,20 @@ pub trait CollabEngine {
         0
     }
 
+    /// Waiting remote changes this engine gave up on so far: changes that turned out to be
+    /// invalid, expired before what they build on arrived, or made room for others.
+    fn dropped_waiting_changes(&self) -> u64 {
+        0
+    }
+
+    /// `true` once after a waiting change was dropped (see [`Self::dropped_waiting_changes`]).
+    /// It may have been an honest change that nobody sends again by itself, so the host asks a
+    /// peer or the server for [`Self::delta`] since [`Self::stamp`] and imports it. Hosts check
+    /// this after `restore`, `import`, `replay_step` and `checkpoint`.
+    fn take_resync_request(&mut self) -> bool {
+        false
+    }
+
     /// `true` once the engine refuses all further work because its live state may have
     /// diverged (for example a failed or panicking integration after validation passed). The
     /// owner must reopen the document from its checkpoint and journal.

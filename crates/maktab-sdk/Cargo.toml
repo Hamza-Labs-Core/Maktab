@@ -19,6 +19,8 @@ uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 maktab-server = { path = "../maktab-server" }
+# Raw hostile updates for `tests/collab_model.rs`; same pin as `maktab-collab`.
+loro = "=1.21.1"
 
 [target.'cfg(windows)'.dependencies]
 socket2 = { version = "0.6", features = ["all"] }

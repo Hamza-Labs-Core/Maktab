@@ -64,6 +64,9 @@ pub struct LoroEngine {
     min_op_seq: u64,
     pending_frames: Vec<PendingFrame>,
     pending_bytes: usize,
+    /// Waiting changes dropped while restoring, and whether the host still has to be told.
+    dropped_waiting: u64,
+    resync_needed: bool,
     tid_to_entity: BTreeMap<TreeID, EntityId>,
     undo_tracker: ScopedUndoTracker,
     doc: LoroDoc,
@@ -97,6 +100,8 @@ impl LoroEngine {
             min_op_seq: 0,
             pending_frames: Vec::new(),
             pending_bytes: 0,
+            dropped_waiting: 0,
+            resync_needed: false,
             tid_to_entity: BTreeMap::new(),
             undo_tracker: ScopedUndoTracker::new(config.epoch),
             doc,
@@ -330,6 +335,14 @@ impl CollabEngine for LoroEngine {
         self.poisoned
     }
 
+    fn dropped_waiting_changes(&self) -> u64 {
+        self.dropped_waiting
+    }
+
+    fn take_resync_request(&mut self) -> bool {
+        core::mem::take(&mut self.resync_needed)
+    }
+
     fn stamp(&self) -> Stamp {
         Stamp {
             codec: Codec::LoroV1,
@@ -375,6 +388,12 @@ impl CollabEngine for LoroEngine {
             .map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
+        // Peers and our own journal replay refuse larger frames, so never journal one.
+        if raw.len() > MAX_UPDATE_FRAME_BYTES {
+            self.tx_shadow.dirty = true;
+            self.tx_shadow.staged = None;
+            return Err(CollabError::BudgetExceeded);
+        }
         let post_engine_clock = peer_clock_from_vv(&self.tx_shadow.doc.oplog_vv(), self.peer);
         let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
 
@@ -454,6 +473,12 @@ impl CollabEngine for LoroEngine {
             .map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
+        // Peers and our own journal replay refuse larger frames, so never journal one.
+        if raw.len() > MAX_UPDATE_FRAME_BYTES {
+            self.undo_shadow.dirty = true;
+            self.undo_shadow.staged = None;
+            return Err(CollabError::BudgetExceeded);
+        }
         let post_engine_clock = peer_clock_from_vv(&self.undo_shadow.doc.oplog_vv(), self.peer);
         let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
         let group = self
@@ -533,6 +558,12 @@ impl CollabEngine for LoroEngine {
             .map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
+        // Peers and our own journal replay refuse larger frames, so never journal one.
+        if raw.len() > MAX_UPDATE_FRAME_BYTES {
+            self.undo_shadow.dirty = true;
+            self.undo_shadow.staged = None;
+            return Err(CollabError::BudgetExceeded);
+        }
         let post_engine_clock = peer_clock_from_vv(&self.undo_shadow.doc.oplog_vv(), self.peer);
         let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
         let group = self
@@ -1045,26 +1076,6 @@ impl CollabEngine for LoroEngine {
             .map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-        let mut restored_pending_frames = Vec::new();
-        let mut restored_pending_bytes = 0usize;
-        if let Some(ref pending_bytes) = cp.pending {
-            if pending_bytes.len() > MAX_LORO_PENDING_BYTES {
-                return Err(CollabError::BudgetExceeded);
-            }
-            let pend_status = fresh
-                .import_with(pending_bytes, "maktab:excluded:restore_pending")
-                .map_err(|_| CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
-            let spans = extract_pending_spans(&pend_status);
-            if !spans.is_empty() {
-                restored_pending_bytes = pending_bytes.len();
-                restored_pending_frames.push(PendingFrame {
-                    spans,
-                    bytes: pending_bytes.len(),
-                });
-            }
-        }
         // Compare decoded VersionVectors rather than raw serialized bytes.
         if !cp.at.vector.is_empty() {
             let expected_vv =
@@ -1074,6 +1085,29 @@ impl CollabEngine for LoroEngine {
             if fresh.oplog_vv() != expected_vv {
                 return Err(CollabError::CorruptInput {
                     code: CorruptInputCode::DigestMismatch,
+                });
+            }
+        }
+        // The document's own content is verified. Waiting remote changes are best effort: bad
+        // ones are dropped and counted, and never keep the document from opening.
+        let mut restored_pending_frames = Vec::new();
+        let mut restored_pending_bytes = 0usize;
+        let mut dropped = false;
+        if let Some(ref pending_bytes) = cp.pending {
+            let imported = if pending_bytes.len() > MAX_LORO_PENDING_BYTES {
+                None
+            } else {
+                fresh
+                    .import_with(pending_bytes, "maktab:excluded:restore_pending")
+                    .ok()
+            };
+            dropped = imported.is_none();
+            let spans = imported.map_or_else(Vec::new, |status| extract_pending_spans(&status));
+            if !spans.is_empty() {
+                restored_pending_bytes = pending_bytes.len();
+                restored_pending_frames.push(PendingFrame {
+                    spans,
+                    bytes: pending_bytes.len(),
                 });
             }
         }
@@ -1093,6 +1127,10 @@ impl CollabEngine for LoroEngine {
             }
         }
         self.doc = fresh;
+        if dropped {
+            self.dropped_waiting = self.dropped_waiting.saturating_add(1);
+            self.resync_needed = true;
+        }
         self.pending_frames = restored_pending_frames;
         self.pending_bytes = restored_pending_bytes;
         self.tid_to_entity = restored_tids;

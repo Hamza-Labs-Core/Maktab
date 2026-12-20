@@ -11,7 +11,9 @@ use maktab_protocol::collab::{
     COLLAB_FRAME_HEADER_LEN, COLLAB_SCHEMA_VERSION,
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole};
-use maktab_sdk::collab::{DocumentActor, InMemoryJournalStore, JournalStore, PersistedPeer};
+use maktab_sdk::collab::{
+    DocumentActor, InMemoryJournalStore, JournalStore, PersistedPeer, RemoteChange,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -918,8 +920,9 @@ fn engine_poisoned_by_an_import_poisons_the_actor_until_reopen() {
     assert!(recovered.project().unwrap().metadata.contains_key("mine"));
 }
 
-/// Journaled edits built on remote work that was never checkpointed cannot be replayed. Open
-/// reports that as `ReusedPeer`, never as a corrupt journal.
+/// Edits on top of a colleague's change reopen without a checkpoint, because the store keeps the
+/// colleague's change too. If the store lost it, the edits cannot be replayed: open reports that
+/// as `ReusedPeer`, never as a corrupt journal.
 #[test]
 fn reopen_without_the_remote_base_of_journaled_edits_reports_reused_peer() {
     let mut reg = PeerRegistry::new();
@@ -938,13 +941,25 @@ fn reopen_without_the_remote_base_of_journaled_edits_reports_reused_peer() {
         actor.transact(origin, set_meta("k")).unwrap();
     }
 
+    let live = actor.project().unwrap();
     let store = actor.close(&mut reg);
+    let mut lossy = InMemoryJournalStore::new();
+    for entry in store.entries(doc_id) {
+        lossy.append_atomic(entry).unwrap();
+    }
     let persisted = store.load_peer_state(doc_id).unwrap();
     let lease = reg
         .claim_existing(doc_id, persisted.peer, persisted.counter, "lost-base")
         .unwrap();
+    let reopened = DocumentActor::open(cfg, caps, lease, store).expect("nothing was lost");
+    assert_eq!(reopened.project().unwrap(), live);
+    let _ = reopened.close(&mut reg);
+
+    let lease = reg
+        .claim_existing(doc_id, persisted.peer, persisted.counter, "lost-base")
+        .unwrap();
     assert_eq!(
-        DocumentActor::open(cfg, caps, lease, store).err(),
+        DocumentActor::open(cfg, caps, lease, lossy).err(),
         Some(CollabError::ReusedPeer { peer })
     );
 }
@@ -1104,4 +1119,271 @@ fn actor_pumps_queued_replay_through_the_engine_trait_in_bounded_steps() {
     assert!(!rest[0].pending);
     assert_eq!(steps_run.get(), 3);
     assert!(!actor.has_pending_replay());
+}
+
+fn r14_text_scene(seed: u128, remote_typo: bool) -> Result<bool, CollabError> {
+    let mut reg = PeerRegistry::new();
+    let doc_id = DocumentId(Uuid::from_u128(seed));
+    let peer = PeerId(50);
+    let caps = EngineCapabilities { loro_enabled: false, yrs_enabled: true };
+    let cfg = |peer| EngineConfig { doc_id, codec: Codec::YrsV1, schema: COLLAB_SCHEMA_VERSION,
+        epoch: 1, peer, manifest: Digest([0x67; 32]) };
+    let org = |peer, g| LocalOrigin { doc_id, account_id: ActorId(Uuid::from_u128(9)), peer,
+        action_group: Uuid::from_u128(g), source: ActionSource::UserEdit, role: DocumentRole::Owner };
+    let _ = peer;
+    let lease = reg.allocate_exclusive(doc_id, "r14").unwrap();
+    let me = lease.peer();
+    let mut a = DocumentActor::open(cfg(me), caps, lease, InMemoryJournalStore::new()).unwrap();
+    let n = EntityId(Uuid::from_u128(1));
+    a.transact(org(me, 1), Intent::CreateNode { id: n, parent: None, index: Some(0),
+        node_kind: "paragraph".into(), attrs: BTreeMap::new() }).unwrap();
+    a.transact(org(me, 2), Intent::TextInsert { target: n, pos: 0, text: "hello".into() }).unwrap();
+    let cp = a.checkpoint(Cut::Full).unwrap();
+    let mut b = open_engine(cfg(PeerId(77)), caps).unwrap();
+    b.restore(&cp).unwrap();
+    let f1 = b.transact(org(PeerId(77), 1), Intent::TextInsert { target: n, pos: 5, text: "zz".into() }).unwrap();
+    a.import(&f1.raw).unwrap();
+    if remote_typo {
+        let f2 = b.transact(org(PeerId(77), 2), Intent::TextDelete { target: n, pos: 5, len: 2 }).unwrap();
+        a.import(&f2.raw).unwrap();
+    }
+    a.transact(org(me, 3), Intent::SetMetadata { key: "mine".into(), value: Some("v".into()) }).unwrap();
+    let store = a.close(&mut reg);
+    let p = store.load_peer_state(doc_id).unwrap();
+    let lease = reg.claim_existing(doc_id, p.peer, p.counter, "r14").unwrap();
+    let re = DocumentActor::open(cfg(me), caps, lease, store)?;
+    Ok(re.project()?.metadata.contains_key("mine"))
+}
+#[test]
+fn r14_independent_edit_after_remote_insert_reopens() {
+    assert_eq!(r14_text_scene(0x5D14_0001, false), Ok(true));
+}
+#[test]
+fn r14_independent_edit_after_remote_insert_and_delete_reopens() {
+    assert_eq!(r14_text_scene(0x5D14_0002, true), Ok(true));
+}
+
+/// Honest peers only. D creates nodes; C sees them and adds one; C's change reaches A before
+/// D's do. A keeps typing, the app saves a checkpoint, A reopens.
+fn r14_honest(seed: u128, local_edits: u128) -> Result<(usize, bool), CollabError> {
+    let mut reg = PeerRegistry::new();
+    let doc_id = DocumentId(Uuid::from_u128(seed));
+    let lease = reg.allocate_exclusive(doc_id, "a").unwrap();
+    let me = lease.peer();
+    let (cfg, caps, org) = yrs_fixture(seed, me);
+    let mk = |n: u128| Intent::CreateNode { id: EntityId(Uuid::from_u128(n)), parent: None,
+        index: None, node_kind: "paragraph".into(), attrs: BTreeMap::new() };
+    let (dc, _, d_org) = yrs_fixture(seed, PeerId(71));
+    let (cc, _, c_org) = yrs_fixture(seed, PeerId(72));
+    let mut d = open_engine(dc, caps).unwrap();
+    let mut c = open_engine(cc, caps).unwrap();
+    let mut d_frames = Vec::new();
+    for i in 0..4u128 {
+        let f = d.transact(LocalOrigin { action_group: Uuid::from_u128(i + 1), ..d_org }, mk(100 + i)).unwrap();
+        c.import(&f.raw).unwrap();
+        d_frames.push(f.raw);
+    }
+    let c_frame = c.transact(c_org, mk(200)).unwrap();
+    let mut a = DocumentActor::open(cfg, caps, lease, InMemoryJournalStore::new()).unwrap();
+    println!("C's change pending: {}", a.import(&c_frame.raw).unwrap().pending);
+    for i in 0..local_edits {
+        a.transact(LocalOrigin { action_group: Uuid::from_u128(50 + i), ..org }, mk(300 + i)).unwrap();
+    }
+    println!("more work queued: {}", a.has_pending_replay());
+    a.checkpoint(Cut::Full).unwrap();
+    let store = a.close(&mut reg);
+    let p = store.load_peer_state(doc_id).unwrap();
+    let lease = reg.claim_existing(doc_id, p.peer, p.counter, "a").unwrap();
+    let mut re = DocumentActor::open(cfg, caps, lease, store)?;
+    for f in &d_frames { re.import(f).unwrap(); }
+    let nodes = re.project()?.nodes;
+    Ok((nodes.len(), nodes.contains_key(&EntityId(Uuid::from_u128(200)))))
+}
+#[test]
+fn r14_honest_out_of_order_no_local_edits() { assert_eq!(r14_honest(0x5D14_0010, 0), Ok((5, true))); }
+#[test]
+fn r14_honest_out_of_order_then_local_edits_reopens() { assert_eq!(r14_honest(0x5D14_0011, 6), Ok((11, true))); }
+
+/// Opens an actor on `store` as `peer`, with a registry of its own.
+fn open_saved(
+    codec: Codec,
+    doc_seed: u128,
+    peer: PeerId,
+    store: InMemoryJournalStore,
+) -> Result<DocumentActor<InMemoryJournalStore>, CollabError> {
+    let (cfg, _, _) = yrs_fixture(doc_seed, peer);
+    let caps = EngineCapabilities {
+        loro_enabled: codec == Codec::LoroV1,
+        yrs_enabled: codec == Codec::YrsV1,
+    };
+    let counter = store.load_peer_state(cfg.doc_id).map_or(0, |p| p.counter);
+    let lease = PeerRegistry::new().claim_existing(cfg.doc_id, peer, counter, "saved")?;
+    DocumentActor::open(EngineConfig { codec, ..cfg }, caps, lease, store)
+}
+
+fn paragraph(id: EntityId) -> Intent {
+    Intent::CreateNode {
+        id,
+        parent: None,
+        index: None,
+        node_kind: "paragraph".into(),
+        attrs: BTreeMap::new(),
+    }
+}
+
+/// Yrs does not count deletions in its clock, so a closing edit that only deletes has the same
+/// clock as the edit before it. It must be replayed all the same.
+#[test]
+fn an_edit_that_only_deletes_survives_reopening() {
+    for (codec, seed) in [(Codec::YrsV1, 0x5D15_0001), (Codec::LoroV1, 0x5D15_0002)] {
+        for checkpoint in [false, true] {
+            let peer = PeerId(50);
+            let (_, _, origin) = yrs_fixture(seed, peer);
+            let n = EntityId(Uuid::from_u128(1));
+            let mut a = open_saved(codec, seed, peer, InMemoryJournalStore::new()).unwrap();
+            a.transact(origin, paragraph(n)).unwrap();
+            let text = "hello".to_owned();
+            a.transact(
+                origin,
+                Intent::TextInsert {
+                    target: n,
+                    pos: 0,
+                    text,
+                },
+            )
+            .unwrap();
+            if checkpoint {
+                a.checkpoint(Cut::Full).unwrap();
+            }
+            a.transact(
+                origin,
+                Intent::TextDelete {
+                    target: n,
+                    pos: 1,
+                    len: 4,
+                },
+            )
+            .unwrap();
+            let saved = open_saved(codec, seed, peer, a.store().clone()).unwrap();
+            assert_eq!(saved.project().unwrap().plain_text(n).unwrap(), "h");
+        }
+    }
+}
+
+/// A document larger than one network frame (1 MiB) still reopens, and an edit too large for a
+/// frame is refused before it reaches the journal.
+#[test]
+fn large_documents_reopen_and_oversized_edits_are_refused() {
+    for (codec, seed) in [(Codec::YrsV1, 0x5D15_0003), (Codec::LoroV1, 0x5D15_0004)] {
+        let peer = PeerId(50);
+        let (cfg, _, origin) = yrs_fixture(seed, peer);
+        let n = EntityId(Uuid::from_u128(1));
+        let mut a = open_saved(codec, seed, peer, InMemoryJournalStore::new()).unwrap();
+        a.transact(origin, paragraph(n)).unwrap();
+        let mut rng = 1u32;
+        let mut text = |len: usize| -> String {
+            (0..len)
+                .map(|_| {
+                    rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    char::from(b'!' + (rng >> 24) as u8 % 90)
+                })
+                .collect()
+        };
+        let insert = |text| Intent::TextInsert {
+            target: n,
+            pos: 0,
+            text,
+        };
+        for _ in 0..3 {
+            a.transact(origin, insert(text(700_000))).unwrap();
+        }
+        let before = a.store().entries(cfg.doc_id).len();
+        assert_eq!(
+            a.transact(origin, insert(text(4_000_000))).err(),
+            Some(CollabError::BudgetExceeded)
+        );
+        assert_eq!(a.store().entries(cfg.doc_id).len(), before);
+        a.transact(origin, set_meta("after")).unwrap();
+        a.checkpoint(Cut::Full).unwrap();
+        let saved = open_saved(codec, seed, peer, a.store().clone()).unwrap();
+        assert_eq!(saved.project().unwrap(), a.project().unwrap());
+        assert_eq!(
+            saved.project().unwrap().plain_text(n).unwrap().len(),
+            2_100_000
+        );
+    }
+}
+
+/// When a colleague's change cannot be stored, the next local edit saves a checkpoint before it
+/// is journaled, so it never builds on work the store does not have.
+#[test]
+fn an_unsaved_remote_change_is_saved_before_the_next_local_edit() {
+    let seed = 0x5D15_0005;
+    let peer = PeerId(50);
+    let (_, caps, origin) = yrs_fixture(seed, peer);
+    let (remote_cfg, _, remote_origin) = yrs_fixture(seed, PeerId(77));
+    let mut remote = open_engine(remote_cfg, caps).unwrap();
+    let theirs = remote.transact(remote_origin, set_meta("k")).unwrap();
+
+    let mut a = open_saved(Codec::YrsV1, seed, peer, InMemoryJournalStore::new()).unwrap();
+    a.store_mut().fail_next_remote = true;
+    a.import(&theirs.raw).unwrap();
+    assert!(a.has_unsaved_remote_changes());
+    a.store_mut().fail_next_checkpoint = true;
+    assert_eq!(
+        a.transact(origin, set_meta("k")).err(),
+        Some(CollabError::StorageFailed),
+        "no edit is journaled while the change under it is not saved"
+    );
+    a.transact(origin, set_meta("k")).unwrap();
+    assert!(!a.has_unsaved_remote_changes());
+    let saved = open_saved(Codec::YrsV1, seed, peer, a.store().clone()).unwrap();
+    assert_eq!(saved.project().unwrap(), a.project().unwrap());
+}
+
+/// Bad remote data in the store never blocks opening: it is dropped, counted and reported. Damage
+/// to the document's own checkpoint is an error.
+#[test]
+fn bad_stored_remote_data_is_dropped_but_own_damage_is_reported() {
+    for (codec, seed) in [(Codec::YrsV1, 0x5D15_0006), (Codec::LoroV1, 0x5D15_0007)] {
+        let peer = PeerId(50);
+        let (cfg, _, origin) = yrs_fixture(seed, peer);
+        let mut a = open_saved(codec, seed, peer, InMemoryJournalStore::new()).unwrap();
+        a.transact(origin, set_meta("mine")).unwrap();
+        let mut cp = a.checkpoint(Cut::Full).unwrap();
+        assert_eq!(a.dropped_remote_changes(), 0);
+
+        let mut store = a.store().clone();
+        store
+            .append_remote(RemoteChange {
+                doc_id: cfg.doc_id,
+                epoch: 1,
+                raw: vec![0xFF; 20],
+            })
+            .unwrap();
+        cp.pending = Some(vec![0xFF; 20]);
+        store
+            .save_checkpoint_atomic(cfg.doc_id, cp.clone())
+            .unwrap();
+        store
+            .append_remote(RemoteChange {
+                doc_id: cfg.doc_id,
+                epoch: 1,
+                raw: vec![0xFE; 20],
+            })
+            .unwrap();
+        let mut saved = open_saved(codec, seed, peer, store.clone()).unwrap();
+        assert!(saved.project().unwrap().metadata.contains_key("mine"));
+        assert_eq!(saved.dropped_remote_changes(), 2, "{codec:?}");
+        assert!(saved.take_resync_request());
+        assert!(!saved.take_resync_request(), "reported once");
+
+        let half = cp.snapshot.len() / 2;
+        cp.snapshot.truncate(half);
+        store.save_checkpoint_atomic(cfg.doc_id, cp).unwrap();
+        assert!(matches!(
+            open_saved(codec, seed, peer, store).err(),
+            Some(CollabError::CorruptInput { .. })
+        ));
+    }
 }

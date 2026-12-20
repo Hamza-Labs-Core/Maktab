@@ -22,7 +22,7 @@ use maktab_protocol::collab::{
 };
 use maktab_protocol::DocumentId;
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// Persisted writer identity and monotonic counter stored alongside the local journal.
@@ -31,6 +31,30 @@ pub struct PersistedPeer {
     pub peer: PeerId,
     pub counter: u64,
     pub max_engine_clock: u64,
+}
+
+/// One remote change accepted since the last checkpoint.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoteChange {
+    pub doc_id: DocumentId,
+    pub epoch: u32,
+    pub raw: Vec<u8>,
+}
+
+/// One replayable journal row (see [`JournalStore::replay_log`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum JournalRecord {
+    Local(JournalEntry),
+    Remote(RemoteChange),
+}
+
+impl JournalRecord {
+    fn doc_id(&self) -> DocumentId {
+        match self {
+            Self::Local(entry) => entry.doc_id,
+            Self::Remote(change) => change.doc_id,
+        }
+    }
 }
 
 /// One durable local outbox journal entry committed atomically with the writer's peer counter.
@@ -73,23 +97,41 @@ pub trait JournalStore {
         checkpoint: Checkpoint,
     ) -> Result<(), CollabError>;
 
+    /// Durably append a remote change the engine accepted. Local edits can build on it, so
+    /// without it they could not be replayed before the next checkpoint.
+    fn append_remote(&mut self, change: RemoteChange) -> Result<(), CollabError>;
+
     fn last_checkpoint(&self, doc_id: DocumentId) -> Option<&Checkpoint>;
+
+    /// Local edits only, oldest first.
     fn entries(&self, doc_id: DocumentId) -> Vec<JournalEntry>;
+
+    /// Local edits and remote changes in the order they were appended. Remote changes a saved
+    /// checkpoint already covers may be left out.
+    fn replay_log(&self, doc_id: DocumentId) -> Vec<JournalRecord>;
 }
 
 /// In-memory `JournalStore` with optional fault injection for chaos testing interrupted writes.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct InMemoryJournalStore {
-    entries: Vec<JournalEntry>,
+    log: Vec<JournalRecord>,
     checkpoints: BTreeMap<Uuid, Checkpoint>,
     peers: BTreeMap<Uuid, PersistedPeer>,
     pub fail_next_append: bool,
     pub fail_next_checkpoint: bool,
+    pub fail_next_remote: bool,
 }
 
 impl InMemoryJournalStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn local_entries(&self) -> impl Iterator<Item = &JournalEntry> {
+        self.log.iter().filter_map(|record| match record {
+            JournalRecord::Local(entry) => Some(entry),
+            JournalRecord::Remote(_) => None,
+        })
     }
 }
 
@@ -103,7 +145,7 @@ impl JournalStore for InMemoryJournalStore {
         let peer = entry.batch.peer;
         let counter = entry.peer_counter;
         let clock = entry.post_engine_clock;
-        self.entries.push(entry);
+        self.log.push(JournalRecord::Local(entry));
         let prev = self.peers.get(&doc_key).copied();
         let updated = match prev {
             Some(p) if p.peer == peer => PersistedPeer {
@@ -136,8 +178,7 @@ impl JournalStore for InMemoryJournalStore {
 
     fn max_peer_counter(&self, doc_id: DocumentId, peer: PeerId) -> u64 {
         let from_entries = self
-            .entries
-            .iter()
+            .local_entries()
             .filter(|e| e.doc_id == doc_id && e.batch.peer == peer)
             .map(|e| e.peer_counter)
             .max()
@@ -153,8 +194,7 @@ impl JournalStore for InMemoryJournalStore {
 
     fn max_engine_clock(&self, doc_id: DocumentId, peer: PeerId) -> u64 {
         let from_entries = self
-            .entries
-            .iter()
+            .local_entries()
             .filter(|e| e.doc_id == doc_id && e.batch.peer == peer)
             .map(|e| e.post_engine_clock)
             .max()
@@ -178,6 +218,18 @@ impl JournalStore for InMemoryJournalStore {
             return Err(CollabError::StorageFailed);
         }
         self.checkpoints.insert(doc_id.0, checkpoint);
+        // The checkpoint holds every remote change accepted so far, waiting ones included.
+        self.log
+            .retain(|r| r.doc_id() != doc_id || matches!(r, JournalRecord::Local(_)));
+        Ok(())
+    }
+
+    fn append_remote(&mut self, change: RemoteChange) -> Result<(), CollabError> {
+        if self.fail_next_remote {
+            self.fail_next_remote = false;
+            return Err(CollabError::StorageFailed);
+        }
+        self.log.push(JournalRecord::Remote(change));
         Ok(())
     }
 
@@ -186,9 +238,16 @@ impl JournalStore for InMemoryJournalStore {
     }
 
     fn entries(&self, doc_id: DocumentId) -> Vec<JournalEntry> {
-        self.entries
-            .iter()
+        self.local_entries()
             .filter(|e| e.doc_id == doc_id)
+            .cloned()
+            .collect()
+    }
+
+    fn replay_log(&self, doc_id: DocumentId) -> Vec<JournalRecord> {
+        self.log
+            .iter()
+            .filter(|r| r.doc_id() == doc_id)
             .cloned()
             .collect()
     }
@@ -212,15 +271,25 @@ pub struct DocumentActor<S: JournalStore> {
     store: S,
     next_wire_seq: u32,
     poisoned: bool,
+    /// A remote change is live but could not be stored. The next local edit saves a checkpoint
+    /// first, so no journaled edit ever builds on work the store does not have.
+    remote_unsaved: bool,
+    /// Stored remote changes `open` could not replay.
+    dropped_on_open: u64,
+    resync_needed: bool,
 }
 
 impl<S: JournalStore> DocumentActor<S> {
     /// Open an actor bound to an exclusive `PeerLease` and durable `JournalStore`.
     ///
-    /// Restores the latest verified checkpoint (if any), replays all journal entries past that
-    /// checkpoint for the active epoch, seeds the lease counter from the highest journaled
+    /// Restores the latest verified checkpoint (if any), replays the local edits and remote
+    /// changes stored past that checkpoint for the active epoch in their original order, seeds the lease counter from the highest journaled
     /// `peer_counter`, and refuses to open if this peer already has journaled clocks beyond
     /// the recovered engine state.
+    ///
+    /// Waiting or stored remote changes that turn out to be bad are dropped and counted
+    /// ([`Self::dropped_remote_changes`], [`Self::take_resync_request`]); they never keep the
+    /// document from opening. Damage to the document's own checkpoint or edits is an error.
     pub fn open(
         config: EngineConfig,
         caps: EngineCapabilities,
@@ -247,34 +316,28 @@ impl<S: JournalStore> DocumentActor<S> {
         let persisted_counter = store.max_peer_counter(config.doc_id, lease.peer());
         lease.sync_min_counter(persisted_counter);
 
-        if let Some(cp) = store.last_checkpoint(config.doc_id).cloned() {
-            engine.restore(&cp)?;
+        let checkpoint = store.last_checkpoint(config.doc_id).cloned();
+        if let Some(cp) = &checkpoint {
+            engine.restore(cp)?;
             config.epoch = cp.at.epoch;
             config.schema = cp.at.schema;
             config.manifest = cp.manifest;
         }
 
-        for entry in store.entries(config.doc_id) {
-            if entry.epoch != config.epoch {
-                continue;
+        let log = store.replay_log(config.doc_id);
+        let mut skipped = BTreeSet::new();
+        if !log.is_empty() {
+            let start = match checkpoint {
+                Some(cp) => cp,
+                None => engine.checkpoint(Cut::Full)?,
+            };
+            while let Some(bad) =
+                replay_journal(engine.as_mut(), &log, config.epoch, lease.peer(), &mut skipped)?
+            {
+                // Integrating this remote change broke the engine: start over without it.
+                skipped.insert(bad);
+                engine.restore(&start)?;
             }
-            let current_peer_clock =
-                engine.peer_clock_in_stamp(&engine.stamp(), entry.batch.peer)?;
-            if current_peer_clock < entry.post_engine_clock {
-                match engine.import(&entry.batch.raw) {
-                    Ok(_) => {}
-                    // One of our own edits builds on remote work that was never checkpointed.
-                    Err(CollabError::MissingBase) if entry.batch.peer == lease.peer() => {
-                        return Err(CollabError::ReusedPeer { peer: lease.peer() });
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-        }
-        // Journal replay may leave remote replay work queued; finish it before the actor is
-        // handed out so an opened document always starts from a settled state.
-        while engine.has_pending_replay() {
-            engine.replay_step()?;
         }
 
         let live_clock = engine.peer_clock_in_stamp(&engine.stamp(), lease.peer())?;
@@ -301,6 +364,9 @@ impl<S: JournalStore> DocumentActor<S> {
             store,
             next_wire_seq: 1,
             poisoned: false,
+            remote_unsaved: false,
+            dropped_on_open: skipped.len() as u64,
+            resync_needed: !skipped.is_empty(),
         })
     }
 
@@ -400,6 +466,7 @@ impl<S: JournalStore> DocumentActor<S> {
     pub fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch, CollabError> {
         self.ensure_healthy()?;
         self.ensure_clock_not_behind()?;
+        self.ensure_remote_saved()?;
         let prepared = self.engine.prepare_transact(origin, intent)?;
         self.commit_prepared_journaled(prepared)
     }
@@ -411,7 +478,45 @@ impl<S: JournalStore> DocumentActor<S> {
     /// before it applies one.
     pub fn import(&mut self, raw: &[u8]) -> Result<Applied, CollabError> {
         self.ensure_healthy()?;
-        self.engine.import(raw)
+        let applied = self.engine.import(raw)?;
+        // A change that broke the engine must not break the next open too.
+        if !self.engine.is_poisoned() && !raw.is_empty() {
+            let change = RemoteChange {
+                doc_id: self.doc_id,
+                epoch: applied.at.epoch,
+                raw: raw.to_vec(),
+            };
+            self.remote_unsaved |= self.store.append_remote(change).is_err();
+        }
+        Ok(applied)
+    }
+
+    /// `true` while a live remote change is not stored yet because storage failed. The next
+    /// [`Self::checkpoint`] or local edit saves it.
+    pub fn has_unsaved_remote_changes(&self) -> bool {
+        self.remote_unsaved
+    }
+
+    fn ensure_remote_saved(&mut self) -> Result<(), CollabError> {
+        if self.remote_unsaved {
+            self.checkpoint(Cut::Full)?;
+        }
+        Ok(())
+    }
+
+    /// Remote changes dropped so far instead of applied: waiting changes the engine gave up on
+    /// and stored changes `open` could not replay.
+    pub fn dropped_remote_changes(&self) -> u64 {
+        self.dropped_on_open
+            .saturating_add(self.engine.dropped_waiting_changes())
+    }
+
+    /// `true` once after a remote change was dropped. It may have been an honest change that
+    /// nobody sends again by itself, so the host then asks the server (or a peer) for
+    /// everything past [`Self::stamp`] and imports it. Check after [`Self::open`],
+    /// [`Self::import`], [`Self::replay_step`] and [`Self::checkpoint`].
+    pub fn take_resync_request(&mut self) -> bool {
+        self.engine.take_resync_request() | core::mem::take(&mut self.resync_needed)
     }
 
     /// `true` while queued remote replay work remains (see [`Self::import`]).
@@ -459,6 +564,7 @@ impl<S: JournalStore> DocumentActor<S> {
         self.ensure_healthy()?;
         let cp = self.engine.checkpoint(cut)?;
         self.store.save_checkpoint_atomic(self.doc_id, cp.clone())?;
+        self.remote_unsaved = false;
         Ok(cp)
     }
 
@@ -527,6 +633,7 @@ impl<S: JournalStore> DocumentActor<S> {
     pub fn undo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
         self.ensure_healthy()?;
         self.ensure_clock_not_behind()?;
+        self.ensure_remote_saved()?;
         let prepared = self.engine.prepare_undo(origin)?;
         self.commit_prepared_journaled(prepared)
     }
@@ -536,6 +643,7 @@ impl<S: JournalStore> DocumentActor<S> {
     pub fn redo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
         self.ensure_healthy()?;
         self.ensure_clock_not_behind()?;
+        self.ensure_remote_saved()?;
         let prepared = self.engine.prepare_redo(origin)?;
         self.commit_prepared_journaled(prepared)
     }
@@ -625,6 +733,67 @@ impl<S: JournalStore> DocumentActor<S> {
         let verified = verify_export(&req, &plan, &bytes)?;
         Ok((plan, bytes, verified))
     }
+}
+
+/// Replay stored local edits and remote changes in their original order. Remote changes the
+/// engine refuses are added to `skipped`. Returns the index of a remote change that broke the
+/// engine, if any; errors concern the writer's own edits.
+fn replay_journal(
+    engine: &mut dyn CollabEngine,
+    log: &[JournalRecord],
+    epoch: u32,
+    me: PeerId,
+    skipped: &mut BTreeSet<usize>,
+) -> Result<Option<usize>, CollabError> {
+    let mut last_remote = None;
+    for (i, record) in log.iter().enumerate() {
+        match record {
+            JournalRecord::Remote(change) => {
+                if change.epoch != epoch || skipped.contains(&i) {
+                    continue;
+                }
+                last_remote = Some(i);
+                if engine.import(&change.raw).is_err() && !engine.is_poisoned() {
+                    skipped.insert(i);
+                }
+            }
+            JournalRecord::Local(entry) => {
+                if entry.epoch != epoch {
+                    continue;
+                }
+                let peer = entry.batch.peer;
+                let current = engine.peer_clock_in_stamp(&engine.stamp(), peer)?;
+                let post = entry.post_engine_clock;
+                // Some codecs (Yrs) do not count deletions, so an edit that only deletes ends at
+                // the clock it started from: the clock cannot tell whether it is applied, and
+                // importing it again is harmless.
+                let only_deletes =
+                    engine.peer_clock_in_stamp(&entry.batch.base, peer)? == post;
+                if current < post || (current == post && only_deletes) {
+                    match engine.import(&entry.batch.raw) {
+                        Ok(_) => {}
+                        Err(_) if engine.is_poisoned() && last_remote.is_some() => {}
+                        // One of our own edits builds on remote work that was never stored.
+                        Err(CollabError::MissingBase) if peer == me => {
+                            return Err(CollabError::ReusedPeer { peer: me });
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
+        }
+        // Finish queued remote replay work, so an opened document starts from a settled state.
+        while !engine.is_poisoned() && engine.has_pending_replay() {
+            engine.replay_step()?;
+        }
+        if engine.is_poisoned() {
+            return match last_remote {
+                Some(bad) => Ok(Some(bad)),
+                None => Err(CollabError::MissingBase),
+            };
+        }
+    }
+    Ok(None)
 }
 
 fn sha256(bytes: &[u8]) -> Digest {

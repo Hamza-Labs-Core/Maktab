@@ -3,5 +3,6 @@
 pub mod document;
 
 pub use document::{
-    DocumentActor, InMemoryJournalStore, JournalEntry, JournalStore, PersistedPeer, WireOfferPair,
+    DocumentActor, InMemoryJournalStore, JournalEntry, JournalRecord, JournalStore, PersistedPeer,
+    RemoteChange, WireOfferPair,
 };
