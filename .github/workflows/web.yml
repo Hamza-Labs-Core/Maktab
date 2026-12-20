@@ -87,7 +87,8 @@ jobs:
       - name: Mutate the real Base pack fonts against the font reader and pack parser
         run: cargo test -p maktab-wasm --test mutation
         env:
-          MAKTAB_BASE_FONTS_DIR: target/nosos-fonts/nosos-text/fonts
+          # Absolute: a test binary runs from its crate directory.
+          MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts
       - name: Stage the release and enforce the 750 KiB launcher and 4 MiB cold document limits
         run: |
           node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/web-bindgen workers/edge-gateway/public target/worker-bindgen target/nosos-fonts/nosos-text/fonts
