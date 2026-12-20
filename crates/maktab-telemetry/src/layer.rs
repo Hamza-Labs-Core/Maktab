@@ -14,7 +14,9 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 /// Never format arbitrary Debug/Display values, including the implicit message.
 /// Only typed correlation data and fixed diagnostic categories cross this boundary.
 #[derive(Default)]
-struct SafeFields(Map<String, Value>);
+/// Safe fields; the flag is set only while recording a `native.*` event, the one place
+/// native outcome and reason codes are accepted.
+struct SafeFields(Map<String, Value>, bool);
 
 impl Visit for SafeFields {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
@@ -124,7 +126,7 @@ impl Visit for SafeFields {
                         | "cancelled"
                 )
         ) || sign_code(field.name(), value)
-            || native_code(field.name(), value)
+            || (self.1 && native_code(field.name(), value))
         {
             self.0.insert(field.name().into(), value.into());
         }
@@ -236,7 +238,9 @@ impl Layer<Registry> for JsonLayer {
                 }
             }
         }
-        event.record(&mut fields);
+        let mut own = SafeFields(Map::new(), event.metadata().name().starts_with("native."));
+        event.record(&mut own);
+        fields.0.extend(own.0);
         // The nearest enclosing `maktab.request` span is authoritative over outer spans,
         // child spans, and event fields.
         if let Some(scope) = ctx.event_scope(event) {

@@ -21,4 +21,5 @@ uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 maktab-telemetry.workspace = true
+postgres = { version = "0.19", features = ["with-uuid-1"] }
 tempfile = "3"

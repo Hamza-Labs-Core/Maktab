@@ -38,8 +38,8 @@ use maktab_protocol::auth::{
     AuthEnvironment, ClientId, Issuer, LoginError, OrgIdentityMode, UnixTime, VerifiedSubject,
 };
 use maktab_protocol::native::{
-    NativeClientKind, NativeError, NativePolicy, NativeTokenResponse, ACCESS_TOKEN_TTL_SECS,
-    DPOP_TOKEN_TYPE, GRANT_FAMILY_MAX_SECS, REFRESH_IDLE_SECS,
+    NativeClientKind, NativeError, NativeOutcome, NativePolicy, NativeTokenResponse,
+    ACCESS_TOKEN_TTL_SECS, DPOP_TOKEN_TYPE, GRANT_FAMILY_MAX_SECS, REFRESH_IDLE_SECS,
 };
 use maktab_protocol::{ActorId, AuditEvent, DeviceId, HomeRegion, TenantId};
 use proof::{ProofVerifier, DPOP_NONCE_HEADER};
@@ -114,7 +114,10 @@ impl NativeConfig {
         })
     }
 
-    pub fn with_policy(mut self, policy: NativePolicy) -> Self {
+    /// Organization policy overrides. Sovereignty is clamped by region: a `me-ksa`
+    /// deployment stays sovereign whatever the override says.
+    pub fn with_policy(mut self, mut policy: NativePolicy) -> Self {
+        policy.sovereign |= NativePolicy::for_region(self.region()).sovereign;
         self.policy = policy;
         self
     }
@@ -191,6 +194,32 @@ pub struct NativeRuntime {
     pub signer: Arc<AccessTokenSigner>,
     pub access: Arc<AccessTokenVerifier>,
     pub audit: Arc<dyn AuditSink>,
+}
+
+/// Upstream back-channel logout for native grant families: registered with
+/// [`crate::auth::session::SessionManager::add_sid_revocation`] so one upstream `sid`
+/// logout ends web sessions and native families alike.
+pub struct NativeSidRevocation {
+    store: Arc<dyn NativeStore>,
+    region: HomeRegion,
+}
+
+impl NativeSidRevocation {
+    pub fn new(store: Arc<dyn NativeStore>, region: HomeRegion) -> Self {
+        Self { store, region }
+    }
+}
+
+impl super::session::UpstreamSidRevocation for NativeSidRevocation {
+    fn revoke_for_sid(
+        &self,
+        sid_mac: &Mac32,
+        now: UnixTime,
+    ) -> Result<Vec<Uuid>, super::store::StoreError> {
+        let revoked = self.store.revoke_families_for_sid(sid_mac, now)?;
+        native_event!("native.revoke", NativeOutcome::Revoked, "none", self.region);
+        Ok(revoked)
+    }
 }
 
 /// Verified login handed to [`NativeAuthority::issue_grant`].
@@ -554,13 +583,23 @@ impl NativeAuthority {
         now: UnixTime,
     ) -> Result<NativeTokenResponse, NativeError> {
         let access = self.mint_access(family, actor, now)?;
-        Ok(NativeTokenResponse {
+        Ok(Self::token_response_with(&access, family, refresh))
+    }
+
+    /// Assemble a response from an already minted access token; cannot fail, so it is
+    /// safe to call after a rotation has committed.
+    fn token_response_with(
+        access: &SecretString,
+        family: &GrantFamilyRecord,
+        refresh: &SecretBytes,
+    ) -> NativeTokenResponse {
+        NativeTokenResponse {
             access_token: access.expose().to_owned(),
             token_type: String::from(DPOP_TOKEN_TYPE),
             expires_in: ACCESS_TOKEN_TTL_SECS,
             refresh_token: refresh.to_base64url().expose().to_owned(),
             device_id: family.device_id,
-        })
+        }
     }
 
     /// Enroll (or reuse) the device for this proof key, start a grant family and issue

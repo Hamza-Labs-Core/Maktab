@@ -94,17 +94,27 @@ pub enum RefreshOutcome {
     SignInAgain,
 }
 
-/// Serializes refresh for one installation.
-pub struct RefreshCoordinator<S: CredentialStore> {
+/// Serializes refresh for one installation and owns its proof key's lifecycle.
+pub struct RefreshCoordinator<S: CredentialStore, K: InstallationKeys> {
     store: S,
+    keys: K,
 }
 
-impl<S: CredentialStore> RefreshCoordinator<S> {
-    pub fn new(store: S) -> Result<Self, StoreError> {
-        if store.protection() == Protection::Unprotected {
+fn keyring_event(outcome: &'static str, reason: &'static str) {
+    tracing::info!(name: "native.keyring", outcome, reason);
+}
+
+impl<S: CredentialStore, K: InstallationKeys> RefreshCoordinator<S, K> {
+    /// Both the credential store and the proof-key store must be platform protected.
+    pub fn new(store: S, keys: K) -> Result<Self, StoreError> {
+        if store.protection() == Protection::Unprotected
+            || keys.protection() == Protection::Unprotected
+        {
+            keyring_event("rejected", "forbidden");
             return Err(StoreError::Unprotected);
         }
-        Ok(Self { store })
+        keyring_event("accepted", "none");
+        Ok(Self { store, keys })
     }
 
     /// Refresh the grant the caller saw at `observed_generation`.
@@ -139,10 +149,25 @@ impl<S: CredentialStore> RefreshCoordinator<S> {
         }
     }
 
-    /// Logout: forget the grant and the installation key.
-    pub fn forget(&self, keys: &dyn InstallationKeys) -> Result<(), StoreError> {
-        self.store.lock()?.clear()?;
-        keys.forget()
+    /// Logout: forget the grant and the installation key. Both are always attempted;
+    /// the first error is returned.
+    pub fn forget(&self) -> Result<(), StoreError> {
+        let grant = self.store.lock().and_then(|lock| lock.clear());
+        let key = self.keys.forget();
+        let result = grant.and(key);
+        keyring_event(
+            if result.is_ok() {
+                "revoked"
+            } else {
+                "rejected"
+            },
+            if result.is_ok() {
+                "none"
+            } else {
+                "temporarily_unavailable"
+            },
+        );
+        result
     }
 }
 
@@ -157,6 +182,7 @@ mod tests {
     struct MemoryStore {
         grant: Mutex<Option<StoredGrant>>,
         unprotected: bool,
+        unavailable: std::sync::atomic::AtomicBool,
     }
 
     /// Lock that writes through interior mutability of the held guard.
@@ -185,18 +211,34 @@ mod tests {
             }
         }
         fn lock(&self) -> Result<Box<dyn CredentialLock + '_>, StoreError> {
+            if self.unavailable.load(Ordering::SeqCst) {
+                return Err(StoreError::Unavailable);
+            }
             Ok(Box::new(WriteGuard(Mutex::new(self.grant.lock().unwrap()))))
         }
     }
 
-    struct Keys(AtomicUsize);
+    #[derive(Clone)]
+    struct Keys {
+        forgotten: Arc<AtomicUsize>,
+        protection: Protection,
+    }
+
+    impl Keys {
+        fn hardware() -> Self {
+            Self {
+                forgotten: Arc::new(AtomicUsize::new(0)),
+                protection: Protection::Hardware,
+            }
+        }
+    }
 
     impl InstallationKeys for Keys {
         fn protection(&self) -> Protection {
-            Protection::Hardware
+            self.protection
         }
         fn forget(&self) -> Result<(), StoreError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.forgotten.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
     }
@@ -232,15 +274,32 @@ mod tests {
             ..MemoryStore::default()
         });
         assert!(matches!(
-            RefreshCoordinator::new(store),
+            RefreshCoordinator::new(store, Keys::hardware()),
+            Err(StoreError::Unprotected)
+        ));
+        let keys = Keys {
+            protection: Protection::Unprotected,
+            ..Keys::hardware()
+        };
+        assert!(matches!(
+            RefreshCoordinator::new(store_with(0), keys),
             Err(StoreError::Unprotected)
         ));
     }
 
     #[test]
+    fn logout_forgets_the_key_even_when_the_store_fails() {
+        let store = store_with(0);
+        let coordinator = RefreshCoordinator::new(store.clone(), Keys::hardware()).unwrap();
+        store.unavailable.store(true, Ordering::SeqCst);
+        assert_eq!(coordinator.forget(), Err(StoreError::Unavailable));
+        assert_eq!(coordinator.keys.forgotten.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn concurrent_refreshes_spend_the_secret_once() {
         let store = store_with(0);
-        let coordinator = RefreshCoordinator::new(store.clone()).unwrap();
+        let coordinator = RefreshCoordinator::new(store.clone(), Keys::hardware()).unwrap();
         let calls = AtomicUsize::new(0);
         let outcomes: Vec<RefreshOutcome> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8)
@@ -282,7 +341,7 @@ mod tests {
     fn ambiguous_or_rejected_refresh_means_sign_in_again() {
         for call in [RefreshCall::Ambiguous, RefreshCall::Rejected] {
             let store = store_with(3);
-            let coordinator = RefreshCoordinator::new(store.clone()).unwrap();
+            let coordinator = RefreshCoordinator::new(store.clone(), Keys::hardware()).unwrap();
             assert!(matches!(
                 coordinator.refresh(3, |_| call).unwrap(),
                 RefreshOutcome::SignInAgain
@@ -290,7 +349,7 @@ mod tests {
             assert!(store.grant.lock().unwrap().is_none());
         }
         let store = store_with(3);
-        let coordinator = RefreshCoordinator::new(store.clone()).unwrap();
+        let coordinator = RefreshCoordinator::new(store.clone(), Keys::hardware()).unwrap();
         assert!(matches!(
             coordinator
                 .refresh(3, |_| RefreshCall::Unavailable)
@@ -303,11 +362,10 @@ mod tests {
     #[test]
     fn logout_forgets_grant_and_key() {
         let store = store_with(0);
-        let coordinator = RefreshCoordinator::new(store.clone()).unwrap();
-        let keys = Keys(AtomicUsize::new(0));
-        coordinator.forget(&keys).unwrap();
+        let coordinator = RefreshCoordinator::new(store.clone(), Keys::hardware()).unwrap();
+        coordinator.forget().unwrap();
         assert!(store.grant.lock().unwrap().is_none());
-        assert_eq!(keys.0.load(Ordering::SeqCst), 1);
+        assert_eq!(coordinator.keys.forgotten.load(Ordering::SeqCst), 1);
         assert!(matches!(
             coordinator.refresh(0, |_| unreachable!()).unwrap(),
             RefreshOutcome::SignInAgain

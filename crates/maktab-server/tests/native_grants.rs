@@ -311,17 +311,12 @@ fn refresh_rotates_once_and_reuse_revokes_the_family() {
     );
     assert!(native.store.families()[0].revoked_at.is_none());
 
-    // Replaying the spent token revokes the whole family and closes its streams.
+    // Replaying the spent token revokes the whole family.
     assert_eq!(
         native.refresh_with(&native.authority, &installation, &first.refresh_token),
         Err(NativeError::InvalidGrant)
     );
     assert!(native.store.families()[0].revoked_at.is_some());
-    assert!(native
-        .h
-        .streams
-        .closed()
-        .contains(&native.store.families()[0].id));
     assert_eq!(
         native.refresh_with(&native.authority, &installation, &second.refresh_token),
         Err(NativeError::InvalidGrant)
@@ -337,7 +332,7 @@ fn refresh_rotates_once_and_reuse_revokes_the_family() {
 }
 
 #[test]
-fn concurrent_refreshes_yield_at_most_one_successor() {
+fn concurrent_refreshes_yield_exactly_one_successor_then_revoke() {
     let native = Native::new();
     let installation = Installation::new();
     let tokens = native.login(&installation).unwrap();
@@ -369,14 +364,21 @@ fn concurrent_refreshes_yield_at_most_one_successor() {
             .map(|handle| handle.join().unwrap())
             .collect()
     });
-    assert!(results.iter().filter(|result| result.is_ok()).count() <= 1);
+    // One rotation wins; every later presentation of the spent secret is reuse, which
+    // revokes the family (including the winner's successor).
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(results
+        .iter()
+        .filter_map(|result| result.as_ref().err())
+        .all(|error| *error == NativeError::InvalidGrant));
     let generation_one = native
         .store
         .refreshes()
         .iter()
         .filter(|refresh| refresh.generation == 1)
         .count();
-    assert!(generation_one <= 1);
+    assert_eq!(generation_one, 1);
+    assert!(native.store.families()[0].revoked_at.is_some());
 }
 
 #[test]
@@ -593,7 +595,11 @@ fn remote_removal_denies_unexpired_tokens_immediately_and_is_audited() {
         native.refresh_with(&native.authority, &installation, &tokens.refresh_token),
         Err(NativeError::InvalidGrant)
     );
-    assert!(native.h.streams.closed().contains(&family));
+    assert!(native
+        .store
+        .families()
+        .iter()
+        .any(|record| record.id == family && record.revoked_at.is_some()));
     let audit = native.audit.records();
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].event, AuditEvent::AccessRevoked);
@@ -787,4 +793,56 @@ fn migration_forces_rls_and_stores_no_secrets() {
     );
     assert!(code.trim_start().starts_with("BEGIN;"));
     assert!(code.trim_end().ends_with("COMMIT;"));
+}
+
+#[test]
+fn upstream_sid_logout_ends_native_families() {
+    let native = Native::new();
+    native
+        .h
+        .rp
+        .sessions()
+        .add_sid_revocation(std::sync::Arc::new(
+            maktab_server::auth::native::NativeSidRevocation::new(
+                native.store.clone(),
+                HomeRegion::Eu,
+            ),
+        ));
+    let installation = Installation::new();
+    let tokens = native.login(&installation).unwrap();
+    let sid = maktab_protocol::auth::UpstreamSid::new(&native.idp.sid).unwrap();
+    assert_eq!(native.h.rp.sessions().revoke_upstream_sid(&sid).unwrap(), 1);
+    assert!(native.store.families()[0].revoked_at.is_some());
+    assert_eq!(
+        native.authority.authorize(&native.resource(
+            &installation,
+            &tokens.access_token,
+            "/api/me"
+        )),
+        Err(NativeError::InvalidToken)
+    );
+    assert!(native
+        .h
+        .streams
+        .closed()
+        .contains(&native.store.families()[0].id));
+}
+
+#[test]
+fn sovereign_policy_cannot_be_overridden() {
+    let config = maktab_server::auth::native::NativeConfig::new(
+        AuthEnvironment::Production,
+        HomeRegion::MeKsa,
+        None,
+        None,
+    )
+    .unwrap()
+    .with_policy(maktab_protocol::native::NativePolicy {
+        sovereign: false,
+        private_scheme: false,
+        regional_app_link: true,
+        device_code: true,
+    });
+    assert!(config.policy.sovereign);
+    assert!(!config.policy.permits_device_code(NativeClientKind::Desktop));
 }

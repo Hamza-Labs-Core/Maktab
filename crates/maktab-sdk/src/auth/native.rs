@@ -87,11 +87,30 @@ impl NativeAttempt {
         &self.verifier
     }
 
-    /// Validate a callback query string and return the authorization code.
+    /// Validate a callback query string and return the authorization code. A present
+    /// `iss` must equal the pinned issuer; it is required when the issuer advertises
+    /// RFC 9207 (`iss_required` from `/auth/native/start`), as for the web client.
     pub fn accept_callback(
         &self,
         query: &str,
         expected_issuer: &str,
+        iss_required: bool,
+    ) -> Result<SecretString, CallbackError> {
+        let result = self.check_callback(query, expected_issuer, iss_required);
+        let (outcome, reason) = match &result {
+            Ok(_) => ("accepted", "none"),
+            Err(CallbackError::Denied) => ("rejected", "access_denied"),
+            Err(CallbackError::Invalid) => ("rejected", "invalid_request"),
+        };
+        tracing::info!(name: "native.callback", outcome, reason);
+        result
+    }
+
+    fn check_callback(
+        &self,
+        query: &str,
+        expected_issuer: &str,
+        iss_required: bool,
     ) -> Result<SecretString, CallbackError> {
         if query.len() > MAX_QUERY_BYTES {
             return Err(CallbackError::Invalid);
@@ -122,7 +141,11 @@ impl NativeAttempt {
         let state_ok = state.as_deref().is_some_and(|state| {
             constant_time_eq(state.as_bytes(), self.state.expose().as_bytes())
         });
-        if !state_ok || issuer.as_deref() != Some(expected_issuer) {
+        let issuer_ok = match issuer.as_deref() {
+            Some(issuer) => issuer == expected_issuer,
+            None => !iss_required,
+        };
+        if !state_ok || !issuer_ok {
             return Err(CallbackError::Invalid);
         }
         if error {
@@ -204,33 +227,40 @@ mod tests {
     fn callback_requires_exact_state_and_issuer() {
         let attempt = NativeAttempt::new(&OsRandom).unwrap();
         let code = attempt
-            .accept_callback(&query(&attempt, ""), ISSUER)
+            .accept_callback(&query(&attempt, ""), ISSUER, true)
             .unwrap();
         assert_eq!(code.expose(), "abc-123");
 
         let other = NativeAttempt::new(&OsRandom).unwrap();
         assert_eq!(
             other
-                .accept_callback(&query(&attempt, ""), ISSUER)
+                .accept_callback(&query(&attempt, ""), ISSUER, true)
                 .unwrap_err(),
             CallbackError::Invalid
         );
         assert_eq!(
             attempt
-                .accept_callback(&query(&attempt, ""), "https://evil.example")
+                .accept_callback(&query(&attempt, ""), "https://evil.example", false)
                 .unwrap_err(),
             CallbackError::Invalid
         );
-        // Mix-up: no issuer at all.
+        // No issuer at all: refused only when the issuer advertises RFC 9207.
         let no_iss = format!("code=abc&state={}", attempt.state().expose());
         assert_eq!(
-            attempt.accept_callback(&no_iss, ISSUER).unwrap_err(),
+            attempt.accept_callback(&no_iss, ISSUER, true).unwrap_err(),
             CallbackError::Invalid
+        );
+        assert_eq!(
+            attempt
+                .accept_callback(&no_iss, ISSUER, false)
+                .unwrap()
+                .expose(),
+            "abc"
         );
         for extra in ["&code=again", "&state=x", "&unexpected=1", "&iss=x", "&bad"] {
             assert_eq!(
                 attempt
-                    .accept_callback(&query(&attempt, extra), ISSUER)
+                    .accept_callback(&query(&attempt, extra), ISSUER, true)
                     .unwrap_err(),
                 CallbackError::Invalid,
                 "{extra}"
@@ -238,7 +268,7 @@ mod tests {
         }
         assert_eq!(
             attempt
-                .accept_callback(&query(&attempt, "&error=access_denied"), ISSUER)
+                .accept_callback(&query(&attempt, "&error=access_denied"), ISSUER, true)
                 .unwrap_err(),
             CallbackError::Denied
         );

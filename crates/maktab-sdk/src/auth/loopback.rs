@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
-const READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// Whole-connection budget for reading one request head (slow senders are dropped).
+const CONNECTION_DEADLINE: Duration = Duration::from_secs(3);
 const ACCEPT_PAUSE: Duration = Duration::from_millis(20);
 
 #[derive(Debug)]
@@ -49,7 +50,7 @@ impl LoopbackReceiver {
     }
 
     fn bind(address: SocketAddr) -> io::Result<Self> {
-        let listener = TcpListener::bind(address)?;
+        let listener = listen(address)?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         Ok(Self { listener, address })
@@ -76,6 +77,7 @@ impl LoopbackReceiver {
         self,
         attempt: &NativeAttempt,
         issuer: &str,
+        iss_required: bool,
         timeout: Duration,
         cancel: &AtomicBool,
         locale: Locale,
@@ -90,7 +92,8 @@ impl LoopbackReceiver {
             }
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Some(result) = self.handle(stream, attempt, issuer, locale) {
+                    if let Some(result) = self.handle(stream, attempt, issuer, iss_required, locale)
+                    {
                         return result;
                     }
                 }
@@ -109,11 +112,10 @@ impl LoopbackReceiver {
         mut stream: TcpStream,
         attempt: &NativeAttempt,
         issuer: &str,
+        iss_required: bool,
         locale: Locale,
     ) -> Option<Result<SecretString, LoopbackError>> {
-        if stream.set_nonblocking(false).is_err()
-            || stream.set_read_timeout(Some(READ_TIMEOUT)).is_err()
-        {
+        if stream.set_nonblocking(false).is_err() {
             return None;
         }
         let Some(request) = read_head(&mut stream) else {
@@ -124,7 +126,7 @@ impl LoopbackReceiver {
             respond(&mut stream, 404, None, locale);
             return None;
         };
-        match attempt.accept_callback(query, issuer) {
+        match attempt.accept_callback(query, issuer, iss_required) {
             Ok(code) => {
                 respond(
                     &mut stream,
@@ -181,9 +183,14 @@ impl LoopbackReceiver {
 }
 
 fn read_head(stream: &mut TcpStream) -> Option<String> {
+    let deadline = Instant::now() + CONNECTION_DEADLINE;
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            return None;
+        }
         let read = stream.read(&mut chunk).ok()?;
         if read == 0 || buffer.len() + read > MAX_REQUEST_BYTES {
             return None;
@@ -191,6 +198,27 @@ fn read_head(stream: &mut TcpStream) -> Option<String> {
         buffer.extend_from_slice(&chunk[..read]);
     }
     String::from_utf8(buffer).ok()
+}
+
+/// Bind the loopback socket. On Windows the socket takes `SO_EXCLUSIVEADDRUSE`, so no
+/// other process can bind the same port and intercept the redirect.
+#[cfg(windows)]
+fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(
+        Domain::for_address(address),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
+    socket.set_exclusive_address(true)?;
+    socket.bind(&address.into())?;
+    socket.listen(16)?;
+    Ok(socket.into())
+}
+
+#[cfg(not(windows))]
+fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+    TcpListener::bind(address)
 }
 
 /// Fixed page: both languages, the preferred one first. No input is reflected.
@@ -282,6 +310,7 @@ mod tests {
         let result = receiver.wait(
             &attempt,
             ISSUER,
+            true,
             Duration::from_secs(10),
             &cancel,
             Locale::Ar,
@@ -306,6 +335,19 @@ mod tests {
             callback(&host, "{state}"),
         ];
         assert_eq!(run(receiver, requests).unwrap(), "c0de");
+    }
+
+    #[test]
+    fn slow_senders_are_dropped_after_the_connection_deadline() {
+        let receiver = LoopbackReceiver::bind_v4().unwrap();
+        let host = receiver.authority();
+        let started = Instant::now();
+        let requests = vec![
+            format!("GET /oauth/callback?code=c0de HTTP/1.1\r\nHost: {host}\r\n"),
+            callback(&host, "{state}"),
+        ];
+        assert_eq!(run(receiver, requests).unwrap(), "c0de");
+        assert!(started.elapsed() < Duration::from_secs(9));
     }
 
     #[test]
@@ -345,6 +387,7 @@ mod tests {
             LoopbackReceiver::bind_v4().unwrap().wait(
                 &attempt,
                 ISSUER,
+                true,
                 Duration::from_secs(10),
                 &cancel,
                 Locale::En
@@ -356,6 +399,7 @@ mod tests {
             LoopbackReceiver::bind_v4().unwrap().wait(
                 &attempt,
                 ISSUER,
+                true,
                 Duration::from_millis(50),
                 &cancel,
                 Locale::En

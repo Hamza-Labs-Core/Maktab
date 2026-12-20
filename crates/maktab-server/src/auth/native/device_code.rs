@@ -22,6 +22,7 @@ use maktab_protocol::native::{
     PollState, DEVICE_MAX_LIFETIME_SECS, DEVICE_MAX_POLL_INTERVAL_SECS,
     DEVICE_POLL_DEFAULT_INTERVAL_SECS, DEVICE_SLOW_DOWN_INCREMENT_SECS,
 };
+use maktab_protocol::HomeRegion;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -79,8 +80,16 @@ fn valid_user_code(code: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-fn device_code_context(tx: Uuid, record_tenant: &[u8], jkt: &Thumbprint) -> [Vec<u8>; 3] {
+/// AAD for the sealed device code: purpose (via the keyring), region, transaction,
+/// tenant and the initiating proof-key thumbprint.
+fn device_code_context(
+    region: HomeRegion,
+    tx: Uuid,
+    record_tenant: &[u8],
+    jkt: &Thumbprint,
+) -> [Vec<u8>; 4] {
     [
+        region.as_str().as_bytes().to_vec(),
         tx.as_bytes().to_vec(),
         record_tenant.to_vec(),
         jkt.as_bytes().to_vec(),
@@ -179,7 +188,12 @@ impl NativeAuthority {
         };
 
         let tx = self.random_uuid()?;
-        let context = device_code_context(tx, binding.tenant.0.as_bytes(), &proof.jkt);
+        let context = device_code_context(
+            self.config.region(),
+            tx,
+            binding.tenant.0.as_bytes(),
+            &proof.jkt,
+        );
         let parts: Vec<&[u8]> = context.iter().map(Vec::as_slice).collect();
         let device_code_box = self
             .runtime
@@ -320,6 +334,19 @@ impl NativeAuthority {
                 interval,
             });
         }
+        // Claim the slot atomically so concurrent polls (on any replica) contact the
+        // issuer at most once per interval.
+        let claimed = self
+            .runtime
+            .store
+            .claim_device_poll(record.id, &jkt, now)
+            .map_err(|_| NativeError::Unavailable)?;
+        if !claimed {
+            return Ok(DevicePoll::Waiting {
+                state: PollState::Pending,
+                interval,
+            });
+        }
         self.recheck_binding(record.tenant_id, record.binding_ver)?;
         let device_code = self.open_device_code(&record, device_code_box)?;
         let metadata = self
@@ -380,7 +407,12 @@ impl NativeAuthority {
         record: &NativeTxRecord,
         sealed: &SealedBox,
     ) -> Result<SecretString, NativeError> {
-        let context = device_code_context(record.id, record.tenant_id.0.as_bytes(), &record.jkt);
+        let context = device_code_context(
+            record.region,
+            record.id,
+            record.tenant_id.0.as_bytes(),
+            &record.jkt,
+        );
         let parts: Vec<&[u8]> = context.iter().map(Vec::as_slice).collect();
         let opened = self
             .runtime

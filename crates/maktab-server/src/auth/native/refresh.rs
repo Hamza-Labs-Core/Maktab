@@ -102,20 +102,24 @@ impl NativeAuthority {
             return Err(NativeError::InvalidGrant);
         }
 
+        // Everything that can fail happens before the rotation commits: once the
+        // presented secret is spent the client must receive its successor.
         let successor = self.random_secret()?;
+        let successor_mac = self.refresh_mac(&successor);
+        let access = self.mint_access(&family, device.actor_id, now)?;
         let outcome = store
             .rotate_refresh(
                 &presented,
                 &proof.jkt,
-                self.refresh_mac(&successor),
+                successor_mac,
                 REFRESH_IDLE_SECS,
                 now,
             )
             .map_err(|_| NativeError::Unavailable)?;
         match outcome {
-            RotationOutcome::Rotated { family, .. } => self
-                .token_response(&family, device.actor_id, &successor, now)
-                .map(Refreshed::Issued),
+            RotationOutcome::Rotated { family, .. } => Ok(Refreshed::Issued(
+                Self::token_response_with(&access, &family, &successor),
+            )),
             RotationOutcome::ReusedFamilyRevoked { family } => {
                 self.runtime.auth.streams.close_session_streams(family.id);
                 Ok(Refreshed::Reused)

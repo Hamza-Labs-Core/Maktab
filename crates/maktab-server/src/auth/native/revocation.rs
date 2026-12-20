@@ -4,8 +4,13 @@
 //! (five-minute) passkey or MFA assurance. Browser callers also need the exact regional
 //! `Origin`, a live session and the CSRF token; native callers need a fresh DPoP proof on
 //! a valid access token. One transaction revokes the device, its grant families and any
-//! pending transaction for its key. Streams close and the audit entry is written before
-//! any upstream cleanup, which is best effort and can never delay or undo the denial.
+//! pending transaction for its key. The audit entry is written before any upstream
+//! cleanup, which is best effort and can never delay or undo the denial.
+//!
+//! Live native streams: the stream registry is told to close streams keyed by each
+//! revoked family id, and [`NativeAuthority::recheck_lease`] denies any lease renewal.
+//! Native WebSocket admission (registering streams by family id) arrives with the
+//! realtime gateway; until then no native stream exists to close.
 
 use super::resource::AuthorizedDevice;
 use super::store::GrantFamilyRecord;

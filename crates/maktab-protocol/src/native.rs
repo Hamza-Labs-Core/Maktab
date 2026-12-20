@@ -403,6 +403,9 @@ pub struct NativeStartResponse {
     pub tx: Uuid,
     pub authorization_url: String,
     pub expires_at: UnixTime,
+    /// The issuer advertises RFC 9207 `iss` in authorization responses, so the callback
+    /// must carry it (as for the S04-01 web client).
+    pub iss_required: bool,
 }
 
 impl fmt::Debug for NativeStartResponse {
@@ -410,6 +413,7 @@ impl fmt::Debug for NativeStartResponse {
         f.debug_struct("NativeStartResponse")
             .field("tx", &self.tx)
             .field("expires_at", &self.expires_at)
+            .field("iss_required", &self.iss_required)
             .finish_non_exhaustive()
     }
 }
@@ -714,6 +718,7 @@ mod tests {
             tx: Uuid::from_u128(2),
             authorization_url: String::from("https://auth.qa.hamzalabs.dev/authorize?state=CANARY"),
             expires_at: UnixTime(1),
+            iss_required: true,
         };
         assert!(!format!("{start:?}").contains("CANARY"));
     }

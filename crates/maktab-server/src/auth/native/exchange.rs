@@ -150,6 +150,7 @@ impl NativeAuthority {
             tx,
             authorization_url: format!("{}?{query}", metadata.authorization_endpoint),
             expires_at,
+            iss_required: metadata.authorization_response_iss_parameter_supported,
         })
     }
 

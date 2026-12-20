@@ -149,6 +149,15 @@ pub trait NativeStore: Send + Sync {
         interval_secs: u64,
         next_poll: UnixTime,
     ) -> Result<(), StoreError>;
+    /// `auth_claim_device_poll`: atomically take the next poll slot (live device-code
+    /// transaction of this key whose `next_poll <= now`), holding it for one interval.
+    /// `false` means another poll owns the slot or it is not due yet.
+    fn claim_device_poll(
+        &self,
+        id: Uuid,
+        jkt: &Thumbprint,
+        now: UnixTime,
+    ) -> Result<bool, StoreError>;
 
     fn insert_device(&self, record: DeviceRecord) -> Result<(), StoreError>;
     fn find_device(
@@ -200,6 +209,13 @@ pub trait NativeStore: Send + Sync {
         device: DeviceId,
         now: UnixTime,
     ) -> Result<Option<RevokedDevice>, StoreError>;
+    /// `auth_revoke_families_for_sid`: upstream back-channel logout for one upstream
+    /// session. Returns the newly revoked family ids.
+    fn revoke_families_for_sid(
+        &self,
+        sid_mac: &Mac32,
+        now: UnixTime,
+    ) -> Result<Vec<Uuid>, StoreError>;
 }
 
 /// Region-wide atomic `(jkt, jti)` reservation. Must fail closed: an unreachable or
@@ -349,6 +365,32 @@ impl NativeStore for InMemoryNativeStore {
             }
         }
         Ok(())
+    }
+
+    fn claim_device_poll(
+        &self,
+        id: Uuid,
+        jkt: &Thumbprint,
+        now: UnixTime,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.lock()?;
+        let Some(record) = state.native_tx.get_mut(&id) else {
+            return Ok(false);
+        };
+        if record.jkt != *jkt || record.used_at.is_some() || now >= record.expires_at {
+            return Ok(false);
+        }
+        match &mut record.flow {
+            NativeFlow::DeviceCode {
+                interval_secs,
+                next_poll,
+                ..
+            } if *next_poll <= now => {
+                *next_poll = now.plus(*interval_secs);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     fn insert_device(&self, record: DeviceRecord) -> Result<(), StoreError> {
@@ -527,6 +569,7 @@ impl NativeStore for InMemoryNativeStore {
             if transaction.tenant_id == tenant
                 && transaction.jkt == record.jkt
                 && transaction.used_at.is_none()
+                && now < transaction.expires_at
             {
                 transaction.used_at = Some(now);
                 pending_transactions += 1;
@@ -537,6 +580,22 @@ impl NativeStore for InMemoryNativeStore {
             families,
             pending_transactions,
         }))
+    }
+
+    fn revoke_families_for_sid(
+        &self,
+        sid_mac: &Mac32,
+        now: UnixTime,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let mut state = self.lock()?;
+        let mut revoked = Vec::new();
+        for family in state.families.values_mut() {
+            if family.sid_mac == *sid_mac && family.revoked_at.is_none() {
+                family.revoked_at = Some(now);
+                revoked.push(family.id);
+            }
+        }
+        Ok(revoked)
     }
 }
 

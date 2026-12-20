@@ -179,8 +179,9 @@ GRANT SELECT, INSERT ON devices TO maktab_app;
 GRANT SELECT, INSERT, UPDATE ON native_tx TO maktab_app;
 GRANT SELECT, INSERT ON grant_families TO maktab_app;
 GRANT SELECT, INSERT ON refreshes TO maktab_app;
-GRANT SELECT, UPDATE ON devices, native_tx, grant_families TO maktab_preauth;
-GRANT SELECT, INSERT, UPDATE ON refreshes TO maktab_preauth;
+GRANT SELECT, UPDATE ON devices TO maktab_preauth;
+GRANT SELECT, UPDATE, DELETE ON native_tx, grant_families TO maktab_preauth;
+GRANT SELECT, INSERT, UPDATE, DELETE ON refreshes TO maktab_preauth;
 GRANT SELECT, INSERT, DELETE ON dpop_replay TO maktab_preauth;
 
 -- Restricted functions.
@@ -252,23 +253,36 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-    v_refresh public.refreshes%ROWTYPE;
-    v_family  public.grant_families%ROWTYPE;
-    v_device  public.devices%ROWTYPE;
+    v_family_id uuid;
+    v_refresh   public.refreshes%ROWTYPE;
+    v_family    public.grant_families%ROWTYPE;
+    v_device    public.devices%ROWTYPE;
 BEGIN
-    SELECT * INTO v_refresh FROM public.refreshes
-     WHERE handle_mac = p_handle_mac FOR UPDATE;
+    -- Unlocked lookup only to find the device. Locks are then taken in the same order
+    -- as auth_revoke_device (device, then family, then refresh), so the two never
+    -- deadlock.
+    SELECT r.family_id INTO v_family_id FROM public.refreshes r
+     WHERE r.handle_mac = p_handle_mac;
+    IF NOT FOUND THEN
+        RETURN 'invalid';
+    END IF;
+    SELECT d.* INTO v_device
+      FROM public.devices d
+      JOIN public.grant_families f
+        ON f.tenant_id = d.tenant_id AND f.device_id = d.device_id
+     WHERE f.id = v_family_id
+       FOR SHARE OF d;
     IF NOT FOUND THEN
         RETURN 'invalid';
     END IF;
     SELECT * INTO v_family FROM public.grant_families
-     WHERE id = v_refresh.family_id FOR UPDATE;
+     WHERE id = v_family_id FOR UPDATE;
+    SELECT * INTO v_refresh FROM public.refreshes
+     WHERE handle_mac = p_handle_mac FOR UPDATE;
     IF NOT FOUND OR v_family.jkt <> p_jkt THEN
         RETURN 'invalid';
     END IF;
-    SELECT * INTO v_device FROM public.devices
-     WHERE tenant_id = v_family.tenant_id AND device_id = v_family.device_id FOR SHARE;
-    IF NOT FOUND OR v_device.status <> 'active' OR v_device.jkt <> p_jkt
+    IF v_device.status <> 'active' OR v_device.jkt <> p_jkt
        OR v_family.revoked_at IS NOT NULL OR v_family.absolute_until <= now() THEN
         RETURN 'invalid';
     END IF;
@@ -288,6 +302,8 @@ END;
 $$;
 
 -- Remote removal: device, every family and pending transactions for its key, together.
+-- Callers must be bound to the same tenant (`maktab.tenant_id`); lock order is device,
+-- then transactions, then families (see auth_rotate_refresh).
 CREATE FUNCTION auth_revoke_device(p_tenant uuid, p_device uuid)
 RETURNS SETOF uuid
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
@@ -296,6 +312,10 @@ AS $$
 DECLARE
     v_jkt bytea;
 BEGIN
+    IF p_tenant IS DISTINCT FROM
+       nullif(current_setting('maktab.tenant_id', true), '')::uuid THEN
+        RETURN;
+    END IF;
     UPDATE public.devices
        SET status = 'revoked', revoked_at = coalesce(revoked_at, now())
      WHERE tenant_id = p_tenant AND device_id = p_device
@@ -303,19 +323,71 @@ BEGIN
     IF NOT FOUND THEN
         RETURN;
     END IF;
+    -- Expired transactions are already dead; marking them used would break
+    -- native_tx_used_once.
     UPDATE public.native_tx
        SET used_at = now()
-     WHERE tenant_id = p_tenant AND jkt = v_jkt AND used_at IS NULL;
+     WHERE tenant_id = p_tenant AND jkt = v_jkt AND used_at IS NULL
+       AND expires_at > now();
     RETURN QUERY
-        UPDATE public.grant_families
-           SET revoked_at = coalesce(revoked_at, now())
-         WHERE tenant_id = p_tenant AND device_id = p_device
-        RETURNING id;
+        WITH revoked AS (
+            UPDATE public.grant_families
+               SET revoked_at = coalesce(revoked_at, now())
+             WHERE tenant_id = p_tenant AND device_id = p_device
+            RETURNING id
+        )
+        SELECT revoked.id FROM revoked;
 END;
 $$;
 
--- Retention: expired transactions and replay rows; spent refresh rows only once their
--- family has expired or been revoked for longer than the family maximum.
+-- Upstream back-channel logout for (issuer, sid): every live native family of that
+-- upstream session. Families only, so no lock-order interaction with removal.
+CREATE FUNCTION auth_revoke_families_for_sid(p_sid_mac bytea)
+RETURNS SETOF uuid
+LANGUAGE sql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+    UPDATE public.grant_families
+       SET revoked_at = now()
+     WHERE sid_mac = p_sid_mac AND revoked_at IS NULL
+    RETURNING id;
+$$;
+
+-- Device-code pacing: claim the poll slot before contacting the issuer. Only one
+-- replica wins a slot; the slot is held for one interval until auth_set_device_poll.
+CREATE FUNCTION auth_claim_device_poll(p_id uuid, p_jkt bytea)
+RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    v_claimed integer;
+BEGIN
+    UPDATE public.native_tx
+       SET next_poll = now() + make_interval(secs => poll_interval)
+     WHERE id = p_id
+       AND jkt = p_jkt
+       AND device_code_box IS NOT NULL
+       AND used_at IS NULL
+       AND expires_at > now()
+       AND next_poll <= now();
+    GET DIAGNOSTICS v_claimed = ROW_COUNT;
+    RETURN v_claimed = 1;
+END;
+$$;
+
+CREATE FUNCTION auth_set_device_poll(p_id uuid, p_interval integer, p_next timestamptz)
+RETURNS void
+LANGUAGE sql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+    UPDATE public.native_tx
+       SET poll_interval = p_interval, next_poll = p_next
+     WHERE id = p_id AND device_code_box IS NOT NULL AND used_at IS NULL;
+$$;
+
+-- Retention: expired transactions and replay rows; families (and, by cascade, their
+-- refresh digests) once expired or revoked for longer than the family maximum.
 CREATE FUNCTION auth_purge_native_expired()
 RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER
@@ -323,7 +395,9 @@ SET search_path = pg_catalog, public
 AS $$
     DELETE FROM public.native_tx WHERE expires_at < now() - interval '1 hour';
     DELETE FROM public.dpop_replay WHERE expires_at < now();
-    DELETE FROM public.grant_families WHERE absolute_until < now() - interval '1 day';
+    DELETE FROM public.grant_families
+     WHERE absolute_until < now() - interval '1 day'
+        OR revoked_at < now() - interval '90 days';
 $$;
 
 ALTER FUNCTION auth_find_native_tx(uuid) OWNER TO maktab_preauth;
@@ -332,6 +406,9 @@ ALTER FUNCTION auth_reserve_dpop_jti(bytea, bytea) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_find_refresh(bytea) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_rotate_refresh(bytea, bytea, bytea) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_revoke_device(uuid, uuid) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_revoke_families_for_sid(bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_claim_device_poll(uuid, bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_set_device_poll(uuid, integer, timestamptz) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_purge_native_expired() OWNER TO maktab_preauth;
 
 REVOKE ALL ON FUNCTION
@@ -341,6 +418,9 @@ REVOKE ALL ON FUNCTION
     auth_find_refresh(bytea),
     auth_rotate_refresh(bytea, bytea, bytea),
     auth_revoke_device(uuid, uuid),
+    auth_revoke_families_for_sid(bytea),
+    auth_claim_device_poll(uuid, bytea),
+    auth_set_device_poll(uuid, integer, timestamptz),
     auth_purge_native_expired()
 FROM PUBLIC;
 
@@ -350,7 +430,10 @@ GRANT EXECUTE ON FUNCTION
     auth_reserve_dpop_jti(bytea, bytea),
     auth_find_refresh(bytea),
     auth_rotate_refresh(bytea, bytea, bytea),
-    auth_revoke_device(uuid, uuid)
+    auth_revoke_device(uuid, uuid),
+    auth_revoke_families_for_sid(bytea),
+    auth_claim_device_poll(uuid, bytea),
+    auth_set_device_poll(uuid, integer, timestamptz)
 TO maktab_app;
 
 COMMIT;
