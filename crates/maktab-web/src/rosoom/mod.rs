@@ -59,7 +59,7 @@ impl Default for RosoomEditorState {
             worker_restarted_notice: false,
             sent: SentEdits::default(),
             saved_rev: 0,
-            fit_pending: true,
+            fit_pending: false,
             text_discarded: false,
         }
     }
@@ -120,7 +120,8 @@ impl RosoomEditorState {
         edited || !self.sent.is_empty() || (self.can_edit() && self.label.is_unsaved())
     }
 
-    /// Show page `index`: nothing stays selected, and the page is fitted to the canvas.
+    /// Show page `index` from its top left corner at the same zoom. Nothing stays
+    /// selected.
     pub fn show_page(&mut self, index: u32) {
         if self.active_page == index {
             return;
@@ -128,7 +129,8 @@ impl RosoomEditorState {
         self.select(None);
         self.connect_from = None;
         self.active_page = index;
-        self.fit_pending = true;
+        self.transform.pan_x = 0.0;
+        self.transform.pan_y = 0.0;
     }
 
     pub fn on_summary(&mut self, mut summary: DiagramSummary) {
@@ -138,7 +140,8 @@ impl RosoomEditorState {
         show_sent(&mut summary, &self.sent);
         if summary.pages.iter().all(|p| p.index != self.active_page) {
             self.active_page = summary.pages.first().map_or(0, |p| p.index);
-            self.fit_pending = true;
+            self.transform.pan_x = 0.0;
+            self.transform.pan_y = 0.0;
         }
         // Keep stable selection if its ID still exists; orphan deleted targets without retargeting.
         if let Some(target) = self.selected {
