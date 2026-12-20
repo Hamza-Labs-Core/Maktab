@@ -11,21 +11,24 @@
 //! and an export returns the original bytes until something changed. A writer error is
 //! reported as it is. A document is never flattened to get past it.
 //!
-//! Plain text keeps the deterministic single-block adapter, which is also what a new
-//! blank document uses until the shell edits DOCX through its native input surface.
+//! Plain text keeps the deterministic single-block adapter. A blank DOCX is a real
+//! engine session from its first keystroke.
 
 use crate::adapter::TestAdapter;
 use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
-use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::frame::{
+    Caret, Command, DocEdit, Meta, Op, Point, TextEdit, Viewport, Window,
+};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
 };
+use maktab_protocol::web::text::MAX_WINDOW_TEXT_BYTES;
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use nosos_core::edit::{DocPos, DocRange, EditSession, MAX_INSERT_BYTES};
+use nosos_core::edit::{DocPos, DocRange, EditSession, RunFormatPatch, MAX_INSERT_BYTES};
 use nosos_core::{Block, BodyLine, Document, Page, Paragraph};
 use std::cell::{Ref, RefCell};
 use std::sync::atomic::AtomicBool;
@@ -243,6 +246,189 @@ impl Open {
         self.session.document()
     }
 
+    /// Text of body paragraph `block`. A table or a page break is not one.
+    fn paragraph(&self, block: usize) -> Result<String, WebErrorCode> {
+        match self.doc().blocks.get(block) {
+            Some(Block::Paragraph(paragraph)) => Ok(paragraph_text(paragraph)),
+            Some(_) => Err(WebErrorCode::Unsupported),
+            None => Err(WebErrorCode::Conflict),
+        }
+    }
+
+    /// Replace a byte range of one body paragraph. Everything is validated first: a
+    /// refused edit leaves the document untouched.
+    fn replace(&mut self, edit: &TextEdit) -> Result<Patch, WebErrorCode> {
+        let block = edit.block as usize;
+        let text = self.paragraph(block)?;
+        let (start, end) = (edit.start as usize, edit.end as usize);
+        if start > end || !is_stop(&text, start) || !is_stop(&text, end) {
+            return Err(WebErrorCode::Conflict);
+        }
+        if edit.text.len() > MAX_INSERT_BYTES {
+            return Err(WebErrorCode::Limit);
+        }
+        if edit.text.chars().any(forbidden) {
+            return Err(WebErrorCode::Conflict);
+        }
+        let before = self.session.block_count();
+        // Each operation is one undo step: typing never merges across operations.
+        self.session.break_typing_coalesce();
+        let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
+        let caret = self
+            .session
+            .replace_selection(range, &edit.text, None)
+            .map_err(error_code)?;
+        self.session.break_typing_coalesce();
+
+        let doc = self.doc();
+        let added = doc.blocks.len().saturating_sub(before);
+        let mut clipped = false;
+        let upserts: Vec<Node> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .skip(block)
+            .take((added + 1).min(MAX_PATCH_NODES))
+            .filter_map(|(index, block)| match block {
+                Block::Paragraph(paragraph) => Some(paragraph_node(
+                    index as u64,
+                    Role::Paragraph,
+                    &[&**paragraph],
+                    &mut clipped,
+                )),
+                _ => None,
+            })
+            .collect();
+        // New paragraphs move every later block: the shell describes them again.
+        let status = if clipped || added > 0 {
+            PatchStatus::Partial
+        } else {
+            PatchStatus::Complete
+        };
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: fingerprint(self.format, doc),
+            upserts,
+            removed: Vec::new(),
+            focus: Some(caret.block as u64),
+            status,
+        })
+    }
+
+    /// Split, join, format, undo or redo. Each one is a single undo step.
+    fn restructure(&mut self, edit: DocEdit) -> Result<Patch, WebErrorCode> {
+        let before = self.session.block_count();
+        let stop = |text: &str, at: u32| is_stop(text, at as usize);
+        self.session.break_typing_coalesce();
+        // First changed block, how many blocks to describe again, and the focus.
+        let (from, count, focus) = match edit {
+            DocEdit::Split { block, offset } => {
+                let text = self.paragraph(block as usize)?;
+                if !stop(&text, offset) {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let caret = self
+                    .session
+                    .split_paragraph(DocPos::new(block as usize, offset as usize))
+                    .map_err(error_code)?;
+                (block as usize, 2, Some(caret.block))
+            }
+            DocEdit::MergePrevious { block } => {
+                let block = block as usize;
+                if block == 0 {
+                    return Err(WebErrorCode::Conflict);
+                }
+                self.paragraph(block)?;
+                let caret = self
+                    .session
+                    .merge_with_previous(block)
+                    .map_err(error_code)?;
+                (caret.block, 1, Some(caret.block))
+            }
+            DocEdit::Format {
+                block,
+                start,
+                end,
+                patch,
+            } => {
+                let text = self.paragraph(block as usize)?;
+                if start > end || !stop(&text, start) || !stop(&text, end) || patch.is_empty() {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let block = block as usize;
+                let range = DocRange::new(
+                    DocPos::new(block, start as usize),
+                    DocPos::new(block, end as usize),
+                );
+                let patch = RunFormatPatch {
+                    bold: patch.bold,
+                    italic: patch.italic,
+                    underline: patch.underline,
+                    ..RunFormatPatch::default()
+                };
+                self.session
+                    .apply_run_format(range, &patch)
+                    .map_err(error_code)?;
+                (block, 1, Some(block))
+            }
+            DocEdit::Undo => {
+                if !self.session.undo() {
+                    // Nothing to take back. The operation is refused, not recorded.
+                    return Err(WebErrorCode::Conflict);
+                }
+                (0, 0, None)
+            }
+            DocEdit::Redo => {
+                if !self.session.redo() {
+                    return Err(WebErrorCode::Conflict);
+                }
+                (0, 0, None)
+            }
+        };
+        self.session.break_typing_coalesce();
+
+        let doc = self.doc();
+        let after = doc.blocks.len();
+        let mut clipped = false;
+        let upserts: Vec<Node> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .skip(from)
+            .take(count)
+            .filter_map(|(index, block)| match block {
+                Block::Paragraph(paragraph) => Some(paragraph_node(
+                    index as u64,
+                    Role::Paragraph,
+                    &[&**paragraph],
+                    &mut clipped,
+                )),
+                _ => None,
+            })
+            .collect();
+        // Blocks past the new end no longer exist. Everything between moved, so the
+        // shell describes the document again.
+        let removed: Vec<u64> = (after..before)
+            .take(MAX_PATCH_NODES)
+            .map(|index| index as u64)
+            .collect();
+        let moved = after != before || matches!(edit, DocEdit::Undo | DocEdit::Redo);
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: fingerprint(self.format, doc),
+            upserts,
+            removed,
+            focus: focus.map(|block| block as u64),
+            status: if clipped || moved {
+                PatchStatus::Partial
+            } else {
+                PatchStatus::Complete
+            },
+        })
+    }
+
     fn meta(&self) -> Meta {
         Meta {
             format: self.format,
@@ -350,8 +536,7 @@ impl NososAdapter {
     }
 
     /// Take back the last applied edit. Every applied operation is its own step.
-    /// The shell does not send this yet: it has no wire command until DOCX editing
-    /// reaches the browser.
+    /// The shell sends `DocEdit::Undo`, which is journaled like any other operation.
     pub fn undo(&mut self) -> bool {
         self.rich.as_mut().is_some_and(|open| open.session.undo())
     }
@@ -421,78 +606,141 @@ impl EngineSession for NososAdapter {
         self.plain.create(rtl)
     }
 
+    fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        self.close();
+        // Only DOCX is written back, so only DOCX starts blank.
+        if format != LocalFormat::Docx {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let session = EditSession::new_blank(rtl);
+        let editable = session.ensure_editable().is_ok()
+            && nosos_core::write::write_docx(session.document()).is_ok();
+        let open = Open {
+            format,
+            session,
+            original: Vec::new(),
+            editable,
+            layout: RefCell::new(None),
+        };
+        let meta = open.meta();
+        tracing::info!(
+            name: "nosos.open",
+            engine = "nosos",
+            op_kind = "new",
+            direction = direction(meta.rtl),
+            outcome = "ok",
+            "blank document created"
+        );
+        self.rich = Some(open);
+        Ok(meta)
+    }
+
     fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
         let Some(open) = self.rich.as_mut() else {
             return self.plain.apply(op, fonts);
         };
-        let Command::Text(edit) = &op.command else {
+        if !matches!(op.command, Command::Text(_) | Command::Doc(_)) {
             return Err(WebErrorCode::Unsupported);
-        };
+        }
         if !open.editable {
             // Reading mode takes no edits.
             return Err(WebErrorCode::Unsupported);
         }
-        let block = edit.block as usize;
-        // Validate everything first. A refused edit leaves the document untouched.
-        let text = match open.doc().blocks.get(block) {
-            Some(Block::Paragraph(paragraph)) => paragraph_text(paragraph),
-            // A table or a page break is not a body paragraph.
-            Some(_) => return Err(WebErrorCode::Unsupported),
-            None => return Err(WebErrorCode::Conflict),
-        };
-        let (start, end) = (edit.start as usize, edit.end as usize);
-        if start > end || !is_stop(&text, start) || !is_stop(&text, end) {
-            return Err(WebErrorCode::Conflict);
+        match &op.command {
+            Command::Text(edit) => open.replace(edit),
+            Command::Doc(edit) => open.restructure(*edit),
+            _ => Err(WebErrorCode::Unsupported),
         }
-        if edit.text.len() > MAX_INSERT_BYTES {
+    }
+
+    fn locate(&self, point: TextPoint, fonts: &FontStore) -> Result<Caret, WebErrorCode> {
+        let open = self.rich.as_ref().ok_or(WebErrorCode::Unsupported)?;
+        if !open.editable {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let block = point.block as usize;
+        let text = open.paragraph(block)?;
+        if text.len() > MAX_WINDOW_TEXT_BYTES {
+            // Too long to edit in place. It is still read and painted.
             return Err(WebErrorCode::Limit);
         }
-        if edit.text.chars().any(forbidden) {
-            return Err(WebErrorCode::Conflict);
-        }
-        let before = open.session.block_count();
-        // Each operation is one undo step: typing never merges across operations.
-        open.session.break_typing_coalesce();
-        let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
-        let caret = open
-            .session
-            .replace_selection(range, &edit.text, None)
-            .map_err(error_code)?;
-        open.session.break_typing_coalesce();
-
-        let doc = open.doc();
-        let added = doc.blocks.len().saturating_sub(before);
-        let mut clipped = false;
-        let upserts: Vec<Node> = doc
-            .blocks
-            .iter()
-            .enumerate()
-            .skip(block)
-            .take((added + 1).min(MAX_PATCH_NODES))
-            .filter_map(|(index, block)| match block {
-                Block::Paragraph(paragraph) => Some(paragraph_node(
-                    index as u64,
-                    Role::Paragraph,
-                    &[&**paragraph],
-                    &mut clipped,
-                )),
-                _ => None,
-            })
-            .collect();
-        // New paragraphs move every later block: the shell describes them again.
-        let status = if clipped || added > 0 {
-            PatchStatus::Partial
-        } else {
-            PatchStatus::Complete
+        let byte =
+            nosos_text::clamp_grapheme_boundary(&text, (point.byte as usize).min(text.len()));
+        let rtl = match open.doc().blocks.get(block) {
+            Some(Block::Paragraph(paragraph)) => paragraph_rtl(paragraph, &text),
+            _ => false,
         };
-        Ok(Patch {
-            rev: 0,
-            view: 0,
-            fingerprint: fingerprint(open.format, doc),
-            upserts,
-            removed: Vec::new(),
-            focus: Some(caret.block as u64),
-            status,
+        let laid = open.laid(fonts, self.clock)?;
+        // Pages are stacked from the top, in document pixels at scale one.
+        let mut tops = Vec::with_capacity(laid.pages.len());
+        let mut top = 0i64;
+        for page in &laid.pages {
+            tops.push(top);
+            top += (page.height * PX_PER_PT).ceil() as i64 + PAGE_GAP;
+        }
+        let px = |value: f32| (value * PX_PER_PT).round() as i64;
+        let wanted = match point.affinity {
+            Affinity::Upstream => nosos_text::Affinity::Upstream,
+            Affinity::Downstream => nosos_text::Affinity::Downstream,
+        };
+        let mut bounds: Option<[i64; 4]> = None;
+        let mut caret: Option<[i64; 4]> = None;
+        for source in laid
+            .lines
+            .iter()
+            .filter(|source| source.block == block && source.cell.is_none())
+        {
+            let (Some(page), Some(top)) = (laid.pages.get(source.page), tops.get(source.page))
+            else {
+                continue;
+            };
+            let Some(line) = page.lines.get(source.line) else {
+                continue;
+            };
+            let b = line.bounds;
+            let rect = [px(b.x), top + px(b.y), px(b.w).max(1), px(b.h).max(1)];
+            bounds = Some(match bounds {
+                None => rect,
+                Some(old) => {
+                    let left = old[0].min(rect[0]);
+                    let upper = old[1].min(rect[1]);
+                    let right = (old[0] + old[2]).max(rect[0] + rect[2]);
+                    let lower = (old[1] + old[3]).max(rect[1] + rect[3]);
+                    [left, upper, right - left, lower - upper]
+                }
+            });
+            // The line that holds the byte. At a line break the later line wins.
+            let range = &line.line.range;
+            if byte < range.start || byte > range.end {
+                continue;
+            }
+            let stop = line
+                .line
+                .carets
+                .iter()
+                .find(|c| c.byte == byte && c.affinity == wanted)
+                .or_else(|| line.line.carets.iter().find(|c| c.byte == byte));
+            let x = match stop {
+                Some(stop) => stop.x,
+                // An empty line: the caret rests at its start edge.
+                None if rtl => b.w,
+                None => 0.0,
+            };
+            caret = Some([px(b.x + x), top + px(b.y), 1, px(b.h).max(1)]);
+        }
+        let bounds = bounds.ok_or(WebErrorCode::Conflict)?;
+        let caret = caret.unwrap_or([bounds[0], bounds[1], 1, bounds[3]]);
+        let narrow = |rect: [i64; 4]| rect.map(|v| v.clamp(0, i64::from(i32::MAX)) as i32);
+        Ok(Caret {
+            point: TextPoint {
+                block: point.block,
+                byte: byte.min(u32::MAX as usize) as u32,
+                affinity: point.affinity,
+            },
+            rtl,
+            text,
+            bounds: narrow(bounds),
+            caret: narrow(caret),
         })
     }
 
@@ -678,7 +926,7 @@ impl EngineSession for NososAdapter {
         let result = if format != open.format {
             // Another format would be a conversion, which is never a silent save.
             Err(WebErrorCode::UnsafeExport)
-        } else if !open.session.is_dirty() {
+        } else if !open.session.is_dirty() && !open.original.is_empty() {
             Ok(open.original.clone())
         } else if format != LocalFormat::Docx {
             Err(WebErrorCode::UnsafeExport)

@@ -108,7 +108,7 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
           npx playwright install --with-deps chromium firefox webkit
-          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts
+          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts
 
   # The Nosos engine behind the worker session, natively, with the real Base pack
   # fonts. The workspace jobs build without the engine feature, so it is linted and

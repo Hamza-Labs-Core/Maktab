@@ -177,7 +177,7 @@ async function presented(page: Page, attrs: Record<string, string> = {}) {
 
 async function openFile(page: Page, name: string, mimeType: string, buffer: Buffer) {
   await page.locator("#fileInput").setInputFiles({ name, mimeType, buffer });
-  await page.locator("#editorSurface").waitFor();
+  await page.locator("#editorView.active").waitFor();
 }
 
 async function closeDocument(page: Page) {
@@ -249,7 +249,7 @@ function setValue(page: Page, value: string) {
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
-  test(name + " shows a DOCX as pages and text nodes and leaves it read-only", async t => {
+  test(name + " shows a DOCX as pages and text nodes and offers it for editing in place", async t => {
     const origin = await serve(t);
     const browser = await engine.launch();
     t.after(() => browser.close());
@@ -276,7 +276,9 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(image.paper > 1000, "paper pixels " + image.paper);
     assert.ok(image.ink > 20, "ink pixels " + image.ink);
 
-    // Editing a DOCX in the shell comes later, so the surface refuses input.
+    // The engine edits this document in place, so the plain text surface steps aside.
+    await page.locator('#enginePanel[data-engine-rich="true"]').waitFor();
+    assert.equal(await page.locator("#editorSurface").isVisible(), false);
     assert.equal(await page.locator("#editorSurface").evaluate((el: HTMLTextAreaElement) => el.readOnly), true);
 
     // Nothing from the document reaches the console.

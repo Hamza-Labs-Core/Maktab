@@ -7,9 +7,11 @@
 
 mod support;
 
-use maktab_protocol::web::frame::{Command, Op, Point, TextEdit, Viewport, Window};
+use maktab_protocol::web::frame::{
+    Caret, Command, DocEdit, FormatPatch, Op, Point, TextEdit, Viewport, Window,
+};
 use maktab_protocol::web::pack::{FaceFamily, PackId};
-use maktab_protocol::web::patch::{PatchStatus, Role};
+use maktab_protocol::web::patch::{Affinity, PatchStatus, Role, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::EngineSession;
 use maktab_wasm::fonts::FontStore;
@@ -754,4 +756,374 @@ fn a_picture_the_renderer_leaves_out_makes_the_frame_partial() {
     // A whole document paints whole.
     let (mut whole, fonts) = opened(&two_pages());
     assert!(!whole.paint(view(0, 1), &limits, &fonts).unwrap().partial);
+}
+
+fn doc(id: u8, edit: DocEdit) -> Op {
+    Op {
+        id: [id; 16],
+        command: Command::Doc(edit),
+    }
+}
+
+fn caret_at(adapter: &NososAdapter, fonts: &FontStore, block: u32, byte: u32) -> Caret {
+    adapter
+        .locate(
+            TextPoint {
+                block,
+                byte,
+                affinity: Affinity::Downstream,
+            },
+            fonts,
+        )
+        .unwrap()
+}
+
+const BOLD: FormatPatch = FormatPatch {
+    bold: Some(true),
+    italic: None,
+    underline: None,
+};
+
+#[test]
+fn paragraphs_split_join_and_format_as_one_undo_step_each() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let before = adapter.fingerprint().unwrap();
+    let english = adapter.paragraph_text(1).unwrap();
+
+    // Enter in the middle: the rest becomes the next paragraph.
+    let patch = adapter
+        .apply(
+            &doc(
+                1,
+                DocEdit::Split {
+                    block: 1,
+                    offset: 6,
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(adapter.block_count(), 73);
+    assert_eq!(patch.status, PatchStatus::Partial);
+    assert_eq!(patch.focus, Some(2));
+    assert_eq!(adapter.paragraph_text(1).unwrap(), "Second");
+    assert_eq!(adapter.paragraph_text(2).unwrap(), " paragraph in English.");
+    assert_eq!(adapter.paragraph_text(3).unwrap(), "Line 0");
+
+    // Backspace at its start joins it back.
+    let patch = adapter
+        .apply(&doc(2, DocEdit::MergePrevious { block: 2 }), &fonts)
+        .unwrap();
+    assert_eq!(adapter.block_count(), 72);
+    assert_eq!(patch.status, PatchStatus::Partial);
+    assert_eq!(patch.focus, Some(1));
+    assert_eq!(patch.removed, [72]);
+    assert_eq!(adapter.paragraph_text(1).unwrap(), english);
+
+    // Bold changes the document and not its text or its paragraph count.
+    let joined = adapter.fingerprint().unwrap();
+    let patch = adapter
+        .apply(
+            &doc(
+                3,
+                DocEdit::Format {
+                    block: 1,
+                    start: 0,
+                    end: 6,
+                    patch: BOLD,
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(patch.status, PatchStatus::Complete);
+    assert_eq!(patch.upserts.len(), 1);
+    assert_eq!(patch.upserts[0].text, english);
+    assert_ne!(adapter.fingerprint().unwrap(), joined);
+    let bold = adapter.export(LocalFormat::Docx).unwrap();
+    let mut reopened = NososAdapter::new(clock);
+    assert!(reopened.open(LocalFormat::Docx, &bold).unwrap().editable);
+    assert_eq!(reopened.paragraph_text(1).unwrap(), english);
+
+    // Three steps back is the opened document, and a fourth is refused.
+    for id in 4..7 {
+        let patch = adapter.apply(&doc(id, DocEdit::Undo), &fonts).unwrap();
+        assert_eq!(patch.status, PatchStatus::Partial);
+    }
+    assert_eq!(adapter.fingerprint(), Some(before));
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), two_pages());
+    assert_eq!(
+        adapter.apply(&doc(7, DocEdit::Undo), &fonts).err(),
+        Some(WebErrorCode::Conflict)
+    );
+    adapter.apply(&doc(8, DocEdit::Redo), &fonts).unwrap();
+    assert_eq!(adapter.block_count(), 73);
+    adapter.apply(&doc(9, DocEdit::Undo), &fonts).unwrap();
+
+    // Inside a cluster, past the end, on no paragraph or with nothing before it:
+    // refused, and the document is as it was.
+    for edit in [
+        DocEdit::Split {
+            block: 0,
+            offset: 2,
+        },
+        DocEdit::Split {
+            block: 1,
+            offset: 999,
+        },
+        DocEdit::Split {
+            block: 500,
+            offset: 0,
+        },
+        DocEdit::MergePrevious { block: 0 },
+        DocEdit::MergePrevious { block: 500 },
+        DocEdit::Format {
+            block: 0,
+            start: 0,
+            end: 2,
+            patch: BOLD,
+        },
+        DocEdit::Format {
+            block: 1,
+            start: 4,
+            end: 2,
+            patch: BOLD,
+        },
+    ] {
+        assert!(adapter.apply(&doc(10, edit), &fonts).is_err(), "{edit:?}");
+        assert_eq!(adapter.fingerprint(), Some(before), "{edit:?}");
+        assert_eq!(adapter.block_count(), 72);
+    }
+}
+
+#[test]
+fn a_caret_comes_with_its_paragraph_and_sits_inside_it() {
+    let (adapter, fonts) = opened(&two_pages());
+    let start = caret_at(&adapter, &fonts, 0, 0);
+    assert!(start.rtl);
+    assert_eq!(start.text, MIXED);
+    assert_eq!(start.point.byte, 0);
+    let [left, top, width, height] = start.bounds;
+    assert!(left >= 0 && top >= 0 && width > 0 && height > 0);
+    assert!(left + width <= 816, "{:?}", start.bounds);
+    let inside = |caret: &Caret| {
+        let [x, y, w, h] = caret.caret;
+        assert_eq!(w, 1);
+        assert!(h > 0 && h <= caret.bounds[3]);
+        assert!(x >= caret.bounds[0] - 1 && x <= caret.bounds[0] + caret.bounds[2] + 1);
+        assert!(y >= caret.bounds[1] && y + h <= caret.bounds[1] + caret.bounds[3]);
+    };
+    inside(&start);
+
+    // A byte between a letter and its mark rests before the cluster. One past the
+    // end is the end.
+    assert_eq!(caret_at(&adapter, &fonts, 0, 2).point.byte, 0);
+    let end = caret_at(&adapter, &fonts, 0, u32::MAX);
+    assert_eq!(end.point.byte as usize, MIXED.len());
+    inside(&end);
+    assert_ne!(end.caret[0], start.caret[0]);
+
+    // The English paragraph is below it and runs left to right.
+    let english = caret_at(&adapter, &fonts, 1, 0);
+    assert!(!english.rtl);
+    assert_eq!(english.text, "Second paragraph in English.");
+    assert!(english.bounds[1] >= top + height);
+    let later = caret_at(&adapter, &fonts, 1, 6);
+    assert!(later.caret[0] > english.caret[0]);
+    inside(&later);
+
+    // A paragraph on the second page is below the first page.
+    let far = caret_at(&adapter, &fonts, 71, 0);
+    assert!(far.bounds[1] > 1056, "{:?}", far.bounds);
+    // Where the pointer finds a paragraph, the caret is placed in the same one.
+    let hit = adapter
+        .hit(
+            Point {
+                x: later.caret[0],
+                y: later.caret[1] + 2,
+            },
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!((hit.focus.block, hit.focus.byte), (1, 6));
+
+    // No paragraph there, and nothing in a document that is only read.
+    assert!(adapter
+        .locate(
+            TextPoint {
+                block: 500,
+                byte: 0,
+                affinity: Affinity::Downstream
+            },
+            &fonts
+        )
+        .is_err());
+    let mut plain = NososAdapter::new(clock);
+    plain.open(LocalFormat::PlainText, b"text").unwrap();
+    assert_eq!(
+        plain
+            .locate(
+                TextPoint {
+                    block: 0,
+                    byte: 0,
+                    affinity: Affinity::Downstream
+                },
+                &fonts
+            )
+            .err(),
+        Some(WebErrorCode::Unsupported)
+    );
+}
+
+#[test]
+fn a_new_document_is_a_docx_from_its_first_keystroke() {
+    let fonts = fonts();
+    let mut adapter = NososAdapter::new(clock);
+    let meta = adapter.create_as(LocalFormat::Docx, true).unwrap();
+    assert_eq!((meta.format, meta.blocks), (LocalFormat::Docx, 1));
+    assert!(meta.rtl && meta.editable);
+
+    // It can be saved before anything is typed, and typed in straight away.
+    let empty = adapter.export(LocalFormat::Docx).unwrap();
+    assert!(empty.starts_with(b"PK"));
+    let caret = caret_at(&adapter, &fonts, 0, 0);
+    assert!(caret.rtl && caret.text.is_empty());
+    assert!(caret.bounds[3] > 0 && caret.caret[3] > 0);
+
+    adapter.apply(&replace(1, 0, 0, 0, MIXED), &fonts).unwrap();
+    adapter
+        .apply(
+            &doc(
+                2,
+                DocEdit::Split {
+                    block: 0,
+                    offset: MIXED.len() as u32,
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    adapter.apply(&replace(3, 1, 0, 0, "Two"), &fonts).unwrap();
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    assert_ne!(saved, empty);
+
+    let mut reopened = NososAdapter::new(clock);
+    let meta = reopened.open(LocalFormat::Docx, &saved).unwrap();
+    assert!(meta.editable);
+    assert_eq!(meta.blocks, 2);
+    assert_eq!(reopened.paragraph_text(0).unwrap(), MIXED);
+    assert_eq!(reopened.paragraph_text(1).unwrap(), "Two");
+
+    // Undoing everything leaves an empty document that still saves as one.
+    for id in 4..7 {
+        adapter.apply(&doc(id, DocEdit::Undo), &fonts).unwrap();
+    }
+    assert_eq!(adapter.block_count(), 1);
+    assert!(adapter
+        .export(LocalFormat::Docx)
+        .unwrap()
+        .starts_with(b"PK"));
+
+    // Only DOCX is written back, so only DOCX starts blank.
+    for format in [LocalFormat::Odt, LocalFormat::PlainText, LocalFormat::Pdf] {
+        assert_eq!(
+            adapter.create_as(format, false).err(),
+            Some(WebErrorCode::Unsupported)
+        );
+    }
+}
+
+/// Caret stops of the mixed line: byte offset and x, in document pixels.
+const GOLDEN_CARETS: &[(u32, i32)] = &[];
+/// Dark pixels of the mixed line at pixel ratio 1 and 2.
+const GOLDEN_INK: (usize, usize) = (0, 0);
+
+/// Dark pixels inside `bounds` scaled by `scale`, and the first row that has one.
+fn ink(
+    adapter: &mut NososAdapter,
+    fonts: &FontStore,
+    bounds: [i32; 4],
+    scale: u32,
+) -> (usize, u32) {
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    let view = Viewport {
+        x: 0,
+        y: 0,
+        w: 816 * scale,
+        h: 200 * scale,
+        scale: scale * Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    };
+    let surface = adapter.paint(view, &limits, fonts).unwrap();
+    assert!(!surface.partial);
+    let pixels = surface.data.as_chunks::<4>().0;
+    let scale = scale as i32;
+    let (mut count, mut first) = (0, u32::MAX);
+    for y in bounds[1] * scale..(bounds[1] + bounds[3]) * scale {
+        for x in bounds[0] * scale..(bounds[0] + bounds[2]) * scale {
+            let px = pixels[(y as u32 * surface.w + x as u32) as usize];
+            if px[0] < 96 && px[1] < 96 && px[2] < 96 {
+                count += 1;
+                first = first.min(y as u32);
+            }
+        }
+    }
+    (count, first)
+}
+
+#[test]
+fn the_mixed_line_matches_its_golden_clusters_at_both_pixel_ratios() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    // Every caret stop of the line: letters keep their marks, the emoji is one stop.
+    let stops = [0u32, 4, 8, 14, 18, 19, 20, 21, 22, 23, 25, 27, 28, 29, 33];
+    let carets: Vec<(u32, i32)> = stops
+        .iter()
+        .map(|byte| {
+            let caret = caret_at(&adapter, &fonts, 0, *byte);
+            assert_eq!(caret.point.byte, *byte, "not a stop");
+            (*byte, caret.caret[0])
+        })
+        .collect();
+    let x = |byte: u32| carets.iter().find(|stop| stop.0 == byte).unwrap().1;
+
+    // The Arabic word is shaped right to left, one stop per letter with its marks.
+    for pair in carets[..5].windows(2) {
+        assert!(pair[0].1 > pair[1].1, "{carets:?}");
+    }
+    // The Latin letters inside it run left to right.
+    assert!(x(19) < x(20) && x(20) < x(21), "{carets:?}");
+    // Where the two directions meet, the caret has two places, one per side.
+    let upstream = adapter
+        .locate(
+            TextPoint {
+                block: 0,
+                byte: 19,
+                affinity: Affinity::Upstream,
+            },
+            &fonts,
+        )
+        .unwrap();
+    assert_ne!(upstream.caret[0], x(19), "{carets:?}");
+    // Every stop is on the one line, so they share a baseline.
+    let line = caret_at(&adapter, &fonts, 0, 0);
+    for byte in stops {
+        let caret = caret_at(&adapter, &fonts, 0, byte);
+        assert_eq!(
+            (caret.caret[1], caret.caret[3]),
+            (line.caret[1], line.caret[3])
+        );
+        assert_eq!(caret.bounds, line.bounds);
+    }
+
+    // Twice the pixel ratio is the same line at twice the size: the ink starts on the
+    // same row, about four times as much of it, and carets do not move.
+    let (ink1, top1) = ink(&mut adapter, &fonts, line.bounds, 1);
+    let (ink2, top2) = ink(&mut adapter, &fonts, line.bounds, 2);
+    assert!(ink1 > 50, "{ink1}");
+    assert!(ink2 > ink1 * 3 && ink2 < ink1 * 5, "{ink1} {ink2}");
+    assert!(top2.abs_diff(top1 * 2) <= 3, "{top1} {top2}");
+    assert_eq!(caret_at(&adapter, &fonts, 0, 14).caret[0], x(14));
+
+    assert_eq!(carets, GOLDEN_CARETS, "caret stops");
+    assert_eq!((ink1, ink2), GOLDEN_INK, "ink");
 }

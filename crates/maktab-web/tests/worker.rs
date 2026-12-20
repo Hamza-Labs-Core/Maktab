@@ -1383,3 +1383,122 @@ fn a_full_cache_prunes_inactive_packs_once_then_stays_in_memory() {
         "the session keeps its fonts"
     );
 }
+
+#[test]
+fn a_long_insertion_is_cut_between_grapheme_clusters() {
+    // A letter with two marks is six bytes and one cluster. A family emoji is
+    // twenty-five bytes and one cluster.
+    let marked = "\u{645}\u{651}\u{64E}";
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+    assert_eq!((marked.len(), family.len()), (6, 25));
+    let text = format!("{marked}{marked}{family}{marked}ab");
+    for limit in [25, 26, 30, 31, 36, 37, 40, 44] {
+        let parts = split_text_edit(
+            TextEdit {
+                block: 2,
+                start: 4,
+                end: 9,
+                text: text.clone(),
+            },
+            limit,
+        );
+        assert!(parts.len() > 1, "limit {limit}");
+        let joined: String = parts.iter().map(|part| part.text.as_str()).collect();
+        assert_eq!(joined, text, "limit {limit}");
+        let (mut at, mut offset) = (4, 0);
+        for (index, part) in parts.iter().enumerate() {
+            assert_eq!(part.block, 2);
+            assert_eq!(part.start, at, "limit {limit}");
+            // Only the first part replaces the old range.
+            assert_eq!(part.end, if index == 0 { 9 } else { at });
+            assert!(!part.text.is_empty() && part.text.len() <= limit);
+            at += part.text.len() as u32;
+            offset += part.text.len();
+            // Every cut is a caret stop of the whole text.
+            assert!(
+                maktab_web::graphemes::is_boundary(&text, offset),
+                "limit {limit}: cut inside a cluster at {offset}"
+            );
+        }
+    }
+    // A single cluster larger than the limit is cut between characters, never
+    // inside one, so the edit still goes through.
+    let parts = split_text_edit(
+        TextEdit {
+            block: 0,
+            start: 0,
+            end: 0,
+            text: family.to_owned(),
+        },
+        8,
+    );
+    assert!(parts.len() > 1);
+    assert!(parts.iter().all(|part| part.text.len() <= 8));
+    let joined: String = parts.iter().map(|part| part.text.as_str()).collect();
+    assert_eq!(joined, family);
+}
+
+#[test]
+fn paragraph_edits_and_carets_are_refused_cleanly_by_an_engine_without_them() {
+    use maktab_protocol::web::frame::DocEdit;
+    use maktab_protocol::web::patch::{Affinity, TextPoint};
+
+    let mut rig = Rig::ready();
+    let before = rig.sup.fingerprint();
+    let point = TextPoint {
+        block: 0,
+        byte: 0,
+        affinity: Affinity::Downstream,
+    };
+    let actions = rig.sup.locate(point);
+    rig.run(actions);
+    assert_eq!(rig.carets, 0);
+    assert_eq!(rig.caret_failed, [WebErrorCode::Unsupported]);
+    assert!(matches!(
+        rig.posts.last(),
+        Some((Request::Locate(_), false))
+    ));
+
+    // A structural edit the engine does not have is refused and never journaled.
+    rig.edit(Command::Doc(DocEdit::Split {
+        block: 0,
+        offset: 0,
+    }));
+    rig.edit(Command::Doc(DocEdit::Undo));
+    assert_eq!(
+        rig.rejected,
+        [WebErrorCode::Unsupported, WebErrorCode::Unsupported]
+    );
+    assert_eq!(rig.sup.rev(), 0);
+    assert_eq!(rig.sup.fingerprint(), before);
+    assert!(rig.sup.journal().is_empty());
+    assert!(rig.sup.is_settled());
+
+    // Nothing is asked of a worker that is not ready.
+    let mut cold = Rig::new(WebEngine::Nosos);
+    assert!(cold.sup.locate(point).is_empty());
+}
+
+#[test]
+fn a_new_document_in_a_format_asks_the_engine_to_create_it() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.start(DocSource::New {
+        format: LocalFormat::Docx,
+        rtl: true,
+    });
+    rig.run(actions);
+    assert!(rig.posts.iter().any(|(request, attached)| matches!(
+        request,
+        Request::Create {
+            format: LocalFormat::Docx,
+            rtl: true
+        }
+    ) && !attached));
+    // The test engine writes no DOCX, so it says so and nothing is shown as ready.
+    assert!(matches!(
+        rig.statuses.last(),
+        Some(EngineStatus::Stopped(_))
+    ));
+    // The recovery copy of a document that has no original is still well formed.
+    assert!(rig.sup.recovery_copy().is_some());
+}

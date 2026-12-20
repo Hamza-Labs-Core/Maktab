@@ -1,0 +1,390 @@
+//! Editing a Nosos document in place.
+//!
+//! [`document`] decides, without I/O, what one paragraph's input surface shows and
+//! what the engine is asked. [`semantics`] says what the accessibility tree and the
+//! layout make of it. The rest binds both to the browser: a native textarea over the
+//! active paragraph, the toolbar, and the review of a draft that could not be applied.
+
+pub mod document;
+pub mod semantics;
+#[cfg(target_arch = "wasm32")]
+pub mod toolbar;
+
+#[cfg(target_arch = "wasm32")]
+pub use wired::{DraftReview, RichEditor, RichOverlay};
+
+#[cfg(target_arch = "wasm32")]
+mod wired {
+    use super::document::{Key, Notice, RichDocument, Step, Surface};
+    use super::semantics;
+    use crate::locale::{Locale, LocaleStrings};
+    use crate::supervisor::EngineStatus;
+    use crate::worker_host::{EngineEvent, EngineHost, EngineView, CANVAS_ID};
+    use leptos::ev;
+    use leptos::html::Textarea;
+    use leptos::prelude::*;
+    use maktab_protocol::web::frame::{FormatPatch, Point};
+    use maktab_protocol::web::WebErrorCode;
+
+    /// Binds one [`RichDocument`] to the engine host and the overlay element.
+    #[derive(Clone, Copy)]
+    pub struct RichEditor {
+        doc: StoredValue<RichDocument, LocalStorage>,
+        host: StoredValue<EngineHost, LocalStorage>,
+        area: NodeRef<Textarea>,
+        /// Focus is arriving with a pointer, which says where the caret goes.
+        by_pointer: StoredValue<bool>,
+        /// Paragraph the overlay element last showed.
+        shown: StoredValue<Option<u32>>,
+        pub surface: RwSignal<Option<Surface>>,
+        pub draft: RwSignal<Option<String>>,
+        pub composing: RwSignal<bool>,
+        pub busy: RwSignal<bool>,
+        /// Last thing to tell the user, with a counter so a repeat is told again.
+        pub notice: RwSignal<Option<(Notice, u32)>>,
+    }
+
+    impl RichEditor {
+        pub fn new(host: StoredValue<EngineHost, LocalStorage>) -> Self {
+            Self {
+                doc: StoredValue::new_local(RichDocument::new()),
+                host,
+                area: NodeRef::new(),
+                by_pointer: StoredValue::new(false),
+                shown: StoredValue::new(None),
+                surface: RwSignal::new(None),
+                draft: RwSignal::new(None),
+                composing: RwSignal::new(false),
+                busy: RwSignal::new(false),
+                notice: RwSignal::new(None),
+            }
+        }
+
+        fn selection(&self) -> (u32, u32) {
+            self.area.get_untracked().map_or((0, 0), |area| {
+                let start = area.selection_start().ok().flatten().unwrap_or(0);
+                let end = area.selection_end().ok().flatten().unwrap_or(start);
+                (start, end)
+            })
+        }
+
+        fn value(&self) -> String {
+            self.area
+                .get_untracked()
+                .map_or_else(String::new, |area| area.value())
+        }
+
+        /// Carry out one step. True when the event was consumed.
+        fn apply(&self, step: Step) -> bool {
+            use super::document::Intent;
+            let host = self.host.get_value();
+            let mut refused = false;
+            for intent in step.intents {
+                match intent {
+                    Intent::Locate(point) => host.locate(point),
+                    Intent::Edit(command) => refused |= !host.edit(command),
+                }
+            }
+            if step.render {
+                self.render();
+            }
+            if let Some(notice) = step.notice {
+                let count = self.notice.get_untracked().map_or(0, |(_, count)| count);
+                self.notice.set(Some((notice, count.wrapping_add(1))));
+            }
+            if refused {
+                // The edit never left the shell: the surface goes back to the engine's text.
+                let step = self.doc.write_value().rejected(WebErrorCode::Limit);
+                self.apply(step);
+            }
+            self.composing.set(self.doc.read_value().is_composing());
+            self.busy.set(self.doc.read_value().is_busy());
+            step.handled
+        }
+
+        /// Put the document state into the overlay. A composing surface is left alone.
+        fn render(&self) {
+            let (surface, draft, composing) = {
+                let doc = self.doc.read_value();
+                (
+                    doc.surface(),
+                    doc.draft().map(str::to_owned),
+                    doc.is_composing(),
+                )
+            };
+            if let (Some(area), Some(surface), false) =
+                (self.area.get_untracked(), surface.as_ref(), composing)
+            {
+                // The selection is the user's while the same text of the same
+                // paragraph stays under it. It moves only with the text.
+                let moved = self.shown.get_value() != Some(surface.block);
+                let changed = area.value() != surface.text;
+                if changed {
+                    area.set_value(&surface.text);
+                }
+                if moved || changed {
+                    let _ = area.set_selection_range(surface.select.0, surface.select.1);
+                }
+                self.shown.set_value(Some(surface.block));
+            }
+            if let Some(surface) = surface.as_ref() {
+                let host = self.host.get_value();
+                let height = document()
+                    .get_element_by_id(CANVAS_ID)
+                    .map_or(0, |canvas| canvas.client_height());
+                if let Some(top) = semantics::scroll_into_view(surface.caret, host.scroll(), height)
+                {
+                    host.scroll_to(top);
+                }
+            }
+            if self.draft.with_untracked(|old| *old != draft) {
+                self.draft.set(draft);
+            }
+            self.surface.set(surface);
+        }
+
+        /// Forget the document, when another one is opened or it is closed.
+        pub fn reset(&self) {
+            self.doc.write_value().reset();
+            self.shown.set_value(None);
+            if let Some(area) = self.area.get_untracked() {
+                area.set_value("");
+            }
+            self.surface.set(None);
+            self.draft.set(None);
+            self.composing.set(false);
+            self.busy.set(false);
+            self.notice.set(None);
+        }
+
+        /// Follow the engine: geometry is void while its worker restarts.
+        pub fn status(&self, view: EngineView) {
+            if !view.rich {
+                return;
+            }
+            let step = {
+                let mut doc = self.doc.write_value();
+                doc.set_blocks(view.blocks);
+                match view.status {
+                    EngineStatus::Ready => doc.resume(),
+                    _ => doc.suspend(),
+                }
+            };
+            self.apply(step);
+        }
+
+        /// One event of the engine about the document.
+        pub fn event(&self, event: &EngineEvent) {
+            let step = {
+                let mut doc = self.doc.write_value();
+                match event {
+                    EngineEvent::Selection(selection) => doc.place(selection.focus),
+                    EngineEvent::Caret(caret) => doc.located(caret.clone()),
+                    EngineEvent::CaretFailed(code) => doc.locate_failed(*code),
+                    EngineEvent::Advanced { idle } => doc.advanced(*idle),
+                    EngineEvent::Rejected(code) => doc.rejected(*code),
+                    EngineEvent::Exported(_) | EngineEvent::ExportFailed(_) => return,
+                }
+            };
+            self.apply(step);
+        }
+
+        /// A pointer went down on the page, in document pixels.
+        pub fn pointer(&self, x: i32, y: i32) {
+            self.by_pointer.set_value(true);
+            self.focus();
+            self.by_pointer.set_value(false);
+            self.host.get_value().hit(Point { x, y });
+        }
+
+        pub fn focus(&self) {
+            if let Some(area) = self.area.get_untracked() {
+                let _ = area.focus();
+            }
+        }
+
+        pub fn format(&self, patch: FormatPatch) {
+            let select = self.selection();
+            let step = self.doc.write_value().format(patch, select);
+            self.apply(step);
+            self.focus();
+        }
+
+        pub fn undo(&self) {
+            let step = self.doc.write_value().undo();
+            self.apply(step);
+            self.focus();
+        }
+
+        pub fn redo(&self) {
+            let step = self.doc.write_value().redo();
+            self.apply(step);
+            self.focus();
+        }
+
+        /// Insert the kept draft at the caret, after the user asked for it.
+        pub fn apply_draft(&self) {
+            let select = self.selection();
+            let step = self.doc.write_value().apply_draft(select);
+            self.apply(step);
+            self.focus();
+        }
+
+        pub fn discard_draft(&self) {
+            let step = self.doc.write_value().discard_draft();
+            self.apply(step);
+            self.focus();
+        }
+
+        fn on_focus(&self) {
+            if self.by_pointer.get_value() {
+                return;
+            }
+            // Reached by keyboard with no paragraph yet: start at the first one.
+            let step = self.doc.write_value().enter();
+            self.apply(step);
+        }
+
+        fn on_key(&self, ev: &ev::KeyboardEvent) {
+            if ev.is_composing() || ev.key_code() == 229 || ev.alt_key() {
+                return;
+            }
+            let command = ev.ctrl_key() || ev.meta_key();
+            let key = match (ev.key().to_lowercase().as_str(), command, ev.shift_key()) {
+                ("enter", false, _) => Key::Enter,
+                ("backspace", false, false) => Key::Backspace,
+                ("arrowup", false, false) => Key::Up,
+                ("arrowdown", false, false) => Key::Down,
+                ("b", true, false) => Key::Bold,
+                ("i", true, false) => Key::Italic,
+                ("u", true, false) => Key::Underline,
+                ("z", true, false) => Key::Undo,
+                ("z", true, true) | ("y", true, false) => Key::Redo,
+                _ => return,
+            };
+            let select = self.selection();
+            let step = self.doc.write_value().key(key, select);
+            if self.apply(step) {
+                ev.prevent_default();
+            }
+        }
+
+        fn on_input(&self) {
+            let (value, select) = (self.value(), self.selection());
+            let step = self.doc.write_value().input(&value, select);
+            self.apply(step);
+        }
+
+        fn on_composition_start(&self) {
+            self.doc.write_value().composition_start();
+            self.composing.set(true);
+        }
+
+        fn on_composition_end(&self) {
+            let (value, select) = (self.value(), self.selection());
+            let step = self.doc.write_value().composition_end(&value, select);
+            self.apply(step);
+        }
+
+        fn on_blur(&self) {
+            if !self.doc.read_value().is_composing() {
+                return;
+            }
+            let (value, select) = (self.value(), self.selection());
+            let step = self.doc.write_value().blur(&value, select);
+            self.apply(step);
+        }
+    }
+
+    /// The single textbox of a document edited in place: a native textarea placed on
+    /// the active paragraph. It is never remounted, so a composition survives every
+    /// redraw around it.
+    #[component]
+    pub fn RichOverlay(
+        editor: RichEditor,
+        view: RwSignal<EngineView>,
+        strings: Memo<LocaleStrings>,
+        locale: ReadSignal<Locale>,
+    ) -> impl IntoView {
+        let label = move || {
+            let s = strings.get();
+            match editor.surface.get() {
+                Some(surface) => semantics::paragraph_label(
+                    &s.rich_paragraph_label,
+                    locale.get(),
+                    surface.block,
+                    view.get().blocks,
+                ),
+                None => s.rich_surface_label,
+            }
+        };
+        view! {
+            <textarea
+                class="caret-overlay"
+                class:composing=move || editor.composing.get()
+                id=semantics::OVERLAY_ID
+                node_ref=editor.area
+                spellcheck="false"
+                autocapitalize="off"
+                rows="1"
+                aria-label=label
+                aria-multiline="true"
+                aria-busy=move || editor.busy.get().to_string()
+                dir=move || editor.surface.get().map_or("auto", |surface| semantics::dir(surface.rtl))
+                lang=move || editor.surface.get().and_then(|surface| semantics::lang(&surface.text))
+                // Read-only while the paragraph is looked up, but never under an open
+                // composition: that would end it.
+                readonly=move || {
+                    !editor.composing.get()
+                        && editor.surface.get().is_none_or(|surface| surface.read_only)
+                }
+                data-block=move || editor.surface.get().map(|surface| surface.block.to_string())
+                style=move || semantics::overlay_style(editor.surface.get().as_ref(), view.get().scroll)
+                on:focus=move |_| editor.on_focus()
+                on:keydown=move |ev: ev::KeyboardEvent| editor.on_key(&ev)
+                on:compositionstart=move |_| editor.on_composition_start()
+                on:compositionend=move |_| editor.on_composition_end()
+                on:input=move |_| editor.on_input()
+                on:blur=move |_| editor.on_blur()
+            />
+        }
+    }
+
+    /// A composition that could not be applied, shown as text for the user to insert
+    /// or drop. Nothing is applied without that choice.
+    #[component]
+    pub fn DraftReview(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl IntoView {
+        view! {
+            <div
+                class="draft-review"
+                id="draftReview"
+                role="group"
+                aria-label=move || strings.get().draft_review_title
+                hidden=move || editor.draft.get().is_none()
+            >
+                <span class="draft-title">{move || strings.get().draft_review_title}</span>
+                <bdi class="draft-text" id="draftText">{move || editor.draft.get().unwrap_or_default()}</bdi>
+                <button
+                    type="button"
+                    class="btn"
+                    id="draftApply"
+                    disabled=move || editor.busy.get() || editor.surface.get().is_none()
+                    on:click=move |_| editor.apply_draft()
+                >
+                    {move || strings.get().draft_apply}
+                </button>
+                <button type="button" class="btn" id="draftDiscard" on:click=move |_| editor.discard_draft()>
+                    {move || strings.get().draft_discard}
+                </button>
+            </div>
+        }
+    }
+
+    /// Document pixels of a pointer event on the engine canvas.
+    pub fn canvas_point(ev: &ev::MouseEvent, scroll: i32) -> (i32, i32) {
+        (ev.offset_x(), ev.offset_y().saturating_add(scroll))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use wired::canvas_point;

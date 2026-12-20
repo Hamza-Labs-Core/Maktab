@@ -1,0 +1,125 @@
+//! The formatting toolbar of a document edited in place.
+//!
+//! One tab stop: the arrow keys move between its buttons. A button acts on the
+//! selection of the caret overlay and hands focus back to it.
+
+use super::RichEditor;
+use crate::locale::LocaleStrings;
+use leptos::ev;
+use leptos::prelude::*;
+use maktab_protocol::web::frame::FormatPatch;
+use wasm_bindgen::JsCast;
+
+const BOLD: FormatPatch = FormatPatch {
+    bold: Some(true),
+    italic: None,
+    underline: None,
+};
+const ITALIC: FormatPatch = FormatPatch {
+    bold: None,
+    italic: Some(true),
+    underline: None,
+};
+const UNDERLINE: FormatPatch = FormatPatch {
+    bold: None,
+    italic: None,
+    underline: Some(true),
+};
+const PLAIN: FormatPatch = FormatPatch {
+    bold: Some(false),
+    italic: Some(false),
+    underline: Some(false),
+};
+
+/// Move focus to the next or previous enabled button of the toolbar.
+fn rove(ev: &ev::KeyboardEvent) {
+    let step: i32 = match ev.key().as_str() {
+        "ArrowRight" | "ArrowDown" => 1,
+        "ArrowLeft" | "ArrowUp" => -1,
+        _ => return,
+    };
+    let Some(bar) = ev
+        .current_target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+    else {
+        return;
+    };
+    let Ok(buttons) = bar.query_selector_all("button:not([disabled])") else {
+        return;
+    };
+    let count = buttons.length() as i32;
+    if count == 0 {
+        return;
+    }
+    let active = document().active_element();
+    let current = (0..count)
+        .find(|index| {
+            buttons
+                .item(*index as u32)
+                .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+                == active
+        })
+        .unwrap_or(0);
+    // In a right-to-left toolbar the visual order is mirrored.
+    let mirrored = ev.key().starts_with("ArrowL") || ev.key().starts_with("ArrowR");
+    let rtl = mirrored
+        && document()
+            .document_element()
+            .and_then(|root| root.get_attribute("dir"))
+            .is_some_and(|dir| dir == "rtl");
+    let next = (current + if rtl { -step } else { step }).rem_euclid(count);
+    if let Some(button) = buttons
+        .item(next as u32)
+        .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        ev.prevent_default();
+        let _ = button.focus();
+    }
+}
+
+#[component]
+pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl IntoView {
+    let idle = move || editor.surface.get().is_none() || editor.busy.get();
+    // A pointer press must not take the selection away from the overlay.
+    let keep = |ev: ev::MouseEvent| ev.prevent_default();
+    view! {
+        <div
+            class="rich-toolbar"
+            id="richToolbar"
+            role="toolbar"
+            aria-label=move || strings.get().rich_toolbar_label
+            aria-controls="caretOverlay"
+            on:keydown=move |ev: ev::KeyboardEvent| rove(&ev)
+        >
+            <button type="button" class="btn rich-btn rich-bold" id="richBold" tabindex="0"
+                aria-keyshortcuts="Control+B Meta+B" disabled=idle
+                on:mousedown=keep on:click=move |_| editor.format(BOLD)>
+                {move || strings.get().rich_bold}
+            </button>
+            <button type="button" class="btn rich-btn rich-italic" id="richItalic" tabindex="-1"
+                aria-keyshortcuts="Control+I Meta+I" disabled=idle
+                on:mousedown=keep on:click=move |_| editor.format(ITALIC)>
+                {move || strings.get().rich_italic}
+            </button>
+            <button type="button" class="btn rich-btn rich-underline" id="richUnderline" tabindex="-1"
+                aria-keyshortcuts="Control+U Meta+U" disabled=idle
+                on:mousedown=keep on:click=move |_| editor.format(UNDERLINE)>
+                {move || strings.get().rich_underline}
+            </button>
+            <button type="button" class="btn rich-btn" id="richClear" tabindex="-1" disabled=idle
+                on:mousedown=keep on:click=move |_| editor.format(PLAIN)>
+                {move || strings.get().rich_clear_format}
+            </button>
+            <button type="button" class="btn rich-btn" id="richUndo" tabindex="-1"
+                aria-keyshortcuts="Control+Z Meta+Z" disabled=idle
+                on:mousedown=keep on:click=move |_| editor.undo()>
+                {move || strings.get().rich_undo}
+            </button>
+            <button type="button" class="btn rich-btn" id="richRedo" tabindex="-1"
+                aria-keyshortcuts="Control+Y Meta+Shift+Z" disabled=idle
+                on:mousedown=keep on:click=move |_| editor.redo()>
+                {move || strings.get().rich_redo}
+            </button>
+        </div>
+    }
+}

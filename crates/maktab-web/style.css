@@ -894,6 +894,97 @@ html[dir="rtl"] .drop-title {
   border-radius: var(--radius);
 }
 
+/* A document the engine edits in place. The page is painted on the canvas and the
+   active paragraph is typed in a native textarea placed on it. */
+.engine-stage {
+  position: relative;
+}
+
+.engine-stage.rich .engine-canvas {
+  height: 560px;
+  cursor: text;
+}
+
+.engine-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.engine-overlay[hidden] {
+  display: none;
+}
+
+.caret-overlay {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--doc-paper);
+  color: var(--doc-ink);
+  color-scheme: light;
+  font-family: inherit;
+  overflow: auto;
+  resize: none;
+  white-space: pre-wrap;
+  outline: 1px solid var(--doc-border);
+  outline-offset: 3px;
+  pointer-events: auto;
+}
+
+.caret-overlay:focus {
+  outline-color: var(--accent-maktab);
+}
+
+.caret-overlay.composing {
+  outline-style: dashed;
+}
+
+.rich-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rich-bold {
+  font-weight: 700;
+}
+
+.rich-italic {
+  font-style: italic;
+}
+
+.rich-underline {
+  text-decoration: underline;
+}
+
+.draft-review {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--doc-border);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.draft-review[hidden] {
+  display: none;
+}
+
+.draft-text {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--doc-paper);
+  color: var(--doc-ink);
+  white-space: pre-wrap;
+}
+
 /* Semantic mirror of the canvas: read by assistive technology, never painted. */
 .engine-semantics {
   position: absolute;

@@ -19,6 +19,11 @@ pub enum DocSource {
     Blank {
         rtl: bool,
     },
+    /// A blank document of a format the engine writes itself, such as DOCX.
+    New {
+        format: LocalFormat,
+        rtl: bool,
+    },
     Bytes {
         format: LocalFormat,
         bytes: Rc<[u8]>,
@@ -66,7 +71,7 @@ impl Journal {
         let heap = match &op.command {
             Command::Text(edit) => edit.text.capacity(),
             Command::Sheet(edit) => edit.input.capacity(),
-            Command::Pdf(_) | Command::Scene(_) => 0,
+            Command::Pdf(_) | Command::Scene(_) | Command::Doc(_) => 0,
         };
         std::mem::size_of::<Entry>() + heap
     }
@@ -139,7 +144,7 @@ impl Journal {
 /// explicit local download with a sensitive-content warning. It is never uploaded.
 pub fn recovery_bundle(source: &DocSource, journal: &Journal, drafts: &[Op]) -> Vec<u8> {
     let (format, original): (&str, &[u8]) = match source {
-        DocSource::Blank { .. } => ("blank", &[]),
+        DocSource::Blank { .. } | DocSource::New { .. } => ("blank", &[]),
         DocSource::Bytes { format, bytes } => (format.as_str(), bytes),
     };
     let mut bundle = serde_json::json!({

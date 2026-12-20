@@ -1,0 +1,438 @@
+/**
+ * S01-03 part 2 browser contract: a DOCX is edited in place through the caret
+ * overlay, saved by the engine and reopened, in all three engines.
+ *
+ * Runs against the staged release through the real edge gateway handler. Documents
+ * are built here from synthetic text. A real input method and a screen reader cannot
+ * run in CI, so composition is driven as the DOM event sequences input methods are
+ * known to produce, and assistive technology is checked through the accessibility
+ * tree the browser exposes.
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chromium, firefox, webkit } from "playwright";
+import {
+  at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, open, openFile, overlay, paragraph,
+  presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, trackedChanges, trap,
+  twoPages,
+} from "./nosos-kit.ts";
+
+const secrets = /TOP_SECRET_DOCUMENT_BODY|VAULT_KEY_XYZ|مُحَمَّدٌ|Second paragraph|Edited|ابت/;
+
+for (const engine of [chromium, firefox, webkit]) {
+  const name = engine.name();
+
+  test(name + " edits a DOCX in place, saves what the engine writes and reopens it", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    const original = twoPages();
+    const latin = fixture.latinLine;
+
+    await openFile(page, fixture.docxFilename, original);
+    await rich(page, { generation: "1", rev: "0" });
+    // One textbox: the overlay. The plain surface is gone from the tree.
+    assert.equal(await page.getByRole("textbox").count(), 1);
+    assert.equal(await page.getByRole("textbox").getAttribute("id"), "caretOverlay");
+    assert.equal(await page.locator("#editorSurface").isVisible(), false);
+    assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.en.richModeEditing);
+    // Untouched, the file is saved byte for byte.
+    assert.deepEqual((await save(page)).bytes, original);
+
+    // By keyboard: focus lands in the first paragraph, with its direction and language.
+    await overlay(page).focus();
+    await at(page, 0, fixture.mixedLine);
+    assert.equal(await overlay(page).getAttribute("dir"), "rtl");
+    assert.equal(await overlay(page).getAttribute("lang"), "ar");
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    const first = (await overlay(page).boundingBox())!;
+    assert.ok(first.x >= canvas.x && first.y >= canvas.y, "the overlay sits on the page");
+    assert.ok(first.x + first.width <= canvas.x + canvas.width + 1);
+    assert.ok(first.y + first.height <= canvas.y + canvas.height + 1);
+
+    // Down from the end of a paragraph goes to the next one.
+    await selectEnd(page);
+    await page.keyboard.press("ArrowDown");
+    await at(page, 1, latin);
+    assert.equal(await overlay(page).getAttribute("dir"), "ltr");
+    assert.equal(await overlay(page).getAttribute("lang"), null);
+    const second = (await overlay(page).boundingBox())!;
+    assert.ok(second.y > first.y, "the second paragraph is below the first");
+    // Up from its start goes back, to the end of the one above.
+    await select(page, 0);
+    await page.keyboard.press("ArrowUp");
+    await at(page, 0, fixture.mixedLine);
+    assert.deepEqual(await selection(page), [fixture.mixedLine.length, fixture.mixedLine.length]);
+
+    // By pointer: a press on the page puts the caret in the paragraph under it.
+    await page.mouse.click(second.x + 40, second.y + second.height / 2);
+    await at(page, 1, latin);
+    await page.locator("#caretOverlay:focus").waitFor();
+    await page.mouse.click(first.x + first.width - 40, first.y + first.height / 2);
+    await at(page, 0, fixture.mixedLine);
+    await page.mouse.click(second.x + 40, second.y + second.height / 2);
+    await at(page, 1, latin);
+
+    // Typing: each key is one edit, and the document is dirty at once.
+    await select(page, 0);
+    await page.keyboard.type("Edited ");
+    let text = "Edited " + latin;
+    await nodeIs(page, 1, text);
+    await revIs(page, 7);
+    await at(page, 1, text);
+    assert.deepEqual(await selection(page), [7, 7]);
+
+    // Enter splits the paragraph at the caret, and Backspace at its start joins it.
+    await select(page, 6);
+    await page.keyboard.press("Enter");
+    await at(page, 2, " " + latin);
+    await nodeIs(page, 1, "Edited");
+    await nodeIs(page, 2, " " + latin);
+    await nodeIs(page, 3, "Line " + "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ" + " 0");
+    assert.deepEqual(await selection(page), [0, 0]);
+    await page.keyboard.press("Backspace");
+    await at(page, 1, text);
+    await nodeIs(page, 1, text);
+    await nodeIs(page, 2, "Line " + "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ" + " 0");
+    assert.deepEqual(await selection(page), [6, 6]);
+
+    // Formatting, by shortcut, by pointer and by keyboard in the toolbar.
+    let count = await rev(page);
+    await select(page, 0, 6);
+    await page.keyboard.press("Control+b");
+    await revIs(page, ++count);
+    await at(page, 1, text);
+    await select(page, 7, 13);
+    await page.locator("#richItalic").click();
+    await revIs(page, ++count);
+    await page.locator("#caretOverlay:focus").waitFor();
+    assert.deepEqual(await selection(page), [7, 13], "the toolbar keeps the selection");
+    await at(page, 1, text);
+    await select(page, 14, 23);
+    await page.locator("#richBold").focus();
+    const mirrored = await page.evaluate(() => document.documentElement.dir === "rtl");
+    assert.equal(mirrored, false);
+    await page.keyboard.press("ArrowRight");
+    await page.locator("#richItalic:focus").waitFor();
+    await page.keyboard.press("ArrowRight");
+    await page.locator("#richUnderline:focus").waitFor();
+    await page.keyboard.press("ArrowLeft");
+    await page.locator("#richItalic:focus").waitFor();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+    await revIs(page, ++count);
+    await page.locator("#caretOverlay:focus").waitFor();
+    await at(page, 1, text);
+    let xml = documentXml((await save(page)).bytes);
+    assert.match(xml, /<w:b\b/);
+    assert.match(xml, /<w:i\b/);
+    assert.match(xml, /<w:u\b/);
+    assert.ok(xml.includes("Edited"));
+
+    // Undo and redo are single steps, by shortcut and from the toolbar.
+    await page.keyboard.press("Control+z");
+    await revIs(page, ++count);
+    await at(page, 1, text);
+    assert.doesNotMatch(documentXml((await save(page)).bytes), /<w:u\b/);
+    await page.keyboard.press("Control+y");
+    await revIs(page, ++count);
+    await at(page, 1, text);
+    assert.match(documentXml((await save(page)).bytes), /<w:u\b/);
+    await page.locator("#richUndo").click();
+    await revIs(page, ++count);
+    await at(page, 1, text);
+    await page.locator("#richRedo").click();
+    await revIs(page, ++count);
+    await at(page, 1, text);
+    await select(page, 0, 6);
+    await page.locator("#richClear").click();
+    await revIs(page, ++count);
+    await at(page, 1, text);
+
+    // Plain text in, plain text out: pasted markup is literal.
+    await selectEnd(page);
+    await page.keyboard.insertText(fixture.pastedMarkup);
+    text += fixture.pastedMarkup;
+    await nodeIs(page, 1, text);
+    await at(page, 1, text);
+    assert.equal(await page.locator("#engineSemantics b").count(), 0);
+
+    // Saved by the engine, and reopened as the same document, still editable.
+    const saved = await save(page);
+    assert.equal(saved.name, fixture.docxFilename);
+    assert.equal(saved.bytes.subarray(0, 2).toString("latin1"), "PK");
+    const again = await open(browser, origin);
+    await openFile(again.page, fixture.docxFilename, saved.bytes);
+    await rich(again.page, { rev: "0" });
+    await nodeIs(again.page, 0, fixture.mixedLine);
+    await nodeIs(again.page, 1, text);
+    await nodeIs(again.page, 2, "Line " + "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ" + " 0");
+    assert.equal(await again.page.locator("#engineSemantics > p").count(), 72);
+    assert.match(documentXml(saved.bytes), /<w:b\b/);
+
+    // Nothing from the document reaches the console.
+    assert.doesNotMatch(log.concat(again.log).join("\n"), secrets);
+  });
+
+  test(name + " starts a new document as a DOCX and keeps a quick note as text", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+
+    await page.locator('.app-card[data-app="nosos"]').click();
+    await page.locator("#editorView.active").waitFor();
+    await rich(page, { rev: "0" });
+    assert.equal(await page.getByRole("textbox").count(), 1);
+    // The empty document is already a file.
+    const empty = await save(page);
+    assert.equal(empty.name, "Untitled.docx");
+    assert.equal(empty.bytes.subarray(0, 2).toString("latin1"), "PK");
+
+    await overlay(page).focus();
+    await at(page, 0, "");
+    await page.keyboard.insertText(fixture.mixedLine);
+    await nodeIs(page, 0, fixture.mixedLine);
+    await revIs(page, 1);
+    await at(page, 0, fixture.mixedLine);
+    await page.keyboard.press("Enter");
+    await at(page, 1, "");
+    await page.keyboard.type("Two");
+    await nodeIs(page, 1, "Two");
+    await at(page, 1, "Two");
+
+    const saved = await save(page);
+    assert.ok(documentXml(saved.bytes).includes("Two"));
+    const again = await open(browser, origin);
+    await openFile(again.page, "Untitled.docx", saved.bytes);
+    await rich(again.page, { rev: "0" });
+    await nodeIs(again.page, 0, fixture.mixedLine);
+    await nodeIs(again.page, 1, "Two");
+    assert.equal(await again.page.locator("#engineSemantics > p").count(), 2);
+
+    // A quick note is still plain text in the shell's own surface.
+    const note = await open(browser, origin);
+    await note.page.locator("#btnKeepMain").click();
+    await note.page.locator("#editorSurface:focus").waitFor();
+    await presented(note.page, { rich: "false" });
+    assert.equal(await note.page.getByRole("textbox").count(), 1);
+    assert.equal(await note.page.getByRole("textbox").getAttribute("id"), "editorSurface");
+    assert.equal(await note.page.locator("#editorSurface").evaluate((el: HTMLTextAreaElement) => el.readOnly), false);
+    assert.equal(await note.page.locator("#caretOverlay").isVisible(), false);
+
+    assert.doesNotMatch(log.concat(again.log, note.log).join("\n"), secrets);
+  });
+
+  test(name + " commits a composition on the overlay once, whatever order its events arrive in", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    const settled = async (wanted: number, text: string) => {
+      await revIs(page, wanted);
+      await nodeIs(page, 0, text);
+      await at(page, 0, text);
+    };
+    /** Give a wrong commit time to show up before asserting that nothing changed. */
+    const unchanged = async (wanted: number, text: string) => {
+      await page.waitForTimeout(300);
+      assert.equal(await rev(page), wanted);
+      assert.equal(await page.locator("#engine-node-0").textContent(), text);
+    };
+
+    await openFile(page, fixture.docxFilename, docx(paragraph(fixture.base, true) + paragraph(fixture.latinLine)));
+    await rich(page, { generation: "1", rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, fixture.base);
+
+    // Text still being composed never reaches the engine, and shortcuts wait.
+    await drive(page, [{ kind: "start" }, { kind: "input", value: fixture.preedit, composing: true }]);
+    await page.locator("#caretOverlay.composing").waitFor();
+    await select(page, 0, 2);
+    await page.keyboard.press("Control+b");
+    await unchanged(0, fixture.base);
+    assert.equal(await page.locator("#btnSaveDoc").isDisabled(), true, "saving waits for the composition");
+
+    // `compositionend` before the final `input`: one commit, and the repeat is ignored.
+    await setValue(page, fixture.composed);
+    await drive(page, [{ kind: "end" }, { kind: "input", value: fixture.composed }]);
+    await settled(1, fixture.composed);
+    await unchanged(1, fixture.composed);
+    assert.equal(await page.locator("#caretOverlay.composing").count(), 0);
+
+    // A combining mark joins the letter before it, in one commit.
+    await drive(page, [
+      { kind: "start" },
+      { kind: "input", value: fixture.withKasra, composing: true },
+      { kind: "end" },
+    ]);
+    await settled(2, fixture.withKasra);
+
+    // A cancelled composition leaves the text as it was.
+    await drive(page, [{ kind: "start" }, { kind: "input", value: fixture.withKasra + "x", composing: true }]);
+    await setValue(page, fixture.withKasra);
+    await drive(page, [{ kind: "end" }]);
+    await unchanged(2, fixture.withKasra);
+
+    // The final `input` before `compositionend`, not flagged as composing.
+    let text = fixture.withKasra + " A";
+    await drive(page, [{ kind: "start" }, { kind: "input", value: text }, { kind: "end" }]);
+    await settled(3, text);
+
+    // Focus leaving the surface ends the composition, and a late end adds nothing.
+    text += "B";
+    await drive(page, [{ kind: "start" }, { kind: "input", value: text, composing: true }, { kind: "blur" }]);
+    await settled(4, text);
+    await drive(page, [{ kind: "end" }, { kind: "input", value: text }]);
+    await unchanged(4, text);
+
+    // Pasted markup stays literal text.
+    text += fixture.pastedMarkup;
+    await drive(page, [{ kind: "input", value: text, inputType: "insertFromPaste" }]);
+    await settled(5, text);
+    assert.equal(await page.locator("#engineSemantics b").count(), 0);
+
+    // The count is exact: one more edit is one more revision, and one undo takes
+    // exactly the last composition back.
+    text += "!";
+    await drive(page, [{ kind: "input", value: text }]);
+    await settled(6, text);
+    await page.keyboard.press("Control+z");
+    await settled(7, text.slice(0, -1));
+    // The other paragraph was never touched.
+    await nodeIs(page, 1, fixture.latinLine);
+
+    assert.doesNotMatch(log.join("\n"), /ابت|onclick|تَقْرِير/);
+  });
+
+  test(name + " keeps the caret and an open composition through a worker crash", async t => {
+    const { origin, state } = await serve(t);
+    state.traps = ["maktab-trap-1", "maktab-trap-2"];
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    const generation = (wanted: number) =>
+      page.locator(`#enginePanel[data-engine-generation="${wanted}"][data-engine-status="ready"]`).waitFor();
+
+    await openFile(page, fixture.docxFilename, docx(paragraph(fixture.base, true) + paragraph(fixture.latinLine)));
+    await rich(page, { generation: "1", rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, fixture.base);
+    await selectEnd(page);
+    await page.keyboard.insertText("x");
+    let text = fixture.base + "x";
+    await nodeIs(page, 0, text);
+    await at(page, 0, text);
+
+    // A trap after an acknowledged edit: the worker restarts, the edit is replayed
+    // and the caret returns to its logical place.
+    await trap(page, "maktab-trap-1");
+    await generation(2);
+    await nodeIs(page, 0, text);
+    await at(page, 0, text);
+    assert.deepEqual(await selection(page), [text.length, text.length]);
+    assert.equal(await overlay(page).evaluate((el: HTMLTextAreaElement) => el.readOnly), false);
+    assert.equal(await page.getByRole("textbox").count(), 1);
+    // Typing goes on in the restarted worker.
+    await page.keyboard.insertText("y");
+    text += "y";
+    await nodeIs(page, 0, text);
+    await at(page, 0, text);
+    const before = await rev(page);
+
+    // A trap during pre-edit: the composition stays in the surface, outside the worker.
+    const preedit = text + "t";
+    await drive(page, [{ kind: "start" }, { kind: "input", value: preedit, composing: true }]);
+    await trap(page, "maktab-trap-2");
+    await generation(3);
+    assert.equal(await overlay(page).inputValue(), preedit, "the composing surface is never replaced");
+    assert.equal(await overlay(page).evaluate((el: HTMLTextAreaElement) => el.readOnly), false);
+    await nodeIs(page, 0, text);
+
+    // It ends on a restarted worker, so it is kept for review and not applied.
+    await setValue(page, text + "ت");
+    await drive(page, [{ kind: "end" }]);
+    await page.locator("#draftReview").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#draftText").textContent(), "ت");
+    assert.equal(await page.getByRole("group", { name: locales.en.draftReviewTitle }).count(), 1);
+    await page.waitForFunction(
+      wanted => (document.querySelector("#statusFile") as HTMLElement).innerText.trim() === wanted,
+      locales.en.imeConflict);
+    await at(page, 0, text);
+    assert.equal(await rev(page), before);
+    await page.waitForTimeout(300);
+    assert.equal(await rev(page), before, "nothing is applied without confirmation");
+    assert.equal(await page.locator("#engine-node-0").textContent(), text);
+
+    // Confirmed: applied as one edit, which one undo takes back whole.
+    await page.locator("#draftApply:not([disabled])").click();
+    await nodeIs(page, 0, text + "ت");
+    await revIs(page, before + 1);
+    await at(page, 0, text + "ت");
+    await page.locator("#draftReview").waitFor({ state: "hidden" });
+    await page.locator("#caretOverlay:focus").waitFor();
+    await page.keyboard.press("Control+z");
+    await nodeIs(page, 0, text);
+    await revIs(page, before + 2);
+    await at(page, 0, text);
+
+    assert.match(log.join("\n"), /worker\.trap/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+  });
+
+  test(name + " exposes one textbox, a named toolbar and the mode to assistive technology", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+
+    // A document with tracked changes is only read: no overlay, no toolbar.
+    await openFile(page, fixture.docxFilename, trackedChanges());
+    await presented(page, { rich: "false", use: "reading" });
+    assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.en.richModeReading);
+    assert.equal(await page.getByRole("textbox").count(), 1);
+    assert.equal(await page.getByRole("textbox").getAttribute("id"), "editorSurface");
+    assert.equal(await page.locator("#editorSurface").evaluate((el: HTMLTextAreaElement) => el.readOnly), true);
+    assert.equal(await page.getByRole("toolbar", { name: locales.en.richToolbarLabel }).count(), 0);
+    assert.equal(await page.locator("#caretOverlay").isVisible(), false);
+    await closeDocument(page);
+
+    await openFile(page, fixture.docxFilename, twoPages());
+    await rich(page, { use: "editing" });
+    // Before a paragraph is chosen the textbox is named for the document.
+    assert.equal(await page.getByRole("textbox", { name: locales.en.richSurfaceLabel, exact: true }).count(), 1);
+    await overlay(page).focus();
+    await at(page, 0, fixture.mixedLine);
+
+    const tree = await page.locator("#enginePanel").ariaSnapshot();
+    assert.equal((tree.match(/- textbox/g) ?? []).length, 1, tree);
+    assert.match(tree, /- textbox "Paragraph 1 of 72"/);
+    assert.match(tree, /- toolbar "Formatting"/);
+    for (const key of ["richBold", "richItalic", "richUnderline", "richClearFormat", "richUndo", "richRedo"]) {
+      assert.ok(tree.includes(`- button "${locales.en[key]}"`), key + "\n" + tree);
+    }
+    assert.equal(await overlay(page).getAttribute("aria-multiline"), "true");
+    assert.equal(await page.getByRole("toolbar", { name: "Formatting" }).getAttribute("aria-controls"), "caretOverlay");
+    // The toolbar is one tab stop.
+    const stops = await page.locator("#richToolbar button").evaluateAll(
+      nodes => nodes.filter(node => (node as HTMLElement).tabIndex === 0).map(node => node.id));
+    assert.deepEqual(stops, ["richBold"]);
+    // The whole page has the one textbox too.
+    assert.equal(await page.getByRole("textbox").count(), 1);
+
+    // In Arabic the names follow, in Arabic digits, and the paragraph is kept.
+    await setLang(page, "ar");
+    assert.equal(await page.getByRole("textbox", { name: "الفقرة ١ من ٧٢", exact: true }).count(), 1);
+    assert.equal(await page.getByRole("toolbar", { name: locales.ar.richToolbarLabel }).count(), 1);
+    assert.equal(await overlay(page).inputValue(), fixture.mixedLine);
+    assert.equal(await overlay(page).getAttribute("data-block"), "0");
+    await overlay(page).focus();
+    await selectEnd(page);
+    await page.keyboard.press("ArrowDown");
+    await at(page, 1, fixture.latinLine);
+    assert.equal(await page.getByRole("textbox", { name: "الفقرة ٢ من ٧٢", exact: true }).count(), 1);
+    assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.ar.richModeEditing);
+  });
+}

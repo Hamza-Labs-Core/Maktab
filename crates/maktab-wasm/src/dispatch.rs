@@ -8,11 +8,11 @@ use crate::fonts::FontStore;
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{self, Surface};
 use maktab_protocol::web::frame::{
-    check_attachment, Attachment, Caps, Command, CommandFamily, Envelope, EnvelopeHead, FrameMeta,
-    Meta, Op, PixelMode, Point, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
+    check_attachment, Attachment, Caps, Caret, Command, CommandFamily, Envelope, EnvelopeHead,
+    FrameMeta, Meta, Op, PixelMode, Point, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
 };
 use maktab_protocol::web::pack::PackId;
-use maktab_protocol::web::patch::{Patch, PatchStatus, Selection};
+use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -26,6 +26,18 @@ use uuid::Uuid;
 pub trait EngineSession {
     fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode>;
     fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode>;
+    /// A blank document of `format`. Only an engine that can write the format back
+    /// creates one.
+    fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        let _ = (format, rtl);
+        Err(WebErrorCode::Unsupported)
+    }
+    /// Where a caret is and the paragraph it is in. Engines without paragraph text
+    /// have no carets.
+    fn locate(&self, point: TextPoint, fonts: &FontStore) -> Result<Caret, WebErrorCode> {
+        let _ = (point, fonts);
+        Err(WebErrorCode::Unsupported)
+    }
     fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode>;
     fn paint(
         &mut self,
@@ -305,6 +317,11 @@ impl<E: EngineSession> Dispatcher<E> {
             }
             Request::Open { format, .. } => self.open_document(|doc| doc.open(format, bytes)),
             Request::New { rtl } => self.open_document(|doc| doc.create(rtl)),
+            Request::Create { format, rtl } => self.open_document(|doc| doc.create_as(format, rtl)),
+            Request::Locate(point) => self
+                .opened()
+                .and_then(|()| self.document.locate(point, &self.fonts))
+                .map(|caret| (Reply::Caret(caret), Payload::None)),
             Request::Apply(op) => self.apply(&head, &op),
             Request::Paint(view) => self.paint(&head, view, started),
             Request::Hit(point) => self

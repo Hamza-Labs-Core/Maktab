@@ -18,6 +18,10 @@ use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
 use crate::icons;
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
+use crate::nosos::document::Notice;
+use crate::nosos::semantics::{self, Mode};
+use crate::nosos::toolbar::RichToolbar;
+use crate::nosos::{canvas_point, DraftReview, RichEditor, RichOverlay};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
 use crate::regions::REGIONAL_TARGETS;
@@ -26,14 +30,14 @@ use crate::suite::{SuiteApp, SUITE_APPS};
 use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
-use crate::worker_host::{EngineHost, EngineView, CANVAS_ID, SEMANTICS_ID};
+use crate::worker_host::{EngineEvent, EngineHost, EngineView, CANVAS_ID, SEMANTICS_ID};
 use js_sys::Array;
 use leptos::ev;
 use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PixelMode};
 use maktab_protocol::web::{
-    RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
+    LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
 use maktab_protocol::HomeRegion;
 use std::collections::VecDeque;
@@ -114,7 +118,7 @@ struct PaletteItem {
 fn default_app_filename(engine: WebEngine) -> &'static str {
     match engine {
         WebEngine::Wathaeq => "Document.pdf",
-        WebEngine::Nosos => "Untitled.txt",
+        WebEngine::Nosos => "Untitled.docx",
         WebEngine::Jadawel => "Sheet1.csv",
         WebEngine::Shara2e7 => "Deck.pptx",
         WebEngine::Rosoom => "Diagram.mktb",
@@ -166,6 +170,13 @@ pub fn AppShell() -> impl IntoView {
     let engine_view = RwSignal::new(EngineView::default());
     let engine_host = StoredValue::new_local(EngineHost::new(move |view| engine_view.set(view)));
     let engine_session = StoredValue::new_local(None::<[u8; 16]>);
+    // A document the engine edits in place: one paragraph at a time, under a native
+    // textarea. The engine writes the file, so each acknowledged edit is followed by
+    // an export that the session keeps for saving.
+    let rich = RichEditor::new(engine_host);
+    let export_pending = StoredValue::new_local(None::<u32>);
+    let export_tick = RwSignal::new(0u32);
+    let engine_saved = RwSignal::new(true);
     let initial_theme = initial_theme();
     apply_document_theme(initial_theme);
     let theme = RwSignal::new(initial_theme);
@@ -242,7 +253,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             let id = if filename.with_untracked(Option::is_some) {
-                "editorSurface"
+                semantics::textbox_id(engine_view.get_untracked().rich)
             } else {
                 "btnOpenTop"
             };
@@ -306,9 +317,18 @@ pub fn AppShell() -> impl IntoView {
                     && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
                 if engine_session.get_value() != Some(st.session) {
                     engine_session.set_value(Some(st.session));
+                    rich.reset();
+                    export_pending.set_value(None);
+                    let rtl = st.locale == Locale::Ar;
                     let document = if source.original_bytes.is_empty() {
-                        DocSource::Blank {
-                            rtl: st.locale == Locale::Ar,
+                        if source.format == LocalFormat::Docx {
+                            // A new document is a real one from its first keystroke.
+                            DocSource::New {
+                                format: source.format,
+                                rtl,
+                            }
+                        } else {
+                            DocSource::Blank { rtl }
                         }
                     } else {
                         DocSource::Bytes {
@@ -330,6 +350,8 @@ pub fn AppShell() -> impl IntoView {
             None => {
                 if engine_session.get_value().is_some() {
                     engine_session.set_value(None);
+                    rich.reset();
+                    export_pending.set_value(None);
                     engine_host.get_value().close();
                 }
             }
@@ -374,7 +396,13 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     let enabled = move |cmd| {
+        // An edit still on its way to the engine is not in the file yet.
+        let unsettled = cmd == CommandId::SaveCopy && {
+            let view = engine_view.get_untracked();
+            view.rich && (view.busy || rich.busy.get_untracked())
+        };
         !busy.get_untracked()
+            && !unsettled
             && is_command_enabled(
                 cmd,
                 supervisor
@@ -383,6 +411,9 @@ pub fn AppShell() -> impl IntoView {
             )
     };
     let save_enabled = Memo::new(move |_| {
+        export_tick.track();
+        engine_view.track();
+        rich.busy.track();
         phase.track();
         filename.track();
         has_dirty_prompt.track();
@@ -390,6 +421,106 @@ pub fn AppShell() -> impl IntoView {
         is_composing.track();
         enabled(CommandId::SaveCopy)
     });
+
+    // Ask the engine for the file whenever the kept one is older than the document.
+    let ensure_export = move || {
+        if export_pending.get_value().is_some() {
+            return;
+        }
+        let (stale, rev) = {
+            let sup = supervisor.read_value();
+            (sup.engine_draft_stale(), sup.state().rev)
+        };
+        if stale
+            && engine_view.get_untracked().status == EngineStatus::Ready
+            && engine_host.get_value().export_document()
+        {
+            export_pending.set_value(Some(rev));
+        }
+    };
+    let on_engine_event = move |event: EngineEvent| {
+        rich.event(&event);
+        match event {
+            EngineEvent::Advanced { .. } => {
+                if supervisor.write_value().record_engine_edit().is_ok() {
+                    sync();
+                }
+                ensure_export();
+            }
+            EngineEvent::Exported(bytes) => {
+                if let Some(rev) = export_pending.write_value().take() {
+                    // A file of an older revision is dropped and asked for again.
+                    let _ = supervisor.write_value().record_engine_draft(rev, bytes);
+                }
+                ensure_export();
+            }
+            EngineEvent::ExportFailed(_) => export_pending.set_value(None),
+            _ => {}
+        }
+        engine_saved.set(!supervisor.read_value().engine_draft_stale());
+        export_tick.update(|tick| *tick = tick.wrapping_add(1));
+    };
+    // Events are handled after the host is done, so a handler may call back into it.
+    engine_host
+        .get_value()
+        .set_events(move |event| spawn_local(async move { on_engine_event(event) }));
+    Effect::new(move |_| {
+        let view = engine_view.get();
+        rich.status(view);
+        let changed = {
+            let mut sup = supervisor.write_value();
+            let was = sup.engine_writer();
+            sup.set_engine_writer(view.rich);
+            was != sup.engine_writer()
+        };
+        if changed {
+            sync();
+        }
+        if view.status == EngineStatus::Ready {
+            ensure_export();
+        } else {
+            // A restarted worker never answers the old request.
+            export_pending.set_value(None);
+        }
+        engine_saved.set(!supervisor.read_value().engine_draft_stale());
+        export_tick.update(|tick| *tick = tick.wrapping_add(1));
+    });
+    Effect::new(move |_| {
+        if engine_view.get().rich {
+            set_is_composing.set(rich.composing.get());
+        }
+    });
+    Effect::new(move |_| {
+        let Some((notice, _)) = rich.notice.get() else {
+            return;
+        };
+        let s = strings.get_untracked();
+        announce_error(match notice {
+            Notice::Conflict => s.ime_conflict,
+            Notice::TooLong => s.rich_too_long,
+            Notice::Rejected => s.rich_rejected,
+        });
+    });
+    let engine_mode = move || {
+        let view = engine_view.get();
+        semantics::mode(view.active, view.rich, editable.get())
+    };
+    let on_canvas_click = move |ev: ev::MouseEvent| {
+        let view = engine_view.get_untracked();
+        if view.rich {
+            let (x, y) = canvas_point(&ev, view.scroll);
+            rich.pointer(x, y);
+        }
+    };
+    let on_canvas_wheel = move |ev: ev::WheelEvent| {
+        let view = engine_view.get_untracked();
+        if view.rich {
+            let delta = ev.delta_y().clamp(-2000.0, 2000.0) as i32;
+            engine_host
+                .get_value()
+                .scroll_to(view.scroll.saturating_add(delta));
+        }
+    };
 
     let changed_document = move |handle| {
         downloads.clear();
@@ -596,16 +727,12 @@ pub fn AppShell() -> impl IntoView {
         }
         sync();
     };
-    let launch_engine_action = move |engine| {
+    let launch_named = move |engine, name: &'static str| {
         if !enabled(CommandId::LaunchEngine(engine)) {
             return;
         }
         remember_focus();
-        if supervisor
-            .write_value()
-            .launch_engine(engine, default_app_filename(engine))
-            .is_ok()
-        {
+        if supervisor.write_value().launch_engine(engine, name).is_ok() {
             if supervisor.read_value().pending_replace().is_none() {
                 changed_document(None);
             } else {
@@ -614,14 +741,18 @@ pub fn AppShell() -> impl IntoView {
         }
         sync();
     };
+    let launch_engine_action = move |engine| launch_named(engine, default_app_filename(engine));
     let keep_editing_action = move || {
         if !enabled(CommandId::KeepEditing) {
             return;
         }
         if supervisor.read_value().active_source().is_none() {
-            launch_engine_action(WebEngine::Nosos);
+            // A quick note is plain text. A new document comes from the app itself.
+            launch_named(WebEngine::Nosos, "Untitled.txt");
         }
-        if let Some(area) = editor_ref.get_untracked() {
+        if engine_view.get_untracked().rich {
+            rich.focus();
+        } else if let Some(area) = editor_ref.get_untracked() {
             let _ = area.focus();
         }
     };
@@ -1003,7 +1134,7 @@ pub fn AppShell() -> impl IntoView {
             let in_editor = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
-                .map(|el| el.id() == "editorSurface")
+                .map(|el| el.id() == "editorSurface" || el.id() == semantics::OVERLAY_ID)
                 .unwrap_or(false);
             let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
@@ -1543,6 +1674,7 @@ pub fn AppShell() -> impl IntoView {
                             node_ref=editor_ref
                             spellcheck="false"
                             aria-label=move || strings.get().editor_label
+                            hidden=move || engine_view.get().rich
                             readonly=move || !editable.get() || has_dirty_prompt.get()
                             placeholder=move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only }
                             prop:value=move || editor_text.get()
@@ -1565,11 +1697,37 @@ pub fn AppShell() -> impl IntoView {
                             data-engine-fonts=move || engine_view.get().pack_source.map_or("none", PackSource::as_str)
                             data-engine-drafts=move || engine_view.get().drafts.to_string()
                             data-engine-sync=move || engine_view.get().in_sync.to_string()
+                            data-engine-rich=move || engine_view.get().rich.to_string()
+                            data-engine-use=move || engine_mode().map_or("text", Mode::as_str)
+                            data-engine-scroll=move || engine_view.get().scroll.to_string()
+                            data-engine-saved=move || engine_saved.get().to_string()
                         >
-                            <canvas class="engine-canvas" id=CANVAS_ID aria-hidden="true"></canvas>
+                            <div hidden=move || !engine_view.get().rich>
+                                <RichToolbar editor=rich strings=strings />
+                            </div>
+                            <div class="engine-stage" class:rich=move || engine_view.get().rich>
+                                <canvas
+                                    class="engine-canvas"
+                                    id=CANVAS_ID
+                                    aria-hidden="true"
+                                    on:click=on_canvas_click
+                                    on:wheel=on_canvas_wheel
+                                ></canvas>
+                                <div class="engine-overlay" hidden=move || !engine_view.get().rich>
+                                    <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
+                                </div>
+                            </div>
+                            <DraftReview editor=rich strings=strings />
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
                             <div class="engine-bar">
                                 <span class="engine-status" id="engineStatus" role="status">{engine_status_text}</span>
+                                <span class="engine-status" id="engineMode" hidden=move || engine_mode().is_none()>
+                                    {move || match engine_mode() {
+                                        Some(Mode::Editing) => strings.get().rich_mode_editing,
+                                        Some(Mode::Reading) => strings.get().rich_mode_reading,
+                                        None => String::new(),
+                                    }}
+                                </span>
                                 <span class="engine-status" id="engineSubstituted" hidden=move || !engine_view.get().substituted>
                                     {move || strings.get().engine_substituted}
                                 </span>

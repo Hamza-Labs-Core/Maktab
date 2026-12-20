@@ -18,6 +18,7 @@ pub mod font_cache;
 pub mod graphemes;
 pub mod icons;
 pub mod locale;
+pub mod nosos;
 pub mod overlay;
 pub mod recovery;
 pub mod region_picker;

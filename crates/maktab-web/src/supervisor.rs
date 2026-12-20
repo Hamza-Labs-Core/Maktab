@@ -18,12 +18,12 @@ use crate::compositor::{
 };
 use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
 use maktab_protocol::web::frame::{
-    check_attachment, release_tag, Attachment, Caps, Command, CommandFamily, Envelope, FrameMeta,
-    Meta, Op, Point, Reply, Request, TextEdit, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
+    check_attachment, release_tag, Attachment, Caps, Caret, Command, CommandFamily, Envelope,
+    FrameMeta, Meta, Op, Point, Reply, Request, TextEdit, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
     PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
-use maktab_protocol::web::patch::{Patch, Selection, MAX_PATCH_NODES};
+use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint, MAX_PATCH_NODES};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -163,6 +163,10 @@ pub enum HostAction {
     /// Project a semantic patch into the DOM as text nodes.
     Patch(Patch),
     Selection(Selection),
+    /// Where a requested caret is, with its paragraph.
+    Caret(Caret),
+    /// A caret could not be placed there. The shell leaves in-place editing.
+    CaretFailed(WebErrorCode),
     /// The payload of the message being handled is the exported file.
     Exported {
         format: LocalFormat,
@@ -184,6 +188,7 @@ enum Pending {
     Paint(Viewport),
     Describe,
     Hit,
+    Locate,
     Export(LocalFormat),
 }
 
@@ -252,7 +257,9 @@ pub fn apply_text_ops<'a>(
 
 /// Split one text edit into edits whose text fits `max` bytes each. The first one
 /// replaces the original range and the rest insert right after it, so applying them in
-/// order gives the same text. Cuts fall on character boundaries.
+/// order gives the same text. Cuts fall between grapheme clusters, so a letter is
+/// never sent apart from its marks and every part is a whole edit on its own. A
+/// single cluster longer than `max` is cut on a character boundary instead.
 pub fn split_text_edit(edit: TextEdit, max: usize) -> Vec<TextEdit> {
     if edit.text.len() <= max || max < 4 {
         return vec![edit];
@@ -261,9 +268,17 @@ pub fn split_text_edit(edit: TextEdit, max: usize) -> Vec<TextEdit> {
     let mut rest = edit.text.as_str();
     let (mut start, mut end) = (edit.start, edit.end);
     while !rest.is_empty() {
-        let mut cut = rest.len().min(max);
-        while !rest.is_char_boundary(cut) {
-            cut -= 1;
+        let limit = rest.len().min(max);
+        let mut cut = if limit == rest.len() {
+            limit
+        } else {
+            crate::graphemes::floor_boundary(rest, limit)
+        };
+        if cut == 0 {
+            cut = limit;
+            while !rest.is_char_boundary(cut) {
+                cut -= 1;
+            }
         }
         let (head, tail) = rest.split_at(cut);
         parts.push(TextEdit {
@@ -606,6 +621,13 @@ impl WorkerSupervisor {
     fn open_document(&mut self, out: &mut Vec<HostAction>) {
         let (body, attachment) = match &self.source {
             Some(DocSource::Blank { rtl }) => (Request::New { rtl: *rtl }, None),
+            Some(DocSource::New { format, rtl }) => (
+                Request::Create {
+                    format: *format,
+                    rtl: *rtl,
+                },
+                None,
+            ),
             Some(DocSource::Bytes { format, bytes }) => match u32::try_from(bytes.len()) {
                 Ok(len) => (
                     Request::Open {
@@ -680,16 +702,7 @@ impl WorkerSupervisor {
         self.stage = Stage::Ready;
         self.recovering = false;
         self.set_status(out, EngineStatus::Ready);
-        let window = Window {
-            start: 0,
-            len: MAX_PATCH_NODES as u32,
-        };
-        let _ = self.send(
-            out,
-            Request::Describe(window),
-            None,
-            Some((Pending::Describe, EDIT_WATCHDOG_MS)),
-        );
+        self.describe(out);
         self.schedule_paint(out);
         self.pump_edits(out);
     }
@@ -907,7 +920,7 @@ impl WorkerSupervisor {
         let oversized = |command: &Command| match command {
             Command::Text(edit) => edit.text.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
-            Command::Pdf(_) | Command::Scene(_) => false,
+            Command::Pdf(_) | Command::Scene(_) | Command::Doc(_) => false,
         };
         if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
             return Err(WebErrorCode::Limit);
@@ -1059,6 +1072,33 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Ask where a caret is. The answer is geometry of the current revision.
+    pub fn locate(&mut self, point: TextPoint) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready {
+            let _ = self.send(
+                &mut out,
+                Request::Locate(point),
+                None,
+                Some((Pending::Locate, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    fn describe(&mut self, out: &mut Vec<HostAction>) {
+        let window = Window {
+            start: 0,
+            len: MAX_PATCH_NODES as u32,
+        };
+        let _ = self.send(
+            out,
+            Request::Describe(window),
+            None,
+            Some((Pending::Describe, EDIT_WATCHDOG_MS)),
+        );
+    }
+
     pub fn export(&mut self, format: LocalFormat) -> Result<Vec<HostAction>, WebErrorCode> {
         if self.stage != Stage::Ready || self.in_flight.is_some() || !self.queued.is_empty() {
             return Err(WebErrorCode::Conflict);
@@ -1188,7 +1228,12 @@ impl WorkerSupervisor {
                 // A user edit acknowledged by this worker is the only progress that
                 // ends a fault episode. Replayed edits and painted frames do not count.
                 self.restarts_in_episode = 0;
+                // Blocks moved: every node after the change is described again.
+                let moved = patch.status == PatchStatus::Partial;
                 out.push(HostAction::Patch(patch));
+                if moved && self.queued.is_empty() {
+                    self.describe(&mut out);
+                }
                 self.pump_edits(&mut out);
                 self.schedule_paint(&mut out);
             }
@@ -1218,6 +1263,10 @@ impl WorkerSupervisor {
             (Pending::Describe, Reply::Semantics(patch)) => out.push(HostAction::Patch(patch)),
             (Pending::Hit, Reply::Selection(selection)) => {
                 out.push(HostAction::Selection(selection));
+            }
+            (Pending::Locate, Reply::Caret(caret)) => out.push(HostAction::Caret(caret)),
+            (Pending::Locate, Reply::Failed { code, .. }) => {
+                out.push(HostAction::CaretFailed(code));
             }
             (Pending::Describe | Pending::Hit, Reply::Failed { .. }) => {}
             (Pending::Export(format), Reply::Bytes { len }) => {

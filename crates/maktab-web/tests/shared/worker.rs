@@ -79,6 +79,8 @@ pub(crate) struct Rig {
     pub(crate) export_failed: Vec<WebErrorCode>,
     pub(crate) exported: Vec<Vec<u8>>,
     pub(crate) patches: usize,
+    pub(crate) carets: usize,
+    pub(crate) caret_failed: Vec<WebErrorCode>,
 }
 
 impl Rig {
@@ -116,6 +118,8 @@ impl Rig {
             export_failed: Vec::new(),
             exported: Vec::new(),
             patches: 0,
+            carets: 0,
+            caret_failed: Vec::new(),
         }
     }
 
@@ -195,6 +199,8 @@ impl Rig {
                 },
                 HostAction::Patch(_) => self.patches += 1,
                 HostAction::Selection(_) => {}
+                HostAction::Caret(_) => self.carets += 1,
+                HostAction::CaretFailed(code) => self.caret_failed.push(code),
                 HostAction::ExportFailed(code) => self.export_failed.push(code),
                 HostAction::EditRejected(code) => self.rejected.push(code),
                 HostAction::Status(status) => self.statuses.push(status),

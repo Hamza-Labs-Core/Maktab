@@ -9,7 +9,8 @@
 //! This is not the 36-byte `maktab.collab.v1` frame, which remains an SDK concern.
 
 use super::pack::{PackId, PackRef};
-use super::patch::{Patch, Selection};
+use super::patch::{Patch, Selection, TextPoint};
+use super::text::MAX_WINDOW_TEXT_BYTES;
 use super::{LocalFormat, WebEngine, WebErrorCode};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -93,10 +94,52 @@ pub struct SceneEdit {
     pub dy: i32,
 }
 
+/// One character-format switch: leave it, turn it off or turn it on.
+pub type Toggle = Option<bool>;
+
+/// Character formatting applied over a range. Unset switches are left as they are.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FormatPatch {
+    pub bold: Toggle,
+    pub italic: Toggle,
+    pub underline: Toggle,
+}
+
+impl FormatPatch {
+    pub const fn is_empty(&self) -> bool {
+        self.bold.is_none() && self.italic.is_none() && self.underline.is_none()
+    }
+}
+
+/// Structural edits of a paragraph document. Offsets are UTF-8 bytes of one body
+/// paragraph and fall on grapheme cluster boundaries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DocEdit {
+    /// End the paragraph at `offset` and start a new one with the rest.
+    Split {
+        block: u32,
+        offset: u32,
+    },
+    /// Join the paragraph with the one before it.
+    MergePrevious {
+        block: u32,
+    },
+    Format {
+        block: u32,
+        start: u32,
+        end: u32,
+        patch: FormatPatch,
+    },
+    Undo,
+    Redo,
+}
+
 /// Commands are grouped under the family of the active engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
     Text(TextEdit),
+    /// Paragraph structure, formatting and history of a text engine.
+    Doc(DocEdit),
     Pdf(PdfEdit),
     Sheet(SheetEdit),
     Scene(SceneEdit),
@@ -125,7 +168,7 @@ impl CommandFamily {
 impl Command {
     pub const fn family(&self) -> CommandFamily {
         match self {
-            Self::Text(_) => CommandFamily::Text,
+            Self::Text(_) | Self::Doc(_) => CommandFamily::Text,
             Self::Pdf(_) => CommandFamily::Pdf,
             Self::Sheet(_) => CommandFamily::Sheet,
             Self::Scene(_) => CommandFamily::Scene,
@@ -179,6 +222,22 @@ impl Viewport {
 pub struct Point {
     pub x: i32,
     pub y: i32,
+}
+
+/// Where a caret is, with the paragraph it is in. Positions are CSS pixels of the
+/// whole document at scale 1, so the shell subtracts its own scroll offset. A caret
+/// is geometry of one revision: the shell drops it when the document changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Caret {
+    /// The requested point, moved onto a grapheme cluster boundary.
+    pub point: TextPoint,
+    pub rtl: bool,
+    /// The whole paragraph. A longer paragraph is not edited in place.
+    pub text: String,
+    /// Left, top, width and height of the paragraph's lines.
+    pub bounds: [i32; 4],
+    /// Left, top, width and height of the caret.
+    pub caret: [i32; 4],
 }
 
 /// Bounded page of semantic nodes.
@@ -237,6 +296,13 @@ pub enum Request {
     New {
         rtl: bool,
     },
+    /// A blank document of a given format, where the engine can write that format.
+    Create {
+        format: LocalFormat,
+        rtl: bool,
+    },
+    /// Geometry and paragraph text for a caret position.
+    Locate(TextPoint),
     Apply(Op),
     Paint(Viewport),
     Hit(Point),
@@ -261,6 +327,7 @@ pub enum Reply {
     Frame(FrameMeta),
     Selection(Selection),
     Semantics(Patch),
+    Caret(Caret),
     Bytes {
         len: u32,
     },
@@ -297,7 +364,8 @@ impl Request {
             Self::Hello { .. } => "hello",
             Self::Install(_) => "install",
             Self::Open { .. } => "open",
-            Self::New { .. } => "new",
+            Self::New { .. } | Self::Create { .. } => "new",
+            Self::Locate(_) => "hit",
             Self::Apply(_) => "apply",
             Self::Paint(_) => "paint",
             Self::Hit(_) => "hit",
@@ -683,7 +751,98 @@ fn write_op(w: &mut Writer, op: &Op) {
             w.i32(edit.dx);
             w.i32(edit.dy);
         }
+        Command::Doc(edit) => {
+            w.u8(5);
+            match edit {
+                DocEdit::Split { block, offset } => {
+                    w.u8(1);
+                    w.u32(*block);
+                    w.u32(*offset);
+                }
+                DocEdit::MergePrevious { block } => {
+                    w.u8(2);
+                    w.u32(*block);
+                }
+                DocEdit::Format {
+                    block,
+                    start,
+                    end,
+                    patch,
+                } => {
+                    w.u8(3);
+                    w.u32(*block);
+                    w.u32(*start);
+                    w.u32(*end);
+                    for toggle in [patch.bold, patch.italic, patch.underline] {
+                        w.u8(match toggle {
+                            None => 0,
+                            Some(false) => 1,
+                            Some(true) => 2,
+                        });
+                    }
+                }
+                DocEdit::Undo => w.u8(4),
+                DocEdit::Redo => w.u8(5),
+            }
+        }
     }
+}
+
+fn read_toggle(r: &mut Reader<'_>) -> Result<Toggle, WebErrorCode> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(false)),
+        2 => Ok(Some(true)),
+        _ => Err(WebErrorCode::BadFrame),
+    }
+}
+
+fn read_doc_edit(r: &mut Reader<'_>) -> Result<DocEdit, WebErrorCode> {
+    Ok(match r.u8()? {
+        1 => DocEdit::Split {
+            block: r.u32()?,
+            offset: r.u32()?,
+        },
+        2 => DocEdit::MergePrevious { block: r.u32()? },
+        3 => {
+            let block = r.u32()?;
+            let start = r.u32()?;
+            let end = r.u32()?;
+            let patch = FormatPatch {
+                bold: read_toggle(r)?,
+                italic: read_toggle(r)?,
+                underline: read_toggle(r)?,
+            };
+            // A format that changes nothing, or runs backwards, is not canonical.
+            if end < start || patch.is_empty() {
+                return Err(WebErrorCode::BadFrame);
+            }
+            DocEdit::Format {
+                block,
+                start,
+                end,
+                patch,
+            }
+        }
+        4 => DocEdit::Undo,
+        5 => DocEdit::Redo,
+        _ => return Err(WebErrorCode::BadFrame),
+    })
+}
+
+fn write_rect(w: &mut Writer, rect: &[i32; 4]) {
+    for value in rect {
+        w.i32(*value);
+    }
+}
+
+fn read_rect(r: &mut Reader<'_>) -> Result<[i32; 4], WebErrorCode> {
+    let rect = [r.i32()?, r.i32()?, r.i32()?, r.i32()?];
+    // A width or a height is never negative.
+    if rect[2] < 0 || rect[3] < 0 {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(rect)
 }
 
 fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
@@ -725,6 +884,7 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
             dx: r.i32()?,
             dy: r.i32()?,
         }),
+        5 => Command::Doc(read_doc_edit(r)?),
         _ => return Err(WebErrorCode::BadFrame),
     };
     Ok(Op { id, command })
@@ -812,6 +972,15 @@ impl WireBody for Request {
                 w.u32(*lease);
             }
             Self::Close => w.u8(12),
+            Self::Create { format, rtl } => {
+                w.u8(13);
+                w.u8(format_tag(*format));
+                w.bool(*rtl);
+            }
+            Self::Locate(point) => {
+                w.u8(14);
+                point.write(w);
+            }
         }
     }
 
@@ -842,6 +1011,11 @@ impl WireBody for Request {
             10 => Self::Cancel(r.u32()?),
             11 => Self::Release(r.u32()?),
             12 => Self::Close,
+            13 => Self::Create {
+                format: format_from(r.u8()?)?,
+                rtl: r.bool()?,
+            },
+            14 => Self::Locate(TextPoint::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -909,6 +1083,14 @@ impl WireBody for Reply {
                 w.bool(*retryable);
             }
             Self::Closed => w.u8(11),
+            Self::Caret(caret) => {
+                w.u8(12);
+                caret.point.write(w);
+                w.bool(caret.rtl);
+                w.str(&caret.text);
+                write_rect(w, &caret.bounds);
+                write_rect(w, &caret.caret);
+            }
         }
     }
 
@@ -968,6 +1150,22 @@ impl WireBody for Reply {
                 retryable: r.bool()?,
             },
             11 => Self::Closed,
+            12 => {
+                let point = TextPoint::read(r)?;
+                let rtl = r.bool()?;
+                let text = r.string(MAX_WINDOW_TEXT_BYTES)?;
+                // The caret sits on a character of the text it came with.
+                if !text.is_char_boundary(point.byte as usize) {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                Self::Caret(Caret {
+                    point,
+                    rtl,
+                    text,
+                    bounds: read_rect(r)?,
+                    caret: read_rect(r)?,
+                })
+            }
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
