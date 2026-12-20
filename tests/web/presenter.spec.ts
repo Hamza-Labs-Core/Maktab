@@ -29,7 +29,7 @@ import {
   stagedLauncher,
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
-import { dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
+import { digitsKeepTheFile, dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -155,6 +155,24 @@ function assertPresenterTelemetryRedacted(log: string[]) {
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
+
+  /** notes.pptx open for editing, with its first shape selected. */
+  async function openNotes(t: TestContext) {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const app = await openApp(browser, origin);
+    await app.page.locator("#fileInput").setInputFiles({
+      name: "notes.pptx",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      buffer: notesPptx,
+    });
+    await app.page.locator("#shara2e7BeginEdit").click();
+    const open = '#shara2e7Editor[data-deck-slides="3"][data-deck-editing="true"]';
+    await app.page.locator(open).waitFor();
+    await app.page.locator("#shara2e7ShapeText:enabled").waitFor();
+    return { ...app, open };
+  }
 
   test(name + " Shara2e7 editor & presenter: notes privacy, PowerPoint keys, reconnect, popup-close, fullscreen denial, pointer parity, save/reopen and crash recovery", async t => {
     const { state, origin } = await serve(t);
@@ -459,7 +477,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await trapCtx.page.locator("#inlineAudienceView").waitFor();
     for (let i = 0; i < 8; i++) {
       if ((await trapCtx.page.locator("#inlineAudienceView").getAttribute("data-present-state")) === "recovering") break;
-      await trapCtx.page.locator(i % 2 === 0 ? "#inlineAudienceNextBtn" : "#inlineAudiencePrevBtn").click();
+      // Keys, not clicks: the buttons turn off the moment the show stops.
+      await trapCtx.page.keyboard.press(i % 2 === 0 ? "PageDown" : "PageUp");
       await trapCtx.page.waitForTimeout(120);
     }
     await trapCtx.page.locator('#inlineAudienceView[data-present-state="recovering"][data-present-blanked="true"]').waitFor();
@@ -657,5 +676,29 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Escape");
     assert.deepEqual(await at(), [x, y, w, h]);
     assert.deepEqual(errors, []);
+  });
+  test(name + " digits 1 to 5 typed in the text box, the notes and the show keep the open deck", async t => {
+    const { context, page, open } = await openNotes(t);
+    for (const box of ["#shara2e7ShapeText", "#shara2e7NotesInput"]) {
+      await digitsKeepTheFile(page, box, "notes.pptx", open);
+      assert.match(await page.locator(box).inputValue(), /12345/);
+    }
+    const [popup] = await Promise.all([context.waitForEvent("page"), page.locator("#shara2e7PresentBtn").click()]);
+    await page.locator('#presenterConsole[data-present-state="live"]').waitFor();
+    for (const place of ["#presenterConsole", "#presenterNextBtn"]) {
+      await digitsKeepTheFile(page, place, "notes.pptx", "#presenterConsole");
+    }
+    await popup.bringToFront();
+    for (const digit of ["1", "2", "3", "4", "5"]) await popup.keyboard.press(digit);
+    assert.ok(popup.url().endsWith("/#audience"));
+    assert.equal(await page.locator('#presenterConsole[data-present-state="live"]').count(), 1);
+  });
+
+  // The shell decides where its digit keys work. It limits them to the launcher in #27.
+  test(name + " digits 1 to 5 pressed on the slide, the lists and the buttons keep the deck open", async t => {
+    const { page, open } = await openNotes(t);
+    for (const place of ["#pdfViewport", "#shara2e7SlideList .slide-select-btn", "#shara2e7AddSlide"]) {
+      await digitsKeepTheFile(page, place, "notes.pptx", open);
+    }
   });
 }

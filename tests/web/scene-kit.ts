@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type { Page } from "playwright";
 
 /** One rounded number the selection box carries, such as `data-node-x`. */
@@ -48,4 +49,18 @@ export async function handleNames(page: Page, overlay: string) {
       label: b.getAttribute("aria-label") ?? "",
       tip: document.getElementById(b.getAttribute("data-tip") ?? "")?.querySelector(".tip-text")?.textContent ?? null,
     })));
+}
+
+/** Type 1 to 5 where `focus` is. The shell opens apps with these keys on the launcher;
+ * over an open document they must leave it alone. */
+export async function digitsKeepTheFile(page: Page, focus: string, name: string, editor: string) {
+  await page.locator(focus).first().focus();
+  for (const digit of ["1", "2", "3", "4", "5"]) {
+    await page.keyboard.press(digit);
+    // Two frames: the shell has acted on the key and drawn the result.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const shown = await page.evaluate(() => document.querySelector("#docFilename bdi")?.textContent?.trim());
+    assert.equal(shown, name, `typing ${digit} in ${focus} left the open file`);
+    assert.equal(await page.locator(editor).count(), 1, `typing ${digit} in ${focus} replaced the document`);
+  }
 }

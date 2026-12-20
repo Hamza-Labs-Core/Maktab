@@ -148,12 +148,16 @@ pub const EN_JSON: &str = include_str!("../locales/en.json");
 /// comparing walk. Derived code for each of these would handle every field on its own,
 /// which costs the launcher download several kilobytes.
 macro_rules! locale_strings {
-    ($(#[$meta:meta])* pub struct $name:ident { $(pub $field:ident: String,)* }) => {
+    ($(#[$meta:meta])* pub struct $name:ident {
+        $($(#[serde(rename = $key:literal)])? pub $field:ident: String,)*
+    }) => {
         $(#[$meta])*
         pub struct $name { $(pub $field: String,)* }
 
         impl $name {
-            const FIELDS: &'static [&'static str] = &[$(stringify!($field)),*];
+            /// Each field and its JSON key, empty when the key is the field in camelCase.
+            const FIELDS: &'static [(&'static str, &'static str)] =
+                &[$((stringify!($field), concat!("" $(, $key)?))),*];
 
             fn slots(&self) -> [&String; Self::FIELDS.len()] {
                 [$(&self.$field),*]
@@ -212,9 +216,13 @@ pub struct LocaleStrings {
     pub type_sign: String,
     pub cloud_title: String,
     pub cloud_sub: String,
+    #[serde(rename = "regionSA")]
     pub region_sa: String,
+    #[serde(rename = "regionEU")]
     pub region_eu: String,
+    #[serde(rename = "regionUS")]
     pub region_us: String,
+    #[serde(rename = "regionAE")]
     pub region_ae: String,
     pub coming_soon: String,
     pub shortcuts_title: String,
@@ -447,11 +455,15 @@ impl PartialEq for LocaleStrings {
     }
 }
 
-/// True when the JSON key `key` names the field `field`: `regionSA` is `region_sa`.
-fn names_field(key: &str, field: &str) -> bool {
-    key.bytes()
-        .map(|b| b.to_ascii_lowercase())
-        .eq(field.bytes().filter(|b| *b != b'_'))
+/// The JSON key of a field: `open_file` is `openFile`.
+fn camel_case(field: &str) -> String {
+    let mut key = String::with_capacity(field.len());
+    for part in field.split('_') {
+        let first = usize::from(!key.is_empty()).min(part.len());
+        key.push_str(&part[..first].to_ascii_uppercase());
+        key.push_str(&part[first..]);
+    }
+    key
 }
 
 impl LocaleStrings {
@@ -464,11 +476,13 @@ impl LocaleStrings {
         let mut catalog: BTreeMap<String, String> =
             serde_json::from_str(raw).expect("embedded locale JSON must be text by key");
         let mut strings = Self::default();
-        for (slot, field) in strings.slots_mut().into_iter().zip(Self::FIELDS) {
-            let key = catalog.keys().find(|key| names_field(key, field)).cloned();
-            *slot = key
-                .and_then(|key| catalog.remove(&key))
-                .unwrap_or_else(|| panic!("no text for {field} in the locale JSON"));
+        for (slot, (field, renamed)) in strings.slots_mut().into_iter().zip(Self::FIELDS) {
+            let text = if renamed.is_empty() {
+                catalog.remove(&camel_case(field))
+            } else {
+                catalog.remove(*renamed)
+            };
+            *slot = text.unwrap_or_else(|| panic!("no text for {field} in the locale JSON"));
         }
         assert!(catalog.is_empty(), "the locale JSON has an unknown key");
         strings

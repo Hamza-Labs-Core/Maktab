@@ -25,7 +25,7 @@ import {
   stagedLauncher,
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
-import { dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
+import { digitsKeepTheFile, dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -162,6 +162,22 @@ function assertSceneTelemetryRedacted(log: string[]) {
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
+
+  /** ports.drawio open for editing, with its first box selected. */
+  async function openPorts(t: TestContext) {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const app = await openApp(browser, origin);
+    await app.page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+    });
+    const open = '#rosoomEditor[data-rosoom-nodes="2"]';
+    await app.page.locator(open).waitFor();
+    await app.page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+    await app.page.locator("#rosoomLabelInput:enabled").waitFor();
+    return { ...app, open };
+  }
 
   test(name + " Rosoom editor: ports.drawio edit/connect/Arabic IME/undo, save/reopen, SVG security, RTL and RGBA", async t => {
     const { state, origin } = await serve(t);
@@ -489,5 +505,18 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
     assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
     assert.deepEqual(errors, []);
+  });
+  test(name + " digits 1 to 5 typed in the label box keep the open diagram", async t => {
+    const { page, open } = await openPorts(t);
+    await digitsKeepTheFile(page, "#rosoomLabelInput", "ports.drawio", open);
+    assert.match(await page.locator("#rosoomLabelInput").inputValue(), /12345/);
+  });
+
+  // The shell decides where its digit keys work. It limits them to the launcher in #27.
+  test(name + " digits 1 to 5 pressed on the diagram, its list and its buttons keep it open", async t => {
+    const { page, open } = await openPorts(t);
+    for (const place of ["#pdfViewport", "#rosoomOutlineList button", "#rosoomAddRect"]) {
+      await digitsKeepTheFile(page, place, "ports.drawio", open);
+    }
   });
 }
