@@ -542,9 +542,11 @@ impl Open {
             DocEdit::List { block, level } => {
                 let index = block as usize;
                 self.paragraph(index)?;
-                let current = match self.doc().blocks.get(index) {
-                    Some(Block::Paragraph(paragraph)) => list_level(paragraph),
-                    _ => None,
+                let (current, list) = match self.doc().blocks.get(index) {
+                    Some(Block::Paragraph(paragraph)) => {
+                        (list_level(paragraph), paragraph.format.list.clone())
+                    }
+                    _ => (None, "".into()),
                 };
                 // Only a list item changes: to another level, or out of its list.
                 let patch = match (current, level) {
@@ -562,7 +564,20 @@ impl Open {
                 self.session
                     .apply_paragraph_format(index, index, &patch)
                     .map_err(error_code)?;
-                (index, 1, Some(index))
+                // The engine numbers the list again: every item of it may read
+                // differently now, so all of them are described again.
+                let items = self
+                    .doc()
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, block)| {
+                        matches!(block, Block::Paragraph(p) if p.format.list == list).then_some(at)
+                    });
+                let (first, last) = items.fold((index, index), |(low, high), at| {
+                    (low.min(at), high.max(at))
+                });
+                (first, last - first + 1, Some(index))
             }
         };
         self.session.break_typing_coalesce();
@@ -575,7 +590,7 @@ impl Open {
             .iter()
             .enumerate()
             .skip(from)
-            .take(count)
+            .take(count.min(MAX_PATCH_NODES))
             .filter_map(|(index, block)| match block {
                 Block::Paragraph(paragraph) => Some(paragraph_node(
                     index as u64,
@@ -592,7 +607,9 @@ impl Open {
             .take(MAX_PATCH_NODES)
             .map(|index| index as u64)
             .collect();
-        let moved = after != before || matches!(edit, DocEdit::Undo | DocEdit::Redo);
+        let moved = after != before
+            || matches!(edit, DocEdit::Undo | DocEdit::Redo)
+            || count > MAX_PATCH_NODES;
         Ok(Patch {
             rev: 0,
             view: 0,

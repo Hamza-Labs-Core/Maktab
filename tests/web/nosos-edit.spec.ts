@@ -529,18 +529,23 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#caretOverlay[data-block="1"][aria-busy="false"]').waitFor();
     const item = await overlay(page).inputValue();
     assert.ok(item.endsWith("Item"), item);
+    const numbered2 = () => page.locator("#engine-node-2").textContent().then(text => (text ?? "").trim());
+    assert.equal(await numbered2(), "2.");
     count = await rev(page);
     await selectEnd(page);
     await page.keyboard.press("Tab");
     await revIs(page, ++count);
     await page.locator("#caretOverlay:focus").waitFor();
     assert.equal(await said(), "List level 2");
-    await at(page, 1);
+    await at(page, 1, item);
+    // The list is numbered again at once: the next item is now the first of its level.
+    await page.waitForFunction(() => document.querySelector("#engine-node-2")?.textContent?.trim() === "1.");
     await selectEnd(page);
     await page.keyboard.press("Shift+Tab");
     await revIs(page, ++count);
     assert.equal(await said(), "List level 1");
-    await at(page, 1);
+    await at(page, 1, item);
+    await page.waitForFunction(() => document.querySelector("#engine-node-2")?.textContent?.trim() === "2.");
     // At the first level Shift+Tab leaves the text, as anywhere on a page.
     await page.keyboard.press("Shift+Tab");
     await page.waitForFunction(() => document.activeElement?.id !== "caretOverlay");

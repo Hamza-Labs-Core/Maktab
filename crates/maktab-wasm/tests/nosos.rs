@@ -1399,6 +1399,72 @@ fn list_item(text: &str, level: u8) -> String {
 }
 
 #[test]
+fn a_list_item_changing_level_shows_its_new_number_and_renumbers_the_list_at_once() {
+    let mut body = list_item("Alpha", 0);
+    body.push_str(&list_item("Beta", 0));
+    body.push_str(&list_item("Gamma", 0));
+    body.push_str(&paragraph("After", false));
+    let (mut adapter, fonts) = opened(&docx(&body));
+    let texts = |adapter: &NososAdapter| {
+        (0..3)
+            .map(|block| adapter.paragraph_text(block).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&adapter), ["1.  Alpha", "2.  Beta", "3.  Gamma"]);
+
+    // Tab on the second item: it is the first of its level, and the third item
+    // follows the first. Every item of the list is described again.
+    let patch = adapter
+        .apply(
+            &doc(
+                1,
+                DocEdit::List {
+                    block: 1,
+                    level: Some(1),
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(texts(&adapter), ["1.  Alpha", "1.  Beta", "2.  Gamma"]);
+    assert_eq!(patch.upserts.len(), 3);
+    let beta = caret_at(&adapter, &fonts, 1, 0);
+    assert_eq!(beta.text, "1.  Beta");
+    assert_eq!(beta.list, Some(1));
+    // Shift+Tab puts it back, numbers and all.
+    adapter
+        .apply(
+            &doc(
+                2,
+                DocEdit::List {
+                    block: 1,
+                    level: Some(0),
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(texts(&adapter), ["1.  Alpha", "2.  Beta", "3.  Gamma"]);
+    // Leaving the list renumbers the items after it.
+    adapter
+        .apply(
+            &doc(
+                3,
+                DocEdit::List {
+                    block: 0,
+                    level: None,
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(texts(&adapter), ["Alpha", "1.  Beta", "2.  Gamma"]);
+    // One undo takes back the numbers with the change.
+    adapter.apply(&doc(4, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(texts(&adapter), ["1.  Alpha", "2.  Beta", "3.  Gamma"]);
+}
+
+#[test]
 fn a_list_item_changes_level_and_leaves_its_list_as_one_undo_step_each() {
     let mut body = list_item("Item", 0);
     body.push_str(

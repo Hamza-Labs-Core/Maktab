@@ -991,6 +991,46 @@ fn list_items_indent_with_tab_and_end_with_enter_or_backspace_as_in_word() {
 }
 
 #[test]
+fn a_list_item_shows_its_new_number_after_tab_with_the_caret_where_it_was() {
+    // "10.  Item", the caret inside "Item" after "It".
+    let item = formatted(0, "10.  Item", &[(5, marks::MARKER), (9, 0)], Some(0));
+    let mut doc = RichDocument::new();
+    doc.place(point(0, 0));
+    doc.located(item);
+    let step = doc.key(Key::Indent, (7, 7));
+    // The marker will read differently, so the paragraph is read again.
+    assert!(step.render);
+    assert!(doc.surface().unwrap().read_only);
+    let step = doc.advanced(true);
+    assert_eq!(locates(&step), [point(0, 7)]);
+    // The engine numbered it again: "1.  Item". The caret is put back after "It".
+    let step = doc.located(Caret {
+        list: Some(1),
+        runs: vec![
+            MarkRun {
+                end: 4,
+                marks: marks::MARKER,
+            },
+            MarkRun { end: 8, marks: 0 },
+        ],
+        ..caret(0, 7, "1.  Item")
+    });
+    assert_eq!(locates(&step), [point(0, 6)]);
+    let step = doc.located(Caret {
+        list: Some(1),
+        ..caret(0, 6, "1.  Item")
+    });
+    assert!(step.render);
+    let surface = doc.surface().unwrap();
+    assert_eq!(
+        (surface.text.as_str(), surface.select),
+        ("1.  Item", (6, 6))
+    );
+    assert!(!surface.read_only);
+    assert_eq!(doc.list(), Some(1));
+}
+
+#[test]
 fn shortcuts_follow_the_key_under_a_latin_layout_and_its_place_under_any_other() {
     // Arabic: Ctrl and the key marked B gives "لا", Z gives "ئ".
     assert_eq!(

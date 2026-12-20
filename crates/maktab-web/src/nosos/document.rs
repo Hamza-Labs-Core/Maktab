@@ -828,16 +828,21 @@ impl RichDocument {
         step
     }
 
-    /// Put the paragraph at a list level, or take it out of its list.
-    fn list_edit(&mut self, level: Option<u8>) -> Step {
+    /// Put the paragraph at a list level, or take it out of its list. The engine
+    /// numbers the list again, so the paragraph is read again: the caret stays
+    /// in the text where it was, whatever its marker now reads.
+    fn list_edit(&mut self, level: Option<u8>, at: u32) -> Step {
         self.break_run();
         self.list = level;
-        let leaving = level.is_none();
-        if leaving {
-            // The marker goes with the list, so the paragraph is read again.
-            self.settling = true;
+        self.settling = true;
+        self.epoch = self.epoch.wrapping_add(1);
+        if level.is_some() {
+            let length = u32::try_from(self.text.len()).unwrap_or(u32::MAX);
+            self.join_tail = Some(length.saturating_sub(at));
+            self.wanted = Some(downstream(self.block, at));
+        } else {
+            // The marker goes with the list.
             self.wanted = Some(downstream(self.block, 0));
-            self.epoch = self.epoch.wrapping_add(1);
         }
         let intents = self.send(vec![Command::Doc(DocEdit::List {
             block: self.block,
@@ -846,7 +851,7 @@ impl RichDocument {
         Step {
             intents,
             handled: true,
-            render: leaving,
+            render: true,
             notice: Some(Notice::List(level)),
         }
     }
@@ -904,20 +909,20 @@ impl RichDocument {
             // Enter in an empty list item, or Backspace at the start of one, ends the
             // list there instead, as in Word.
             Key::Enter if collapsed && self.list.is_some() && length == self.marker_end() => {
-                self.list_edit(None)
+                self.list_edit(None, start)
             }
             Key::Backspace if collapsed && self.list.is_some() && start <= self.marker_end() => {
-                self.list_edit(None)
+                self.list_edit(None, start)
             }
             Key::Indent => match self.list {
-                Some(level) if level < MAX_LIST_LEVEL => self.list_edit(Some(level + 1)),
+                Some(level) if level < MAX_LIST_LEVEL => self.list_edit(Some(level + 1), start),
                 // As deep as a list goes: Tab stays in the item.
                 Some(_) => Step::handled(),
                 // Outside a list Tab moves focus, as it does in any page.
                 None => Step::default(),
             },
             Key::Outdent => match self.list {
-                Some(level) if level > 0 => self.list_edit(Some(level - 1)),
+                Some(level) if level > 0 => self.list_edit(Some(level - 1), start),
                 _ => Step::default(),
             },
             Key::Enter => {
