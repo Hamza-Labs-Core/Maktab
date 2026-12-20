@@ -87,6 +87,28 @@ fn native_secrets_never_reach_telemetry() {
         .with_header("dpop", "CANARY.proof.value");
     assert!(native.authority.authorize(&head).is_err());
 
+    // Upstream back-channel logout: a session with no native families is not a native
+    // revocation; the real one is, exactly once.
+    native
+        .h
+        .rp
+        .sessions()
+        .add_sid_revocation(std::sync::Arc::new(
+            maktab_server::auth::native::NativeSidRevocation::new(
+                native.store.clone(),
+                maktab_protocol::HomeRegion::Eu,
+            ),
+        ));
+    let unknown = maktab_protocol::auth::UpstreamSid::new("sid-without-native-families").unwrap();
+    native
+        .h
+        .rp
+        .sessions()
+        .revoke_upstream_sid(&unknown)
+        .unwrap();
+    let sid = maktab_protocol::auth::UpstreamSid::new(&native.idp.sid).unwrap();
+    native.h.rp.sessions().revoke_upstream_sid(&sid).unwrap();
+
     {
         let state = native.idp.state();
         secrets.extend(state.upstream_refresh.iter().cloned());
@@ -149,4 +171,12 @@ fn native_secrets_never_reach_telemetry() {
     assert!(has("native.refresh", "reused", "invalid_grant"));
     assert!(has("native.device", "rejected", "access_denied"));
     assert!(has("native.poll", "approved", "none"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(e, o, _)| e == "native.revoke" && o == "revoked")
+            .count(),
+        1,
+        "only the logout that ended native families is a native revocation"
+    );
 }

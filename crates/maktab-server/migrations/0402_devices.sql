@@ -15,6 +15,15 @@
 --   removal takes effect before any later request is authorized.
 -- * auth_reserve_dpop_jti is a single INSERT .. ON CONFLICT DO NOTHING on a durable,
 --   regional table: an unreachable database fails closed in the caller.
+-- * Grant families are created only through auth_insert_family, which holds the device
+--   row FOR SHARE and requires it to be active for the same key, so a sign-in racing a
+--   removal either finishes first (and is revoked by it) or fails. It must not share a
+--   transaction with auth_consume_native_tx (which locks native_tx first) unless the
+--   device row is locked before that; removal locks device, native_tx, then families.
+-- * Runtime login roles are LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS, own nothing and are
+--   granted only maktab_app WITH INHERIT FALSE, SET TRUE. Every transaction starts with
+--   SET LOCAL ROLE maktab_app and a transaction-local search_path of pg_catalog, public
+--   (maktab_server::db), so a pooled connection holds no privileges outside one.
 
 BEGIN;
 
@@ -177,10 +186,12 @@ CREATE POLICY dpop_replay_preauth ON dpop_replay TO maktab_preauth
 REVOKE ALL ON devices, native_tx, grant_families, refreshes, dpop_replay FROM PUBLIC;
 GRANT SELECT, INSERT ON devices TO maktab_app;
 GRANT SELECT, INSERT, UPDATE ON native_tx TO maktab_app;
-GRANT SELECT, INSERT ON grant_families TO maktab_app;
-GRANT SELECT, INSERT ON refreshes TO maktab_app;
+-- Families and refresh digests are written only by the restricted functions.
+GRANT SELECT ON grant_families TO maktab_app;
+GRANT SELECT ON refreshes TO maktab_app;
 GRANT SELECT, UPDATE ON devices TO maktab_preauth;
-GRANT SELECT, UPDATE, DELETE ON native_tx, grant_families TO maktab_preauth;
+GRANT SELECT, UPDATE, DELETE ON native_tx TO maktab_preauth;
+GRANT SELECT, INSERT, UPDATE, DELETE ON grant_families TO maktab_preauth;
 GRANT SELECT, INSERT, UPDATE, DELETE ON refreshes TO maktab_preauth;
 GRANT SELECT, INSERT, DELETE ON dpop_replay TO maktab_preauth;
 
@@ -301,6 +312,43 @@ BEGIN
 END;
 $$;
 
+-- Sign-in: a new family and its first refresh digest, together. The caller must be bound
+-- to the same tenant; the device row is held FOR SHARE (removal takes it FOR UPDATE, so
+-- the two serialize on it) and must be active for the same key. false changes nothing.
+-- Lock order is device, native_tx, families: do not call it after auth_consume_native_tx
+-- in one transaction unless the device row was locked first.
+CREATE FUNCTION auth_insert_family(
+    p_tenant uuid, p_family uuid, p_device uuid, p_sid_mac bytea, p_jkt bytea,
+    p_policy_ver bigint, p_assurance smallint, p_auth_time timestamptz,
+    p_absolute_until timestamptz, p_upstream_box bytea, p_handle_mac bytea,
+    p_idle_until timestamptz)
+RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+    IF p_tenant IS DISTINCT FROM
+       nullif(current_setting('maktab.tenant_id', true), '')::uuid THEN
+        RETURN false;
+    END IF;
+    PERFORM 1
+       FROM public.devices
+      WHERE tenant_id = p_tenant AND device_id = p_device
+        AND status = 'active' AND jkt = p_jkt
+        FOR SHARE;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    INSERT INTO public.grant_families (id, tenant_id, device_id, sid_mac, jkt, policy_ver,
+                                       assurance, auth_time, absolute_until, upstream_box)
+    VALUES (p_family, p_tenant, p_device, p_sid_mac, p_jkt, p_policy_ver, p_assurance,
+            p_auth_time, p_absolute_until, p_upstream_box);
+    INSERT INTO public.refreshes (handle_mac, family_id, generation, idle_until)
+    VALUES (p_handle_mac, p_family, 0, p_idle_until);
+    RETURN true;
+END;
+$$;
+
 -- Remote removal: device, every family and pending transactions for its key, together.
 -- Callers must be bound to the same tenant (`maktab.tenant_id`); lock order is device,
 -- then transactions, then families (see auth_rotate_refresh).
@@ -405,6 +453,8 @@ ALTER FUNCTION auth_consume_native_tx(uuid, bytea) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_reserve_dpop_jti(bytea, bytea) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_find_refresh(bytea) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_rotate_refresh(bytea, bytea, bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_insert_family(uuid, uuid, uuid, bytea, bytea, bigint, smallint,
+    timestamptz, timestamptz, bytea, bytea, timestamptz) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_revoke_device(uuid, uuid) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_revoke_families_for_sid(bytea) OWNER TO maktab_preauth;
 ALTER FUNCTION auth_claim_device_poll(uuid, bytea) OWNER TO maktab_preauth;
@@ -417,6 +467,8 @@ REVOKE ALL ON FUNCTION
     auth_reserve_dpop_jti(bytea, bytea),
     auth_find_refresh(bytea),
     auth_rotate_refresh(bytea, bytea, bytea),
+    auth_insert_family(uuid, uuid, uuid, bytea, bytea, bigint, smallint,
+        timestamptz, timestamptz, bytea, bytea, timestamptz),
     auth_revoke_device(uuid, uuid),
     auth_revoke_families_for_sid(bytea),
     auth_claim_device_poll(uuid, bytea),
@@ -430,6 +482,8 @@ GRANT EXECUTE ON FUNCTION
     auth_reserve_dpop_jti(bytea, bytea),
     auth_find_refresh(bytea),
     auth_rotate_refresh(bytea, bytea, bytea),
+    auth_insert_family(uuid, uuid, uuid, bytea, bytea, bigint, smallint,
+        timestamptz, timestamptz, bytea, bytea, timestamptz),
     auth_revoke_device(uuid, uuid),
     auth_revoke_families_for_sid(bytea),
     auth_claim_device_poll(uuid, bytea),
