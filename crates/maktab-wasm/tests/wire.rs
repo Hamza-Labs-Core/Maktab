@@ -762,7 +762,7 @@ fn invalid_versions_tags_enums_and_lengths_are_rejected() {
     let mut pack = envelope(Reply::NeedPack(PackId::Base)).encode().unwrap();
     pack[ENVELOPE_LEN + 1] = 7;
     assert!(Envelope::<Reply>::decode(&pack).is_err());
-    let mut code = golden(&[0x0A, 13, 0]);
+    let mut code = golden(&[0x0A, 14, 0]);
     assert!(Envelope::<Reply>::decode(&code).is_err());
     code[ENVELOPE_LEN + 1] = 0;
     assert!(Envelope::<Reply>::decode(&code).is_err());

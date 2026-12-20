@@ -375,7 +375,7 @@ impl JadawelSession {
         Ok(report)
     }
 
-    /// The range an edit acts on. The selection sent by the shell can end inside a merged
+    /// The range a clear acts on. The selection sent by the shell can end inside a merged
     /// cell that is off screen, so it is grown here.
     fn whole_merges(&self, sheet_idx: usize, range: GridRange) -> Result<GridRange, WebErrorCode> {
         let workbook = self.session()?.workbook();
@@ -400,10 +400,9 @@ impl JadawelSession {
         if !self.editable {
             return Err(WebErrorCode::Permission);
         }
-        let range = self.whole_merges(
-            sheet_idx,
-            GridRange::spanning((start_row, start_col), (end_row, end_col)),
-        )?;
+        // Not grown to whole merges: a fill can undo merges, so a range that ends inside one
+        // is refused. The shell sends the whole-merge selection it was given.
+        let range = GridRange::spanning((start_row, start_col), (end_row, end_col));
         let (r_lo, r_hi) = (range.start_row, range.end_row);
         let (c_lo, c_hi) = (range.start_col, range.end_col);
         if r_hi >= MAX_EXCEL_ROWS || c_hi >= MAX_EXCEL_COLS {

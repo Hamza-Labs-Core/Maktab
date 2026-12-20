@@ -414,7 +414,7 @@ impl JadawelGridState {
     }
 
     /// The selection, grown to whole merged cells: as the worker reported it, or from the
-    /// merges on screen until it does. The worker grows every edited range again.
+    /// merges on screen until it does. The worker refuses a fill that still ends inside a merge.
     pub fn selection_bounds(&self) -> (u32, u32, u32, u32) {
         let raw = GridRange::spanning(
             (self.sel_anchor_row, self.sel_anchor_col),

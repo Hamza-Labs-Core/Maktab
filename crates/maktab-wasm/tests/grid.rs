@@ -941,7 +941,7 @@ fn whole_sheet_find_edge_quote_prefix_round_trip_and_merge_write_guards() {
     assert_eq!(
         partial_fill,
         Reply::Failed {
-            code: WebErrorCode::Unsupported,
+            code: WebErrorCode::MergeSize,
             retryable: false,
         }
     );
@@ -1006,7 +1006,7 @@ fn data_edge_skips_hidden_lines_and_treats_covered_cells_as_blank() {
         &'a [(&'a str, GridNavDirection, (u32, u32))],
     );
     let last = 1_048_575;
-    let cases: &[Case] = &[
+    let cases: &[Case<'_>] = &[
         // Filled, merged, hidden rows, hidden columns (1-based), jumps.
         (
             &["A1:A10"],
@@ -1227,9 +1227,8 @@ fn selecting_and_filling_take_in_whole_merges() {
         GridRange::spanning(a1("A1"), a1("B2")),
         "the reported selection covers both merged rows"
     );
-    // The range typed on the keyboard is A1:A2. The worker fills A1:B2.
     assert!(matches!(
-        fill_down(&mut rig, 1, "A1:A2"),
+        fill_down(&mut rig, 1, "A1:B2"),
         Reply::Applied { .. }
     ));
     let patch = sync(&mut rig, a1("A2"), a1("A2"));
@@ -1253,7 +1252,7 @@ fn uneven_merges_are_refused_with_their_own_code() {
     );
     // One merged cell has nothing to fill, and that is not an error.
     assert!(matches!(
-        fill_down(&mut rig, 2, "A3"),
+        fill_down(&mut rig, 2, "A3:A5"),
         Reply::Applied { .. }
     ));
     assert!(!sync(&mut rig, a1("A3"), a1("A3")).can_undo);
