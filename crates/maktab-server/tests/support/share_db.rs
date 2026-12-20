@@ -6,11 +6,15 @@
 
 #![allow(dead_code)]
 
+#[path = "drive_keys.rs"]
+pub mod drive_keys;
+
+use drive_keys::TestWorkspaceKeys;
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::share::{PasscodeProfile, ShareKeys, ShareToken};
 use maktab_crypto::{OsRandom, SecretBytes, SecretString, SecureRandom};
 use maktab_protocol::auth::UnixTime;
-use maktab_protocol::drive::{DriveScope, ItemId, ItemKind, VersionId};
+use maktab_protocol::drive::{BlobPurpose, DriveScope, ItemId, ItemKind, VersionId, VersionKind};
 use maktab_protocol::sharing::{
     ChallengeId, CreateLinkRequest, GateErrorCode, GroupId, LinkAudience, LinkId,
     PermissionsResponse, PutPermissionRequest, ShareRole,
@@ -21,6 +25,9 @@ use maktab_server::drive::acl::{
     AclAuthority, AclSubject, Actor, IdentityFence, MemberRow, PermissionCache, PermissionsService,
     ShareAuditRecord, ShareOrgPolicy, ShareOutbox, Standing, TOPIC_CODE_MAIL, TOPIC_SHARE_AUDIT,
 };
+use maktab_server::drive::blobs::{
+    ByteStream, DriveBlobService, StagedBlob, UploadLease, VersionParts,
+};
 use maktab_server::drive::invites::{
     BasicMailboxCanonicalizer, InMemoryMailer, InviteService, VerifiedIdentity,
 };
@@ -29,12 +36,15 @@ use maktab_server::drive::pg::{
     apply_all_migrations, verify_locator_login, verify_runtime_login_role, PgDriveTx,
     PgShareLocator, VerifiedLocator, VerifiedLogin,
 };
+use maktab_server::drive::quota::{DriveQuotaService, ReserveUpload};
 use maktab_server::drive::share_gateway::{
     ChallengeInput, FixedWindowLimiter, Gate, GateRequest, LinkLocation, NetworkKey, OpaqueSession,
     PasscodeLanes, Redemption, ShareGateway, ShareLocator,
 };
 use maktab_server::drive::tree::{BootstrapWorkspace, CreateItem, DriveTreeService};
-use maktab_server::drive::{DriveDbRole, DriveError, ScopedTx};
+use maktab_server::drive::{
+    DriveDbRole, DriveError, InMemoryObjectStorage, InMemoryRetentionHolds, ScopedTx,
+};
 use postgres::{Client, NoTls};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -305,6 +315,17 @@ pub fn try_tx<T>(
     }
 }
 
+/// Bytes reserved for one test upload.
+pub const UPLOAD_RESERVED: u64 = 4096;
+
+/// The real upload path of the test workspace: quota reservation, blob staging under the
+/// workspace key generation the key broker returns, and the version commit.
+pub struct Uploader {
+    pub keys: Arc<TestWorkspaceKeys>,
+    pub blobs: DriveBlobService,
+    pub quota: DriveQuotaService,
+}
+
 /// Everything one test needs: a workspace, its owner and the wired services.
 pub struct World {
     pub sc: DriveScope,
@@ -327,6 +348,7 @@ pub struct World {
     admin: Mutex<(Client, VerifiedLogin)>,
     locator: Mutex<(Client, VerifiedLocator)>,
     next_id: AtomicU64,
+    uploader: OnceLock<Uploader>,
     // Dropped last, after every connection above is closed.
     pub db: TestDb,
 }
@@ -385,6 +407,7 @@ impl World {
             admin: Mutex::new(db.connect_admin_role()),
             locator: Mutex::new(db.connect_locator()),
             next_id: AtomicU64::new(1),
+            uploader: OnceLock::new(),
             db,
         };
         world.bootstrap(sc, root, owner);
@@ -531,68 +554,129 @@ impl World {
         Ok(item_id)
     }
 
-    /// Give `item` one more stored version and make it the current one. Written as the
-    /// superuser: uploads are another story's surface.
-    pub fn add_version(&self, item: ItemId) -> VersionId {
-        let version = VersionId(self.fresh());
-        let blob: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("blob id");
-        let salt: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("salt");
-        let storage_mac: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("mac");
-        let mut superuser = self.db.connect_superuser();
-        let mut tx = superuser.transaction().expect("transaction");
-        tx.execute(
-            "INSERT INTO blobs (tenant_id, workspace_id, blob_id, object_id, dek_id, \
-                                key_version, salt, purpose, object_version, storage_mac, \
-                                size_bytes, state) \
-             VALUES ($1, $2, $3, $4, $5, 1, $6, 'original', 1, $7, 1, 'ready')",
-            &[
-                &self.sc.tenant_id.0,
-                &self.sc.workspace_id.0,
-                &blob.as_slice(),
-                &self.fresh(),
-                &self.fresh(),
-                &salt.as_slice(),
-                &storage_mac.as_slice(),
-            ],
-        )
-        .expect("blob row");
-        tx.execute(
-            "INSERT INTO versions (tenant_id, workspace_id, item_id, version_id, seq, \
-                                   author_id, op_id, frontier, kind, original, snapshot, \
-                                   manifest, projection) \
-             SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid, count(*) + 1, $5::uuid, \
-                    $6::uuid, $7::bytea, \
-                    CASE WHEN count(*) = 0 THEN 'import' ELSE 'auto' END, \
-                    $8::bytea, $8::bytea, $8::bytea, $8::bytea \
-               FROM versions \
-              WHERE tenant_id = $1::uuid AND workspace_id = $2::uuid AND item_id = $3::uuid",
-            &[
-                &self.sc.tenant_id.0,
-                &self.sc.workspace_id.0,
-                &item.0,
-                &version.0,
-                &self.owner.actor_id.0,
-                &self.fresh(),
-                &[0u8; 8].as_slice(),
-                &blob.as_slice(),
-            ],
-        )
-        .expect("version row");
-        let moved = tx
-            .execute(
-                "UPDATE drive_items SET head_id = $4 \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
-                &[
-                    &self.sc.tenant_id.0,
-                    &self.sc.workspace_id.0,
-                    &item.0,
-                    &version.0,
-                ],
+    /// The upload services of this workspace, built on first use.
+    pub fn uploader(&self) -> &Uploader {
+        self.uploader.get_or_init(|| {
+            let sc = self.sc;
+            let blob_keys = || {
+                WorkspaceBlobKeys::derive_from_regional_root(
+                    sc.region,
+                    sc.tenant_id,
+                    sc.workspace_id,
+                    &self.root_secret,
+                )
+                .expect("workspace blob keys")
+            };
+            let keys = Arc::new(TestWorkspaceKeys::new(
+                sc.region,
+                self.db.connect_app(),
+                self.db.connect_admin_role(),
+                self.clock.clone(),
+            ));
+            let blobs = DriveBlobService::new(
+                self.authority.clone(),
+                Arc::new(InMemoryRetentionHolds::new()),
+                keys.clone(),
+                Arc::new(InMemoryObjectStorage::new()),
+                self.clock.clone(),
+                Arc::new(OsRandom),
+                blob_keys(),
+                1 << 20,
             )
-            .expect("head");
-        assert_eq!(moved, 1);
-        tx.commit().expect("commit version");
-        version
+            .with_chunk_size(64);
+            let quota = DriveQuotaService::new(
+                self.authority.clone(),
+                self.clock.clone(),
+                blob_keys(),
+                1 << 20,
+            );
+            Uploader { keys, blobs, quota }
+        })
+    }
+
+    /// Reserve an upload of the owner on `item` and return its lease.
+    pub fn lease(&self, item: ItemId, vault: bool) -> UploadLease {
+        let op_id = OperationId(self.fresh());
+        let reserved = self
+            .app(|tx| {
+                self.uploader().quota.reserve_upload(
+                    tx,
+                    ReserveUpload {
+                        actor_id: self.owner.actor_id,
+                        op_id,
+                        item_id: item,
+                        max_bytes: UPLOAD_RESERVED,
+                        lease_ttl_secs: Some(600),
+                    },
+                )
+            })
+            .expect("reserve upload");
+        UploadLease {
+            op_id,
+            actor_id: self.owner.actor_id,
+            item_id: item,
+            reserved_bytes: UPLOAD_RESERVED,
+            expires_at: reserved.expires_at,
+            vault,
+        }
+    }
+
+    /// Stage one part of an upload.
+    pub fn stage(&self, lease: &UploadLease, purpose: BlobPurpose, bytes: Vec<u8>) -> StagedBlob {
+        self.uploader()
+            .blobs
+            .stage_sync(lease, purpose, ByteStream::from_bytes(bytes))
+            .expect("stage blob")
+    }
+
+    /// Upload one complete version of `item` as its owner, through the real upload path,
+    /// and return its ID. `body` is the original; the derived parts are stand-ins.
+    pub fn upload_version(&self, item: ItemId, body: &[u8]) -> VersionId {
+        let (head, vault) = self.head_and_mode(item);
+        let lease = self.lease(item, vault);
+        let part =
+            |purpose: BlobPurpose, tag: &[u8]| self.stage(&lease, purpose, [body, tag].concat());
+        let version_id = VersionId(self.fresh());
+        let parts = VersionParts {
+            op_id: lease.op_id,
+            actor_id: self.owner.actor_id,
+            item_id: item,
+            version_id,
+            expected_head: head,
+            kind: if head.is_none() {
+                VersionKind::Import
+            } else {
+                VersionKind::Auto
+            },
+            restored_from: None,
+            frontier: vec![1],
+            original: part(BlobPurpose::Original, b""),
+            snapshot: part(BlobPurpose::Snapshot, b" snapshot"),
+            manifest: part(BlobPurpose::Manifest, b" manifest"),
+            projection: part(BlobPurpose::Projection, b" projection"),
+        };
+        self.app(|tx| self.uploader().blobs.finalize_version(tx, parts))
+            .expect("finalize version");
+        version_id
+    }
+
+    /// Current version and mode of `item`, read as the superuser.
+    fn head_and_mode(&self, item: ItemId) -> (Option<VersionId>, bool) {
+        let mut superuser = self.db.connect_superuser();
+        let row = superuser
+            .query_one(
+                "SELECT head_id, encryption_mode::text = 'vault' FROM drive_items \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+                &[&self.sc.tenant_id.0, &self.sc.workspace_id.0, &item.0],
+            )
+            .expect("item row");
+        (row.get::<_, Option<Uuid>>(0).map(VersionId), row.get(1))
+    }
+
+    /// Give `item` one more stored version and make it the current one.
+    pub fn add_version(&self, item: ItemId) -> VersionId {
+        let body: [u8; 32] = maktab_crypto::random_array(&OsRandom).expect("version body");
+        self.upload_version(item, &body)
     }
 
     pub fn vault_folder(&self, parent: ItemId, name: &str) -> ItemId {
