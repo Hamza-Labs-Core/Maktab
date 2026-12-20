@@ -28,7 +28,6 @@ use maktab_protocol::drive::{
 use maktab_protocol::objects::KeyStatus;
 use maktab_protocol::ActorId;
 use postgres::{Client, Row, Transaction};
-use uuid::Uuid;
 
 /// Workspace sharing policy read from `workspaces`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
