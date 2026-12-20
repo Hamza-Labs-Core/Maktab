@@ -447,3 +447,40 @@ fn ports_drawio_fixture_opens_edits_and_exports_cleanly() {
     assert_eq!(sum.pages[0].nodes.len(), 2);
     assert_eq!(sum.pages[0].edges.len(), 1);
 }
+
+#[test]
+fn a_diagram_with_more_shapes_than_the_list_holds_says_so() {
+    let open = |nodes: usize| {
+        let cells: String = (0..nodes)
+            .map(|i| {
+                format!(
+                    r#"<mxCell id="n{i}" value="{i}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="{}" y="{}" width="40" height="20" as="geometry"/></mxCell>"#,
+                    (i % 30) * 50,
+                    (i / 30) * 30
+                )
+            })
+            .collect();
+        let xml = format!(
+            r#"<mxfile><diagram id="d" name="p"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>{cells}</root></mxGraphModel></diagram></mxfile>"#
+        );
+        let mut h = RosoomHarness::ready();
+        let request = Request::Open {
+            format: LocalFormat::Drawio,
+            len: xml.len() as u32,
+        };
+        assert!(matches!(
+            h.send(request, Some(xml.as_bytes())).0,
+            Reply::Opened(_)
+        ));
+        h.inspect()
+    };
+    let all = open(512);
+    assert_eq!(all.pages[0].nodes.len(), 512);
+    assert!(!all.partial);
+    let clipped = open(513);
+    assert_eq!(clipped.pages[0].nodes.len(), 512);
+    assert!(
+        clipped.partial,
+        "the shape left out of the list is reported"
+    );
+}

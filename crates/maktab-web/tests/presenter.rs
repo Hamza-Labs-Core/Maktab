@@ -84,7 +84,7 @@ fn presenter_skips_hidden_slides_handles_last_slide_and_rejects_empty_sequence()
     assert!(ctrl.is_editing_locked());
     assert_eq!(ctrl.next_slide_id(), Some(30));
 
-    ctrl.mark_live(1_000);
+    ctrl.audience_connected(1_000);
     assert_eq!(ctrl.state(), PresentState::Live);
 
     // Advance skips hidden slide 20 straight to 30.
@@ -141,7 +141,7 @@ fn presenter_timer_is_monotonic_across_pause_and_resume_and_formats_localized() 
     let deck = deck_with_hidden_slide();
     let mut ctrl = PresenterController::default();
     ctrl.start(&deck, None, 10_000).unwrap();
-    ctrl.mark_live(10_000);
+    ctrl.audience_connected(10_000);
     assert_eq!(ctrl.elapsed_ms(15_000), 5_000);
 
     ctrl.pause(15_000);
@@ -220,7 +220,7 @@ fn presenter_worker_fault_and_popup_closed_record_distinct_reasons() {
     let deck = deck_with_hidden_slide();
     let mut ctrl = PresenterController::default();
     ctrl.start(&deck, Some(30), 2_000).unwrap();
-    ctrl.mark_live(2_000);
+    ctrl.audience_connected(2_000);
 
     // Popup close enters Recovering with PopupClosed (never WorkerTrap).
     ctrl.on_popup_closed(5_000);
@@ -398,4 +398,127 @@ fn audience_receiver_and_nav_intents_keep_channel_strictly_private() {
         let action = PresentKeyAction::from_nav_intent(intent);
         assert_eq!(action.to_nav_intent(), Some(intent));
     }
+}
+
+#[test]
+fn reloading_the_audience_window_keeps_a_paused_or_blanked_show_and_its_timer() {
+    let deck = deck_with_hidden_slide();
+    let mut ctrl = PresenterController::default();
+    ctrl.start(&deck, None, 0).unwrap();
+    ctrl.audience_connected(0);
+
+    // Paused at four seconds with a black screen, then the window reloads.
+    ctrl.pause(4_000);
+    ctrl.toggle_blank();
+    ctrl.audience_connected(60_000);
+    assert_eq!(ctrl.state(), PresentState::Paused);
+    assert_eq!(ctrl.blank_mode(), BlankMode::Black);
+    assert_eq!(ctrl.elapsed_ms(90_000), 4_000);
+    ctrl.resume(90_000);
+    assert_eq!(ctrl.elapsed_ms(91_000), 5_000);
+    assert_eq!(ctrl.blank_mode(), BlankMode::Black);
+
+    // A running show keeps its time and its white screen too.
+    ctrl.toggle_white();
+    ctrl.audience_connected(92_000);
+    assert_eq!(ctrl.state(), PresentState::Live);
+    assert_eq!(ctrl.blank_mode(), BlankMode::White);
+    assert_eq!(ctrl.elapsed_ms(93_000), 7_000);
+}
+
+#[test]
+fn after_a_fault_only_resume_brings_the_show_back() {
+    let deck = deck_with_hidden_slide();
+    let mut ctrl = PresenterController::default();
+    ctrl.start(&deck, None, 0).unwrap();
+    ctrl.audience_connected(0);
+    ctrl.on_worker_fault(3_000);
+
+    // B, W, the pause key, navigation and a reload of the audience window do nothing.
+    for _ in 0..2 {
+        assert_eq!(ctrl.toggle_blank(), None);
+        assert_eq!(ctrl.toggle_white(), None);
+        ctrl.toggle_pause(4_000);
+        assert_eq!(ctrl.next_slide(), None);
+        assert_eq!(ctrl.last_slide(), None);
+        ctrl.audience_connected(5_000);
+        assert_eq!(ctrl.state(), PresentState::Recovering);
+        assert_eq!(ctrl.blank_mode(), BlankMode::Black);
+        assert_eq!(ctrl.fallback_reason(), SceneFallbackReason::WorkerTrap);
+        assert_eq!(ctrl.elapsed_ms(9_000), 3_000);
+    }
+    assert_eq!(ctrl.resume_after_recovery(&deck, 10_000), Ok(10));
+    assert_eq!(ctrl.elapsed_ms(12_000), 5_000);
+}
+
+#[test]
+fn resume_after_a_closed_window_goes_live_when_the_new_window_connects() {
+    let deck = deck_with_hidden_slide();
+    let mut ctrl = PresenterController::default();
+    ctrl.start(&deck, None, 0).unwrap();
+    ctrl.audience_connected(0);
+    ctrl.on_popup_closed(2_000);
+    ctrl.resume_when_connected();
+    assert_eq!(ctrl.state(), PresentState::Recovering);
+    ctrl.audience_connected(8_000);
+    assert_eq!(ctrl.state(), PresentState::Live);
+    assert!(!ctrl.is_blanked());
+    assert_eq!(ctrl.elapsed_ms(9_000), 3_000);
+
+    // Resume counts for one window only.
+    ctrl.on_popup_closed(9_000);
+    ctrl.audience_connected(10_000);
+    assert_eq!(ctrl.state(), PresentState::Recovering);
+
+    // Resume pressed outside a recovery is not remembered for the next one.
+    let mut live = PresenterController::default();
+    live.start(&deck, None, 0).unwrap();
+    live.audience_connected(0);
+    live.resume_when_connected();
+    live.on_worker_fault(1_000);
+    live.audience_connected(2_000);
+    assert_eq!(live.state(), PresentState::Recovering);
+}
+
+#[test]
+fn one_more_next_on_the_end_card_leaves_the_show() {
+    let deck = deck_with_hidden_slide();
+    let mut ctrl = PresenterController::default();
+    ctrl.start(&deck, Some(30), 0).unwrap();
+    ctrl.audience_connected(0);
+    assert!(!ctrl.next_ends_show());
+    ctrl.next_slide();
+    assert!(ctrl.is_at_end_card() && ctrl.next_ends_show());
+    ctrl.prev_slide();
+    assert!(!ctrl.next_ends_show());
+    ctrl.next_slide();
+    ctrl.on_worker_fault(1_000);
+    assert!(!ctrl.next_ends_show(), "a fault is answered by Resume only");
+}
+
+#[test]
+fn a_focused_button_keeps_space_and_enter_unless_a_slide_number_was_typed() {
+    let mut keys = PresentKeyDecoder::default();
+    assert!(keys.leaves_to_button(" "));
+    assert!(keys.leaves_to_button("Enter"));
+    for key in ["PageDown", "ArrowRight", "b", "Escape", "2"] {
+        assert!(!keys.leaves_to_button(key), "{key} always drives the show");
+    }
+    assert_eq!(keys.on_key("2", false), None);
+    assert!(!keys.leaves_to_button("Enter"), "2 + Enter jumps");
+    assert_eq!(keys.on_key("Enter", false), Some(PresentKeyAction::Jump(2)));
+    assert!(keys.leaves_to_button("Enter"));
+}
+
+#[test]
+fn text_saved_on_the_way_into_the_show_does_not_block_resume() {
+    let mut deck = deck_with_hidden_slide();
+    let mut ctrl = PresenterController::default();
+    ctrl.start(&deck, None, 0).unwrap();
+    ctrl.audience_connected(0);
+    // The edit sent just before the show is acknowledged while it runs.
+    deck.rev += 1;
+    ctrl.on_revision(deck.rev);
+    ctrl.on_worker_fault(1_000);
+    assert_eq!(ctrl.resume_after_recovery(&deck, 2_000), Ok(10));
 }

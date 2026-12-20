@@ -8,8 +8,9 @@
 //!   `Backspace`/`PageUp`/`ArrowLeft`/`ArrowUp`/`P` (previous),
 //!   `Home`/`End` (first/last slide), digits + `Enter` (jump to 1-based slide),
 //!   `B`/`.` (black screen), `W`/`,` (white screen), `K` (pause timer), `Escape` (end).
-//! - Popup/fullscreen inline audience-only fallback with private DOM removed.
-//! - Distinct `PopupClosed` vs `WorkerTrap` recovery requiring explicit Resume.
+//! - Inline audience-only fallback with private DOM removed when no window can open.
+//! - Distinct `PopupClosed` vs `WorkerTrap` recovery requiring explicit Resume. A paused,
+//!   blanked or stopped show stays that way when the audience window reloads.
 
 use crate::locale::{format_localized_count, Locale};
 use crate::shara2e7::slides::visible_slide_sequence;
@@ -134,6 +135,12 @@ impl PresentKeyDecoder {
         self.digits.clear();
         handle_present_key(key, false)
     }
+
+    /// True when a focused button takes `key` itself: Space always, and Enter unless
+    /// a slide number was typed first.
+    pub fn leaves_to_button(&self, key: &str) -> bool {
+        key == " " || (key == "Enter" && self.digits.is_empty())
+    }
 }
 
 /// Presenter session controller owned strictly by the presenter window.
@@ -149,6 +156,8 @@ pub struct PresenterController {
     inline_fallback: bool,
     fallback_reason: SceneFallbackReason,
     at_end_card: bool,
+    /// Resume was pressed and waits for the audience window it opened.
+    resume_on_connect: bool,
     pub key_decoder: PresentKeyDecoder,
 }
 
@@ -271,18 +280,23 @@ impl PresenterController {
         self.inline_fallback = false;
         self.fallback_reason = SceneFallbackReason::None;
         self.at_end_card = false;
+        self.resume_on_connect = false;
         self.key_decoder.clear();
         self.state = PresentState::Starting;
         self.emit_telemetry("present_start", SceneFallbackReason::None, "ok");
         Ok(self.sequence[self.position])
     }
 
-    /// Mark presentation live ONLY after the audience handshake completes or resuming from pause.
-    pub fn mark_live(&mut self, now_ms: u64) {
-        if matches!(
-            self.state,
-            PresentState::Starting | PresentState::Paused | PresentState::Recovering
-        ) {
+    /// The audience window finished its handshake. A show that is starting, or whose
+    /// Resume opened this window, goes live. Any other state is kept with its timer
+    /// and blank screen, because the window may only have been reloaded.
+    pub fn audience_connected(&mut self, now_ms: u64) {
+        let resumed =
+            self.state == PresentState::Recovering && std::mem::take(&mut self.resume_on_connect);
+        if self.state == PresentState::Starting || resumed {
+            if resumed {
+                self.at_end_card = false;
+            }
             self.state = PresentState::Live;
             self.blank_mode = BlankMode::None;
             self.fallback_reason = SceneFallbackReason::None;
@@ -291,27 +305,52 @@ impl PresenterController {
         }
     }
 
-    /// Switch to the inline audience-only view when popup or fullscreen is denied.
+    /// The presenter pressed Resume and a new audience window is opening.
+    pub fn resume_when_connected(&mut self) {
+        self.resume_on_connect = self.state == PresentState::Recovering;
+    }
+
+    /// Edits sent just before the show are acknowledged while it runs. Editing is
+    /// locked meanwhile, so the newer revision is still the presenter's own deck.
+    pub fn on_revision(&mut self, rev: u32) {
+        if self.is_presenting() {
+            self.rev = rev;
+        }
+    }
+
+    /// Switch to the inline audience-only view when no audience window can open.
     pub fn enter_inline_fallback(&mut self, reason: SceneFallbackReason, now_ms: u64) {
         self.inline_fallback = true;
         self.fallback_reason = reason;
-        self.blank_mode = BlankMode::None;
+        self.resume_on_connect = false;
         if matches!(
             self.state,
-            PresentState::Starting | PresentState::Recovering | PresentState::Paused
+            PresentState::Starting | PresentState::Recovering
         ) {
+            self.blank_mode = BlankMode::None;
             self.state = PresentState::Live;
             self.timer_anchor_ms = Some(now_ms);
         }
         self.emit_telemetry("present_start", reason, "ok");
     }
 
-    /// Advance to the next visible slide. Past the last slide enters the end-of-show blank card.
-    pub fn next_slide(&mut self) -> Option<u64> {
-        if !matches!(
+    /// True on the end-of-show card, where one more Next leaves the show.
+    pub fn next_ends_show(&self) -> bool {
+        self.at_end_card && self.can_navigate()
+    }
+
+    /// Slides and the blank screen answer only while the show runs. After a fault
+    /// they wait for Resume.
+    pub fn can_navigate(&self) -> bool {
+        matches!(
             self.state,
             PresentState::Live | PresentState::Paused | PresentState::Starting
-        ) {
+        )
+    }
+
+    /// Advance to the next visible slide. Past the last slide enters the end-of-show blank card.
+    pub fn next_slide(&mut self) -> Option<u64> {
+        if !self.can_navigate() {
             return None;
         }
         if self.position + 1 < self.sequence.len() {
@@ -330,10 +369,7 @@ impl PresenterController {
 
     /// Go back to the previous visible slide (or leave the end card back to the last slide).
     pub fn prev_slide(&mut self) -> Option<u64> {
-        if !matches!(
-            self.state,
-            PresentState::Live | PresentState::Paused | PresentState::Starting
-        ) {
+        if !self.can_navigate() {
             return None;
         }
         if self.at_end_card {
@@ -354,11 +390,7 @@ impl PresenterController {
 
     /// Jump to the first visible slide (`Home`).
     pub fn first_slide(&mut self) -> Option<u64> {
-        if !matches!(
-            self.state,
-            PresentState::Live | PresentState::Paused | PresentState::Starting
-        ) || self.sequence.is_empty()
-        {
+        if !self.can_navigate() || self.sequence.is_empty() {
             return None;
         }
         self.position = 0;
@@ -370,11 +402,7 @@ impl PresenterController {
 
     /// Jump to the last visible slide (`End`).
     pub fn last_slide(&mut self) -> Option<u64> {
-        if !matches!(
-            self.state,
-            PresentState::Live | PresentState::Paused | PresentState::Starting
-        ) || self.sequence.is_empty()
-        {
+        if !self.can_navigate() || self.sequence.is_empty() {
             return None;
         }
         self.position = self.sequence.len() - 1;
@@ -386,12 +414,7 @@ impl PresenterController {
 
     /// Jump to a 1-based visible slide number (`number + Enter`, clamped to valid sequence bounds).
     pub fn jump_to_slide_number(&mut self, one_based: u32) -> Option<u64> {
-        if !matches!(
-            self.state,
-            PresentState::Live | PresentState::Paused | PresentState::Starting
-        ) || self.sequence.is_empty()
-            || one_based == 0
-        {
+        if !self.can_navigate() || self.sequence.is_empty() || one_based == 0 {
             return None;
         }
         let target_idx = ((one_based - 1) as usize).min(self.sequence.len() - 1);
@@ -430,6 +453,9 @@ impl PresenterController {
     /// Toggle black screen (`B` / `.`). Returns `Some(AudienceEvent::Blank)` when entering black,
     /// or `None` when returning to the active slide.
     pub fn toggle_blank(&mut self) -> Option<AudienceEvent> {
+        if !self.can_navigate() {
+            return None;
+        }
         self.blank_mode = if self.blank_mode == BlankMode::Black {
             BlankMode::None
         } else {
@@ -442,6 +468,9 @@ impl PresenterController {
     /// Toggle white screen (`W` / `,`). Returns `Some(AudienceEvent::White)` when entering white,
     /// or `None` when returning to the active slide.
     pub fn toggle_white(&mut self) -> Option<AudienceEvent> {
+        if !self.can_navigate() {
+            return None;
+        }
         self.blank_mode = if self.blank_mode == BlankMode::White {
             BlankMode::None
         } else {
@@ -500,6 +529,7 @@ impl PresenterController {
             .unwrap_or(0);
         self.blank_mode = BlankMode::None;
         self.at_end_card = false;
+        self.resume_on_connect = false;
         self.timer_anchor_ms = Some(now_ms);
         self.state = PresentState::Live;
         self.fallback_reason = SceneFallbackReason::None;
@@ -515,6 +545,7 @@ impl PresenterController {
         self.inline_fallback = false;
         self.fallback_reason = SceneFallbackReason::None;
         self.at_end_card = false;
+        self.resume_on_connect = false;
         self.key_decoder.clear();
         self.state = PresentState::Ended;
         self.emit_telemetry("present_end", SceneFallbackReason::None, "ok");

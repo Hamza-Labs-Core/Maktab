@@ -395,6 +395,21 @@ pub struct LocaleStrings {
     pub audience_waiting: String,
     pub audience_blanked: String,
     pub audience_ended: String,
+    pub scene_too_large: String,
+    pub scene_tools_failed: String,
+    pub scene_text_too_long: String,
+    pub scene_resize: String,
+    pub scene_rotate: String,
+    pub scene_connect_from: String,
+    pub scene_top: String,
+    pub scene_bottom: String,
+    pub scene_left: String,
+    pub scene_right: String,
+    pub shara2e7_slide_too_large: String,
+    pub shara2e7_shapes_unlisted: String,
+    pub present_fullscreen_hint: String,
+    pub present_fullscreen_refused: String,
+    pub audience_fullscreen: String,
 }
 
 impl LocaleStrings {

@@ -5,19 +5,22 @@
 //! `web_sys` + `Effect::new` so the anonymous launcher WASM stays well under the 750 KiB
 //! budget without duplicating dozens of `tachys` button/banner monomorphizations.
 
+use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
-use crate::overlay::is_rtl_text;
 use crate::rosoom::outline::{
     build_outline, nudge_node, resize_node_by, rotate_node_by, KEYBOARD_NUDGE_PX,
     KEYBOARD_RESIZE_PX, KEYBOARD_ROTATE_DEG,
 };
-use crate::rosoom::tools::{build_connect_op, can_export_single_page_svg, create_node_op};
+use crate::rosoom::tools::{
+    build_connect_op, can_export_single_page_svg, create_node_op, hit_test_page_node,
+};
 use crate::rosoom::RosoomEditorState;
-use crate::scene::{ResizeHandle, SnapGuide};
+use crate::scene::{DragInput, Gesture, ResizeHandle, SnapGuide, DRAG_THRESHOLD_PX};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
-    add_shape_on_slide, add_slide_after, delete_slide_if_allowed, move_slide_earlier,
-    move_slide_later, nudge_shape, resize_shape_by, rotate_shape_by, toggle_slide_hidden,
+    add_shape_on_slide, add_slide_after, delete_slide_if_allowed, hit_test_slide_shape,
+    move_slide_earlier, move_slide_later, nudge_shape, resize_shape_by, rotate_shape_by,
+    toggle_slide_hidden,
 };
 use crate::shara2e7::Shara2e7EditorState;
 use crate::worker_host::CANVAS_ID;
@@ -25,9 +28,9 @@ use leptos::html::Div;
 use leptos::prelude::*;
 use maktab_protocol::web::scene::{
     DiagramNodeKind, PortRef, PresentState, SceneFallbackReason, SceneOp, ScenePoint, ScenePort,
-    SceneTarget, SlideLayout, SlideShapeKind,
+    SceneRect, SceneTarget, SlideLayout, SlideShapeKind,
 };
-use maktab_protocol::web::LocalFormat;
+use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::prelude::Closure;
@@ -41,9 +44,9 @@ use web_sys::{
 pub type LocalCb<T> = StoredValue<Box<dyn Fn(T)>, LocalStorage>;
 pub type LocalVoidCb = StoredValue<Box<dyn Fn()>, LocalStorage>;
 
-const BTN_SEC: &str = "btn btn-secondary btn-xs";
-const BTN_PRI: &str = "btn btn-primary btn-xs";
-const BTN_GHOST: &str = "btn btn-ghost btn-xs";
+const BTN_SEC: &str = "icon-btn";
+const BTN_PRI: &str = "icon-btn icon-btn-primary";
+const BTN_PREV: &str = "icon-btn icon-flip";
 
 type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 type OutlineSig = Vec<(u64, bool, bool, bool, String)>;
@@ -117,6 +120,82 @@ fn mk_btn(
     b
 }
 
+/// Put `anchor` and its tooltip into `parent`, following the pattern of `tooltip.rs`.
+fn with_tip(d: &Document, parent: &Element, anchor: &Element) {
+    let tip_id = format!("tip-{}", anchor.id());
+    attr(anchor, "aria-describedby", &tip_id);
+    attr(anchor, "data-tip", &tip_id);
+    let tip = mk(d, "span", "tip", &tip_id);
+    attr(&tip, "role", "tooltip");
+    let _ = tip.append_child(&mk(d, "span", "tip-text", ""));
+    let wrap = mk(d, "span", "tipw", "");
+    let _ = wrap.append_child(anchor);
+    let _ = wrap.append_child(&tip);
+    let _ = parent.append_child(&wrap);
+}
+
+/// Add an icon button with its tooltip to `parent`. [`dress`] gives it icon and name.
+fn icon_btn(
+    d: &Document,
+    bag: &mut Listeners,
+    parent: &Element,
+    class: &str,
+    id: &str,
+    on_click: impl FnMut() + 'static,
+) -> Element {
+    let b = mk_btn(d, bag, class, id, on_click);
+    with_tip(d, parent, &b);
+    b
+}
+
+/// Give a control its icon, its accessible name and the same words in its tooltip.
+fn dress(anchor: &Element, icon: &str, name: &str) {
+    if anchor.get_attribute("aria-label").as_deref() == Some(name) {
+        return;
+    }
+    attr(anchor, "aria-label", name);
+    if !icon.is_empty() {
+        anchor.set_inner_html(icon);
+    }
+    if let Some(text) = anchor
+        .next_element_sibling()
+        .and_then(|tip| tip.first_element_child())
+    {
+        set_text(&text, name);
+    }
+}
+
+fn dress_all(d: &Document, items: &[(&str, &str, &str)]) {
+    for (id, icon, name) in items {
+        if let Some(el) = d.get_element_by_id(id) {
+            dress(&el, icon, name);
+        }
+    }
+}
+
+/// Say why a document is open for viewing only, or hide the message.
+fn sync_view_only(
+    d: &Document,
+    id: &str,
+    failed: Option<WebErrorCode>,
+    strings: Memo<LocaleStrings>,
+) {
+    let Some(banner) = d.get_element_by_id(id) else {
+        return;
+    };
+    set_flag(&banner, "hidden", failed.is_none());
+    if let (Some(code), Some(span)) = (failed, banner.first_element_child()) {
+        strings.with(|s| {
+            let text = if code == WebErrorCode::Limit {
+                &s.scene_too_large
+            } else {
+                &s.scene_tools_failed
+            };
+            set_text(&span, text);
+        });
+    }
+}
+
 fn mk_banner(d: &Document, class: &str, id: &str, role: &str) -> (Element, Element) {
     let wrap = mk(d, "div", class, id);
     attr(&wrap, "role", role);
@@ -133,6 +212,8 @@ pub fn RosoomEditorView(
     locale: ReadSignal<Locale>,
     strings: Memo<LocaleStrings>,
     on_op: LocalCb<SceneOp>,
+    on_select: LocalCb<Option<SceneTarget>>,
+    on_commit_text: LocalVoidCb,
     on_export: LocalCb<LocalFormat>,
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
@@ -162,17 +243,7 @@ pub fn RosoomEditorView(
             emit_op(op);
         }
     };
-    let apply_label = move || {
-        let op = rosoom.with_untracked(|st| {
-            let target = st.selected?;
-            let text = st.label_draft.clone();
-            let rtl = Some(is_rtl_text(&text));
-            Some(SceneOp::Label { target, text, rtl })
-        });
-        if let Some(op) = op {
-            emit_op(op);
-        }
-    };
+    let apply_label = move || on_commit_text.with_value(|f| f());
     let nudge = move |dx: f32, dy: f32| {
         let op = rosoom.with_untracked(|st| {
             let page = st.active_page_summary()?;
@@ -216,6 +287,8 @@ pub fn RosoomEditorView(
                 let (b_part, _) = mk_banner(&d, "pdf-banner", "rosoomPartialBanner", "status");
                 let (b_simp, _) = mk_banner(&d, "pdf-banner", "rosoomSimplifiedBanner", "status");
                 let (b_svg, _) = mk_banner(&d, "pdf-banner", "rosoomReadOnlySvgBanner", "status");
+                let (b_view, _) = mk_banner(&d, "pdf-banner", "rosoomViewOnlyBanner", "status");
+                let _ = banners.append_child(&b_view);
                 let _ = banners.append_child(&b_part);
                 let _ = banners.append_child(&b_simp);
                 let _ = banners.append_child(&b_svg);
@@ -232,13 +305,12 @@ pub fn RosoomEditorView(
                     ("rosoomAddDiamond", DiagramNodeKind::Diamond),
                     ("rosoomAddText", DiagramNodeKind::TextBox),
                 ] {
-                    let b = mk_btn(&d, bag, BTN_SEC, id, move || add_node(kind));
-                    let _ = g1.append_child(&b);
+                    icon_btn(&d, bag, &g1, BTN_SEC, id, move || add_node(kind));
                 }
                 let _ = tb.append_child(&g1);
 
                 let g2 = mk(&d, "div", "pdf-toolbar-group", "");
-                let b_conn = mk_btn(&d, bag, BTN_SEC, "rosoomConnectBtn", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "rosoomConnectBtn", move || {
                     let mut pending_op = None;
                     rosoom.update(|st| {
                         let Some(SceneTarget::Node { page, node }) = st.selected else {
@@ -266,24 +338,21 @@ pub fn RosoomEditorView(
                         emit_op(op);
                     }
                 });
-                let _ = g2.append_child(&b_conn);
                 for (id, dx, dy) in [
                     ("rosoomNudgeUp", 0.0, -KEYBOARD_NUDGE_PX),
                     ("rosoomNudgeDown", 0.0, KEYBOARD_NUDGE_PX),
                     ("rosoomNudgeLeft", -KEYBOARD_NUDGE_PX, 0.0),
                     ("rosoomNudgeRight", KEYBOARD_NUDGE_PX, 0.0),
                 ] {
-                    let b = mk_btn(&d, bag, BTN_SEC, id, move || nudge(dx, dy));
-                    let _ = g2.append_child(&b);
+                    icon_btn(&d, bag, &g2, BTN_SEC, id, move || nudge(dx, dy));
                 }
                 for (id, delta) in [
                     ("rosoomResizeLarger", KEYBOARD_RESIZE_PX),
                     ("rosoomResizeSmaller", -KEYBOARD_RESIZE_PX),
                 ] {
-                    let b = mk_btn(&d, bag, BTN_SEC, id, move || resize(delta, delta));
-                    let _ = g2.append_child(&b);
+                    icon_btn(&d, bag, &g2, BTN_SEC, id, move || resize(delta, delta));
                 }
-                let b_rot = mk_btn(&d, bag, BTN_SEC, "rosoomRotate15", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "rosoomRotate15", move || {
                     let op = rosoom.with_untracked(|st| {
                         let page = st.active_page_summary()?;
                         match st.selected? {
@@ -297,42 +366,36 @@ pub fn RosoomEditorView(
                         emit_op(op);
                     }
                 });
-                let b_front = mk_btn(&d, bag, BTN_SEC, "rosoomBringFront", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "rosoomBringFront", move || {
                     if let Some(target) = rosoom.with_untracked(|s| s.selected) {
                         emit_op(SceneOp::BringToFront { target });
                     }
                 });
-                let b_back = mk_btn(&d, bag, BTN_SEC, "rosoomSendBack", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "rosoomSendBack", move || {
                     if let Some(target) = rosoom.with_untracked(|s| s.selected) {
                         emit_op(SceneOp::SendToBack { target });
                     }
                 });
-                let b_del = mk_btn(&d, bag, BTN_SEC, "rosoomDelete", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "rosoomDelete", move || {
                     if let Some(target) = rosoom.with_untracked(|s| s.selected) {
                         emit_op(SceneOp::DeleteTarget { target });
                     }
                 });
-                for b in [&b_rot, &b_front, &b_back, &b_del] {
-                    let _ = g2.append_child(b);
-                }
                 let _ = tb.append_child(&g2);
 
                 let g3 = mk(&d, "div", "pdf-toolbar-group", "");
-                let b_undo = mk_btn(&d, bag, BTN_SEC, "rosoomUndo", move || {
+                icon_btn(&d, bag, &g3, BTN_SEC, "rosoomUndo", move || {
                     emit_op(SceneOp::Undo)
                 });
-                let b_redo = mk_btn(&d, bag, BTN_SEC, "rosoomRedo", move || {
+                icon_btn(&d, bag, &g3, BTN_SEC, "rosoomRedo", move || {
                     emit_op(SceneOp::Redo)
                 });
-                let b_save = mk_btn(&d, bag, BTN_PRI, "rosoomSaveDrawio", move || {
+                icon_btn(&d, bag, &g3, BTN_PRI, "rosoomSaveDrawio", move || {
                     emit_export(LocalFormat::Drawio)
                 });
-                let b_svg = mk_btn(&d, bag, BTN_SEC, "rosoomExportSvg", move || {
+                icon_btn(&d, bag, &g3, BTN_SEC, "rosoomExportSvg", move || {
                     emit_export(LocalFormat::Svg)
                 });
-                for b in [&b_undo, &b_redo, &b_save, &b_svg] {
-                    let _ = g3.append_child(b);
-                }
                 let _ = tb.append_child(&g3);
                 let _ = sec.append_child(&tb);
 
@@ -366,10 +429,7 @@ pub fn RosoomEditorView(
                         .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
                     {
                         let val = el.value();
-                        rosoom.update(|st| {
-                            st.label_draft = val.clone();
-                            st.label_rtl = Some(is_rtl_text(&val));
-                        });
+                        rosoom.update(|st| st.label.text = val);
                     }
                 });
                 bag.on(&inp, "input", move |ev| {
@@ -378,15 +438,13 @@ pub fn RosoomEditorView(
                         .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
                     {
                         let val = el.value();
-                        rosoom.update(|st| {
-                            st.label_draft = val.clone();
-                            st.label_rtl = Some(is_rtl_text(&val));
-                        });
+                        rosoom.update(|st| st.label.text = val);
                     }
                 });
-                let b_apply = mk_btn(&d, bag, BTN_PRI, "rosoomLabelApply", apply_label);
                 let _ = form.append_child(&inp);
-                let _ = form.append_child(&b_apply);
+                // A submit button already sends the form; its own click does nothing more.
+                let b_apply = icon_btn(&d, bag, &form, BTN_PRI, "rosoomLabelApply", || {});
+                attr(&b_apply, "type", "submit");
                 let _ = body.append_child(&form);
                 let _ = sec.append_child(&body);
                 let _ = host.append_child(&sec);
@@ -412,32 +470,39 @@ pub fn RosoomEditorView(
                 attr(&el, "placeholder", &s.rosoom_label_placeholder);
                 attr(&el, "aria-label", &s.rosoom_label_placeholder);
             }
-            for (id, txt) in [
-                ("rosoomAddRect", s.rosoom_add_rect.as_str()),
-                ("rosoomAddRounded", s.rosoom_add_rounded.as_str()),
-                ("rosoomAddEllipse", s.rosoom_add_ellipse.as_str()),
-                ("rosoomAddDiamond", s.rosoom_add_diamond.as_str()),
-                ("rosoomAddText", s.rosoom_add_text.as_str()),
-                ("rosoomNudgeUp", s.rosoom_nudge_up.as_str()),
-                ("rosoomNudgeDown", s.rosoom_nudge_down.as_str()),
-                ("rosoomNudgeLeft", s.rosoom_nudge_left.as_str()),
-                ("rosoomNudgeRight", s.rosoom_nudge_right.as_str()),
-                ("rosoomResizeLarger", s.rosoom_resize_larger.as_str()),
-                ("rosoomResizeSmaller", s.rosoom_resize_smaller.as_str()),
-                ("rosoomRotate15", s.rosoom_rotate15.as_str()),
-                ("rosoomBringFront", s.rosoom_bring_front.as_str()),
-                ("rosoomSendBack", s.rosoom_send_back.as_str()),
-                ("rosoomDelete", s.rosoom_delete.as_str()),
-                ("rosoomUndo", s.pdf_undo.as_str()),
-                ("rosoomRedo", s.pdf_redo.as_str()),
-                ("rosoomSaveDrawio", s.save_copy.as_str()),
-                ("rosoomExportSvg", s.rosoom_export_svg.as_str()),
-                ("rosoomLabelApply", s.rosoom_label_apply.as_str()),
-            ] {
-                if let Some(el) = by_id(id) {
-                    set_text(&el, txt);
-                }
-            }
+            dress_all(
+                &d,
+                &[
+                    ("rosoomAddRect", icons::RECT, &s.rosoom_add_rect),
+                    ("rosoomAddRounded", icons::ROUNDED, &s.rosoom_add_rounded),
+                    ("rosoomAddEllipse", icons::ELLIPSE, &s.rosoom_add_ellipse),
+                    ("rosoomAddDiamond", icons::DIAMOND, &s.rosoom_add_diamond),
+                    ("rosoomAddText", icons::TEXT, &s.rosoom_add_text),
+                    ("rosoomNudgeUp", icons::ARROW_UP, &s.rosoom_nudge_up),
+                    ("rosoomNudgeDown", icons::ARROW_DOWN, &s.rosoom_nudge_down),
+                    ("rosoomNudgeLeft", icons::ARROW_LEFT, &s.rosoom_nudge_left),
+                    (
+                        "rosoomNudgeRight",
+                        icons::ARROW_RIGHT,
+                        &s.rosoom_nudge_right,
+                    ),
+                    ("rosoomResizeLarger", icons::LARGER, &s.rosoom_resize_larger),
+                    (
+                        "rosoomResizeSmaller",
+                        icons::SMALLER,
+                        &s.rosoom_resize_smaller,
+                    ),
+                    ("rosoomRotate15", icons::ROTATE, &s.rosoom_rotate15),
+                    ("rosoomBringFront", icons::TO_FRONT, &s.rosoom_bring_front),
+                    ("rosoomSendBack", icons::TO_BACK, &s.rosoom_send_back),
+                    ("rosoomDelete", icons::DELETE, &s.rosoom_delete),
+                    ("rosoomUndo", icons::UNDO, &s.pdf_undo),
+                    ("rosoomRedo", icons::REDO, &s.pdf_redo),
+                    ("rosoomSaveDrawio", icons::SAVE, &s.save_copy),
+                    ("rosoomExportSvg", icons::PICTURE, &s.rosoom_export_svg),
+                    ("rosoomLabelApply", icons::CHECK, &s.rosoom_label_apply),
+                ],
+            );
             for (bid, txt) in [
                 ("rosoomPartialBanner", s.rosoom_partial_warning.as_str()),
                 (
@@ -454,10 +519,12 @@ pub fn RosoomEditorView(
 
         rosoom.with(|st| {
             let can_edit = st.can_edit();
-            let has_node = can_edit && matches!(st.selected, Some(SceneTarget::Node { .. }));
+            let has_node = st.can_move_selected();
             let has_sel = can_edit && st.selected.is_some();
-            let can_undo = st.summary.as_ref().is_some_and(|x| x.can_undo);
-            let can_redo = st.summary.as_ref().is_some_and(|x| x.can_redo);
+            // An edit can make a diagram outgrow the editor. Undo leads back out.
+            let outgrown = st.inspect_failed.is_some() && st.summary.is_some();
+            let can_undo = outgrown || st.summary.as_ref().is_some_and(|x| x.can_undo);
+            let can_redo = !outgrown && st.summary.as_ref().is_some_and(|x| x.can_redo);
             let can_svg = st.summary.as_ref().is_some_and(can_export_single_page_svg);
             if let Some(sec) = by_id("rosoomEditor") {
                 attr(
@@ -514,22 +581,21 @@ pub fn RosoomEditorView(
                 );
             }
             if let Some(el) = by_id("rosoomConnectBtn") {
-                let txt = strings.with(|s| {
+                strings.with(|s| {
                     if st.connect_from.is_some() {
-                        s.rosoom_connect_cancel.clone()
+                        dress(&el, icons::CANCEL, &s.rosoom_connect_cancel);
                     } else {
-                        s.rosoom_connect.clone()
+                        dress(&el, icons::CONNECT, &s.rosoom_connect);
                     }
                 });
-                set_text(&el, &txt);
             }
+            sync_view_only(&d, "rosoomViewOnlyBanner", st.inspect_failed, strings);
             for id in [
                 "rosoomAddRect",
                 "rosoomAddRounded",
                 "rosoomAddEllipse",
                 "rosoomAddDiamond",
                 "rosoomAddText",
-                "rosoomSaveDrawio",
             ] {
                 if let Some(el) = by_id(id) {
                     set_flag(&el, "disabled", !can_edit);
@@ -552,7 +618,6 @@ pub fn RosoomEditorView(
             for id in [
                 "rosoomBringFront",
                 "rosoomSendBack",
-                "rosoomDelete",
                 "rosoomLabelInput",
                 "rosoomLabelApply",
             ] {
@@ -560,11 +625,19 @@ pub fn RosoomEditorView(
                     set_flag(&el, "disabled", !has_sel);
                 }
             }
+            if let Some(el) = by_id("rosoomDelete") {
+                let locked = st.selected_node().is_some_and(|n| n.locked);
+                set_flag(&el, "disabled", !has_sel || locked);
+            }
             if let Some(el) = by_id("rosoomUndo") {
                 set_flag(&el, "disabled", !can_undo);
             }
             if let Some(el) = by_id("rosoomRedo") {
                 set_flag(&el, "disabled", !can_redo);
+            }
+            if let Some(el) = by_id("rosoomSaveDrawio") {
+                let can_save = can_edit || st.inspect_failed.is_some();
+                set_flag(&el, "disabled", !can_save);
             }
             if let Some(el) = by_id("rosoomExportSvg") {
                 set_flag(&el, "disabled", !can_svg);
@@ -572,8 +645,8 @@ pub fn RosoomEditorView(
             if let Some(inp) =
                 by_id("rosoomLabelInput").and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
             {
-                if inp.value() != st.label_draft {
-                    inp.set_value(&st.label_draft);
+                if inp.value() != st.label.text {
+                    inp.set_value(&st.label.text);
                 }
             }
 
@@ -625,7 +698,7 @@ pub fn RosoomEditorView(
                                 "btn btn-ghost btn-xs scene-outline-btn",
                                 "",
                                 move || {
-                                    rosoom.update(|s| s.select(Some(target)));
+                                    on_select.with_value(|f| f(Some(target)));
                                 },
                             );
                             attr(&b, "aria-pressed", &is_sel.to_string());
@@ -654,6 +727,8 @@ pub fn Shara2e7EditorView(
     strings: Memo<LocaleStrings>,
     on_op: LocalCb<SceneOp>,
     on_select_slide: LocalCb<u64>,
+    on_select_shape: LocalCb<u64>,
+    on_commit_text: LocalVoidCb,
     on_export: LocalCb<LocalFormat>,
     on_start_present: LocalVoidCb,
 ) -> impl IntoView {
@@ -692,16 +767,27 @@ pub fn Shara2e7EditorView(
                 let sec = mk(&d, "section", "scene-editor", "shara2e7Editor");
                 let banners = mk(&d, "div", "pdf-banners", "");
                 let (b_view, _) = mk_banner(&d, "pdf-banner", "shara2e7ViewBanner", "status");
-                let btn_begin = mk_btn(&d, bag, BTN_PRI, "shara2e7BeginEdit", move || {
+                icon_btn(&d, bag, &b_view, BTN_PRI, "shara2e7BeginEdit", move || {
                     emit_op(SceneOp::BeginDeckEdit)
                 });
-                let _ = b_view.append_child(&btn_begin);
                 let (b_flat, _) = mk_banner(&d, "pdf-banner", "shara2e7FlattenedBanner", "status");
-                let btn_flat = mk_btn(&d, bag, BTN_SEC, "shara2e7SaveSeparateCopy", move || {
-                    deck.update(|st| st.simplified_copy_acknowledged = true);
-                    emit_export(LocalFormat::Pptx);
-                });
-                let _ = b_flat.append_child(&btn_flat);
+                icon_btn(
+                    &d,
+                    bag,
+                    &b_flat,
+                    BTN_SEC,
+                    "shara2e7SaveSeparateCopy",
+                    move || {
+                        deck.update(|st| st.simplified_copy_acknowledged = true);
+                        emit_export(LocalFormat::Pptx);
+                    },
+                );
+                let (b_only, _) = mk_banner(&d, "pdf-banner", "shara2e7ViewOnlyBanner", "status");
+                let (b_large, _) = mk_banner(&d, "pdf-banner", "shara2e7SlideTooLarge", "status");
+                let (b_more, _) = mk_banner(&d, "pdf-banner", "shara2e7ShapesUnlisted", "status");
+                for b in [&b_only, &b_large, &b_more] {
+                    let _ = banners.append_child(b);
+                }
                 let _ = banners.append_child(&b_view);
                 let _ = banners.append_child(&b_flat);
                 let _ = sec.append_child(&banners);
@@ -710,28 +796,35 @@ pub fn Shara2e7EditorView(
                 attr(&tb, "role", "toolbar");
 
                 let g1 = mk(&d, "div", "pdf-toolbar-group", "");
-                let b_pres = mk_btn(&d, bag, BTN_PRI, "shara2e7PresentBtn", move || {
+                icon_btn(&d, bag, &g1, BTN_PRI, "shara2e7PresentBtn", move || {
                     on_start_present.with_value(|f| f())
                 });
-                let b_add_sl = mk_btn(&d, bag, BTN_SEC, "shara2e7AddSlide", move || {
+                icon_btn(&d, bag, &g1, BTN_SEC, "shara2e7AddSlide", move || {
                     let after = deck.with_untracked(|st| st.active_slide);
                     let rtl = locale.get_untracked() == Locale::Ar;
                     emit_op(add_slide_after(after, SlideLayout::TitleAndContent, rtl));
                 });
-                let b_dup_sl = mk_btn(&d, bag, BTN_SEC, "shara2e7DuplicateSlide", move || {
+                icon_btn(&d, bag, &g1, BTN_SEC, "shara2e7DuplicateSlide", move || {
                     if let Some(slide) = deck.with_untracked(|st| st.active_slide) {
                         emit_op(SceneOp::DuplicateSlide { slide });
                     }
                 });
-                let b_hide_sl = mk_btn(&d, bag, BTN_SEC, "shara2e7ToggleHideSlide", move || {
-                    let op = deck.with_untracked(|st| {
-                        toggle_slide_hidden(st.summary.as_ref()?, st.active_slide?)
-                    });
-                    if let Some(op) = op {
-                        emit_op(op);
-                    }
-                });
-                let b_del_sl = mk_btn(&d, bag, BTN_SEC, "shara2e7DeleteSlide", move || {
+                icon_btn(
+                    &d,
+                    bag,
+                    &g1,
+                    BTN_SEC,
+                    "shara2e7ToggleHideSlide",
+                    move || {
+                        let op = deck.with_untracked(|st| {
+                            toggle_slide_hidden(st.summary.as_ref()?, st.active_slide?)
+                        });
+                        if let Some(op) = op {
+                            emit_op(op);
+                        }
+                    },
+                );
+                icon_btn(&d, bag, &g1, BTN_SEC, "shara2e7DeleteSlide", move || {
                     let op = deck.with_untracked(|st| {
                         delete_slide_if_allowed(st.summary.as_ref()?, st.active_slide?)
                     });
@@ -739,13 +832,10 @@ pub fn Shara2e7EditorView(
                         emit_op(op);
                     }
                 });
-                for b in [&b_pres, &b_add_sl, &b_dup_sl, &b_hide_sl, &b_del_sl] {
-                    let _ = g1.append_child(b);
-                }
                 let _ = tb.append_child(&g1);
 
                 let g2 = mk(&d, "div", "pdf-toolbar-group", "");
-                let b_add_sh = mk_btn(&d, bag, BTN_SEC, "shara2e7AddShape", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "shara2e7AddShape", move || {
                     let rtl = locale.get_untracked() == Locale::Ar;
                     let text = if rtl {
                         "نص جديد".to_owned()
@@ -763,7 +853,7 @@ pub fn Shara2e7EditorView(
                         emit_op(op);
                     }
                 });
-                let b_nudge = mk_btn(&d, bag, BTN_SEC, "shara2e7NudgeRight", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "shara2e7NudgeRight", move || {
                     let op = deck.with_untracked(|st| {
                         nudge_shape(
                             st.active_slide_detail()?,
@@ -777,7 +867,7 @@ pub fn Shara2e7EditorView(
                         emit_op(op);
                     }
                 });
-                let b_resize = mk_btn(&d, bag, BTN_SEC, "shara2e7ResizeLarger", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "shara2e7ResizeLarger", move || {
                     let op = deck.with_untracked(|st| {
                         resize_shape_by(
                             st.active_slide_detail()?,
@@ -791,7 +881,7 @@ pub fn Shara2e7EditorView(
                         emit_op(op);
                     }
                 });
-                let b_rot = mk_btn(&d, bag, BTN_SEC, "shara2e7Rotate15", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "shara2e7Rotate15", move || {
                     let op = deck.with_untracked(|st| {
                         rotate_shape_by(
                             st.active_slide_detail()?,
@@ -804,7 +894,7 @@ pub fn Shara2e7EditorView(
                         emit_op(op);
                     }
                 });
-                let b_del_sh = mk_btn(&d, bag, BTN_SEC, "shara2e7DeleteShape", move || {
+                icon_btn(&d, bag, &g2, BTN_SEC, "shara2e7DeleteShape", move || {
                     if let Some((slide, shape)) =
                         deck.with_untracked(|st| Some((st.active_slide?, st.selected_shape?)))
                     {
@@ -813,24 +903,18 @@ pub fn Shara2e7EditorView(
                         });
                     }
                 });
-                for b in [&b_add_sh, &b_nudge, &b_resize, &b_rot, &b_del_sh] {
-                    let _ = g2.append_child(b);
-                }
                 let _ = tb.append_child(&g2);
 
                 let g3 = mk(&d, "div", "pdf-toolbar-group", "");
-                let b_undo = mk_btn(&d, bag, BTN_SEC, "shara2e7Undo", move || {
+                icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Undo", move || {
                     emit_op(SceneOp::Undo)
                 });
-                let b_redo = mk_btn(&d, bag, BTN_SEC, "shara2e7Redo", move || {
+                icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Redo", move || {
                     emit_op(SceneOp::Redo)
                 });
-                let b_save = mk_btn(&d, bag, BTN_PRI, "shara2e7SavePptx", move || {
+                icon_btn(&d, bag, &g3, BTN_PRI, "shara2e7SavePptx", move || {
                     emit_export(LocalFormat::Pptx)
                 });
-                for b in [&b_undo, &b_redo, &b_save] {
-                    let _ = g3.append_child(b);
-                }
                 let _ = tb.append_child(&g3);
                 let _ = sec.append_child(&tb);
 
@@ -865,10 +949,7 @@ pub fn Shara2e7EditorView(
                         .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
                     {
                         let val = el.value();
-                        deck.update(|st| {
-                            st.shape_text_draft = val.clone();
-                            st.shape_text_rtl = Some(is_rtl_text(&val));
-                        });
+                        deck.update(|st| st.shape_text.text = val);
                     }
                 });
                 bag.on(&sh_inp, "input", move |ev| {
@@ -877,35 +958,22 @@ pub fn Shara2e7EditorView(
                         .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
                     {
                         let val = el.value();
-                        deck.update(|st| {
-                            st.shape_text_draft = val.clone();
-                            st.shape_text_rtl = Some(is_rtl_text(&val));
-                        });
-                    }
-                });
-                let sh_apply = mk_btn(&d, bag, BTN_PRI, "shara2e7ShapeApply", move || {
-                    if shape_composing.get_untracked() {
-                        return;
-                    }
-                    let op = deck.with_untracked(|st| {
-                        if !st.can_edit_slide_text() {
-                            return None;
-                        }
-                        let slide = st.active_slide?;
-                        let shape = st.selected_shape?;
-                        let text = st.shape_text_draft.clone();
-                        Some(SceneOp::Label {
-                            target: SceneTarget::Shape { slide, shape },
-                            rtl: Some(is_rtl_text(&text)),
-                            text,
-                        })
-                    });
-                    if let Some(op) = op {
-                        emit_op(op);
+                        deck.update(|st| st.shape_text.text = val);
                     }
                 });
                 let _ = sh_form.append_child(&sh_inp);
-                let _ = sh_form.append_child(&sh_apply);
+                icon_btn(
+                    &d,
+                    bag,
+                    &sh_form,
+                    BTN_PRI,
+                    "shara2e7ShapeApply",
+                    move || {
+                        if !shape_composing.get_untracked() {
+                            on_commit_text.with_value(|f| f());
+                        }
+                    },
+                );
                 let _ = shp.append_child(&sh_title);
                 let _ = shp.append_child(&sh_list);
                 let _ = shp.append_child(&sh_form);
@@ -925,7 +993,7 @@ pub fn Shara2e7EditorView(
                         .and_then(|t| t.dyn_into::<HtmlTextAreaElement>().ok())
                     {
                         let val = el.value();
-                        deck.update(|st| st.notes_draft = val);
+                        deck.update(|st| st.notes.text = val);
                     }
                 });
                 bag.on(&nta, "input", move |ev| {
@@ -934,29 +1002,16 @@ pub fn Shara2e7EditorView(
                         .and_then(|t| t.dyn_into::<HtmlTextAreaElement>().ok())
                     {
                         let val = el.value();
-                        deck.update(|st| st.notes_draft = val);
-                    }
-                });
-                let napply = mk_btn(&d, bag, BTN_SEC, "shara2e7NotesApply", move || {
-                    if notes_composing.get_untracked() {
-                        return;
-                    }
-                    let op = deck.with_untracked(|st| {
-                        if !st.can_edit_slide_text() {
-                            return None;
-                        }
-                        Some(SceneOp::Notes {
-                            slide: st.active_slide?,
-                            text: st.notes_draft.clone(),
-                        })
-                    });
-                    if let Some(op) = op {
-                        emit_op(op);
+                        deck.update(|st| st.notes.text = val);
                     }
                 });
                 let _ = nsec.append_child(&nlbl);
                 let _ = nsec.append_child(&nta);
-                let _ = nsec.append_child(&napply);
+                icon_btn(&d, bag, &nsec, BTN_SEC, "shara2e7NotesApply", move || {
+                    if !notes_composing.get_untracked() {
+                        on_commit_text.with_value(|f| f());
+                    }
+                });
                 let _ = col.append_child(&nsec);
                 let _ = grid.append_child(&col);
                 let _ = sec.append_child(&grid);
@@ -1001,33 +1056,54 @@ pub fn Shara2e7EditorView(
                 set_text(&span, &s.shara2e7_flattened_warning);
             }
             for (id, txt) in [
-                ("shara2e7BeginEdit", s.shara2e7_begin_edit.as_str()),
-                (
-                    "shara2e7SaveSeparateCopy",
-                    s.shara2e7_save_separate_copy.as_str(),
-                ),
-                ("shara2e7PresentBtn", s.present_start.as_str()),
-                ("shara2e7AddSlide", s.shara2e7_add_slide.as_str()),
-                (
-                    "shara2e7DuplicateSlide",
-                    s.shara2e7_duplicate_slide.as_str(),
-                ),
-                ("shara2e7DeleteSlide", s.shara2e7_delete_slide.as_str()),
-                ("shara2e7AddShape", s.shara2e7_add_shape.as_str()),
-                ("shara2e7NudgeRight", s.rosoom_nudge_right.as_str()),
-                ("shara2e7ResizeLarger", s.rosoom_resize_larger.as_str()),
-                ("shara2e7Rotate15", s.rosoom_rotate15.as_str()),
-                ("shara2e7DeleteShape", s.rosoom_delete.as_str()),
-                ("shara2e7Undo", s.pdf_undo.as_str()),
-                ("shara2e7Redo", s.pdf_redo.as_str()),
-                ("shara2e7SavePptx", s.save_copy.as_str()),
-                ("shara2e7ShapeApply", s.shara2e7_shape_apply.as_str()),
-                ("shara2e7NotesApply", s.rosoom_label_apply.as_str()),
+                ("shara2e7SlideTooLarge", &s.shara2e7_slide_too_large),
+                ("shara2e7ShapesUnlisted", &s.shara2e7_shapes_unlisted),
             ] {
-                if let Some(el) = by_id(id) {
-                    set_text(&el, txt);
+                if let Some(span) = by_id(id).and_then(|b| b.first_element_child()) {
+                    set_text(&span, txt);
                 }
             }
+            dress_all(
+                &d,
+                &[
+                    ("shara2e7BeginEdit", icons::EDIT, &s.shara2e7_begin_edit),
+                    (
+                        "shara2e7SaveSeparateCopy",
+                        icons::SAVE,
+                        &s.shara2e7_save_separate_copy,
+                    ),
+                    ("shara2e7PresentBtn", icons::PLAY, &s.present_start),
+                    ("shara2e7AddSlide", icons::ADD_SLIDE, &s.shara2e7_add_slide),
+                    (
+                        "shara2e7DuplicateSlide",
+                        icons::DUPLICATE,
+                        &s.shara2e7_duplicate_slide,
+                    ),
+                    (
+                        "shara2e7DeleteSlide",
+                        icons::DELETE,
+                        &s.shara2e7_delete_slide,
+                    ),
+                    ("shara2e7AddShape", icons::TEXT, &s.shara2e7_add_shape),
+                    (
+                        "shara2e7NudgeRight",
+                        icons::ARROW_RIGHT,
+                        &s.rosoom_nudge_right,
+                    ),
+                    (
+                        "shara2e7ResizeLarger",
+                        icons::LARGER,
+                        &s.rosoom_resize_larger,
+                    ),
+                    ("shara2e7Rotate15", icons::ROTATE, &s.rosoom_rotate15),
+                    ("shara2e7DeleteShape", icons::DELETE, &s.rosoom_delete),
+                    ("shara2e7Undo", icons::UNDO, &s.pdf_undo),
+                    ("shara2e7Redo", icons::REDO, &s.pdf_redo),
+                    ("shara2e7SavePptx", icons::SAVE, &s.save_copy),
+                    ("shara2e7ShapeApply", icons::CHECK, &s.shara2e7_shape_apply),
+                    ("shara2e7NotesApply", icons::CHECK, &s.rosoom_label_apply),
+                ],
+            );
         });
 
         deck.with(|st| {
@@ -1035,7 +1111,7 @@ pub fn Shara2e7EditorView(
             let has_slide = editing && st.active_slide.is_some();
             let can_del_slide = editing && st.summary.as_ref().is_some_and(|s| s.slides.len() > 1);
             let has_shape = editing && st.selected_shape.is_some();
-            let can_text = st.can_edit_slide_text() && st.selected_shape.is_some();
+            let can_text = st.can_edit_shape_text();
             let can_notes = st.can_edit_slide_text();
             let can_undo = st.summary.as_ref().is_some_and(|s| s.can_undo);
             let can_redo = st.summary.as_ref().is_some_and(|s| s.can_redo);
@@ -1078,15 +1154,21 @@ pub fn Shara2e7EditorView(
             if let Some(el) = by_id("shara2e7FlattenedBanner") {
                 set_flag(&el, "hidden", !st.needs_separate_copy_warning());
             }
+            sync_view_only(&d, "shara2e7ViewOnlyBanner", st.inspect_failed, strings);
+            if let Some(el) = by_id("shara2e7SlideTooLarge") {
+                set_flag(&el, "hidden", !st.detail_limit_exceeded);
+            }
+            if let Some(el) = by_id("shara2e7ShapesUnlisted") {
+                set_flag(&el, "hidden", !st.has_unlisted_shapes());
+            }
             if let Some(el) = by_id("shara2e7ToggleHideSlide") {
-                let txt = strings.with(|s| {
+                strings.with(|s| {
                     if st.active_slide_summary().is_some_and(|sl| sl.hidden) {
-                        s.shara2e7_unhide_slide.clone()
+                        dress(&el, icons::EYE, &s.shara2e7_unhide_slide);
                     } else {
-                        s.shara2e7_hide_slide.clone()
+                        dress(&el, icons::EYE_OFF, &s.shara2e7_hide_slide);
                     }
                 });
-                set_text(&el, &txt);
             }
             if let Some(el) = by_id("shara2e7PresentBtn") {
                 set_flag(&el, "disabled", no_slides);
@@ -1138,15 +1220,15 @@ pub fn Shara2e7EditorView(
             if let Some(inp) =
                 by_id("shara2e7ShapeText").and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
             {
-                if inp.value() != st.shape_text_draft {
-                    inp.set_value(&st.shape_text_draft);
+                if inp.value() != st.shape_text.text {
+                    inp.set_value(&st.shape_text.text);
                 }
             }
             if let Some(ta) =
                 by_id("shara2e7NotesInput").and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok())
             {
-                if ta.value() != st.notes_draft {
-                    ta.set_value(&st.notes_draft);
+                if ta.value() != st.notes.text {
+                    ta.set_value(&st.notes.text);
                 }
             }
 
@@ -1231,14 +1313,22 @@ pub fn Shara2e7EditorView(
                             let _ = sel_btn.append_child(&bdi_title);
                             let _ = head.append_child(&sel_btn);
                             if slide.hidden {
-                                let badge = mk(&d, "span", "pdf-meta-chip slide-hidden-badge", "");
-                                set_text(&badge, &hidden_badge);
-                                let _ = head.append_child(&badge);
+                                let badge = mk(
+                                    &d,
+                                    "span",
+                                    "state-icon slide-hidden-badge",
+                                    &format!("slide-hidden-{sid}"),
+                                );
+                                attr(&badge, "role", "img");
+                                attr(&badge, "tabindex", "0");
+                                with_tip(&d, &head, &badge);
+                                dress(&badge, icons::EYE_OFF, &hidden_badge);
                             }
                             let _ = li.append_child(&head);
 
                             let acts = mk(&d, "div", "pdf-org-actions", "");
-                            let b_up = mk_btn(&d, bag, BTN_GHOST, "", move || {
+                            let up_id = format!("slide-earlier-{sid}");
+                            let b_up = icon_btn(&d, bag, &acts, BTN_SEC, &up_id, move || {
                                 let op = deck.with_untracked(|x| {
                                     move_slide_earlier(x.summary.as_ref()?, sid)
                                 });
@@ -1248,8 +1338,9 @@ pub fn Shara2e7EditorView(
                             });
                             attr(&b_up, "data-slide-move-earlier", &sid.to_string());
                             set_flag(&b_up, "disabled", !editing || idx == 0);
-                            set_text(&b_up, &up_lbl);
-                            let b_dn = mk_btn(&d, bag, BTN_GHOST, "", move || {
+                            dress(&b_up, icons::ARROW_UP, &up_lbl);
+                            let down_id = format!("slide-later-{sid}");
+                            let b_dn = icon_btn(&d, bag, &acts, BTN_SEC, &down_id, move || {
                                 let op = deck
                                     .with_untracked(|x| move_slide_later(x.summary.as_ref()?, sid));
                                 if let Some(op) = op {
@@ -1258,9 +1349,7 @@ pub fn Shara2e7EditorView(
                             });
                             attr(&b_dn, "data-slide-move-later", &sid.to_string());
                             set_flag(&b_dn, "disabled", !editing || idx + 1 >= total);
-                            set_text(&b_dn, &down_lbl);
-                            let _ = acts.append_child(&b_up);
-                            let _ = acts.append_child(&b_dn);
+                            dress(&b_dn, icons::ARROW_DOWN, &down_lbl);
                             let _ = li.append_child(&acts);
                             let _ = ul.append_child(&li);
                         }
@@ -1311,7 +1400,7 @@ pub fn Shara2e7EditorView(
                                 "btn btn-ghost btn-xs scene-outline-btn",
                                 "",
                                 move || {
-                                    deck.update(|x| x.select_shape(Some(sid)));
+                                    on_select_shape.with_value(|f| f(sid));
                                 },
                             );
                             attr(&b, "aria-pressed", &is_sel.to_string());
@@ -1329,6 +1418,41 @@ pub fn Shara2e7EditorView(
     });
 
     view! { <div node_ref=host_ref></div> }
+}
+
+/// Icons and names of the show controls the console and the inline view share.
+fn dress_show_controls(d: &Document, view: &str, blank: BlankMode, s: &LocaleStrings) {
+    let black = if blank == BlankMode::Black {
+        (icons::EYE, &s.present_unblank)
+    } else {
+        (icons::SCREEN_BLACK, &s.present_blank)
+    };
+    let white = if blank == BlankMode::White {
+        (icons::EYE, &s.present_unblank)
+    } else {
+        (icons::SCREEN_WHITE, &s.present_white)
+    };
+    for (name, (icon, text)) in [
+        ("PrevBtn", (icons::NEXT, &s.present_prev)),
+        ("NextBtn", (icons::NEXT, &s.present_next)),
+        ("BlankBtn", black),
+        ("WhiteBtn", white),
+        ("FullscreenBtn", (icons::FULLSCREEN, &s.present_fullscreen)),
+        ("EndBtn", (icons::STOP, &s.present_end)),
+    ] {
+        if let Some(el) = d.get_element_by_id(&format!("{view}{name}")) {
+            dress(&el, icon, text);
+        }
+    }
+}
+
+/// After a fault the show waits for Resume, so the other show controls are off.
+fn hold_show_controls(d: &Document, view: &str, hold: bool) {
+    for name in ["PrevBtn", "NextBtn", "PauseBtn", "BlankBtn", "WhiteBtn"] {
+        if let Some(el) = d.get_element_by_id(&format!("{view}{name}")) {
+            set_flag(&el, "disabled", hold);
+        }
+    }
 }
 
 /// Presenter console shown strictly in the presenter window (never in `/#audience` or inline fallback).
@@ -1368,10 +1492,9 @@ pub fn PresenterConsoleView(
                     "presenterRecoveringBanner",
                     "alert",
                 );
-                let b_res = mk_btn(&d, bag, BTN_PRI, "presenterResumeBtn", move || {
+                icon_btn(&d, bag, &rec, BTN_PRI, "presenterResumeBtn", move || {
                     on_resume_recovery.with_value(|f| f())
                 });
-                let _ = rec.append_child(&b_res);
                 let _ = sec.append_child(&rec);
 
                 let grid = mk(&d, "div", "presenter-grid", "");
@@ -1390,27 +1513,38 @@ pub fn PresenterConsoleView(
                 let ctrls = mk(&d, "div", "presenter-controls", "presenterControls");
                 attr(&ctrls, "role", "toolbar");
                 for (id, cls, act) in [
-                    ("presenterPrevBtn", BTN_SEC, PresentKeyAction::Prev),
+                    ("presenterPrevBtn", BTN_PREV, PresentKeyAction::Prev),
                     ("presenterNextBtn", BTN_PRI, PresentKeyAction::Next),
                     ("presenterPauseBtn", BTN_SEC, PresentKeyAction::TogglePause),
                     ("presenterBlankBtn", BTN_SEC, PresentKeyAction::ToggleBlank),
                     ("presenterWhiteBtn", BTN_SEC, PresentKeyAction::ToggleWhite),
                 ] {
-                    let b = mk_btn(&d, bag, cls, id, move || emit_action(act));
-                    let _ = ctrls.append_child(&b);
+                    icon_btn(&d, bag, &ctrls, cls, id, move || emit_action(act));
                 }
-                let b_fs = mk_btn(&d, bag, BTN_SEC, "presenterFullscreenBtn", move || {
-                    on_request_fullscreen.with_value(|f| f())
-                });
-                let b_end = mk_btn(&d, bag, BTN_SEC, "presenterEndBtn", move || {
+                icon_btn(
+                    &d,
+                    bag,
+                    &ctrls,
+                    BTN_SEC,
+                    "presenterFullscreenBtn",
+                    move || {
+                        if let Some(note) =
+                            doc().and_then(|d| d.get_element_by_id("presenterFullscreenNote"))
+                        {
+                            set_flag(&note, "hidden", false);
+                        }
+                        on_request_fullscreen.with_value(|f| f())
+                    },
+                );
+                icon_btn(&d, bag, &ctrls, BTN_SEC, "presenterEndBtn", move || {
                     emit_action(PresentKeyAction::End)
                 });
                 let timer = mk(&d, "span", "presenter-timer", "presenterTimer");
                 attr(&timer, "dir", "ltr");
-                let _ = ctrls.append_child(&b_fs);
-                let _ = ctrls.append_child(&b_end);
                 let _ = ctrls.append_child(&timer);
                 let _ = scol.append_child(&ctrls);
+                let (note, _) = mk_banner(&d, "pdf-banner", "presenterFullscreenNote", "status");
+                let _ = scol.append_child(&note);
                 let _ = grid.append_child(&scol);
 
                 let side = mk(&d, "aside", "presenter-side-col", "");
@@ -1496,30 +1630,25 @@ pub fn PresenterConsoleView(
                     };
                     set_text(&span, msg);
                 }
-                let pause_txt = if p.state() == PresentState::Paused {
-                    s.present_resume.as_str()
+                if let Some(span) =
+                    by_id("presenterFullscreenNote").and_then(|b| b.first_element_child())
+                {
+                    set_text(&span, &s.present_fullscreen_hint);
+                }
+                let pause = if p.state() == PresentState::Paused {
+                    ("presenterPauseBtn", icons::PLAY, s.present_resume.as_str())
                 } else {
-                    s.present_pause.as_str()
+                    ("presenterPauseBtn", icons::PAUSE, s.present_pause.as_str())
                 };
-                let black_txt = if p.blank_mode() == BlankMode::Black {
-                    s.present_unblank.as_str()
-                } else {
-                    s.present_blank.as_str()
-                };
-                let white_txt = if p.blank_mode() == BlankMode::White {
-                    s.present_unblank.as_str()
-                } else {
-                    s.present_white.as_str()
-                };
+                dress_all(
+                    &d,
+                    &[
+                        ("presenterResumeBtn", icons::PLAY, &s.present_resume),
+                        pause,
+                    ],
+                );
+                dress_show_controls(&d, "presenter", p.blank_mode(), s);
                 for (id, txt) in [
-                    ("presenterResumeBtn", s.present_resume.as_str()),
-                    ("presenterPrevBtn", s.present_prev.as_str()),
-                    ("presenterNextBtn", s.present_next.as_str()),
-                    ("presenterPauseBtn", pause_txt),
-                    ("presenterBlankBtn", black_txt),
-                    ("presenterWhiteBtn", white_txt),
-                    ("presenterFullscreenBtn", s.present_fullscreen.as_str()),
-                    ("presenterEndBtn", s.present_end.as_str()),
                     ("presenterNextTitle", s.present_next_preview.as_str()),
                     ("presenterEndOfShow", s.present_end_of_show.as_str()),
                     ("presenterNotesHeading", s.presenter_notes.as_str()),
@@ -1529,6 +1658,7 @@ pub fn PresenterConsoleView(
                     }
                 }
             });
+            hold_show_controls(&d, "presenter", !p.can_navigate());
         });
     });
 
@@ -1575,10 +1705,14 @@ pub fn InlineAudienceView(
                     "inlineAudienceRecoveringBanner",
                     "alert",
                 );
-                let b_res = mk_btn(&d, bag, BTN_PRI, "inlineAudienceResumeBtn", move || {
-                    on_resume_recovery.with_value(|f| f())
-                });
-                let _ = rec.append_child(&b_res);
+                icon_btn(
+                    &d,
+                    bag,
+                    &rec,
+                    BTN_PRI,
+                    "inlineAudienceResumeBtn",
+                    move || on_resume_recovery.with_value(|f| f()),
+                );
                 let _ = sec.append_child(&rec);
 
                 let stage = mk(
@@ -1599,7 +1733,7 @@ pub fn InlineAudienceView(
                 let ctrls = mk(&d, "div", "presenter-controls", "inlineAudienceControls");
                 attr(&ctrls, "role", "toolbar");
                 for (id, cls, act) in [
-                    ("inlineAudiencePrevBtn", BTN_SEC, PresentKeyAction::Prev),
+                    ("inlineAudiencePrevBtn", BTN_PREV, PresentKeyAction::Prev),
                     ("inlineAudienceNextBtn", BTN_PRI, PresentKeyAction::Next),
                     (
                         "inlineAudienceBlankBtn",
@@ -1612,17 +1746,24 @@ pub fn InlineAudienceView(
                         PresentKeyAction::ToggleWhite,
                     ),
                 ] {
-                    let b = mk_btn(&d, bag, cls, id, move || emit_action(act));
-                    let _ = ctrls.append_child(&b);
+                    icon_btn(&d, bag, &ctrls, cls, id, move || emit_action(act));
                 }
-                let b_fs = mk_btn(&d, bag, BTN_SEC, "inlineAudienceFullscreenBtn", move || {
-                    on_request_fullscreen.with_value(|f| f())
-                });
-                let b_end = mk_btn(&d, bag, BTN_SEC, "inlineAudienceEndBtn", move || {
-                    emit_action(PresentKeyAction::End)
-                });
-                let _ = ctrls.append_child(&b_fs);
-                let _ = ctrls.append_child(&b_end);
+                icon_btn(
+                    &d,
+                    bag,
+                    &ctrls,
+                    BTN_SEC,
+                    "inlineAudienceFullscreenBtn",
+                    move || on_request_fullscreen.with_value(|f| f()),
+                );
+                icon_btn(
+                    &d,
+                    bag,
+                    &ctrls,
+                    BTN_SEC,
+                    "inlineAudienceEndBtn",
+                    move || emit_action(PresentKeyAction::End),
+                );
                 let _ = sec.append_child(&ctrls);
                 let _ = host.append_child(&sec);
             });
@@ -1690,30 +1831,13 @@ pub fn InlineAudienceView(
                     };
                     set_text(&ov, msg);
                 }
-                let black_txt = if p.blank_mode() == BlankMode::Black {
-                    s.present_unblank.as_str()
-                } else {
-                    s.present_blank.as_str()
-                };
-                let white_txt = if is_white {
-                    s.present_unblank.as_str()
-                } else {
-                    s.present_white.as_str()
-                };
-                for (id, txt) in [
-                    ("inlineAudienceResumeBtn", s.present_resume.as_str()),
-                    ("inlineAudiencePrevBtn", s.present_prev.as_str()),
-                    ("inlineAudienceNextBtn", s.present_next.as_str()),
-                    ("inlineAudienceBlankBtn", black_txt),
-                    ("inlineAudienceWhiteBtn", white_txt),
-                    ("inlineAudienceFullscreenBtn", s.present_fullscreen.as_str()),
-                    ("inlineAudienceEndBtn", s.present_end.as_str()),
-                ] {
-                    if let Some(el) = by_id(id) {
-                        set_text(&el, txt);
-                    }
-                }
+                dress_all(
+                    &d,
+                    &[("inlineAudienceResumeBtn", icons::PLAY, &s.present_resume)],
+                );
+                dress_show_controls(&d, "inlineAudience", p.blank_mode(), s);
             });
+            hold_show_controls(&d, "inlineAudience", !p.can_navigate());
         });
     });
 
@@ -1735,29 +1859,293 @@ fn set_css(el: &Element, prop: &str, val: &str) {
     }
 }
 
+/// The canvas the diagram or slide is drawn on.
+fn scene_canvas() -> Option<HtmlCanvasElement> {
+    doc()?
+        .get_element_by_id(CANVAS_ID)?
+        .dyn_into::<HtmlCanvasElement>()
+        .ok()
+}
+
+/// Size of the deck's slides in page units.
+fn slide_size(deck: &Shara2e7EditorState) -> (f32, f32) {
+    let size = |bits: Option<u32>, fallback: f32| {
+        bits.map(f32::from_bits)
+            .filter(|v| *v > 0.0)
+            .unwrap_or(fallback)
+    };
+    let sum = deck.summary.as_ref();
+    (
+        size(sum.map(|s| s.width_bits), 960.0),
+        size(sum.map(|s| s.height_bits), 540.0),
+    )
+}
+
+/// The diagram or deck a pointer works on.
+#[derive(Clone, Copy)]
+pub struct SceneSurface {
+    pub is_rosoom: RwSignal<bool>,
+    pub is_shara2e7: RwSignal<bool>,
+    pub rosoom: RwSignal<RosoomEditorState>,
+    pub deck: RwSignal<Shara2e7EditorState>,
+}
+
+impl SceneSurface {
+    /// Where `ev` is on the page, and how many page units one CSS pixel covers.
+    fn locate(&self, ev: &PointerEvent) -> Option<(ScenePoint, f32)> {
+        let rect = scene_canvas()?.get_bounding_client_rect();
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return None;
+        }
+        let x = (f64::from(ev.client_x()) - rect.left()) as f32;
+        let y = (f64::from(ev.client_y()) - rect.top()) as f32;
+        if self.is_rosoom.get_untracked() {
+            let screen = ScenePoint::new(x, y).ok()?;
+            return self.rosoom.with_untracked(|st| {
+                let point = st.transform.screen_to_page(screen).ok()?;
+                Some((point, 1.0 / st.transform.zoom))
+            });
+        }
+        let (w, h) = self.deck.with_untracked(slide_size);
+        let (kx, ky) = (w / rect.width() as f32, h / rect.height() as f32);
+        Some((ScenePoint::new(x * kx, y * ky).ok()?, kx))
+    }
+
+    fn gesture(&self) -> Option<Gesture> {
+        self.rosoom
+            .with_untracked(|st| st.gesture)
+            .or_else(|| self.deck.with_untracked(|st| st.gesture))
+    }
+
+    /// A press that may start a drag: the main button of the first pointer, while no
+    /// other pointer is dragging.
+    fn may_start(&self, ev: &PointerEvent) -> bool {
+        ev.button() == 0 && ev.is_primary() && self.gesture().is_none()
+    }
+
+    /// Press on the page: select the shape under the pointer and get ready to move it.
+    /// `save_text` runs before the selection changes and can keep it from changing.
+    pub fn press(&self, ev: &PointerEvent, save_text: impl Fn() -> bool) {
+        if !self.may_start(ev) {
+            return;
+        }
+        let Some((point, _)) = self.locate(ev) else {
+            return;
+        };
+        let id = Some(ev.pointer_id());
+        if self.is_rosoom.get_untracked() {
+            let hit = self.rosoom.with_untracked(|st| {
+                let page = st.active_page_summary().filter(|_| st.can_edit())?;
+                let node = hit_test_page_node(page, point)?;
+                let page = page.index;
+                Some(SceneTarget::Node { page, node })
+            });
+            let Some(target) = hit else { return };
+            ev.prevent_default();
+            let same = self.rosoom.with_untracked(|st| st.selected == Some(target));
+            if same || save_text() {
+                self.rosoom.update(|st| {
+                    let _ = st.begin_drag(target, point, id);
+                });
+            }
+        } else if self.is_shara2e7.get_untracked() {
+            let hit = self.deck.with_untracked(|st| {
+                let detail = st
+                    .active_slide_detail()
+                    .filter(|_| st.can_edit_slide_text())?;
+                Some((detail.id, hit_test_slide_shape(detail, point)?))
+            });
+            let Some((slide, shape)) = hit else { return };
+            ev.prevent_default();
+            let same = self
+                .deck
+                .with_untracked(|st| st.selected_shape == Some(shape));
+            if same || save_text() {
+                self.deck.update(|st| {
+                    let _ = st.begin_drag(slide, shape, point, id);
+                });
+            }
+        } else {
+            return;
+        }
+        focus_stage();
+    }
+
+    /// Press on one of the handles around the selection.
+    fn press_handle(&self, ev: &PointerEvent, handle: Handle) {
+        ev.prevent_default();
+        ev.stop_propagation();
+        if !self.may_start(ev) {
+            return;
+        }
+        let Some((point, _)) = self.locate(ev) else {
+            return;
+        };
+        let id = Some(ev.pointer_id());
+        if self.is_rosoom.get_untracked() {
+            self.rosoom.update(|st| {
+                let Some(target @ SceneTarget::Node { page, node }) = st.selected else {
+                    return;
+                };
+                let _ = match handle {
+                    Handle::Resize(side) => st.begin_resize(target, side, point, id),
+                    Handle::Rotate => st.begin_rotate(target, point, id),
+                    Handle::Port(port) => {
+                        st.begin_connect_drag(PortRef { page, node, port }, point, id)
+                    }
+                };
+            });
+        } else {
+            self.deck.update(|st| {
+                let (Some(slide), Some(shape)) = (st.active_slide, st.selected_shape) else {
+                    return;
+                };
+                let _ = match handle {
+                    Handle::Resize(side) => st.begin_resize(slide, shape, side, point, id),
+                    Handle::Rotate => st.begin_rotate(slide, shape, point, id),
+                    Handle::Port(_) => Ok(()),
+                };
+            });
+        }
+        focus_stage();
+    }
+
+    /// The pointer moved: only the one that started the drag counts.
+    pub fn drag(&self, ev: &PointerEvent) {
+        if !self.gesture().is_some_and(|g| g.follows(ev.pointer_id())) {
+            return;
+        }
+        let Some((point, scale)) = self.locate(ev) else {
+            return;
+        };
+        let input = |grid| DragInput {
+            shift: ev.shift_key(),
+            alt: ev.alt_key(),
+            grid,
+            threshold: DRAG_THRESHOLD_PX * scale,
+        };
+        if self.is_rosoom.get_untracked() {
+            self.rosoom.update(|st| {
+                let _ = st.update_drag(point, input(st.snap_grid));
+            });
+        } else {
+            self.deck.update(|st| {
+                let _ = st.update_drag(point, input(st.snap_grid));
+            });
+        }
+    }
+
+    /// The pointer that started the drag was released: the edit to send, if any.
+    pub fn release(&self, ev: &PointerEvent) -> Option<SceneOp> {
+        if !self.gesture().is_some_and(|g| g.follows(ev.pointer_id())) {
+            return None;
+        }
+        let op = if self.is_rosoom.get_untracked() {
+            self.rosoom.try_update(RosoomEditorState::finish_drag)
+        } else {
+            self.deck.try_update(Shara2e7EditorState::finish_drag)
+        };
+        op.and_then(Result::ok).flatten()
+    }
+
+    /// Put everything back: Escape, or a pointer the browser took away. Returns true
+    /// when there was a drag to cancel.
+    pub fn cancel(&self, pointer: Option<i32>) -> bool {
+        let Some(gesture) = self.gesture() else {
+            return false;
+        };
+        if pointer.is_some_and(|id| !gesture.follows(id)) {
+            return false;
+        }
+        self.rosoom.update(RosoomEditorState::cancel_drag);
+        self.deck.update(Shara2e7EditorState::cancel_drag);
+        true
+    }
+}
+
+/// Arrow keys move the selected shape once its page has the focus. The page must not
+/// scroll away under the pointer.
+fn focus_stage() {
+    let Some(stage) = doc().and_then(|d| d.get_element_by_id("pdfViewport")) else {
+        return;
+    };
+    let options = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&options, &"preventScroll".into(), &true.into());
+    if let Some(focus) = js_sys::Reflect::get(&stage, &"focus".into())
+        .ok()
+        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+    {
+        let _ = focus.call1(&stage, &options);
+    }
+}
+
+/// What a handle around the selection does.
+#[derive(Clone, Copy)]
+enum Handle {
+    Rotate,
+    Resize(ResizeHandle),
+    Port(ScenePort),
+}
+
+impl Handle {
+    fn name(self, s: &LocaleStrings) -> String {
+        let side = |x: i8, y: i8| {
+            let vertical = match y {
+                -1 => s.scene_top.as_str(),
+                1 => s.scene_bottom.as_str(),
+                _ => "",
+            };
+            let horizontal = match x {
+                -1 => s.scene_left.as_str(),
+                1 => s.scene_right.as_str(),
+                _ => "",
+            };
+            let gap = if vertical.is_empty() || horizontal.is_empty() {
+                ""
+            } else {
+                " "
+            };
+            format!("{vertical}{gap}{horizontal}")
+        };
+        match self {
+            Self::Rotate => s.scene_rotate.clone(),
+            Self::Resize(handle) => {
+                let (x, y) = handle.axes();
+                format!("{}: {}", s.scene_resize, side(x, y))
+            }
+            Self::Port(port) => {
+                let (x, y) = match port {
+                    ScenePort::North => (0, -1),
+                    ScenePort::South => (0, 1),
+                    ScenePort::East => (1, 0),
+                    ScenePort::West => (-1, 0),
+                    ScenePort::Center => (0, 0),
+                };
+                format!("{}: {}", s.scene_connect_from, side(x, y))
+            }
+        }
+    }
+}
+
+const PORTS: [(ScenePort, &str); 4] = [
+    (ScenePort::North, "North"),
+    (ScenePort::South, "South"),
+    (ScenePort::East, "East"),
+    (ScenePort::West, "West"),
+];
+
 /// Interactive Rosoom/Shara2e7 selection handles, snap guides, and drag ghost overlays
 /// rendered inside `#pdfViewport` via a single lightweight `web_sys` host.
 #[component]
-pub fn SceneCanvasOverlays(
-    is_rosoom_document: RwSignal<bool>,
-    is_shara2e7_document: RwSignal<bool>,
-    rosoom_state: RwSignal<RosoomEditorState>,
-    shara2e7_state: RwSignal<Shara2e7EditorState>,
-) -> impl IntoView {
+pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) -> impl IntoView {
     #[derive(Clone)]
     struct OverlayDom {
-        rosoom_ov: Element,
-        shara_ov: Element,
+        /// One selection box with handles per editor: diagram, then slides.
+        boxes: [Element; 2],
+        tips: Element,
         guides_ov: Element,
         ghost_ov: Element,
-    }
-    struct HandleSpec {
-        cls: &'static str,
-        id: &'static str,
-        handle: Option<&'static str>,
-        port: Option<&'static str>,
-        aria: &'static str,
-        kind: u8,
+        handles: Vec<(Element, Element, Handle)>,
     }
     let host_ref = NodeRef::<Div>::new();
     let listeners = StoredValue::new_local(Listeners::default());
@@ -1770,436 +2158,254 @@ pub fn SceneCanvasOverlays(
             return;
         };
         let host_el: Element = host.into();
+        let Some(d) = doc() else { return };
         if els.borrow().is_none() {
-            let Some(d) = doc() else { return };
             listeners.update_value(|bag| {
-                let rosoom_ov = mk(
-                    &d,
-                    "div",
-                    "scene-selection-overlay",
-                    "rosoomSelectionOverlay",
-                );
-                const ROSOOM_HANDLES: [HandleSpec; 6] = [
-                    HandleSpec {
-                        cls: "scene-rotate-handle",
-                        id: "rosoomRotateHandle",
-                        handle: Some("rotate"),
-                        port: None,
-                        aria: "Rotate",
-                        kind: 1,
-                    },
-                    HandleSpec {
-                        cls: "scene-resize-handle",
-                        id: "rosoomResizeHandle",
-                        handle: Some("se"),
-                        port: None,
-                        aria: "Resize",
-                        kind: 0,
-                    },
-                    HandleSpec {
-                        cls: "scene-port-handle scene-port-north",
-                        id: "rosoomPortNorth",
-                        handle: None,
-                        port: Some("north"),
-                        aria: "North port",
-                        kind: 2,
-                    },
-                    HandleSpec {
-                        cls: "scene-port-handle scene-port-south",
-                        id: "rosoomPortSouth",
-                        handle: None,
-                        port: Some("south"),
-                        aria: "South port",
-                        kind: 3,
-                    },
-                    HandleSpec {
-                        cls: "scene-port-handle scene-port-east",
-                        id: "rosoomPortEast",
-                        handle: None,
-                        port: Some("east"),
-                        aria: "East port",
-                        kind: 4,
-                    },
-                    HandleSpec {
-                        cls: "scene-port-handle scene-port-west",
-                        id: "rosoomPortWest",
-                        handle: None,
-                        port: Some("west"),
-                        aria: "West port",
-                        kind: 5,
-                    },
-                ];
-                for spec in ROSOOM_HANDLES {
-                    let btn = mk(&d, "button", spec.cls, spec.id);
+                // Tooltips stay outside the boxes: a turned box would turn them too.
+                let tips = mk(&d, "div", "tipw", "");
+                let _ = host_el.append_child(&tips);
+                let mut handles = Vec::new();
+                let mut add = |parent: &Element, app: &str, class: &str, name: &str, what| {
+                    let btn = mk(&d, "button", class, &format!("{app}{name}"));
                     attr(&btn, "type", "button");
-                    if let Some(h) = spec.handle {
-                        attr(&btn, "data-handle", h);
-                    }
-                    if let Some(p) = spec.port {
-                        attr(&btn, "data-port", p);
-                    }
-                    attr(&btn, "aria-label", spec.aria);
-                    let kind = spec.kind;
+                    // The toolbar and the arrow keys do the same work from the keyboard.
+                    attr(&btn, "tabindex", "-1");
+                    let tip_id = format!("tip-{}", btn.id());
+                    attr(&btn, "aria-describedby", &tip_id);
+                    attr(&btn, "data-tip", &tip_id);
+                    let tip = mk(&d, "span", "tip", &tip_id);
+                    attr(&tip, "role", "tooltip");
+                    let text = mk(&d, "span", "tip-text", "");
+                    let _ = tip.append_child(&text);
+                    let _ = tips.append_child(&tip);
                     bag.on(&btn, "pointerdown", move |raw| {
-                        let Ok(ev) = raw.dyn_into::<PointerEvent>() else {
-                            return;
-                        };
-                        ev.prevent_default();
-                        ev.stop_propagation();
-                        let Some(canvas) = doc()
-                            .and_then(|d| d.get_element_by_id(CANVAS_ID))
-                            .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
-                        else {
-                            return;
-                        };
-                        let crect = canvas.get_bounding_client_rect();
-                        let sx = (ev.client_x() as f64 - crect.left()) as f32;
-                        let sy = (ev.client_y() as f64 - crect.top()) as f32;
-                        let Ok(screen_pt) = ScenePoint::new(sx, sy) else {
-                            return;
-                        };
-                        rosoom_state.update(|st| {
-                            let Some(page_idx) = st.active_page_summary().map(|p| p.index) else {
-                                return;
-                            };
-                            let Some(node_id) = st.selected_node().map(|n| n.id) else {
-                                return;
-                            };
-                            let target = SceneTarget::Node {
-                                page: page_idx,
-                                node: node_id,
-                            };
-                            if let Ok(pt) = st.transform.screen_to_page(screen_pt) {
-                                match kind {
-                                    0 => {
-                                        let _ = st.begin_resize(
-                                            target,
-                                            ResizeHandle::Se,
-                                            pt,
-                                            Some(ev.pointer_id()),
-                                        );
-                                    }
-                                    1 => {
-                                        let _ = st.begin_rotate(target, pt, Some(ev.pointer_id()));
-                                    }
-                                    2 => {
-                                        let _ = st.begin_connect_drag(
-                                            PortRef {
-                                                page: page_idx,
-                                                node: node_id,
-                                                port: ScenePort::North,
-                                            },
-                                            pt,
-                                            Some(ev.pointer_id()),
-                                        );
-                                    }
-                                    3 => {
-                                        let _ = st.begin_connect_drag(
-                                            PortRef {
-                                                page: page_idx,
-                                                node: node_id,
-                                                port: ScenePort::South,
-                                            },
-                                            pt,
-                                            Some(ev.pointer_id()),
-                                        );
-                                    }
-                                    4 => {
-                                        let _ = st.begin_connect_drag(
-                                            PortRef {
-                                                page: page_idx,
-                                                node: node_id,
-                                                port: ScenePort::East,
-                                            },
-                                            pt,
-                                            Some(ev.pointer_id()),
-                                        );
-                                    }
-                                    _ => {
-                                        let _ = st.begin_connect_drag(
-                                            PortRef {
-                                                page: page_idx,
-                                                node: node_id,
-                                                port: ScenePort::West,
-                                            },
-                                            pt,
-                                            Some(ev.pointer_id()),
-                                        );
-                                    }
-                                }
-                            }
-                        });
-                    });
-                    let _ = rosoom_ov.append_child(&btn);
-                }
-
-                let shara_ov = mk(
-                    &d,
-                    "div",
-                    "scene-selection-overlay scene-selection-overlay-shara2e7",
-                    "shara2e7SelectionOverlay",
-                );
-                for (cls, id, handle, aria, is_rotate) in [
-                    (
-                        "scene-rotate-handle",
-                        "shara2e7RotateHandle",
-                        "rotate",
-                        "Rotate",
-                        true,
-                    ),
-                    (
-                        "scene-resize-handle",
-                        "shara2e7ResizeHandle",
-                        "se",
-                        "Resize",
-                        false,
-                    ),
-                ] {
-                    let btn = mk(&d, "button", cls, id);
-                    attr(&btn, "type", "button");
-                    attr(&btn, "data-handle", handle);
-                    attr(&btn, "aria-label", aria);
-                    bag.on(&btn, "pointerdown", move |raw| {
-                        let Ok(ev) = raw.dyn_into::<PointerEvent>() else {
-                            return;
-                        };
-                        ev.prevent_default();
-                        ev.stop_propagation();
-                        let Some(canvas) = doc()
-                            .and_then(|d| d.get_element_by_id(CANVAS_ID))
-                            .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
-                        else {
-                            return;
-                        };
-                        let crect = canvas.get_bounding_client_rect();
-                        if crect.width() <= 0.0 || crect.height() <= 0.0 {
-                            return;
+                        if let Ok(ev) = raw.dyn_into::<PointerEvent>() {
+                            surface.press_handle(&ev, what);
                         }
-                        let Some((slide_id, shape_id, slide_w, slide_h)) = shara2e7_state
-                            .with_untracked(|d| {
-                                let detail = d.active_slide_detail()?;
-                                let shape = d.selected_shape_summary()?;
-                                let sum = d.summary.as_ref()?;
-                                let sw = f32::from_bits(sum.width_bits);
-                                let sh = f32::from_bits(sum.height_bits);
-                                Some((
-                                    detail.id,
-                                    shape.id,
-                                    if sw > 0.0 { sw } else { 960.0 },
-                                    if sh > 0.0 { sh } else { 540.0 },
-                                ))
-                            })
-                        else {
-                            return;
-                        };
-                        let px = ((ev.client_x() as f64 - crect.left()) / crect.width()
-                            * slide_w as f64) as f32;
-                        let py = ((ev.client_y() as f64 - crect.top()) / crect.height()
-                            * slide_h as f64) as f32;
-                        let Ok(pt) = ScenePoint::new(px, py) else {
-                            return;
-                        };
-                        shara2e7_state.update(|d| {
-                            if is_rotate {
-                                let _ =
-                                    d.begin_rotate(slide_id, shape_id, pt, Some(ev.pointer_id()));
-                            } else {
-                                let _ = d.begin_resize(
-                                    slide_id,
-                                    shape_id,
-                                    ResizeHandle::Se,
-                                    pt,
-                                    Some(ev.pointer_id()),
-                                );
-                            }
-                        });
                     });
-                    let _ = shara_ov.append_child(&btn);
-                }
+                    let _ = parent.append_child(&btn);
+                    handles.push((btn.clone(), text, what));
+                    btn
+                };
+                let boxes = [
+                    ("rosoom", ""),
+                    ("shara2e7", "scene-selection-overlay-shara2e7"),
+                ]
+                .map(|(app, extra)| {
+                    let class = format!("scene-selection-overlay {extra}");
+                    let id = format!("{app}SelectionOverlay");
+                    let parent = mk(&d, "div", class.trim_end(), &id);
+                    let rotate = add(
+                        &parent,
+                        app,
+                        "scene-rotate-handle",
+                        "RotateHandle",
+                        Handle::Rotate,
+                    );
+                    attr(&rotate, "data-handle", "rotate");
+                    for side in ResizeHandle::ALL {
+                        let name = if side == ResizeHandle::Se {
+                            "ResizeHandle".to_owned()
+                        } else {
+                            format!("ResizeHandle-{}", side.as_str())
+                        };
+                        let btn = add(
+                            &parent,
+                            app,
+                            "scene-resize-handle",
+                            &name,
+                            Handle::Resize(side),
+                        );
+                        attr(&btn, "data-handle", side.as_str());
+                    }
+                    if app == "rosoom" {
+                        for (port, name) in PORTS {
+                            let side = name.to_ascii_lowercase();
+                            let btn = add(
+                                &parent,
+                                app,
+                                &format!("scene-port-handle scene-port-{side}"),
+                                &format!("Port{name}"),
+                                Handle::Port(port),
+                            );
+                            attr(&btn, "data-port", &side);
+                        }
+                    }
+                    parent
+                });
 
                 let guides_ov = mk(&d, "div", "scene-snap-guides", "sceneSnapGuides");
                 attr(&guides_ov, "aria-hidden", "true");
-
                 let ghost_ov = mk(&d, "div", "scene-drag-ghost", "rosoomDragGhost");
                 attr(&ghost_ov, "aria-hidden", "true");
 
                 *els.borrow_mut() = Some(OverlayDom {
-                    rosoom_ov,
-                    shara_ov,
+                    boxes,
+                    tips,
                     guides_ov,
                     ghost_ov,
+                    handles,
                 });
             });
         }
 
         let Some(OverlayDom {
-            rosoom_ov,
-            shara_ov,
+            boxes: [rosoom_ov, shara_ov],
+            tips,
             guides_ov,
             ghost_ov,
+            handles,
         }) = els.borrow().clone()
         else {
             return;
         };
+        sync_attached(&host_el, &tips, true);
+        strings.with(|s| {
+            for (btn, tip_text, what) in &handles {
+                let name = what.name(s);
+                attr(btn, "aria-label", &name);
+                set_text(tip_text, &name);
+            }
+        });
 
-        let is_rosoom = is_rosoom_document.get();
-        let is_shara = is_shara2e7_document.get();
+        let is_rosoom = surface.is_rosoom.get();
+        let is_shara = surface.is_shara2e7.get();
 
-        // 1. Rosoom selection overlay
-        let rosoom_metrics = if is_rosoom {
-            rosoom_state.with(|s| {
-                if !s.can_edit() {
-                    return None;
+        // 1. Rosoom selection box
+        let shown = is_rosoom
+            && surface.rosoom.with(|s| {
+                let Some(node) = s.selected_node().filter(|_| s.can_edit()) else {
+                    return false;
+                };
+                let rect = ghost_rect(s.gesture).unwrap_or(node.bounds);
+                let angle = ghost_angle(s.gesture).unwrap_or_else(|| node.angle.degrees());
+                let Ok(on_screen) = s.transform.rect_to_screen(rect) else {
+                    return false;
+                };
+                place_box(&rosoom_ov, "node", node.id, rect, angle);
+                attr(&rosoom_ov, "data-locked", &node.locked.to_string());
+                for (prop, v) in [
+                    ("left", on_screen.x()),
+                    ("top", on_screen.y()),
+                    ("width", on_screen.w()),
+                    ("height", on_screen.h()),
+                ] {
+                    set_css(&rosoom_ov, prop, &format!("{v:.1}px"));
                 }
-                let node = s.selected_node()?;
-                let rect = s
-                    .gesture
-                    .and_then(|g| g.ghost_rect())
-                    .unwrap_or(node.bounds);
-                let angle = s
-                    .gesture
-                    .and_then(|g| g.ghost_angle_deg())
-                    .unwrap_or_else(|| node.angle.degrees());
-                let tl = s
-                    .transform
-                    .page_to_screen(ScenePoint::new(rect.x(), rect.y()).ok()?)
-                    .ok()?;
-                let sw = (rect.w() * s.transform.zoom).max(16.0);
-                let sh = (rect.h() * s.transform.zoom).max(16.0);
-                Some((
-                    node.id,
-                    tl.x(),
-                    tl.y(),
-                    sw,
-                    sh,
-                    rect.x(),
-                    rect.y(),
-                    rect.w(),
-                    rect.h(),
-                    angle,
-                ))
-            })
-        } else {
-            None
-        };
-        if let Some((id, lx, ty, sw, sh, rx, ry, rw, rh, ang)) = rosoom_metrics {
-            attr(&rosoom_ov, "data-node-id", &id.to_string());
-            attr(&rosoom_ov, "data-node-x", &rx.round().to_string());
-            attr(&rosoom_ov, "data-node-y", &ry.round().to_string());
-            attr(&rosoom_ov, "data-node-w", &rw.round().to_string());
-            attr(&rosoom_ov, "data-node-h", &rh.round().to_string());
-            attr(&rosoom_ov, "data-node-angle", &ang.round().to_string());
-            set_css(&rosoom_ov, "left", &format!("{lx:.1}px"));
-            set_css(&rosoom_ov, "top", &format!("{ty:.1}px"));
-            set_css(&rosoom_ov, "width", &format!("{sw:.1}px"));
-            set_css(&rosoom_ov, "height", &format!("{sh:.1}px"));
-            sync_attached(&host_el, &rosoom_ov, true);
-        } else {
-            sync_attached(&host_el, &rosoom_ov, false);
-        }
+                true
+            });
+        sync_attached(&host_el, &rosoom_ov, shown);
 
-        // 2. Shara2e7 selection overlay
-        let shara_metrics = if is_shara {
-            shara2e7_state.with(|d| {
-                if d.presenter.is_presenting() || !d.can_edit_slide_text() {
-                    return None;
+        // 2. Shara2e7 selection box
+        let shown = is_shara
+            && surface.deck.with(|st| {
+                let (w, h) = slide_size(st);
+                if let Some(canvas) = scene_canvas() {
+                    set_css(&canvas, "--slide-ratio", &format!("{w} / {h}"));
                 }
-                let shape = d.selected_shape_summary()?;
-                let sum = d.summary.as_ref()?;
-                let sw = f32::from_bits(sum.width_bits);
-                let sh = f32::from_bits(sum.height_bits);
-                let slide_w = if sw > 0.0 { sw } else { 960.0 };
-                let slide_h = if sh > 0.0 { sh } else { 540.0 };
-                let rect = d
-                    .gesture
-                    .and_then(|g| g.ghost_rect())
-                    .unwrap_or(shape.bounds);
-                let angle = d
-                    .gesture
-                    .and_then(|g| g.ghost_angle_deg())
-                    .unwrap_or_else(|| shape.angle.degrees());
-                let lp = (rect.x() / slide_w * 100.0).clamp(0.0, 96.0);
-                let tp = (rect.y() / slide_h * 100.0).clamp(0.0, 96.0);
-                let wp = (rect.w() / slide_w * 100.0).clamp(4.0, 100.0);
-                let hp = (rect.h() / slide_h * 100.0).clamp(4.0, 100.0);
-                Some((
-                    shape.id,
-                    lp,
-                    tp,
-                    wp,
-                    hp,
-                    rect.x(),
-                    rect.y(),
-                    rect.w(),
-                    rect.h(),
-                    angle,
-                ))
-            })
-        } else {
-            None
-        };
-        if let Some((id, lp, tp, wp, hp, rx, ry, rw, rh, ang)) = shara_metrics {
-            attr(&shara_ov, "data-shape-id", &id.to_string());
-            attr(&shara_ov, "data-shape-x", &rx.round().to_string());
-            attr(&shara_ov, "data-shape-y", &ry.round().to_string());
-            attr(&shara_ov, "data-shape-w", &rw.round().to_string());
-            attr(&shara_ov, "data-shape-h", &rh.round().to_string());
-            attr(&shara_ov, "data-shape-angle", &ang.round().to_string());
-            set_css(&shara_ov, "left", &format!("{lp:.2}%"));
-            set_css(&shara_ov, "top", &format!("{tp:.2}%"));
-            set_css(&shara_ov, "width", &format!("{wp:.2}%"));
-            set_css(&shara_ov, "height", &format!("{hp:.2}%"));
-            sync_attached(&host_el, &shara_ov, true);
-        } else {
-            sync_attached(&host_el, &shara_ov, false);
-        }
+                let Some(shape) = st
+                    .selected_shape_summary()
+                    .filter(|_| st.can_edit_slide_text())
+                else {
+                    return false;
+                };
+                let rect = ghost_rect(st.gesture).unwrap_or(shape.bounds);
+                let angle = ghost_angle(st.gesture).unwrap_or_else(|| shape.angle.degrees());
+                place_box(&shara_ov, "shape", shape.id, rect, angle);
+                for (prop, v) in [
+                    ("left", rect.x() / w),
+                    ("top", rect.y() / h),
+                    ("width", rect.w() / w),
+                    ("height", rect.h() / h),
+                ] {
+                    set_css(&shara_ov, prop, &format!("{:.3}%", v * 100.0));
+                }
+                true
+            });
+        sync_attached(&host_el, &shara_ov, shown);
 
-        // 3. Snap guides
-        let guides: Vec<SnapGuide> = if is_rosoom {
-            rosoom_state.with(|s| s.active_guides.clone())
-        } else {
-            shara2e7_state.with(|d| d.active_guides.clone())
+        // 3. Snap guides, in the same place on the page as the shapes they line up
+        guides_ov.set_text_content(None);
+        let line = |axis: &str, side: &str, at: f32, css: String| {
+            let el = mk(&d, "div", &format!("scene-snap-guide-{axis}"), "");
+            attr(&el, "data-guide-axis", axis);
+            attr(&el, "data-guide-pos", &at.round().to_string());
+            set_css(&el, side, &css);
+            let _ = guides_ov.append_child(&el);
         };
-        if !guides.is_empty() {
-            if let Some(d) = doc() {
-                guides_ov.set_text_content(None);
-                for g in guides {
-                    let line = match g {
+        if is_rosoom {
+            surface.rosoom.with(|s| {
+                let t = s.transform;
+                for guide in &s.active_guides {
+                    match *guide {
                         SnapGuide::Vertical(x) => {
-                            let el = mk(&d, "div", "scene-snap-guide-x", "");
-                            attr(&el, "data-guide-axis", "x");
-                            attr(&el, "data-guide-pos", &x.round().to_string());
-                            set_css(&el, "left", &format!("{x:.1}px"));
-                            el
+                            let left = t.origin_x + (x - t.pan_x) * t.zoom;
+                            line("x", "left", x, format!("{left:.1}px"));
                         }
                         SnapGuide::Horizontal(y) => {
-                            let el = mk(&d, "div", "scene-snap-guide-y", "");
-                            attr(&el, "data-guide-axis", "y");
-                            attr(&el, "data-guide-pos", &y.round().to_string());
-                            set_css(&el, "top", &format!("{y:.1}px"));
-                            el
+                            let top = t.origin_y + (y - t.pan_y) * t.zoom;
+                            line("y", "top", y, format!("{top:.1}px"));
                         }
-                    };
-                    let _ = guides_ov.append_child(&line);
+                    }
                 }
-            }
-            sync_attached(&host_el, &guides_ov, true);
+            });
         } else {
-            sync_attached(&host_el, &guides_ov, false);
+            surface.deck.with(|st| {
+                let (w, h) = slide_size(st);
+                for guide in &st.active_guides {
+                    match *guide {
+                        SnapGuide::Vertical(x) => {
+                            line("x", "left", x, format!("{:.3}%", x / w * 100.0));
+                        }
+                        SnapGuide::Horizontal(y) => {
+                            line("y", "top", y, format!("{:.3}%", y / h * 100.0));
+                        }
+                    }
+                }
+            });
         }
+        sync_attached(&host_el, &guides_ov, guides_ov.child_element_count() > 0);
 
-        // 4. Drag ghost
-        let ghost_delta = rosoom_state
-            .with(|s| s.gesture.map(|g| g.ghost_delta()))
-            .or_else(|| shara2e7_state.with(|d| d.gesture.map(|_| (0.0_f32, 0.0_f32))));
-        if let Some((dx, dy)) = ghost_delta {
+        // 4. Drag ghost, only once the pointer has really started to drag
+        let started = |g: &Gesture| g.started.then(|| g.ghost_delta());
+        let delta = surface
+            .rosoom
+            .with(|s| s.gesture.as_ref().and_then(started))
+            .or_else(|| {
+                surface
+                    .deck
+                    .with(|st| st.gesture.as_ref().and_then(started))
+            });
+        if let Some((dx, dy)) = delta {
             attr(&ghost_ov, "data-ghost-dx", &dx.round().to_string());
             attr(&ghost_ov, "data-ghost-dy", &dy.round().to_string());
-            sync_attached(&host_el, &ghost_ov, true);
-        } else {
-            sync_attached(&host_el, &ghost_ov, false);
         }
+        sync_attached(&host_el, &ghost_ov, delta.is_some());
     });
 
     view! { <div class="scene-canvas-overlays" node_ref=host_ref></div> }
+}
+
+fn ghost_rect(gesture: Option<Gesture>) -> Option<SceneRect> {
+    gesture?.ghost_rect()
+}
+
+fn ghost_angle(gesture: Option<Gesture>) -> Option<f32> {
+    gesture?.ghost_angle_deg()
+}
+
+/// Geometry of the selection in page units, and its turn. The box turns with the shape,
+/// so every handle stays on the edge it moves.
+fn place_box(ov: &Element, kind: &str, id: u64, rect: SceneRect, angle: f32) {
+    attr(ov, &format!("data-{kind}-id"), &id.to_string());
+    for (name, v) in [
+        ("x", rect.x()),
+        ("y", rect.y()),
+        ("w", rect.w()),
+        ("h", rect.h()),
+        ("angle", angle),
+    ] {
+        attr(ov, &format!("data-{kind}-{name}"), &v.round().to_string());
+    }
+    set_css(ov, "transform", &format!("rotate({angle:.2}deg)"));
 }

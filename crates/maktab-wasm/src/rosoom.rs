@@ -315,7 +315,13 @@ impl RosoomSession {
                     format: self.format,
                     editable: true,
                     import_simplified: session.import_simplified(),
-                    partial: self.last_partial,
+                    // Items past the list caps are drawn but not listed: say so.
+                    partial: self.last_partial
+                        || session.pages().len() > MAX_DIAGRAM_PAGES
+                        || session.pages().iter().any(|page| {
+                            page.nodes.len() > MAX_SUMMARY_NODES
+                                || page.edges.len() > MAX_SUMMARY_EDGES
+                        }),
                     can_undo: session.can_undo(),
                     can_redo: session.can_redo(),
                     dirty: self.dirty,
@@ -703,17 +709,15 @@ impl EngineSession for RosoomSession {
                             )
                             .map_err(|e| map_rosoom_err(&e))?;
                         if rtl.is_some() {
-                            // Keep creation as one undo step by setting rtl on the new node via label?
-                            // Calling set_node_label would add a second undo checkpoint; apply only if needed
-                            // after verifying no extra checkpoint is desired. Actually, if rtl is Some,
-                            // we update directly only through supported API or accept label_rtl auto.
-                            // To preserve one-undo-per-edit, only call set_node_label if explicit override
-                            // differs from auto-detected direction.
+                            // A direction that differs from the detected one needs a second
+                            // call, so it is made only then. If it fails the new node is
+                            // taken back: a refused edit leaves the document as it was.
                             let auto_rtl = rosoom_core::edit::label_rtl(None, label);
                             if *rtl != Some(auto_rtl) {
-                                session
-                                    .set_node_label(p, id, label.clone(), *rtl)
-                                    .map_err(|e| map_rosoom_err(&e))?;
+                                if let Err(e) = session.set_node_label(p, id, label.clone(), *rtl) {
+                                    session.undo();
+                                    return Err(map_rosoom_err(&e));
+                                }
                             }
                         }
                         self.active_page = p;

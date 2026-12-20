@@ -218,7 +218,8 @@ impl PdfRig {
                     | HostAction::SceneDiagram(_)
                     | HostAction::SceneDeck(_)
                     | HostAction::SceneSlideDetail(_)
-                    | HostAction::SceneSlideDetailFailed(_)
+                    | HostAction::SceneSlideDetailFailed { .. }
+                    | HostAction::SceneInspectFailed(_)
                     | HostAction::SceneHit(_)
                     | HostAction::DrawSlideFrame { .. } => {}
                 }

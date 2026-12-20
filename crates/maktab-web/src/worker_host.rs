@@ -110,7 +110,12 @@ pub enum SceneHostEvent {
     Diagram(DiagramSummary),
     Deck(DeckSummary),
     SlideDetail(SlideDetail),
-    SlideDetailFailed(WebErrorCode),
+    SlideDetailFailed {
+        slide: u64,
+        code: WebErrorCode,
+    },
+    /// The document opened, but the editing tools could not load for it.
+    InspectFailed(WebErrorCode),
     Hit(Option<SceneTarget>),
     SlideFrame {
         slide: u64,
@@ -811,6 +816,17 @@ impl EngineHost {
         Ok(())
     }
 
+    /// Export once the edits already sent are in the document.
+    pub fn export_when_idle(&self, format: LocalFormat) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.export_when_idle(format)?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
     /// End the session. The worker, the journal and every draft are dropped.
     pub fn close(&self) {
         let actions = self.with_supervisor(WorkerSupervisor::close);
@@ -1356,8 +1372,11 @@ impl EngineHost {
                 HostAction::SceneSlideDetail(detail) => {
                     self.emit_scene(SceneHostEvent::SlideDetail(detail));
                 }
-                HostAction::SceneSlideDetailFailed(code) => {
-                    self.emit_scene(SceneHostEvent::SlideDetailFailed(code));
+                HostAction::SceneSlideDetailFailed { slide, code } => {
+                    self.emit_scene(SceneHostEvent::SlideDetailFailed { slide, code });
+                }
+                HostAction::SceneInspectFailed(code) => {
+                    self.emit_scene(SceneHostEvent::InspectFailed(code));
                 }
                 HostAction::SceneHit(target) => {
                     self.emit_scene(SceneHostEvent::Hit(target));

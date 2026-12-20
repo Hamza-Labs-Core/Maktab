@@ -1868,8 +1868,22 @@ html[dir="rtl"] .icon-dir {
   display: block;
 }
 
+.scene-canvas-stage {
+  display: block;
+}
+
 .scene-canvas-stage .engine-canvas {
   height: 320px;
+}
+
+/* A slide keeps its own proportions, so what is drawn and the handles on it line up. */
+.scene-canvas-stage.slide-stage {
+  max-width: 960px;
+}
+
+.scene-canvas-stage.slide-stage .engine-canvas {
+  height: auto;
+  aspect-ratio: var(--slide-ratio, 16 / 9);
 }
 
 .scene-canvas-overlays {
@@ -1914,15 +1928,38 @@ html[dir="rtl"] .icon-dir {
   background: var(--accent-shara2e7);
 }
 
-.scene-resize-handle {
-  right: -6px;
-  bottom: -6px;
-  cursor: nwse-resize;
+.scene-resize-handle,
+.scene-rotate-handle,
+.scene-port-handle {
+  touch-action: none;
+}
+
+.scene-resize-handle[data-handle*="n"] { top: -6px; }
+.scene-resize-handle[data-handle*="s"] { bottom: -6px; }
+.scene-resize-handle[data-handle*="w"] { left: -6px; }
+.scene-resize-handle[data-handle$="e"] { right: -6px; }
+.scene-resize-handle[data-handle="n"],
+.scene-resize-handle[data-handle="s"] {
+  left: calc(50% - 6px);
+  cursor: ns-resize;
+}
+.scene-resize-handle[data-handle="e"],
+.scene-resize-handle[data-handle="w"] {
+  top: calc(50% - 6px);
+  cursor: ew-resize;
+}
+.scene-resize-handle[data-handle="nw"],
+.scene-resize-handle[data-handle="se"] { cursor: nwse-resize; }
+.scene-resize-handle[data-handle="ne"],
+.scene-resize-handle[data-handle="sw"] { cursor: nesw-resize; }
+
+.scene-selection-overlay[data-locked="true"] button {
+  display: none;
 }
 
 .scene-rotate-handle {
   left: 50%;
-  top: -22px;
+  top: -28px;
   transform: translateX(-50%);
   border-radius: 50%;
   cursor: grab;
@@ -1937,25 +1974,25 @@ html[dir="rtl"] .icon-dir {
 }
 
 .scene-port-north {
-  left: 50%;
-  top: -5px;
+  left: calc(50% + 24px);
+  top: -18px;
   transform: translateX(-50%);
 }
 
 .scene-port-south {
   left: 50%;
-  bottom: -5px;
+  bottom: -18px;
   transform: translateX(-50%);
 }
 
 .scene-port-east {
-  right: -5px;
+  right: -18px;
   top: 50%;
   transform: translateY(-50%);
 }
 
 .scene-port-west {
-  left: -5px;
+  left: -18px;
   top: 50%;
   transform: translateY(-50%);
 }
@@ -2080,6 +2117,26 @@ html[dir="rtl"] .icon-dir {
   text-align: center;
 }
 
+.icon-btn-primary {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.icon-btn-primary:hover:not(:disabled) {
+  background: var(--accent-fill-hover);
+  color: var(--on-accent);
+}
+
+/* The skip icon points the other way for "previous", in both directions of text. */
+.icon-flip .icon-dir {
+  transform: scaleX(-1);
+}
+
+html[dir="rtl"] .icon-flip .icon-dir {
+  transform: none;
+}
+
 /* Isolated /#audience full-viewport display */
 .audience-view {
   min-height: 100vh;
@@ -2115,6 +2172,61 @@ html[dir="rtl"] .icon-dir {
   height: auto;
   object-fit: contain;
   display: block;
+}
+
+.audience-fullscreen {
+  position: fixed;
+  inset-block-end: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  transition: opacity 200ms ease;
+}
+
+.audience-fullscreen.idle:not(:focus-within) {
+  opacity: 0;
+}
+
+.audience-fullscreen[hidden] {
+  display: none;
+}
+
+.audience-fullscreen-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 999px;
+  background: #1f2937;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.audience-fullscreen-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.audience-fullscreen-note {
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  background: #1f2937;
+  color: #ffffff;
+  font-size: 14px;
+}
+
+.audience-fullscreen-note:empty {
+  display: none;
 }
 
 .audience-overlay {

@@ -5,7 +5,8 @@ pub mod audience;
 pub mod presenter;
 pub mod slides;
 
-use crate::scene::{Gesture, ResizeHandle, SceneTransform, SnapGuide};
+use crate::overlay::is_rtl_text;
+use crate::scene::{DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft};
 use maktab_protocol::web::scene::{
     DeckSummary, PresentState, SceneOp, ScenePoint, SceneRect, SceneTarget, SlideDetail,
     SlideShapeSummary, SlideSummary,
@@ -22,14 +23,16 @@ pub struct Shara2e7EditorState {
     pub active_detail: Option<SlideDetail>,
     /// True when the active slide's full detail failed to load due to size cap; blocks writing back clipped text.
     pub detail_limit_exceeded: bool,
+    /// Why the editing tools could not load for this document, if they could not.
+    pub inspect_failed: Option<WebErrorCode>,
     pub selected_shape: Option<u64>,
-    pub transform: SceneTransform,
     pub gesture: Option<Gesture>,
     pub active_guides: Vec<SnapGuide>,
     pub snap_grid: f32,
-    pub shape_text_draft: String,
-    pub shape_text_rtl: Option<bool>,
-    pub notes_draft: String,
+    pub shape_text: TextDraft,
+    pub notes: TextDraft,
+    /// Text edits on their way: the revision that has all of them.
+    text_sent_rev: Option<u32>,
     pub simplified_copy_acknowledged: bool,
     pub worker_restarted_notice: bool,
     pub presenter: PresenterController,
@@ -42,14 +45,14 @@ impl Default for Shara2e7EditorState {
             active_slide: None,
             active_detail: None,
             detail_limit_exceeded: false,
+            inspect_failed: None,
             selected_shape: None,
-            transform: SceneTransform::default(),
             gesture: None,
             active_guides: Vec::new(),
             snap_grid: 10.0,
-            shape_text_draft: String::new(),
-            shape_text_rtl: None,
-            notes_draft: String::new(),
+            shape_text: TextDraft::default(),
+            notes: TextDraft::default(),
+            text_sent_rev: None,
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
             presenter: PresenterController::default(),
@@ -96,6 +99,65 @@ impl Shara2e7EditorState {
             && self.active_slide_detail().is_some()
     }
 
+    /// True when the selected shape holds text that can be typed into.
+    pub fn can_edit_shape_text(&self) -> bool {
+        self.can_edit_slide_text() && self.selected_shape_summary().is_some_and(|sh| sh.editable)
+    }
+
+    /// True when the slide has more shapes than the list and the handles cover.
+    pub fn has_unlisted_shapes(&self) -> bool {
+        let listed = self.active_slide_detail().map(|d| d.shapes.len() as u32);
+        self.is_editing_mode()
+            && listed.is_some_and(|n| {
+                self.active_slide_summary()
+                    .is_some_and(|s| s.shape_count > n)
+            })
+    }
+
+    fn rev(&self) -> u32 {
+        self.summary.as_ref().map_or(0, |s| s.rev)
+    }
+
+    /// Take every text typed but not yet in the document, as edits to send. Leaving a
+    /// slide or a shape saves its text, as PowerPoint does.
+    pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
+        let mut ops = Vec::new();
+        let Some(slide) = self.active_slide.filter(|_| self.can_edit_slide_text()) else {
+            return ops;
+        };
+        let rev = self.rev();
+        if let Some(shape) = self.selected_shape.filter(|_| self.can_edit_shape_text()) {
+            if let Some(text) = self.shape_text.commit(rev + 1) {
+                ops.push(SceneOp::Label {
+                    target: SceneTarget::Shape { slide, shape },
+                    rtl: Some(is_rtl_text(&text)),
+                    text,
+                });
+            }
+        }
+        if let Some(text) = self.notes.commit(rev + 1 + ops.len() as u32) {
+            ops.push(SceneOp::Notes { slide, text });
+        }
+        if !ops.is_empty() {
+            self.text_sent_rev = Some(rev + ops.len() as u32);
+        }
+        ops
+    }
+
+    /// The text edits were refused. The boxes keep what was typed, still unsaved.
+    pub fn text_edits_refused(&mut self) {
+        self.text_sent_rev = None;
+        if let Some((text, notes)) = self.active_slide_detail().map(|detail| {
+            let text = self
+                .selected_shape_summary()
+                .map_or_else(String::new, |sh| sh.text.clone());
+            (text, detail.notes.clone())
+        }) {
+            self.shape_text.refused(&text);
+            self.notes.refused(&notes);
+        }
+    }
+
     pub fn on_summary(&mut self, summary: DeckSummary) {
         let active_still_exists = self
             .active_slide
@@ -107,10 +169,20 @@ impl Shara2e7EditorState {
             self.selected_shape = None;
             self.gesture = None;
             self.active_guides.clear();
-            self.notes_draft.clear();
-            self.shape_text_draft.clear();
-            self.shape_text_rtl = None;
+            self.notes.load("");
+            self.shape_text.load("");
         }
+        if let Some(sent) = self.text_sent_rev {
+            // Our own text edit moved the revision, not the shapes being dragged.
+            if let Some(gesture) = self.gesture.as_mut() {
+                gesture.base_rev = summary.rev;
+            }
+            if summary.rev >= sent {
+                self.text_sent_rev = None;
+            }
+        }
+        self.inspect_failed = None;
+        self.presenter.on_revision(summary.rev);
         self.summary = Some(summary);
     }
 
@@ -129,37 +201,47 @@ impl Shara2e7EditorState {
         let slide_changed = self.active_detail.as_ref().map(|d| d.id) != Some(detail.id);
         let target_is_editor_slide = self.active_slide == Some(detail.id);
         if target_is_editor_slide {
-            if let Some(shape_id) = self.selected_shape {
-                if detail.shapes.iter().all(|sh| sh.id != shape_id) {
-                    self.selected_shape = detail.shapes.first().map(|sh| sh.id);
-                    self.gesture = None;
-                    self.active_guides.clear();
-                }
-            } else if slide_changed {
-                self.selected_shape = detail.shapes.first().map(|sh| sh.id);
+            let rev = self.rev();
+            let kept = self
+                .selected_shape
+                .filter(|id| !slide_changed && detail.shapes.iter().any(|sh| sh.id == *id));
+            let selected = match self.selected_shape {
+                Some(id) if detail.shapes.iter().any(|sh| sh.id == id) => Some(id),
+                None if !slide_changed => None,
+                _ => detail.shapes.first().map(|sh| sh.id),
+            };
+            if selected != self.selected_shape {
+                self.gesture = None;
+                self.active_guides.clear();
             }
-            if slide_changed || self.notes_draft.is_empty() {
-                self.notes_draft = detail.notes.clone();
-            }
-            if let Some(sh_id) = self.selected_shape {
-                if let Some(sh) = detail.shapes.iter().find(|s| s.id == sh_id) {
-                    if slide_changed || self.shape_text_draft.is_empty() {
-                        self.shape_text_draft = sh.text.clone();
-                        self.shape_text_rtl = Some(sh.rtl);
-                    }
-                }
+            self.selected_shape = selected;
+            if slide_changed {
+                self.notes.load(&detail.notes);
             } else {
-                self.shape_text_draft.clear();
-                self.shape_text_rtl = None;
+                self.notes.sync(&detail.notes, rev);
+            }
+            let text = detail
+                .shapes
+                .iter()
+                .find(|sh| Some(sh.id) == selected)
+                .map_or("", |sh| sh.text.as_str());
+            if kept.is_some() {
+                self.shape_text.sync(text, rev);
+            } else {
+                self.shape_text.load(text);
             }
         }
         self.active_detail = Some(detail);
     }
 
-    pub fn on_slide_detail_failed(&mut self, code: WebErrorCode) {
-        if code == WebErrorCode::Limit {
+    /// The detail of `slide` did not arrive. A late answer for a slide that is no
+    /// longer open changes nothing. Returns true when the open slide is now read-only.
+    pub fn on_slide_detail_failed(&mut self, slide: u64, code: WebErrorCode) -> bool {
+        let applies = code == WebErrorCode::Limit && self.active_slide == Some(slide);
+        if applies {
             self.detail_limit_exceeded = true;
         }
+        applies
     }
 
     pub fn select_slide(&mut self, slide_id: u64) -> bool {
@@ -169,53 +251,42 @@ impl Shara2e7EditorState {
         if sum.slides.iter().all(|s| s.id != slide_id) {
             return false;
         }
+        if self.active_slide == Some(slide_id) {
+            return true;
+        }
         self.active_slide = Some(slide_id);
         self.selected_shape = None;
         self.gesture = None;
         self.active_guides.clear();
         self.detail_limit_exceeded = false;
-        if let Some(detail) = self.active_detail.as_ref().filter(|d| d.id == slide_id) {
-            self.notes_draft = detail.notes.clone();
-            if let Some(sh) = detail.shapes.first() {
-                self.selected_shape = Some(sh.id);
-                self.shape_text_draft = sh.text.clone();
-                self.shape_text_rtl = Some(sh.rtl);
-            } else {
-                self.shape_text_draft.clear();
-                self.shape_text_rtl = None;
-            }
-        } else {
-            self.notes_draft.clear();
-            self.shape_text_draft.clear();
-            self.shape_text_rtl = None;
-        }
+        let shown = self.active_detail.as_ref().filter(|d| d.id == slide_id);
+        let shape = shown.and_then(|d| d.shapes.first());
+        self.selected_shape = shape.map(|sh| sh.id);
+        self.shape_text
+            .load(shape.map_or("", |sh| sh.text.as_str()));
+        self.notes.load(shown.map_or("", |d| d.notes.as_str()));
         true
     }
 
+    /// Select a shape. Its text box is loaded only when the selection changes, so
+    /// taking hold of the shape being edited keeps the text being typed.
     pub fn select_shape(&mut self, shape_id: Option<u64>) {
-        self.selected_shape = shape_id;
         self.gesture = None;
         self.active_guides.clear();
-        let found = shape_id.and_then(|sh_id| {
-            self.active_slide_detail().and_then(|detail| {
-                detail
-                    .shapes
-                    .iter()
-                    .find(|s| s.id == sh_id)
-                    .map(|sh| (sh.text.clone(), sh.rtl))
-            })
-        });
-        if let Some((text, rtl)) = found {
-            self.shape_text_draft = text;
-            self.shape_text_rtl = Some(rtl);
+        if self.selected_shape == shape_id {
             return;
         }
-        self.shape_text_draft.clear();
-        self.shape_text_rtl = None;
+        self.selected_shape = shape_id;
+        let text = self
+            .selected_shape_summary()
+            .map_or_else(String::new, |sh| sh.text.clone());
+        self.shape_text.load(&text);
     }
 
     pub fn is_editing_mode(&self) -> bool {
-        self.summary.as_ref().is_some_and(|s| s.editing) && !self.presenter.is_editing_locked()
+        self.inspect_failed.is_none()
+            && self.summary.as_ref().is_some_and(|s| s.editing)
+            && !self.presenter.is_editing_locked()
     }
 
     pub fn is_flattened(&self) -> bool {
@@ -253,7 +324,7 @@ impl Shara2e7EditorState {
         if !self.is_editing_mode() {
             return Err(WebErrorCode::Permission);
         }
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.rev();
         self.select_shape(Some(shape_id));
         let target = SceneTarget::Shape {
             slide: slide_id,
@@ -283,19 +354,19 @@ impl Shara2e7EditorState {
         if !self.is_editing_mode() {
             return Err(WebErrorCode::Permission);
         }
-        let bounds = self
+        let shape = self
             .active_slide_detail()
             .and_then(|d| d.shapes.iter().find(|sh| sh.id == shape_id))
-            .map(|sh| sh.bounds)
+            .map(|sh| (sh.bounds, sh.angle.degrees()))
             .ok_or(WebErrorCode::Conflict)?;
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.rev();
         self.select_shape(Some(shape_id));
         self.gesture = Some(Gesture::begin_resize(
             SceneTarget::Shape {
                 slide: slide_id,
                 shape: shape_id,
             },
-            bounds,
+            shape,
             handle,
             start_page,
             rev,
@@ -323,7 +394,7 @@ impl Shara2e7EditorState {
             sh.bounds.y() + sh.bounds.h() * 0.5,
         )?;
         let initial_deg = sh.angle.degrees();
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.rev();
         self.select_shape(Some(shape_id));
         self.gesture = Some(Gesture::begin_rotate(
             SceneTarget::Shape {
@@ -339,7 +410,11 @@ impl Shara2e7EditorState {
         Ok(())
     }
 
-    pub fn update_drag(&mut self, latest_page: ScenePoint) -> Result<(), WebErrorCode> {
+    pub fn update_drag(
+        &mut self,
+        latest_page: ScenePoint,
+        input: DragInput,
+    ) -> Result<(), WebErrorCode> {
         let others: Vec<SceneRect> = self
             .active_slide_detail()
             .map(|d| {
@@ -351,8 +426,7 @@ impl Shara2e7EditorState {
             })
             .unwrap_or_default();
         if let Some(gesture) = self.gesture.as_mut() {
-            let guides = gesture.update_with_objects(latest_page, self.snap_grid, &others)?;
-            self.active_guides = guides;
+            self.active_guides = gesture.drag(latest_page, input, &others)?;
         }
         Ok(())
     }
@@ -367,7 +441,7 @@ impl Shara2e7EditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.rev();
         gesture.finish(rev)
     }
 

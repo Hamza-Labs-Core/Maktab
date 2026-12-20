@@ -555,6 +555,26 @@ impl SceneOp {
         }
     }
 
+    /// True when every text fits the caps the worker decodes with, so a text that is
+    /// too long is refused before it is sent instead of failing as a broken message.
+    pub fn is_within_limits(&self) -> bool {
+        match self {
+            Self::Label { target, text, .. } => {
+                text.len()
+                    <= match target {
+                        SceneTarget::Shape { .. } => MAX_SLIDE_TEXT_BYTES,
+                        _ => MAX_SCENE_LABEL_BYTES,
+                    }
+            }
+            Self::AddNode { label, .. } | Self::Connect { label, .. } => {
+                label.len() <= MAX_SCENE_LABEL_BYTES
+            }
+            Self::AddSlideShape { text, .. } => text.len() <= MAX_SLIDE_TEXT_BYTES,
+            Self::Notes { text, .. } => text.len() <= MAX_SLIDE_NOTES_BYTES,
+            _ => true,
+        }
+    }
+
     pub const fn action_name(&self) -> &'static str {
         match self {
             Self::Move { .. } => "move",
@@ -1657,6 +1677,46 @@ mod tests {
         Envelope::<Request>::decode(&encoded)
             .expect("decode request")
             .body
+    }
+
+    #[test]
+    fn text_limits_match_what_the_worker_accepts() {
+        let node = SceneTarget::Node { page: 0, node: 1 };
+        let shape = SceneTarget::Shape { slide: 1, shape: 2 };
+        let label = |target, len| SceneOp::Label {
+            target,
+            text: "x".repeat(len),
+            rtl: None,
+        };
+        let notes = |len| SceneOp::Notes {
+            slide: 1,
+            text: "x".repeat(len),
+        };
+        for (fits, too_long) in [
+            (
+                label(node, MAX_SCENE_LABEL_BYTES),
+                label(node, MAX_SCENE_LABEL_BYTES + 1),
+            ),
+            (
+                label(shape, MAX_SLIDE_TEXT_BYTES),
+                label(shape, MAX_SLIDE_TEXT_BYTES + 1),
+            ),
+            (
+                notes(MAX_SLIDE_NOTES_BYTES),
+                notes(MAX_SLIDE_NOTES_BYTES + 1),
+            ),
+        ] {
+            assert!(fits.is_within_limits());
+            assert!(!too_long.is_within_limits());
+            let request = |op| {
+                Request::Apply(Op {
+                    id: [1; 16],
+                    command: Command::SceneOp(op),
+                })
+            };
+            assert_eq!(roundtrip_request(request(fits.clone())), request(fits));
+        }
+        assert!(SceneOp::Undo.is_within_limits());
     }
 
     fn roundtrip_reply(body: Reply) -> Reply {

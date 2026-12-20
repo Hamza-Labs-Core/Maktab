@@ -6,22 +6,28 @@
 //! origin, opener source, and one-use cryptographic nonce verification (binding
 //! both the handshake reply and the port-transfer message to the nonce).
 //!
+//! Full screen is asked for here and nowhere else: browsers grant it only to the window
+//! that was clicked or typed in. A refusal is said in this window and the show goes on.
+//!
 //! Sends only navigation intents ([`AudienceNavIntent`]) back to the presenter
 //! when keys or presentation clickers are pressed while this window has focus.
 
 use crate::compositor::draw_rgba_letterboxed;
+use crate::icons;
 use crate::locale::{Locale, LocaleStrings};
 use crate::shara2e7::audience::{verify_port_nonce, AudienceReceiver};
 use crate::shara2e7::presenter::{BlankMode, PresentKeyDecoder};
-use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
+use js_sys::{Array, ArrayBuffer, Function, Object, Promise, Reflect, Uint8Array};
 use leptos::html::Main;
 use leptos::prelude::*;
-use maktab_protocol::web::scene::AudienceEvent;
+use maktab_protocol::web::scene::{AudienceEvent, SceneFallbackReason};
+use maktab_protocol::web::WebEngine;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
 use web_sys::{Element, HtmlCanvasElement, KeyboardEvent, MessageEvent, MessagePort};
 
 const AUDIENCE_CANVAS_ID: &str = "audienceCanvas";
@@ -45,6 +51,69 @@ fn opener_window(win: &web_sys::Window) -> Option<web_sys::Window> {
     Some(val.unchecked_into::<web_sys::Window>())
 }
 
+/// How long the full screen button stays on the slide after the last pointer move.
+const PROMPT_IDLE_MS: u64 = 8_000;
+
+/// Language of the presenter's window, so this one shows the same.
+pub fn opener_locale() -> Option<Locale> {
+    let opener = opener_window(&web_sys::window()?)?;
+    // Another site may have opened this window: reading its document then throws.
+    let mut value: JsValue = opener.into();
+    for key in ["document", "documentElement", "lang"] {
+        value = Reflect::get(&value, &key.into()).ok()?;
+    }
+    match value.as_string()?.as_str() {
+        "ar" => Some(Locale::Ar),
+        "en" => Some(Locale::En),
+        _ => None,
+    }
+}
+
+/// Ask for full screen on `el` in this window, then say whether it was granted. The
+/// browser grants it only during a click or a key press in this same window.
+pub fn request_fullscreen(el: &Element, done: impl FnOnce(bool) + 'static) {
+    let asked = Reflect::get(el, &"requestFullscreen".into())
+        .ok()
+        .and_then(|f| f.dyn_into::<Function>().ok())
+        .and_then(|f| f.call0(el).ok());
+    leptos::task::spawn_local(async move {
+        let granted = match asked {
+            Some(answer) => JsFuture::from(Promise::resolve(&answer)).await.is_ok(),
+            None => false,
+        };
+        if !granted {
+            tracing::warn!(
+                name: "present.state",
+                engine = WebEngine::Shara2e7.as_str(),
+                action = "present_fullscreen",
+                fallback_reason = SceneFallbackReason::FullscreenDenied.as_str(),
+                outcome = "rejected",
+                "full screen refused"
+            );
+        }
+        done(granted);
+    });
+}
+
+fn is_fullscreen() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| Reflect::get(&d, &"fullscreenElement".into()).ok())
+        .is_some_and(|el| !el.is_null() && !el.is_undefined())
+}
+
+fn leave_fullscreen() {
+    let Some(d) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    if let Some(exit) = Reflect::get(&d, &"exitFullscreen".into())
+        .ok()
+        .and_then(|f| f.dyn_into::<Function>().ok())
+    {
+        let _ = exit.call0(&d);
+    }
+}
+
 fn post_hello_to_opener(expected_origin: &str) {
     if expected_origin.is_empty() {
         return;
@@ -65,6 +134,33 @@ fn post_hello_to_opener(expected_origin: &str) {
 pub fn AudienceView(locale: Locale) -> impl IntoView {
     let strings = LocaleStrings::load(locale);
     let receiver = RwSignal::new(AudienceReceiver::default());
+    let fullscreen = RwSignal::new(false);
+    let refused = RwSignal::new(false);
+    let prompt_idle = RwSignal::new(false);
+    let go_fullscreen = move || {
+        let root = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element());
+        if let Some(root) = root.filter(|_| !is_fullscreen()) {
+            request_fullscreen(&root, move |granted| refused.set(!granted));
+        }
+    };
+    // The button leaves the slide after a while and comes back with the pointer.
+    let idle_round = StoredValue::new(0u32);
+    let wake_prompt = move || {
+        prompt_idle.set(false);
+        let round = idle_round.get_value().wrapping_add(1);
+        idle_round.set_value(round);
+        set_timeout(
+            move || {
+                if idle_round.get_value() == round {
+                    prompt_idle.set(true);
+                }
+            },
+            Duration::from_millis(PROMPT_IDLE_MS),
+        );
+    };
+    wake_prompt();
     let active_port: Rc<RefCell<Option<MessagePort>>> = Rc::new(RefCell::new(None));
     let pending_nonce: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let key_decoder: Rc<RefCell<PresentKeyDecoder>> =
@@ -202,6 +298,23 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
                 if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
                     return;
                 }
+                if ev.key().eq_ignore_ascii_case("f") && !ev.is_composing() && !ev.repeat() {
+                    ev.prevent_default();
+                    if is_fullscreen() {
+                        leave_fullscreen();
+                    } else {
+                        go_fullscreen();
+                    }
+                    return;
+                }
+                // The full screen button takes Enter and Space while it has the focus.
+                let on_button = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .is_some_and(|el| el.tag_name().eq_ignore_ascii_case("button"));
+                if on_button && decoder_cell.borrow().leaves_to_button(&ev.key()) {
+                    return;
+                }
                 let action = decoder_cell
                     .borrow_mut()
                     .on_key(&ev.key(), ev.is_composing());
@@ -222,6 +335,26 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
             let _ = doc
                 .add_event_listener_with_callback("keydown", on_keydown.as_ref().unchecked_ref());
             on_keydown.forget();
+            for (event, action) in [
+                (
+                    "fullscreenchange",
+                    Box::new(move || {
+                        let on = is_fullscreen();
+                        fullscreen.set(on);
+                        if on {
+                            refused.set(false);
+                        }
+                        wake_prompt();
+                    }) as Box<dyn FnMut()>,
+                ),
+                ("dblclick", Box::new(go_fullscreen)),
+                ("pointermove", Box::new(wake_prompt)),
+                ("focusin", Box::new(wake_prompt)),
+            ] {
+                let cb = Closure::<dyn FnMut()>::wrap(action);
+                let _ = doc.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref());
+                cb.forget();
+            }
         }
 
         // P2.4: Announce readiness to opener immediately (and once more shortly after) so both
@@ -242,6 +375,8 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
     let waiting = strings.audience_waiting;
     let blanked = strings.audience_blanked;
     let ended = strings.audience_ended;
+    let fullscreen_label = strings.audience_fullscreen;
+    let fullscreen_refused = strings.present_fullscreen_refused;
     let host_ref = NodeRef::<Main>::new();
     #[derive(Clone)]
     struct AudienceDom {
@@ -251,6 +386,8 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
         blank_ov: Element,
         white_ov: Element,
         wait_ov: Element,
+        prompt: Element,
+        note: Element,
     }
     let nodes: Rc<RefCell<Option<AudienceDom>>> = Rc::new(RefCell::new(None));
 
@@ -291,6 +428,39 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
                 "",
             );
             let wait_ov = mk_ov("audience-overlay", "audienceWaitingOverlay", &waiting);
+
+            // "Click for full screen": the click has to happen in this window.
+            let mk = |tag: &str, cls: &str, id: &str| {
+                let el = d.create_element(tag).expect("element");
+                el.set_class_name(cls);
+                el.set_id(id);
+                el
+            };
+            let prompt = mk("div", "audience-fullscreen", "audienceFullscreenPrompt");
+            let button = mk("button", "audience-fullscreen-btn", "audienceFullscreenBtn");
+            let _ = button.set_attribute("type", "button");
+            let _ = button.set_attribute("aria-keyshortcuts", "F");
+            button.set_inner_html(icons::FULLSCREEN);
+            for (tag, cls, text) in [
+                ("span", "", fullscreen_label.as_str()),
+                ("kbd", "tip-kbd", "F"),
+            ] {
+                let part = mk(tag, cls, "");
+                part.set_text_content(Some(text));
+                if tag == "kbd" {
+                    let _ = part.set_attribute("aria-hidden", "true");
+                }
+                let _ = button.append_child(&part);
+            }
+            let click = Closure::<dyn FnMut()>::new(go_fullscreen);
+            let _ =
+                button.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
+            click.forget();
+            let note = mk("p", "audience-fullscreen-note", "audienceFullscreenNote");
+            let _ = note.set_attribute("role", "status");
+            let _ = prompt.append_child(&button);
+            let _ = prompt.append_child(&note);
+            let _ = root.append_child(&prompt);
             *nodes.borrow_mut() = Some(AudienceDom {
                 stage,
                 canvas,
@@ -298,6 +468,8 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
                 blank_ov,
                 white_ov,
                 wait_ov,
+                prompt,
+                note,
             });
         }
 
@@ -308,6 +480,8 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
             blank_ov,
             white_ov,
             wait_ov,
+            prompt,
+            note,
         }) = nodes.borrow().clone()
         else {
             return;
@@ -321,6 +495,22 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
                 r.frames_received,
             )
         });
+        if fullscreen.get() || is_ended {
+            let _ = prompt.set_attribute("hidden", "");
+        } else {
+            let _ = prompt.remove_attribute("hidden");
+        }
+        prompt.set_class_name(if prompt_idle.get() && !refused.get() {
+            "audience-fullscreen idle"
+        } else {
+            "audience-fullscreen"
+        });
+        note.set_text_content(Some(if refused.get() {
+            fullscreen_refused.as_str()
+        } else {
+            ""
+        }));
+        let _ = root.set_attribute("data-audience-fullscreen", &fullscreen.get().to_string());
         let is_white = blank_mode == BlankMode::White;
         root.set_class_name(if is_white {
             "audience-view audience-white"

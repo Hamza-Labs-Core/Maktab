@@ -17,13 +17,31 @@ use maktab_web::rosoom::tools::{
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
     arrow_nudge_delta, hit_test_rotated_rect, snap_point, snap_rect_to_objects_and_grid,
-    snap_value, validate_page_bounds, Gesture, ResizeHandle, SceneTransform, SnapGuide,
+    snap_value, validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide,
+    TextDraft, DRAG_THRESHOLD_PX,
 };
 use maktab_web::shara2e7::slides::{
     delete_slide_if_allowed, hit_test_slide_shape, move_slide_earlier, move_slide_later,
     nudge_shape, resize_shape_by, rotate_shape_by, toggle_slide_hidden,
 };
 use maktab_web::shara2e7::Shara2e7EditorState;
+
+/// A pointer move with the 10 px grid and no keys held.
+const GRID: DragInput = DragInput {
+    shift: false,
+    alt: false,
+    grid: 10.0,
+    threshold: 0.0,
+};
+const SHIFT: DragInput = DragInput {
+    shift: true,
+    ..GRID
+};
+const ALT: DragInput = DragInput { alt: true, ..GRID };
+
+fn pt(x: f32, y: f32) -> ScenePoint {
+    ScenePoint::new(x, y).unwrap()
+}
 
 fn sample_page() -> DiagramPageSummary {
     DiagramPageSummary {
@@ -168,9 +186,7 @@ fn snap_object_alignment_grid_nudge_and_bounds_guard_coordinates() {
 fn pointer_drag_resize_rotate_and_port_connect_gestures_commit_single_revision_bound_ops() {
     let target = SceneTarget::Node { page: 0, node: 101 };
     let mut gesture = Gesture::begin(target, ScenePoint::new(100.0, 100.0).unwrap(), 3, Some(7));
-    gesture
-        .update(ScenePoint::new(148.0, 122.0).unwrap(), 10.0)
-        .unwrap();
+    gesture.drag(pt(148.0, 122.0), GRID, &[]).unwrap();
     assert_eq!(gesture.ghost_delta(), (50.0, 20.0));
 
     // Revision mismatch rejects commit with Conflict instead of applying stale drag.
@@ -199,7 +215,7 @@ fn pointer_drag_resize_rotate_and_port_connect_gestures_commit_single_revision_b
         )
         .unwrap();
     state
-        .update_drag(ScenePoint::new(260.0, 190.0).unwrap())
+        .update_drag(ScenePoint::new(260.0, 190.0).unwrap(), GRID)
         .unwrap();
     let resize_op = state.finish_drag().unwrap().unwrap();
     assert!(
@@ -211,7 +227,7 @@ fn pointer_drag_resize_rotate_and_port_connect_gestures_commit_single_revision_b
         .begin_rotate(target, ScenePoint::new(160.0, 70.0).unwrap(), Some(9))
         .unwrap();
     state
-        .update_drag(ScenePoint::new(220.0, 130.0).unwrap())
+        .update_drag(ScenePoint::new(220.0, 130.0).unwrap(), GRID)
         .unwrap();
     let rotate_op = state.finish_drag().unwrap().unwrap();
     assert!(
@@ -231,7 +247,7 @@ fn pointer_drag_resize_rotate_and_port_connect_gestures_commit_single_revision_b
         )
         .unwrap();
     state
-        .update_drag(ScenePoint::new(350.0, 150.0).unwrap())
+        .update_drag(ScenePoint::new(350.0, 150.0).unwrap(), GRID)
         .unwrap();
     let connect_op = state.finish_drag().unwrap().unwrap();
     assert!(matches!(
@@ -397,7 +413,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
         .begin_drag(11, 201, ScenePoint::new(100.0, 80.0).unwrap(), Some(1))
         .unwrap();
     state
-        .update_drag(ScenePoint::new(150.0, 110.0).unwrap())
+        .update_drag(ScenePoint::new(150.0, 110.0).unwrap(), GRID)
         .unwrap();
     let move_op = state.finish_drag().unwrap().unwrap();
     assert!(matches!(
@@ -421,7 +437,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
         )
         .unwrap();
     state
-        .update_drag(ScenePoint::new(480.0, 170.0).unwrap())
+        .update_drag(ScenePoint::new(480.0, 170.0).unwrap(), GRID)
         .unwrap();
     let resize_op = state.finish_drag().unwrap().unwrap();
     assert!(matches!(
@@ -439,7 +455,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
         .begin_rotate(11, 201, ScenePoint::new(240.0, 20.0).unwrap(), Some(3))
         .unwrap();
     state
-        .update_drag(ScenePoint::new(320.0, 90.0).unwrap())
+        .update_drag(ScenePoint::new(320.0, 90.0).unwrap(), GRID)
         .unwrap();
     let rotate_op = state.finish_drag().unwrap().unwrap();
     assert!(matches!(
@@ -454,7 +470,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
     ));
 
     // Limit error on detail load blocks writeback so clipped text is never saved.
-    state.on_slide_detail_failed(WebErrorCode::Limit);
+    assert!(state.on_slide_detail_failed(11, WebErrorCode::Limit));
     assert!(!state.can_edit_slide_text());
 
     assert!(state.select_slide(22));
@@ -497,4 +513,345 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
         nudge_shape(&slide11_detail, 999, 10.0, 0.0),
         Err(WebErrorCode::Conflict)
     );
+}
+
+const NODE: SceneTarget = SceneTarget::Node { page: 0, node: 101 };
+
+/// Drag `handle` of a box at (100, 100) sized 200 x 100, turned by `angle`.
+fn resized(handle: ResizeHandle, angle: f32, delta: (f32, f32), input: DragInput) -> [f32; 4] {
+    let shape = SceneRect::new(100.0, 100.0, 200.0, 100.0).unwrap();
+    let mut g = Gesture::begin_resize(NODE, (shape, angle), handle, pt(0.0, 0.0), 1, None);
+    g.drag(pt(delta.0, delta.1), input, &[]).unwrap();
+    let r = g.ghost_rect().unwrap();
+    [r.x(), r.y(), r.w(), r.h()]
+}
+
+fn close(got: [f32; 4], want: [f32; 4]) {
+    assert!(
+        got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01),
+        "{got:?} is not {want:?}"
+    );
+}
+
+#[test]
+fn each_of_the_eight_handles_moves_its_own_edges_and_keeps_the_opposite_ones() {
+    let delta = (20.0, 10.0);
+    for (handle, want) in [
+        (ResizeHandle::Nw, [120.0, 110.0, 180.0, 90.0]),
+        (ResizeHandle::N, [100.0, 110.0, 200.0, 90.0]),
+        (ResizeHandle::Ne, [100.0, 110.0, 220.0, 90.0]),
+        (ResizeHandle::E, [100.0, 100.0, 220.0, 100.0]),
+        (ResizeHandle::Se, [100.0, 100.0, 220.0, 110.0]),
+        (ResizeHandle::S, [100.0, 100.0, 200.0, 110.0]),
+        (ResizeHandle::Sw, [120.0, 100.0, 180.0, 110.0]),
+        (ResizeHandle::W, [120.0, 100.0, 180.0, 100.0]),
+    ] {
+        close(resized(handle, 0.0, delta, GRID), want);
+    }
+    assert_eq!(ResizeHandle::ALL.len(), 8);
+
+    // Dragging an edge past the other one stops at the smallest size.
+    close(
+        resized(ResizeHandle::Nw, 0.0, (900.0, 900.0), GRID),
+        [276.0, 176.0, 24.0, 24.0],
+    );
+}
+
+#[test]
+fn shift_keeps_proportions_and_alt_turns_snapping_off() {
+    // The box is 2:1 and stays 2:1 from a corner, with the opposite corner in place.
+    close(
+        resized(ResizeHandle::Se, 0.0, (100.0, 0.0), SHIFT),
+        [100.0, 100.0, 300.0, 150.0],
+    );
+    close(
+        resized(ResizeHandle::Nw, 0.0, (100.0, 0.0), SHIFT),
+        [200.0, 150.0, 100.0, 50.0],
+    );
+    // A side handle changes one side, with or without Shift.
+    close(
+        resized(ResizeHandle::E, 0.0, (100.0, 40.0), SHIFT),
+        [100.0, 100.0, 300.0, 100.0],
+    );
+    // The grid rounds 3 and 7 away; Alt keeps them.
+    close(
+        resized(ResizeHandle::Se, 0.0, (3.0, 7.0), GRID),
+        [100.0, 100.0, 200.0, 110.0],
+    );
+    close(
+        resized(ResizeHandle::Se, 0.0, (3.0, 7.0), ALT),
+        [100.0, 100.0, 203.0, 107.0],
+    );
+
+    let shape = SceneRect::new(100.0, 100.0, 120.0, 60.0).unwrap();
+    let peer = SceneRect::new(300.0, 400.0, 50.0, 50.0).unwrap();
+    let moved = |to: ScenePoint, input| {
+        let mut g = Gesture::begin_move(NODE, shape, pt(0.0, 0.0), 1, None);
+        let guides = g.drag(to, input, &[peer]).unwrap();
+        (g.ghost_delta(), guides)
+    };
+    // 197 px right puts the left edge 3 px before the other shape: it lines up.
+    let (delta, guides) = moved(pt(197.0, 12.0), GRID);
+    assert_eq!(delta, (200.0, 10.0));
+    assert_eq!(guides, [SnapGuide::Vertical(300.0)]);
+    let (delta, guides) = moved(pt(197.0, 12.0), ALT);
+    assert_eq!(delta, (197.0, 12.0));
+    assert!(guides.is_empty());
+    // Shift moves along the longer axis only.
+    assert_eq!(moved(pt(197.0, 12.0), SHIFT).0, (200.0, 0.0));
+    assert_eq!(moved(pt(12.0, -53.0), SHIFT).0, (0.0, -50.0));
+}
+
+#[test]
+fn a_turned_shape_resizes_along_its_own_sides() {
+    // Turned a quarter clockwise, the east handle points down the page.
+    let got = resized(ResizeHandle::E, 90.0, (0.0, 40.0), GRID);
+    close(got, [80.0, 120.0, 240.0, 100.0]);
+    // The west side, at the top of the page, has not moved: centre minus half the width.
+    let top = |r: [f32; 4]| r[1] + r[3] * 0.5 - r[2] * 0.5;
+    assert!((top(got) - top([100.0, 100.0, 200.0, 100.0])).abs() < 0.01);
+}
+
+#[test]
+fn shift_turns_in_fifteen_degree_steps() {
+    let turn = |input| {
+        // From straight above the centre, about 40 degrees clockwise.
+        let mut g = Gesture::begin_rotate(NODE, pt(0.0, 0.0), 0.0, pt(0.0, -100.0), 1, None);
+        let rad = 40.0_f32.to_radians();
+        g.drag(pt(100.0 * rad.sin(), -100.0 * rad.cos()), input, &[])
+            .unwrap();
+        g.ghost_angle_deg().unwrap()
+    };
+    assert!((turn(GRID) - 40.0).abs() < 0.01);
+    assert!((turn(SHIFT) - 45.0).abs() < 0.01);
+}
+
+#[test]
+fn a_shaky_click_changes_nothing_and_only_one_pointer_is_followed() {
+    let held = DragInput {
+        threshold: DRAG_THRESHOLD_PX,
+        ..GRID
+    };
+    // A shape off the grid would jump onto it without the threshold.
+    let shape = SceneRect::new(103.0, 104.0, 120.0, 60.0).unwrap();
+    let mut g = Gesture::begin_move(NODE, shape, pt(150.0, 130.0), 1, Some(7));
+    g.drag(pt(152.0, 132.0), held, &[]).unwrap();
+    assert!(!g.started);
+    assert_eq!(g.ghost_rect(), None);
+    assert_eq!(g.finish(1), Ok(None));
+    // Past the threshold it is a drag, also when the pointer comes back near the start.
+    g.drag(pt(170.0, 130.0), held, &[]).unwrap();
+    assert!(g.started);
+    g.drag(pt(152.0, 132.0), held, &[]).unwrap();
+    assert!(g.ghost_rect().is_some());
+
+    assert!(g.follows(7));
+    assert!(!g.follows(8), "a second finger does not move the shape");
+}
+
+#[test]
+fn a_locked_node_can_be_selected_but_not_changed() {
+    let mut state = RosoomEditorState::default();
+    let mut sum = sample_diagram(1, false);
+    sum.pages[0].nodes[0].locked = true;
+    state.on_summary(sum);
+    let at = pt(110.0, 110.0);
+    assert!(state.begin_drag(NODE, at, None).is_err());
+    assert_eq!(state.selected, Some(NODE));
+    assert!(state.begin_rotate(NODE, at, None).is_err());
+    assert!(state.begin_resize(NODE, ResizeHandle::W, at, None).is_err());
+    assert!(state.gesture.is_none() && !state.can_move_selected());
+}
+
+#[test]
+fn a_text_box_keeps_typing_and_follows_undo() {
+    let mut draft = TextDraft::default();
+    draft.load("one");
+    assert_eq!(draft.commit(2), None, "nothing typed, nothing sent");
+    draft.text = "two".into();
+    // A reply about another edit does not touch what is being typed.
+    draft.sync("one", 1);
+    assert_eq!(draft.text, "two");
+    assert_eq!(draft.commit(2).as_deref(), Some("two"));
+    assert_eq!(draft.commit(2), None, "sent once");
+    // A reply from before the edit still has the old text; the edit's own has the new.
+    draft.sync("one", 1);
+    assert_eq!(draft.text, "two");
+    draft.sync("two", 2);
+    // Undo puts the old text back into the box.
+    draft.sync("one", 3);
+    assert_eq!(draft.text, "one");
+    assert!(!draft.is_unsaved());
+
+    draft.text = "three".into();
+    draft.commit(4);
+    draft.refused("one");
+    assert!(draft.is_unsaved(), "a refused edit stays in the box");
+    assert_eq!(draft.text, "three");
+}
+
+#[test]
+fn leaving_a_diagram_item_saves_its_label() {
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(1, false));
+    state.select(Some(NODE));
+    assert!(state.take_text_edits().is_empty());
+    state.label.text = "خطوة".into();
+    // Taking hold of the same node keeps the typed label.
+    state.begin_drag(NODE, pt(110.0, 110.0), Some(1)).unwrap();
+    assert_eq!(state.label.text, "خطوة");
+    assert_eq!(
+        state.take_text_edits(),
+        [SceneOp::Label {
+            target: NODE,
+            text: "خطوة".into(),
+            rtl: Some(true),
+        }]
+    );
+    // The label edit moves the revision. The drag that followed it still counts.
+    state.update_drag(pt(160.0, 110.0), GRID).unwrap();
+    let mut next = sample_diagram(2, false);
+    next.pages[0].nodes[0].label = "خطوة".into();
+    state.on_summary(next);
+    assert!(matches!(
+        state.finish_drag(),
+        Ok(Some(SceneOp::Move { .. }))
+    ));
+
+    // Undo shows the old label again.
+    state.on_summary(sample_diagram(3, false));
+    assert_eq!(state.label.text, "مُدْخَل A");
+}
+
+fn deck(rev: u32) -> DeckSummary {
+    let slide = |id, index| SlideSummary {
+        id,
+        index,
+        hidden: false,
+        rtl: false,
+        title: String::new(),
+        has_notes: false,
+        shape_count: 2,
+    };
+    DeckSummary {
+        rev,
+        format: LocalFormat::Pptx,
+        editing: true,
+        dirty: false,
+        flattened: false,
+        truncated: false,
+        simplified_conversion: false,
+        can_undo: false,
+        can_redo: false,
+        width_bits: 960.0_f32.to_bits(),
+        height_bits: 540.0_f32.to_bits(),
+        slides: vec![slide(11, 0), slide(22, 1)],
+    }
+}
+
+fn detail(id: u64, texts: [&str; 2], notes: &str) -> SlideDetail {
+    let shape = |i: usize| SlideShapeSummary {
+        id: id * 100 + i as u64,
+        bounds: SceneRect::new(40.0, 40.0, 400.0, 100.0).unwrap(),
+        angle: SceneAngle::new(0.0).unwrap(),
+        text: texts[i].to_owned(),
+        rtl: false,
+        editable: true,
+    };
+    SlideDetail {
+        id,
+        index: 0,
+        hidden: false,
+        rtl: false,
+        title: String::new(),
+        notes: notes.to_owned(),
+        shapes: vec![shape(0), shape(1)],
+    }
+}
+
+#[test]
+fn leaving_a_slide_or_a_shape_saves_its_text_and_notes() {
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(1));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    assert_eq!(state.selected_shape, Some(1100));
+    state.shape_text.text = "typed".into();
+    state.notes.text = "said".into();
+    assert_eq!(
+        state.take_text_edits(),
+        [
+            SceneOp::Label {
+                target: SceneTarget::Shape {
+                    slide: 11,
+                    shape: 1100
+                },
+                text: "typed".into(),
+                rtl: Some(false),
+            },
+            SceneOp::Notes {
+                slide: 11,
+                text: "said".into(),
+            },
+        ]
+    );
+    assert!(state.take_text_edits().is_empty(), "sent once");
+    state.select_shape(Some(1101));
+    assert_eq!(state.shape_text.text, "b");
+    assert_eq!(state.notes.text, "said");
+
+    // Both edits arrive. Then Undo takes the notes back and the box shows it.
+    state.on_summary(deck(3));
+    state.on_slide_detail(detail(11, ["typed", "b"], "said"));
+    assert_eq!(state.notes.text, "said");
+    state.on_summary(deck(4));
+    state.on_slide_detail(detail(11, ["typed", "b"], "n"));
+    assert_eq!(state.notes.text, "n");
+
+    // Refused text stays in the box and is offered again.
+    state.notes.text = "long".into();
+    assert_eq!(state.take_text_edits().len(), 1);
+    state.text_edits_refused();
+    assert_eq!(state.notes.text, "long");
+    assert_eq!(state.take_text_edits().len(), 1);
+}
+
+#[test]
+fn a_late_too_large_answer_for_another_slide_changes_nothing() {
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(1));
+    assert!(state.select_slide(22));
+    state.on_slide_detail(detail(22, ["a", "b"], ""));
+    assert!(!state.on_slide_detail_failed(11, WebErrorCode::Limit));
+    assert!(state.can_edit_slide_text());
+    assert!(state.on_slide_detail_failed(22, WebErrorCode::Limit));
+    assert!(!state.can_edit_slide_text());
+    // The other slide is still editable.
+    state.select_slide(11);
+    state.on_slide_detail(detail(11, ["a", "b"], ""));
+    assert!(state.can_edit_slide_text());
+}
+
+#[test]
+fn a_document_whose_tools_cannot_load_is_read_only_until_they_do() {
+    let mut diagram = RosoomEditorState::default();
+    diagram.on_summary(sample_diagram(1, false));
+    diagram.inspect_failed = Some(WebErrorCode::Limit);
+    assert!(!diagram.can_edit());
+    diagram.on_summary(sample_diagram(2, false));
+    assert!(diagram.can_edit());
+
+    let mut slides = Shara2e7EditorState::default();
+    slides.on_summary(deck(1));
+    slides.inspect_failed = Some(WebErrorCode::Limit);
+    assert!(!slides.is_editing_mode());
+    slides.on_summary(deck(2));
+    assert!(slides.is_editing_mode());
+
+    // Shapes the list leaves out are announced.
+    slides.on_slide_detail(detail(11, ["a", "b"], ""));
+    assert!(!slides.has_unlisted_shapes());
+    let mut more = deck(3);
+    more.slides[0].shape_count = 3;
+    slides.on_summary(more);
+    assert!(slides.has_unlisted_shapes());
 }

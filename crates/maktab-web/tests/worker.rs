@@ -1580,3 +1580,78 @@ fn non_wathaeq_engines_schedule_paint_and_present_frames_after_open() {
     assert_eq!(rig.sup.ledger().presented(), 1);
     assert_eq!(rig.sup.ledger().live(), 0);
 }
+
+#[test]
+fn a_save_pressed_right_after_typing_waits_for_the_edits_and_includes_them() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.start(DocSource::Bytes {
+        format: LocalFormat::PlainText,
+        bytes: Rc::from("one".as_bytes()),
+    });
+    rig.run(actions);
+    rig.hold = true;
+    rig.edit(insert(3, " two"));
+    rig.edit(insert(7, " three"));
+    assert_eq!(
+        rig.sup.export(LocalFormat::PlainText).unwrap_err(),
+        WebErrorCode::Conflict
+    );
+    assert!(rig
+        .sup
+        .export_when_idle(LocalFormat::PlainText)
+        .unwrap()
+        .is_empty());
+    rig.release();
+    assert_eq!(rig.exported, [b"one two three".to_vec()]);
+    assert!(rig.export_failed.is_empty());
+
+    // With nothing in the way it starts at once, and only one file comes out of each.
+    let actions = rig.sup.export_when_idle(LocalFormat::PlainText).unwrap();
+    rig.run(actions);
+    assert_eq!(rig.exported.len(), 2);
+
+    // A refused edit fails the save that waited for it instead of leaving it hanging.
+    rig.hold = true;
+    rig.edit(insert(99, "x"));
+    rig.sup.export_when_idle(LocalFormat::PlainText).unwrap();
+    rig.release();
+    assert_eq!(rig.rejected, [WebErrorCode::Conflict]);
+    assert_eq!(rig.export_failed, [WebErrorCode::Conflict]);
+    assert_eq!(rig.exported.len(), 2);
+}
+
+#[test]
+fn editing_tools_that_do_not_load_are_reported_and_a_slide_failure_names_its_slide() {
+    // The test engine has no scene, so it refuses both requests.
+    let mut rig = Rig::new(WebEngine::Shara2e7);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    rig.inspect_failed.clear();
+    let actions = rig.sup.scene_inspect();
+    rig.run(actions);
+    assert_eq!(rig.inspect_failed.len(), 1);
+    let actions = rig.sup.scene_slide_detail(42);
+    rig.run(actions);
+    assert_eq!(rig.slide_failed.len(), 1);
+    assert_eq!(rig.slide_failed[0].0, 42);
+    assert_eq!(rig.sup.stage(), Stage::Ready, "the document stays open");
+}
+
+#[test]
+fn scene_text_that_is_too_long_is_refused_before_it_is_sent() {
+    use maktab_protocol::web::scene::{SceneOp, SceneTarget};
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let label = SceneOp::Label {
+        target: SceneTarget::Node { page: 0, node: 1 },
+        text: "x".repeat(1 << 20),
+        rtl: None,
+    };
+    assert_eq!(
+        rig.sup.edit(Command::SceneOp(label)).unwrap_err(),
+        WebErrorCode::Limit
+    );
+    assert_eq!(rig.applies(), 0);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+}

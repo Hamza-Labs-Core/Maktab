@@ -3,7 +3,8 @@
 pub mod outline;
 pub mod tools;
 
-use crate::scene::{Gesture, ResizeHandle, SceneTransform, SnapGuide};
+use crate::overlay::is_rtl_text;
+use crate::scene::{DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft};
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneOp, ScenePoint,
     SceneRect, SceneTarget,
@@ -21,8 +22,11 @@ pub struct RosoomEditorState {
     pub active_guides: Vec<SnapGuide>,
     pub connect_from: Option<PortRef>,
     pub snap_grid: f32,
-    pub label_draft: String,
-    pub label_rtl: Option<bool>,
+    pub label: TextDraft,
+    /// Label edits on their way: the revision that has them.
+    text_sent_rev: Option<u32>,
+    /// Why the editing tools could not load for this document, if they could not.
+    pub inspect_failed: Option<WebErrorCode>,
     pub simplified_copy_acknowledged: bool,
     pub worker_restarted_notice: bool,
 }
@@ -38,8 +42,9 @@ impl Default for RosoomEditorState {
             active_guides: Vec::new(),
             connect_from: None,
             snap_grid: 10.0,
-            label_draft: String::new(),
-            label_rtl: None,
+            label: TextDraft::default(),
+            text_sent_rev: None,
+            inspect_failed: None,
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
         }
@@ -96,8 +101,10 @@ impl RosoomEditorState {
                 self.selected = None;
                 self.gesture = None;
                 self.active_guides.clear();
-            } else if self.label_draft.is_empty() {
-                self.sync_label_from_summary(&summary, target);
+                self.label.load("");
+            } else {
+                let text = label_of(&summary, target).unwrap_or_default();
+                self.label.sync(text, summary.rev);
             }
         }
         if let Some(from) = self.connect_from {
@@ -110,51 +117,66 @@ impl RosoomEditorState {
                 self.connect_from = None;
             }
         }
+        if let Some(sent) = self.text_sent_rev {
+            // Our own label edit moved the revision, not the node being dragged.
+            if let Some(gesture) = self.gesture.as_mut() {
+                gesture.base_rev = summary.rev;
+            }
+            if summary.rev >= sent {
+                self.text_sent_rev = None;
+            }
+        }
+        self.inspect_failed = None;
         self.summary = Some(summary);
     }
 
-    fn sync_label_from_summary(&mut self, summary: &DiagramSummary, target: SceneTarget) {
-        match target {
-            SceneTarget::Node { page, node } => {
-                if let Some(n) = summary
-                    .pages
-                    .iter()
-                    .find(|p| p.index == page)
-                    .and_then(|p| p.nodes.iter().find(|n| n.id == node))
-                {
-                    self.label_draft = n.label.clone();
-                    self.label_rtl = n.rtl;
-                }
-            }
-            SceneTarget::Edge { page, edge } => {
-                if let Some(e) = summary
-                    .pages
-                    .iter()
-                    .find(|p| p.index == page)
-                    .and_then(|p| p.edges.iter().find(|e| e.id == edge))
-                {
-                    self.label_draft = e.label.clone();
-                    self.label_rtl = e.rtl;
-                }
-            }
-            SceneTarget::Shape { .. } => {}
-        }
-    }
-
+    /// Select a node or connector. Its label is loaded only when the selection
+    /// changes, so taking hold of the node being edited keeps the text being typed.
     pub fn select(&mut self, target: Option<SceneTarget>) {
-        self.selected = target;
         self.gesture = None;
         self.active_guides.clear();
-        if let (Some(t), Some(sum)) = (target, self.summary.clone()) {
-            self.sync_label_from_summary(&sum, t);
-        } else {
-            self.label_draft.clear();
-            self.label_rtl = None;
+        if self.selected == target {
+            return;
         }
+        self.selected = target;
+        let text = target
+            .and_then(|t| label_of(self.summary.as_ref()?, t))
+            .unwrap_or_default();
+        self.label.load(text);
+    }
+
+    /// Take a label typed but not yet in the document, as an edit to send. Leaving a
+    /// node or connector saves its label.
+    pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
+        let rev = self.summary.as_ref().map_or(0, |s| s.rev) + 1;
+        let Some(target) = self.selected.filter(|_| self.can_edit()) else {
+            return Vec::new();
+        };
+        let Some(text) = self.label.commit(rev) else {
+            return Vec::new();
+        };
+        self.text_sent_rev = Some(rev);
+        let rtl = Some(is_rtl_text(&text));
+        vec![SceneOp::Label { target, text, rtl }]
+    }
+
+    /// The label edit was refused. The box keeps what was typed, still unsaved.
+    pub fn text_edits_refused(&mut self) {
+        self.text_sent_rev = None;
+        let text = self
+            .selected
+            .and_then(|t| label_of(self.summary.as_ref()?, t))
+            .unwrap_or_default();
+        self.label.refused(text);
+    }
+
+    /// The selected node can be moved, resized and turned.
+    pub fn can_move_selected(&self) -> bool {
+        self.can_edit() && self.selected_node().is_some_and(|n| !n.locked)
     }
 
     pub fn can_edit(&self) -> bool {
-        self.summary.as_ref().is_some_and(|s| s.editable)
+        self.inspect_failed.is_none() && self.summary.as_ref().is_some_and(|s| s.editable)
     }
 
     pub fn is_partial(&self) -> bool {
@@ -183,6 +205,10 @@ impl RosoomEditorState {
         }
         let rev = self.summary.as_ref().map_or(0, |s| s.rev);
         self.select(Some(target));
+        if self.selected_node().is_some_and(|n| n.locked) {
+            // A locked node can be selected, not moved.
+            return Err(WebErrorCode::Permission);
+        }
         let gesture = match target {
             SceneTarget::Node { page, node } => {
                 if let Some(bounds) = self
@@ -216,17 +242,18 @@ impl RosoomEditorState {
         let SceneTarget::Node { page, node } = target else {
             return Err(WebErrorCode::Unsupported);
         };
-        let bounds = self
+        let shape = self
             .summary
             .as_ref()
             .and_then(|s| s.pages.iter().find(|p| p.index == page))
             .and_then(|p| p.nodes.iter().find(|n| n.id == node))
-            .map(|n| n.bounds)
+            .filter(|n| !n.locked)
+            .map(|n| (n.bounds, n.angle.degrees()))
             .ok_or(WebErrorCode::Conflict)?;
         let rev = self.summary.as_ref().map_or(0, |s| s.rev);
         self.select(Some(target));
         self.gesture = Some(Gesture::begin_resize(
-            target, bounds, handle, start_page, rev, pointer_id,
+            target, shape, handle, start_page, rev, pointer_id,
         ));
         Ok(())
     }
@@ -248,6 +275,7 @@ impl RosoomEditorState {
             .as_ref()
             .and_then(|s| s.pages.iter().find(|p| p.index == page))
             .and_then(|p| p.nodes.iter().find(|n| n.id == node))
+            .filter(|n| !n.locked)
             .ok_or(WebErrorCode::Conflict)?;
         let center = ScenePoint::new(
             n.bounds.x() + n.bounds.w() * 0.5,
@@ -281,7 +309,11 @@ impl RosoomEditorState {
         Ok(())
     }
 
-    pub fn update_drag(&mut self, latest_page: ScenePoint) -> Result<(), WebErrorCode> {
+    pub fn update_drag(
+        &mut self,
+        latest_page: ScenePoint,
+        input: DragInput,
+    ) -> Result<(), WebErrorCode> {
         let others: Vec<SceneRect> = self
             .active_page_summary()
             .map(|p| {
@@ -297,8 +329,7 @@ impl RosoomEditorState {
             })
             .unwrap_or_default();
         if let Some(gesture) = self.gesture.as_mut() {
-            let guides = gesture.update_with_objects(latest_page, self.snap_grid, &others)?;
-            self.active_guides = guides;
+            self.active_guides = gesture.drag(latest_page, input, &others)?;
         }
         Ok(())
     }
@@ -343,5 +374,20 @@ impl RosoomEditorState {
         self.active_guides.clear();
         self.connect_from = None;
         self.worker_restarted_notice = true;
+    }
+}
+
+/// Label text of a node or connector in `summary`.
+fn label_of(summary: &DiagramSummary, target: SceneTarget) -> Option<&str> {
+    match target {
+        SceneTarget::Node { page, node } => {
+            let page = summary.pages.iter().find(|p| p.index == page)?;
+            Some(&page.nodes.iter().find(|n| n.id == node)?.label)
+        }
+        SceneTarget::Edge { page, edge } => {
+            let page = summary.pages.iter().find(|p| p.index == page)?;
+            Some(&page.edges.iter().find(|e| e.id == edge)?.label)
+        }
+        SceneTarget::Shape { .. } => None,
     }
 }
