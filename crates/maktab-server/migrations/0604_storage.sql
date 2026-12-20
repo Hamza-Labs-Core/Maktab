@@ -129,43 +129,55 @@ GRANT USAGE ON SCHEMA public TO maktab_worker, maktab_indexer;
 -- Owner of the SECURITY DEFINER functions of this file. It is not a superuser, does not
 -- bypass row-level security and owns no table, so those functions run under the same
 -- scope policies as the request that calls them. No login is ever a member of it.
+--
+-- `maktab_epoch_fence_definer` owns only the gateway epoch fence below. It is the one
+-- role with a policy that reaches another workspace's gateway rows, and that policy is
+-- limited to the workspace whose epoch the fence is moving right now.
+--
+-- Both roles are verified when they already exist, NOINHERIT included: a role created
+-- earlier by hand with INHERIT, a login or a membership stops the migration.
 DO $$
 DECLARE
+    r text;
     v_oid oid;
     v_ok boolean;
 BEGIN
-    BEGIN
-        CREATE ROLE maktab_storage_definer
-            NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION NOINHERIT;
-    EXCEPTION WHEN duplicate_object OR unique_violation THEN
-        NULL;
-    END;
-    SELECT oid, NOT (rolsuper OR rolbypassrls OR rolcanlogin OR rolcreaterole OR rolcreatedb
-                     OR rolreplication)
-      INTO v_oid, v_ok
-      FROM pg_catalog.pg_roles
-     WHERE rolname = 'maktab_storage_definer';
-    IF v_oid IS NULL OR NOT v_ok THEN
-        RAISE EXCEPTION 'maktab_storage_definer must be NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION';
-    END IF;
-    IF EXISTS (
-        SELECT 1
-          FROM pg_catalog.pg_auth_members m
-         WHERE m.member = v_oid OR m.roleid = v_oid
-    ) THEN
-        RAISE EXCEPTION 'maktab_storage_definer must have no members and belong to no role';
-    END IF;
-    IF EXISTS (
-        SELECT 1
-          FROM pg_catalog.pg_class c
-         WHERE c.relowner = v_oid
-    ) THEN
-        RAISE EXCEPTION 'maktab_storage_definer must not own a table';
-    END IF;
+    FOREACH r IN ARRAY ARRAY['maktab_storage_definer', 'maktab_epoch_fence_definer'] LOOP
+        BEGIN
+            EXECUTE format(
+                'CREATE ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION NOINHERIT',
+                r
+            );
+        EXCEPTION WHEN duplicate_object OR unique_violation THEN
+            NULL;
+        END;
+        SELECT oid, NOT (rolsuper OR rolbypassrls OR rolcanlogin OR rolcreaterole OR rolcreatedb
+                         OR rolreplication OR rolinherit)
+          INTO v_oid, v_ok
+          FROM pg_catalog.pg_roles
+         WHERE rolname = r;
+        IF v_oid IS NULL OR NOT v_ok THEN
+            RAISE EXCEPTION '% must be NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION NOINHERIT', r;
+        END IF;
+        IF EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_auth_members m
+             WHERE m.member = v_oid OR m.roleid = v_oid
+        ) THEN
+            RAISE EXCEPTION '% must have no members and belong to no role', r;
+        END IF;
+        IF EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_class c
+             WHERE c.relowner = v_oid
+        ) THEN
+            RAISE EXCEPTION '% must not own a table', r;
+        END IF;
+    END LOOP;
 END
 $$;
 
-GRANT USAGE ON SCHEMA public TO maktab_storage_definer;
+GRANT USAGE ON SCHEMA public TO maktab_storage_definer, maktab_epoch_fence_definer;
 
 -- The one-step blob migration below cannot derive sealed digests for existing rows.
 DO $$
@@ -241,13 +253,36 @@ $$;
 CREATE TRIGGER workspaces_epoch_monotonic BEFORE UPDATE OF acl_epoch ON workspaces
     FOR EACH ROW EXECUTE FUNCTION workspaces_epoch_guard();
 
+-- The organization ceiling is intersected with every role, and decisions are cached and
+-- gateway grants signed per epoch. A ceiling change that left the epoch where it was
+-- would keep both alive under the old ceiling, so it must move the epoch in the same
+-- statement (`storage::pg::PgStorageTx::set_workspace_policy` does).
+CREATE FUNCTION workspaces_ceiling_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NEW.ceiling_bits IS DISTINCT FROM OLD.ceiling_bits
+       AND NEW.acl_epoch <= OLD.acl_epoch THEN
+        RAISE EXCEPTION 'a ceiling change must move acl_epoch' USING ERRCODE = 'MK409';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER workspaces_ceiling_moves_epoch BEFORE UPDATE OF ceiling_bits ON workspaces
+    FOR EACH ROW EXECUTE FUNCTION workspaces_ceiling_guard();
+
 -- The R2 blob gateway (0301) signs each grant over the `generation` of its
 -- drive_access_grants row and refuses a grant whose generation is no longer current.
 -- `acl_epoch` is the one counter that revokes access in a workspace, so every move of it
 -- moves those generations too: a gateway grant issued before the ACL changed stops
 -- working at the gateway's own generation check, and the next grant is issued from the
--- new state. Runs as maktab_storage_definer because the role that moves the epoch has no
--- right on the gateway's table.
+-- new state. Runs as maktab_epoch_fence_definer because the role that moves the epoch
+-- has no right on the gateway's table. That role's only policy admits the rows of the
+-- workspace named in `maktab.epoch_fence`, which is set here for the one UPDATE and
+-- cleared right after it.
 CREATE FUNCTION workspaces_epoch_fences_gateway()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -255,9 +290,12 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
+    PERFORM pg_catalog.set_config('maktab.epoch_fence',
+        NEW.tenant_id::text || '/' || NEW.workspace_id::text, true);
     UPDATE public.drive_access_grants
        SET generation = generation + 1, updated_at = pg_catalog.clock_timestamp()
      WHERE tenant_id = NEW.tenant_id AND workspace_id = NEW.workspace_id;
+    PERFORM pg_catalog.set_config('maktab.epoch_fence', '', true);
     RETURN NULL;
 END
 $$;
@@ -961,6 +999,7 @@ REVOKE ALL ON FUNCTION
     storage_kek_ref_approved(text, text),
     storage_reject_change(),
     workspaces_epoch_guard(),
+    workspaces_ceiling_guard(),
     bind_item_identity(),
     workspace_keys_guard(),
     blobs_guard(),
@@ -1004,13 +1043,20 @@ TO maktab_drive_admin;
 ALTER FUNCTION blobs_guard() OWNER TO maktab_storage_definer;
 ALTER FUNCTION storage_create_object(uuid, encryption_mode, uuid, text, text, text, bytea)
     OWNER TO maktab_storage_definer;
-ALTER FUNCTION workspaces_epoch_fences_gateway() OWNER TO maktab_storage_definer;
-GRANT SELECT ON drive_access_grants TO maktab_storage_definer;
-GRANT UPDATE (generation, updated_at) ON drive_access_grants TO maktab_storage_definer;
+-- The fence has its own owner: it reads and moves only the generation of gateway grants.
 -- The trigger names the workspace whose epoch moved; the transaction that moved it may be
--- bound to no Drive scope at all, so this policy cannot go through drive_scope().
+-- bound to no Drive scope at all, so the policy cannot go through drive_scope(). It goes
+-- through the fence's own setting instead, which names exactly one workspace.
+ALTER FUNCTION workspaces_epoch_fences_gateway() OWNER TO maktab_epoch_fence_definer;
+GRANT SELECT (tenant_id, workspace_id, generation) ON drive_access_grants
+    TO maktab_epoch_fence_definer;
+GRANT UPDATE (generation, updated_at) ON drive_access_grants TO maktab_epoch_fence_definer;
 CREATE POLICY drive_access_grants_epoch_fence ON drive_access_grants
-    TO maktab_storage_definer USING (true) WITH CHECK (true);
+    TO maktab_epoch_fence_definer
+    USING (tenant_id::text || '/' || workspace_id::text
+           = pg_catalog.current_setting('maktab.epoch_fence', true))
+    WITH CHECK (tenant_id::text || '/' || workspace_id::text
+                = pg_catalog.current_setting('maktab.epoch_fence', true));
 GRANT USAGE ON TYPE encryption_mode, workspace_key_status TO maktab_storage_definer;
 GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid), storage_actor(), storage_require_scope()
     TO maktab_storage_definer;

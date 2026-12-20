@@ -121,6 +121,8 @@ pub struct WorkspaceRow {
     pub quota_bytes: i64,
     pub used_bytes: i64,
     pub reserved_bytes: i64,
+    /// Organization ceiling (`workspaces.ceiling_bits`) intersected with every role.
+    pub ceiling: maktab_protocol::acl::Permissions,
 }
 
 /// Row representation of `drive_items`.

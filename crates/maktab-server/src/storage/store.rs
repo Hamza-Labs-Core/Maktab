@@ -460,9 +460,13 @@ impl InMemoryStorageStore {
         }
     }
 
+    /// Mirror of `set_workspace_policy`: a ceiling change moves the ACL generation too.
     pub fn set_ceiling(&self, tenant: TenantId, workspace: WorkspaceId, ceiling: Permissions) {
         if let Some(row) = self.admin().workspaces.get_mut(&(tenant, workspace)) {
-            row.ceiling = ceiling;
+            if row.ceiling != ceiling {
+                row.ceiling = ceiling;
+                row.acl_generation += 1;
+            }
         }
     }
 

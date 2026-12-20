@@ -186,22 +186,46 @@ SELECT t_assert((
 -- SECURITY DEFINER functions of this file are owned by a role that is not a superuser,
 -- cannot log in, does not bypass row-level security and owns no table.
 SELECT t_assert((
-    SELECT count(*) = 3 AND bool_and(r.rolname = 'maktab_storage_definer'
+    SELECT count(*) = 2 AND bool_and(r.rolname = 'maktab_storage_definer'
                                      AND NOT r.rolsuper AND NOT r.rolbypassrls
-                                     AND NOT r.rolcanlogin)
+                                     AND NOT r.rolcanlogin AND NOT r.rolinherit)
       FROM pg_proc p
       JOIN pg_roles r ON r.oid = p.proowner
      WHERE p.pronamespace = 'public'::regnamespace
        AND p.prosecdef
-       AND p.proname IN ('blobs_guard', 'storage_create_object',
-                         'workspaces_epoch_fences_gateway')
+       AND p.proname IN ('blobs_guard', 'storage_create_object')
 ), 'definer functions are owned by the definer role');
+-- The gateway epoch fence has its own owner, and only that owner's policy on
+-- drive_access_grants is not bound to the request scope.
+SELECT t_assert((
+    SELECT count(*) = 1 AND bool_and(r.rolname = 'maktab_epoch_fence_definer'
+                                     AND NOT r.rolsuper AND NOT r.rolbypassrls
+                                     AND NOT r.rolcanlogin AND NOT r.rolinherit)
+      FROM pg_proc p
+      JOIN pg_roles r ON r.oid = p.proowner
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND p.prosecdef
+       AND p.proname = 'workspaces_epoch_fences_gateway'
+), 'the epoch fence is owned by its own definer role');
 SELECT t_assert((
     SELECT count(*) = 0
+      FROM pg_policies
+     WHERE tablename = 'drive_access_grants'
+       AND 'maktab_storage_definer' = ANY (roles)
+), 'the storage definer has no policy on gateway grants');
+SELECT t_assert(NOT has_table_privilege('maktab_storage_definer', 'drive_access_grants', 'SELECT')
+    AND NOT has_column_privilege('maktab_epoch_fence_definer', 'drive_access_grants', 'role',
+                                 'SELECT'),
+    'the fence role reads only what it moves');
+SELECT t_assert((
+    SELECT count(*) = 0 AND (SELECT count(*) FROM pg_auth_members m
+                               JOIN pg_roles r2 ON r2.oid IN (m.member, m.roleid)
+                              WHERE r2.rolname IN ('maktab_storage_definer',
+                                                   'maktab_epoch_fence_definer')) = 0
       FROM pg_class c
       JOIN pg_roles r ON r.oid = c.relowner
-     WHERE r.rolname = 'maktab_storage_definer'
-), 'the definer role owns no table');
+     WHERE r.rolname IN ('maktab_storage_definer', 'maktab_epoch_fence_definer')
+), 'the definer roles own no table and have no membership');
 -- Every function of 0601_drive.sql and 0604_storage.sql pins a search_path that ends in
 -- pg_temp, except the inlineable row-level scope predicate.
 SELECT t_assert((
@@ -625,5 +649,26 @@ SELECT t_assert((SELECT count(*) = 2 AND bool_and(generation = 2) FROM drive_acc
     'an epoch move fences every gateway grant of the workspace');
 SELECT t_assert(NOT has_table_privilege('maktab_drive_admin', 'drive_access_grants', 'UPDATE'),
     'the admin role itself cannot write gateway grants');
+SELECT t_assert(coalesce(current_setting('maktab.epoch_fence', true), '') = '',
+    'the fence clears its workspace setting');
+-- The fence role reaches no row outside the workspace it is fencing.
+SET LOCAL ROLE maktab_epoch_fence_definer;
+SELECT t_assert((SELECT count(*) FROM drive_access_grants) = 0,
+    'the fence role sees nothing without a fence in progress');
+RESET ROLE;
+
+-- 15. Lowering the organization ceiling moves the epoch in the same statement, so the
+--     gateway grants signed under the old ceiling are fenced; a ceiling change that leaves
+--     the epoch where it is is refused.
+SET LOCAL ROLE maktab_drive_admin;
+SELECT t_scope(tid(1), tid(20), 'me-ksa', tid(11));
+SELECT storage_test_expect(
+    $q$UPDATE workspaces SET ceiling_bits = 1 WHERE workspace_id = tid(20)$q$, 'MK409');
+UPDATE workspaces SET ceiling_bits = 1, acl_epoch = acl_epoch + 1 WHERE workspace_id = tid(20);
+-- Legal hold alone is not a ceiling change.
+UPDATE workspaces SET legal_hold = legal_hold WHERE workspace_id = tid(20);
+RESET ROLE;
+SELECT t_assert((SELECT count(*) = 2 AND bool_and(generation = 3) FROM drive_access_grants),
+    'a ceiling change fences every gateway grant of the workspace');
 
 ROLLBACK;

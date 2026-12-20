@@ -193,7 +193,10 @@ impl<'a> PgStorageTx<'a> {
         })
     }
 
-    /// Admin role: set the organization ceiling and the workspace legal hold.
+    /// Admin role: set the organization ceiling and the workspace legal hold. A ceiling
+    /// change moves `acl_epoch` in the same statement, so every cached decision and every
+    /// outstanding gateway grant issued under the old ceiling stops working
+    /// (`workspaces_ceiling_moves_epoch` refuses a ceiling change that does not).
     pub fn set_workspace_policy(
         &mut self,
         ceiling: Permissions,
@@ -203,7 +206,8 @@ impl<'a> PgStorageTx<'a> {
         let updated = self
             .tx
             .execute(
-                "UPDATE workspaces SET ceiling_bits = $3, legal_hold = $4 \
+                "UPDATE workspaces SET ceiling_bits = $3, legal_hold = $4, \
+                        acl_epoch = acl_epoch + CASE WHEN ceiling_bits = $3 THEN 0 ELSE 1 END \
                   WHERE tenant_id = $1 AND workspace_id = $2",
                 &[
                     &self.scope.tenant_id.0,
