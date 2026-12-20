@@ -4374,8 +4374,10 @@ mod tests {
                 nm.insert(&mut txn, format!("kind:{}", rec.entity.0), "section");
             }
         }
-        doc.transact()
-            .encode_state_as_update_v1(&StateVector::default())
+        let update = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        update
     }
 
     #[test]
