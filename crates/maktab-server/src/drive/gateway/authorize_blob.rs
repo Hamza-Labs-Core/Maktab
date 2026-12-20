@@ -484,7 +484,7 @@ impl BlobAuthorizer {
             for item in marked {
                 let claims = GcTicketClaims {
                     iss: String::from(self.region.auth_origin()),
-                    aud: String::from(self.region.gateway_audience()),
+                    aud: String::from(self.region.gc_ticket_audience()),
                     region: self.region,
                     tenant_id: item.scope.tenant_id,
                     workspace_id: item.scope.workspace_id,
@@ -557,7 +557,7 @@ impl BlobAuthorizer {
         };
         if claims.region != self.region
             || claims.iss != self.region.auth_origin()
-            || claims.aud != self.region.gateway_audience()
+            || claims.aud != self.region.gc_ticket_audience()
         {
             return ConfirmDeleteBlobResponse {
                 decision_id: request.decision_id.clone(),

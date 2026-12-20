@@ -765,6 +765,46 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         );
     }
 
+    // Verify setting `maktab.gc_scope_scan = 'on'` with empty tenant/workspace GUCs as EITHER
+    // `maktab_drive_app` or `maktab_drive_purge` cannot read any rows from the three tables
+    // (returns permission denied or 0 rows — cross-tenant scan policy is strictly `maktab_drive_gc`).
+    for (role_label, dsn, set_role_sql) in [
+        ("maktab_drive_app", &runtime_dsn, SET_DRIVE_APP_ROLE_SQL),
+        (
+            "maktab_drive_purge",
+            &purge_runtime_dsn,
+            SET_DRIVE_PURGE_ROLE_SQL,
+        ),
+    ] {
+        for table in [
+            "drive_published_objects",
+            "drive_blob_authorizations",
+            "drive_pending_finalizes",
+        ] {
+            let mut chk = Client::connect(dsn, NoTls).unwrap();
+            let mut tx = chk.transaction().unwrap();
+            tx.batch_execute(set_role_sql).unwrap();
+            tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+            tx.query_one(
+                "SELECT pg_catalog.set_config('maktab.tenant_id', '', true), \
+                        pg_catalog.set_config('maktab.workspace_id', '', true), \
+                        pg_catalog.set_config('maktab.gc_scope_scan', 'on', true)",
+                &[],
+            )
+            .unwrap();
+            match tx.query_one(&format!("SELECT count(*) FROM {table}"), &[]) {
+                Err(_) => {} // permission denied — expected for `maktab_drive_purge`
+                Ok(row) => {
+                    let count: i64 = row.get(0);
+                    assert_eq!(
+                        count, 0,
+                        "{role_label} with maktab.gc_scope_scan='on' must see 0 rows in {table}"
+                    );
+                }
+            }
+        }
+    }
+
     // Verify role-bound `maktab_drive_gc` protections on `drive_published_objects`:
     // 1. Row still exists with `pending_delete_at IS NOT NULL`.
     // 2. `maktab_drive_app` cannot INSERT a row with non-NULL `pending_delete_at` (BEFORE INSERT trigger).
@@ -1040,11 +1080,15 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                     region: HomeRegion::Eu,
                 },
             ],
-            "candidate scopes must exclude live-only `scope_a` and order by min(created_at) ASC"
+            "candidate scopes must exclude live-only `scope_a` and order by oldest effective timestamp ASC"
         );
 
-        // Clean up both synthetic orphan rows via full sweep + confirm.
-        let clean_sweep = authorizer
+        // Non-starvation on PostgreSQL 16: sweep ONLY `ws_older_orphan` (`limit: 1`) and do NOT
+        // confirm it (simulating persistent confirm failures). Backdate its `pending_delete_at`
+        // to `-1h` (past 905s grace so it is re-eligible, yet newer than `ws_newer_orphan`'s `-2h`
+        // `created_at`). `GREATEST(created_at, COALESCE(pending_delete_at, '-infinity'))` must
+        // rotate stuck `ws_older_orphan` behind `ws_newer_orphan` so `ws_newer_orphan` gets a ticket!
+        let stuck_sweep = authorizer
             .handle_gc_sweep(
                 &head(INTERNAL_GC_SWEEP_PATH),
                 &GcSweepRequest {
@@ -1052,22 +1096,111 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                     region: BlobRegion::Eu,
                     tenant_id: None,
                     workspace_id: None,
+                    limit: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(stuck_sweep.tickets.len(), 1);
+        let (_, stuck_claims) = verify_gc_ticket(
+            &stuck_sweep.tickets[0].ticket_token,
+            keys.read().unwrap().verify_keys(),
+        )
+        .unwrap();
+        assert_eq!(stuck_claims.storage_key, older_key);
+        assert_eq!(stuck_claims.aud, BlobRegion::Eu.gc_ticket_audience());
+        {
+            let mut super_conn = Client::connect(&db_url, NoTls).unwrap();
+            let mut tx_age = super_conn.transaction().unwrap();
+            tx_age
+                .batch_execute("SET LOCAL session_replication_role = 'replica'")
+                .unwrap();
+            tx_age
+                .execute(
+                    "UPDATE public.drive_published_objects \
+                        SET pending_delete_at = pg_catalog.now() - interval '1 hour' \
+                      WHERE storage_key = $1",
+                    &[&older_key],
+                )
+                .unwrap();
+            tx_age.commit().unwrap();
+        }
+        let rotated_scopes = pg_store
+            .list_gc_candidate_scopes(cutoff, clock.now(), 100)
+            .unwrap();
+        assert_eq!(
+            rotated_scopes,
+            vec![
+                RlsScope {
+                    tenant_id: tenant_b,
+                    workspace_id: ws_newer_orphan,
+                    region: HomeRegion::Eu,
+                },
+                RlsScope {
+                    tenant_id: tenant_b,
+                    workspace_id: ws_older_orphan,
+                    region: HomeRegion::Eu,
+                },
+            ],
+            "stuck ws_older_orphan must rotate behind untouched ws_newer_orphan"
+        );
+        // With `limit: 1`, untouched `ws_newer_orphan` gets its ticket first!
+        let fair_sweep = authorizer
+            .handle_gc_sweep(
+                &head(INTERNAL_GC_SWEEP_PATH),
+                &GcSweepRequest {
+                    decision_id: Uuid::from_u128(1914).to_string(),
+                    region: BlobRegion::Eu,
+                    tenant_id: None,
+                    workspace_id: None,
+                    limit: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(fair_sweep.tickets.len(), 1);
+        let (_, fair_claims) = verify_gc_ticket(
+            &fair_sweep.tickets[0].ticket_token,
+            keys.read().unwrap().verify_keys(),
+        )
+        .unwrap();
+        assert_eq!(fair_claims.storage_key, newer_key);
+        assert!(
+            authorizer
+                .handle_confirm_delete(
+                    &head(INTERNAL_GC_CONFIRM_PATH),
+                    &ConfirmDeleteBlobRequest {
+                        decision_id: Uuid::from_u128(1915).to_string(),
+                        region: BlobRegion::Eu,
+                        ticket_token: fair_sweep.tickets[0].ticket_token.clone(),
+                    },
+                )
+                .confirmed
+        );
+        // Clean up `ws_older_orphan` via sweep + confirm so later tests start clean.
+        let cleanup_sweep = authorizer
+            .handle_gc_sweep(
+                &head(INTERNAL_GC_SWEEP_PATH),
+                &GcSweepRequest {
+                    decision_id: Uuid::from_u128(1916).to_string(),
+                    region: BlobRegion::Eu,
+                    tenant_id: None,
+                    workspace_id: None,
                     limit: 64,
                 },
             )
             .unwrap();
-        assert_eq!(clean_sweep.tickets.len(), 2);
-        for (idx, t) in clean_sweep.tickets.into_iter().enumerate() {
-            let res = authorizer.handle_confirm_delete(
-                &head(INTERNAL_GC_CONFIRM_PATH),
-                &ConfirmDeleteBlobRequest {
-                    decision_id: Uuid::from_u128(1914 + idx as u128).to_string(),
-                    region: BlobRegion::Eu,
-                    ticket_token: t.ticket_token,
-                },
-            );
-            assert!(res.confirmed);
-        }
+        assert_eq!(cleanup_sweep.tickets.len(), 1);
+        assert!(
+            authorizer
+                .handle_confirm_delete(
+                    &head(INTERNAL_GC_CONFIRM_PATH),
+                    &ConfirmDeleteBlobRequest {
+                        decision_id: Uuid::from_u128(1917).to_string(),
+                        region: BlobRegion::Eu,
+                        ticket_token: cleanup_sweep.tickets[0].ticket_token.clone(),
+                    },
+                )
+                .confirmed
+        );
     }
 
     // 2b. Two-session PostgreSQL concurrency tests for sweep vs concurrent finalize of same content.

@@ -24,6 +24,7 @@ import {
   R2_STAGED_PARTS_PER_MULTIPART,
   computePartsManifestSha256,
   expectedBlobUrl,
+  expectedGcTicketAudience,
   expectedHttpMethod,
   formatContentRange,
   isBlobRegion,
@@ -1201,7 +1202,7 @@ export async function executeTicketedGcDelete(
   const verified = await verifyGcTicketToken(ticket.ticket_token, {
     expectedRegion: region,
     expectedIssuer: expected.authOrigin,
-    expectedAudience: `https://${expected.host}`,
+    expectedAudience: expectedGcTicketAudience(region),
     nowSecs,
     minRemainingSecs: GC_DELETE_MIN_REMAINING_SECS,
     verifyKeys,

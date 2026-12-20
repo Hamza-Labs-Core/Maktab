@@ -1701,6 +1701,8 @@ fn begin_gc_tx<'a>(
         .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
     tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[])
         .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    tx.batch_execute("SET LOCAL statement_timeout = '5s'")
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
     if let Some(s) = scope {
         set_rls_scope(&mut tx, s)?;
     }

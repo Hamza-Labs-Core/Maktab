@@ -1459,9 +1459,15 @@ impl DriveStore for InMemoryDriveStore {
                     && rec.pending_delete_at.is_none_or(|ts| ts.secs() < cutoff)
                     && !live_macs.contains(mac)
             })
-            .map(|(k, rec)| (*k, rec.created_at.secs()))
+            .map(|(k, rec)| {
+                let eff_ts = rec
+                    .created_at
+                    .secs()
+                    .max(rec.pending_delete_at.map_or(0, |ts| ts.secs()));
+                (*k, eff_ts)
+            })
             .collect();
-        candidates.sort_by_key(|(_, ts)| *ts);
+        candidates.sort_by_key(|((_, _, mac), ts)| (*ts, *mac.as_bytes()));
         candidates.truncate(cap);
         let mut marked = Vec::with_capacity(candidates.len());
         for (key, _) in candidates {
@@ -1503,21 +1509,27 @@ impl DriveStore for InMemoryDriveStore {
                 ));
             }
         }
-        // Apply identical NOT EXISTS checks as the sweep and order by `min(created_at) ASC`.
-        let mut min_created_by_scope: HashMap<(TenantId, WorkspaceId), u64> = HashMap::new();
+        // Apply identical NOT EXISTS checks as the sweep and order by
+        // `min(GREATEST(created_at, COALESCE(pending_delete_at, -infinity))) ASC` so a stuck
+        // scope whose confirms fail rotates behind newer untouched scopes instead of starving them.
+        let mut min_eff_ts_by_scope: HashMap<(TenantId, WorkspaceId), u64> = HashMap::new();
         for ((t, w, mac), rec) in &state.published_objects {
             if rec.created_at.secs() < cutoff
                 && rec.pending_delete_at.is_none_or(|ts| ts.secs() < cutoff)
                 && !live_keys.contains(&(*t, *w, *mac))
             {
-                min_created_by_scope
+                let eff_ts = rec
+                    .created_at
+                    .secs()
+                    .max(rec.pending_delete_at.map_or(0, |ts| ts.secs()));
+                min_eff_ts_by_scope
                     .entry((*t, *w))
-                    .and_modify(|cur| *cur = (*cur).min(rec.created_at.secs()))
-                    .or_insert(rec.created_at.secs());
+                    .and_modify(|cur| *cur = (*cur).min(eff_ts))
+                    .or_insert(eff_ts);
             }
         }
         let mut ordered: Vec<((TenantId, WorkspaceId), u64)> =
-            min_created_by_scope.into_iter().collect();
+            min_eff_ts_by_scope.into_iter().collect();
         ordered.sort_by_key(|((t, w), ts)| (*ts, t.0, w.0));
         ordered.truncate(cap);
         Ok(ordered

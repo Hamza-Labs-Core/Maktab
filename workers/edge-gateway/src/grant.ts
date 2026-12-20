@@ -269,6 +269,11 @@ export function expectedBlobUrl(region: BlobRegion, method: BlobMethod): string 
   return `https://${host}${path}`;
 }
 
+export function expectedGcTicketAudience(region: BlobRegion): string {
+  const host = region === "eu" ? "blobs.eu.maktab.hamzalabs.dev" : "blobs.us.maktab.hamzalabs.dev";
+  return `https://${host}/gc`;
+}
+
 export function base64UrlEncode(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i++) {

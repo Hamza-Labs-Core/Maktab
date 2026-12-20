@@ -229,6 +229,8 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
       [...allowedGcTicketClaimKeys].sort(),
     );
     assert.ok(golden.gc_ticket_claims.exp > golden.gc_ticket_claims.iat);
+    assert.ok(golden.gc_ticket_claims.aud.endsWith("/gc"));
+    assert.notEqual(golden.gc_ticket_claims.aud, golden.grant_claims.aud);
 
     const allowedConfirmDeleteReqKeys = new Set(["decision_id", "region", "ticket_token"]);
     for (const req of golden.confirm_delete_requests) {

@@ -515,7 +515,7 @@ mod tests {
         let ws = WorkspaceId(uuid::Uuid::from_u128(2));
         let gc_claims = GcTicketClaims {
             iss: String::from(BlobRegion::Eu.auth_origin()),
-            aud: String::from(BlobRegion::Eu.gateway_audience()),
+            aud: String::from(BlobRegion::Eu.gc_ticket_audience()),
             region: BlobRegion::Eu,
             tenant_id: TenantId(uuid::Uuid::from_u128(1)),
             workspace_id: ws,

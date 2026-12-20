@@ -283,7 +283,9 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL
         .contains("GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid) TO maktab_drive_gc"));
     assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_published_objects_preauth_sel"));
-    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("ORDER BY min(o.created_at) ASC"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("pg_catalog.pg_auth_members"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL
+        .contains("GREATEST(o.created_at, COALESCE(o.pending_delete_at"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("TO maktab_drive_purge"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("interval '307 seconds'"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("BEFORE INSERT OR UPDATE"));
@@ -965,6 +967,8 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
     assert_eq!(ticket_claims.tenant_id, h.scope.tenant_id);
     assert_eq!(ticket_claims.workspace_id, h.scope.workspace_id);
     assert_eq!(ticket_claims.region, BlobRegion::Us);
+    assert_eq!(ticket_claims.aud, BlobRegion::Us.gc_ticket_audience());
+    assert_ne!(ticket_claims.aud, BlobRegion::Us.gateway_audience());
     assert_eq!(
         ticket_claims.exp,
         ticket_claims.iat.plus(GC_TICKET_TTL_SECS)
@@ -1007,6 +1011,28 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
     assert!(!forged_confirm.confirmed);
     assert_eq!(forged_confirm.reason, BlobDenyReason::InvalidGrant);
     assert_eq!(forged_confirm.http_status(), 403);
+
+    // Server-signed GC ticket carrying the user blob-grant audience (without `/gc`) is rejected.
+    let mut wrong_aud_claims = ticket_claims.clone();
+    wrong_aud_claims.aud = String::from(BlobRegion::Us.gateway_audience());
+    let wrong_aud_token = h
+        .keys
+        .read()
+        .unwrap()
+        .active()
+        .sign_gc_ticket(&wrong_aud_claims)
+        .unwrap();
+    let wrong_aud_confirm = h.authorizer.handle_confirm_delete(
+        &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
+        &ConfirmDeleteBlobRequest {
+            decision_id: Uuid::from_u128(2710).to_string(),
+            region: BlobRegion::Us,
+            ticket_token: wrong_aud_token,
+        },
+    );
+    assert!(!wrong_aud_confirm.confirmed);
+    assert_eq!(wrong_aud_confirm.reason, BlobDenyReason::WrongRegion);
+    assert_eq!(wrong_aud_confirm.http_status(), 403);
 
     // Mismatched `pending_delete_at` or unmarked live key cannot be confirmed deleted.
     assert!(!h
@@ -1475,4 +1501,93 @@ fn gc_sweep_orders_scopes_by_oldest_orphan_and_returns_partial_batch_on_budget()
     assert_eq!(claims_2.workspace_id, scope_newer.workspace_id);
     // Sanity check `GcTicketClaims` fields are fully bound.
     let _: GcTicketClaims = claims_2;
+
+    // Non-starvation test: suppose `scope_older`'s confirm keeps failing (we confirm `scope_newer`,
+    // leave `scope_older` unconfirmed, and stage a fresh orphan in `scope_newer` BEFORE `scope_older`
+    // is retried). After `scope_older` is swept again and its confirm fails, once grace elapses so
+    // BOTH scopes are eligible, `GREATEST(created_at, COALESCE(pending_delete_at, -infinity))`
+    // rotates stuck `scope_older` BEHIND untouched `scope_newer` so `limit = 1` gives `scope_newer`
+    // a ticket instead of starving it!
+    assert!(
+        h.authorizer
+            .handle_confirm_delete(
+                &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
+                &ConfirmDeleteBlobRequest {
+                    decision_id: Uuid::from_u128(0x9003).to_string(),
+                    region: BlobRegion::Eu,
+                    ticket_token: remainder.tickets[0].ticket_token.clone(),
+                },
+            )
+            .confirmed
+    );
+    // Stage a new untouched orphan in `scope_newer` at `t_new`.
+    h.clock.advance(60);
+    let key_newer_2 = stage_orphan(
+        scope_newer,
+        doc_newer,
+        actor_newer,
+        "owner:newer",
+        "up-newer-2",
+        b"newer-orphan-bytes-2",
+        0x8500,
+    );
+    // Advance past grace for `scope_older`'s previous mark (`t_prev + 905s`) while `key_newer_2`
+    // is still inside its own grace window, then sweep `scope_older` again (confirm STILL fails!).
+    h.clock.advance(ORPHAN_SWEEP_MIN_GRACE_SECS - 30);
+    let stuck_retry = h
+        .authorizer
+        .handle_gc_sweep(
+            &h.auth_head(INTERNAL_GC_SWEEP_PATH),
+            &GcSweepRequest {
+                decision_id: Uuid::from_u128(0x9004).to_string(),
+                region: BlobRegion::Eu,
+                tenant_id: None,
+                workspace_id: None,
+                limit: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(stuck_retry.tickets.len(), 1);
+    let (_, stuck_claims) = verify_gc_ticket(
+        &stuck_retry.tickets[0].ticket_token,
+        h.keys.read().unwrap().verify_keys(),
+    )
+    .unwrap();
+    assert_eq!(stuck_claims.storage_key, key_older);
+    // Do NOT confirm `stuck_retry`! Now advance past grace so BOTH `scope_older` (older
+    // `created_at`, newer `pending_delete_at`) and `scope_newer` (newer `created_at`, NULL
+    // `pending_delete_at`) are eligible again.
+    h.clock.advance(ORPHAN_SWEEP_MIN_GRACE_SECS + 60);
+    let older_than_2 = UnixTime(h.clock.now().secs() - ORPHAN_SWEEP_MIN_GRACE_SECS);
+    let rotated = h
+        .store
+        .list_gc_candidate_scopes(older_than_2, h.clock.now(), 100)
+        .unwrap();
+    assert_eq!(
+        rotated,
+        vec![scope_newer, scope_older],
+        "stuck scope_older must rotate behind untouched scope_newer"
+    );
+    // Even with `limit: 1`, untouched `scope_newer` gets its ticket first!
+    let fair_sweep = h
+        .authorizer
+        .handle_gc_sweep(
+            &h.auth_head(INTERNAL_GC_SWEEP_PATH),
+            &GcSweepRequest {
+                decision_id: Uuid::from_u128(0x9005).to_string(),
+                region: BlobRegion::Eu,
+                tenant_id: None,
+                workspace_id: None,
+                limit: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(fair_sweep.tickets.len(), 1);
+    let (_, fair_claims) = verify_gc_ticket(
+        &fair_sweep.tickets[0].ticket_token,
+        h.keys.read().unwrap().verify_keys(),
+    )
+    .unwrap();
+    assert_eq!(fair_claims.storage_key, key_newer_2);
+    assert_eq!(fair_claims.workspace_id, scope_newer.workspace_id);
 }

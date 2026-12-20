@@ -141,6 +141,15 @@ impl BlobRegion {
         }
     }
 
+    /// Distinct audience for server-signed ES256 orphan GC deletion tickets (`<gateway>/gc`),
+    /// separating GC ticket tokens from user-facing blob grants at the `aud` layer in addition to `typ`.
+    pub const fn gc_ticket_audience(self) -> &'static str {
+        match self {
+            Self::Eu => "https://blobs.eu.maktab.hamzalabs.dev/gc",
+            Self::Us => "https://blobs.us.maktab.hamzalabs.dev/gc",
+        }
+    }
+
     pub const fn auth_origin(self) -> &'static str {
         match self {
             Self::Eu => "https://eu.maktab.hamzalabs.dev",

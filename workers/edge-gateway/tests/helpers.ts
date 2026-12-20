@@ -25,6 +25,7 @@ import {
   computeJwkThumbprint,
   computePartsManifestSha256,
   expectedBlobUrl,
+  expectedGcTicketAudience,
   expectedHttpMethod,
   pendingFinalizeTtlSecs,
   sha256Base64Url,
@@ -569,10 +570,7 @@ export class FakePrimaryAuthorizer {
 
     const gcAuthOrigin =
       this.region === "eu" ? "https://eu.maktab.hamzalabs.dev" : "https://us.maktab.hamzalabs.dev";
-    const gcBlobAud =
-      this.region === "eu"
-        ? "https://blobs.eu.maktab.hamzalabs.dev"
-        : "https://blobs.us.maktab.hamzalabs.dev";
+    const gcBlobAud = expectedGcTicketAudience(this.region);
 
     if (input.endsWith(INTERNAL_GC_SWEEP_PATH)) {
       if (this.sweepDelayMs > 0) {

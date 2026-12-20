@@ -122,7 +122,7 @@
   ],
   "gc_ticket_claims": {
     "iss": "https://eu.maktab.hamzalabs.dev",
-    "aud": "https://blobs.eu.maktab.hamzalabs.dev",
+    "aud": "https://blobs.eu.maktab.hamzalabs.dev/gc",
     "region": "eu",
     "tenant_id": "00000000-0000-0000-0000-000000001001",
     "workspace_id": "00000000-0000-0000-0000-000000002001",

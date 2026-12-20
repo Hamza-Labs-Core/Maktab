@@ -30,6 +30,7 @@ import {
   R2_MIN_MULTIPART_PART_BYTES,
   R2_STAGED_PARTS_PER_MULTIPART,
   computePartsManifestSha256,
+  expectedGcTicketAudience,
   pendingFinalizeTtlSecs,
   sha256Hex,
   type StagedPartRef,
@@ -808,7 +809,7 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     const rogueKey = await generateTestEs256Key("rogue-gc-k1");
     const forgedTicketToken = await signGcTicket(rogueKey, {
       iss: ctx.env.AUTH_ORIGIN,
-      aud: `https://${ctx.env.BLOB_HOST}`,
+      aud: expectedGcTicketAudience("eu"),
       region: "eu",
       tenant_id: gcTenantId,
       workspace_id: gcWorkspaceId,
@@ -819,7 +820,7 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     });
     const nearExpiryTicketToken = await signGcTicket(ctx.issuerKey, {
       iss: ctx.env.AUTH_ORIGIN,
-      aud: `https://${ctx.env.BLOB_HOST}`,
+      aud: expectedGcTicketAudience("eu"),
       region: "eu",
       tenant_id: gcTenantId,
       workspace_id: gcWorkspaceId,
@@ -907,7 +908,7 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     });
     const staleTicketToken = await signGcTicket(ctx.issuerKey, {
       iss: ctx.env.AUTH_ORIGIN,
-      aud: `https://${ctx.env.BLOB_HOST}`,
+      aud: expectedGcTicketAudience("eu"),
       region: "eu",
       tenant_id: gcTenantId,
       workspace_id: gcWorkspaceId,
@@ -922,6 +923,28 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     );
     assert.equal(conflictOutcome, "conflict");
     assert.ok(!ctx.authorizer.confirmedDeleteKeys.includes(conflictKey));
+
+    // Ticket signed with user blob-grant audience (`https://blobs.eu...` without `/gc`) MUST be
+    // rejected before touching R2 (distinct `aud` separation).
+    const wrongAudToken = await signGcTicket(ctx.issuerKey, {
+      iss: ctx.env.AUTH_ORIGIN,
+      aud: `https://${ctx.env.BLOB_HOST}`,
+      region: "eu",
+      tenant_id: gcTenantId,
+      workspace_id: gcWorkspaceId,
+      storage_key: nearExpiryKey,
+      pending_delete_at: stampedAt,
+      iat: stampedAt,
+      exp: stampedAt + GC_TICKET_TTL_SECS,
+    });
+    const callsBeforeWrongAud = ctx.bucket.calls.length;
+    const wrongAudOutcome = await executeTicketedGcDelete(
+      { ticket_token: wrongAudToken },
+      ctx.env,
+    );
+    assert.equal(wrongAudOutcome, "rejected_ticket");
+    assert.equal(ctx.bucket.calls.length, callsBeforeWrongAud);
+    assert.ok(ctx.bucket.objects.has(nearExpiryKey));
 
     // Near-expiry ticket with exp - now < GC_DELETE_MIN_REMAINING_SECS is rejected directly by
     // `executeTicketedGcDelete` with ZERO R2 delete calls.

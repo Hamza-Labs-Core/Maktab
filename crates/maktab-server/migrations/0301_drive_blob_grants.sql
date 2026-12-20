@@ -57,6 +57,22 @@ BEGIN
            OR v_createrole OR v_createdb OR v_replication THEN
             RAISE EXCEPTION 'service role % must be NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION', r;
         END IF;
+
+        IF EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_auth_members m
+             WHERE m.member = v_oid
+        ) THEN
+            RAISE EXCEPTION 'service role % must not belong to other roles', r;
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_auth_members m
+             WHERE m.roleid = v_oid
+        ) THEN
+            RAISE EXCEPTION 'service role % must not have any members', r;
+        END IF;
     END LOOP;
 END
 $$;
@@ -612,7 +628,9 @@ BEGIN
                   AND p.expires_at >= pg_catalog.now()
            )
          GROUP BY o.tenant_id, o.workspace_id
-         ORDER BY min(o.created_at) ASC, o.tenant_id ASC, o.workspace_id ASC
+         ORDER BY min(GREATEST(o.created_at, COALESCE(o.pending_delete_at, '-infinity'::timestamptz))) ASC,
+                  o.tenant_id ASC,
+                  o.workspace_id ASC
          LIMIT v_limit;
         PERFORM pg_catalog.set_config('maktab.gc_scope_scan', '', true);
     EXCEPTION WHEN OTHERS THEN
@@ -667,7 +685,8 @@ BEGIN
                     AND p.storage_mac = o.storage_mac
                     AND p.expires_at >= pg_catalog.now()
              )
-           ORDER BY o.created_at ASC
+           ORDER BY GREATEST(o.created_at, COALESCE(o.pending_delete_at, '-infinity'::timestamptz)) ASC,
+                    o.storage_mac ASC
            LIMIT v_limit
            FOR UPDATE OF o SKIP LOCKED
       ) c;
