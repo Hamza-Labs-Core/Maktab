@@ -330,7 +330,9 @@ mod wired {
             let Some(area) = editor.area.get() else {
                 return;
             };
-            let css = area.style();
+            // The element's own style object, not the view builder's `style`.
+            let element: &web_sys::HtmlElement = &area;
+            let css = web_sys::HtmlElement::style(element);
             for name in semantics::OVERLAY_PROPERTIES {
                 let _ = css.remove_property(name);
             }

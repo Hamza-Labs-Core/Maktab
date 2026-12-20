@@ -330,6 +330,8 @@ impl RichDocument {
                         self.draft = Some(edit.text);
                     }
                     return Step {
+                        // The paragraph is looked up again now that nothing composes.
+                        intents: self.locate(),
                         render: true,
                         notice: Some(Notice::Conflict),
                         ..Step::default()
