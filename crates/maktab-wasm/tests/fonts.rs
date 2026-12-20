@@ -501,6 +501,7 @@ fn worker_sources_respect_the_platform_guardrails() {
             wathaeq_crates += 1;
             for needle in [
                 "git = \"https://github.com/Hamza-Labs-Core/Wathaeq\"",
+                "tag = \"v",
                 "default-features = false",
                 "optional = true",
             ] {
@@ -556,7 +557,10 @@ fn worker_sources_respect_the_platform_guardrails() {
         "https://",
     ];
     for needle in always_forbidden {
-        assert!(!rest.contains(needle), "worker Cargo.toml contains {needle}");
+        assert!(
+            !rest.contains(needle),
+            "worker Cargo.toml contains {needle}"
+        );
     }
     assert!(
         !rest.contains("wathaeq-core"),

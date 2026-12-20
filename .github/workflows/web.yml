@@ -137,3 +137,16 @@ jobs:
         env:
           # Absolute: a test binary runs from its crate directory.
           MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts
+
+  # The Wathaeq PDF engine behind the worker session, natively. The workspace jobs
+  # build without the engine feature, so it is linted and tested here.
+  wathaeq-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - run: cargo clippy -p maktab-wasm --features wathaeq --all-targets -- -D warnings
+      - name: Test the worker crate with the Wathaeq engine
+        run: cargo test -p maktab-wasm --features wathaeq
