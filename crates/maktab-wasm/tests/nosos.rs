@@ -1034,9 +1034,25 @@ fn a_new_document_is_a_docx_from_its_first_keystroke() {
 }
 
 /// Caret stops of the mixed line: byte offset and x, in document pixels.
-const GOLDEN_CARETS: &[(u32, i32)] = &[];
+const GOLDEN_CARETS: &[(u32, i32)] = &[
+    (0, 744),
+    (4, 737),
+    (8, 726),
+    (14, 719),
+    (18, 712),
+    (19, 682),
+    (20, 691),
+    (21, 700),
+    (22, 682),
+    (23, 656),
+    (25, 663),
+    (27, 670),
+    (28, 656),
+    (29, 652),
+    (33, 644),
+];
 /// Dark pixels of the mixed line at pixel ratio 1 and 2.
-const GOLDEN_INK: (usize, usize) = (0, 0);
+const GOLDEN_INK: (usize, usize) = (128, 727);
 
 /// Dark pixels inside `bounds` scaled by `scale`, and the first row that has one.
 fn ink(
