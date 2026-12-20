@@ -296,8 +296,6 @@ INSERT INTO item_identities (tenant_id, workspace_id, item_id, encryption_mode)
 SELECT tenant_id, workspace_id, item_id, encryption_mode FROM drive_items;
 
 ALTER TABLE drive_items ALTER COLUMN encryption_mode SET NOT NULL;
--- 0601 defaulted `vault` to false, so an insert that names no mode is still a Standard item.
-ALTER TABLE drive_items ALTER COLUMN encryption_mode SET DEFAULT 'standard';
 ALTER TABLE drive_items DROP COLUMN vault;
 
 ALTER TABLE drive_items

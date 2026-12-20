@@ -130,8 +130,8 @@ fn seed_drive_item(
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-         VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4)",
+        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+         VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4, 'standard')",
         &[&tenant_id.0, &workspace_id.0, &root_id, &owner_id.0],
     )
     .unwrap();
@@ -142,8 +142,8 @@ fn seed_drive_item(
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-         VALUES ($1, $2, $3, $4, 'file', 'contract.mks1', $5)",
+        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+         VALUES ($1, $2, $3, $4, 'file', 'contract.mks1', $5, 'standard')",
         &[&tenant_id.0, &workspace_id.0, &doc_id.0, &root_id, &owner_id.0],
     )
     .unwrap();
