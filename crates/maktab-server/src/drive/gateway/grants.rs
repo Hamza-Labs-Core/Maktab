@@ -293,6 +293,19 @@ impl BlobGrantIssuer {
             return self.deny(request, reason);
         }
 
+        // The gateway's upload path is for Vault ciphertext only. A Standard original goes
+        // through quarantine; nothing uploaded here may become the item's served bytes.
+        if matches!(
+            request.method,
+            BlobMethod::PutPart | BlobMethod::FinalizeUpload
+        ) && !self
+            .store
+            .accepts_direct_upload(&caller.scope, request.doc_id)
+            .map_err(|reason| self.emit_deny(request, reason))?
+        {
+            return self.deny(request, BlobDenyReason::AccessDenied);
+        }
+
         // Validate bounds and staged upload metadata.
         let (object_version, expected_sha256, max_bytes, staged_part_index) = match request.method {
             BlobMethod::Get | BlobMethod::Head => {

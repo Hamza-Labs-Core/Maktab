@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod acl;
+pub mod audit;
 pub mod auth;
 pub mod collab;
 pub mod drive;
@@ -17,6 +18,7 @@ pub mod objects;
 mod region;
 pub mod sharing;
 pub mod sign;
+pub mod upload;
 pub mod web;
 pub use region::{HomeRegion, RegionConfig};
 

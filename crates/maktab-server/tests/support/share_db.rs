@@ -8,6 +8,8 @@
 
 #[path = "drive_keys.rs"]
 pub mod drive_keys;
+#[path = "intake.rs"]
+pub mod intake;
 
 use drive_keys::TestWorkspaceKeys;
 use maktab_crypto::blob::WorkspaceBlobKeys;
@@ -55,6 +57,7 @@ pub const APP_LOGIN: &str = "maktab_test_s0602_app_login";
 pub const ADMIN_LOGIN: &str = "maktab_test_s0602_admin_login";
 pub const LOCATOR_LOGIN: &str = "maktab_test_s0602_locator_login";
 pub const PURGE_LOGIN: &str = "maktab_test_s0602_purge_login";
+pub const SIGNER_LOGIN: &str = "maktab_test_s0405_signer_login";
 
 /// Cheap Argon2id profile so tests stay fast. Production uses `PasscodeProfile::INITIAL`.
 pub const TEST_PROFILE: PasscodeProfile = PasscodeProfile {
@@ -126,20 +129,21 @@ fn ensure_cluster_roles(base_url: &str) {
             "maktab_drive_purge",
             "maktab_drive_admin",
             "maktab_drive_locator",
+            "maktab_audit_signer",
         ] {
             sql.push_str(&format!(
                 "BEGIN CREATE ROLE {service} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
                  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; "
             ));
         }
-        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN, PURGE_LOGIN] {
+        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN, PURGE_LOGIN, SIGNER_LOGIN] {
             sql.push_str(&format!(
                 "BEGIN CREATE ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; "
             ));
         }
         sql.push_str("END $$; ");
-        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN, PURGE_LOGIN] {
+        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN, PURGE_LOGIN, SIGNER_LOGIN] {
             sql.push_str(&format!(
                 "ALTER ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{credential}'; "
             ));
@@ -148,7 +152,8 @@ fn ensure_cluster_roles(base_url: &str) {
             "GRANT maktab_drive_app TO {APP_LOGIN} WITH INHERIT FALSE, SET TRUE; \
              GRANT maktab_drive_admin TO {ADMIN_LOGIN} WITH INHERIT FALSE, SET TRUE; \
              GRANT maktab_drive_locator TO {LOCATOR_LOGIN} WITH INHERIT FALSE, SET TRUE; \
-             GRANT maktab_drive_purge TO {PURGE_LOGIN} WITH INHERIT FALSE, SET TRUE;"
+             GRANT maktab_drive_purge TO {PURGE_LOGIN} WITH INHERIT FALSE, SET TRUE; \
+             GRANT maktab_audit_signer TO {SIGNER_LOGIN} WITH INHERIT FALSE, SET TRUE;"
         ));
         admin
             .batch_execute(&sql)
@@ -165,6 +170,7 @@ pub struct TestDb {
     admin_role_url: String,
     locator_url: String,
     purge_url: String,
+    signer_url: String,
 }
 
 impl TestDb {
@@ -190,7 +196,7 @@ impl TestDb {
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} \
-                 TO {APP_LOGIN}, {ADMIN_LOGIN}, {LOCATOR_LOGIN}, {PURGE_LOGIN};"
+                 TO {APP_LOGIN}, {ADMIN_LOGIN}, {LOCATOR_LOGIN}, {PURGE_LOGIN}, {SIGNER_LOGIN};"
             ))
             .expect("grant connect to login roles");
         let credential = test_role_credential();
@@ -199,6 +205,7 @@ impl TestDb {
             admin_role_url: role_url(&base_url, ADMIN_LOGIN, credential, &db_name),
             locator_url: role_url(&base_url, LOCATOR_LOGIN, credential, &db_name),
             purge_url: role_url(&base_url, PURGE_LOGIN, credential, &db_name),
+            signer_url: role_url(&base_url, SIGNER_LOGIN, credential, &db_name),
             admin_url: base_url,
             db_name,
             db_url,
@@ -239,6 +246,11 @@ impl TestDb {
         let verified =
             verify_runtime_login_role(&mut client, DriveDbRole::Purge).expect("verify purge login");
         (client, verified)
+    }
+
+    /// A login of the audit signer role only.
+    pub fn connect_signer_raw(&self) -> Client {
+        Client::connect(&self.signer_url, NoTls).expect("connect as audit signer login")
     }
 
     pub fn connect_locator_raw(&self) -> Client {
@@ -725,6 +737,21 @@ impl World {
         let lease = self.lease(item, vault);
         let part =
             |purpose: BlobPurpose, tag: &[u8]| self.stage(&lease, purpose, [body, tag].concat());
+        let original = part(BlobPurpose::Original, b"");
+        if !vault {
+            // A Standard original leaves quarantine before Drive may commit it.
+            let mut guard = self.app.lock().unwrap_or_else(|e| e.into_inner());
+            let (client, verified) = &mut *guard;
+            intake::clear_staged(
+                &self.uploader().blobs,
+                client,
+                verified,
+                self.sc,
+                &lease,
+                body,
+                &original,
+            );
+        }
         let version_id = VersionId(self.fresh());
         let parts = VersionParts {
             op_id: lease.op_id,
@@ -739,7 +766,7 @@ impl World {
             },
             restored_from: None,
             frontier: vec![1],
-            original: part(BlobPurpose::Original, b""),
+            original,
             snapshot: part(BlobPurpose::Snapshot, b" snapshot"),
             manifest: part(BlobPurpose::Manifest, b" manifest"),
             projection: part(BlobPurpose::Projection, b" projection"),

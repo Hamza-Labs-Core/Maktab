@@ -14,11 +14,17 @@
 //! uses the sharing model of `0602_acl.sql`;
 //! [`storage::pg`] is the PostgreSQL path and the in-memory stores model it in unit tests.
 //!
+//! S04-05 adds upload quarantine ([`upload`]), the validation supervisor and sandbox
+//! budgets ([`worker`]), regional rate limits ([`middleware`]) and the hash-chained audit
+//! log with signed checkpoints ([`audit`]). Their in-memory stores model
+//! `migrations/0606_quarantine_audit.sql`, which runs on the Drive tables.
+//!
 //! Diagnostics use static event names (`auth.start`, `oidc.keys`, `auth.callback`,
 //! `session.end`, `archive.renew`, the S04-02 `native.*` events and the S06-02 `acl.resolve`,
 //! `invite.accept`, `link.redeem` and `gateway.check` events) with allowlisted outcome,
 //! reason and decision codes only.
 
+pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod clock;
@@ -26,8 +32,11 @@ pub mod collab;
 pub mod db;
 pub mod drive;
 pub mod http;
+pub mod middleware;
 pub mod sign;
 pub mod storage;
+pub mod upload;
+pub mod worker;
 
 /// Regional identity schema applied by the deployment migration runner.
 pub const IDENTITY_MIGRATION_SQL: &str = include_str!("../migrations/0401_identity.sql");
@@ -67,6 +76,10 @@ pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sig
 /// sharing model it uses and does not repeat.
 pub const STORAGE_MIGRATION_SQL: &str = include_str!("../migrations/0605_storage.sql");
 
+/// Regional upload quarantine, parse job, outbox and audit chain schema (S04-05).
+pub const QUARANTINE_AUDIT_MIGRATION_SQL: &str =
+    include_str!("../migrations/0606_quarantine_audit.sql");
+
 /// One regional PostgreSQL schema migration in explicit application order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Migration {
@@ -80,7 +93,7 @@ pub struct Migration {
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
 /// `0501_collab_genesis` -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
 /// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
-/// `0605_storage`.
+/// `0605_storage` -> `0606_quarantine_audit`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`. `0501_collab_genesis` keeps the slot after
 /// `0402_devices` it took when collab landed (it touches no Drive table); every migration
@@ -126,5 +139,9 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0605_storage",
         sql: STORAGE_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0606_quarantine_audit",
+        sql: QUARANTINE_AUDIT_MIGRATION_SQL,
     },
 ];
