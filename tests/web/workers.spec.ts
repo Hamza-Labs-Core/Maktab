@@ -436,10 +436,9 @@ for (const engine of [chromium, firefox, webkit]) {
 
   test(name + " reports edits that do not reach the preview and recovers by discard or checkpoint", async t => {
     const { origin } = await serve(t);
-    // TEMP experiment: accessibility work on the page during the journal fill.
-    const variant = process.env.MAKTAB_A11Y_VARIANT ?? "baseline";
-    const browser = await engine.launch(variant === "no-renderer-a11y" && name === "chromium"
-      ? { args: ["--disable-renderer-accessibility"] } : {});
+    // TEMP experiment: which part of the page stalls Chromium's frame during the journal fill.
+    const variant = process.env.MAKTAB_PAGE_VARIANT ?? "baseline";
+    const browser = await engine.launch();
     t.after(() => browser.close());
     const { page, log } = await open(browser, origin);
     const editor = page.locator("#editorSurface");
@@ -523,20 +522,7 @@ for (const engine of [chromium, firefox, webkit]) {
       throw new Error("The edit journal never filled");
     };
 
-    console.error("[timing] " + name + " a11y variant " + variant);
-    if (variant === "mirror-none") await page.addStyleTag({ content: "#engineSemantics { display: none !important; }" });
-    if (variant === "status-off") {
-      // Keep the status regions from being live: no role, aria-live off, re-applied as they change.
-      await page.evaluate(() => {
-        const quiet = () => document.querySelectorAll("[role=status], [aria-live]").forEach(el => {
-          if (el.getAttribute("role") === "status") el.removeAttribute("role");
-          if (el.getAttribute("aria-live") !== "off") el.setAttribute("aria-live", "off");
-        });
-        quiet();
-        new MutationObserver(quiet).observe(document.body,
-          { subtree: true, childList: true, attributes: true, attributeFilter: ["role", "aria-live"] });
-      });
-    }
+    console.error("[timing] " + name + " page variant " + variant);
     // TEMP probes: where one edit's round trip spends its time inside the page.
     await page.evaluate(() => {
       const probe = { input: 0, post: [] as number[], reply: [] as number[], rev: 0, longtask: 0, longest: 0,
@@ -638,8 +624,18 @@ for (const engine of [chromium, firefox, webkit]) {
         }
       };
     });
+    // Apply the variant only while the journal fills, through element.style (CSP allows it).
+    const toggle = (on: boolean) => page.evaluate(({ variant, on }) => {
+      const el = (id: string) => document.getElementById(id) as HTMLElement | null;
+      if (variant === "spellcheck-off") (el("editorSurface") as HTMLTextAreaElement).spellcheck = !on;
+      if (variant === "editor-hidden") el("editorSurface")!.style.visibility = on ? "hidden" : "";
+      if (variant === "mirror-hidden") el("engineSemantics")!.style.display = on ? "none" : "";
+      if (variant === "canvas-hidden") (document.querySelector(".engine-canvas") as HTMLElement).style.display = on ? "none" : "";
+    }, { variant, on });
+    await toggle(true);
     // A refused edit is reported instead of being dropped silently.
     const first = await fill(0);
+    await toggle(false);
     {
       const w = await engineWorker.evaluate(() => (self as unknown as Record<string, any>).workerProbe);
       const r = (x: number) => Math.round(x);

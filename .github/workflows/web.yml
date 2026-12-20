@@ -112,11 +112,11 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
           npx playwright install --with-deps chromium firefox webkit
           node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/wathaeq.spec.ts
-      - name: TEMP compare accessibility settings for the Chromium journal fill
+      - name: TEMP find the page part that stalls the Chromium journal fill
         if: ${{ !cancelled() }}
         run: |
-          for variant in baseline no-renderer-a11y mirror-none status-off; do
-            MAKTAB_A11Y_VARIANT=$variant node --test --test-concurrency=1 --test-name-pattern="chromium reports edits" --experimental-strip-types tests/web/workers.spec.ts 2>&1 \
+          for variant in baseline spellcheck-off editor-hidden mirror-hidden canvas-hidden; do
+            MAKTAB_PAGE_VARIANT=$variant node --test --test-concurrency=1 --test-name-pattern="chromium reports edits" --experimental-strip-types tests/web/workers.spec.ts 2>&1 \
               | grep -E "\[timing\]|^(not )?ok |duration_ms" || true
           done
 
