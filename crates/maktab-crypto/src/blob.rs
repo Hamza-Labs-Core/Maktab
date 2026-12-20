@@ -1293,10 +1293,25 @@ pub fn mks1_exact_wire_len(
         }
         chunks
     };
-    let header_len = ctx
-        .header_val(&[0u8; MKS1_SALT_LEN], chunk_count, total_plaintext_len)
-        .encode()
-        .len() as u64;
+    // Compute exact CBOR length of `header_val` purely arithmetically without materializing
+    // a dummy salt buffer: Array(7) [1] + Text(magic) + Text(region) + Bytes(dek_id)
+    // + Bytes(MKS1_SALT_LEN) + canonical_a + Uint(chunk_count) + Uint(total_plaintext_len).
+    let magic_len = MKS1_MAGIC.len() as u64;
+    let region_len = ctx.region.as_str().len() as u64;
+    let dek_id_len = ctx.dek_id.0.as_bytes().len() as u64;
+    let salt_len = MKS1_SALT_LEN as u64;
+    let header_len = 1u64
+        + cbor_uint_len(magic_len)
+        + magic_len
+        + cbor_uint_len(region_len)
+        + region_len
+        + cbor_uint_len(dek_id_len)
+        + dek_id_len
+        + cbor_uint_len(salt_len)
+        + salt_len
+        + (ctx.canonical_a().encode().len() as u64)
+        + cbor_uint_len(chunk_count)
+        + cbor_uint_len(total_plaintext_len);
     let mut total = header_len;
     let tag_item_len = 1u64 + (MKS1_TAG_LEN as u64); // 1-byte CBOR header (16 <= 23) + 16-byte tag
     for index in 0..chunk_count {
