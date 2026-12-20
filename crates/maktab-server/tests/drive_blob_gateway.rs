@@ -959,7 +959,7 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
     assert_eq!(sweep_resp.tickets.len(), 1);
     let ticket = sweep_resp.tickets[0].clone();
     let (_kid, ticket_claims) =
-        verify_gc_ticket(&ticket.ticket_token, &h.keys.read().unwrap().public_keys())
+        verify_gc_ticket(&ticket.ticket_token, h.keys.read().unwrap().verify_keys())
             .expect("sweep ticket must verify under GrantKeyRing public ES256 key");
     assert_eq!(ticket_claims.storage_key, orphan_pub_key);
     assert_eq!(ticket_claims.tenant_id, h.scope.tenant_id);
@@ -1445,7 +1445,7 @@ fn gc_sweep_orders_scopes_by_oldest_orphan_and_returns_partial_batch_on_budget()
     assert_eq!(partial.tickets.len(), 1);
     let (_, claims_1) = verify_gc_ticket(
         &partial.tickets[0].ticket_token,
-        &h.keys.read().unwrap().public_keys(),
+        h.keys.read().unwrap().verify_keys(),
     )
     .unwrap();
     assert_eq!(claims_1.storage_key, key_older);
@@ -1468,7 +1468,7 @@ fn gc_sweep_orders_scopes_by_oldest_orphan_and_returns_partial_batch_on_budget()
     assert_eq!(remainder.tickets.len(), 1);
     let (_, claims_2) = verify_gc_ticket(
         &remainder.tickets[0].ticket_token,
-        &h.keys.read().unwrap().public_keys(),
+        h.keys.read().unwrap().verify_keys(),
     )
     .unwrap();
     assert_eq!(claims_2.storage_key, key_newer);

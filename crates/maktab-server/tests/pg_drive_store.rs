@@ -738,7 +738,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     let orphan_ticket = sweep_resp.tickets[0].clone();
     let (_kid, orphan_claims) = verify_gc_ticket(
         &orphan_ticket.ticket_token,
-        &keys.read().unwrap().public_keys(),
+        keys.read().unwrap().verify_keys(),
     )
     .expect("PG sweep ticket must verify under GrantKeyRing ES256 key");
     assert_eq!(orphan_claims.storage_key, orphan_pub_key);

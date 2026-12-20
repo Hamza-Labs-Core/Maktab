@@ -539,7 +539,7 @@ impl BlobAuthorizer {
             };
         }
         let verify_keys = match self.keys.read() {
-            Ok(ring) => ring.public_keys(),
+            Ok(ring) => ring.verify_keys().to_vec(),
             Err(_) => {
                 return ConfirmDeleteBlobResponse {
                     decision_id: request.decision_id.clone(),
