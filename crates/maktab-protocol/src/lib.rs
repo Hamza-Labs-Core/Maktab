@@ -7,7 +7,9 @@ use alloc::string::String;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod acl;
 pub mod auth;
+pub mod objects;
 mod region;
 pub mod sign;
 pub mod web;
@@ -27,7 +29,9 @@ ids!(
     WorkspaceId,
     DocumentId,
     ActorId,
-    OperationId
+    OperationId,
+    ObjectId,
+    KeyId
 );
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -40,7 +44,7 @@ pub enum AppType {
     Rosoom,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EncryptionMode {
     Standard,
@@ -48,6 +52,14 @@ pub enum EncryptionMode {
 }
 
 impl EncryptionMode {
+    /// Canonical lowercase code stored in the regional database enum.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Vault => "vault",
+        }
+    }
+
     /// Compare the stored mode with an incoming update. Conversion requires a new object.
     pub fn validate_update(self, requested: Self) -> Result<(), MaktabErrorCode> {
         let _span = tracing::debug_span!("encryption.validate_update").entered();

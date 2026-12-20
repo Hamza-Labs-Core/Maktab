@@ -18,6 +18,7 @@ serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
+zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 maktab-telemetry.workspace = true

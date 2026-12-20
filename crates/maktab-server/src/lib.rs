@@ -7,16 +7,26 @@
 //! lock-protected implementations back the contract tests and mirror the conditional SQL in
 //! `migrations/0401_identity.sql`.
 //!
+//! S04-04 adds tenant authorization ([`authz`]), Standard envelope storage with a regional
+//! KMS boundary, key broker and rotation ([`storage`]) and immutable-mode object versions
+//! ([`drive`]). Their in-memory stores mirror `migrations/0404_storage.sql`.
+//!
 //! Diagnostics use static event names (`auth.start`, `oidc.keys`, `auth.callback`,
 //! `session.end`, `archive.renew`) with allowlisted outcome and reason codes only.
 
 pub mod auth;
+pub mod authz;
 pub mod clock;
+pub mod drive;
 pub mod http;
 pub mod sign;
+pub mod storage;
 
 /// Regional identity schema applied by the deployment migration runner.
 pub const IDENTITY_MIGRATION_SQL: &str = include_str!("../migrations/0401_identity.sql");
 
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
+
+/// Regional Standard storage schema: workspaces, keys, objects, versions and ACLs (S04-04).
+pub const STORAGE_MIGRATION_SQL: &str = include_str!("../migrations/0404_storage.sql");

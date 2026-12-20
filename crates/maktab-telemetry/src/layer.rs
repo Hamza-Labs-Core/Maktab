@@ -124,6 +124,7 @@ impl Visit for SafeFields {
                         | "cancelled"
                 )
         ) || sign_code(field.name(), value)
+            || storage_code(field.name(), value)
         {
             self.0.insert(field.name().into(), value.into());
         }
@@ -147,6 +148,18 @@ fn sign_code(name: &str, value: &str) -> bool {
             VerificationStatus::from_code(value).is_some()
                 || SignOutcome::from_code(value).is_some()
         }
+        _ => false,
+    }
+}
+
+/// S04-04 storage events (`storage.authorize`, `kms.unwrap`, `envelope.open`,
+/// `envelope.seal`, `storage.blob` and `rotation.commit`) may carry only typed protocol
+/// codes. Keys, salts, blob names and key references never match a code and are dropped.
+fn storage_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::objects::{StorageOutcome, StorageReason};
+    match name {
+        "outcome" => StorageOutcome::from_code(value).is_some(),
+        "reason" => StorageReason::from_code(value).is_some(),
         _ => false,
     }
 }

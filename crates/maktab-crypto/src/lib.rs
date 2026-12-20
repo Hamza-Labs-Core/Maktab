@@ -6,13 +6,20 @@
 //!   strict header and JWK validation and signature verification before any claim is read.
 //! - [`sign`]: SHA-256 digests and verification-only ECDSA P-256 checks for Maktab Sign.
 //!   RSA and unknown algorithms are reported as unsupported, never valid.
+//! - [`wire`]: the strict deterministic CBOR subset used for authenticated contexts.
+//! - [`kdf`]: HKDF-SHA256 and the separated blob-address key derivation.
+//! - [`envelope`]: the Standard `MKS1` envelope (HKDF-SHA256 per-write keys, chunked
+//!   AES-256-GCM with scope-bound associated data) and local key wrapping.
 //!
 //! Randomness is always injected through [`SecureRandom`]. Native hosts may use
 //! [`OsRandom`]; browser builds supply their own source, so wasm32 needs no `getrandom`.
 
+pub mod envelope;
 pub mod jose;
+pub mod kdf;
 pub mod secret;
 pub mod sign;
+pub mod wire;
 
 pub use p256;
 pub use secret::{
