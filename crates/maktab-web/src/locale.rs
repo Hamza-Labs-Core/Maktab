@@ -237,6 +237,17 @@ pub struct LocaleStrings {
     pub theme_to_dark: String,
     pub saved_on_device: String,
     pub titlebar_label: String,
+    pub drive_title: String,
+    pub drive_root: String,
+    pub drive_new_folder: String,
+    pub drive_move_item: String,
+    pub drive_trash_title: String,
+    pub drive_trash_recovery_hint: String,
+    pub drive_restore: String,
+    pub drive_quota_label: String,
+    pub drive_quota_exceeded: String,
+    pub drive_vault_badge: String,
+    pub drive_legal_hold_badge: String,
 }
 
 impl LocaleStrings {

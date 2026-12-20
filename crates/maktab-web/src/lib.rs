@@ -11,6 +11,7 @@ pub mod auth;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 pub mod commands;
+pub mod drive;
 pub mod files;
 pub mod icons;
 pub mod locale;
