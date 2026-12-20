@@ -5,12 +5,12 @@
 #![allow(dead_code)]
 
 use maktab_crypto::{random_array, OsRandom, SecretBytes, SecureRandom};
-use maktab_protocol::acl::{AclEntry, Permissions, PrincipalType};
 use maktab_protocol::auth::{Assurance, AuthEnvironment, UnixTime};
 use maktab_protocol::objects::{
     CreateObjectRequest, KeyGeneration, ObjectHead, ObjectScope, Purpose, StorageErrorCode,
     STANDARD_SCHEMA_VER,
 };
+use maktab_protocol::sharing::ShareRole;
 use maktab_protocol::{
     ActorId, EncryptionMode, HomeRegion, ObjectId, OperationId, RequestId, TenantId, WorkspaceId,
     WorkspaceRole,
@@ -18,6 +18,7 @@ use maktab_protocol::{
 use maktab_server::auth::{MemberStatus, Membership};
 use maktab_server::authz::{KeyAdmin, RequestScope};
 use maktab_server::clock::{Clock, ManualClock};
+use maktab_server::drive::acl::AclSubject;
 use maktab_server::drive::version_api::{DriveError, DriveService};
 use maktab_server::storage::blobs::InMemoryBlobStore;
 use maktab_server::storage::kms::{KekRef, LocalKms};
@@ -262,21 +263,28 @@ impl World {
         purpose: Purpose,
     ) -> Result<Vec<u8>, DriveError> {
         self.drive
-            .read_version(scope, workspace, object, version, purpose, None)
+            .read_version(scope, workspace, object, version, purpose)
             .map(|plaintext| plaintext.to_vec())
     }
 
-    /// Grant `allow` on `object` to one actor.
+    /// Grant `role` on `object` to one actor.
     pub fn grant(
         &self,
         owner: &RequestScope,
         workspace: WorkspaceId,
         object: ObjectId,
         actor: ActorId,
-        allow: Permissions,
+        role: ShareRole,
     ) {
         self.drive
-            .share(owner, workspace, object, AclEntry::actor(actor.0, allow))
+            .share(
+                owner,
+                workspace,
+                object,
+                AclSubject::User(actor),
+                role,
+                false,
+            )
             .unwrap();
     }
 
@@ -319,23 +327,6 @@ impl World {
     /// Let every cached plaintext key expire.
     pub fn expire_key_cache(&self) {
         self.clock.advance(61);
-    }
-}
-
-pub fn link_entry(
-    link: Uuid,
-    generation: u64,
-    allow: Permissions,
-    watermark_only: bool,
-) -> AclEntry {
-    AclEntry {
-        principal_type: PrincipalType::Link,
-        principal_id: link,
-        allow,
-        deny: Permissions::NONE,
-        expires_at: None,
-        link_generation: Some(generation),
-        watermark_only,
     }
 }
 

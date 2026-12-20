@@ -1,16 +1,14 @@
-//! Document permissions and ACL rows (S04-04).
+//! Document permissions (S04-04).
 //!
-//! Effective rights are the union of eligible allows minus every explicit deny,
-//! intersected with the organization ceiling. Nothing is granted by default. Signing is an
-//! independent envelope capability: no document role includes it and it implies no read or
-//! edit right.
+//! Effective rights are the rights of the role the sharing model resolves (S06-02,
+//! `acl_entries` and ownership), intersected with the organization ceiling. Nothing is
+//! granted by default. Signing is an independent envelope capability: no document role
+//! includes it and it implies no read or edit right.
 
-use crate::auth::UnixTime;
 use crate::DocumentRole;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-/// Permission bit set stored in `doc_acl.allow_bits` and `doc_acl.deny_bits`.
+/// Permission bit set of an effective role and of the organization ceiling.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Permissions(u32);
@@ -82,78 +80,6 @@ impl DocumentRole {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PrincipalType {
-    Actor,
-    Group,
-    Link,
-}
-
-impl PrincipalType {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Actor => "actor",
-            Self::Group => "group",
-            Self::Link => "link",
-        }
-    }
-}
-
-/// One `doc_acl` row. Mentions never create one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct AclEntry {
-    pub principal_type: PrincipalType,
-    pub principal_id: Uuid,
-    pub allow: Permissions,
-    pub deny: Permissions,
-    pub expires_at: Option<UnixTime>,
-    /// Link grants only: the object link generation this grant was issued for.
-    pub link_generation: Option<u64>,
-    /// Link grants only: a watermarked view can never fetch originals or exports.
-    pub watermark_only: bool,
-}
-
-impl AclEntry {
-    pub const fn actor(actor: Uuid, allow: Permissions) -> Self {
-        Self {
-            principal_type: PrincipalType::Actor,
-            principal_id: actor,
-            allow,
-            deny: Permissions::NONE,
-            expires_at: None,
-            link_generation: None,
-            watermark_only: false,
-        }
-    }
-
-    pub const fn group(group: Uuid, allow: Permissions) -> Self {
-        Self {
-            principal_type: PrincipalType::Group,
-            principal_id: group,
-            allow,
-            deny: Permissions::NONE,
-            expires_at: None,
-            link_generation: None,
-            watermark_only: false,
-        }
-    }
-
-    pub const fn denying(mut self, deny: Permissions) -> Self {
-        self.deny = deny;
-        self
-    }
-
-    pub const fn expiring(mut self, at: UnixTime) -> Self {
-        self.expires_at = Some(at);
-        self
-    }
-
-    pub fn is_live(&self, now: UnixTime) -> bool {
-        self.expires_at.is_none_or(|at| now < at)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,13 +115,5 @@ mod tests {
         assert!(!effective.contains(Permissions::EDIT));
         assert!(Permissions::NONE.is_empty());
         assert!(allow.intersect(Permissions::READ) == Permissions::READ);
-    }
-
-    #[test]
-    fn entries_expire() {
-        let entry = AclEntry::actor(Uuid::from_u128(1), Permissions::READ).expiring(UnixTime(10));
-        assert!(entry.is_live(UnixTime(9)));
-        assert!(!entry.is_live(UnixTime(10)));
-        assert!(AclEntry::group(Uuid::from_u128(2), Permissions::READ).is_live(UnixTime(u64::MAX)));
     }
 }

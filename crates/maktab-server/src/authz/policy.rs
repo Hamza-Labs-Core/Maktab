@@ -15,26 +15,30 @@
 //! * [`KeyAdmin`] lets an organization Owner or Admin with recent strong authentication
 //!   manage keys. It grants no content read.
 //!
-//! Effective rights are the union of live direct, group and inherited folder allows
-//! (stopping at restricted inheritance boundaries), minus every explicit deny, intersected
-//! with the organization ceiling. Nothing is granted by default, mentions grant nothing
-//! and signing is an independent capability. Hidden objects are indistinguishable from
-//! missing ones.
+//! Who holds which role is decided by the one sharing model: [`acl::resolve_path`] walks
+//! the item path over ownership and the user, group and workspace grants of
+//! `acl_entries`, and stops at the first restricted item. This module maps that role to
+//! rights and intersects them with the organization ceiling. Nothing is granted by
+//! default, mentions grant nothing and signing is an independent flag. Hidden objects are
+//! indistinguishable from missing ones. Share links never reach this policy: a link
+//! visitor is served by the share gateway under its own link session.
 
 use crate::auth::session::ActiveSession;
 use crate::clock::Clock;
-use crate::storage::store::{ObjectRow, StorageStore, StoreError, TxScope, WorkspaceRow};
+use crate::drive::acl::{self, Denied, Grant, PathNode, Principal, Standing};
+use crate::storage::store::{StorageStore, StoreError, TxScope, WorkspaceRow};
 use crate::storage::telemetry::{self, Trace};
-use maktab_protocol::acl::{AclEntry, Permissions, PrincipalType};
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::{Assurance, UnixTime};
-use maktab_protocol::drive::{DekId, DriveScope};
+use maktab_protocol::drive::{DekId, DriveScope, ItemId};
 use maktab_protocol::objects::{
     KeyGeneration, ObjectScope, Purpose, StorageErrorCode, StorageOutcome, StorageReason,
     STANDARD_SCHEMA_VER,
 };
+use maktab_protocol::sharing::ShareRole;
 use maktab_protocol::{
-    ActorId, EncryptionMode, HomeRegion, KeyId, ObjectId, OperationId, RequestId, TenantId,
-    WorkspaceId, WorkspaceRole,
+    ActorId, DocumentRole, EncryptionMode, HomeRegion, KeyId, ObjectId, OperationId, RequestId,
+    TenantId, WorkspaceId, WorkspaceRole,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -390,13 +394,6 @@ impl JobAuthorization {
     }
 }
 
-/// A share link presented with the request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LinkToken {
-    pub link_id: Uuid,
-    pub generation: u64,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthzError {
     /// Missing, hidden, wrong tenant, wrong region or no longer authorized.
@@ -436,8 +433,23 @@ pub struct Decision {
     pub acl_generation: u64,
     pub mode: EncryptionMode,
     pub head_version: u64,
-    /// The read right comes only from a watermarked link.
-    pub watermarked: bool,
+}
+
+/// Rights of a resolved role. No role carries signing; the signer flag adds it and
+/// implies no read or edit right.
+fn permissions_of(grant: &Grant) -> Permissions {
+    let role = match grant.role {
+        ShareRole::None => Permissions::NONE,
+        ShareRole::Viewer => DocumentRole::Viewer.permissions(),
+        ShareRole::Commenter => DocumentRole::Commenter.permissions(),
+        ShareRole::Editor => DocumentRole::Editor.permissions(),
+        ShareRole::Owner => DocumentRole::Owner.permissions(),
+    };
+    if grant.signer {
+        role.union(Permissions::SIGN)
+    } else {
+        role
+    }
 }
 
 /// The regional authorization policy.
@@ -520,7 +532,6 @@ impl Authorizer {
         holder: &Holder,
         workspace_id: WorkspaceId,
         object_id: ObjectId,
-        link: Option<&LinkToken>,
     ) -> Result<Decision, AuthzError> {
         let trace = holder.trace(Some(workspace_id), Some(object_id));
         let tx = holder.tx();
@@ -531,64 +542,62 @@ impl Authorizer {
             .object(&tx, workspace_id, object_id)
             .map_err(|error| self.store_error(&trace, error))?
             .ok_or_else(|| self.deny(&trace, StorageReason::Hidden, AuthzError::NotFound))?;
-        // Guests hold only grants that name them directly.
-        let groups = if role == WorkspaceRole::Guest {
-            Vec::new()
-        } else {
-            self.store
-                .groups_of(&tx, holder.actor)
-                .map_err(|error| self.store_error(&trace, error))?
-        };
+        let groups = self
+            .store
+            .groups_of(&tx, holder.actor)
+            .map_err(|error| self.store_error(&trace, error))?;
         let ancestors = self
             .store
             .ancestors(&tx, workspace_id, object_id)
             .map_err(|error| self.store_error(&trace, error))?;
-        let now = self.clock.now();
-        let mut allow = Permissions::NONE;
-        let mut link_allow = Permissions::NONE;
-        let mut link_watermarked = false;
-        let mut deny = Permissions::NONE;
-        // Allows stop flowing down at a restricted boundary; denies always apply.
-        let mut inherits = true;
-        let mut level: Option<&ObjectRow> = Some(&object);
-        let mut above = ancestors.iter();
-        while let Some(item) = level {
-            let entries = self
-                .store
-                .acl(&tx, workspace_id, item.object_id)
-                .map_err(|error| self.store_error(&trace, error))?;
-            for entry in entries.iter().filter(|entry| entry.is_live(now)) {
-                let applies = match entry.principal_type {
-                    PrincipalType::Actor => entry.principal_id == holder.actor.0,
-                    PrincipalType::Group => groups.contains(&entry.principal_id),
-                    PrincipalType::Link => false,
-                };
-                if applies {
-                    deny = deny.union(entry.deny);
-                    if inherits {
-                        allow = allow.union(entry.allow);
-                    }
-                } else if item.object_id == object_id && link_applies(entry, &object, link) {
-                    link_allow = link_allow.union(entry.allow);
-                    link_watermarked |= entry.watermark_only;
-                }
-            }
-            if item.restricted {
-                inherits = false;
-            }
-            level = above.next();
+        // A guest matches grants that name them or one of their groups, never a grant to
+        // the whole workspace.
+        let principal = Principal {
+            actor_id: holder.actor,
+            standing: if role == WorkspaceRole::Guest {
+                Standing::Guest
+            } else {
+                Standing::Member
+            },
+            groups: groups.into_iter().collect(),
+        };
+        // The item first, then each ancestor up to the top of its tree.
+        let mut path = Vec::with_capacity(ancestors.len() + 1);
+        let mut entries = Vec::new();
+        for (depth, item) in core::iter::once(&object)
+            .chain(ancestors.iter())
+            .enumerate()
+        {
+            let depth = u32::try_from(depth)
+                .map_err(|_| self.deny(&trace, StorageReason::Hidden, AuthzError::NotFound))?;
+            path.push(PathNode {
+                item_id: ItemId(item.object_id.0),
+                owner_id: item.owner_id,
+                boundary: item.boundary,
+                trashed: false,
+                is_root: item.parent_id.is_none(),
+                depth,
+                vault: item.mode == EncryptionMode::Vault,
+            });
+            entries.extend(
+                self.store
+                    .acl(&tx, workspace_id, item.object_id)
+                    .map_err(|error| self.store_error(&trace, error))?,
+            );
         }
-        let watermarked = link_watermarked && !allow.contains(Permissions::READ);
-        let permissions = allow
-            .union(link_allow)
-            .without(deny)
-            .intersect(workspace.ceiling);
+        let held = match acl::resolve_path(&principal, &path, &entries, false) {
+            Ok(grant) => permissions_of(&grant),
+            // No role: the callers below report the object as missing.
+            Err(Denied::Hidden | Denied::Forbidden) => Permissions::NONE,
+            Err(Denied::Unavailable) => {
+                return Err(self.deny(&trace, StorageReason::Store, AuthzError::Unavailable));
+            }
+        };
         Ok(Decision {
-            permissions,
+            permissions: held.intersect(workspace.ceiling),
             acl_generation: workspace.acl_generation,
             mode: object.mode,
             head_version: object.head_version,
-            watermarked,
         })
     }
 
@@ -598,10 +607,9 @@ impl Authorizer {
         scope: &RequestScope,
         workspace: WorkspaceId,
         object: ObjectId,
-        link: Option<&LinkToken>,
     ) -> Result<Decision, AuthzError> {
         let holder = scope.holder();
-        let decision = self.resolve(&holder, workspace, object, link)?;
+        let decision = self.resolve(&holder, workspace, object)?;
         let trace = holder.trace(Some(workspace), Some(object));
         if !decision.permissions.contains(Permissions::READ) {
             return Err(self.deny(&trace, StorageReason::Hidden, AuthzError::NotFound));
@@ -616,10 +624,9 @@ impl Authorizer {
         holder: &Holder,
         workspace: WorkspaceId,
         object: ObjectId,
-        link: Option<&LinkToken>,
         need: Permissions,
     ) -> Result<Decision, AuthzError> {
-        let resolved = self.resolve(holder, workspace, object, link)?;
+        let resolved = self.resolve(holder, workspace, object)?;
         let trace = holder.trace(Some(workspace), Some(object));
         let held = resolved.permissions;
         if !held.contains(Permissions::READ) {
@@ -639,7 +646,6 @@ impl Authorizer {
         object: ObjectId,
         version: u64,
         purpose: Purpose,
-        link: Option<&LinkToken>,
     ) -> Result<StandardRead, AuthzError> {
         let _span = tracing::info_span!("storage.authorize").entered();
         let holder = scope.holder();
@@ -649,11 +655,7 @@ impl Authorizer {
         } else {
             Permissions::READ
         };
-        let resolved = self.require(&holder, workspace, object, link, need)?;
-        // A watermarked view never fetches originals, exports or other full fidelity data.
-        if resolved.watermarked && !matches!(purpose, Purpose::Preview | Purpose::Tile) {
-            return Err(self.deny(&trace, StorageReason::Permission, AuthzError::Forbidden));
-        }
+        let resolved = self.require(&holder, workspace, object, need)?;
         // Vault data has no server-side plaintext path at all.
         if resolved.mode != EncryptionMode::Standard {
             return Err(self.deny(&trace, StorageReason::Mode, AuthzError::ModeMismatch));
@@ -698,7 +700,7 @@ impl Authorizer {
         let _span = tracing::info_span!("storage.authorize").entered();
         let holder = scope.holder();
         let trace = holder.trace(Some(workspace), Some(object));
-        let resolved = self.require(&holder, workspace, object, None, Permissions::READ)?;
+        let resolved = self.require(&holder, workspace, object, Permissions::READ)?;
         if resolved.mode != EncryptionMode::Vault {
             return Err(self.deny(&trace, StorageReason::Mode, AuthzError::ModeMismatch));
         }
@@ -747,7 +749,7 @@ impl Authorizer {
         let _span = tracing::info_span!("storage.authorize").entered();
         let holder = scope.holder();
         let trace = holder.trace(Some(workspace), Some(object));
-        let resolved = self.require(&holder, workspace, object, None, Permissions::EDIT)?;
+        let resolved = self.require(&holder, workspace, object, Permissions::EDIT)?;
         let decision = resolved;
         if decision.mode != declared_mode {
             return Err(self.deny(&trace, StorageReason::Mode, AuthzError::ModeMismatch));
@@ -800,7 +802,7 @@ impl Authorizer {
         let _span = tracing::info_span!("storage.authorize").entered();
         let holder = scope.holder();
         let trace = holder.trace(Some(workspace), Some(object));
-        let resolved = self.require(&holder, workspace, object, None, Permissions::EDIT)?;
+        let resolved = self.require(&holder, workspace, object, Permissions::EDIT)?;
         if resolved.mode != EncryptionMode::Standard {
             return Err(self.deny(&trace, StorageReason::Mode, AuthzError::ModeMismatch));
         }
@@ -865,7 +867,7 @@ impl Authorizer {
         let trace = holder.trace(Some(workspace), parent);
         match parent {
             Some(parent) => {
-                self.require(&holder, workspace, parent, None, Permissions::EDIT)?;
+                self.require(&holder, workspace, parent, Permissions::EDIT)?;
             }
             None => {
                 self.workspace(&holder, &trace, workspace)?;
@@ -887,7 +889,7 @@ impl Authorizer {
     ) -> Result<AclGrant, AuthzError> {
         let _span = tracing::info_span!("storage.authorize").entered();
         let holder = scope.holder();
-        self.require(&holder, workspace, object, None, Permissions::MANAGE_ACL)?;
+        self.require(&holder, workspace, object, Permissions::MANAGE_ACL)?;
         telemetry::authorize(
             &holder.trace(Some(workspace), Some(object)),
             StorageOutcome::Authorized,
@@ -1018,14 +1020,3 @@ macro_rules! recheckable {
 }
 
 recheckable!(StandardPublish, QuarantineWrite, VaultRead, VaultPublish);
-
-/// A link grant applies only to the object it was issued on, at the current link
-/// generation, when the caller presents exactly that link.
-fn link_applies(entry: &AclEntry, object: &ObjectRow, link: Option<&LinkToken>) -> bool {
-    entry.principal_type == PrincipalType::Link
-        && link.is_some_and(|token| {
-            token.link_id == entry.principal_id
-                && token.generation == object.link_generation
-                && entry.link_generation == Some(object.link_generation)
-        })
-}
