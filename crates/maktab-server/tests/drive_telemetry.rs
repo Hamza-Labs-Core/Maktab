@@ -425,16 +425,17 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
             hold_result = "none",
             outcome = "purged",
         );
-        // Non-Drive event must NOT accept Drive-only codes (drive_code is gated to Drive events).
-        tracing::info!(
-            name: "other.event",
-            region = "me-ksa",
-            byte_bucket = "le_64k",
-            hold_result = "legal_hold",
-            outcome = "purged",
-            reason = "blob_deleting",
-        );
     }
+
+    // Non-Drive event must NOT accept Drive-only codes (drive_code is gated to Drive events).
+    tracing::info!(
+        name: "other.event",
+        region = "me-ksa",
+        byte_bucket = "le_64k",
+        hold_result = "legal_hold",
+        outcome = "purged",
+        reason = "blob_deleting",
+    );
 
     let mut output = String::new();
     for entry in fs::read_dir(&log_dir).unwrap() {
