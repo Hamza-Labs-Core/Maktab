@@ -1548,4 +1548,9 @@ html[dir="rtl"] .icon-dir {
     animation: none !important;
     transition: none !important;
   }
+
+  /* The wait before a tooltip is not motion: it stays, and the fade goes. */
+  .tip.open {
+    transition: opacity 0s linear 250ms, visibility 0s linear 250ms !important;
+  }
 }
