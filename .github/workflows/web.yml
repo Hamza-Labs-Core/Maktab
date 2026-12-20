@@ -98,3 +98,10 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
           npx playwright install --with-deps chromium firefox webkit
           node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts
+      - name: TEMP compare canvas backings for the Chromium journal fill
+        if: ${{ !cancelled() }}
+        run: |
+          for variant in baseline worker-cpu page-cpu both-cpu; do
+            MAKTAB_CANVAS_VARIANT=$variant node --test --test-concurrency=1 --test-name-pattern="chromium reports edits" --experimental-strip-types tests/web/workers.spec.ts 2>&1 \
+              | grep -E "\[timing\]|^(not )?ok |duration_ms" || true
+          done
