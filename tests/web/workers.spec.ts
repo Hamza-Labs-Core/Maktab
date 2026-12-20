@@ -436,7 +436,10 @@ for (const engine of [chromium, firefox, webkit]) {
 
   test(name + " reports edits that do not reach the preview and recovers by discard or checkpoint", async t => {
     const { origin } = await serve(t);
-    const browser = await engine.launch();
+    // TEMP experiment: accessibility work on the page during the journal fill.
+    const variant = process.env.MAKTAB_A11Y_VARIANT ?? "baseline";
+    const browser = await engine.launch(variant === "no-renderer-a11y" && name === "chromium"
+      ? { args: ["--disable-renderer-accessibility"] } : {});
     t.after(() => browser.close());
     const { page, log } = await open(browser, origin);
     const editor = page.locator("#editorSurface");
@@ -520,15 +523,18 @@ for (const engine of [chromium, firefox, webkit]) {
       throw new Error("The edit journal never filled");
     };
 
-    // TEMP experiment: keep the page canvas and/or the worker's OffscreenCanvas on the CPU.
-    const variant = process.env.MAKTAB_CANVAS_VARIANT ?? "baseline";
-    console.error("[timing] " + name + " canvas variant " + variant);
-    if (variant === "page-cpu" || variant === "both-cpu") {
+    console.error("[timing] " + name + " a11y variant " + variant);
+    if (variant === "mirror-none") await page.addStyleTag({ content: "#engineSemantics { display: none !important; }" });
+    if (variant === "status-off") {
+      // Keep the status regions from being live: no role, aria-live off, re-applied as they change.
       await page.evaluate(() => {
-        const get = HTMLCanvasElement.prototype.getContext;
-        HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, options?: object) {
-          return (get as Function).call(this, type, type === "2d" ? { ...options, willReadFrequently: true } : options);
-        } as typeof get;
+        const quiet = () => document.querySelectorAll("[role=status], [aria-live]").forEach(el => {
+          if (el.getAttribute("role") === "status") el.removeAttribute("role");
+          if (el.getAttribute("aria-live") !== "off") el.setAttribute("aria-live", "off");
+        });
+        quiet();
+        new MutationObserver(quiet).observe(document.body,
+          { subtree: true, childList: true, attributes: true, attributeFilter: ["role", "aria-live"] });
       });
     }
     // TEMP probes: where one edit's round trip spends its time inside the page.
@@ -595,7 +601,7 @@ for (const engine of [chromium, firefox, webkit]) {
     // queueing, painting (OffscreenCanvas), posting and the rest (receive copy + WASM).
     const engineWorker = page.workers().find(w => /\/assets\/worker-/.test(w.url()))!;
     assert.ok(engineWorker, "engine worker");
-    await engineWorker.evaluate((cpu: boolean) => {
+    await engineWorker.evaluate(() => {
       const g = self as unknown as Record<string, any>;
       const p = { n: 0, queued: 0, handler: 0, paint: 0, post: 0, worst: 0, first: [] as number[], last: [] as number[],
         since: performance.timeOrigin + performance.now(), recv: [] as number[], sent: [] as { at: number; bitmap: boolean }[] };
@@ -610,12 +616,6 @@ for (const engine of [chromium, firefox, webkit]) {
       };
       time(OffscreenCanvasRenderingContext2D.prototype, "putImageData", "paint");
       time(OffscreenCanvas.prototype, "transferToImageBitmap", "paint");
-      if (cpu) {
-        const get = OffscreenCanvas.prototype.getContext;
-        OffscreenCanvas.prototype.getContext = function (this: OffscreenCanvas, type: string, options?: object) {
-          return (get as Function).call(this, type, type === "2d" ? { ...options, willReadFrequently: true } : options);
-        } as typeof get;
-      }
       time(OffscreenCanvas.prototype, "getContext", "paint");
       time(g, "postMessage", "post");
       const send = g.postMessage;
@@ -637,7 +637,7 @@ for (const engine of [chromium, firefox, webkit]) {
           p.n++;
         }
       };
-    }, variant === "worker-cpu" || variant === "both-cpu");
+    });
     // A refused edit is reported instead of being dropped silently.
     const first = await fill(0);
     {

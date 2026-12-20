@@ -1377,6 +1377,226 @@ html[dir="rtl"] .icon-dir {
   transform: translateY(0);
 }
 
+/* Wathaeq PDF Viewer, Page Organizer & Region Tiling */
+.pdf-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-block-end: 12px;
+}
+
+.pdf-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+}
+
+.pdf-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pdf-page-input,
+.pdf-search-input,
+.pdf-password-input {
+  height: 30px;
+  padding-inline: 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-card);
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.pdf-page-input {
+  width: 64px;
+  text-align: center;
+}
+
+.pdf-search-input {
+  width: 190px;
+}
+
+.pdf-meta-chip {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  padding-inline: 6px;
+}
+
+.pdf-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pdf-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  border: 1px solid var(--status-warn-border);
+  background: var(--status-warn-bg);
+  color: var(--ink-primary);
+}
+
+.pdf-banner-error {
+  border-color: var(--status-err-border);
+  background: var(--status-err-bg);
+}
+
+.pdf-workspace-grid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.pdf-organizer {
+  background: var(--bg-stage);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  padding: 8px;
+  max-height: 520px;
+  overflow-y: auto;
+}
+
+.pdf-organizer-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-body);
+  margin-block-end: 8px;
+}
+
+.pdf-organizer-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pdf-org-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-card);
+  background: var(--bg-card);
+}
+
+.pdf-org-item.active {
+  border-color: var(--accent-wathaeq);
+}
+
+.pdf-org-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pdf-org-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.btn-xs {
+  height: 24px;
+  padding-inline: 8px;
+  font-size: 11px;
+}
+
+.engine-canvas-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  overflow: auto;
+  direction: ltr;
+}
+
+.pdf-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pdf-highlight {
+  position: absolute;
+  background: rgba(250, 204, 21, 0.35);
+  border: 1px solid rgba(234, 179, 8, 0.85);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.pdf-highlight.active {
+  background: rgba(249, 115, 22, 0.45);
+  border-color: #ea580c;
+}
+
+.pdf-link {
+  position: absolute;
+  pointer-events: auto;
+  border-radius: 3px;
+  font-size: 11px;
+  padding-inline: 4px;
+}
+
+.pdf-link-safe,
+.pdf-link-internal {
+  background: rgba(59, 130, 246, 0.16);
+  border: 1px solid rgba(59, 130, 246, 0.7);
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.pdf-link-blocked {
+  background: var(--status-err-bg);
+  border: 1px dashed var(--status-err-border);
+  color: var(--status-err-ink);
+  cursor: not-allowed;
+}
+
+.pdf-reading-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-block-start: 8px;
+}
+
+.pdf-page-section {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-card);
+  background: var(--bg-stage);
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.pdf-page-section-label {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-block-end: 4px;
+}
+
+.pdf-dialog-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* Hidden file input */
 .visually-hidden-input {
   position: absolute;

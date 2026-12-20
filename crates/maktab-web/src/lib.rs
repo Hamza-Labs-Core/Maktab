@@ -29,5 +29,6 @@ pub mod supervisor;
 pub mod theme;
 #[cfg(target_arch = "wasm32")]
 mod tooltip;
+pub mod wathaeq;
 #[cfg(target_arch = "wasm32")]
 pub mod worker_host;
