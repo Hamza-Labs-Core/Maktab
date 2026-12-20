@@ -51,12 +51,12 @@ share_ids!(GroupId, InviteId, LinkId, ChallengeId);
 macro_rules! share_codes {
     (
         $(#[$meta:meta])*
-        pub enum $name:ident { $($variant:ident => $code:literal),+ $(,)? }
+        pub enum $name:ident { $($(#[$vmeta:meta])* $variant:ident => $code:literal),+ $(,)? }
     ) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
         pub enum $name {
-            $(#[serde(rename = $code)] $variant,)+
+            $($(#[$vmeta])* #[serde(rename = $code)] $variant,)+
         }
 
         impl $name {
