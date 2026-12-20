@@ -60,6 +60,8 @@ struct PdfRig {
     exported: Vec<Vec<u8>>,
     export_failed: Vec<WebErrorCode>,
     inspect_failed: Vec<WebErrorCode>,
+    page_meta_failed: Vec<WebErrorCode>,
+    hold_page_meta_by_slot: bool,
     summaries: Vec<PdfDocumentSummary>,
     searches: Vec<PdfSearchResults>,
 }
@@ -91,6 +93,8 @@ impl PdfRig {
             exported: Vec::new(),
             export_failed: Vec::new(),
             inspect_failed: Vec::new(),
+            page_meta_failed: Vec::new(),
+            hold_page_meta_by_slot: false,
             summaries: Vec::new(),
             searches: Vec::new(),
         }
@@ -128,6 +132,23 @@ impl PdfRig {
                         header,
                         attachment,
                     } => {
+                        if self.hold_page_meta_by_slot
+                            && Envelope::<Request>::decode(&header).is_ok_and(|env| {
+                                matches!(
+                                    env.body,
+                                    Request::Pdf(
+                                        maktab_protocol::web::pdf::PdfRequest::PageMetaBySlot(_)
+                                    )
+                                )
+                            })
+                        {
+                            self.held.push_back(HostAction::Post {
+                                generation,
+                                header,
+                                attachment,
+                            });
+                            continue;
+                        }
                         if let Some(batch) =
                             self.deliver(generation, &header, attachment.as_deref())
                         {
@@ -169,7 +190,8 @@ impl PdfRig {
                     HostAction::PdfPageMeta { index, page } => {
                         let _ = self.viewer.on_page_meta(index as usize, page);
                     }
-                    HostAction::PdfPageMetaFailed(_) => {
+                    HostAction::PdfPageMetaFailed(code) => {
+                        self.page_meta_failed.push(code);
                         if let PageNavOutcome::NeedPageMeta(idx) = self.viewer.on_page_meta_failed()
                         {
                             batches.push_back((self.sup.pdf_page_meta(idx as u32).into(), None));
@@ -790,4 +812,74 @@ fn wathaeq_never_sends_full_paint_retries_conflict_tiles_and_navigates_600_pages
     let actions = rig.sup.edit(Command::Pdf(edit_b)).unwrap();
     rig.run(actions);
     assert_eq!(rig.sup.rev(), rev_before + 2);
+
+    // P3-1: Between Document arrival and PageMetaBySlot reply, active_page_index() returns None
+    // (blocking any stale-index Alt+Down) and a typed page jump in that gap is preserved when
+    // the superseded PageMetaBySlot reply arrives first.
+    rig.hold_page_meta_by_slot = true;
+    let move_up = PdfEdit::Move {
+        slot: slot_590,
+        to: 587,
+    };
+    let actions = rig.sup.edit(Command::Pdf(move_up)).unwrap();
+    rig.run(actions);
+    assert_eq!(rig.viewer.pending_page_slot, Some(slot_590));
+    assert_eq!(
+        rig.viewer.active_page_index(),
+        None,
+        "stale active_index must not be exposed while by-slot lookup is in flight"
+    );
+    // A rapid Alt+ArrowDown pressed in the gap sees active_page_index() == None -> no stale Move.
+    assert!(rig.viewer.active_page_index().is_none());
+    // A typed jump to page 550 in the same gap queues PageMeta(549) and supersedes the slot lookup.
+    assert_eq!(
+        rig.viewer.jump_to_input("550"),
+        PageNavOutcome::NeedPageMeta(549)
+    );
+    assert_eq!(rig.viewer.pending_page_index, Some(549));
+    assert_eq!(rig.viewer.pending_page_slot, None);
+    let jump_actions = rig.sup.pdf_page_meta(549);
+    // Deliver the held PageMetaBySlot(slot_590) FIRST, then the newer PageMeta(549).
+    rig.hold_page_meta_by_slot = false;
+    let held_slot_lookup: Vec<_> = rig.held.drain(..).collect();
+    assert_eq!(held_slot_lookup.len(), 1);
+    rig.run(held_slot_lookup);
+    assert_eq!(
+        rig.viewer.pending_page_index,
+        Some(549),
+        "stale by-slot lookup reply must not clear a newer pending_page_index"
+    );
+    rig.run(jump_actions);
+    assert_eq!(rig.viewer.active_page_index(), Some(549));
+    assert_eq!(rig.viewer.pending_page_index, None);
+
+    // P3-2: Select page 590 of 600 (index 589), delete it, and assert PdfPageMetaFailed ->
+    // on_page_meta_failed lands the viewer on the page that shifted into index 589.
+    assert_eq!(
+        rig.viewer.jump_to_input("591"),
+        PageNavOutcome::NeedPageMeta(590)
+    );
+    let actions = rig.sup.pdf_page_meta(590);
+    rig.run(actions);
+    let expected_next_slot = rig.viewer.active_slot.unwrap();
+
+    assert_eq!(
+        rig.viewer.jump_to_input("590"),
+        PageNavOutcome::NeedPageMeta(589)
+    );
+    let actions = rig.sup.pdf_page_meta(589);
+    rig.run(actions);
+    assert_eq!(rig.viewer.active_page_index(), Some(589));
+    let deleted_slot = rig.viewer.active_slot.unwrap();
+
+    let del_actions = rig
+        .sup
+        .edit(Command::Pdf(PdfEdit::Delete(vec![deleted_slot])))
+        .unwrap();
+    rig.run(del_actions);
+    assert_eq!(rig.viewer.total_pages(), 599);
+    assert_eq!(rig.page_meta_failed, [WebErrorCode::Conflict]);
+    assert_eq!(rig.viewer.active_page_index(), Some(589));
+    assert_eq!(rig.viewer.active_slot, Some(expected_next_slot));
+    assert_eq!(rig.viewer.active_page().unwrap().source_page, 590);
 }

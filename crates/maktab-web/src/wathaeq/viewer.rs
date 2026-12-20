@@ -157,19 +157,29 @@ impl WathaeqViewerState {
 
     /// Apply on-demand page metadata for a page beyond the initial summary window.
     /// Returns `true` if this metadata satisfied the pending active page jump or slot resolve.
+    /// Never clears a newer `pending_page_index` when a superseded by-slot lookup arrives.
     pub fn on_page_meta(&mut self, index: usize, page: PageSummary) -> bool {
         if self.extra_pages.len() >= MAX_EXTRA_PAGE_META && !self.extra_pages.contains_key(&index) {
             self.extra_pages.clear();
         }
         let slot = page.slot;
         self.extra_pages.insert(index, page);
-        if self.pending_page_slot == Some(slot)
-            || self.pending_page_index == Some(index)
-            || self.active_slot == Some(slot)
-        {
+        if self.pending_page_index == Some(index) {
             self.active_slot = Some(slot);
             self.active_index = Some(index);
             self.pending_page_index = None;
+            self.pending_page_slot = None;
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+            true
+        } else if self.pending_page_index.is_some() {
+            // A newer explicit index jump is in flight; keep it intact.
+            false
+        } else if self.pending_page_slot == Some(slot)
+            || (self.pending_page_slot.is_none() && self.active_slot == Some(slot))
+        {
+            self.active_slot = Some(slot);
+            self.active_index = Some(index);
             self.pending_page_slot = None;
             self.scroll_x = 0;
             self.scroll_y = 0;
@@ -183,10 +193,10 @@ impl WathaeqViewerState {
     /// an active slot beyond page 512 was deleted) by falling back to a valid page.
     pub fn on_page_meta_failed(&mut self) -> PageNavOutcome {
         let was_slot_lookup = self.pending_page_slot.take().is_some();
-        self.pending_page_index = None;
         if !was_slot_lookup {
             return PageNavOutcome::Unchanged;
         }
+        self.pending_page_index = None;
         let total = self.total_pages() as usize;
         if total == 0 {
             self.active_slot = None;
@@ -225,6 +235,9 @@ impl WathaeqViewerState {
     }
 
     pub fn active_page_index(&self) -> Option<usize> {
+        if self.pending_page_slot.is_some() {
+            return None;
+        }
         if let Some(slot) = self.active_slot {
             if let Some(pos) = self.pages().iter().position(|p| p.slot == slot) {
                 return Some(pos);

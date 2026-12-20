@@ -330,15 +330,17 @@ pub fn AppShell() -> impl IntoView {
         .get_value()
         .set_pdf_listener(move |event| match event {
             PdfHostEvent::Document(summary) => {
-                pdf_edit_pending.set_value(false);
                 let followup = pdf_viewer
                     .try_update(|viewer| viewer.on_summary(summary))
                     .unwrap_or(SummaryFollowup::None);
                 match followup {
                     SummaryFollowup::NeedPageMetaBySlot(slot) => {
+                        // Keep `pdf_edit_pending` armed until the by-slot lookup resolves
+                        // the moved page's new index (or fails).
                         engine_host.get_value().pdf_page_meta_by_slot(slot);
                     }
                     SummaryFollowup::None => {
+                        pdf_edit_pending.set_value(false);
                         if let Some(idx) =
                             pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
                         {
@@ -355,9 +357,15 @@ pub fn AppShell() -> impl IntoView {
                 pdf_edit_pending.set_value(false);
             }
             PdfHostEvent::PageMeta { index, page } => {
-                let selected = pdf_viewer
-                    .try_update(|viewer| viewer.on_page_meta(index as usize, page))
-                    .unwrap_or(false);
+                let (selected, still_resolving) = pdf_viewer
+                    .try_update(|viewer| {
+                        let selected = viewer.on_page_meta(index as usize, page);
+                        (selected, viewer.pending_page_slot.is_some())
+                    })
+                    .unwrap_or((false, false));
+                if !still_resolving {
+                    pdf_edit_pending.set_value(false);
+                }
                 if selected {
                     pdf_page_input.set(format_localized_count(
                         locale.get_untracked(),
@@ -369,6 +377,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::PageMetaFailed(_) => {
+                pdf_edit_pending.set_value(false);
                 let outcome = pdf_viewer
                     .try_update(WathaeqViewerState::on_page_meta_failed)
                     .unwrap_or(PageNavOutcome::Unchanged);
