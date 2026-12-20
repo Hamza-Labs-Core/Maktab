@@ -83,6 +83,8 @@ struct Writer {
     actor: Option<Actor>,
     registry: PeerRegistry,
     inbox: Vec<Frame>,
+    /// Changes refused in a row because the waiting buffer was full.
+    refused: usize,
 }
 
 struct Model {
@@ -185,6 +187,7 @@ impl Model {
                 actor: Some(actor),
                 registry,
                 inbox: Vec::new(),
+                refused: 0,
             });
         }
         Self {
@@ -429,13 +432,23 @@ impl Model {
         let forged = frame.forged;
         match self.actor(w).import(&frame.raw) {
             Ok(applied) => {
+                self.writers[w].refused = 0;
                 self.log.push(format!("  pending {}", applied.pending));
                 if self.rng.chance(5) {
                     self.writers[w].inbox.push(frame); // the network repeats it
                 }
             }
-            // The waiting buffer is full: the sender tries again later.
-            Err(CollabError::BudgetExceeded) if !forged => self.writers[w].inbox.push(frame),
+            // The waiting buffer is full: the sender tries again later, and a host whose
+            // changes keep being refused fetches what it misses.
+            Err(CollabError::BudgetExceeded) if !forged => {
+                self.writers[w].inbox.push(frame);
+                self.writers[w].refused += 1;
+                if self.writers[w].refused >= 50 {
+                    self.writers[w].refused = 0;
+                    self.log.push(format!("{w} keeps being refused"));
+                    self.fetch_missing(w);
+                }
+            }
             Err(err) if forged => self.log.push(format!("  forged frame refused: {err:?}")),
             Err(err) => panic!("honest change refused: {err:?}"),
         }
@@ -462,6 +475,11 @@ impl Model {
         if !self.actor(w).take_resync_request() {
             return;
         }
+        self.fetch_missing(w);
+    }
+
+    /// Import from every other writer what `w` does not have yet.
+    fn fetch_missing(&mut self, w: usize) {
         self.log.push(format!("{w} resync"));
         self.resynced.insert(w);
         for other in (0..self.writers.len()).filter(|&o| o != w) {
@@ -542,6 +560,7 @@ impl Model {
             actor: Some(actor),
             registry,
             inbox: all_frames,
+            refused: 0,
         });
         self.deliver_everything();
 

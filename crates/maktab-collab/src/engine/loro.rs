@@ -881,6 +881,10 @@ impl CollabEngine for LoroEngine {
                     && (sim_frames.len() >= MAX_LORO_PENDING_UPDATES
                         || sim_bytes.saturating_add(raw.len()) > MAX_LORO_PENDING_BYTES)
                 {
+                    if std::env::var("DBG_LORO").is_ok() {
+                        let m = LoroDoc::decode_import_blob_meta(raw, false).ok();
+                        eprintln!("DBG full: live {:?} probe vv {:?} probe spans {:?} meta {:?} live pending {:?} probe pending {:?}", self.doc.oplog_vv(), probe.oplog_vv(), probe_spans, m.map(|m| (m.partial_start_vv, m.partial_end_vv)), self.doc.export_pending_updates().ok().flatten().map(|b| b.len()), probe.export_pending_updates().ok().flatten().map(|b| b.len()));
+                    }
                     return Err(CollabError::BudgetExceeded);
                 }
             }
