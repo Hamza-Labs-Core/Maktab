@@ -19,11 +19,11 @@ As a workspace owner, I want every Standard version and derivative encrypted wit
 - `crates/maktab-server/src/{authz/policy,storage/kms,storage/blobs,storage/rotation,drive/versions}.rs`, `migrations/0404_storage.sql` and `tests/{rls_isolation,envelope}.rs` under the server crate.
 - `crates/maktab-sdk/src/drive/mode.rs`, `workers/edge-gateway/src/blobs.rs` for EU/US only and domestic KMS/S3 deployment configuration.
 
-> Implementation note (PR #14). The storage schema is `migrations/0604_storage.sql`, applied
+> Implementation note (PR #14). The storage schema is `migrations/0605_storage.sql`, applied
 > after `0603_share_hardening.sql`. It adds no second workspace, item, closure or version table: the
 > mode lives in `drive_items.encryption_mode`, envelope pointers in `blobs`, the single
 > grant generation in `workspaces.acl_epoch`. Its SQL assertions are
-> `tests/sql/0604_storage_test.sql` and the PostgreSQL path is
+> `tests/sql/0605_storage_test.sql` and the PostgreSQL path is
 > `crates/maktab-server/src/storage/pg.rs` (`tests/storage_pg.rs`).
 >
 > Sharing is the one model of S06-02 (PR #22): `acl_entries`, `workspace_members`,

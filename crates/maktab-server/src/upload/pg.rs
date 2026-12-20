@@ -2,7 +2,7 @@
 //!
 //! A Standard original reaches a Drive version only through this module. The states, the
 //! verdict, the job leases, the per-tenant limits and the publication live in the
-//! restricted functions of `migrations/0605_quarantine_audit.sql`; no runtime role can
+//! restricted functions of `migrations/0606_quarantine_audit.sql`; no runtime role can
 //! write the upload tables. The database also refuses a version of a Standard item whose
 //! original is not the final reference of a published upload of the same item and
 //! version, so nothing here is a rule that another code path could skip.

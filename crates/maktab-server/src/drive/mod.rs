@@ -60,7 +60,7 @@ pub enum DriveDbRole {
     AuditSigner,
     /// Scanner worker (`maktab_scanner`): leases a quarantined upload, records its verdict,
     /// rejects it or publishes it, through the restricted functions of
-    /// `0605_quarantine_audit.sql` only. It has no right on any table.
+    /// `0606_quarantine_audit.sql` only. It has no right on any table.
     Scanner,
 }
 

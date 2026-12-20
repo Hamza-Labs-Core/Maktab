@@ -18,8 +18,8 @@ As a tenant security administrator, I need untrusted uploads isolated until vali
 - `crates/maktab-protocol/src/{upload,audit}.rs`, `crates/maktab-server/src/{upload/quarantine,worker/supervisor,worker/budgets,middleware/limits,audit/chain,audit/checkpoint}.rs`.
 - `crates/maktab-server/migrations/0405_quarantine_audit.sql`, `tests/{quarantine,limits,audit_chain}.rs` and synthetic fixtures per engine.
 
-> Implementation note (PR #18). The schema is `migrations/0605_quarantine_audit.sql`, applied
-> after `0601_drive.sql` and `0604_storage.sql` (the `0405` name above predates the single
+> Implementation note (PR #18). The schema is `migrations/0606_quarantine_audit.sql`, applied
+> after `0601_drive.sql` and `0605_storage.sql` (the `0405` name above predates the single
 > storage schema). A `quarantine_uploads` row belongs to one open Drive upload (`uploads`,
 > which holds the quota reservation) and to its `drive_items` row including the Standard
 > mode. Scan and derive work is queued on the Drive `outbox`. The states, the verdict, the
@@ -39,7 +39,7 @@ As a tenant security administrator, I need untrusted uploads isolated until vali
 > gateway's own trail and Drive sharing records are folded into the regional chain by
 > exact event code; an unknown code is refused. Approved auditors read the chain only
 > through `audit_read_entries`, which appends an `audit_read` record first. The Postgres adapters are `upload/pg.rs`, `middleware/pg.rs`
-> and `audit/pg.rs`. Its SQL assertions are `tests/sql/0605_quarantine_audit_test.sql` and
+> and `audit/pg.rs`. Its SQL assertions are `tests/sql/0606_quarantine_audit_test.sql` and
 > `tests/quarantine_pg.rs`.
 - `crates/maktab-crypto/src/audit.rs`, `deploy/cranl/worker/` and `deploy/enterprise-gcc/worker/` sandbox, KMS and WORM policies.
 

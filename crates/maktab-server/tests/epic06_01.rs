@@ -146,7 +146,7 @@ struct TestDb {
 
 impl TestDb {
     fn create(suffix: &str) -> Option<Self> {
-        // Drive runs on the unified schema: 0601_drive.sql plus 0604_storage.sql.
+        // Drive runs on the unified schema: 0601_drive.sql plus 0605_storage.sql.
         Self::create_with(suffix, true)
     }
 

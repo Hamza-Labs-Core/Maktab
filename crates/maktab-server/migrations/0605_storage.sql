@@ -1,4 +1,4 @@
--- 0604_storage.sql - S04-04 Standard envelope storage and the immutable mode boundary,
+-- 0605_storage.sql - S04-04 Standard envelope storage and the immutable mode boundary,
 -- on the Drive schema of 0601_drive.sql and the sharing model of 0602_acl.sql.
 --
 -- Applied independently in every regional database after 0401_identity.sql,
@@ -183,7 +183,7 @@ GRANT USAGE ON SCHEMA public TO maktab_storage_definer, maktab_epoch_fence_defin
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM blobs) THEN
-        RAISE EXCEPTION '0604_storage.sql needs an empty blobs table';
+        RAISE EXCEPTION '0605_storage.sql needs an empty blobs table';
     END IF;
 END
 $$;

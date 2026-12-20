@@ -1,4 +1,4 @@
--- Assertions for 0605_quarantine_audit.sql, run by the `migrations-postgres` CI job
+-- Assertions for 0606_quarantine_audit.sql, run by the `migrations-postgres` CI job
 -- against a throwaway PostgreSQL right after that migration was applied (every earlier
 -- migration of MIGRATIONS is in place). Everything runs in one transaction that is rolled
 -- back. All rows are synthetic.

@@ -118,7 +118,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
     assert!(blob < regions);
     assert!(ids[regions + 1..]
         .iter()
-        .all(|id| id.starts_with("0604_storage") || id.starts_with("0605_")));
+        .all(|id| id.starts_with("0605_") || id.starts_with("0606_")));
     assert_eq!(
         ids,
         [
@@ -130,8 +130,8 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0301_drive_blob_grants",
             "0802_sign_report",
             "0604_share_audit_regions",
-            "0604_storage",
-            "0605_quarantine_audit",
+            "0605_storage",
+            "0606_quarantine_audit",
         ]
     );
 }

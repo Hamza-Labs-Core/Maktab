@@ -1,6 +1,6 @@
 //! PostgreSQL path of Standard envelope storage (S04-04) on the unified Drive schema.
 //!
-//! [`PgStorageTx`] runs every statement of `migrations/0604_storage.sql` under the same
+//! [`PgStorageTx`] runs every statement of `migrations/0605_storage.sql` under the same
 //! runtime database rules as Drive. It starts through [`crate::drive::pg`]: the full
 //! runtime-login predicate is re-run, the transaction does `SET LOCAL ROLE` to the
 //! verified Drive service role, pins `search_path = pg_catalog, public, pg_temp`, and

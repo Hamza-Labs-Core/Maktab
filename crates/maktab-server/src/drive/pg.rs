@@ -297,12 +297,12 @@ pub(crate) fn begin_scoped<'a>(
 pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
     if let Some(db_err) = err.as_db_error() {
         let state = db_err.code();
-        // Storage guards of 0604_storage.sql.
+        // Storage guards of 0605_storage.sql.
         match state.code() {
             "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
             "MK404" => return DriveError::new(DriveErrorCode::NotFound),
             "MK409" => return DriveError::new(DriveErrorCode::Conflict),
-            // Upload intake guards of 0605_quarantine_audit.sql.
+            // Upload intake guards of 0606_quarantine_audit.sql.
             "MK412" => return DriveError::new(DriveErrorCode::RevisionConflict),
             "MK422" => return DriveError::new(DriveErrorCode::InvalidInput),
             "MK429" => return DriveError::new(DriveErrorCode::RateLimited),

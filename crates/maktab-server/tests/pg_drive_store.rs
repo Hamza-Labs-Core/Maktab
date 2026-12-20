@@ -6,7 +6,8 @@
 //!
 //! Runtime posture verified:
 //! - Applies all migrations strictly via `maktab_server::drive::pg::apply_all_migrations`
-//!   (in `MIGRATIONS` order: `0401 -> 0402 -> 0601 -> 0602 -> 0603 -> 0301 -> 0802 -> 0604`).
+//!   (in `MIGRATIONS` order: `0401 -> 0402 -> 0601 -> 0602 -> 0603 -> 0301 -> 0802 -> 0604_share_audit_regions ->
+//!   0605_storage`).
 //! - Provisions a `NOINHERIT NOSUPERUSER NOBYPASSRLS` runtime login granted ONLY
 //!   `maktab_drive_app WITH INHERIT FALSE, SET TRUE` (platform single-role rule).
 //! - Rejects privileged/invalid logins via `RolePosture::verify(DRIVE_APP_SERVICE_ROLE)`.
@@ -143,7 +144,7 @@ fn seed_drive_item(
     .unwrap();
     // A Vault file: the gateway's direct upload exercised below is for client-sealed
     // ciphertext only. A Standard item is written only through quarantine and served
-    // only from a committed original (0605_quarantine_audit.sql), which this store test
+    // only from a committed original (0606_quarantine_audit.sql), which this store test
     // does not stage.
     tx.execute(
         "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \

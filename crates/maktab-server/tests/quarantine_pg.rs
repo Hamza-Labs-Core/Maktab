@@ -1,6 +1,6 @@
 //! S04-05 on PostgreSQL: the Drive upload path behind quarantine, the per-tenant limits
 //! under concurrency, the rate buckets and the audit chain, each through its Postgres
-//! adapter and the restricted functions of `0605_quarantine_audit.sql`.
+//! adapter and the restricted functions of `0606_quarantine_audit.sql`.
 //!
 //! Every test needs `MAKTAB_TEST_DATABASE_URL` (CI provides a throwaway PostgreSQL) and
 //! is skipped without it. All content is synthetic.

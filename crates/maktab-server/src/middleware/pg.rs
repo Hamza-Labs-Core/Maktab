@@ -1,4 +1,4 @@
-//! The regional rate buckets on PostgreSQL (`migrations/0605_quarantine_audit.sql`).
+//! The regional rate buckets on PostgreSQL (`migrations/0606_quarantine_audit.sql`).
 //!
 //! Every replica charges the same `rate_buckets` rows through `quota_charge`, on the
 //! database clock. One request charges all of its dimensions in one transaction: either

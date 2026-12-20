@@ -1,4 +1,4 @@
-//! The audit chain on PostgreSQL (`migrations/0605_quarantine_audit.sql`).
+//! The audit chain on PostgreSQL (`migrations/0606_quarantine_audit.sql`).
 //!
 //! Appends go through `audit_append` as the Drive request role: the database locks the
 //! head, allocates the sequence, stamps its own clock, encodes the record and hashes it.

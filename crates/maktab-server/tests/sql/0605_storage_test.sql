@@ -1,4 +1,4 @@
--- Assertions for 0604_storage.sql, run by the `migrations-postgres` CI job against a
+-- Assertions for 0605_storage.sql, run by the `migrations-postgres` CI job against a
 -- throwaway PostgreSQL after every migration was applied in MIGRATIONS order.
 -- Everything runs in one transaction that is rolled back. All rows are synthetic.
 
@@ -226,7 +226,7 @@ SELECT t_assert((
       JOIN pg_roles r ON r.oid = c.relowner
      WHERE r.rolname IN ('maktab_storage_definer', 'maktab_epoch_fence_definer')
 ), 'the definer roles own no table and have no membership');
--- Every function of 0601_drive.sql and 0604_storage.sql pins a search_path that ends in
+-- Every function of 0601_drive.sql and 0605_storage.sql pins a search_path that ends in
 -- pg_temp, except the inlineable row-level scope predicate.
 SELECT t_assert((
     SELECT count(*) = 0
