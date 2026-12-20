@@ -78,7 +78,7 @@ impl VerifiedLogin {
 ///    `NOCREATEROLE`, `NOCREATEDB`, `NOREPLICATION`, and belongs to zero parent roles.
 /// 3. Neither `current_user` nor `$1` owns the current database (`pg_database.datdba`) or
 ///    any object in the current database or cluster (`pg_shdepend` with `deptype = 'o'`).
-const VERIFY_RUNTIME_LOGIN_SQL: &str = "\
+pub(crate) const VERIFY_RUNTIME_LOGIN_SQL: &str = "\
 SELECT EXISTS ( \
     SELECT 1 \
       FROM pg_catalog.pg_roles r \
@@ -167,34 +167,7 @@ impl<'a> PgDriveTx<'a> {
         require_workspace_exists: bool,
     ) -> Result<Self, DriveError> {
         let role = verified.role();
-        let role_name = role.pg_role_name();
-        let mut tx = client.transaction().map_err(map_pg_err)?;
-        let login_ok: bool = tx
-            .query_one(VERIFY_RUNTIME_LOGIN_SQL, &[&role_name])
-            .map_err(map_pg_err)?
-            .get(0);
-        if !login_ok {
-            return Err(DriveError::new(DriveErrorCode::Forbidden));
-        }
-
-        let role_stmt = match role {
-            DriveDbRole::App => "SET LOCAL ROLE maktab_drive_app",
-            DriveDbRole::Purge => "SET LOCAL ROLE maktab_drive_purge",
-            DriveDbRole::Admin => "SET LOCAL ROLE maktab_drive_admin",
-        };
-        tx.batch_execute(role_stmt).map_err(map_pg_err)?;
-
-        let tenant_s = scope.tenant_id.0.to_string();
-        let ws_s = scope.workspace_id.0.to_string();
-        let region_s = scope.region.as_str();
-        tx.query_one(
-            "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true), \
-                    pg_catalog.set_config('maktab.tenant_id', $1, true), \
-                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
-                    pg_catalog.set_config('maktab.region', $3, true)",
-            &[&tenant_s, &ws_s, &region_s],
-        )
-        .map_err(map_pg_err)?;
+        let mut tx = begin_scoped(client, verified, scope, None)?;
 
         if require_workspace_exists {
             let exists = tx
@@ -228,9 +201,62 @@ impl<'a> PgDriveTx<'a> {
     }
 }
 
-fn map_pg_err(err: postgres::Error) -> DriveError {
+/// The preamble shared by every Drive and storage transaction: re-run the full
+/// [`VERIFY_RUNTIME_LOGIN_SQL`] predicate, `SET LOCAL ROLE` to the verified service role,
+/// pin `search_path = pg_catalog, public, pg_temp` and bind the transaction-local
+/// `maktab.tenant_id`, `maktab.workspace_id`, `maktab.region` and `maktab.actor_id`
+/// through parameterized `pg_catalog.set_config(..., true)`. No actor binds an empty
+/// actor, which the schema reads as unbound.
+pub(crate) fn begin_scoped<'a>(
+    client: &'a mut Client,
+    verified: &VerifiedLogin,
+    scope: DriveScope,
+    actor: Option<ActorId>,
+) -> Result<Transaction<'a>, DriveError> {
+    let role = verified.role();
+    let role_name = role.pg_role_name();
+    let mut tx = client.transaction().map_err(map_pg_err)?;
+    let login_ok: bool = tx
+        .query_one(VERIFY_RUNTIME_LOGIN_SQL, &[&role_name])
+        .map_err(map_pg_err)?
+        .get(0);
+    if !login_ok {
+        return Err(DriveError::new(DriveErrorCode::Forbidden));
+    }
+
+    let role_stmt = match role {
+        DriveDbRole::App => "SET LOCAL ROLE maktab_drive_app",
+        DriveDbRole::Purge => "SET LOCAL ROLE maktab_drive_purge",
+        DriveDbRole::Admin => "SET LOCAL ROLE maktab_drive_admin",
+    };
+    tx.batch_execute(role_stmt).map_err(map_pg_err)?;
+
+    let tenant_s = scope.tenant_id.0.to_string();
+    let ws_s = scope.workspace_id.0.to_string();
+    let region_s = scope.region.as_str();
+    let actor_s = actor.map(|a| a.0.to_string()).unwrap_or_default();
+    tx.query_one(
+        "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true), \
+                pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                pg_catalog.set_config('maktab.region', $3, true), \
+                pg_catalog.set_config('maktab.actor_id', $4, true)",
+        &[&tenant_s, &ws_s, &region_s, &actor_s],
+    )
+    .map_err(map_pg_err)?;
+    Ok(tx)
+}
+
+pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
     if let Some(db_err) = err.as_db_error() {
         let state = db_err.code();
+        // Storage guards of 0605_storage.sql.
+        match state.code() {
+            "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
+            "MK404" => return DriveError::new(DriveErrorCode::NotFound),
+            "MK409" => return DriveError::new(DriveErrorCode::Conflict),
+            _ => {}
+        }
         if *state == SqlState::UNIQUE_VIOLATION
             || *state == SqlState::T_R_SERIALIZATION_FAILURE
             || *state == SqlState::T_R_DEADLOCK_DETECTED
@@ -296,6 +322,11 @@ fn row_to_workspace(row: &Row) -> Result<WorkspaceRow, DriveError> {
         quota_bytes: row.get(4),
         used_bytes: row.get(5),
         reserved_bytes: row.get(6),
+        // An unknown bit pattern is a corrupt row: fail closed.
+        ceiling: u32::try_from(row.get::<_, i32>(7))
+            .ok()
+            .and_then(maktab_protocol::acl::Permissions::from_bits)
+            .ok_or_else(|| DriveError::new(DriveErrorCode::Unavailable))?,
     })
 }
 
@@ -329,18 +360,25 @@ fn row_to_item(row: &Row) -> Result<DriveItemRow, DriveError> {
     })
 }
 
+const BLOB_COLS: &str = "blob_id, object_id, dek_id, key_version, salt, purpose, object_version, \
+     storage_mac, size_bytes, state, item_id, \
+     (encryption_mode = 'vault'::encryption_mode), schema_ver, sealed_digest";
+
 fn row_to_blob(row: &Row) -> Result<BlobRow, DriveError> {
     let blob_bytes: Vec<u8> = row.get(0);
-    let salt_bytes: Vec<u8> = row.get(4);
+    let salt_bytes: Option<Vec<u8>> = row.get(4);
     let purpose_s: String = row.get(5);
     let mac_bytes: Vec<u8> = row.get(7);
     let state_s: String = row.get(9);
+    let digest_bytes: Vec<u8> = row.get(13);
     Ok(BlobRow {
         blob_id: BlobId::from_bytes(parse_bytes32(&blob_bytes)?),
         object_id: ObjectId(row.get(1)),
-        dek_id: DekId(row.get(2)),
+        item_id: ItemId(row.get(10)),
+        vault: row.get(11),
+        dek_id: row.get::<_, Option<Uuid>>(2).map(DekId),
         key_version: row.get(3),
-        salt: parse_bytes32(&salt_bytes)?,
+        salt: salt_bytes.as_deref().map(parse_bytes32).transpose()?,
         purpose: BlobPurpose::from_code(&purpose_s)
             .ok_or_else(|| DriveError::new(DriveErrorCode::Unavailable))?,
         object_version: row.get(6),
@@ -348,6 +386,8 @@ fn row_to_blob(row: &Row) -> Result<BlobRow, DriveError> {
         size_bytes: row.get(8),
         state: BlobState::from_code(&state_s)
             .ok_or_else(|| DriveError::new(DriveErrorCode::Unavailable))?,
+        schema_ver: row.get(12),
+        sealed_digest: parse_bytes32(&digest_bytes)?,
     })
 }
 
@@ -423,7 +463,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2 \
                   FOR UPDATE",
@@ -438,7 +478,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2",
                 &[&scope.tenant_id.0, &scope.workspace_id.0],
@@ -580,8 +620,10 @@ impl DriveTxBackend for PgDriveTx<'_> {
     ) -> Result<DriveItemRow, DriveError> {
         let query = format!(
             "INSERT INTO drive_items \
-                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, boundary, vault) \
-             VALUES ($1, $2, $3, NULL, 'folder', $4, $5, 'restricted', $6) \
+                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, boundary, \
+                 encryption_mode) \
+             VALUES ($1, $2, $3, NULL, 'folder', $4, $5, 'restricted', \
+                     CASE WHEN $6 THEN 'vault' ELSE 'standard' END::encryption_mode) \
              RETURNING {DRIVE_ITEM_COLS}"
         );
         let row = self
@@ -630,8 +672,10 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let boundary_s = item.boundary.as_str();
         let query = format!(
             "INSERT INTO drive_items \
-                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, boundary, vault) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, boundary, \
+                 encryption_mode) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \
+                     CASE WHEN $9 THEN 'vault' ELSE 'standard' END::encryption_mode) \
              RETURNING {DRIVE_ITEM_COLS}"
         );
         let row = self
@@ -1262,13 +1306,14 @@ impl DriveTxBackend for PgDriveTx<'_> {
         blob_id: BlobId,
     ) -> Result<Option<BlobRow>, DriveError> {
         let id_bytes: &[u8] = blob_id.as_bytes();
+        let query = format!(
+            "SELECT {BLOB_COLS} FROM blobs \
+              WHERE tenant_id = $1 AND workspace_id = $2 AND blob_id = $3"
+        );
         let row = self
             .tx
             .query_opt(
-                "SELECT blob_id, object_id, dek_id, key_version, salt, purpose, object_version, \
-                        storage_mac, size_bytes, state \
-                   FROM blobs \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND blob_id = $3",
+                &query,
                 &[&scope.tenant_id.0, &scope.workspace_id.0, &id_bytes],
             )
             .map_err(map_pg_err)?;
@@ -1277,24 +1322,39 @@ impl DriveTxBackend for PgDriveTx<'_> {
 
     fn insert_blob_ready(&mut self, scope: DriveScope, blob: &BlobRow) -> Result<bool, DriveError> {
         let id_bytes: &[u8] = blob.blob_id.as_bytes();
-        let salt_bytes: &[u8] = &blob.salt;
+        let dek_id: Option<Uuid> = blob.dek_id.map(|dek| dek.0);
+        let salt_bytes: Option<&[u8]> = blob.salt.as_ref().map(|salt| salt.as_slice());
         let purpose_s = blob.purpose.as_str();
+        let purpose_code = i16::try_from(blob.purpose.code())
+            .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))?;
         let mac_bytes: &[u8] = blob.storage_mac.as_bytes();
+        let digest_bytes: &[u8] = &blob.sealed_digest;
         let state_s = blob.state.as_str();
+
+        // A Standard envelope was reserved before it was sealed: `blobs_reservation_fk`
+        // accepts the blob only with the exact `(dek_id, salt)` and scope of that
+        // reservation, which exists only for an item whose identity is Standard.
+        if !blob.vault && (dek_id.is_none() || salt_bytes.is_none()) {
+            return Err(DriveError::new(DriveErrorCode::InvalidInput));
+        }
+
         let inserted = self
             .tx
             .execute(
                 "INSERT INTO blobs \
                     (tenant_id, workspace_id, blob_id, object_id, dek_id, key_version, salt, \
-                     purpose, object_version, storage_mac, size_bytes, state) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+                     purpose, object_version, storage_mac, size_bytes, state, item_id, \
+                     encryption_mode, purpose_code, schema_ver, sealed_digest) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
+                         CASE WHEN $14 THEN 'vault' ELSE 'standard' END::encryption_mode, \
+                         $15, $16, $17) \
                  ON CONFLICT (tenant_id, workspace_id, blob_id) DO NOTHING",
                 &[
                     &scope.tenant_id.0,
                     &scope.workspace_id.0,
                     &id_bytes,
                     &blob.object_id.0,
-                    &blob.dek_id.0,
+                    &dek_id,
                     &blob.key_version,
                     &salt_bytes,
                     &purpose_s,
@@ -1302,6 +1362,11 @@ impl DriveTxBackend for PgDriveTx<'_> {
                     &mac_bytes,
                     &blob.size_bytes,
                     &state_s,
+                    &blob.item_id.0,
+                    &blob.vault,
+                    &purpose_code,
+                    &blob.schema_ver,
+                    &digest_bytes,
                 ],
             )
             .map_err(map_pg_err)?;
@@ -1447,13 +1512,15 @@ impl DriveTxBackend for PgDriveTx<'_> {
         blob_id: BlobId,
     ) -> Result<Option<BlobRow>, DriveError> {
         let id_bytes: &[u8] = blob_id.as_bytes();
+        let query = format!(
+            "UPDATE blobs SET state = 'deleting' \
+              WHERE tenant_id = $1 AND workspace_id = $2 AND blob_id = $3 AND state = 'ready' \
+             RETURNING {BLOB_COLS}"
+        );
         let row = self
             .tx
             .query_opt(
-                "UPDATE blobs SET state = 'deleting' \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND blob_id = $3 AND state = 'ready' \
-                 RETURNING blob_id, object_id, dek_id, key_version, salt, purpose, object_version, \
-                           storage_mac, size_bytes, state",
+                &query,
                 &[&scope.tenant_id.0, &scope.workspace_id.0, &id_bytes],
             )
             .map_err(map_pg_err)?;

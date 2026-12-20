@@ -12,6 +12,7 @@ mod share_db;
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{grant_token_hash, Es256KeyPair};
 use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::drive::{BlobPurpose, ItemId};
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobDenyReason, BlobMethod, BlobProofClaims,
@@ -351,6 +352,64 @@ fn account_blob_grants_come_from_the_acl_and_stop_when_the_grant_is_revoked() {
     w.admin(|tx| IdentityFence::remove_member(tx, &w.authority, viewer.actor_id));
     assert_eq!(
         blob.issue(&blob.account(&viewer), &tile).err(),
+        Some(BlobDenyReason::AccessDenied)
+    );
+}
+
+#[test]
+fn lowering_the_organization_ceiling_fences_blob_grants_and_new_reads() {
+    let Some(w) = World::new("blobceil") else {
+        return;
+    };
+    let file = w.file(w.root, "سقف.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let native = blob.read(doc, BlobRepresentation::CiphertextChunk);
+    let editor = w.add_member(0xCE11);
+    w.grant(
+        file,
+        AclSubject::User(editor.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    let first = blob
+        .issue(&blob.account(&editor), &native)
+        .expect("an editor reads the native bytes");
+    let held = blob
+        .issue(&blob.account(&editor), &native)
+        .expect("a second grant in hand");
+    assert!(blob.authorize(&w, &first, 1).allowed);
+
+    // The organization lowers its ceiling to reading only. The ACL itself is unchanged.
+    let epoch = |w: &World| -> i64 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT acl_epoch FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&w.sc.tenant_id.0, &w.sc.workspace_id.0],
+            )
+            .expect("workspace epoch")
+            .get(0)
+    };
+    let before = epoch(&w);
+    w.set_ceiling(Permissions::READ);
+    assert_eq!(epoch(&w), before + 1, "a ceiling change moves the epoch");
+
+    // The grant already handed out is refused at the Worker's check.
+    assert!(!blob.authorize(&w, &held, 2).allowed);
+    // New reads are decided under the ceiling: the editor is a viewer now, in Drive and
+    // at the blob gateway.
+    assert_eq!(w.role_of(&editor, file), Some(ShareRole::Viewer));
+    assert_eq!(
+        blob.issue(&blob.account(&editor), &native).err(),
+        Some(BlobDenyReason::ViewerSourceForbidden)
+    );
+
+    // A ceiling without READ hides the item from everyone, its owner included.
+    w.set_ceiling(Permissions::NONE);
+    assert_eq!(w.role_of(&w.owner, file), None);
+    assert_eq!(
+        blob.issue(&blob.account(&w.owner), &native).err(),
         Some(BlobDenyReason::AccessDenied)
     );
 }
