@@ -136,6 +136,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0606_quarantine_audit",
             "0607_restore_reconcile_fence",
             "0608_tile_cleanup",
+            "0609_identity_restore",
         ]
     );
 }

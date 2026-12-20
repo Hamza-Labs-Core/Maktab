@@ -544,8 +544,14 @@ fn kind(revocation: AclRevocation) -> &'static str {
         AclRevocation::LinkChanged { .. } => "LinkChanged",
         AclRevocation::InviteCancelled { .. } => "InviteCancelled",
         AclRevocation::TransferWithdrawn { .. } => "TransferWithdrawn",
+        AclRevocation::LinkLockout { .. } => "LinkLockout",
+        AclRevocation::LinkCeiling { .. } => "LinkCeiling",
     }
 }
+
+/// Entries that keep a count, not access: no row of [`OPS`] takes access away with them.
+/// `a_restore_keeps_passcode_lockouts_and_the_link_ceiling` covers them.
+const COUNTER_KINDS: [&str; 2] = ["LinkLockout", "LinkCeiling"];
 
 const KINDS: [&str; 17] = [
     "Grant",
@@ -841,7 +847,7 @@ const OPS: &[Op] = &[
         then: |s| s.take_out_of_trash(s.shared, None),
         ..op(
             "folder deleted permanently",
-            &["Trashed", "Purged", "Purged", "Purged", "Purged"],
+            &["Trashed", "Purged"],
             |s| {
                 s.trash(s.shared);
                 s.purge(4);
@@ -862,7 +868,7 @@ const OPS: &[Op] = &[
         then: |s| s.take_out_of_trash(s.report, None),
         ..op(
             "deleted permanently in a folder newer than the backup",
-            &["Moved", "Trashed", "Purged", "Purged"],
+            &["Moved", "Trashed", "Purged"],
             |s| {
                 let folder = s.w.folder(s.w.root, "new");
                 s.move_to(s.report, folder);

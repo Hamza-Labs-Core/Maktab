@@ -666,8 +666,11 @@ impl PgDriveStore {
             }
             if let Some(revocation) = entry.acl.filter(|acl| !acl.is_identity()) {
                 if new {
-                    changed[index] |=
-                        redo_acl(&mut tx.scoped(), revocation, now).map_err(unavailable)?;
+                    for revocation in expand(entry, revocation) {
+                        changed[index] |=
+                            redo_acl(&mut tx.scoped(), revocation, now).map_err(unavailable)?;
+                    }
+                    changed[index] |= Self::redo_counter_tx(tx.raw(), &scope, revocation)?;
                 }
             }
             let link = match entry.acl {
@@ -676,9 +679,15 @@ impl PgDriveStore {
                 Some(_) => None,
                 None => link_of_subject(&entry.subject_id),
             };
-            if let Some(AclRevocation::Purged { item_id }) = entry.acl.filter(|_| new) {
-                for link in Self::links_of_item_tx(tx.raw(), &scope, item_id)? {
-                    changed[index] |= Self::revoke_link_tx(tx.raw(), &scope, link, now, !pending)?;
+            if let Some(revocation @ AclRevocation::Purged { .. }) = entry.acl.filter(|_| new) {
+                for purged in expand(entry, revocation) {
+                    let Some(item_id) = purged.item() else {
+                        continue;
+                    };
+                    for link in Self::links_of_item_tx(tx.raw(), &scope, item_id)? {
+                        changed[index] |=
+                            Self::revoke_link_tx(tx.raw(), &scope, link, now, !pending)?;
+                    }
                 }
             }
             if let Some(link) = link {
@@ -769,6 +778,92 @@ impl PgDriveStore {
             )?;
         }
         tx.commit().map_err(unavailable)
+    }
+
+    /// Keep a lockout or a link's daily ceiling that the restored database lost: the
+    /// higher count, the later day and the later wait. Nothing for a link the database
+    /// does not have. Returns whether anything changed.
+    fn redo_counter_tx(
+        tx: &mut Transaction<'_>,
+        scope: &RlsScope,
+        revocation: AclRevocation,
+    ) -> Result<bool, BlobDenyReason> {
+        let unavailable = |_| BlobDenyReason::AuthorityUnavailable;
+        let day = |day: u64| i64::try_from(day).map_err(|_| BlobDenyReason::AuthorityUnavailable);
+        let count = |n: u32| i32::try_from(n).map_err(|_| BlobDenyReason::AuthorityUnavailable);
+        let changed = match revocation {
+            AclRevocation::LinkLockout {
+                link,
+                source,
+                failures,
+                day: on,
+                day_failures,
+                until,
+                ..
+            } => tx
+                .execute(
+                    "INSERT INTO link_failures AS f (tenant_id, workspace_id, link_id, \
+                        source_mac, failures, day, day_failures, blocked_until) \
+                     SELECT $1, $2, $3, $4, $5, $6, $7, to_timestamp($8::float8) \
+                      WHERE EXISTS (SELECT 1 FROM share_links l WHERE l.tenant_id = $1 \
+                                       AND l.workspace_id = $2 AND l.link_id = $3) \
+                     ON CONFLICT (tenant_id, workspace_id, link_id, source_mac) DO UPDATE SET \
+                        failures = GREATEST(f.failures, EXCLUDED.failures), \
+                        day_failures = CASE WHEN f.day = EXCLUDED.day \
+                                            THEN GREATEST(f.day_failures, EXCLUDED.day_failures) \
+                                            WHEN f.day > EXCLUDED.day THEN f.day_failures \
+                                            ELSE EXCLUDED.day_failures END, \
+                        day = GREATEST(f.day, EXCLUDED.day), \
+                        blocked_until = GREATEST(f.blocked_until, EXCLUDED.blocked_until) \
+                      WHERE f.failures < EXCLUDED.failures OR f.day < EXCLUDED.day \
+                         OR (f.day = EXCLUDED.day AND f.day_failures < EXCLUDED.day_failures) \
+                         OR f.blocked_until IS NULL OR f.blocked_until < EXCLUDED.blocked_until",
+                    &[
+                        &scope.tenant_id.0,
+                        &scope.workspace_id.0,
+                        &link.0,
+                        &source.as_bytes().as_slice(),
+                        &count(failures)?,
+                        &day(on)?,
+                        &count(day_failures)?,
+                        &(until.secs() as f64),
+                    ],
+                )
+                .map_err(unavailable)?,
+            AclRevocation::LinkCeiling {
+                link,
+                day: on,
+                failures,
+                ..
+            } => tx
+                .execute(
+                    "INSERT INTO link_pressure AS p \
+                        (tenant_id, workspace_id, link_id, day, day_failures, alerted_day) \
+                     SELECT $1, $2, $3, $4, $5, $4 \
+                      WHERE EXISTS (SELECT 1 FROM share_links l WHERE l.tenant_id = $1 \
+                                       AND l.workspace_id = $2 AND l.link_id = $3) \
+                     ON CONFLICT (tenant_id, workspace_id, link_id) DO UPDATE SET \
+                        day_failures = CASE WHEN p.day = EXCLUDED.day \
+                                            THEN GREATEST(p.day_failures, EXCLUDED.day_failures) \
+                                            WHEN p.day > EXCLUDED.day THEN p.day_failures \
+                                            ELSE EXCLUDED.day_failures END, \
+                        day = GREATEST(p.day, EXCLUDED.day), \
+                        alerted_day = GREATEST(p.alerted_day, EXCLUDED.alerted_day) \
+                      WHERE p.day < EXCLUDED.day \
+                         OR (p.day = EXCLUDED.day AND p.day_failures < EXCLUDED.day_failures) \
+                         OR p.alerted_day IS NULL OR p.alerted_day < EXCLUDED.alerted_day",
+                    &[
+                        &scope.tenant_id.0,
+                        &scope.workspace_id.0,
+                        &link.0,
+                        &day(on)?,
+                        &count(failures)?,
+                    ],
+                )
+                .map_err(unavailable)?,
+            _ => 0,
+        };
+        Ok(changed > 0)
     }
 
     /// Lock the workspace row and read its ACL epoch and restore fence; `None` for a
@@ -2331,6 +2426,7 @@ impl DriveStore for PgDriveStore {
             min_generation: next_gen,
             revoked_at: now,
             acl: None,
+            items: Vec::new(),
         })?;
 
         let next_gen_i64 = next_gen as i64;
@@ -2784,6 +2880,19 @@ fn redo_identity(tx: &mut ScopedTx<'_>, revocation: AclRevocation) -> Result<boo
         AclRevocation::CeilingLowered { ceiling } => backend.ceiling_narrow(scope, ceiling)?,
         _ => false,
     })
+}
+
+/// The changes an entry stands for: every item of a permanent deletion, top down (an
+/// entry written before deletions were one entry names only its item), or the entry's own.
+fn expand(entry: &RevocationLedgerEntry, revocation: AclRevocation) -> Vec<AclRevocation> {
+    match revocation {
+        AclRevocation::Purged { .. } if !entry.items.is_empty() => entry
+            .items
+            .iter()
+            .map(|&item_id| AclRevocation::Purged { item_id })
+            .collect(),
+        revocation => vec![revocation],
+    }
 }
 
 /// The closure path of an item, or nothing for an item the restored database does not

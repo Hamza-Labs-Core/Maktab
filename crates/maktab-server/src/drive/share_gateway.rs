@@ -49,7 +49,7 @@
 
 use crate::drive::acl::AttemptSlot;
 use crate::drive::acl::{
-    cap_role, decide, AclAuthority, Authority, Authorizer, ChallengeRow, Denied, LinkCap, LinkRow,
+    cap_role, decide, AclAuthority, AclRevocation, Authority, Authorizer, ChallengeRow, Denied, LinkCap, LinkRow,
     PathNode, Permit, PermitSession, RowLock, SessionRow, ShareAuditEvent, ShareOutbox, Standing,
     Unwire, Wire, TOPIC_CODE_MAIL, TOPIC_LINK_ALERT,
 };
@@ -900,6 +900,18 @@ impl ShareGateway {
                     if let Some(until) = until {
                         tx.backend()
                             .attempt_block(scope, link.link_id, &key.mac, until)?;
+                        self.ledger_counter(
+                            tx,
+                            AclRevocation::LinkLockout {
+                                item_id: link.item_id,
+                                link: link.link_id,
+                                source: key.mac,
+                                failures,
+                                day,
+                                day_failures,
+                                until,
+                            },
+                        )?;
                         locked_out = true;
                     }
                 }
@@ -968,7 +980,21 @@ impl ShareGateway {
         };
         let alert = counts && {
             let total = tx.backend().link_pressure_add(scope, link.link_id, day)?;
-            total >= self.link_ceiling && tx.backend().link_alert_claim(scope, link.link_id, day)?
+            let alert = total >= self.link_ceiling
+                && tx.backend().link_alert_claim(scope, link.link_id, day)?;
+            if alert {
+                // Once per link and day: a restore must not take the link off its ceiling.
+                self.ledger_counter(
+                    tx,
+                    AclRevocation::LinkCeiling {
+                        item_id: link.item_id,
+                        link: link.link_id,
+                        day,
+                        failures: total,
+                    },
+                )?;
+            }
+            alert
         };
         if locked_out || challenge_locked {
             let event = match secret {
@@ -999,6 +1025,19 @@ impl ShareGateway {
                 .publish(tx, TOPIC_LINK_ALERT, reference.clone(), &reference, now)?;
         }
         Ok(())
+    }
+
+    /// Keep a lockout or a link's ceiling across a restore: a ledger entry at the current
+    /// epoch, in the attempt's transaction. A failed append fails the attempt.
+    fn ledger_counter(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        revocation: AclRevocation,
+    ) -> Result<(), DriveError> {
+        let scope = tx.scope();
+        let epoch = AclAuthority::primary_epoch(tx.backend(), scope)?;
+        self.authority
+            .ledger_revocation(tx, scope, revocation, epoch)
     }
 
     /// Whether the link reached its daily ceiling of failed attempts.

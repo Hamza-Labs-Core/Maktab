@@ -32,7 +32,7 @@ use maktab_crypto::blob_grant::{
 use maktab_crypto::jose::Es256PublicKey;
 use maktab_crypto::SecretBytes;
 use maktab_protocol::auth::UnixTime;
-use maktab_protocol::drive::{BlobId, BlobPurpose, StorageMac};
+use maktab_protocol::drive::{BlobId, BlobPurpose, ItemId, StorageMac};
 use maktab_protocol::drive_gateway::{
     pending_finalize_ttl_secs, BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation,
     ByteInterval, R2CostCounters, RolloutMode, StagedPartRef, MAX_BLOB_OBJECT_BYTES,
@@ -150,6 +150,10 @@ pub struct RevocationLedgerEntry {
     /// change again on a database restored from before it. `None` for a blob-side
     /// revocation, which names only the access row and, for `share:`, the link.
     pub acl: Option<AclRevocation>,
+    /// Every item of a permanent deletion ([`AclRevocation::Purged`] names its top item):
+    /// one entry for the whole deletion, written in one append, so the ledger never holds
+    /// part of one. Empty for every other entry.
+    pub items: Vec<ItemId>,
 }
 
 /// Independent in-region object-locked WORM store for revocation ledger entries.
@@ -1360,6 +1364,7 @@ impl DriveStore for InMemoryDriveStore {
             min_generation: next_gen,
             revoked_at: now,
             acl: None,
+            items: Vec::new(),
         })?;
 
         // 2. Write immutable per-tenant hash-chained audit record (fail closed on failure).
