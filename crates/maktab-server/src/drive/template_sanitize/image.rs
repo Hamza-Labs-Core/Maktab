@@ -4,8 +4,9 @@
 //! preview. Only the segments a decoder needs to show the picture are copied. Formats
 //! that cannot be cleaned this way are refused.
 
-use super::invalid;
+use super::{invalid, refuse};
 use crate::drive::DriveError;
+use maktab_protocol::drive::TemplateRefusal;
 
 /// Clean a picture. Returns its canonical file extension and media type with the bytes.
 pub(super) fn clean(raw: &[u8]) -> Result<(&'static str, &'static str, Vec<u8>), DriveError> {
@@ -21,7 +22,7 @@ pub(super) fn clean(raw: &[u8]) -> Result<(&'static str, &'static str, Vec<u8>),
     if raw.starts_with(b"RIFF") && raw.get(8..12) == Some(b"WEBP") {
         return Ok(("webp", "image/webp", webp(raw)?));
     }
-    Err(invalid())
+    Err(refuse(TemplateRefusal::PictureFormat))
 }
 
 fn take(raw: &[u8], at: usize, len: usize) -> Result<&[u8], DriveError> {

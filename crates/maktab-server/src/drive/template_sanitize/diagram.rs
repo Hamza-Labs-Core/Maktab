@@ -4,10 +4,12 @@
 //! not on the list. A hidden layer, group or shape goes with everything inside it. Labels
 //! may hold simple HTML, which is rebuilt tag by tag.
 
-use super::invalid;
+use super::color::{self, blends, Rgb, WHITE};
 use super::xml::{self, flag, ns, El, Item};
+use super::{invalid, refuse};
 use crate::drive::DriveError;
 use base64::Engine as _;
+use maktab_protocol::drive::TemplateRefusal;
 use roxmltree::Node;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -248,19 +250,25 @@ fn copy(node: Node<'_, '_>, allowed: &[&str]) -> El {
 
 fn model(node: Node<'_, '_>) -> Result<El, DriveError> {
     let mut out = copy(node, MODEL_ATTRS);
+    let page = node
+        .attribute("background")
+        .and_then(color::hex)
+        .unwrap_or(WHITE);
     let mut cells = Vec::new();
     for root in node.children().filter(Node::is_element) {
         if !plain(root, "root") {
             return Err(invalid());
         }
         for entry in root.children().filter(Node::is_element) {
-            cells.push(cell(entry)?);
+            cells.push(cell(entry, page)?);
         }
     }
 
-    // A cell goes when it, or anything it sits in, is not shown.
+    // A cell goes when it, or anything it sits in, is not shown. A folded container shows
+    // itself and hides what it holds.
     let mut parents = BTreeMap::new();
     let mut hidden = BTreeSet::new();
+    let mut folded = BTreeSet::new();
     for cell in &cells {
         if let Some(id) = &cell.id {
             if parents
@@ -272,8 +280,22 @@ fn model(node: Node<'_, '_>) -> Result<El, DriveError> {
             if cell.hidden {
                 hidden.insert(id.as_str());
             }
+            if cell.folded {
+                folded.insert(id.as_str());
+            }
         }
     }
+    let inside_folded = |id: Option<&str>| {
+        let mut at = id.and_then(|id| parents.get(id).copied().flatten());
+        for _ in 0..=parents.len() {
+            let Some(id) = at else { return false };
+            if folded.contains(id) {
+                return true;
+            }
+            at = parents.get(id).copied().flatten();
+        }
+        true
+    };
     let gone = |id: Option<&str>| {
         let mut at = id;
         for _ in 0..=parents.len() {
@@ -288,7 +310,12 @@ fn model(node: Node<'_, '_>) -> Result<El, DriveError> {
     };
     let mut root = El::new("", "root");
     for cell in &cells {
-        if cell.hidden || gone(cell.id.as_deref()) || gone(cell.parent.as_deref()) {
+        if cell.hidden
+            || gone(cell.id.as_deref())
+            || gone(cell.parent.as_deref())
+            || inside_folded(cell.id.as_deref())
+            || cell.parent.as_deref().is_some_and(|p| folded.contains(p))
+        {
             continue;
         }
         let mut el = cell.el.clone();
@@ -305,10 +332,11 @@ struct Cell {
     id: Option<String>,
     parent: Option<String>,
     hidden: bool,
+    folded: bool,
     el: El,
 }
 
-fn cell(entry: Node<'_, '_>) -> Result<Cell, DriveError> {
+fn cell(entry: Node<'_, '_>, page: Rgb) -> Result<Cell, DriveError> {
     // Custom data wraps the cell and holds its label and ID. Only those two are kept.
     let (node, label, id) = match entry.tag_name().name() {
         "mxCell" if ns(entry).is_empty() => {
@@ -325,7 +353,7 @@ fn cell(entry: Node<'_, '_>) -> Result<Cell, DriveError> {
         }
         _ => return Err(invalid()),
     };
-    let (style, label_is_hidden) = style(node.attribute("style").unwrap_or_default());
+    let (style, label_is_hidden, behind) = style(node.attribute("style").unwrap_or_default(), page);
     let mut el = El::new("", "mxCell");
     for attribute in node.attributes() {
         let key = attribute.name();
@@ -340,8 +368,9 @@ fn cell(entry: Node<'_, '_>) -> Result<Cell, DriveError> {
         el = el.attr("id", id);
     }
     if let Some(label) = label.filter(|_| !label_is_hidden) {
-        el = el.attr("value", html(label)?);
+        el = el.attr("value", html(label, behind)?);
     }
+    let folded = flag(node, "collapsed")? == Some(true);
     if !style.is_empty() {
         el = el.attr("style", style);
     }
@@ -355,6 +384,7 @@ fn cell(entry: Node<'_, '_>) -> Result<Cell, DriveError> {
         id: id.map(str::to_owned),
         parent: node.attribute("parent").map(str::to_owned),
         hidden: flag(node, "visible")? == Some(false),
+        folded,
         el,
     })
 }
@@ -375,10 +405,14 @@ fn geometry(node: Node<'_, '_>) -> Result<El, DriveError> {
     Ok(el)
 }
 
-/// The kept style settings, and whether they hide the label.
-fn style(style: &str) -> (String, bool) {
+/// The kept style settings, and whether they hide the label: switched off, transparent, too
+/// small, without a colour, or the colour of its fill.
+fn style(style: &str, page: Rgb) -> (String, bool, Rgb) {
     let mut out = String::new();
     let mut hidden = false;
+    let mut font = None;
+    let mut fill = None;
+    let mut label_fill = None;
     let safe = |value: &str| {
         !value.contains(':')
             && !value.contains('/')
@@ -390,8 +424,17 @@ fn style(style: &str) -> (String, bool) {
             Some((key, value)) => {
                 let (key, value) = (key.trim(), value.trim());
                 let zero = value.parse::<f64>().is_ok_and(|v| v <= 0.0);
+                let small = |least: f64| value.parse::<f64>().is_ok_and(|v| v < least);
                 hidden |= key == "noLabel" && !zero;
-                hidden |= matches!(key, "opacity" | "textOpacity" | "fontSize") && zero;
+                hidden |= matches!(key, "opacity" | "textOpacity") && small(10.0);
+                hidden |= key == "fontSize" && small(3.0);
+                match key {
+                    "fontColor" if value.eq_ignore_ascii_case("none") => hidden = true,
+                    "fontColor" => font = color::hex(value),
+                    "fillColor" => fill = color::hex(value),
+                    "labelBackgroundColor" => label_fill = color::hex(value),
+                    _ => {}
+                }
                 if STYLE_KEYS.contains(&key) && safe(value) {
                     out.push_str(&format!("{key}={value};"));
                 }
@@ -405,11 +448,15 @@ fn style(style: &str) -> (String, bool) {
             }
         }
     }
-    (out, hidden)
+    let behind = label_fill.or(fill).unwrap_or(page);
+    if font.is_some_and(|f| blends(f, behind)) {
+        hidden = true;
+    }
+    (out, hidden, behind)
 }
 
 /// Rebuild the HTML of a label from tags and text properties that only format it.
-fn html(label: &str) -> Result<String, DriveError> {
+fn html(label: &str, behind: Rgb) -> Result<String, DriveError> {
     const TAGS: &[&str] = &[
         "b",
         "i",
@@ -482,12 +529,18 @@ fn html(label: &str) -> Result<String, DriveError> {
         for (key, value) in attributes {
             match key.as_str() {
                 "style" => {
-                    let css = css(&value)?;
+                    let css = css(&value, behind)?;
                     if !css.is_empty() {
                         out.push_str(&format!(" style=\"{css}\""));
                     }
                 }
-                "hidden" => return Err(invalid()),
+                "hidden" => return Err(refuse(TemplateRefusal::LabelFormatting)),
+                "color" if color::hex(&value).is_some_and(|c| blends(c, behind)) => {
+                    return Err(refuse(TemplateRefusal::LabelFormatting));
+                }
+                "size" if value.trim().parse::<f64>().is_ok_and(|v| v < 1.0) => {
+                    return Err(refuse(TemplateRefusal::LabelFormatting));
+                }
                 "color" | "size" | "face" | "align" | "dir"
                     if value
                         .chars()
@@ -543,7 +596,7 @@ fn html_attributes(mut rest: &str) -> Result<(Attributes, &str), DriveError> {
 }
 
 /// Text formatting of a `style` attribute. Anything that could hide text is refused.
-fn css(style: &str) -> Result<String, DriveError> {
+fn css(style: &str, behind: Rgb) -> Result<String, DriveError> {
     const KEEP: &[&str] = &[
         "color",
         "background-color",
@@ -568,14 +621,55 @@ fn css(style: &str) -> Result<String, DriveError> {
         let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
         let digits = value.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
         let zero = digits.parse::<f64>().is_ok_and(|v| v <= 0.0);
-        if matches!(key.as_str(), "display" | "visibility" | "opacity" | "clip")
-            || (zero
-                && matches!(
-                    key.as_str(),
-                    "font-size" | "width" | "height" | "max-height"
-                ))
+        // Settings that move, clip, shrink or fade text could hide it: they are refused
+        // rather than judged. Settings that only describe a box are left out.
+        const LAYOUT: &[&str] = &[
+            "margin",
+            "margin-top",
+            "margin-bottom",
+            "margin-left",
+            "margin-right",
+            "padding",
+            "padding-top",
+            "padding-bottom",
+            "padding-left",
+            "padding-right",
+            "width",
+            "min-width",
+            "vertical-align",
+            "text-transform",
+            "letter-spacing",
+            "word-wrap",
+            "overflow-wrap",
+            "word-break",
+            "font-variant",
+            "text-decoration-line",
+            "border",
+            "border-width",
+            "border-style",
+            "list-style-type",
+            "unicode-bidi",
+        ];
+        let transparent = value.eq_ignore_ascii_case("transparent")
+            || value.to_ascii_lowercase().starts_with("rgba")
+            || value.to_ascii_lowercase().starts_with("hsla");
+        let negative = value.trim_start().starts_with('-');
+        if !KEEP.contains(&key.as_str()) && !LAYOUT.contains(&key.as_str()) {
+            return Err(refuse(TemplateRefusal::LabelFormatting));
+        }
+        if (zero && key == "font-size")
+            || (key == "color" && transparent)
+            || (key == "color" && color::hex(value).is_some_and(|c| blends(c, behind)))
+            || (key.starts_with("margin") && negative)
+            || (key == "letter-spacing" && negative)
         {
-            return Err(invalid());
+            return Err(refuse(TemplateRefusal::LabelFormatting));
+        }
+        if key == "font-size" {
+            let size = digits.parse::<f64>().unwrap_or(12.0);
+            if size < 3.0 {
+                return Err(refuse(TemplateRefusal::LabelFormatting));
+            }
         }
         let safe = value.chars().all(|c| {
             c.is_alphanumeric() || matches!(c, '#' | ' ' | '-' | ',' | '.' | '%' | '(' | ')')

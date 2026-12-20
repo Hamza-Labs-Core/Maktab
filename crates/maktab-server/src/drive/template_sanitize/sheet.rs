@@ -1,0 +1,510 @@
+//! What Excel shows in a cell: its number format, section by section, the colour of its
+//! font against its fill, its size, and the conditional formats over it.
+//!
+//! A value is left out when Excel would not draw it: a format whose section for that
+//! value shows no part of it, text the colour of its fill or too small to read, a cell
+//! under a merge, or a rule that may turn any of that on.
+
+use super::color::{self, blends, Rgb, Theme, WHITE};
+use super::invalid;
+use super::xml::{child, flag, is, El, Item, NS_X};
+use crate::drive::DriveError;
+use roxmltree::Node;
+use std::collections::BTreeMap;
+
+/// The smallest font that can be read, in points.
+const LEAST_SIZE: f64 = 3.0;
+/// Rows lower than this, in points, and columns narrower than this, in characters, show
+/// nothing.
+pub(super) const LEAST_HEIGHT: f64 = 2.0;
+pub(super) const LEAST_WIDTH: f64 = 0.5;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Ink {
+    Auto,
+    Color(Rgb),
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Font {
+    color: Option<Ink>,
+    size: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Format {
+    font: usize,
+    fill: usize,
+    number: usize,
+    parent: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Differential {
+    color: Option<Ink>,
+    fill: Option<Option<Rgb>>,
+    number: Option<String>,
+}
+
+/// What a cell holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Value {
+    Number,
+    Text,
+    Other,
+}
+
+/// The styles of a workbook, as far as they decide what is seen.
+#[derive(Default)]
+pub(super) struct Look {
+    theme: Theme,
+    fonts: Vec<Font>,
+    /// `None` for no fill; `Some(None)` for a fill that cannot be worked out.
+    fills: Vec<Option<Option<Rgb>>>,
+    cell_formats: Vec<Format>,
+    style_formats: Vec<Format>,
+    numbers: BTreeMap<usize, String>,
+    differentials: Vec<Differential>,
+}
+
+fn number(node: Node<'_, '_>, name: &str) -> Result<Option<usize>, DriveError> {
+    node.attribute(name)
+        .map(|v| v.trim().parse().map_err(|_| invalid()))
+        .transpose()
+}
+
+impl Look {
+    pub fn read(styles: Option<Node<'_, '_>>, theme: Theme) -> Result<Self, DriveError> {
+        let mut out = Self {
+            theme,
+            ..Self::default()
+        };
+        let Some(root) = styles else {
+            return Ok(out);
+        };
+        if let Some(list) = child(root, NS_X, "numFmts") {
+            for format in list.children().filter(|c| is(*c, NS_X, "numFmt")) {
+                let id = number(format, "numFmtId")?.ok_or_else(invalid)?;
+                let code = format.attribute("formatCode").ok_or_else(invalid)?;
+                out.numbers.insert(id, code.to_owned());
+            }
+        }
+        if let Some(list) = child(root, NS_X, "fonts") {
+            for font in list.children().filter(|c| is(*c, NS_X, "font")) {
+                out.fonts.push(out.font(font)?);
+            }
+        }
+        if let Some(list) = child(root, NS_X, "fills") {
+            for fill in list.children().filter(|c| is(*c, NS_X, "fill")) {
+                out.fills.push(out.fill(fill));
+            }
+        }
+        for (list, into) in [("cellXfs", true), ("cellStyleXfs", false)] {
+            let Some(list) = child(root, NS_X, list) else {
+                continue;
+            };
+            for xf in list.children().filter(|c| is(*c, NS_X, "xf")) {
+                let format = Format {
+                    font: number(xf, "fontId")?.unwrap_or(0),
+                    fill: number(xf, "fillId")?.unwrap_or(0),
+                    number: number(xf, "numFmtId")?.unwrap_or(0),
+                    parent: if into { number(xf, "xfId")? } else { None },
+                };
+                if into {
+                    out.cell_formats.push(format);
+                } else {
+                    out.style_formats.push(format);
+                }
+            }
+        }
+        if let Some(list) = child(root, NS_X, "dxfs") {
+            for dxf in list.children().filter(|c| is(*c, NS_X, "dxf")) {
+                let font = child(dxf, NS_X, "font").map(|f| out.font(f)).transpose()?;
+                out.differentials.push(Differential {
+                    color: font.and_then(|f| f.color),
+                    fill: child(dxf, NS_X, "fill").map(|f| {
+                        // In a rule, a solid fill's colour is its background colour.
+                        let pattern = child(f, NS_X, "patternFill");
+                        let colour = pattern
+                            .and_then(|p| child(p, NS_X, "bgColor").or(child(p, NS_X, "fgColor")));
+                        match colour.map(|c| out.ink(c)) {
+                            Some(Ink::Color(rgb)) => Some(rgb),
+                            _ => None,
+                        }
+                    }),
+                    number: child(dxf, NS_X, "numFmt")
+                        .and_then(|n| n.attribute("formatCode"))
+                        .map(str::to_owned),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// A `color` element: an ARGB value, a theme colour with its tint, an indexed one, or
+    /// automatic.
+    pub fn ink(&self, node: Node<'_, '_>) -> Ink {
+        if flag(node, "auto").ok().flatten() == Some(true) {
+            return Ink::Auto;
+        }
+        let tint = node
+            .attribute("tint")
+            .and_then(|t| t.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let rgb = if let Some(rgb) = node.attribute("rgb") {
+            color::hex(rgb)
+        } else if let Some(index) = node.attribute("theme") {
+            index.parse().ok().and_then(|i| self.theme.excel(i))
+        } else if let Some(index) = node.attribute("indexed") {
+            index.parse().ok().and_then(color::excel_indexed)
+        } else {
+            return Ink::Auto;
+        };
+        rgb.map_or(Ink::Unknown, |rgb| Ink::Color(color::excel_tint(rgb, tint)))
+    }
+
+    fn font(&self, font: Node<'_, '_>) -> Result<Font, DriveError> {
+        Ok(Font {
+            color: child(font, NS_X, "color").map(|c| self.ink(c)),
+            size: child(font, NS_X, "sz")
+                .and_then(|s| s.attribute("val"))
+                .map(|v| v.trim().parse::<f64>().map_err(|_| invalid()))
+                .transpose()?,
+        })
+    }
+
+    fn fill(&self, fill: Node<'_, '_>) -> Option<Option<Rgb>> {
+        let Some(pattern) = child(fill, NS_X, "patternFill") else {
+            // A gradient: its colours are not judged.
+            return Some(None);
+        };
+        let kind = pattern.attribute("patternType").unwrap_or("none");
+        let ink = |name: &str| match child(pattern, NS_X, name).map(|c| self.ink(c)) {
+            Some(Ink::Color(rgb)) => Some(rgb),
+            _ => None,
+        };
+        match kind {
+            "none" => None,
+            "solid" => Some(ink("fgColor")),
+            "gray125" | "gray0625" | "lightGray" | "mediumGray" | "darkGray" => {
+                let share = match kind {
+                    "gray0625" => 0.0625,
+                    "gray125" => 0.125,
+                    "lightGray" => 0.25,
+                    "mediumGray" => 0.5,
+                    _ => 0.75,
+                };
+                Some(Some(color::mix(
+                    ink("fgColor").unwrap_or(color::BLACK),
+                    ink("bgColor").unwrap_or(WHITE),
+                    share,
+                )))
+            }
+            _ => Some(None),
+        }
+    }
+
+    /// The cell format and the style it comes from: Excel may take a setting from either.
+    fn formats(&self, index: usize) -> Vec<Format> {
+        let mut out = Vec::new();
+        if let Some(format) = self.cell_formats.get(index) {
+            out.push(*format);
+            if let Some(style) = format.parent.and_then(|p| self.style_formats.get(p)) {
+                out.push(*style);
+            }
+        }
+        if out.is_empty() {
+            out.push(Format::default());
+        }
+        out
+    }
+
+    /// What is behind the text of a cell with format `index`: `Some(None)` when it cannot
+    /// be told.
+    pub fn background(&self, index: usize) -> Option<Rgb> {
+        match self.fills.get(self.formats(index)[0].fill) {
+            None | Some(None) => Some(WHITE),
+            Some(Some(rgb)) => *rgb,
+        }
+    }
+
+    /// Whether Excel draws nothing of a value of kind `value` (with text `text`) in a cell
+    /// with format `index`.
+    pub fn hides(&self, index: usize, value: Value, text: &str) -> bool {
+        let background = self.background(index);
+        for format in self.formats(index) {
+            if let Some(font) = self.fonts.get(format.font) {
+                if font.size.is_some_and(|s| s < LEAST_SIZE) {
+                    return true;
+                }
+                if let (Some(Ink::Color(ink)), Some(back)) = (font.color, background) {
+                    if blends(ink, back) {
+                        return true;
+                    }
+                }
+            }
+            if let Some(code) = self.numbers.get(&format.number) {
+                let (shows, ink) = format_shows(code, value, text);
+                if !shows {
+                    return true;
+                }
+                if let (Some(ink), Some(back)) = (ink, background) {
+                    if blends(ink, back) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether a rule of conditional formatting may hide what it formats.
+    pub fn rule_hides(&self, rule: Node<'_, '_>, cell_backgrounds: &[Option<Rgb>]) -> bool {
+        for scale in ["dataBar", "iconSet"] {
+            if child(rule, NS_X, scale)
+                .and_then(|s| s.attribute("showValue"))
+                .is_some_and(|v| matches!(v.trim(), "0" | "false"))
+            {
+                return true;
+            }
+        }
+        let Some(differential) = number(rule, "dxfId")
+            .ok()
+            .flatten()
+            .and_then(|i| self.differentials.get(i))
+        else {
+            return false;
+        };
+        if let Some(code) = &differential.number {
+            for value in [Value::Number, Value::Text] {
+                if !format_shows(code, value, "").0 {
+                    return true;
+                }
+            }
+        }
+        let Some(Ink::Color(ink)) = differential.color else {
+            return false;
+        };
+        match differential.fill {
+            Some(Some(fill)) => blends(ink, fill),
+            _ => cell_backgrounds
+                .iter()
+                .any(|b| b.is_none_or(|b| blends(ink, b))),
+        }
+    }
+
+    /// The runs of a rich text that cannot be seen in a cell with format `index`, by place.
+    pub fn hidden_runs(&self, text: &El, index: usize) -> Vec<bool> {
+        let background = self.background(index);
+        text.children
+            .iter()
+            .filter_map(|c| match c {
+                Item::El(run) if run.name == "r" => Some(run),
+                _ => None,
+            })
+            .map(|run| {
+                let Some(properties) = run.child("rPr") else {
+                    return false;
+                };
+                let small = properties
+                    .child("sz")
+                    .and_then(|s| s.value("val"))
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .is_some_and(|s| s < LEAST_SIZE);
+                let ink = properties.child("color").and_then(|c| {
+                    let tint = c.value("tint").and_then(|t| t.parse().ok()).unwrap_or(0.0);
+                    let rgb = if let Some(rgb) = c.value("rgb") {
+                        color::hex(rgb)
+                    } else if let Some(i) = c.value("theme") {
+                        i.parse().ok().and_then(|i| self.theme.excel(i))
+                    } else {
+                        c.value("indexed")
+                            .and_then(|i| i.parse().ok())
+                            .and_then(color::excel_indexed)
+                    };
+                    rgb.map(|rgb| color::excel_tint(rgb, tint))
+                });
+                small || matches!((ink, background), (Some(i), Some(b)) if blends(i, b))
+            })
+            .collect()
+    }
+
+    /// The number formats the styles still use.
+    pub fn used_numbers(root: Node<'_, '_>) -> Vec<String> {
+        root.descendants()
+            .filter(|n| is(*n, NS_X, "xf"))
+            .filter_map(|n| n.attribute("numFmtId").map(str::to_owned))
+            .collect()
+    }
+}
+
+/// The sections of a number format, split at `;` outside quotes, escapes and brackets.
+fn sections(code: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = code.chars();
+    let mut quoted = false;
+    let mut bracket = false;
+    while let Some(c) = chars.next() {
+        let last = out.last_mut().expect("one section at least");
+        match c {
+            '"' if !bracket => {
+                quoted = !quoted;
+                last.push(c);
+            }
+            '\\' | '_' | '*' if !quoted && !bracket => {
+                last.push(c);
+                if let Some(next) = chars.next() {
+                    last.push(next);
+                }
+            }
+            '[' if !quoted => {
+                bracket = true;
+                last.push(c);
+            }
+            ']' if !quoted => {
+                bracket = false;
+                last.push(c);
+            }
+            ';' if !quoted && !bracket => out.push(String::new()),
+            _ => last.push(c),
+        }
+    }
+    out
+}
+
+/// What a section shows, outside its literal text: a number, text, or neither; its colour;
+/// and whether it holds a condition.
+struct Section {
+    number: bool,
+    text: bool,
+    color: Option<Rgb>,
+    condition: bool,
+}
+
+fn section(part: &str) -> Section {
+    let mut out = Section {
+        number: false,
+        text: false,
+        color: None,
+        condition: false,
+    };
+    let mut chars = part.chars().peekable();
+    let mut plain = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                for inner in chars.by_ref() {
+                    if inner == '"' {
+                        break;
+                    }
+                }
+            }
+            '\\' | '_' | '*' => {
+                chars.next();
+            }
+            '[' => {
+                let mut inside = String::new();
+                for inner in chars.by_ref() {
+                    if inner == ']' {
+                        break;
+                    }
+                    inside.push(inner);
+                }
+                let lower = inside.to_ascii_lowercase();
+                if lower.starts_with(['<', '>', '=']) {
+                    out.condition = true;
+                } else if matches!(lower.as_str(), "h" | "hh" | "m" | "mm" | "s" | "ss") {
+                    out.number = true;
+                } else if let Some(rgb) = named_color(&lower) {
+                    out.color = Some(rgb);
+                }
+            }
+            '@' => out.text = true,
+            '0' | '#' | '?' => out.number = true,
+            _ => plain.push(c.to_ascii_lowercase()),
+        }
+    }
+    if plain.contains("general") {
+        out.number = true;
+        out.text = true;
+    }
+    if plain
+        .chars()
+        .any(|c| matches!(c, 'y' | 'm' | 'd' | 'h' | 's' | 'e' | 'b'))
+    {
+        out.number = true;
+    }
+    out
+}
+
+fn named_color(name: &str) -> Option<Rgb> {
+    Some(match name {
+        "black" => color::BLACK,
+        "white" => WHITE,
+        "red" => [255, 0, 0],
+        "green" => [0, 255, 0],
+        "blue" => [0, 0, 255],
+        "yellow" => [255, 255, 0],
+        "magenta" => [255, 0, 255],
+        "cyan" => [0, 255, 255],
+        other => {
+            let index: usize = other.strip_prefix("color")?.parse().ok()?;
+            return color::excel_indexed(index + 7);
+        }
+    })
+}
+
+/// Whether format `code` shows a value of kind `value` (text `text`), and the colour it
+/// gives it.
+pub(super) fn format_shows(code: &str, value: Value, text: &str) -> (bool, Option<Rgb>) {
+    let parts: Vec<Section> = sections(code).iter().map(|p| section(p)).collect();
+    match value {
+        Value::Other => (true, None),
+        Value::Text => match parts.get(3) {
+            Some(s) => (s.text, s.color),
+            None => (true, None),
+        },
+        Value::Number => {
+            let numeric = &parts[..parts.len().min(3)];
+            let pick = |s: &Section| (s.number, s.color);
+            if numeric.iter().any(|s| s.condition) {
+                // Which section applies cannot be told without the conditions: all must
+                // show the number.
+                let shows = numeric.iter().all(|s| s.number);
+                return (shows, numeric.iter().find_map(|s| s.color));
+            }
+            match text.trim().parse::<f64>() {
+                Ok(n) if n > 0.0 => pick(&numeric[0]),
+                Ok(n) if n < 0.0 => pick(numeric.get(1).unwrap_or(&numeric[0])),
+                Ok(_) => pick(numeric.get(2).unwrap_or(&numeric[0])),
+                Err(_) => (
+                    numeric.iter().all(|s| s.number),
+                    numeric.iter().find_map(|s| s.color),
+                ),
+            }
+        }
+    }
+}
+
+/// The ranges of a `sqref` or `ref`: first and last column and row, from 1.
+pub(super) fn ranges(sqref: &str) -> Vec<((usize, usize), (usize, usize))> {
+    sqref
+        .split_ascii_whitespace()
+        .filter_map(|range| {
+            let (a, b) = range.split_once(':').unwrap_or((range, range));
+            let a = super::ooxml::cell_position(a)?;
+            let b = super::ooxml::cell_position(b)?;
+            Some(((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1))))
+        })
+        .collect()
+}
+
+/// A range of cells: its first and last cell, each as column and row.
+pub(super) type Range = ((usize, usize), (usize, usize));
+
+pub(super) fn within(ranges: &[Range], column: usize, row: usize) -> bool {
+    ranges
+        .iter()
+        .any(|((c0, r0), (c1, r1))| (*c0..=*c1).contains(&column) && (*r0..=*r1).contains(&row))
+}

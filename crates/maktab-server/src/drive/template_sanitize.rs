@@ -9,27 +9,38 @@
 //!   an XML parser and writes it again; pictures go through [`image`].
 //! * Diagrams go through [`diagram`].
 //! * Maktab JSON models and [`ProjectionDocument`] are rebuilt below.
-//! * Anything else fails closed with [`DriveErrorCode::InvalidInput`]: plain files,
-//!   folders, PDF, damaged packages, and any markup the cleaner does not know.
+//! * Anything else fails closed with `InvalidInput` and a [`TemplateRefusal`] that tells the
+//!   person why: plain files, folders, PDF, damaged packages, charts, text boxes, and any
+//!   markup the cleaner does not know.
 
+mod color;
 mod diagram;
 mod image;
 mod ooxml;
+mod sheet;
+mod slide;
 mod vocab;
+mod word;
 mod xml;
 mod zip;
 
 use crate::drive::indexer::{BlockVisibility, ExtractableBlock, ProjectionDocument};
 use crate::drive::DriveError;
-use maktab_protocol::drive::{BlobPurpose, DriveErrorCode, ItemId, ItemKind};
+use maktab_protocol::drive::{BlobPurpose, ItemId, ItemKind, TemplateRefusal};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
 const ZIP_LOCAL_SIG: &[u8; 4] = b"PK\x03\x04";
 
+/// A file that cannot be read as what it says it is.
 fn invalid() -> DriveError {
-    DriveError::new(DriveErrorCode::InvalidInput)
+    refuse(TemplateRefusal::Damaged)
+}
+
+/// A file refused for `reason`, which the person is told in both languages.
+fn refuse(reason: TemplateRefusal) -> DriveError {
+    DriveError::refused(reason)
 }
 
 /// Sanitize a single version blob for template publishing, preview or instantiation.
@@ -44,7 +55,7 @@ pub fn sanitize_template_blob(
     fresh_crdt_id: Option<Uuid>,
 ) -> Result<Vec<u8>, DriveError> {
     if !is_supported_template_kind(kind) {
-        return Err(invalid());
+        return Err(refuse(TemplateRefusal::NotSupported));
     }
     if purpose == BlobPurpose::Projection {
         return sanitize_projection_json(kind, raw, fresh_doc_id, fresh_crdt_id);
@@ -63,17 +74,24 @@ pub fn sanitize_template_bytes(
     fresh_doc_id: Option<ItemId>,
     fresh_crdt_id: Option<Uuid>,
 ) -> Result<Vec<u8>, DriveError> {
-    if !is_supported_template_kind(kind) || raw.is_empty() {
+    if !is_supported_template_kind(kind) {
+        return Err(refuse(TemplateRefusal::NotSupported));
+    }
+    if raw.is_empty() {
         return Err(invalid());
     }
     if raw.starts_with(ZIP_LOCAL_SIG) {
         return match kind {
             ItemKind::Nosos | ItemKind::Jadawel | ItemKind::Shara2e7 => ooxml::clean(kind, raw),
-            _ => Err(invalid()),
+            _ => Err(refuse(TemplateRefusal::NotSupported)),
         };
     }
     if kind == ItemKind::Rosoom && raw.trim_ascii_start().starts_with(b"<") {
         return diagram::clean(raw);
+    }
+    if !raw.trim_ascii_start().starts_with(b"{") {
+        // A PDF, a picture, or a package given as the wrong kind.
+        return Err(refuse(TemplateRefusal::NotSupported));
     }
     sanitize_engine_json(kind, raw, fresh_doc_id, fresh_crdt_id)
 }

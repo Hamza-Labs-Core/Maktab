@@ -220,7 +220,11 @@ fn word_text_hidden_by_any_style_is_gone() {
     for (what, body, styles) in [
         ("direct", run("<w:vanish/>", SECRET), ""),
         ("on", run(r#"<w:vanish w:val="on"/>"#, SECRET), ""),
-        ("web", run(r#"<w:webHidden w:val='true'/>"#, SECRET), ""),
+        (
+            "special",
+            run(r#"<w:specVanish w:val='true'/>"#, SECRET),
+            "",
+        ),
         ("style", run(r#"<w:rStyle w:val="H"/>"#, SECRET), character),
         (
             "inherited",
@@ -252,6 +256,14 @@ fn word_text_hidden_by_any_style_is_gone() {
         );
         assert!(!part(&out, "word/styles.xml").contains("vanish"), "{what}");
     }
+
+    // Text hidden only in the web layout is printed and shown on the page: it stays.
+    let body = format!("<w:p>{}</w:p>", run("<w:webHidden/>", "Printed"));
+    let text = part(&clean(n, &docx(&body, "")), "word/document.xml");
+    assert!(
+        text.contains("Printed") && !text.contains("webHidden"),
+        "{text}"
+    );
 
     // The default paragraph style and the document defaults apply without being named.
     for styles in [
@@ -348,14 +360,14 @@ fn photo(kind: &str) -> Vec<u8> {
 
 fn picture(props: &str) -> String {
     format!(
-        r#"<w:r><w:drawing><wp:inline><wp:extent cx="9" cy="9"/><wp:docPr id="1" {props}/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="4" {props}/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="pic7"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+        r#"<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" {props}/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="4" {props}/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="pic7"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
     )
 }
 
 #[test]
-fn pictures_lose_their_descriptions_file_names_and_photo_data() {
+fn pictures_keep_their_descriptions_and_lose_file_names_and_photo_data() {
     let n = ItemKind::Nosos;
-    let described = format!(r#"name="{SECRET}.jpg" descr="{SECRET}" title="{SECRET}""#);
+    let described = format!(r#"name="{SECRET}.jpg" descr="A red flower" title="{SECRET}""#);
     for kind in ["png", "jpeg", "gif", "webp"] {
         let image = photo(kind);
         let file = format!("word/media/{SECRET}.{kind}");
@@ -379,7 +391,41 @@ fn pictures_lose_their_descriptions_file_names_and_photo_data() {
         let mut pixels = pictures[0].1.windows(3).filter(|w| *w == b"pix");
         assert!(pixels.next().is_some(), "{kind}: pixels stay");
         assert!(part(&out, "word/_rels/document.xml.rels").contains("word/media/image1"));
+        // What the picture shows stays, for people who can't see it.
+        let text = part(&out, "word/document.xml");
+        assert_eq!(text.matches(r#"descr="A red flower""#).count(), 2, "{text}");
     }
+
+    // A description that is only a file name or a path says nothing of the picture.
+    for descr in [format!("{SECRET}.png"), format!(r"C:\Users\{SECRET}\a.png")] {
+        let out = cleared(
+            "file name as description",
+            n,
+            &docx_with(
+                &format!(
+                    "<w:p>{}</w:p>",
+                    picture(&format!(r#"name="x" descr="{descr}""#))
+                ),
+                "",
+                &[("pic7", "image", "media/a.png")],
+                &[("word/media/a.png", &photo("png"))],
+            ),
+        );
+        assert!(!part(&out, "word/document.xml").contains("descr"));
+    }
+
+    // A picture too small to see is a dot: it goes.
+    let dot = picture(r#"name="x""#).replace(r#"cx="914400" cy="914400""#, r#"cx="9" cy="9""#);
+    let out = clean(
+        n,
+        &docx_with(
+            &format!("<w:p>{dot}</w:p>"),
+            "",
+            &[("pic7", "image", "media/a.png")],
+            &[("word/media/a.png", &photo("png"))],
+        ),
+    );
+    assert!(!unzip(&out).iter().any(|(name, _)| name.contains("media")));
 
     // A hidden picture goes, and its file with it.
     let hidden = format!("<w:p>{}</w:p>", picture(r#"name="x" hidden="true""#));
@@ -569,8 +615,34 @@ fn normal_content_and_formatting_survive() {
     // Word: text in two directions, a style, a table, a list and section settings.
     let body = r#"<w:p w:rsidR="00AA"><w:pPr><w:pStyle w:val="Heading1"/><w:bidi/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Alexandria" w:cs="Alexandria"/><w:b/><w:color w:val="2E6BC6"/><w:sz w:val="32"/><w:rtl/></w:rPr><w:t xml:space="preserve">البند الأول </w:t></w:r></w:p><w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:bidiVisual/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:fill="EEEEEE"/></w:tcPr><w:p><w:r><w:t>5 &lt; 7 &amp; "cell"</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr><w:headerReference w:type="default" r:id="h1"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>"#;
     let styles = r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/></w:rPr></w:style>"#;
-    let out = clean(ItemKind::Nosos, &docx(body, styles));
+    // A letterhead: its header keeps its text and its link.
+    let header = format!(
+        r#"<w:hdr {W}><w:p><w:r><w:t>Letterhead Co</w:t></w:r><w:hyperlink r:id="site"><w:r><w:t>https://example.org/</w:t></w:r></w:hyperlink></w:p></w:hdr>"#
+    );
+    let header_links = files::rels(&[("site", "hyperlink", "https://example.org/")]);
+    let out = clean(
+        ItemKind::Nosos,
+        &docx_with(
+            body,
+            styles,
+            &[("h1", "header", "header1.xml")],
+            &[
+                ("word/header1.xml", header.as_bytes()),
+                ("word/_rels/header1.xml.rels", header_links.as_bytes()),
+            ],
+        ),
+    );
+    let top = part(&out, "word/header1.xml");
+    assert!(
+        top.contains("Letterhead Co") && top.contains("<w:hyperlink r:id="),
+        "{top}"
+    );
+    assert!(part(&out, "word/_rels/header1.xml.rels").contains("https://example.org/"));
     let text = part(&out, "word/document.xml");
+    assert!(
+        text.contains(r#"<w:headerReference w:type="default" r:id="#),
+        "{text}"
+    );
     for kept in [
         r#"<w:pStyle w:val="Heading1"/><w:bidi/><w:jc w:val="center"/>"#,
         r#"<w:b/><w:color w:val="2E6BC6"/><w:sz w:val="32"/><w:rtl/>"#,

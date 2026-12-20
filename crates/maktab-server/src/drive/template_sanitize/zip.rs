@@ -1,8 +1,13 @@
 //! Minimal strict ZIP reader (stored and deflate) and a writer that records nothing but
 //! names and bytes: no timestamps, comments or extra fields.
 
-use super::invalid;
+use super::{invalid, refuse};
 use crate::drive::DriveError;
+use maktab_protocol::drive::TemplateRefusal;
+
+fn too_large() -> DriveError {
+    refuse(TemplateRefusal::TooLarge)
+}
 
 const ZIP_LOCAL_SIG: &[u8; 4] = b"PK\x03\x04";
 const ZIP_CENTRAL_SIG: &[u8; 4] = b"PK\x01\x02";
@@ -38,8 +43,11 @@ pub(super) fn parse_zip_strict(raw: &[u8]) -> Result<Vec<ZipEntry>, DriveError> 
         .ok_or_else(invalid)?;
 
     let total_entries = usize::from(read_u16_le(raw, eocd_off + 10)?);
-    if total_entries == 0 || total_entries > MAX_ZIP_ENTRIES {
+    if total_entries == 0 {
         return Err(invalid());
+    }
+    if total_entries > MAX_ZIP_ENTRIES {
+        return Err(too_large());
     }
     let cd_size = usize::try_from(read_u32_le(raw, eocd_off + 12)?).map_err(|_| invalid())?;
     let cd_offset = usize::try_from(read_u32_le(raw, eocd_off + 16)?).map_err(|_| invalid())?;
@@ -66,13 +74,13 @@ pub(super) fn parse_zip_strict(raw: &[u8]) -> Result<Vec<ZipEntry>, DriveError> 
         let local_off = usize::try_from(read_u32_le(raw, pos + 42)?).map_err(|_| invalid())?;
 
         if uncomp_size > MAX_ZIP_ENTRY_BYTES {
-            return Err(invalid());
+            return Err(too_large());
         }
         total_uncompressed = total_uncompressed
             .checked_add(uncomp_size)
             .ok_or_else(invalid)?;
         if total_uncompressed > MAX_ZIP_TOTAL_BYTES {
-            return Err(invalid());
+            return Err(too_large());
         }
 
         let name_bytes = raw.get(pos + 46..pos + 46 + name_len).ok_or_else(invalid)?;

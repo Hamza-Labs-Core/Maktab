@@ -488,6 +488,109 @@ impl DriveErrorCode {
             message_ar: String::from(self.message_ar()),
             message_en: String::from(self.message_en()),
             retry_after_secs,
+            reason: None,
+        }
+    }
+}
+
+drive_codes! {
+    /// Why a file cannot become a template. Each one is said to the person in Arabic and
+    /// English, so they know what to change.
+    pub enum TemplateRefusal {
+        Damaged => "damaged",
+        NotSupported => "not_supported",
+        StrictFormat => "strict_format",
+        TextEncoding => "text_encoding",
+        TooLarge => "too_large",
+        Chart => "chart",
+        SmartArt => "smart_art",
+        TextBox => "text_box",
+        Equation => "equation",
+        EmbeddedObject => "embedded_object",
+        SheetDrawing => "sheet_drawing",
+        PictureFormat => "picture_format",
+        Versions => "versions",
+        HiddenFormatting => "hidden_formatting",
+        LabelFormatting => "label_formatting",
+        NothingVisible => "nothing_visible",
+        Unknown => "unknown",
+    }
+}
+
+impl TemplateRefusal {
+    pub const fn message_en(self) -> &'static str {
+        match self {
+            Self::Damaged => "The file is damaged or can't be read.",
+            Self::NotSupported => {
+                "Only Word, Excel, PowerPoint and diagram files can become templates."
+            }
+            Self::StrictFormat => {
+                "The file is saved as Strict Open XML. Save it in the standard format and try again."
+            }
+            Self::TextEncoding => {
+                "Part of the file uses a text encoding other than UTF-8. Save it again and try again."
+            }
+            Self::TooLarge => "The file is too large or has too many parts.",
+            Self::Chart => "The file contains a chart. Charts can't be in templates yet.",
+            Self::SmartArt => "The file contains a SmartArt graphic. It can't be in templates yet.",
+            Self::TextBox => {
+                "The file contains a text box or a drawn shape. These can't be in templates yet."
+            }
+            Self::Equation => "The file contains an equation. Equations can't be in templates yet.",
+            Self::EmbeddedObject => {
+                "The file contains an embedded file, video, sound or control."
+            }
+            Self::SheetDrawing => {
+                "The spreadsheet contains pictures or shapes. These can't be in templates yet."
+            }
+            Self::PictureFormat => {
+                "The file contains a picture in a format that isn't supported. Use PNG, JPEG, GIF or WebP."
+            }
+            Self::Versions => {
+                "Part of the file shows different content in different versions of Office."
+            }
+            Self::HiddenFormatting => {
+                "Part of the file is formatted in a way that can't be checked for hidden content."
+            }
+            Self::LabelFormatting => {
+                "A label in the diagram uses formatting that can't be checked for hidden text."
+            }
+            Self::NothingVisible => "Nothing visible would be left in the template.",
+            Self::Unknown => "The file contains content that can't be checked yet.",
+        }
+    }
+
+    pub const fn message_ar(self) -> &'static str {
+        match self {
+            Self::Damaged => "الملف تالف أو تتعذر قراءته.",
+            Self::NotSupported => "يمكن أن تصبح قوالبَ ملفاتُ Word وExcel وPowerPoint والمخططات فقط.",
+            Self::StrictFormat => {
+                "الملف محفوظ بصيغة Strict Open XML. احفظه بالصيغة العادية ثم أعد المحاولة."
+            }
+            Self::TextEncoding => {
+                "يستخدم جزء من الملف ترميزًا للنص غير UTF-8. احفظه من جديد ثم أعد المحاولة."
+            }
+            Self::TooLarge => "الملف كبير جدًا أو فيه أجزاء كثيرة جدًا.",
+            Self::Chart => "يحتوي الملف على رسم بياني، ولا يمكن وضع الرسوم البيانية في القوالب بعد.",
+            Self::SmartArt => "يحتوي الملف على رسم SmartArt، ولا يمكن وضعه في القوالب بعد.",
+            Self::TextBox => "يحتوي الملف على مربع نص أو شكل مرسوم، ولا يمكن وضعهما في القوالب بعد.",
+            Self::Equation => "يحتوي الملف على معادلة، ولا يمكن وضع المعادلات في القوالب بعد.",
+            Self::EmbeddedObject => "يحتوي الملف على ملف مضمَّن أو فيديو أو صوت أو عنصر تحكم.",
+            Self::SheetDrawing => {
+                "يحتوي جدول البيانات على صور أو أشكال، ولا يمكن وضعها في القوالب بعد."
+            }
+            Self::PictureFormat => {
+                "يحتوي الملف على صورة بصيغة غير مدعومة. استخدم PNG أو JPEG أو GIF أو WebP."
+            }
+            Self::HiddenFormatting => {
+                "جزء من الملف منسَّق بطريقة يتعذر معها التحقق من خلوّه من محتوى مخفي."
+            }
+            Self::LabelFormatting => {
+                "تستخدم تسمية في المخطط تنسيقًا يتعذر معه التحقق من خلوّها من نص مخفي."
+            }
+            Self::NothingVisible => "لن يبقى في القالب شيء ظاهر.",
+            Self::Versions => "يعرض جزء من الملف محتوى مختلفًا في إصدارات Office المختلفة.",
+            Self::Unknown => "يحتوي الملف على محتوى لا يمكن التحقق منه بعد.",
         }
     }
 }
@@ -502,6 +605,9 @@ pub struct DriveApiError {
     pub message_en: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_secs: Option<u64>,
+    /// Why a file could not become a template, when that is the error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<TemplateRefusal>,
 }
 
 /// Validate a Drive item name against the SQL constraint `length(btrim(name)) BETWEEN 1 AND 255`

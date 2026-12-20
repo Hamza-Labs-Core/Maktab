@@ -42,7 +42,7 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     AccessBoundary, AclEpoch, BlobId, BlobPurpose, BlobState, Deadline, DekId, DocEpoch,
     DriveApiError, DriveErrorCode, DriveItemSummary, DriveScope, EventId, HoldResult, ItemId,
-    ItemKind, ObjectId, Revision, StorageMac, UploadState, VersionId, VersionKind,
+    ItemKind, ObjectId, Revision, StorageMac, TemplateRefusal, UploadState, VersionId, VersionKind,
 };
 use maktab_protocol::{ActorId, OperationId, TenantId, WorkspaceId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,6 +87,8 @@ impl DriveDbRole {
 pub struct DriveError {
     pub code: DriveErrorCode,
     pub retry_after_secs: Option<u64>,
+    /// Why a file could not become a template: said to the person in both languages.
+    pub refusal: Option<TemplateRefusal>,
 }
 
 impl DriveError {
@@ -94,6 +96,16 @@ impl DriveError {
         Self {
             code,
             retry_after_secs: None,
+            refusal: None,
+        }
+    }
+
+    /// A file that cannot become a template, and why.
+    pub const fn refused(reason: TemplateRefusal) -> Self {
+        Self {
+            code: DriveErrorCode::InvalidInput,
+            retry_after_secs: None,
+            refusal: Some(reason),
         }
     }
 
@@ -101,6 +113,7 @@ impl DriveError {
         Self {
             code: DriveErrorCode::RateLimited,
             retry_after_secs: Some(retry_after_secs),
+            refusal: None,
         }
     }
 
@@ -109,7 +122,13 @@ impl DriveError {
     }
 
     pub fn to_api_error(self) -> DriveApiError {
-        self.code.to_api_error(self.retry_after_secs)
+        let mut error = self.code.to_api_error(self.retry_after_secs);
+        if let Some(reason) = self.refusal {
+            error.message_ar = String::from(reason.message_ar());
+            error.message_en = String::from(reason.message_en());
+            error.reason = Some(reason);
+        }
+        error
     }
 }
 

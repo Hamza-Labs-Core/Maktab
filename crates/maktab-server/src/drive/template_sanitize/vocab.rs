@@ -5,7 +5,7 @@
 //! (revisions, people, links, fields, extension lists). Anything else is refused, so a
 //! construct nobody has judged never reaches a published template.
 
-use super::xml::{NS_A, NS_P, NS_PIC, NS_W, NS_WP, NS_X};
+use super::xml::{NS_A, NS_P, NS_PIC, NS_W, NS_WP, NS_WPG, NS_WPS, NS_X};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -60,7 +60,7 @@ fn words(list: &'static str) -> BTreeSet<&'static str> {
 
 /// The vocabulary of `ns`, if any of its markup may appear in a template.
 pub(super) fn of(ns: &str) -> Option<&'static Vocab> {
-    static ALL: OnceLock<[Vocab; 6]> = OnceLock::new();
+    static ALL: OnceLock<[Vocab; 8]> = OnceLock::new();
     ALL.get_or_init(|| {
         [
             word(),
@@ -69,6 +69,8 @@ pub(super) fn of(ns: &str) -> Option<&'static Vocab> {
             drawing(),
             picture(),
             word_drawing(),
+            word_shape(),
+            word_group(),
         ]
     })
     .iter()
@@ -101,7 +103,8 @@ fn word() -> Vocab {
              autoRedefine uiPriority semiHidden unhideWhenUsed qFormat locked tblStylePr \
              numbering abstractNum multiLevelType lvl numFmt lvlRestart isLgl suff lvlText \
              lvlJc num abstractNumId lvlOverride startOverride styleLink numStyleLink \
-             fonts font altName panose1 charset family notTrueType pitch sig",
+             fonts font panose1 charset family notTrueType pitch sig \
+             hdr ftr headerReference footerReference txbxContent",
         ),
         unwrap: words("ins moveTo hyperlink smartTag customXml sdt sdtContent fldSimple"),
         drop: words(
@@ -113,7 +116,7 @@ fn word() -> Vocab {
              trPrChange tcPrChange numberingChange cellIns cellDel cellMerge \
              commentRangeStart commentRangeEnd commentReference annotationRef \
              footnoteReference endnoteReference footnoteRef endnoteRef separator \
-             continuationSeparator footnotePr endnotePr headerReference footerReference \
+             continuationSeparator footnotePr endnotePr altName \
              printerSettings bookmarkStart bookmarkEnd permStart permEnd proofErr \
              lastRenderedPageBreak sdtPr sdtEndPr smartTagPr customXmlPr \
              fldChar instrText delInstrText delText \
@@ -137,7 +140,7 @@ fn word() -> Vocab {
              firstRowLastColumn lastRowFirstColumn lastRowLastColumn pos leader char font clear \
              alignment relativeTo styleId customStyle default name numId abstractNumId ilvl \
              tplc lvl usb0 usb1 usb2 usb3 csb0 csb1 characterSet combine combineBrackets \
-             vert vertCompress id first other",
+             vert vertCompress id first other csTheme",
         ),
         drop_attrs: words(
             "rsidR rsidRPr rsidRDefault rsidP rsidDel rsidSect rsidTr author date initials \
@@ -160,14 +163,14 @@ fn sheet() -> Vocab {
              vertAlign sz name family charset scheme fills fill patternFill fgColor bgColor \
              gradientFill stop borders border left right top bottom diagonal start end vertical \
              horizontal cellStyleXfs cellXfs xf alignment protection cellStyles cellStyle dxfs \
-             dxf tableStyles colors indexedColors rgbColor mruColors",
+             dxf tableStyles colors indexedColors rgbColor mruColors tableParts tablePart",
         ),
         unwrap: BTreeSet::new(),
         drop: words(
             "dimension sheetCalcPr sheetProtection protectedRanges scenarios filterColumn \
              sortState dataConsolidate customSheetViews hyperlinks phoneticPr rPh headerFooter \
              customProperties cellWatches ignoredErrors smartTags legacyDrawing legacyDrawingHF \
-             drawingHF tableParts webPublishItems tableStyle extLst",
+             drawingHF webPublishItems tableStyle extLst",
         ),
         attrs: words(
             "r s t ref si ca aca bx min max width style customWidth bestFit \
@@ -182,7 +185,7 @@ fn sheet() -> Vocab {
              pivot type dxfId priority stopIfTrue aboveAverage percent bottom operator text \
              timePeriod rank stdDev equalAverage val gte minLength maxLength showValue iconSet \
              reverse errorStyle imeMode allowBlank showDropDown showInputMessage \
-             showErrorMessage errorTitle error promptTitle prompt \
+             showErrorMessage \
              horizontalCentered verticalCentered headings gridLines gridLinesSet left right top \
              header footer paperSize paperHeight paperWidth scale firstPageNumber fitToWidth \
              fitToHeight pageOrder orientation usePrinterDefaults blackAndWhite draft \
@@ -192,12 +195,13 @@ fn sheet() -> Vocab {
              applyNumberFormat applyFont applyFill applyBorder applyAlignment applyProtection \
              horizontal vertical textRotation wrapText indent relativeIndent justifyLastLine \
              shrinkToFit readingOrder locked name builtinId iLevel customBuiltin \
-             defaultTableStyle defaultPivotStyle space",
+             defaultTableStyle defaultPivotStyle space mergeCell",
         ),
         drop_attrs: words(
             "hidden zeroHeight count uniqueCount cm vm codeName syncHorizontal syncVertical syncRef \
              transitionEvaluation transitionEntry published filterMode enableFormatConditionsCalculation \
-             disablePrompts xWindow yWindow dt2D dtr r1 r2 del1 del2 phonetic",
+             disablePrompts xWindow yWindow dt2D dtr r1 r2 del1 del2 phonetic \
+             errorTitle error promptTitle prompt",
         ),
         text: words("t v f formula formula1 formula2"),
     }
@@ -223,12 +227,12 @@ fn slide() -> Vocab {
             "id firstSlideNum showSpecialPlsOnTitleSld rtl strictFirstAndLastChars cx cy type \
              showMasterSp showMasterPhAnim name bwMode shadeToTitle idx orient sz \
              hasCustomPrompt isPhoto userDrawn useBgFill txBox preserve bg1 tx1 bg2 tx2 accent1 \
-             accent2 accent3 accent4 accent5 accent6 hlink folHlink",
+             accent2 accent3 accent4 accent5 accent6 hlink folHlink rotWithShape dpi descr",
         ),
         drop_attrs: words(
             "show serverZoom removePersonalInfoOnSave compatMode conformance \
              embedTrueTypeFonts saveSubsetFonts autoCompressPictures bookmarkIdSeed matchingName \
-             descr title hidden macro textlink preferRelativeResize",
+             title hidden macro textlink preferRelativeResize",
         ),
         text: BTreeSet::new(),
     }
@@ -266,7 +270,7 @@ fn drawing() -> Vocab {
         unwrap: BTreeSet::new(),
         drop: words("hlinkClick hlinkMouseOver hlinkHover custClrLst extLst"),
         attrs: words(
-            "uri x y cx cy rot flipH flipV prst name fmla path w h fill stroke extrusionOk \
+            "uri x y cx cy rot flipH flipV prst name fmla path w h fill stroke extrusionOk g xfr1 xfr2 \
              wR hR stAng swAng l t r b ang scaled rotWithShape flip pos tx ty sx sy algn cstate \
              dpi amt thresh val lastClr hue sat lum bright contrast useA blend grow rad dist \
              dir blurRad stA stPos endA endPos fadeDir kx ky cap cmpd len lim d sp fov zoom rig \
@@ -294,8 +298,38 @@ fn picture() -> Vocab {
         keep: words("pic nvPicPr cNvPr cNvPicPr blipFill spPr"),
         unwrap: BTreeSet::new(),
         drop: BTreeSet::new(),
-        attrs: words("id name bwMode dpi rotWithShape"),
-        drop_attrs: words("descr title hidden preferRelativeResize"),
+        attrs: words("id name bwMode dpi rotWithShape descr"),
+        drop_attrs: words("title hidden preferRelativeResize"),
+        text: BTreeSet::new(),
+    }
+}
+
+/// A Word shape: its text box holds Word paragraphs, cleaned like any others.
+fn word_shape() -> Vocab {
+    Vocab {
+        ns: NS_WPS,
+        keep: words("wsp cNvPr cNvSpPr cNvCnPr spPr style txbx bodyPr"),
+        unwrap: BTreeSet::new(),
+        drop: words("extLst"),
+        attrs: words(
+            "id name descr txBox normalEastAsianFlow bwMode rot spcFirstLastPara vertOverflow \
+             horzOverflow vert wrap lIns tIns rIns bIns numCol spcCol rtlCol fromWordArt \
+             anchor anchorCtr forceAA upright compatLnSpc",
+        ),
+        drop_attrs: words("title hidden"),
+        text: BTreeSet::new(),
+    }
+}
+
+/// A group of Word shapes and pictures.
+fn word_group() -> Vocab {
+    Vocab {
+        ns: NS_WPG,
+        keep: words("wgp grpSp cNvPr cNvGrpSpPr grpSpPr"),
+        unwrap: BTreeSet::new(),
+        drop: words("extLst"),
+        attrs: words("id name descr"),
+        drop_attrs: words("title hidden"),
         text: BTreeSet::new(),
     }
 }
@@ -312,9 +346,9 @@ fn word_drawing() -> Vocab {
         drop: BTreeSet::new(),
         attrs: words(
             "distT distB distL distR simplePos relativeHeight behindDoc locked layoutInCell \
-             allowOverlap x y cx cy l t r b relativeFrom wrapText edited id name",
+             allowOverlap x y cx cy l t r b relativeFrom wrapText edited id name descr",
         ),
-        drop_attrs: words("descr title hidden"),
+        drop_attrs: words("title hidden"),
         text: words("align posOffset"),
     }
 }
