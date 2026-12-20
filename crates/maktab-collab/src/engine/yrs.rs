@@ -211,8 +211,15 @@ impl YrsEngine {
                 let Ok(update) = Update::decode_v1(&raw) else {
                     continue;
                 };
+                let lower = update.state_vector_lower();
                 let upper = update.state_vector();
                 let sv_before = self.doc.transact().state_vector();
+                if !sv_covers(&sv_before, &lower) {
+                    // Causal prerequisite still missing; keep buffered without creating Skip holes.
+                    still_bytes = still_bytes.saturating_add(raw.len());
+                    still_pending.push(raw);
+                    continue;
+                }
                 let _ = self
                     .doc
                     .transact_mut_with(REMOTE_ORIGIN)
@@ -724,19 +731,28 @@ impl CollabEngine for YrsEngine {
         }
 
         let before_doc = self.project()?;
-        self.doc
-            .transact_mut_with(REMOTE_ORIGIN)
-            .apply_update(update)
-            .map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+        if missing_dep {
+            // Buffer out-of-order updates without calling `apply_update` so Yrs never
+            // creates `Block::Skip` holes or prematurely advances `state_vector()`.
+            if !already_buffered {
+                self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
+                self.pending_raw.push(raw.to_vec());
+            }
+        } else {
+            self.doc
+                .transact_mut_with(REMOTE_ORIGIN)
+                .apply_update(update)
+                .map_err(|_| CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
 
-        let sv_mid = self.doc.transact().state_vector();
-        if (missing_dep || !sv_covers(&sv_mid, &upper)) && !already_buffered {
-            self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
-            self.pending_raw.push(raw.to_vec());
+            let sv_mid = self.doc.transact().state_vector();
+            if !sv_covers(&sv_mid, &upper) && !already_buffered {
+                self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
+                self.pending_raw.push(raw.to_vec());
+            }
+            self.replay_pending();
         }
-        self.replay_pending();
 
         // Scope any newly discovered remote text containers so future local edits are undoable.
         let texts_reg = self.doc.get_or_insert_map("texts_registry");
@@ -756,7 +772,7 @@ impl CollabEngine for YrsEngine {
 
         // Keep lockstep shadow synced on import without cloning the whole doc.
         self.shadow.staged = None;
-        if !self.shadow.dirty {
+        if !missing_dep && !self.shadow.dirty {
             let shadow_applied = Update::decode_v1(raw).ok().is_some_and(|upd| {
                 self.shadow
                     .doc
@@ -798,7 +814,7 @@ impl CollabEngine for YrsEngine {
             }
         }
 
-        let pending = !self.pending_raw.is_empty();
+        let pending = !self.pending_raw.is_empty() || self.doc.transact().has_missing_updates();
         let outcome = if pending { "pending" } else { "imported" };
         tracing::info!(
             name: "engine.import",
@@ -878,15 +894,21 @@ impl CollabEngine for YrsEngine {
                 let upd = Update::decode_v1(&raw).map_err(|_| CollabError::CorruptInput {
                     code: CorruptInputCode::InvalidUpdateBytes,
                 })?;
+                let lower = upd.state_vector_lower();
                 let upper = upd.state_vector();
-                fresh_doc
-                    .transact_mut_with(REMOTE_ORIGIN)
-                    .apply_update(upd)
-                    .map_err(|_| CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    })?;
-                let sv_now = fresh_doc.transact().state_vector();
-                if !sv_covers(&sv_now, &upper) {
+                let sv_before = fresh_doc.transact().state_vector();
+                let still_unresolved = if sv_covers(&sv_before, &lower) {
+                    fresh_doc
+                        .transact_mut_with(REMOTE_ORIGIN)
+                        .apply_update(upd)
+                        .map_err(|_| CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        })?;
+                    !sv_covers(&fresh_doc.transact().state_vector(), &upper)
+                } else {
+                    true
+                };
+                if still_unresolved {
                     if restored_pending.len() >= MAX_YRS_PENDING_UPDATES
                         || restored_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES
                     {

@@ -1278,7 +1278,7 @@ fn detect_shadowed_loro_writes(
     changed: &[EntityId],
 ) -> Vec<Effect> {
     let mut out = Vec::new();
-    let Ok(schema) = doc.export_json_updates(before_vv, after_vv) else {
+    let Ok(schema) = doc.export_json_updates_without_peer_compression(before_vv, after_vv) else {
         return out;
     };
     let Ok(json) = serde_json::to_value(&schema) else {
