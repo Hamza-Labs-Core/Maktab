@@ -1891,6 +1891,9 @@ impl IntentQuery for YrsIntentQuery<'_> {
 }
 
 const MAX_YRS_ANY_DEPTH: usize = 32;
+/// Upper 11 bits forbidden by `yrs::block::ClientID::new` (`block.rs:85,93`:
+/// `debug_assert!(value & (u64::MAX << 53) == 0)`).
+const YRS_CLIENT_ID_MASK: u64 = u64::MAX << 53;
 
 /// Zero-allocation cursor over untrusted lib0 v1 bytes used to bound every length/count field
 /// against remaining input bytes BEFORE handing the slice to `yrs::Update::decode_v1` or
@@ -1952,6 +1955,22 @@ impl<'a> Lib0Cursor<'a> {
         })
     }
 
+    fn read_var_u32(&mut self) -> Result<u32> {
+        u32::try_from(self.read_varuint()?).map_err(|_| CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })
+    }
+
+    fn read_client_id(&mut self) -> Result<u64> {
+        let client = self.read_varuint()?;
+        if (client & YRS_CLIENT_ID_MASK) != 0 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+        Ok(client)
+    }
+
     fn skip_varint(&mut self) -> Result<()> {
         for _ in 0..10 {
             let byte = self.read_u8()?;
@@ -1964,16 +1983,30 @@ impl<'a> Lib0Cursor<'a> {
         })
     }
 
-    fn skip_var_bytes(&mut self) -> Result<()> {
+    fn read_var_bytes(&mut self) -> Result<&'a [u8]> {
         let len = usize::try_from(self.read_varuint()?).map_err(|_| CollabError::CorruptInput {
             code: CorruptInputCode::InvalidUpdateBytes,
         })?;
-        self.skip(len)
+        let end = self.pos.checked_add(len).ok_or(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        if end > self.data.len() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+        let slice = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn skip_var_bytes(&mut self) -> Result<()> {
+        self.read_var_bytes().map(|_| ())
     }
 
     fn skip_id(&mut self) -> Result<()> {
-        let _client = self.read_varuint()?;
-        let _clock = self.read_varuint()?;
+        let _client = self.read_client_id()?;
+        let _clock = self.read_var_u32()?;
         Ok(())
     }
 
@@ -2028,8 +2061,9 @@ impl<'a> Lib0Cursor<'a> {
     }
 }
 
-/// Structurally pre-validate a Yrs v1 update so malformed varuint counts can never trigger
-/// unbounded `with_capacity` allocations inside `yrs::Update::decode_v1`.
+/// Structurally pre-validate a Yrs v1 update so malformed varuint counts, >53-bit `ClientID`s,
+/// reserved info bits, or `u32` clock overflows can never trigger unbounded allocations or panics
+/// inside `yrs::Update::decode_v1`.
 fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
     if raw.is_empty() {
         return Err(CollabError::CorruptInput {
@@ -2040,10 +2074,7 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
         return Err(CollabError::BudgetExceeded);
     }
     let mut cur = Lib0Cursor::new(raw);
-    let num_clients =
-        usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        })?;
+    let num_clients = cur.read_var_u32()? as usize;
     // Each client section requires at least `num_blocks`, `client_id`, `clock` (3 bytes).
     if num_clients > cur.remaining() / 3 {
         return Err(CollabError::CorruptInput {
@@ -2051,12 +2082,9 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
         });
     }
     for _ in 0..num_clients {
-        let num_blocks =
-            usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
-        let _client = cur.read_varuint()?;
-        let _clock = cur.read_varuint()?;
+        let num_blocks = cur.read_var_u32()? as usize;
+        let _client = cur.read_client_id()?;
+        let mut clock = cur.read_var_u32()?;
         if num_blocks > cur.remaining() {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
@@ -2064,14 +2092,30 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
         }
         for _ in 0..num_blocks {
             let info = cur.read_u8()?;
-            let tag = info & 0b0001_1111;
-            match tag {
-                // GC (0) or Skip (10) block.
+            let block_len: u32 = match info {
+                // Exact GC (0) or Skip (10) block: upper flag bits must be clear, len > 0.
                 0 | 10 => {
-                    let _len = cur.read_varuint()?;
+                    let len = cur.read_var_u32()?;
+                    if len == 0 {
+                        return Err(CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        });
+                    }
+                    len
                 }
-                // Item block (1..=9).
-                1..=9 => {
+                // Item block: reserved bit 4 (`0b0001_0000`) is never set by `yrs::Item::info()`.
+                _ => {
+                    if (info & 0b0001_0000) != 0 {
+                        return Err(CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        });
+                    }
+                    let tag = info & 0b0000_1111;
+                    if !(1..=9).contains(&tag) {
+                        return Err(CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        });
+                    }
                     let has_origin = (info & 0b1000_0000) != 0;
                     let has_right_origin = (info & 0b0100_0000) != 0;
                     if has_origin {
@@ -2081,7 +2125,7 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                         cur.skip_id()?;
                     }
                     if !has_origin && !has_right_origin {
-                        match cur.read_varuint()? {
+                        match cur.read_var_u32()? {
                             1 => cur.skip_var_bytes()?,
                             0 => cur.skip_id()?,
                             _ => {
@@ -2095,23 +2139,21 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                         }
                     }
                     match tag {
-                        1 => {
-                            let _len = cur.read_varuint()?;
-                        }
+                        1 => cur.read_var_u32()?,
                         2 => {
                             // Quirk in yrs 0.28.2 (`block.rs`, `BLOCK_ITEM_JSON_REF_NUMBER`):
                             // `ItemContent::decode` casts `read_len()` to `i32` and loops
                             // `while remaining >= 0`, reading `len + 1` strings (and
                             // rejecting `len > i32::MAX`, which wraps negative in
                             // `try_reserve(remaining as usize)`).
-                            let raw_len = cur.read_varuint()?;
-                            if raw_len > i32::MAX as u64 {
+                            let raw_len = cur.read_var_u32()?;
+                            if raw_len > i32::MAX as u32 {
                                 return Err(CollabError::CorruptInput {
                                     code: CorruptInputCode::InvalidUpdateBytes,
                                 });
                             }
-                            let count = (raw_len as usize).saturating_add(1);
-                            if count > cur.remaining() {
+                            let count = raw_len + 1;
+                            if (count as usize) > cur.remaining() {
                                 return Err(CollabError::CorruptInput {
                                     code: CorruptInputCode::InvalidUpdateBytes,
                                 });
@@ -2119,11 +2161,33 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                             for _ in 0..count {
                                 cur.skip_var_bytes()?;
                             }
+                            count
                         }
-                        3..=5 => cur.skip_var_bytes()?,
+                        3 => {
+                            cur.skip_var_bytes()?;
+                            1
+                        }
+                        4 => {
+                            let bytes = cur.read_var_bytes()?;
+                            let text = core::str::from_utf8(bytes).map_err(|_| {
+                                CollabError::CorruptInput {
+                                    code: CorruptInputCode::InvalidUpdateBytes,
+                                }
+                            })?;
+                            u32::try_from(text.encode_utf16().count()).map_err(|_| {
+                                CollabError::CorruptInput {
+                                    code: CorruptInputCode::InvalidUpdateBytes,
+                                }
+                            })?
+                        }
+                        5 => {
+                            cur.skip_var_bytes()?;
+                            1
+                        }
                         6 => {
                             cur.skip_var_bytes()?;
                             cur.skip_var_bytes()?;
+                            1
                         }
                         7 => {
                             // In yrs 0.28.2 (`types/mod.rs`), `DecoderV1::read_type_ref` reads
@@ -2139,14 +2203,11 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                                     });
                                 }
                             }
+                            1
                         }
                         8 => {
-                            let n = usize::try_from(cur.read_varuint()?).map_err(|_| {
-                                CollabError::CorruptInput {
-                                    code: CorruptInputCode::InvalidUpdateBytes,
-                                }
-                            })?;
-                            if n > cur.remaining() {
+                            let n = cur.read_var_u32()?;
+                            if (n as usize) > cur.remaining() {
                                 return Err(CollabError::CorruptInput {
                                     code: CorruptInputCode::InvalidUpdateBytes,
                                 });
@@ -2154,6 +2215,7 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                             for _ in 0..n {
                                 cur.skip_any(0)?;
                             }
+                            n
                         }
                         9 => {
                             // Reject `ItemContent::Doc` (SubDoc) blocks: each tag-9 block
@@ -2167,40 +2229,41 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                         _ => unreachable!(),
                     }
                 }
-                _ => {
-                    return Err(CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    });
-                }
-            }
+            };
+            // `Update::decode` executes `clock += block.len()` without checked arithmetic.
+            clock = clock
+                .checked_add(block_len)
+                .ok_or(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
         }
     }
 
     // Optional DeleteSet section.
     if cur.remaining() > 0 {
-        let num_ds_clients =
-            usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+        let num_ds_clients = cur.read_var_u32()? as usize;
         if num_ds_clients > cur.remaining() / 2 {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             });
         }
         for _ in 0..num_ds_clients {
-            let _client = cur.read_varuint()?;
-            let num_ranges =
-                usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
-                    code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
+            let _client = cur.read_client_id()?;
+            let num_ranges = cur.read_var_u32()? as usize;
             if num_ranges > cur.remaining() / 2 {
                 return Err(CollabError::CorruptInput {
                     code: CorruptInputCode::InvalidUpdateBytes,
                 });
             }
             for _ in 0..num_ranges {
-                let _clock = cur.read_varuint()?;
-                let _len = cur.read_varuint()?;
+                let ds_clock = cur.read_var_u32()?;
+                let ds_len = cur.read_var_u32()?;
+                // `Range::<u32>::decode` executes `clock..(clock + len)` without checked add.
+                ds_clock
+                    .checked_add(ds_len)
+                    .ok_or(CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    })?;
             }
         }
     }
@@ -2225,18 +2288,15 @@ fn decode_yrs_state_vector_v1_bounded(raw: &[u8]) -> Result<StateVector> {
     }
     if !raw.is_empty() {
         let mut cur = Lib0Cursor::new(raw);
-        let num_clients =
-            usize::try_from(cur.read_varuint()?).map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
+        let num_clients = cur.read_var_u32()? as usize;
         if num_clients > cur.remaining() / 2 {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             });
         }
         for _ in 0..num_clients {
-            let _client = cur.read_varuint()?;
-            let _clock = cur.read_varuint()?;
+            let _client = cur.read_client_id()?;
+            let _clock = cur.read_var_u32()?;
         }
         if cur.remaining() != 0 {
             return Err(CollabError::CorruptInput {
@@ -3480,6 +3540,88 @@ mod tests {
         assert!(
             Update::decode_v1(&encoded).is_ok(),
             "Update::decode_v1 must accept real multi-type Doc state"
+        );
+    }
+
+    #[test]
+    fn validate_yrs_update_v1_rejects_client_id_mask_overflow_reserved_bits_and_clock_overflow() {
+        // Exact 13-byte libFuzzer crash input from fuzz-smoke (`manifest` target):
+        // client_id varuint exceeds 53 bits, which trips `ClientID::new` (`value & MASK == 0`).
+        let fuzz_crash: &[u8] = &[
+            0x01, 0x00, 0xea, 0xff, 0xff, 0xca, 0xff, 0xff, 0xff, 0xff, 0x00, 0x28, 0x00,
+        ];
+        assert_eq!(
+            validate_yrs_update_v1(fuzz_crash),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        );
+        assert_eq!(
+            decode_yrs_update_v1_bounded(fuzz_crash).unwrap_err(),
+            CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            }
+        );
+        // Must survive the full manifest fuzz entry point without panicking.
+        crate::preservation::fuzz_entry(fuzz_crash);
+
+        // State vector with >53-bit client_id must also be rejected before `ClientID::new`.
+        let sv_overflow: &[u8] = &[0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10, 0x00];
+        assert_eq!(
+            decode_yrs_state_vector_v1_bounded(sv_overflow).unwrap_err(),
+            CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            }
+        );
+
+        // DeleteSet with >53-bit client_id must be rejected.
+        let ds_client_overflow: &[u8] = &[
+            0x00, 0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10, 0x00,
+        ];
+        assert_eq!(
+            validate_yrs_update_v1(ds_client_overflow),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        );
+
+        // Reserved info bit 4 (`0x10`) and GC/Skip with upper flag bits set must be rejected.
+        let reserved_item_info: &[u8] = &[
+            0x01, 0x01, 0x01, 0x00, 0x14, 0x01, 0x01, b'r', 0x01, b'a', 0x00,
+        ];
+        assert_eq!(
+            validate_yrs_update_v1(reserved_item_info),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        );
+        let flagged_gc: &[u8] = &[0x01, 0x01, 0x01, 0x00, 0x20, 0x01, 0x00];
+        assert_eq!(
+            validate_yrs_update_v1(flagged_gc),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        );
+
+        // Block clock + len overflowing `u32` must be rejected before `clock += block.len()`.
+        let block_clock_overflow: &[u8] = &[
+            0x01, 0x01, 0x01, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x00, 0x01, 0x00,
+        ];
+        assert_eq!(
+            validate_yrs_update_v1(block_clock_overflow),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        );
+
+        // DeleteSet range `clock + len` overflowing `u32` must be rejected before `Range::decode`.
+        let ds_clock_overflow: &[u8] =
+            &[0x00, 0x01, 0x01, 0x01, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x01];
+        assert_eq!(
+            validate_yrs_update_v1(ds_clock_overflow),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
         );
     }
 }
