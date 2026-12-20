@@ -19,7 +19,7 @@
 Proposed Maktab paths are relative to the workspace root. Brace lists enumerate individual files.
 
 - `crates/maktab-web/{Cargo.toml,index.html,style.css}`, `crates/maktab-web/src/{main,app,locale,commands,files,regions,a11y,session}.rs` and `crates/maktab-web/locales/{ar,en}.json`.
-- `crates/maktab-protocol/src/{lib,web}.rs` for engine, format and local error enums. `workers/edge-gateway/{wrangler.jsonc,src/index.ts,public/_headers,tests/static.test.ts}` for the anonymous host.
+- `crates/maktab-protocol/src/{lib,web}.rs` for engine, format and local error enums. `workers/edge-gateway/{wrangler.shell.toml,src/shell.ts,src/index.ts,public/_headers,tests/static.test.ts}` for the `maktab-shell` anonymous host.
 - `crates/maktab-web/tests/{shell,files}.rs`, `tests/web/{shell.spec.ts,fixtures/shell-rtl.json,measure-transfer.ts}` and `.github/workflows/web.yml`. Build emits hashed WOFF2 assets and release manifest into the deployment directory.
 
 ## TDD test plan — write first

@@ -390,27 +390,39 @@ fn an_oversized_text_edit_is_refused_whole_or_sent_as_bounded_parts() {
 }
 
 #[test]
-fn a_checkpoint_clears_the_journal_only_when_nothing_is_outstanding() {
+fn a_checkpoint_reopens_from_the_shell_text_with_an_empty_journal() {
     let mut rig = Rig::ready();
     rig.edit(insert(0, "kept"));
+    // The shell can always tell what text the worker holds from the journal.
+    assert_eq!(replay_text("", rig.sup.journal()).as_deref(), Some("kept"));
+    assert_eq!(
+        replay_text("ab", rig.sup.journal()).as_deref(),
+        Some("keptab")
+    );
+    // An edit is still in flight when the checkpoint is taken. Its text is already
+    // part of the shell text the checkpoint reopens from.
     rig.hold = true;
     rig.edit(insert(4, "!"));
+    assert!(!rig.sup.is_idle());
+    assert_eq!(rig.sup.journal().len(), 1);
+    rig.hold = false;
+    rig.held.clear();
+
     let source = DocSource::Bytes {
         format: LocalFormat::PlainText,
         bytes: Rc::from("kept!".as_bytes()),
     };
-    assert!(!rig.sup.checkpoint(source.clone()), "an edit is in flight");
-    assert_eq!(rig.sup.journal().len(), 1);
-    rig.release();
-    // The shell can always tell what text the worker holds from the journal.
-    assert_eq!(replay_text("", rig.sup.journal()).as_deref(), Some("kept!"));
-    assert_eq!(
-        replay_text("ab", rig.sup.journal()).as_deref(),
-        Some("kept!ab")
-    );
-    assert!(rig.sup.checkpoint(source));
+    let actions = rig.sup.start(source);
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.generation(), 2);
+    assert_eq!(rig.sup.rev(), 0);
+    assert!(rig.sup.is_settled());
     assert!(rig.sup.journal().is_empty());
     assert_eq!(rig.sup.journal().remaining(), JOURNAL_CAP_BYTES);
+    let actions = rig.sup.export(LocalFormat::PlainText).unwrap();
+    rig.run(actions);
+    assert_eq!(rig.exported, [b"kept!".to_vec()]);
 
     // Pending drafts can be dropped instead of sent again.
     rig.hold = true;
@@ -423,6 +435,57 @@ fn a_checkpoint_clears_the_journal_only_when_nothing_is_outstanding() {
     assert!(rig.sup.is_settled());
     rig.edit(insert(0, "new "));
     assert_eq!(rig.sup.rev(), 1);
+}
+
+#[test]
+fn a_recovery_copy_includes_text_that_was_never_sent() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.start(DocSource::Bytes {
+        format: LocalFormat::PlainText,
+        bytes: Rc::from("one".as_bytes()),
+    });
+    rig.run(actions);
+    rig.edit(insert(3, " two"));
+    // A draft: sent, then lost with the worker.
+    rig.hold = true;
+    rig.edit(insert(7, " three"));
+    rig.hold = false;
+    rig.held.clear();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.drafts().len(), 1);
+
+    let handed = replay_text("one", rig.sup.journal())
+        .and_then(|text| apply_text_ops(text, rig.sup.drafts()));
+    assert_eq!(handed.as_deref(), Some("one two three"));
+    // The shell text moved on, but the edit was never queued.
+    let unsent = diff_text_edit("one two three", "one two three UNSENT_TAIL", 0).unwrap();
+
+    let plain = rig.sup.recovery_copy().unwrap();
+    assert_eq!(rig.sup.recovery_copy_with(None).unwrap(), plain);
+    let has = |bundle: &[u8], needle: &str| {
+        bundle
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    };
+    assert!(has(&plain, " three"));
+    assert!(!has(&plain, "UNSENT_TAIL"));
+
+    let full = rig.sup.recovery_copy_with(Some(unsent)).unwrap();
+    assert!(has(&full, " three"));
+    assert!(has(&full, "UNSENT_TAIL"));
+    let header: serde_json::Value =
+        serde_json::from_slice(&full[..full.iter().position(|b| *b == b'\n').unwrap()]).unwrap();
+    assert_eq!(header["acknowledged"], 1);
+    assert_eq!(header["pending"], 2);
+    // The unsent edit comes after the draft, and taking the copy changes nothing.
+    let at = |needle: &str| {
+        full.windows(needle.len())
+            .position(|window| window == needle.as_bytes())
+            .unwrap()
+    };
+    assert!(at("UNSENT_TAIL") > at(" three"));
+    assert_eq!(rig.sup.drafts().len(), 1);
+    assert_eq!(rig.sup.recovery_copy().unwrap(), plain);
 }
 
 #[test]

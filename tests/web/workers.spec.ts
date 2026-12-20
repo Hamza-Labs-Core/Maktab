@@ -19,6 +19,7 @@ import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/in
 import {
   COLD_DOCUMENT_BUDGET_BYTES, evaluateColdDocumentBudget, stagedDocument, stagedLauncher, WORKER_ENGINES,
 } from "./measure-transfer.ts";
+import { watchLifecycle } from "./lifecycle.ts";
 
 const dir = "workers/edge-gateway/public";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/pack-rtl.json", import.meta.url), "utf8"));
@@ -80,6 +81,7 @@ async function open(browser: Browser, origin: string) {
     locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce", acceptDownloads: true,
   });
   const page = await context.newPage();
+  watchLifecycle(page, browser.browserType().name() + " workers.spec");
   const log: string[] = [];
   const external: string[] = [];
   page.on("console", msg => log.push(msg.text()));
@@ -429,6 +431,98 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#engineSemantics #engine-node-0").textContent(), firstText);
     assert.equal(state.served.filter(x => x.path === manifest.workers.nosos).length, 3);
     assert.match(log.join("\n"), /worker\.trap/);
+    assertRedacted(log);
+  });
+
+  test(name + " reports edits that do not reach the preview and recovers by discard or checkpoint", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    const editor = page.locator("#editorSurface");
+    const mirror = page.locator("#engineSemantics #engine-node-0");
+    /** Commit a value the way a paste does, without typing it key by key. */
+    const commit = (value: string) => editor.evaluate((el: HTMLTextAreaElement, text) => {
+      el.value = text;
+      el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    }, value);
+    // Whole-text replacements fill the 8 MiB edit journal one acknowledged edit at a
+    // time, until the shell refuses to queue the next one. Each stays under the
+    // 192 KiB command limit, so one commit is one edit and the document stays small.
+    const body = (letter: string) => letter + "maktab preview line\n".repeat(9000) + letter;
+    const texts = [body("a"), body("b")];
+    const rev = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-rev"));
+    /** Commit until an edit is refused. Returns the refused text and the last accepted one. */
+    const fill = async (from: number) => {
+      let accepted = "";
+      for (let i = from; i < from + 80; i++) {
+        const before = await rev();
+        await commit(texts[i % 2]);
+        const refused = await page.waitForFunction(before => {
+          const state = document.querySelector("#enginePanel")!;
+          if (state.getAttribute("data-engine-sync") === "false") return "refused";
+          return Number(state.getAttribute("data-engine-rev")) > before ? "accepted" : false;
+        }, before).then(handle => handle.jsonValue());
+        if (refused === "refused") return { refused: texts[i % 2], accepted, next: i + 1 };
+        accepted = texts[i % 2];
+      }
+      throw new Error("The edit journal never filled");
+    };
+
+    await openText(page, fixture.sampleFilename, fixture.latinLine);
+    await presented(page, { generation: "1" });
+    for (const id of ["#engineUnsynced", "#engineDiscard", "#engineCheckpointNote", "#engineCheckpoint"]) {
+      assert.equal(await page.locator(id).isVisible(), false, id);
+    }
+
+    // A refused edit is reported instead of being dropped silently.
+    const first = await fill(0);
+    assert.notEqual(first.accepted, "");
+    const filled = await rev();
+    await panel(page, { status: "ready", sync: "false", drafts: "false" }).waitFor();
+    await page.locator("#engineUnsynced").waitFor();
+    assert.equal(await page.locator("#engineUnsynced").innerText(), fixture.locales.en.unsynced);
+    assert.equal(await page.locator("#engineDiscard").innerText(), fixture.locales.en.discardEdits);
+    assert.equal(await page.locator("#engineCheckpointNote").innerText(), fixture.locales.en.checkpointNote);
+    assert.equal(await page.locator("#engineCheckpoint").innerText(), fixture.locales.en.checkpoint);
+    assert.equal(await page.locator("#engineDiscard").isEnabled(), true);
+    await setLang(page, "ar");
+    assert.equal(await page.locator("#engineUnsynced").innerText(), fixture.locales.ar.unsynced);
+    assert.equal(await page.locator("#engineDiscard").innerText(), fixture.locales.ar.discardEdits);
+    assert.equal(await page.locator("#engineCheckpoint").innerText(), fixture.locales.ar.checkpoint);
+    await setLang(page, "en");
+    // The preview still shows what the worker holds, and the editor what was typed.
+    const shown = (await mirror.textContent())!;
+    assert.ok(shown.length > 0 && first.accepted.startsWith(shown));
+    assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.refused), true);
+
+    // Discard: the editor goes back to the worker's text and both sides agree.
+    await page.locator("#engineDiscard").click();
+    await panel(page, { status: "ready", sync: "true", generation: "1", rev: String(filled) }).waitFor();
+    assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.accepted), true);
+    assert.equal(await page.locator("#engineUnsynced").isVisible(), false);
+    assert.equal(await page.locator("#engineDiscard").isVisible(), false);
+    // Small edits still fit what is left of the journal.
+    await commit(first.accepted + " again");
+    await panel(page, { rev: String(filled + 1), sync: "true" }).waitFor();
+
+    // Checkpoint: the session reopens from the editor text, which nothing changes.
+    await commit(first.refused);
+    await panel(page, { status: "ready", sync: "false", rev: String(filled + 1) }).waitFor();
+    await page.locator("#engineUnsynced").waitFor();
+    await page.locator("#engineCheckpoint").click();
+    await presented(page, { generation: "2", rev: "0", sync: "true", drafts: "false" });
+    assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.refused), true);
+    assert.equal(await page.locator("#engineUnsynced").isVisible(), false);
+    assert.equal(await page.locator("#engineDiscard").isVisible(), false);
+    assert.equal(await page.locator("#engineCheckpoint").isVisible(), false);
+    const reopened = (await mirror.textContent())!;
+    assert.ok(reopened.length > 0 && first.refused.startsWith(reopened));
+    // The journal started over, so the next edit is acknowledged as the first one.
+    await commit(first.refused + "!");
+    await panel(page, { generation: "2", rev: "1", sync: "true" }).waitFor();
+
+    assert.match(log.join("\n"), /worker\.start/);
     assertRedacted(log);
   });
 }

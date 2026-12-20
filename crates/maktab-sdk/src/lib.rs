@@ -11,4 +11,5 @@
 //! controls a link session may show.
 
 pub mod auth;
+pub mod drive;
 pub mod sharing;

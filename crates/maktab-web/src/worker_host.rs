@@ -10,9 +10,10 @@ use crate::compositor;
 use crate::font_cache::{
     fetch_pack, IdbPackStore, LoadAction, PackLoader, PackSource, ReleaseManifest,
 };
+use crate::graphemes::diff_edit;
 use crate::recovery::DocSource;
 use crate::supervisor::{
-    diff_text_edit, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction,
+    apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction,
     WorkerSupervisor,
 };
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
@@ -51,11 +52,16 @@ pub struct EngineView {
     pub mode: Option<PixelMode>,
     pub pack_source: Option<PackSource>,
     pub substituted: bool,
+    /// The frame on screen left part of a page out. The shell says so.
+    pub partial: bool,
     pub in_sync: bool,
     /// The worker is ready but the shell text is not reaching it.
     pub unsynced: bool,
     /// The edit journal is almost full, or edits no longer fit: offer a checkpoint.
     pub checkpoint: bool,
+    /// An edit is on its way to the worker or queued behind one. Pending edits
+    /// cannot be discarded until it is acknowledged.
+    pub busy: bool,
 }
 
 impl Default for EngineView {
@@ -70,9 +76,11 @@ impl Default for EngineView {
             mode: None,
             pack_source: None,
             substituted: false,
+            partial: false,
             in_sync: true,
             unsynced: false,
             checkpoint: false,
+            busy: false,
         }
     }
 }
@@ -112,6 +120,7 @@ struct Inner {
     rtl: bool,
     pack_source: Option<PackSource>,
     substituted: bool,
+    partial: bool,
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
 }
@@ -215,6 +224,7 @@ impl EngineHost {
             rtl: false,
             pack_source: None,
             substituted: false,
+            partial: false,
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
         })));
@@ -289,8 +299,10 @@ impl EngineHost {
                         mode: supervisor.caps().map(|caps| caps.pixel),
                         pack_source: inner.pack_source,
                         substituted: inner.substituted,
+                        partial: inner.partial,
                         in_sync,
                         unsynced,
+                        busy: !supervisor.is_idle(),
                         checkpoint: inner.latest.is_some()
                             && inner.format.is_some()
                             && supervisor.status() == EngineStatus::Ready
@@ -378,6 +390,7 @@ impl EngineHost {
             inner.rtl = rtl;
             inner.pack_source = None;
             inner.substituted = false;
+            inner.partial = false;
         }
         self.run(actions, None);
         let weak = self.weak();
@@ -480,19 +493,30 @@ impl EngineHost {
             inner.base = Some(latest.clone());
             inner.shadow = Some(latest);
             inner.substituted = false;
+            inner.partial = false;
             supervisor.start(source)
         };
         clear_surface();
         self.run(actions, None);
     }
 
-    /// Local recovery copy with the original and every acknowledged and pending edit.
+    /// Local recovery copy with the original, every acknowledged and pending edit, and
+    /// any text the shell holds that was never handed to the worker.
     pub fn recovery_copy(&self) -> Option<Vec<u8>> {
-        self.0
-            .borrow()
-            .supervisor
-            .as_ref()
-            .and_then(WorkerSupervisor::recovery_copy)
+        let inner = self.0.borrow();
+        let supervisor = inner.supervisor.as_ref()?;
+        // The shadow is the text after everything that was handed over. Once an edit
+        // was refused there is no shadow, and the same text is rebuilt from the
+        // journal and the drafts.
+        let handed = inner.shadow.clone().or_else(|| {
+            let acknowledged = replay_text(inner.base.as_deref()?, supervisor.journal())?;
+            apply_text_ops(acknowledged, supervisor.drafts())
+        });
+        let unsent = match (handed, inner.latest.as_deref()) {
+            (Some(handed), Some(latest)) => diff_edit(&handed, latest, 0),
+            _ => None,
+        };
+        supervisor.recovery_copy_with(unsent)
     }
 
     /// Size the backing store to the laid out canvas and request that viewport.
@@ -547,12 +571,16 @@ impl EngineHost {
         ) else {
             return Vec::new();
         };
-        let Some(edit) = diff_text_edit(shadow, latest, 0) else {
+        // Whole clusters only: a vowel mark is sent with its letter.
+        let Some(edit) = diff_edit(shadow, latest, 0) else {
             return Vec::new();
         };
-        // A large paste is sent as several bounded edits, all or none. A refusal
-        // leaves the shadow alone, so the next flush sends the whole difference again
-        // once the worker can take edits, and the view reports the gap until then.
+        // A large paste is queued as several bounded edits, all or none. A refusal
+        // to queue leaves the shadow alone, so the next flush sends the whole
+        // difference again once the worker can take edits, and the view reports the
+        // gap until then. Queued is not applied: if the worker later refuses a middle
+        // part, the earlier parts stay applied, the rest are dropped and the shadow
+        // is cleared. A checkpoint recovers from that.
         let commands = split_text_edit(edit, MAX_COMMAND_TEXT_BYTES)
             .into_iter()
             .map(Command::Text)
@@ -649,6 +677,9 @@ impl EngineHost {
                                 // A frame whose pixels do not match its own header
                                 // came from a broken worker.
                                 let drawn = compositor::draw(&canvas, &frame, payload, dx, dy);
+                                if drawn.is_ok() {
+                                    self.0.borrow_mut().partial = frame.partial;
+                                }
                                 if drawn == Err(WebErrorCode::BadFrame) {
                                     queue.extend(self.with_supervisor(|supervisor| {
                                         supervisor.fault(supervisor.generation(), Fault::Transfer)

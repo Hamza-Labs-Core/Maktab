@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { chromium, firefox, webkit, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
+import { watchLifecycle } from "./lifecycle.ts";
 import { evaluateLauncherBudget, stagedLauncher, type TransferAsset } from "./measure-transfer.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -15,12 +16,33 @@ const sentinel = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 const original = Buffer.from("PK\x03\x04" + sentinel);
 const textFile = (name: string, text: string) => ({ name, mimeType: "text/plain", buffer: Buffer.from(text) });
 
+// Page errors and console lines per page, so a stuck wait can say what the app did.
+const traces = new WeakMap<Page, { errors: string[]; log: string[] }>();
+
 // The language switch is one icon button that toggles to the other language.
 async function setLang(page: Page, lang: string) {
   if (await page.evaluate(() => document.documentElement.lang) !== lang) {
     await page.locator('#langToggle[data-lang="' + lang + '"]').click();
   }
-  await page.waitForFunction(l => document.documentElement.lang === l, lang);
+  try {
+    await page.waitForFunction(l => document.documentElement.lang === l, lang, { timeout: 20_000 });
+  } catch (err) {
+    // Also tell a stalled app from stalled animation frames, which waitForFunction polls on.
+    const state = await page.evaluate(async () => ({
+      lang: document.documentElement.lang,
+      toggle: document.querySelector("#langToggle")?.getAttribute("data-lang"),
+      active: document.activeElement?.id,
+      visibility: document.visibilityState,
+      frame: await new Promise(done => {
+        requestAnimationFrame(() => done("fired"));
+        setTimeout(() => done("no frame within 1s"), 1000);
+      }),
+    })).catch(e => String(e));
+    const trace = traces.get(page);
+    throw new Error("language did not switch to " + lang + ": " + JSON.stringify({
+      state, errors: trace?.errors, log: trace?.log.slice(-15),
+    }), { cause: err });
+  }
 }
 
 // Every icon-only control and state icon has an accessible name and a tooltip that
@@ -108,6 +130,8 @@ for (const engine of [chromium, firefox, webkit]) {
     const external: string[] = [];
     page.on("console", msg => log.push(msg.text()));
     page.on("pageerror", err => errors.push(err.message));
+    traces.set(page, { errors, log });
+    watchLifecycle(page, engine.name() + " browser.spec");
     page.on("request", request => {
       if (new URL(request.url()).origin !== origin) external.push(request.url());
     });
