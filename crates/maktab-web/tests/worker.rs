@@ -1502,3 +1502,39 @@ fn a_new_document_in_a_format_asks_the_engine_to_create_it() {
     // The recovery copy of a document that has no original is still well formed.
     assert!(rig.sup.recovery_copy().is_some());
 }
+
+#[test]
+fn nodes_are_described_again_only_after_the_edits_typed_behind_a_partial_patch() {
+    let describes = |rig: &Rig| {
+        rig.posts
+            .iter()
+            .filter(|(request, _)| matches!(request, Request::Describe(_)))
+            .count()
+    };
+    let mut rig = Rig::ready();
+    let before = describes(&rig);
+    // A paragraph too long for one node comes back as a partial patch.
+    let long = "a".repeat(maktab_protocol::web::patch::MAX_NODE_TEXT_BYTES + 100);
+    rig.edit(insert(0, &long));
+    assert_eq!(describes(&rig), before + 1);
+
+    // With an edit typed behind it, the description waits for that one too.
+    rig.hold = true;
+    rig.edit(insert(0, "b"));
+    rig.edit(insert(1, "c"));
+    rig.release();
+    assert_eq!(rig.applies(), 3);
+    assert_eq!(describes(&rig), before + 2);
+    // None between the two edits: the one description comes after the last of them.
+    let kinds: Vec<char> = rig
+        .posts
+        .iter()
+        .filter_map(|(request, _)| match request {
+            Request::Apply(_) => Some('a'),
+            Request::Describe(_) => Some('d'),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds[kinds.len() - 3..], ['a', 'a', 'd'], "{kinds:?}");
+    assert!(rig.rejected.is_empty());
+}

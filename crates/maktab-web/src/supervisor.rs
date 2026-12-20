@@ -319,6 +319,9 @@ pub struct WorkerSupervisor {
     pending: BTreeMap<u32, Pending>,
     in_flight: Option<InFlight>,
     queued: VecDeque<Op>,
+    /// An acknowledged edit moved blocks, and the nodes after it are still to be
+    /// described again. Kept until no edit is queued behind it.
+    redescribe: bool,
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
@@ -365,6 +368,7 @@ impl WorkerSupervisor {
             pending: BTreeMap::new(),
             in_flight: None,
             queued: VecDeque::new(),
+            redescribe: false,
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
@@ -535,6 +539,7 @@ impl WorkerSupervisor {
         self.ledger.abandon();
         self.in_flight = None;
         self.queued.clear();
+        self.redescribe = false;
         self.drafts.clear();
         self.meta = None;
         self.fingerprint = [0; 32];
@@ -1228,13 +1233,15 @@ impl WorkerSupervisor {
                 // A user edit acknowledged by this worker is the only progress that
                 // ends a fault episode. Replayed edits and painted frames do not count.
                 self.restarts_in_episode = 0;
-                // Blocks moved: every node after the change is described again.
-                let moved = patch.status == PatchStatus::Partial;
+                // Blocks moved: every node after the change is described again, once
+                // the edits typed behind it are through.
+                self.redescribe |= patch.status == PatchStatus::Partial;
                 out.push(HostAction::Patch(patch));
-                if moved && self.queued.is_empty() {
+                self.pump_edits(&mut out);
+                if self.redescribe && self.in_flight.is_none() && self.queued.is_empty() {
+                    self.redescribe = false;
                     self.describe(&mut out);
                 }
-                self.pump_edits(&mut out);
                 self.schedule_paint(&mut out);
             }
             (Pending::Edit, Reply::Failed { code, .. }) => {
@@ -1244,6 +1251,9 @@ impl WorkerSupervisor {
                 // Later edits were typed on top of the refused one.
                 self.queued.clear();
                 out.push(HostAction::EditRejected(code));
+                if std::mem::take(&mut self.redescribe) {
+                    self.describe(&mut out);
+                }
             }
             (Pending::Paint(tile), Reply::Frame(frame)) => {
                 self.on_frame(&mut out, tile, frame, envelope.rev, envelope.view);
