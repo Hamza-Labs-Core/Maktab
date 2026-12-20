@@ -179,6 +179,10 @@ pub trait NativeStore: Send + Sync {
     /// `auth_insert_family`: insert a family and its first refresh digest atomically while
     /// holding the device row, so it serializes with [`NativeStore::revoke_device`]. Fails
     /// with [`StoreError::Conflict`] unless the device is active for the family's key.
+    ///
+    /// Lock order is device, then transaction, then family (as in `auth_revoke_device`):
+    /// never call this in the same database transaction as `consume_native_tx`, which
+    /// locks the transaction row first, unless the device row was locked before it.
     fn insert_family(
         &self,
         family: GrantFamilyRecord,

@@ -17,7 +17,9 @@
 --   regional table: an unreachable database fails closed in the caller.
 -- * Grant families are created only through auth_insert_family, which holds the device
 --   row FOR SHARE and requires it to be active for the same key, so a sign-in racing a
---   removal either finishes first (and is revoked by it) or fails.
+--   removal either finishes first (and is revoked by it) or fails. It must not share a
+--   transaction with auth_consume_native_tx (which locks native_tx first) unless the
+--   device row is locked before that; removal locks device, native_tx, then families.
 -- * Runtime login roles are LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS, own nothing and are
 --   granted only maktab_app WITH INHERIT FALSE, SET TRUE. Every transaction starts with
 --   SET LOCAL ROLE maktab_app and a transaction-local search_path of pg_catalog, public
@@ -313,6 +315,8 @@ $$;
 -- Sign-in: a new family and its first refresh digest, together. The caller must be bound
 -- to the same tenant; the device row is held FOR SHARE (removal takes it FOR UPDATE, so
 -- the two serialize on it) and must be active for the same key. false changes nothing.
+-- Lock order is device, native_tx, families: do not call it after auth_consume_native_tx
+-- in one transaction unless the device row was locked first.
 CREATE FUNCTION auth_insert_family(
     p_tenant uuid, p_family uuid, p_device uuid, p_sid_mac bytea, p_jkt bytea,
     p_policy_ver bigint, p_assurance smallint, p_auth_time timestamptz,

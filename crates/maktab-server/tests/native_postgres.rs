@@ -17,7 +17,8 @@
 
 use maktab_crypto::{OsRandom, SecureRandom};
 use maktab_server::db::{
-    RolePosture, RolePostureError, BEGIN_APP_TRANSACTION_SQL, RUNTIME_ROLE_POSTURE_SQL,
+    RolePosture, RolePostureError, APP_SERVICE_ROLE, BEGIN_APP_TRANSACTION_SQL,
+    RUNTIME_ROLE_POSTURE_SQL,
 };
 use maktab_server::NATIVE_MIGRATION_SQL;
 use postgres::{Client, NoTls, Transaction};
@@ -140,24 +141,32 @@ impl TestDb {
     }
 }
 
-fn posture(client: &mut Client) -> RolePosture {
-    let row = client.query_one(RUNTIME_ROLE_POSTURE_SQL, &[]).unwrap();
+fn posture_for(client: &mut Client, service_role: &str) -> RolePosture {
+    let row = client
+        .query_one(RUNTIME_ROLE_POSTURE_SQL, &[&service_role])
+        .unwrap();
     RolePosture {
-        superuser: row.get(0),
-        bypass_rls: row.get(1),
-        inherits: row.get(2),
-        member_of: row.get(3),
-        inheriting_grants: row.get(4),
-        service_role_memberships: row.get(5),
-        owns_objects: row.get(6),
+        login_privileged: row.get(0),
+        login_inherits: row.get(1),
+        member_of: row.get(2),
+        disallowed_grants: row.get(3),
+        direct_grants: row.get(4),
+        login_owns: row.get(5),
+        service_privileged: row.get(6),
+        service_memberships: row.get(7),
+        service_owns: row.get(8),
     }
+}
+
+fn posture(client: &mut Client) -> RolePosture {
+    posture_for(client, APP_SERVICE_ROLE)
 }
 
 /// What the pool does before handing out a connection.
 fn connect_runtime(url: &str) -> Client {
     let mut client = Client::connect(url, NoTls).expect("connect as runtime login");
     posture(&mut client)
-        .verify()
+        .verify(APP_SERVICE_ROLE)
         .expect("runtime login role posture");
     client
 }
@@ -738,9 +747,122 @@ fn runtime_login_holds_nothing_outside_an_app_transaction() {
     // The pool refuses a login whose membership inherits.
     let mut inheriting = Client::connect(&db.inheriting_url, NoTls).unwrap();
     assert_eq!(
-        posture(&mut inheriting).verify(),
+        posture(&mut inheriting).verify(APP_SERVICE_ROLE),
         Err(RolePostureError::Inherits)
     );
+}
+
+/// Provision a throwaway NOINHERIT login, adjust it with `setup` (run as the migrator,
+/// `{login}` replaced by its name) and return a connection as that login.
+fn case_login(db: &TestDb, login: &str, setup: &str) -> Client {
+    let base_url = base_database_url().expect("DATABASE_URL");
+    db.admin()
+        .batch_execute(&format!(
+            "DO $$ BEGIN \
+                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{login}') THEN \
+                     CREATE ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
+                 END IF; \
+             END $$; \
+             ALTER ROLE {login} PASSWORD '{password}'; \
+             GRANT CONNECT ON DATABASE {db_name} TO {login}; \
+             {setup}",
+            password = login_pass(),
+            db_name = db.db_name,
+            setup = setup.replace("{login}", login),
+        ))
+        .expect("case login");
+    Client::connect(&role_url(&base_url, &db.db_name, login), NoTls).expect("connect case login")
+}
+
+#[test]
+fn posture_check_refuses_misprovisioned_roles() {
+    let Some(db) = TestDb::create("roles") else {
+        return;
+    };
+    let proper = "GRANT maktab_app TO {login} WITH INHERIT FALSE, SET TRUE;";
+    let refused = |client: &mut Client| posture(client).verify(APP_SERVICE_ROLE);
+
+    // Membership only through an intermediate role.
+    let mut client = case_login(
+        &db,
+        "maktab_test_case_via_mid",
+        "DO $$ BEGIN \
+             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maktab_test_case_mid') THEN \
+                 CREATE ROLE maktab_test_case_mid NOLOGIN NOINHERIT; \
+             END IF; \
+         END $$; \
+         GRANT maktab_app TO maktab_test_case_mid WITH INHERIT FALSE, SET TRUE; \
+         GRANT maktab_test_case_mid TO {login} WITH INHERIT FALSE, SET TRUE;",
+    );
+    assert_eq!(refused(&mut client), Err(RolePostureError::Membership));
+
+    // A second, predefined role next to maktab_app.
+    let mut client = case_login(
+        &db,
+        "maktab_test_case_read_all",
+        "GRANT maktab_app TO {login} WITH INHERIT FALSE, SET TRUE; \
+         GRANT pg_read_all_data TO {login} WITH INHERIT FALSE, SET TRUE;",
+    );
+    assert_eq!(refused(&mut client), Err(RolePostureError::Membership));
+
+    // Owning a table outside public still counts.
+    let mut client = case_login(
+        &db,
+        "maktab_test_case_owner",
+        &format!(
+            "{proper} CREATE SCHEMA IF NOT EXISTS case_other; \
+             CREATE TABLE IF NOT EXISTS case_other.owned (id integer); \
+             ALTER TABLE case_other.owned OWNER TO {{login}};"
+        ),
+    );
+    assert_eq!(refused(&mut client), Err(RolePostureError::Owner));
+
+    // REPLICATION is a privileged login.
+    let mut client = case_login(
+        &db,
+        "maktab_test_case_replication",
+        &format!("{proper} ALTER ROLE {{login}} REPLICATION;"),
+    );
+    assert_eq!(refused(&mut client), Err(RolePostureError::Privileged));
+
+    // A privilege granted to the login directly.
+    let mut client = case_login(
+        &db,
+        "maktab_test_case_direct",
+        &format!("{proper} GRANT SELECT ON devices TO {{login}};"),
+    );
+    assert_eq!(refused(&mut client), Err(RolePostureError::DirectGrant));
+
+    // ADMIN on the service membership.
+    let mut client = case_login(
+        &db,
+        "maktab_test_case_admin",
+        "GRANT maktab_app TO {login} WITH INHERIT FALSE, SET TRUE, ADMIN TRUE;",
+    );
+    assert_eq!(refused(&mut client), Err(RolePostureError::Inherits));
+
+    // A service role with BYPASSRLS (a stand-in, so the shared maktab_app is untouched).
+    let service = "maktab_test_case_bypass_service";
+    let mut client = case_login(
+        &db,
+        "maktab_test_case_bypass_login",
+        &format!(
+            "DO $$ BEGIN \
+                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{service}') THEN \
+                     CREATE ROLE {service} NOLOGIN NOINHERIT BYPASSRLS; \
+                 END IF; \
+             END $$; \
+             GRANT {service} TO {{login}} WITH INHERIT FALSE, SET TRUE;"
+        ),
+    );
+    assert_eq!(
+        posture_for(&mut client, service).verify(service),
+        Err(RolePostureError::ServiceRolePrivileged)
+    );
+
+    // The real login and maktab_app pass.
+    let mut app = db.app();
+    assert_eq!(posture(&mut app).verify(APP_SERVICE_ROLE), Ok(()));
 }
 
 /// Wait (bounded) until some backend in this database is blocked on a lock.
