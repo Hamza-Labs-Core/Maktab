@@ -38,6 +38,8 @@ use uuid::Uuid;
 /// Seeds every CI run replays, per engine and variant.
 const CI_SEEDS: std::ops::Range<u64> = 1..13;
 const STEPS: usize = 120;
+/// Every sixth seed is a long session, which also fills the buffer for waiting changes.
+const LONG_STEPS: usize = 300;
 
 type Actor = DocumentActor<InMemoryJournalStore>;
 type Frame = Rc<Sent>;
@@ -880,10 +882,10 @@ fn seeds() -> Vec<u64> {
 fn run(codec: Codec, forged: bool) {
     let steps = std::env::var("MODEL_STEPS")
         .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(STEPS);
+        .and_then(|s| s.parse().ok());
     let mut failed = Vec::new();
     for seed in seeds() {
+        let steps: usize = steps.unwrap_or(if seed % 6 == 0 { LONG_STEPS } else { STEPS });
         let mut model = Model::new(codec, seed, forged);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             for _ in 0..steps {

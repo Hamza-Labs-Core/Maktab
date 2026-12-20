@@ -44,7 +44,7 @@ pub struct RemoteChange {
 /// One replayable journal row (see [`JournalStore::replay_log`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum JournalRecord {
-    Local(JournalEntry),
+    Local(Box<JournalEntry>),
     Remote(RemoteChange),
 }
 
@@ -129,7 +129,7 @@ impl InMemoryJournalStore {
 
     fn local_entries(&self) -> impl Iterator<Item = &JournalEntry> {
         self.log.iter().filter_map(|record| match record {
-            JournalRecord::Local(entry) => Some(entry),
+            JournalRecord::Local(entry) => Some(&**entry),
             JournalRecord::Remote(_) => None,
         })
     }
@@ -145,7 +145,7 @@ impl JournalStore for InMemoryJournalStore {
         let peer = entry.batch.peer;
         let counter = entry.peer_counter;
         let clock = entry.post_engine_clock;
-        self.log.push(JournalRecord::Local(entry));
+        self.log.push(JournalRecord::Local(Box::new(entry)));
         let prev = self.peers.get(&doc_key).copied();
         let updated = match prev {
             Some(p) if p.peer == peer => PersistedPeer {

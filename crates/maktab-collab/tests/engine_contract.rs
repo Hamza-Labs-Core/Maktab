@@ -3488,7 +3488,11 @@ fn round15_change_built_on_unmade_edits_does_not_block_its_victim() {
             .raw;
 
         let mut v = make_engine(codec, doc, victim, 1);
-        v.import(&hostile).expect("waits");
+        // Yrs refuses a change naming the local writer's future clocks; Loro keeps it waiting.
+        match v.import(&hostile) {
+            Ok(applied) => assert!(applied.pending, "{codec:?}"),
+            Err(err) => assert_eq!(codec, Codec::YrsV1, "{err:?}"),
+        }
         v.transact(origin(doc, actor_id(1), victim, 1), set_meta("mine", "1"))
             .unwrap_or_else(|err| panic!("{codec:?}: blocked by a hostile change: {err:?}"));
         let mut undo = origin(doc, actor_id(1), victim, 2);
