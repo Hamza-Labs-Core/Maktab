@@ -98,3 +98,13 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
           npx playwright install --with-deps chromium firefox webkit
           node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts
+      - name: TEMP stress the WebKit spec
+        if: ${{ !cancelled() }}
+        run: |
+          fail=0
+          for i in $(seq 1 12); do
+            echo "::group::webkit run $i"
+            node --test --test-name-pattern=webkit --experimental-strip-types tests/web/browser.spec.ts || { fail=1; echo "::error::webkit run $i failed"; }
+            echo "::endgroup::"
+          done
+          exit $fail
