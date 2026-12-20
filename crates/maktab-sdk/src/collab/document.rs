@@ -254,9 +254,6 @@ impl<S: JournalStore> DocumentActor<S> {
             config.manifest = cp.manifest;
         }
 
-        // Set once one of our own journaled edits has to wait for remote work that was never
-        // checkpointed. The engine then refuses our later edits, which skip ahead of it.
-        let mut own_edit_waiting = false;
         for entry in store.entries(config.doc_id) {
             if entry.epoch != config.epoch {
                 continue;
@@ -265,13 +262,9 @@ impl<S: JournalStore> DocumentActor<S> {
                 engine.peer_clock_in_stamp(&engine.stamp(), entry.batch.peer)?;
             if current_peer_clock < entry.post_engine_clock {
                 match engine.import(&entry.batch.raw) {
-                    Ok(applied) => {
-                        own_edit_waiting |= applied.pending
-                            && entry.batch.peer == lease.peer()
-                            && engine.peer_clock_in_stamp(&engine.stamp(), lease.peer())?
-                                < entry.post_engine_clock;
-                    }
-                    Err(CollabError::CorruptInput { .. }) if own_edit_waiting => {
+                    Ok(_) => {}
+                    // One of our own edits builds on remote work that was never checkpointed.
+                    Err(CollabError::MissingBase) if entry.batch.peer == lease.peer() => {
                         return Err(CollabError::ReusedPeer { peer: lease.peer() });
                     }
                     Err(err) => return Err(err),

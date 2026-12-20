@@ -514,6 +514,19 @@ fn names_future_clocks(
     })
 }
 
+/// `true` iff a frame carries blocks of `client` that are not integrated yet.
+fn carries_new_blocks_of(
+    client: u64,
+    covered: &BTreeMap<u64, Vec<(u32, u32)>>,
+    sv: &StateVector,
+) -> bool {
+    let reach = sv.get(&ClientID::new(client));
+    covered
+        .get(&client)
+        .and_then(|ranges| ranges.last())
+        .is_some_and(|&(_, end)| end > reach)
+}
+
 fn requirements_met(required: &[(u64, u32)], sv: &StateVector) -> bool {
     required
         .iter()
@@ -3799,6 +3812,14 @@ impl CollabEngine for YrsEngine {
             .record_units
             .saturating_add(resolved.new_record_units(&sv_before));
         let over_rank_budget = !missing_dep && !rank_within_record_budget(max_rank, units_after);
+        // A frame with new blocks of our own (a replayed journal entry) either integrates now or
+        // is refused. While it waited we would write other items at the same clocks, and its
+        // delete set would then remove those.
+        if (missing_dep || over_rank_budget)
+            && carries_new_blocks_of(local, &scan.covered, &sv_before)
+        {
+            return Err(CollabError::MissingBase);
+        }
         let pending_frame = PendingYrsFrame {
             raw: raw.to_vec(),
             lower,
@@ -4022,7 +4043,8 @@ impl CollabEngine for YrsEngine {
                 };
                 let required: Vec<(u64, u32)> = scan.required_clocks().into_iter().collect();
                 if still_unresolved
-                    && names_future_clocks(client_id.get(), &required, &scan.covered, &sv_before)
+                    && (names_future_clocks(client_id.get(), &required, &scan.covered, &sv_before)
+                        || carries_new_blocks_of(client_id.get(), &scan.covered, &sv_before))
                 {
                     // `import` refuses such a frame, but the checkpoint may come from another
                     // peer, for whom it was an ordinary frame waiting for our edits. Drop it
@@ -8377,6 +8399,61 @@ mod tests {
             assert_eq!(refused, [true; 3]);
         }
 
+        /// P1: the forged block can sit at exactly the local client's next clock while the frame
+        /// waits on something else. Buffering it would delete the next local edit once that
+        /// dependency arrives, through `import` or through a restored checkpoint.
+        #[test]
+        fn waiting_frames_never_carry_the_local_clients_next_clock() {
+            let root = |s: &str| RawItem {
+                origin: None,
+                right: None,
+                parent: Some(("content", None)),
+                content: ItemContent::String(s.into()),
+            };
+            let waits_on_85 = RawItem {
+                origin: Some((85, 0)),
+                right: None,
+                parent: None,
+                content: ItemContent::String("w".into()),
+            };
+            let forged = with_delete_set(
+                encode_raw_sections(vec![(99, 0, vec![root("x")]), (86, 0, vec![waits_on_85])]),
+                &[(99, &[(0, 1)])],
+            );
+            let mut b = make_test_yrs_engine(0x9430, PeerId(20));
+            b.import(&single_record_raw(
+                31,
+                EntityId(Uuid::from_u128(0x9431)),
+                1,
+                1,
+            ))
+            .expect("honest");
+            assert!(b.import(&forged).expect("remote buffers it").pending);
+            let cp = b.checkpoint(Cut::Full).expect("checkpoint");
+
+            for restored in [false, true] {
+                let mut a = make_test_yrs_engine(0x9430, PeerId(99));
+                let refused = if restored {
+                    a.restore(&cp).expect("restore");
+                    a.quarantined_frames() == 1
+                } else {
+                    a.import(&forged) == Err(CollabError::MissingBase)
+                };
+                let n = EntityId(Uuid::from_u128(0x9432));
+                a.transact(test_origin(0x9430, 99, 1), create_node(n, None))
+                    .expect("local create");
+                a.import(&encode_raw_items(85, 0, vec![root("d")]))
+                    .expect("the dependency arrives");
+                assert!(
+                    a.doc.transact().snapshot().delete_set.is_empty(),
+                    "no local item was deleted (restored: {restored})"
+                );
+                assert!(a.project().unwrap().nodes.contains_key(&n));
+                assert!(refused, "restored: {restored}");
+                assert_eq!(a.pending_frame_count(), 0);
+            }
+        }
+
         /// P1: another peer's checkpoint may hold a buffered frame naming this client's future
         /// clocks. Restoring it drops that frame and keeps the other buffered ones.
         #[test]
@@ -8624,12 +8701,11 @@ mod tests {
             let mut rng = Rng(seed | 1);
             let docs: Vec<Doc> = (0..peers)
                 .map(|i| {
-                    let d = Doc::with_options(yrs::Options {
+                    Doc::with_options(yrs::Options {
                         client_id: ClientID::new(100 + i as u64),
                         skip_gc: rng.below(2) == 0,
                         ..Default::default()
-                    });
-                    d
+                    })
                 })
                 .collect();
             let mut frames = Vec::new();
