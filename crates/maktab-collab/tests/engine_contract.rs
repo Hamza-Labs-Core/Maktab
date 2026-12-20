@@ -1391,11 +1391,22 @@ fn commit_prepared_rejects_tampered_prepared_batch_without_mutating_live_state()
 
 /// Test-only projection-diff oracle following the root-only subtree-delete contract
 /// (matching both `LoroEngine` and `YrsEngine`).
-fn oracle_visible_effects(
+///
+/// A surviving node counts as moved iff its parent changed, OR its order key changed AND its
+/// relative position among surviving same-parent siblings changed. Because `SemanticDoc` exposes
+/// dense sibling indices rather than internal order keys, same-parent reorders are validated by
+/// checking that removing the reported `NodeMove` nodes leaves the remaining surviving siblings
+/// in identical relative order AND that the reported set has minimum cardinality `n - LIS(seq)`
+/// (zero missed moves, zero untouched bystanders, and no arbitrary tie-break when moving a node
+/// to the front in `[S1, S2] -> [S2, S1]` or `[S1, S2, S3] -> [S2, S1, S3]`).
+fn assert_visible_effects_match_oracle(
+    label: &str,
+    codec: Codec,
     before: &SemanticDoc,
     after: &SemanticDoc,
-) -> Vec<(EntityId, EffectKind)> {
-    let mut out = BTreeSet::new();
+    visible: &[(EntityId, EffectKind)],
+) {
+    let mut expected_other: BTreeSet<(EntityId, EffectKind)> = BTreeSet::new();
     let deleted_nodes: BTreeSet<EntityId> = before
         .nodes
         .keys()
@@ -1403,77 +1414,30 @@ fn oracle_visible_effects(
         .filter(|id| !after.nodes.contains_key(id))
         .collect();
 
+    let mut surviving_parent_of: BTreeMap<EntityId, Option<EntityId>> = BTreeMap::new();
     let mut surviving_by_parent: BTreeMap<Option<EntityId>, Vec<EntityId>> = BTreeMap::new();
     for &id in before.nodes.keys().chain(after.nodes.keys()) {
         match (before.nodes.get(&id), after.nodes.get(&id)) {
             (None, Some(_)) => {
-                out.insert((id, EffectKind::NodeCreate));
+                expected_other.insert((id, EffectKind::NodeCreate));
             }
             (Some(b), None) => {
                 if !b.parent.is_some_and(|p| deleted_nodes.contains(&p)) {
-                    out.insert((id, EffectKind::NodeDelete));
+                    expected_other.insert((id, EffectKind::NodeDelete));
                 }
             }
             (Some(b), Some(a)) => {
                 if b.parent != a.parent {
-                    out.insert((id, EffectKind::NodeMove));
+                    expected_other.insert((id, EffectKind::NodeMove));
                 } else {
+                    surviving_parent_of.insert(id, b.parent);
                     surviving_by_parent.entry(b.parent).or_default().push(id);
                 }
                 if b.attrs != a.attrs {
-                    out.insert((id, EffectKind::AttrWrite));
+                    expected_other.insert((id, EffectKind::AttrWrite));
                 }
             }
             (None, None) => {}
-        }
-    }
-
-    // Compare relative order among surviving same-parent siblings (via LIS) so deleting
-    // or inserting an earlier sibling never counts as a `NodeMove` for untouched siblings.
-    for mut ids in surviving_by_parent.into_values() {
-        ids.sort();
-        ids.dedup();
-        if ids.len() <= 1 {
-            continue;
-        }
-        let mut before_seq = ids.clone();
-        before_seq.sort_by_key(|id| (before.nodes[id].order, *id));
-        let mut after_seq = ids;
-        after_seq.sort_by_key(|id| (after.nodes[id].order, *id));
-        if before_seq == after_seq {
-            continue;
-        }
-        let before_pos: BTreeMap<EntityId, usize> = before_seq
-            .iter()
-            .enumerate()
-            .map(|(idx, &id)| (id, idx))
-            .collect();
-        let mapped: Vec<usize> = after_seq.iter().map(|id| before_pos[id]).collect();
-        let n = mapped.len();
-        let mut dp = vec![1usize; n];
-        let mut prev = vec![None::<usize>; n];
-        let mut best_end = 0usize;
-        for i in 0..n {
-            for j in 0..i {
-                if mapped[j] < mapped[i] && dp[j] + 1 > dp[i] {
-                    dp[i] = dp[j] + 1;
-                    prev[i] = Some(j);
-                }
-            }
-            if dp[i] > dp[best_end] {
-                best_end = i;
-            }
-        }
-        let mut in_lis = BTreeSet::new();
-        let mut cur = Some(best_end);
-        while let Some(idx) = cur {
-            in_lis.insert(after_seq[idx]);
-            cur = prev[idx];
-        }
-        for id in after_seq {
-            if !in_lis.contains(&id) {
-                out.insert((id, EffectKind::NodeMove));
-            }
         }
     }
 
@@ -1489,7 +1453,7 @@ fn oracle_visible_effects(
             .map(|r| coalesce_runs(r))
             .unwrap_or_default();
         if b_runs != a_runs {
-            out.insert((id, EffectKind::TextEdit));
+            expected_other.insert((id, EffectKind::TextEdit));
         }
     }
 
@@ -1497,11 +1461,93 @@ fn oracle_visible_effects(
         let b_items = before.lists.get(&id).map(Vec::as_slice).unwrap_or(&[]);
         let a_items = after.lists.get(&id).map(Vec::as_slice).unwrap_or(&[]);
         if b_items != a_items {
-            out.insert((id, EffectKind::ListEdit));
+            expected_other.insert((id, EffectKind::ListEdit));
         }
     }
 
-    out.into_iter().collect()
+    let mut actual_other: BTreeSet<(EntityId, EffectKind)> = BTreeSet::new();
+    let mut actual_same_parent_moves: BTreeMap<Option<EntityId>, BTreeSet<EntityId>> =
+        BTreeMap::new();
+    for &(id, kind) in visible {
+        if kind == EffectKind::NodeMove {
+            if let Some(&parent) = surviving_parent_of.get(&id) {
+                actual_same_parent_moves
+                    .entry(parent)
+                    .or_default()
+                    .insert(id);
+                continue;
+            }
+        }
+        actual_other.insert((id, kind));
+    }
+
+    assert_eq!(
+        actual_other, expected_other,
+        "[{label}] {codec:?} visible non-same-parent effects diverged from projection-diff oracle"
+    );
+
+    for (parent, mut ids) in surviving_by_parent {
+        ids.sort();
+        ids.dedup();
+        let reported = actual_same_parent_moves.remove(&parent).unwrap_or_default();
+        if ids.len() <= 1 {
+            assert!(
+                reported.is_empty(),
+                "[{label}] {codec:?} single surviving sibling under {parent:?} cannot emit NodeMove: {reported:?}"
+            );
+            continue;
+        }
+        let mut before_seq = ids.clone();
+        before_seq.sort_by_key(|id| (before.nodes[id].order, *id));
+        let mut after_seq = ids;
+        after_seq.sort_by_key(|id| (after.nodes[id].order, *id));
+        if before_seq == after_seq {
+            assert!(
+                reported.is_empty(),
+                "[{label}] {codec:?} unchanged sibling order under {parent:?} must not emit NodeMove: {reported:?}"
+            );
+            continue;
+        }
+
+        let before_untouched: Vec<EntityId> = before_seq
+            .iter()
+            .copied()
+            .filter(|id| !reported.contains(id))
+            .collect();
+        let after_untouched: Vec<EntityId> = after_seq
+            .iter()
+            .copied()
+            .filter(|id| !reported.contains(id))
+            .collect();
+        assert_eq!(
+            before_untouched, after_untouched,
+            "[{label}] {codec:?} untouched surviving siblings under {parent:?} changed relative order without NodeMove"
+        );
+
+        let before_pos: BTreeMap<EntityId, usize> = before_seq
+            .iter()
+            .enumerate()
+            .map(|(idx, &id)| (id, idx))
+            .collect();
+        let mapped: Vec<usize> = after_seq.iter().map(|id| before_pos[id]).collect();
+        let mut dp = vec![1usize; mapped.len()];
+        let mut lis_len = 0usize;
+        for i in 0..mapped.len() {
+            for j in 0..i {
+                if mapped[j] < mapped[i] && dp[j] + 1 > dp[i] {
+                    dp[i] = dp[j] + 1;
+                }
+            }
+            lis_len = lis_len.max(dp[i]);
+        }
+        assert_eq!(
+            reported.len(),
+            before_seq.len() - lis_len,
+            "[{label}] {codec:?} same-parent NodeMove set under {parent:?} must have minimal size {} (got {reported:?})",
+            before_seq.len() - lis_len
+        );
+    }
+    assert!(actual_same_parent_moves.is_empty());
 }
 
 fn sorted_effects(applied: &Applied) -> Vec<(EntityId, EffectKind, bool)> {
@@ -1531,12 +1577,8 @@ fn import_and_check_oracle(
     let before = reader.project().unwrap();
     let applied = reader.import(raw).unwrap();
     let after = reader.project().unwrap();
-    let oracle = oracle_visible_effects(&before, &after);
     let visible = sorted_visible_effects(&applied);
-    assert_eq!(
-        visible, oracle,
-        "[{label}] {codec:?} visible effects diverged from projection-diff oracle"
-    );
+    assert_visible_effects_match_oracle(label, codec, &before, &after, &visible);
     sorted_effects(&applied)
 }
 
@@ -1967,523 +2009,6 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
         ]
     }
 
-    fn run_cycle_resolution(codec: Codec) -> Vec<StepRecord> {
-        let doc = doc_id(207);
-        let n_a = entity(2071);
-        let n_b = entity(2072);
-        let mut p10 = make_engine(codec, doc, PeerId(10), 1);
-        let mut p20 = make_engine(codec, doc, PeerId(20), 1);
-        for (idx, id) in [n_a, n_b].into_iter().enumerate() {
-            let s = p10
-                .transact(
-                    origin(doc, actor_id(1), PeerId(10), idx as u128 + 1),
-                    Intent::CreateNode {
-                        id,
-                        parent: None,
-                        index: Some(idx as u32),
-                        node_kind: String::from("section"),
-                        attrs: BTreeMap::new(),
-                    },
-                )
-                .unwrap();
-            p20.import(&s.raw).unwrap();
-        }
-
-        // Concurrent cycle: Peer 10 moves A under B, Peer 20 moves B under A.
-        // Under Kleppmann cycle resolution (matched by both Loro and Yrs), Peer 10's
-        // earlier-ordered move wins and Peer 20's cycle-closing move is detached/shadowed.
-        let move_a_under_b = p10
-            .transact(
-                origin(doc, actor_id(1), PeerId(10), 10),
-                Intent::MoveNode {
-                    id: n_a,
-                    new_parent: Some(n_b),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-        let move_b_under_a = p20
-            .transact(
-                origin(doc, actor_id(2), PeerId(20), 11),
-                Intent::MoveNode {
-                    id: n_b,
-                    new_parent: Some(n_a),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-
-        let e_p10 = import_and_check_oracle(
-            "cycle_winner_imports_loser",
-            codec,
-            p10.as_mut(),
-            &move_b_under_a.raw,
-        );
-        let d_p10 = p10.project().unwrap().canonical_digest();
-
-        let e_p20 = import_and_check_oracle(
-            "cycle_loser_imports_winner",
-            codec,
-            p20.as_mut(),
-            &move_a_under_b.raw,
-        );
-        let d_p20 = p20.project().unwrap().canonical_digest();
-        assert_eq!(d_p10, d_p20, "cycle resolution must converge on {codec:?}");
-
-        vec![
-            step("cycle_winner_imports_loser", e_p10, d_p10),
-            step("cycle_loser_imports_winner", e_p20, d_p20),
-        ]
-    }
-
-    fn run_losing_concurrent_move(codec: Codec) -> Vec<StepRecord> {
-        let doc = doc_id(208);
-        let p1 = entity(2081);
-        let p2 = entity(2082);
-        let n1 = entity(2083);
-        let mut peer10 = make_engine(codec, doc, PeerId(10), 1);
-        let mut peer20 = make_engine(codec, doc, PeerId(20), 1);
-        for (idx, id) in [p1, p2, n1].into_iter().enumerate() {
-            let s = peer10
-                .transact(
-                    origin(doc, actor_id(1), PeerId(10), idx as u128 + 1),
-                    Intent::CreateNode {
-                        id,
-                        parent: None,
-                        index: Some(idx as u32),
-                        node_kind: String::from("section"),
-                        attrs: BTreeMap::new(),
-                    },
-                )
-                .unwrap();
-            peer20.import(&s.raw).unwrap();
-        }
-
-        let move_10 = peer10
-            .transact(
-                origin(doc, actor_id(1), PeerId(10), 10),
-                Intent::MoveNode {
-                    id: n1,
-                    new_parent: Some(p1),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-        let move_20 = peer20
-            .transact(
-                origin(doc, actor_id(2), PeerId(20), 11),
-                Intent::MoveNode {
-                    id: n1,
-                    new_parent: Some(p2),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-
-        let e_shadowed = import_and_check_oracle(
-            "losing_move_imported_by_winner",
-            codec,
-            peer20.as_mut(),
-            &move_10.raw,
-        );
-        let d20 = peer20.project().unwrap().canonical_digest();
-        assert_eq!(
-            e_shadowed,
-            vec![(n1, EffectKind::NodeMove, true)],
-            "losing concurrent move must be reported as shadowed on {codec:?}"
-        );
-
-        let e_visible = import_and_check_oracle(
-            "winning_move_imported_by_loser",
-            codec,
-            peer10.as_mut(),
-            &move_20.raw,
-        );
-        let d10 = peer10.project().unwrap().canonical_digest();
-        assert_eq!(d10, d20);
-
-        vec![
-            step("losing_move_shadowed", e_shadowed, d20),
-            step("winning_move_visible", e_visible, d10),
-        ]
-    }
-
-    fn run_move_under_deleted_parent_delete_grandchild_and_revive(codec: Codec) -> Vec<StepRecord> {
-        let setup = |base_id: u128| {
-            let doc = doc_id(base_id);
-            let d = entity(base_id * 10 + 1);
-            let x = entity(base_id * 10 + 2);
-            let c = entity(base_id * 10 + 3);
-            let g = entity(base_id * 10 + 4);
-            let mut a = make_engine(codec, doc, PeerId(10), 1);
-            let mut b = make_engine(codec, doc, PeerId(20), 1);
-            let mut c_peer = make_engine(codec, doc, PeerId(30), 1);
-            let items = [
-                (d, None, 0u32),
-                (x, None, 1u32),
-                (c, Some(x), 0u32),
-                (g, Some(c), 0u32),
-            ];
-            for (step_idx, (id, parent, idx)) in items.into_iter().enumerate() {
-                let batch = a
-                    .transact(
-                        origin(doc, actor_id(1), PeerId(10), step_idx as u128 + 1),
-                        Intent::CreateNode {
-                            id,
-                            parent,
-                            index: Some(idx),
-                            node_kind: String::from("section"),
-                            attrs: BTreeMap::new(),
-                        },
-                    )
-                    .unwrap();
-                b.import(&batch.raw).unwrap();
-                c_peer.import(&batch.raw).unwrap();
-            }
-            (doc, d, x, c, g, a, b, c_peer)
-        };
-
-        // Order 1: B deletes D first, then imports A's concurrent move of X(C->G) under D,
-        // then imports C's concurrent delete of grandchild G, then imports A's undo moving X back out.
-        let (doc1, d1, x1, _c1, g1, mut a1, mut b1, mut c1_peer) = setup(209);
-        let o_a1 = origin(doc1, actor_id(1), PeerId(10), 20);
-        let _del_d1 = b1
-            .transact(
-                origin(doc1, actor_id(2), PeerId(20), 21),
-                Intent::DeleteNode { id: d1 },
-            )
-            .unwrap();
-        let move_x1 = a1
-            .transact(
-                o_a1,
-                Intent::MoveNode {
-                    id: x1,
-                    new_parent: Some(d1),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-        let del_g1 = c1_peer
-            .transact(
-                origin(doc1, actor_id(3), PeerId(30), 22),
-                Intent::DeleteNode { id: g1 },
-            )
-            .unwrap();
-
-        let e1_move = import_and_check_oracle(
-            "order1_move_x_under_deleted_d",
-            codec,
-            b1.as_mut(),
-            &move_x1.raw,
-        );
-        let d1_move = b1.project().unwrap().canonical_digest();
-
-        let e1_del_g = import_and_check_oracle(
-            "order1_delete_hidden_grandchild_g",
-            codec,
-            b1.as_mut(),
-            &del_g1.raw,
-        );
-        let d1_del_g = b1.project().unwrap().canonical_digest();
-
-        let undo_move_x1 = a1
-            .undo(LocalOrigin {
-                source: ActionSource::Undo,
-                action_group: Uuid::from_u128(23),
-                ..o_a1
-            })
-            .unwrap();
-        let e1_revive = import_and_check_oracle(
-            "order1_undo_move_x_revives_x_and_c_not_g",
-            codec,
-            b1.as_mut(),
-            &undo_move_x1.raw,
-        );
-        let d1_revive = b1.project().unwrap().canonical_digest();
-
-        // Order 2: A moves X(C->G) under D first, then imports B's concurrent delete of D,
-        // then imports C's concurrent delete of grandchild G, then imports B's undo reviving D.
-        let (doc2, d2, x2, _c2, g2, mut a2, mut b2, mut c2_peer) = setup(210);
-        let o_b2 = origin(doc2, actor_id(2), PeerId(20), 31);
-        let _move_x2 = a2
-            .transact(
-                origin(doc2, actor_id(1), PeerId(10), 30),
-                Intent::MoveNode {
-                    id: x2,
-                    new_parent: Some(d2),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-        let del_d2 = b2.transact(o_b2, Intent::DeleteNode { id: d2 }).unwrap();
-        let del_g2 = c2_peer
-            .transact(
-                origin(doc2, actor_id(3), PeerId(30), 32),
-                Intent::DeleteNode { id: g2 },
-            )
-            .unwrap();
-
-        let e2_del_d = import_and_check_oracle(
-            "order2_delete_d_hides_moved_subtree",
-            codec,
-            a2.as_mut(),
-            &del_d2.raw,
-        );
-        let d2_del_d = a2.project().unwrap().canonical_digest();
-
-        let e2_del_g = import_and_check_oracle(
-            "order2_delete_hidden_grandchild_g",
-            codec,
-            a2.as_mut(),
-            &del_g2.raw,
-        );
-        let d2_del_g = a2.project().unwrap().canonical_digest();
-
-        let undo_del_d2 = b2
-            .undo(LocalOrigin {
-                source: ActionSource::Undo,
-                action_group: Uuid::from_u128(33),
-                ..o_b2
-            })
-            .unwrap();
-        let e2_revive = import_and_check_oracle(
-            "order2_undo_delete_d_revives_d_x_c_not_g",
-            codec,
-            a2.as_mut(),
-            &undo_del_d2.raw,
-        );
-        let d2_revive = a2.project().unwrap().canonical_digest();
-
-        vec![
-            step("order1_move_x_under_deleted_d", e1_move, d1_move),
-            step("order1_delete_hidden_grandchild_g", e1_del_g, d1_del_g),
-            step(
-                "order1_undo_move_x_revives_x_and_c_not_g",
-                e1_revive,
-                d1_revive,
-            ),
-            step("order2_delete_d_hides_moved_subtree", e2_del_d, d2_del_d),
-            step("order2_delete_hidden_grandchild_g", e2_del_g, d2_del_g),
-            step(
-                "order2_undo_delete_d_revives_d_x_c_not_g",
-                e2_revive,
-                d2_revive,
-            ),
-        ]
-    }
-
-    fn run_cycle_under_parent_and_followup_move(codec: Codec) -> Vec<StepRecord> {
-        // B starts under P (not root). Concurrent cycle A->B (Peer 10) vs B->A (Peer 20):
-        // Kleppmann skips B->A so B stays under P (never root). Then moving A under X must
-        // NOT resurrect the skipped B->A move.
-        let doc = doc_id(211);
-        let p = entity(2111);
-        let x = entity(2112);
-        let a = entity(2113);
-        let b = entity(2114);
-        let mut p10 = make_engine(codec, doc, PeerId(10), 1);
-        let mut p20 = make_engine(codec, doc, PeerId(20), 1);
-        let setup = [
-            (p, None, 0u32),
-            (x, None, 1u32),
-            (a, None, 2u32),
-            (b, Some(p), 0u32),
-        ];
-        for (i, (id, parent, idx)) in setup.into_iter().enumerate() {
-            let s = p10
-                .transact(
-                    origin(doc, actor_id(1), PeerId(10), i as u128 + 1),
-                    Intent::CreateNode {
-                        id,
-                        parent,
-                        index: Some(idx),
-                        node_kind: String::from("section"),
-                        attrs: BTreeMap::new(),
-                    },
-                )
-                .unwrap();
-            p20.import(&s.raw).unwrap();
-        }
-
-        let move_a_under_b = p10
-            .transact(
-                origin(doc, actor_id(1), PeerId(10), 10),
-                Intent::MoveNode {
-                    id: a,
-                    new_parent: Some(b),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-        let move_b_under_a = p20
-            .transact(
-                origin(doc, actor_id(2), PeerId(20), 11),
-                Intent::MoveNode {
-                    id: b,
-                    new_parent: Some(a),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-
-        let e_p10 = import_and_check_oracle(
-            "cycle_under_p_winner_imports_loser",
-            codec,
-            p10.as_mut(),
-            &move_b_under_a.raw,
-        );
-        let proj10 = p10.project().unwrap();
-        assert_eq!(
-            proj10.nodes.get(&b).and_then(|n| n.parent),
-            Some(p),
-            "skipped B->A must leave B under P on {codec:?}"
-        );
-        let d_p10 = proj10.canonical_digest();
-
-        let e_p20 = import_and_check_oracle(
-            "cycle_under_p_loser_imports_winner",
-            codec,
-            p20.as_mut(),
-            &move_a_under_b.raw,
-        );
-        let d_p20 = p20.project().unwrap().canonical_digest();
-        assert_eq!(d_p10, d_p20);
-
-        // Follow-up: Peer 10 moves A under X. Skipped B->A must stay skipped (B remains under P).
-        let move_a_under_x = p10
-            .transact(
-                origin(doc, actor_id(1), PeerId(10), 12),
-                Intent::MoveNode {
-                    id: a,
-                    new_parent: Some(x),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-        let e_followup = import_and_check_oracle(
-            "cycle_followup_move_a_under_x",
-            codec,
-            p20.as_mut(),
-            &move_a_under_x.raw,
-        );
-        let proj20_after = p20.project().unwrap();
-        assert_eq!(
-            proj20_after.nodes.get(&b).and_then(|n| n.parent),
-            Some(p),
-            "moving A under X must NOT resurrect skipped B->A on {codec:?}"
-        );
-        assert_eq!(
-            proj20_after.nodes.get(&a).and_then(|n| n.parent),
-            Some(x),
-            "A must now be under X on {codec:?}"
-        );
-        let d_followup = proj20_after.canonical_digest();
-        assert_eq!(d_followup, p10.project().unwrap().canonical_digest());
-
-        vec![
-            step("cycle_under_p_winner_imports_loser", e_p10, d_p10),
-            step("cycle_under_p_loser_imports_winner", e_p20, d_p20),
-            step("cycle_followup_move_a_under_x", e_followup, d_followup),
-        ]
-    }
-
-    fn run_cycle_attr_write_advances_lamport(codec: Codec) -> Vec<StepRecord> {
-        // An AttrWrite on Peer 10 before its move advances doc-wide Lamport, flipping the
-        // concurrent cycle winner to Peer 20 on BOTH Loro and Yrs.
-        let doc = doc_id(212);
-        let a = entity(2121);
-        let b = entity(2122);
-        let mut p10 = make_engine(codec, doc, PeerId(10), 1);
-        let mut p20 = make_engine(codec, doc, PeerId(20), 1);
-        for (idx, id) in [a, b].into_iter().enumerate() {
-            let s = p10
-                .transact(
-                    origin(doc, actor_id(1), PeerId(10), idx as u128 + 1),
-                    Intent::CreateNode {
-                        id,
-                        parent: None,
-                        index: Some(idx as u32),
-                        node_kind: String::from("section"),
-                        attrs: BTreeMap::new(),
-                    },
-                )
-                .unwrap();
-            p20.import(&s.raw).unwrap();
-        }
-
-        let attr_10 = p10
-            .transact(
-                origin(doc, actor_id(1), PeerId(10), 10),
-                Intent::SetAttr {
-                    id: a,
-                    key: String::from("tag"),
-                    value: Some(String::from("v1")),
-                },
-            )
-            .unwrap();
-        let move_a_under_b = p10
-            .transact(
-                origin(doc, actor_id(1), PeerId(10), 11),
-                Intent::MoveNode {
-                    id: a,
-                    new_parent: Some(b),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-        let move_b_under_a = p20
-            .transact(
-                origin(doc, actor_id(2), PeerId(20), 12),
-                Intent::MoveNode {
-                    id: b,
-                    new_parent: Some(a),
-                    index: Some(0),
-                },
-            )
-            .unwrap();
-
-        let e_attr = import_and_check_oracle(
-            "attr_lamport_p20_imports_attr",
-            codec,
-            p20.as_mut(),
-            &attr_10.raw,
-        );
-        let d_attr = p20.project().unwrap().canonical_digest();
-
-        let e_p20_loser = import_and_check_oracle(
-            "attr_lamport_p20_imports_losing_move_a",
-            codec,
-            p20.as_mut(),
-            &move_a_under_b.raw,
-        );
-        let proj20 = p20.project().unwrap();
-        assert_eq!(
-            proj20.nodes.get(&b).and_then(|n| n.parent),
-            Some(a),
-            "Peer 20's earlier-Lamport B->A must win after Peer 10's AttrWrite on {codec:?}"
-        );
-        let d_p20 = proj20.canonical_digest();
-
-        let e_p10_winner = import_and_check_oracle(
-            "attr_lamport_p10_imports_winning_move_b",
-            codec,
-            p10.as_mut(),
-            &move_b_under_a.raw,
-        );
-        let d_p10 = p10.project().unwrap().canonical_digest();
-        assert_eq!(d_p10, d_p20);
-
-        vec![
-            step("attr_lamport_p20_imports_attr", e_attr, d_attr),
-            step("attr_lamport_p20_imports_losing_move_a", e_p20_loser, d_p20),
-            step(
-                "attr_lamport_p10_imports_winning_move_b",
-                e_p10_winner,
-                d_p10,
-            ),
-        ]
-    }
-
     fn run_move_roundtrip_x_to_q_to_x_in_one_import(codec: Codec) -> Vec<StepRecord> {
         let doc = doc_id(213);
         let p = entity(2131);
@@ -2630,6 +2155,161 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
         ]
     }
 
+    fn run_move_node_to_front(codec: Codec) -> Vec<StepRecord> {
+        // Exercises moving a node to the front of both a 2-sibling list (`[S1, S2] -> [S2, S1]`)
+        // and a 3-sibling list (`[S1, S2, S3] -> [S2, S1, S3]` and `[S1, S2, S3] -> [S3, S1, S2]`),
+        // plus undo/redo. Only the moved node may emit `NodeMove`.
+        let doc = doc_id(215);
+        let p = entity(2151);
+        let s1 = entity(2152);
+        let s2 = entity(2153);
+        let s3 = entity(2154);
+        let mut a = make_engine(codec, doc, PeerId(10), 1);
+        let mut b = make_engine(codec, doc, PeerId(20), 1);
+        let o0 = origin(doc, actor_id(1), PeerId(10), 1);
+
+        for (i, (id, parent, idx)) in [(p, None, 0u32), (s1, Some(p), 0u32), (s2, Some(p), 1u32)]
+            .into_iter()
+            .enumerate()
+        {
+            let s = a
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), i as u128 + 1),
+                    Intent::CreateNode {
+                        id,
+                        parent,
+                        index: Some(idx),
+                        node_kind: String::from("section"),
+                        attrs: BTreeMap::new(),
+                    },
+                )
+                .unwrap();
+            b.import(&s.raw).unwrap();
+        }
+
+        // 1. 2-sibling move to front: `[S1, S2] -> [S2, S1]`.
+        let m2_front = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 10),
+                Intent::MoveNode {
+                    id: s2,
+                    new_parent: Some(p),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let e_m2 =
+            import_and_check_oracle("move_s2_to_front_of_2", codec, b.as_mut(), &m2_front.raw);
+        let d_m2 = b.project().unwrap().canonical_digest();
+        assert_eq!(e_m2, vec![(s2, EffectKind::NodeMove, false)]);
+
+        let u_m2 = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(11),
+                ..o0
+            })
+            .unwrap();
+        let e_u2 =
+            import_and_check_oracle("undo_move_s2_to_front_of_2", codec, b.as_mut(), &u_m2.raw);
+        let d_u2 = b.project().unwrap().canonical_digest();
+        assert_eq!(e_u2, vec![(s2, EffectKind::NodeMove, false)]);
+
+        // 2. Add S3 -> `[S1, S2, S3]`, then move S2 to front (`[S2, S1, S3]`) and undo.
+        let c_s3 = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 12),
+                Intent::CreateNode {
+                    id: s3,
+                    parent: Some(p),
+                    index: Some(2),
+                    node_kind: String::from("section"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        b.import(&c_s3.raw).unwrap();
+
+        let m2_of_3 = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 13),
+                Intent::MoveNode {
+                    id: s2,
+                    new_parent: Some(p),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let e_m2_3 =
+            import_and_check_oracle("move_s2_to_front_of_3", codec, b.as_mut(), &m2_of_3.raw);
+        let d_m2_3 = b.project().unwrap().canonical_digest();
+        assert_eq!(e_m2_3, vec![(s2, EffectKind::NodeMove, false)]);
+
+        let u_m2_3 = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(14),
+                ..o0
+            })
+            .unwrap();
+        let e_u2_3 =
+            import_and_check_oracle("undo_move_s2_to_front_of_3", codec, b.as_mut(), &u_m2_3.raw);
+        let d_u2_3 = b.project().unwrap().canonical_digest();
+        assert_eq!(e_u2_3, vec![(s2, EffectKind::NodeMove, false)]);
+
+        // 3. Move S3 to front (`[S3, S1, S2]`), undo (`[S1, S2, S3]`), redo (`[S3, S1, S2]`).
+        let m3_front = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 15),
+                Intent::MoveNode {
+                    id: s3,
+                    new_parent: Some(p),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let e_m3 =
+            import_and_check_oracle("move_s3_to_front_of_3", codec, b.as_mut(), &m3_front.raw);
+        let d_m3 = b.project().unwrap().canonical_digest();
+        assert_eq!(e_m3, vec![(s3, EffectKind::NodeMove, false)]);
+
+        let u_m3 = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(16),
+                ..o0
+            })
+            .unwrap();
+        let e_u3 =
+            import_and_check_oracle("undo_move_s3_to_front_of_3", codec, b.as_mut(), &u_m3.raw);
+        let d_u3 = b.project().unwrap().canonical_digest();
+        assert_eq!(e_u3, vec![(s3, EffectKind::NodeMove, false)]);
+
+        let r_m3 = a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(17),
+                ..o0
+            })
+            .unwrap();
+        let e_r3 =
+            import_and_check_oracle("redo_move_s3_to_front_of_3", codec, b.as_mut(), &r_m3.raw);
+        let d_r3 = b.project().unwrap().canonical_digest();
+        assert_eq!(e_r3, vec![(s3, EffectKind::NodeMove, false)]);
+
+        vec![
+            step("move_s2_to_front_of_2", e_m2, d_m2),
+            step("undo_move_s2_to_front_of_2", e_u2, d_u2),
+            step("move_s2_to_front_of_3", e_m2_3, d_m2_3),
+            step("undo_move_s2_to_front_of_3", e_u2_3, d_u2_3),
+            step("move_s3_to_front_of_3", e_m3, d_m3),
+            step("undo_move_s3_to_front_of_3", e_u3, d_u3),
+            step("redo_move_s3_to_front_of_3", e_r3, d_r3),
+        ]
+    }
+
+    // Shared semantic fixtures (sequential / non-conflicting histories) MUST match across codecs
+    // and match the projection-diff oracle on every step (S05-01 §2).
     let scenarios: &[(&str, ScenarioFn)] = &[
         ("create_undo_redo", run_create_undo_redo),
         ("attr_undo_redo", run_attr_undo_redo),
@@ -2638,20 +2318,6 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
         ("text_undo_redo", run_text_undo_redo),
         ("list_undo_redo", run_list_undo_redo),
         ("subtree_delete_undo_redo", run_subtree_delete_undo_redo),
-        ("cycle_resolution", run_cycle_resolution),
-        ("losing_concurrent_move", run_losing_concurrent_move),
-        (
-            "move_under_deleted_parent_delete_grandchild_and_revive",
-            run_move_under_deleted_parent_delete_grandchild_and_revive,
-        ),
-        (
-            "cycle_under_parent_and_followup_move",
-            run_cycle_under_parent_and_followup_move,
-        ),
-        (
-            "cycle_attr_write_advances_lamport",
-            run_cycle_attr_write_advances_lamport,
-        ),
         (
             "move_roundtrip_x_to_q_to_x_in_one_import",
             run_move_roundtrip_x_to_q_to_x_in_one_import,
@@ -2660,6 +2326,7 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
             "delete_earlier_sibling_does_not_move_later_sibling",
             run_delete_earlier_sibling_does_not_move_later_sibling,
         ),
+        ("move_node_to_front", run_move_node_to_front),
     ];
 
     for &(name, scenario) in scenarios {
@@ -2677,6 +2344,409 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
                 l.digest, y.digest,
                 "scenario {name}/{}: Loro and Yrs projections must match",
                 l.label
+            );
+        }
+    }
+}
+
+/// Per-engine convergence + projection-diff oracle tests for concurrent cycles and concurrent
+/// moves (S05-01 §2: each codec must converge across its own replicas in every import order and
+/// match the projection-diff oracle without requiring cross-codec equality on concurrent conflicts).
+#[test]
+fn per_engine_concurrent_moves_and_cycles_converge_and_match_oracle() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        // 1. Concurrent cycle at root (A->B vs B->A): both import orders converge cleanly.
+        {
+            let doc = doc_id(207);
+            let n_a = entity(2071);
+            let n_b = entity(2072);
+            let mut p10 = make_engine(codec, doc, PeerId(10), 1);
+            let mut p20 = make_engine(codec, doc, PeerId(20), 1);
+            for (idx, id) in [n_a, n_b].into_iter().enumerate() {
+                let s = p10
+                    .transact(
+                        origin(doc, actor_id(1), PeerId(10), idx as u128 + 1),
+                        Intent::CreateNode {
+                            id,
+                            parent: None,
+                            index: Some(idx as u32),
+                            node_kind: String::from("section"),
+                            attrs: BTreeMap::new(),
+                        },
+                    )
+                    .unwrap();
+                p20.import(&s.raw).unwrap();
+            }
+
+            let move_a_under_b = p10
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), 10),
+                    Intent::MoveNode {
+                        id: n_a,
+                        new_parent: Some(n_b),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+            let move_b_under_a = p20
+                .transact(
+                    origin(doc, actor_id(2), PeerId(20), 11),
+                    Intent::MoveNode {
+                        id: n_b,
+                        new_parent: Some(n_a),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+
+            let _ = import_and_check_oracle(
+                "cycle_winner_imports_loser",
+                codec,
+                p10.as_mut(),
+                &move_b_under_a.raw,
+            );
+            let _ = import_and_check_oracle(
+                "cycle_loser_imports_winner",
+                codec,
+                p20.as_mut(),
+                &move_a_under_b.raw,
+            );
+            assert_eq!(
+                p10.project().unwrap().canonical_digest(),
+                p20.project().unwrap().canonical_digest(),
+                "root concurrent cycle must converge across replicas on {codec:?}"
+            );
+        }
+
+        // 2. Concurrent losing move of the same node: losing move is shadowed, both orders converge.
+        {
+            let doc = doc_id(208);
+            let p1 = entity(2081);
+            let p2 = entity(2082);
+            let n1 = entity(2083);
+            let mut peer10 = make_engine(codec, doc, PeerId(10), 1);
+            let mut peer20 = make_engine(codec, doc, PeerId(20), 1);
+            for (idx, id) in [p1, p2, n1].into_iter().enumerate() {
+                let s = peer10
+                    .transact(
+                        origin(doc, actor_id(1), PeerId(10), idx as u128 + 1),
+                        Intent::CreateNode {
+                            id,
+                            parent: None,
+                            index: Some(idx as u32),
+                            node_kind: String::from("section"),
+                            attrs: BTreeMap::new(),
+                        },
+                    )
+                    .unwrap();
+                peer20.import(&s.raw).unwrap();
+            }
+
+            let move_10 = peer10
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), 10),
+                    Intent::MoveNode {
+                        id: n1,
+                        new_parent: Some(p1),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+            let move_20 = peer20
+                .transact(
+                    origin(doc, actor_id(2), PeerId(20), 11),
+                    Intent::MoveNode {
+                        id: n1,
+                        new_parent: Some(p2),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+
+            let e_shadowed = import_and_check_oracle(
+                "losing_move_imported_by_winner",
+                codec,
+                peer20.as_mut(),
+                &move_10.raw,
+            );
+            assert_eq!(
+                e_shadowed,
+                vec![(n1, EffectKind::NodeMove, true)],
+                "losing concurrent move must be reported as shadowed on {codec:?}"
+            );
+            let _ = import_and_check_oracle(
+                "winning_move_imported_by_loser",
+                codec,
+                peer10.as_mut(),
+                &move_20.raw,
+            );
+            assert_eq!(
+                peer10.project().unwrap().canonical_digest(),
+                peer20.project().unwrap().canonical_digest(),
+                "concurrent moves must converge across replicas on {codec:?}"
+            );
+        }
+
+        // 3. Concurrent move under deleted parent + grandchild delete + revive (both orders).
+        {
+            let setup = |base_id: u128| {
+                let doc = doc_id(base_id);
+                let d = entity(base_id * 10 + 1);
+                let x = entity(base_id * 10 + 2);
+                let c = entity(base_id * 10 + 3);
+                let g = entity(base_id * 10 + 4);
+                let mut a = make_engine(codec, doc, PeerId(10), 1);
+                let mut b = make_engine(codec, doc, PeerId(20), 1);
+                let mut c_peer = make_engine(codec, doc, PeerId(30), 1);
+                let items = [
+                    (d, None, 0u32),
+                    (x, None, 1u32),
+                    (c, Some(x), 0u32),
+                    (g, Some(c), 0u32),
+                ];
+                for (step_idx, (id, parent, idx)) in items.into_iter().enumerate() {
+                    let batch = a
+                        .transact(
+                            origin(doc, actor_id(1), PeerId(10), step_idx as u128 + 1),
+                            Intent::CreateNode {
+                                id,
+                                parent,
+                                index: Some(idx),
+                                node_kind: String::from("section"),
+                                attrs: BTreeMap::new(),
+                            },
+                        )
+                        .unwrap();
+                    b.import(&batch.raw).unwrap();
+                    c_peer.import(&batch.raw).unwrap();
+                }
+                (doc, d, x, c, g, a, b, c_peer)
+            };
+
+            // Order 1: B deletes D first, then imports A's concurrent move of X(C->G) under D,
+            // then imports C's concurrent delete of grandchild G, then imports A's undo moving X back out.
+            let (doc1, d1, x1, _c1, g1, mut a1, mut b1, mut c1_peer) = setup(209);
+            let o_a1 = origin(doc1, actor_id(1), PeerId(10), 20);
+            let del_d1 = b1
+                .transact(
+                    origin(doc1, actor_id(2), PeerId(20), 21),
+                    Intent::DeleteNode { id: d1 },
+                )
+                .unwrap();
+            let move_x1 = a1
+                .transact(
+                    o_a1,
+                    Intent::MoveNode {
+                        id: x1,
+                        new_parent: Some(d1),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+            let del_g1 = c1_peer
+                .transact(
+                    origin(doc1, actor_id(3), PeerId(30), 22),
+                    Intent::DeleteNode { id: g1 },
+                )
+                .unwrap();
+
+            let _ = import_and_check_oracle(
+                "order1_move_x_under_deleted_d",
+                codec,
+                b1.as_mut(),
+                &move_x1.raw,
+            );
+            let _ = import_and_check_oracle(
+                "order1_delete_hidden_grandchild_g",
+                codec,
+                b1.as_mut(),
+                &del_g1.raw,
+            );
+            let undo_move_x1 = a1
+                .undo(LocalOrigin {
+                    source: ActionSource::Undo,
+                    action_group: Uuid::from_u128(23),
+                    ..o_a1
+                })
+                .unwrap();
+            let _ = import_and_check_oracle(
+                "order1_undo_move_x_revives_x_and_c_not_g",
+                codec,
+                b1.as_mut(),
+                &undo_move_x1.raw,
+            );
+            a1.import(&del_d1.raw).unwrap();
+            a1.import(&del_g1.raw).unwrap();
+            assert_eq!(
+                a1.project().unwrap().canonical_digest(),
+                b1.project().unwrap().canonical_digest(),
+                "order1 move-under-deleted-parent must converge on {codec:?}"
+            );
+
+            // Order 2: A moves X(C->G) under D first, then imports B's concurrent delete of D,
+            // then imports C's concurrent delete of grandchild G, then imports B's undo reviving D.
+            let (doc2, d2, x2, _c2, g2, mut a2, mut b2, mut c2_peer) = setup(210);
+            let o_b2 = origin(doc2, actor_id(2), PeerId(20), 31);
+            let move_x2 = a2
+                .transact(
+                    origin(doc2, actor_id(1), PeerId(10), 30),
+                    Intent::MoveNode {
+                        id: x2,
+                        new_parent: Some(d2),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+            let del_d2 = b2.transact(o_b2, Intent::DeleteNode { id: d2 }).unwrap();
+            let del_g2 = c2_peer
+                .transact(
+                    origin(doc2, actor_id(3), PeerId(30), 32),
+                    Intent::DeleteNode { id: g2 },
+                )
+                .unwrap();
+
+            let _ = import_and_check_oracle(
+                "order2_delete_d_hides_moved_subtree",
+                codec,
+                a2.as_mut(),
+                &del_d2.raw,
+            );
+            let _ = import_and_check_oracle(
+                "order2_delete_hidden_grandchild_g",
+                codec,
+                a2.as_mut(),
+                &del_g2.raw,
+            );
+            let undo_del_d2 = b2
+                .undo(LocalOrigin {
+                    source: ActionSource::Undo,
+                    action_group: Uuid::from_u128(33),
+                    ..o_b2
+                })
+                .unwrap();
+            let _ = import_and_check_oracle(
+                "order2_undo_delete_d_revives_d_x_c_not_g",
+                codec,
+                a2.as_mut(),
+                &undo_del_d2.raw,
+            );
+            b2.import(&move_x2.raw).unwrap();
+            b2.import(&del_g2.raw).unwrap();
+            assert_eq!(
+                a2.project().unwrap().canonical_digest(),
+                b2.project().unwrap().canonical_digest(),
+                "order2 move-under-deleted-parent must converge on {codec:?}"
+            );
+        }
+
+        // 4. B starts under P (not root). Concurrent cycle A->B vs B->A skips B->A so B stays
+        //    under P (never root), and moving A under X later does NOT resurrect skipped B->A.
+        {
+            let doc = doc_id(211);
+            let p = entity(2111);
+            let x = entity(2112);
+            let a = entity(2113);
+            let b = entity(2114);
+            let mut p10 = make_engine(codec, doc, PeerId(10), 1);
+            let mut p20 = make_engine(codec, doc, PeerId(20), 1);
+            let setup = [
+                (p, None, 0u32),
+                (x, None, 1u32),
+                (a, None, 2u32),
+                (b, Some(p), 0u32),
+            ];
+            for (i, (id, parent, idx)) in setup.into_iter().enumerate() {
+                let s = p10
+                    .transact(
+                        origin(doc, actor_id(1), PeerId(10), i as u128 + 1),
+                        Intent::CreateNode {
+                            id,
+                            parent,
+                            index: Some(idx),
+                            node_kind: String::from("section"),
+                            attrs: BTreeMap::new(),
+                        },
+                    )
+                    .unwrap();
+                p20.import(&s.raw).unwrap();
+            }
+
+            let move_a_under_b = p10
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), 10),
+                    Intent::MoveNode {
+                        id: a,
+                        new_parent: Some(b),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+            let move_b_under_a = p20
+                .transact(
+                    origin(doc, actor_id(2), PeerId(20), 11),
+                    Intent::MoveNode {
+                        id: b,
+                        new_parent: Some(a),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+
+            let _ = import_and_check_oracle(
+                "cycle_under_p_winner_imports_loser",
+                codec,
+                p10.as_mut(),
+                &move_b_under_a.raw,
+            );
+            let proj10 = p10.project().unwrap();
+            assert_eq!(
+                proj10.nodes.get(&b).and_then(|n| n.parent),
+                Some(p),
+                "skipped B->A must leave B under P on {codec:?}"
+            );
+            let _ = import_and_check_oracle(
+                "cycle_under_p_loser_imports_winner",
+                codec,
+                p20.as_mut(),
+                &move_a_under_b.raw,
+            );
+            assert_eq!(
+                proj10.canonical_digest(),
+                p20.project().unwrap().canonical_digest(),
+                "cycle under parent P must converge on {codec:?}"
+            );
+
+            let move_a_under_x = p10
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), 12),
+                    Intent::MoveNode {
+                        id: a,
+                        new_parent: Some(x),
+                        index: Some(0),
+                    },
+                )
+                .unwrap();
+            let _ = import_and_check_oracle(
+                "cycle_followup_move_a_under_x",
+                codec,
+                p20.as_mut(),
+                &move_a_under_x.raw,
+            );
+            let proj20_after = p20.project().unwrap();
+            assert_eq!(
+                proj20_after.nodes.get(&b).and_then(|n| n.parent),
+                Some(p),
+                "moving A under X must NOT resurrect skipped B->A on {codec:?}"
+            );
+            assert_eq!(
+                proj20_after.nodes.get(&a).and_then(|n| n.parent),
+                Some(x),
+                "A must now be under X on {codec:?}"
+            );
+            assert_eq!(
+                proj20_after.canonical_digest(),
+                p10.project().unwrap().canonical_digest(),
+                "follow-up move after cycle must converge on {codec:?}"
             );
         }
     }
@@ -2816,13 +2886,16 @@ fn noop_same_parent_move_emits_no_visible_effect_on_either_codec() {
         let applied = b.import(&noop_move.raw).unwrap();
         let after = b.project().unwrap();
         assert_eq!(before.canonical_digest(), after.canonical_digest());
-        assert_eq!(
-            sorted_visible_effects(&applied),
-            oracle_visible_effects(&before, &after),
-            "no-op same-parent move must emit no visible effect on {codec:?}"
+        let visible = sorted_visible_effects(&applied);
+        assert_visible_effects_match_oracle(
+            "noop_same_parent_move",
+            codec,
+            &before,
+            &after,
+            &visible,
         );
         assert!(
-            sorted_visible_effects(&applied).is_empty(),
+            visible.is_empty(),
             "expected zero visible effects for no-op move on {codec:?}"
         );
     }
@@ -2861,13 +2934,16 @@ fn create_attr_delete_in_one_import_emits_no_visible_attr_write() {
         let applied = b.import(&batch.raw).unwrap();
         let after = b.project().unwrap();
         assert_eq!(before.canonical_digest(), after.canonical_digest());
-        assert_eq!(
-            sorted_visible_effects(&applied),
-            oracle_visible_effects(&before, &after),
-            "create->attr->delete in one import must match oracle on {codec:?}"
+        let visible = sorted_visible_effects(&applied);
+        assert_visible_effects_match_oracle(
+            "create_attr_delete_in_one_import",
+            codec,
+            &before,
+            &after,
+            &visible,
         );
         assert!(
-            sorted_visible_effects(&applied).is_empty(),
+            visible.is_empty(),
             "create->attr->delete in one import must NOT leak visible AttrWrite on {codec:?}"
         );
     }

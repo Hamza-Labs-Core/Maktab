@@ -1,13 +1,17 @@
 //! Fallback `CollabEngine` adapter backed by Yrs `=0.28.2` (`Codec::YrsV1`).
 //!
-//! Emulates `MovableTree` and `MovableList` via immutable placement records keyed by
-//! `(entity, lamport, peer, counter)` replayed in Kleppmann `(lamport, peer, counter, entity)`
-//! order with cycle-skip (a move that would close a cycle is skipped so the entity retains its
-//! previous applied parent and fractional `order_key`), a doc-wide Lamport clock advanced by
-//! every intent, descendant hiding on parent deletion (matching Loro), and relative sibling
-//! ordering by `(order_key, entity_id)`. Preserves delete sets (`skip_gc: true`), enforces
-//! strict count and byte caps on pending updates, runs `Intent::Compound` inside one single
-//! Yrs transaction, and returns `CollabError::UnsupportedCut` for shallow cuts.
+//! Emulates `MovableTree` and `MovableList` via immutable placement records keyed canonically by
+//! `{entity}:{rank:016x}:{peer:016x}:{counter:016x}` and replayed in Kleppmann
+//! `(rank, peer, counter, entity, key)` order with cycle-skip (a move that would close a cycle
+//! is skipped so the entity retains its previous applied parent and fractional `order_key`;
+//! this refines the original S05-01 "detach lowest-ranked edge" wording while preserving all
+//! unresolved inputs for replay). Local placement and list writes advance causal
+//! `rank = max_rank + 1` (checked, never saturating), remote imports validate canonical keys,
+//! bounded rank windows, and bounded Kleppmann suffix replay depth before mutating live state,
+//! deleted parents hide their descendant subtrees, and siblings sort by `(order_key, entity_id)`.
+//! Preserves delete sets (`skip_gc: true`), enforces strict count and byte caps on pending
+//! updates, runs `Intent::Compound` inside one single Yrs transaction, and returns
+//! `CollabError::UnsupportedCut` for shallow cuts.
 
 use crate::engine::{
     scalar_to_utf8_offset, validate_intent_read_only, validate_local_origin, validate_stamp_compat,
@@ -45,6 +49,12 @@ const IMPORT_OBSERVER_KEY: &[u8] = b"maktab:import_obs";
 pub const MAX_YRS_PENDING_UPDATES: usize = 256;
 /// Hard upper bound on total buffered bytes across pending updates in `YrsEngine` (4 MiB).
 pub const MAX_YRS_PENDING_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum valid placement/list rank (`2^53 - 1`, matching `MAX_WRITER_PEER_ID`).
+const MAX_PLACEMENT_RANK: u64 = MAX_WRITER_PEER_ID;
+/// Maximum forward rank jump accepted above the local max rank on a remote import (`2^32`).
+const MAX_PLACEMENT_RANK_WINDOW: u64 = 1u64 << 32;
+/// Maximum number of existing placement records undone/redone by a Kleppmann suffix replay.
+const MAX_KLEPPMANN_REPLAY_OPS: usize = 2_048;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct PlacementRecord {
@@ -113,7 +123,7 @@ struct YrsDeltaEffects {
     list_changed: BTreeSet<EntityId>,
 }
 
-type PlacementOpKey = (u64, u64, u64, EntityId);
+type PlacementOpKey = (u64, u64, u64, EntityId, String);
 
 #[derive(Clone, Debug)]
 struct PlacementLogEntry {
@@ -122,12 +132,254 @@ struct PlacementLogEntry {
     was_applied: bool,
 }
 
-fn placement_op_key(rec: &PlacementRecord) -> PlacementOpKey {
-    (rec.rank, rec.peer, rec.counter, rec.entity)
+fn canonical_placement_key(rec: &PlacementRecord) -> String {
+    format!(
+        "{}:{:016x}:{:016x}:{:016x}",
+        rec.entity.0, rec.rank, rec.peer, rec.counter
+    )
+}
+
+fn canonical_list_claim_key(claim: &ListClaim) -> String {
+    format!(
+        "{}:{}:{:016x}:{:016x}:{:016x}",
+        claim.list_id.0, claim.item_id.0, claim.rank, claim.peer, claim.counter
+    )
+}
+
+fn placement_op_key(rec: &PlacementRecord, key: &str) -> PlacementOpKey {
+    (rec.rank, rec.peer, rec.counter, rec.entity, key.to_string())
+}
+
+fn checked_next_rank(max_rank: u64) -> Result<u64> {
+    let next = max_rank.checked_add(1).ok_or(CollabError::BudgetExceeded)?;
+    if next > MAX_PLACEMENT_RANK {
+        return Err(CollabError::BudgetExceeded);
+    }
+    Ok(next)
+}
+
+#[derive(Clone, Debug)]
+enum RawPlacementEvent {
+    Inserted {
+        key: String,
+        record: Option<PlacementRecord>,
+    },
+    Updated {
+        key: String,
+        old: Option<PlacementRecord>,
+        new: Option<PlacementRecord>,
+    },
+    Removed {
+        key: String,
+        old: Option<PlacementRecord>,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum RawListClaimEvent {
+    Inserted {
+        key: String,
+        claim: Option<ListClaim>,
+    },
+    Updated {
+        key: String,
+        new: Option<ListClaim>,
+    },
+}
+
+#[derive(Default)]
+struct TxShadowProbe {
+    placements: Vec<RawPlacementEvent>,
+    list_claims: Vec<RawListClaimEvent>,
+}
+
+type SharedTxShadowProbe = Arc<Mutex<Option<TxShadowProbe>>>;
+
+fn validate_placement_record_strict(
+    key: &str,
+    rec: &PlacementRecord,
+    max_allowed_rank: u64,
+) -> Result<()> {
+    if rec.peer == 0 || rec.peer > MAX_WRITER_PEER_ID {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
+    if rec.rank > MAX_PLACEMENT_RANK || rec.rank > max_allowed_rank {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
+    if key != canonical_placement_key(rec) {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
+    Ok(())
+}
+
+fn validate_list_claim_strict(key: &str, claim: &ListClaim, max_allowed_rank: u64) -> Result<()> {
+    if claim.peer == 0 || claim.peer > MAX_WRITER_PEER_ID {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
+    if claim.rank > MAX_PLACEMENT_RANK || claim.rank > max_allowed_rank {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
+    if key != canonical_list_claim_key(claim) {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
+    Ok(())
+}
+
+fn validate_shadow_probe(probe: &TxShadowProbe, cache: &YrsResolvedCache) -> Result<()> {
+    let max_allowed_placement_rank = cache
+        .max_placement_rank()
+        .saturating_add(MAX_PLACEMENT_RANK_WINDOW)
+        .min(MAX_PLACEMENT_RANK);
+    let max_allowed_list_rank = cache
+        .max_list_rank()
+        .saturating_add(MAX_PLACEMENT_RANK_WINDOW)
+        .min(MAX_PLACEMENT_RANK);
+    let mut min_op_key: Option<PlacementOpKey> = None;
+
+    for ev in &probe.placements {
+        match ev {
+            RawPlacementEvent::Inserted { key, record } => {
+                let rec = record.as_ref().ok_or(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+                validate_placement_record_strict(key, rec, max_allowed_placement_rank)?;
+                let k = placement_op_key(rec, key);
+                min_op_key = Some(match min_op_key {
+                    None => k,
+                    Some(m) => m.min(k),
+                });
+            }
+            RawPlacementEvent::Updated { key, old, new } => {
+                let rec = new.as_ref().ok_or(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+                validate_placement_record_strict(key, rec, max_allowed_placement_rank)?;
+                if let Some(old_rec) = old {
+                    let ok = placement_op_key(old_rec, key);
+                    min_op_key = Some(match min_op_key {
+                        None => ok,
+                        Some(m) => m.min(ok),
+                    });
+                }
+                let nk = placement_op_key(rec, key);
+                min_op_key = Some(match min_op_key {
+                    None => nk,
+                    Some(m) => m.min(nk),
+                });
+            }
+            RawPlacementEvent::Removed { key, old } => {
+                if let Some(old_rec) = old {
+                    let ok = placement_op_key(old_rec, key);
+                    min_op_key = Some(match min_op_key {
+                        None => ok,
+                        Some(m) => m.min(ok),
+                    });
+                }
+            }
+        }
+    }
+
+    for ev in &probe.list_claims {
+        match ev {
+            RawListClaimEvent::Inserted { key, claim } => {
+                let c = claim.as_ref().ok_or(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+                validate_list_claim_strict(key, c, max_allowed_list_rank)?;
+            }
+            RawListClaimEvent::Updated { key, new } => {
+                let c = new.as_ref().ok_or(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+                validate_list_claim_strict(key, c, max_allowed_list_rank)?;
+            }
+        }
+    }
+
+    if let Some(ref start_key) = min_op_key {
+        if cache.replay_suffix_exceeds_budget(start_key) {
+            return Err(CollabError::BudgetExceeded);
+        }
+    }
+    Ok(())
+}
+
+fn validate_doc_maps_strict(
+    doc: &Doc,
+    max_allowed_placement_rank: u64,
+    max_allowed_list_rank: u64,
+    replay_check_cache: Option<&YrsResolvedCache>,
+) -> Result<()> {
+    let tp = doc.get_or_insert_map("tree_placements");
+    let lc = doc.get_or_insert_map("list_claims");
+    let txn = doc.transact();
+    let mut min_op_key: Option<PlacementOpKey> = None;
+
+    for (k, v) in tp.iter(&txn) {
+        let rec = parse_placement_out(&v).ok_or(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        validate_placement_record_strict(k, &rec, max_allowed_placement_rank)?;
+        if replay_check_cache.is_some() {
+            let op_key = placement_op_key(&rec, k);
+            min_op_key = Some(match min_op_key {
+                None => op_key,
+                Some(m) => m.min(op_key),
+            });
+        }
+    }
+
+    for (k, v) in lc.iter(&txn) {
+        let claim = parse_list_claim_out(&v).ok_or(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        validate_list_claim_strict(k, &claim, max_allowed_list_rank)?;
+    }
+
+    if let (Some(cache), Some(ref start_key)) = (replay_check_cache, min_op_key) {
+        if cache.replay_suffix_exceeds_budget(start_key) {
+            return Err(CollabError::BudgetExceeded);
+        }
+    }
+    Ok(())
+}
+
+fn validate_raw_update_in_empty_probe(
+    raw: &[u8],
+    max_allowed_placement_rank: u64,
+    max_allowed_list_rank: u64,
+    replay_check_cache: Option<&YrsResolvedCache>,
+) -> Result<()> {
+    let upd = decode_yrs_update_v1_bounded(raw)?;
+    let probe = init_yrs_doc_only(ClientID::new(1));
+    probe
+        .transact_mut_with(REMOTE_ORIGIN)
+        .apply_update(upd)
+        .map_err(|_| CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+    validate_doc_maps_strict(
+        &probe,
+        max_allowed_placement_rank,
+        max_allowed_list_rank,
+        replay_check_cache,
+    )
 }
 
 /// Incrementally maintained Kleppmann movable-tree & list state for O(suffix)/O(touched)
-/// remote import diffs. Replays placement records in `(lamport, peer, counter, entity)` order
+/// remote import diffs. Replays placement records in `(rank, peer, counter, entity, key)` order
 /// with cycle-skip (exact Kleppmann undo-do-redo over the affected suffix).
 #[derive(Clone, Debug, Default)]
 struct YrsResolvedCache {
@@ -146,9 +398,25 @@ struct YrsResolvedCache {
     orphans_by_parent: BTreeMap<EntityId, BTreeSet<EntityId>>,
     list_claims_by_list: BTreeMap<EntityId, BTreeMap<String, ListClaim>>,
     resolved_lists: BTreeMap<EntityId, Vec<(EntityId, String, String)>>,
+    max_list_rank: u64,
 }
 
 impl YrsResolvedCache {
+    fn max_placement_rank(&self) -> u64 {
+        self.log.last_key_value().map_or(0, |(k, _)| k.0)
+    }
+
+    fn max_list_rank(&self) -> u64 {
+        self.max_list_rank
+    }
+
+    fn replay_suffix_exceeds_budget(&self, start_key: &PlacementOpKey) -> bool {
+        self.log
+            .range(start_key.clone()..)
+            .take(MAX_KLEPPMANN_REPLAY_OPS + 1)
+            .count()
+            > MAX_KLEPPMANN_REPLAY_OPS
+    }
     fn from_doc(doc: &Doc) -> Self {
         let mut cache = Self::default();
         let tp = doc.get_or_insert_map("tree_placements");
@@ -190,13 +458,19 @@ impl YrsResolvedCache {
 
         for ch in delta.placements {
             if let Some(old_rec) = self.records_by_key.remove(&ch.key).or(ch.old) {
-                let k = placement_op_key(&old_rec);
-                min_key = Some(min_key.map_or(k, |m| m.min(k)));
+                let k = placement_op_key(&old_rec, &ch.key);
+                min_key = Some(match min_key {
+                    None => k.clone(),
+                    Some(m) => m.min(k.clone()),
+                });
                 removed_ops.push(k);
             }
             if let Some(new_rec) = ch.new {
-                let k = placement_op_key(&new_rec);
-                min_key = Some(min_key.map_or(k, |m| m.min(k)));
+                let k = placement_op_key(&new_rec, &ch.key);
+                min_key = Some(match min_key {
+                    None => k.clone(),
+                    Some(m) => m.min(k.clone()),
+                });
                 self.records_by_key.insert(ch.key, new_rec.clone());
                 inserted_ops.push((k, new_rec));
             }
@@ -209,7 +483,7 @@ impl YrsResolvedCache {
             // 1. Kleppmann UNDO of the log suffix `>= start_key` in reverse order, capturing each
             //    touched entity's pre-delta `(was_live, prev_applied_parent)` on first touch.
             let mut touched_before: BTreeMap<EntityId, (bool, Option<EntityId>)> = BTreeMap::new();
-            for (_, entry) in self.log.range(start_key..).rev() {
+            for (_, entry) in self.log.range(start_key.clone()..).rev() {
                 if entry.was_applied {
                     let entity = entry.record.entity;
                     touched_before.entry(entity).or_insert_with(|| {
@@ -242,8 +516,8 @@ impl YrsResolvedCache {
                 );
             }
 
-            // 3. Kleppmann REDO of the log suffix `>= start_key` in ascending `(lamport, peer,
-            //    counter, entity)` order, skipping any move that would close a cycle so the
+            // 3. Kleppmann REDO of the log suffix `>= start_key` in ascending `(rank, peer,
+            //    counter, entity, key)` order, skipping any move that would close a cycle so the
             //    entity keeps its prior applied placement (`parent` + `order_key`).
             for (_, entry) in self.log.range_mut(start_key..) {
                 let entity = entry.record.entity;
@@ -502,6 +776,7 @@ impl YrsResolvedCache {
             };
             match ch.new {
                 Some(claim) => {
+                    self.max_list_rank = self.max_list_rank.max(claim.rank);
                     self.list_claims_by_list
                         .entry(list_id)
                         .or_default()
@@ -679,10 +954,12 @@ fn resolve_single_list(
         .collect()
 }
 
-/// Disposable staging shadow for `prepare_transact` (no undo manager; aborting a failed
-/// transact write marks ONLY this shadow dirty without disturbing committed undo history).
+/// Disposable staging shadow for `prepare_transact` and O(edit) pre-validation on `import`
+/// (no undo manager; aborting a failed transact or rejecting a hostile import marks ONLY this
+/// shadow dirty without disturbing live state or committed undo history).
 struct YrsTxShadow {
     claim_counter: u64,
+    probe: SharedTxShadowProbe,
     doc: Doc,
     dirty: bool,
     staged: Option<PreparedTransaction>,
@@ -734,7 +1011,8 @@ impl YrsEngine {
         let cache_delta: SharedCacheDelta = Arc::new(Mutex::new(YrsCacheDelta::default()));
         let import_collector: SharedImportCollector = Arc::new(Mutex::new(None));
         let doc = init_yrs_doc_observed(client_id, &cache_delta, &import_collector);
-        let tx_shadow_doc = init_yrs_doc_only(client_id);
+        let tx_shadow_probe: SharedTxShadowProbe = Arc::new(Mutex::new(None));
+        let tx_shadow_doc = init_yrs_tx_shadow_doc(client_id, &tx_shadow_probe);
         let (undo_shadow_doc, undo_shadow_mgr) = init_yrs_doc_and_undo(client_id);
         Ok(Self {
             doc_id: config.doc_id,
@@ -754,6 +1032,7 @@ impl YrsEngine {
             doc,
             tx_shadow: YrsTxShadow {
                 claim_counter: 0,
+                probe: tx_shadow_probe,
                 doc: tx_shadow_doc,
                 dirty: false,
                 staged: None,
@@ -833,7 +1112,8 @@ impl YrsEngine {
             return Ok(());
         }
         let client_id = peer_to_client_id(self.peer)?;
-        let fresh_doc = init_yrs_doc_only(client_id);
+        let fresh_probe: SharedTxShadowProbe = Arc::new(Mutex::new(None));
+        let fresh_doc = init_yrs_tx_shadow_doc(client_id, &fresh_probe);
         let snap = self
             .doc
             .transact()
@@ -847,6 +1127,7 @@ impl YrsEngine {
             .map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
+        self.tx_shadow.probe = fresh_probe;
         self.tx_shadow.doc = fresh_doc;
         self.tx_shadow.claim_counter = self.claim_counter;
         self.tx_shadow.dirty = false;
@@ -915,6 +1196,60 @@ impl YrsEngine {
                 let Ok(update) = decode_yrs_update_v1_bounded(&frame.raw) else {
                     continue;
                 };
+                // Pre-validate unblocked pending frames before mutating live `self.doc`.
+                let valid = if !self.tx_shadow.dirty {
+                    if let Ok(shadow_upd) = decode_yrs_update_v1_bounded(&frame.raw) {
+                        *self
+                            .tx_shadow
+                            .probe
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = Some(TxShadowProbe::default());
+                        let res = self
+                            .tx_shadow
+                            .doc
+                            .transact_mut_with(REMOTE_ORIGIN)
+                            .apply_update(shadow_upd);
+                        let captured = self
+                            .tx_shadow
+                            .probe
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take()
+                            .unwrap_or_default();
+                        if res.is_err()
+                            || validate_shadow_probe(&captured, &self.resolved_cache).is_err()
+                        {
+                            self.tx_shadow.dirty = true;
+                            self.tx_shadow.staged = None;
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    let max_p = self
+                        .resolved_cache
+                        .max_placement_rank()
+                        .saturating_add(MAX_PLACEMENT_RANK_WINDOW)
+                        .min(MAX_PLACEMENT_RANK);
+                    let max_l = self
+                        .resolved_cache
+                        .max_list_rank()
+                        .saturating_add(MAX_PLACEMENT_RANK_WINDOW)
+                        .min(MAX_PLACEMENT_RANK);
+                    validate_raw_update_in_empty_probe(
+                        &frame.raw,
+                        max_p,
+                        max_l,
+                        Some(&self.resolved_cache),
+                    )
+                    .is_ok()
+                };
+                if !valid {
+                    continue;
+                }
                 let _ = self
                     .doc
                     .transact_mut_with(REMOTE_ORIGIN)
@@ -953,7 +1288,60 @@ fn init_yrs_doc_only(client_id: ClientID) -> Doc {
     let _ = doc.get_or_insert_map("list_claims");
     let _ = doc.get_or_insert_map("texts_registry");
     let _ = doc.get_or_insert_map("doc_meta");
-    let _ = doc.get_or_insert_map("lamport_clocks");
+    doc
+}
+
+fn init_yrs_tx_shadow_doc(client_id: ClientID, probe: &SharedTxShadowProbe) -> Doc {
+    let doc = init_yrs_doc_only(client_id);
+    let tree_placements = doc.get_or_insert_map("tree_placements");
+    let list_claims = doc.get_or_insert_map("list_claims");
+
+    let p_tree = Arc::clone(probe);
+    tree_placements.observe(IMPORT_OBSERVER_KEY, move |txn, ev| {
+        let mut guard = p_tree.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref mut p) = *guard else {
+            return;
+        };
+        for (k, change) in ev.keys(txn) {
+            match change {
+                EntryChange::Inserted(v) => p.placements.push(RawPlacementEvent::Inserted {
+                    key: k.to_string(),
+                    record: parse_placement_out(v),
+                }),
+                EntryChange::Updated(o, n) => p.placements.push(RawPlacementEvent::Updated {
+                    key: k.to_string(),
+                    old: parse_placement_out(o),
+                    new: parse_placement_out(n),
+                }),
+                EntryChange::Removed(o) => p.placements.push(RawPlacementEvent::Removed {
+                    key: k.to_string(),
+                    old: parse_placement_out(o),
+                }),
+            }
+        }
+    });
+
+    let p_list = Arc::clone(probe);
+    list_claims.observe(IMPORT_OBSERVER_KEY, move |txn, ev| {
+        let mut guard = p_list.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref mut p) = *guard else {
+            return;
+        };
+        for (k, change) in ev.keys(txn) {
+            match change {
+                EntryChange::Inserted(v) => p.list_claims.push(RawListClaimEvent::Inserted {
+                    key: k.to_string(),
+                    claim: parse_list_claim_out(v),
+                }),
+                EntryChange::Updated(_, n) => p.list_claims.push(RawListClaimEvent::Updated {
+                    key: k.to_string(),
+                    new: parse_list_claim_out(n),
+                }),
+                EntryChange::Removed(_) => {}
+            }
+        }
+    });
+
     doc
 }
 
@@ -1090,7 +1478,6 @@ fn init_yrs_doc_observed(
     let list_claims = doc.get_or_insert_map("list_claims");
     let texts_reg = doc.get_or_insert_map("texts_registry");
     let _ = doc.get_or_insert_map("doc_meta");
-    let _ = doc.get_or_insert_map("lamport_clocks");
 
     attach_root_import_observers(
         &nodes_meta,
@@ -1115,9 +1502,6 @@ fn init_yrs_doc_and_undo(client_id: ClientID) -> (Doc, UndoManager<()>) {
     let list_claims = doc.get_or_insert_map("list_claims");
     let texts_reg = doc.get_or_insert_map("texts_registry");
     let doc_meta = doc.get_or_insert_map("doc_meta");
-    // Doc-wide Lamport clock is intentionally excluded from UndoManager scope so undoing an op
-    // never rewinds Lamport timestamps (matching Loro's monotonic Lamport clock).
-    let _ = doc.get_or_insert_map("lamport_clocks");
 
     let mut tracked_origins = std::collections::HashSet::new();
     tracked_origins.insert(Origin::from(LOCAL_ORIGIN));
@@ -1688,22 +2072,63 @@ impl CollabEngine for YrsEngine {
         let would_exceed_cap = !already_buffered
             && (self.pending_frames.len() >= MAX_YRS_PENDING_UPDATES
                 || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES);
-        if would_exceed_cap {
-            if missing_dep {
+        if would_exceed_cap && missing_dep {
+            return Err(CollabError::BudgetExceeded);
+        }
+
+        if missing_dep {
+            let max_p = self
+                .resolved_cache
+                .max_placement_rank()
+                .saturating_add(MAX_PLACEMENT_RANK_WINDOW)
+                .min(MAX_PLACEMENT_RANK);
+            let max_l = self
+                .resolved_cache
+                .max_list_rank()
+                .saturating_add(MAX_PLACEMENT_RANK_WINDOW)
+                .min(MAX_PLACEMENT_RANK);
+            validate_raw_update_in_empty_probe(raw, max_p, max_l, Some(&self.resolved_cache))?;
+        } else {
+            // Pre-validate `raw` on lockstep `tx_shadow` COMPLETELY BEFORE mutating live
+            // `self.doc`. Captures every Inserted/Updated/Removed placement & list entry in
+            // O(edit), rejecting out-of-range ranks, non-canonical keys, or over-budget
+            // Kleppmann replay depths while leaving `self.doc` untouched.
+            self.ensure_tx_shadow_synced()?;
+            let shadow_upd = decode_yrs_update_v1_bounded(raw)?;
+            *self
+                .tx_shadow
+                .probe
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(TxShadowProbe::default());
+            let shadow_apply_res = self
+                .tx_shadow
+                .doc
+                .transact_mut_with(REMOTE_ORIGIN)
+                .apply_update(shadow_upd);
+            let captured_probe = self
+                .tx_shadow
+                .probe
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .unwrap_or_default();
+            if shadow_apply_res.is_err() {
+                self.tx_shadow.dirty = true;
+                self.tx_shadow.staged = None;
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                });
+            }
+            if would_exceed_cap && !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper)
+            {
+                self.tx_shadow.dirty = true;
+                self.tx_shadow.staged = None;
                 return Err(CollabError::BudgetExceeded);
             }
-            if !sv_covers(&sv_before, &upper) {
-                let probe = clone_yrs_doc(&self.doc, self.peer)?;
-                let probe_upd = decode_yrs_update_v1_bounded(raw)?;
-                probe
-                    .transact_mut_with(REMOTE_ORIGIN)
-                    .apply_update(probe_upd)
-                    .map_err(|_| CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    })?;
-                if !sv_covers(&probe.transact().state_vector(), &upper) {
-                    return Err(CollabError::BudgetExceeded);
-                }
+            if let Err(err) = validate_shadow_probe(&captured_probe, &self.resolved_cache) {
+                self.tx_shadow.dirty = true;
+                self.tx_shadow.staged = None;
+                return Err(err);
             }
         }
 
@@ -1781,27 +2206,23 @@ impl CollabEngine for YrsEngine {
 
         // Keep lockstep shadows synced on import without cloning the whole doc.
         if !missing_dep {
-            if !self.tx_shadow.dirty {
-                let applied = decode_yrs_update_v1_bounded(raw).ok().is_some_and(|upd| {
-                    self.tx_shadow
+            // `tx_shadow.doc` already applied `raw` during pre-validation; only catch up if
+            // `replay_pending` applied additional buffered frames.
+            if !self.tx_shadow.dirty
+                && self.tx_shadow.doc.transact().state_vector()
+                    != self.doc.transact().state_vector()
+            {
+                let shadow_sv = self.tx_shadow.doc.transact().state_vector();
+                let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
+                if let Ok(upd) = Update::decode_v1(&diff) {
+                    if self
+                        .tx_shadow
                         .doc
                         .transact_mut_with(REMOTE_ORIGIN)
                         .apply_update(upd)
-                        .is_ok()
-                });
-                if applied {
-                    if self.tx_shadow.doc.transact().state_vector()
-                        != self.doc.transact().state_vector()
+                        .is_err()
                     {
-                        let shadow_sv = self.tx_shadow.doc.transact().state_vector();
-                        let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
-                        if let Ok(upd) = Update::decode_v1(&diff) {
-                            let _ = self
-                                .tx_shadow
-                                .doc
-                                .transact_mut_with(REMOTE_ORIGIN)
-                                .apply_update(upd);
-                        }
+                        self.tx_shadow.dirty = true;
                     }
                 } else {
                     self.tx_shadow.dirty = true;
@@ -1947,6 +2368,12 @@ impl CollabEngine for YrsEngine {
                     true
                 };
                 if still_unresolved {
+                    validate_raw_update_in_empty_probe(
+                        &raw,
+                        MAX_PLACEMENT_RANK,
+                        MAX_PLACEMENT_RANK,
+                        None,
+                    )?;
                     if restored_pending.len() >= MAX_YRS_PENDING_UPDATES
                         || restored_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES
                     {
@@ -1957,6 +2384,8 @@ impl CollabEngine for YrsEngine {
                 }
             }
         }
+
+        validate_doc_maps_strict(&fresh_doc, MAX_PLACEMENT_RANK, MAX_PLACEMENT_RANK, None)?;
 
         if !cp.at.vector.is_empty() {
             let expected_sv = decode_yrs_state_vector_v1_bounded(&cp.at.vector)?;
@@ -1987,10 +2416,10 @@ impl CollabEngine for YrsEngine {
             let tp = fresh_doc.get_or_insert_map("tree_placements");
             let lc = fresh_doc.get_or_insert_map("list_claims");
             let txn = fresh_doc.transact();
-            let max_tree = read_placements(&tp, &txn)
+            let max_tree = read_placements_with_keys(&tp, &txn)
                 .into_iter()
-                .filter(|r| r.peer == self.peer.0)
-                .map(|r| r.counter)
+                .filter(|(_, r)| r.peer == self.peer.0)
+                .map(|(_, r)| r.counter)
                 .max()
                 .unwrap_or(0);
             let max_list = read_list_claims(&lc, &txn)
@@ -2004,7 +2433,8 @@ impl CollabEngine for YrsEngine {
         let shadow_snap = fresh_doc
             .transact()
             .encode_state_as_update_v1(&StateVector::default());
-        let tx_shadow_doc = init_yrs_doc_only(client_id);
+        let tx_shadow_probe: SharedTxShadowProbe = Arc::new(Mutex::new(None));
+        let tx_shadow_doc = init_yrs_tx_shadow_doc(client_id, &tx_shadow_probe);
         let tx_shadow_upd =
             Update::decode_v1(&shadow_snap).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
@@ -2046,6 +2476,7 @@ impl CollabEngine for YrsEngine {
         self.min_op_seq = self.min_op_seq.max(restored_clock);
         self.tx_shadow = YrsTxShadow {
             claim_counter: self.claim_counter,
+            probe: tx_shadow_probe,
             doc: tx_shadow_doc,
             dirty: false,
             staged: None,
@@ -2543,28 +2974,6 @@ fn decode_yrs_state_vector_v1_bounded(raw: &[u8]) -> Result<StateVector> {
     })
 }
 
-fn clone_yrs_doc(doc: &Doc, peer: PeerId) -> Result<Doc> {
-    let snap = doc
-        .transact()
-        .encode_state_as_update_v1(&StateVector::default());
-    let fresh = Doc::with_options(DocOptions {
-        client_id: peer_to_client_id(peer)?,
-        offset_kind: OffsetKind::Bytes,
-        skip_gc: true,
-        ..DocOptions::default()
-    });
-    let upd = Update::decode_v1(&snap).map_err(|_| CollabError::CorruptInput {
-        code: CorruptInputCode::InvalidUpdateBytes,
-    })?;
-    fresh
-        .transact_mut()
-        .apply_update(upd)
-        .map_err(|_| CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        })?;
-    Ok(fresh)
-}
-
 fn collect_text_targets(intent: &Intent) -> Vec<EntityId> {
     let mut out = Vec::new();
     collect_text_targets_inner(intent, &mut out);
@@ -2680,28 +3089,37 @@ fn midpoint_key(left: Option<&str>, right: Option<&str>) -> String {
     String::from_utf8(out).unwrap_or_else(|_| String::from("m"))
 }
 
-fn read_placements(placements_map: &MapRef, txn: &impl ReadTxn) -> Vec<PlacementRecord> {
+fn read_placements_with_keys(
+    placements_map: &MapRef,
+    txn: &impl ReadTxn,
+) -> Vec<(String, PlacementRecord)> {
     let mut records = Vec::new();
-    for (_, val) in placements_map.iter(txn) {
+    for (k, val) in placements_map.iter(txn) {
         if let Out::Any(Any::String(s)) = val {
             if let Ok(rec) = serde_json::from_str::<PlacementRecord>(&s) {
-                records.push(rec);
+                records.push((k.to_string(), rec));
             }
         }
     }
     records
 }
 
-fn resolve_placements(records: &[PlacementRecord]) -> BTreeMap<EntityId, PlacementRecord> {
-    // 1. Replay placement records in Kleppmann `(lamport, peer, counter, entity)` order with
+fn resolve_placements_keyed(
+    records: &[(String, PlacementRecord)],
+) -> BTreeMap<EntityId, PlacementRecord> {
+    // 1. Replay placement records in Kleppmann `(rank, peer, counter, entity, key)` order with
     //    cycle-skip: any move that would close a cycle is ignored and the entity keeps its
     //    previously applied parent and fractional `order_key`.
-    let mut ordered: Vec<&PlacementRecord> = records.iter().collect();
-    ordered.sort_by_key(|r| placement_op_key(r));
+    let mut ordered: Vec<(&str, &PlacementRecord)> =
+        records.iter().map(|(k, r)| (k.as_str(), r)).collect();
+    ordered.sort_by(|(ka, ra), (kb, rb)| {
+        (ra.rank, ra.peer, ra.counter, ra.entity, *ka)
+            .cmp(&(rb.rank, rb.peer, rb.counter, rb.entity, *kb))
+    });
 
     let mut applied: BTreeMap<EntityId, PlacementRecord> = BTreeMap::new();
     let mut applied_children: BTreeMap<EntityId, BTreeSet<EntityId>> = BTreeMap::new();
-    for rec in ordered {
+    for (_, rec) in ordered {
         if placement_would_create_cycle(rec, &applied, &applied_children) {
             continue;
         }
@@ -2777,29 +3195,6 @@ fn resolve_lists(claims: &[ListClaim]) -> BTreeMap<EntityId, Vec<ListClaim>> {
     per_list
 }
 
-fn next_doc_lamport(
-    lamport_clocks: &MapRef,
-    txn: &mut TransactionMut<'_>,
-    peer: PeerId,
-    min_floor: u64,
-) -> u64 {
-    let mut max_l = min_floor;
-    for (_, val) in lamport_clocks.iter(txn) {
-        if let Out::Any(Any::Number(yrs::Number::Int(n))) = val {
-            if n > 0 {
-                max_l = max_l.max(n as u64);
-            }
-        }
-    }
-    let next = max_l.saturating_add(1);
-    lamport_clocks.insert(
-        txn,
-        peer.0.to_string(),
-        Any::Number(yrs::Number::Int(next as i64)),
-    );
-    next
-}
-
 /// Apply an entire `Intent` (including nested `Intent::Compound`) inside ONE single `TransactionMut`
 /// so compound operations commit atomically and form a single undo step.
 fn apply_yrs_intent_atomic(
@@ -2814,7 +3209,6 @@ fn apply_yrs_intent_atomic(
     let list_claims = doc.get_or_insert_map("list_claims");
     let texts_reg = doc.get_or_insert_map("texts_registry");
     let doc_meta = doc.get_or_insert_map("doc_meta");
-    let lamport_clocks = doc.get_or_insert_map("lamport_clocks");
 
     // Pre-register every referenced text container before opening the single TransactionMut.
     let mut text_refs = BTreeMap::new();
@@ -2829,7 +3223,6 @@ fn apply_yrs_intent_atomic(
         list_claims: &list_claims,
         texts_reg: &texts_reg,
         doc_meta: &doc_meta,
-        lamport_clocks: &lamport_clocks,
         text_refs: &text_refs,
     };
     apply_yrs_intent_in_txn(&mut txn, &ctx, peer, claim_counter, intent)
@@ -2841,7 +3234,6 @@ struct YrsRoots<'a> {
     list_claims: &'a MapRef,
     texts_reg: &'a MapRef,
     doc_meta: &'a MapRef,
-    lamport_clocks: &'a MapRef,
     text_refs: &'a BTreeMap<EntityId, yrs::TextRef>,
 }
 
@@ -2860,9 +3252,9 @@ fn apply_yrs_intent_in_txn(
             node_kind,
             attrs,
         } => {
-            let all = read_placements(roots.tree_placements, txn);
-            let max_rank = all.iter().map(|r| r.rank).max().unwrap_or(0);
-            let live = resolve_placements(&all);
+            let all = read_placements_with_keys(roots.tree_placements, txn);
+            let max_rank = all.iter().map(|(_, r)| r.rank).max().unwrap_or(0);
+            let live = resolve_placements_keyed(&all);
             if live.contains_key(id) {
                 return Err(CollabError::InvalidIntent {
                     code: IntentErrorCode::DuplicateEntityId,
@@ -2882,21 +3274,21 @@ fn apply_yrs_intent_in_txn(
                 .collect();
             siblings.sort();
             let order_key = order_key_at(&siblings, *index);
-            *claim_counter = claim_counter.saturating_add(1);
-            let rank = next_doc_lamport(roots.lamport_clocks, txn, peer, max_rank);
+            let next_counter = claim_counter
+                .checked_add(1)
+                .ok_or(CollabError::BudgetExceeded)?;
+            let rank = checked_next_rank(max_rank)?;
+            *claim_counter = next_counter;
             let record = PlacementRecord {
                 entity: *id,
                 parent: *parent,
                 order_key,
                 rank,
                 peer: peer.0,
-                counter: *claim_counter,
+                counter: next_counter,
                 deleted: false,
             };
-            let key = format!(
-                "{}:{:016x}:{:016x}:{:016x}",
-                id.0, rank, peer.0, *claim_counter
-            );
+            let key = canonical_placement_key(&record);
             let val = serde_json::to_string(&record).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
@@ -2916,9 +3308,9 @@ fn apply_yrs_intent_in_txn(
             new_parent,
             index,
         } => {
-            let all = read_placements(roots.tree_placements, txn);
-            let max_rank = all.iter().map(|r| r.rank).max().unwrap_or(0);
-            let live = resolve_placements(&all);
+            let all = read_placements_with_keys(roots.tree_placements, txn);
+            let max_rank = all.iter().map(|(_, r)| r.rank).max().unwrap_or(0);
+            let live = resolve_placements_keyed(&all);
             if !live.contains_key(id) {
                 return Err(CollabError::InvalidIntent {
                     code: IntentErrorCode::TargetNotFound,
@@ -2952,21 +3344,21 @@ fn apply_yrs_intent_in_txn(
                 .collect();
             siblings.sort();
             let order_key = order_key_at(&siblings, *index);
-            *claim_counter = claim_counter.saturating_add(1);
-            let rank = next_doc_lamport(roots.lamport_clocks, txn, peer, max_rank);
+            let next_counter = claim_counter
+                .checked_add(1)
+                .ok_or(CollabError::BudgetExceeded)?;
+            let rank = checked_next_rank(max_rank)?;
+            *claim_counter = next_counter;
             let record = PlacementRecord {
                 entity: *id,
                 parent: *new_parent,
                 order_key,
                 rank,
                 peer: peer.0,
-                counter: *claim_counter,
+                counter: next_counter,
                 deleted: false,
             };
-            let key = format!(
-                "{}:{:016x}:{:016x}:{:016x}",
-                id.0, rank, peer.0, *claim_counter
-            );
+            let key = canonical_placement_key(&record);
             let val = serde_json::to_string(&record).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
@@ -2974,29 +3366,29 @@ fn apply_yrs_intent_in_txn(
             Ok(())
         }
         Intent::DeleteNode { id } => {
-            let all = read_placements(roots.tree_placements, txn);
-            let max_rank = all.iter().map(|r| r.rank).max().unwrap_or(0);
-            let live = resolve_placements(&all);
+            let all = read_placements_with_keys(roots.tree_placements, txn);
+            let max_rank = all.iter().map(|(_, r)| r.rank).max().unwrap_or(0);
+            let live = resolve_placements_keyed(&all);
             if !live.contains_key(id) {
                 return Err(CollabError::InvalidIntent {
                     code: IntentErrorCode::TargetNotFound,
                 });
             }
-            *claim_counter = claim_counter.saturating_add(1);
-            let rank = next_doc_lamport(roots.lamport_clocks, txn, peer, max_rank);
+            let next_counter = claim_counter
+                .checked_add(1)
+                .ok_or(CollabError::BudgetExceeded)?;
+            let rank = checked_next_rank(max_rank)?;
+            *claim_counter = next_counter;
             let record = PlacementRecord {
                 entity: *id,
                 parent: None,
                 order_key: String::new(),
                 rank,
                 peer: peer.0,
-                counter: *claim_counter,
+                counter: next_counter,
                 deleted: true,
             };
-            let key = format!(
-                "{}:{:016x}:{:016x}:{:016x}",
-                id.0, rank, peer.0, *claim_counter
-            );
+            let key = canonical_placement_key(&record);
             let val = serde_json::to_string(&record).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
@@ -3004,7 +3396,8 @@ fn apply_yrs_intent_in_txn(
             Ok(())
         }
         Intent::SetAttr { id, key, value } => {
-            let live = resolve_placements(&read_placements(roots.tree_placements, txn));
+            let live =
+                resolve_placements_keyed(&read_placements_with_keys(roots.tree_placements, txn));
             if !live.contains_key(id) {
                 return Err(CollabError::InvalidIntent {
                     code: IntentErrorCode::TargetNotFound,
@@ -3019,7 +3412,6 @@ fn apply_yrs_intent_in_txn(
                     roots.nodes_meta.remove(txn, &attr_key);
                 }
             }
-            let _ = next_doc_lamport(roots.lamport_clocks, txn, peer, 0);
             Ok(())
         }
         Intent::TextInsert { target, pos, text } => {
@@ -3033,7 +3425,6 @@ fn apply_yrs_intent_in_txn(
             let byte_pos = scalar_to_utf8_offset(&current, *pos as usize)?;
             roots.texts_reg.insert(txn, target.0.to_string(), true);
             text_ref.insert(txn, byte_pos as u32, text);
-            let _ = next_doc_lamport(roots.lamport_clocks, txn, peer, 0);
             Ok(())
         }
         Intent::TextDelete { target, pos, len } => {
@@ -3054,7 +3445,6 @@ fn apply_yrs_intent_in_txn(
             let start_byte = scalar_to_utf8_offset(&current, start_scalar)?;
             let end_byte = scalar_to_utf8_offset(&current, end_scalar)?;
             text_ref.remove_range(txn, start_byte as u32, (end_byte - start_byte) as u32);
-            let _ = next_doc_lamport(roots.lamport_clocks, txn, peer, 0);
             Ok(())
         }
         Intent::TextMark {
@@ -3085,7 +3475,6 @@ fn apply_yrs_intent_in_txn(
                 (end_byte - start_byte) as u32,
                 attrs,
             );
-            let _ = next_doc_lamport(roots.lamport_clocks, txn, peer, 0);
             Ok(())
         }
         Intent::TextUnmark {
@@ -3115,7 +3504,6 @@ fn apply_yrs_intent_in_txn(
                 (end_byte - start_byte) as u32,
                 attrs,
             );
-            let _ = next_doc_lamport(roots.lamport_clocks, txn, peer, 0);
             Ok(())
         }
         Intent::ListInsert {
@@ -3132,8 +3520,11 @@ fn apply_yrs_intent_in_txn(
                 .map(|v| v.iter().map(|c| c.order_key.clone()).collect())
                 .unwrap_or_default();
             let order_key = order_key_at(&keys, Some(*index));
-            *claim_counter = claim_counter.saturating_add(1);
-            let rank = next_doc_lamport(roots.lamport_clocks, txn, peer, max_rank);
+            let next_counter = claim_counter
+                .checked_add(1)
+                .ok_or(CollabError::BudgetExceeded)?;
+            let rank = checked_next_rank(max_rank)?;
+            *claim_counter = next_counter;
             let claim = ListClaim {
                 list_id: *list_id,
                 item_id: *item_id,
@@ -3141,13 +3532,10 @@ fn apply_yrs_intent_in_txn(
                 value: value.clone(),
                 rank,
                 peer: peer.0,
-                counter: *claim_counter,
+                counter: next_counter,
                 deleted: false,
             };
-            let key = format!(
-                "{}:{}:{:016x}:{:016x}:{:016x}",
-                list_id.0, item_id.0, rank, peer.0, *claim_counter
-            );
+            let key = canonical_list_claim_key(&claim);
             let val = serde_json::to_string(&claim).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
@@ -3176,8 +3564,11 @@ fn apply_yrs_intent_in_txn(
                 .map(|(_, c)| c.order_key.clone())
                 .collect();
             let order_key = order_key_at(&others, Some(t as u32));
-            *claim_counter = claim_counter.saturating_add(1);
-            let rank = next_doc_lamport(roots.lamport_clocks, txn, peer, max_rank);
+            let next_counter = claim_counter
+                .checked_add(1)
+                .ok_or(CollabError::BudgetExceeded)?;
+            let rank = checked_next_rank(max_rank)?;
+            *claim_counter = next_counter;
             let claim = ListClaim {
                 list_id: *list_id,
                 item_id: moving.item_id,
@@ -3185,13 +3576,10 @@ fn apply_yrs_intent_in_txn(
                 value: moving.value.clone(),
                 rank,
                 peer: peer.0,
-                counter: *claim_counter,
+                counter: next_counter,
                 deleted: false,
             };
-            let key = format!(
-                "{}:{}:{:016x}:{:016x}:{:016x}",
-                list_id.0, moving.item_id.0, rank, peer.0, *claim_counter
-            );
+            let key = canonical_list_claim_key(&claim);
             let val = serde_json::to_string(&claim).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
@@ -3214,8 +3602,11 @@ fn apply_yrs_intent_in_txn(
                 .ok_or(CollabError::InvalidIntent {
                     code: IntentErrorCode::OutOfBounds,
                 })?;
-            *claim_counter = claim_counter.saturating_add(1);
-            let rank = next_doc_lamport(roots.lamport_clocks, txn, peer, max_rank);
+            let next_counter = claim_counter
+                .checked_add(1)
+                .ok_or(CollabError::BudgetExceeded)?;
+            let rank = checked_next_rank(max_rank)?;
+            *claim_counter = next_counter;
             let claim = ListClaim {
                 list_id: *list_id,
                 item_id: target.item_id,
@@ -3223,13 +3614,10 @@ fn apply_yrs_intent_in_txn(
                 value: value.clone(),
                 rank,
                 peer: peer.0,
-                counter: *claim_counter,
+                counter: next_counter,
                 deleted: false,
             };
-            let key = format!(
-                "{}:{}:{:016x}:{:016x}:{:016x}",
-                list_id.0, target.item_id.0, rank, peer.0, *claim_counter
-            );
+            let key = canonical_list_claim_key(&claim);
             let val = serde_json::to_string(&claim).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
@@ -3248,8 +3636,11 @@ fn apply_yrs_intent_in_txn(
                 .ok_or(CollabError::InvalidIntent {
                     code: IntentErrorCode::OutOfBounds,
                 })?;
-            *claim_counter = claim_counter.saturating_add(1);
-            let rank = next_doc_lamport(roots.lamport_clocks, txn, peer, max_rank);
+            let next_counter = claim_counter
+                .checked_add(1)
+                .ok_or(CollabError::BudgetExceeded)?;
+            let rank = checked_next_rank(max_rank)?;
+            *claim_counter = next_counter;
             let claim = ListClaim {
                 list_id: *list_id,
                 item_id: target.item_id,
@@ -3257,13 +3648,10 @@ fn apply_yrs_intent_in_txn(
                 value: String::new(),
                 rank,
                 peer: peer.0,
-                counter: *claim_counter,
+                counter: next_counter,
                 deleted: true,
             };
-            let key = format!(
-                "{}:{}:{:016x}:{:016x}:{:016x}",
-                list_id.0, target.item_id.0, rank, peer.0, *claim_counter
-            );
+            let key = canonical_list_claim_key(&claim);
             let val = serde_json::to_string(&claim).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
@@ -3279,7 +3667,6 @@ fn apply_yrs_intent_in_txn(
                     roots.doc_meta.remove(txn, key);
                 }
             }
-            let _ = next_doc_lamport(roots.lamport_clocks, txn, peer, 0);
             Ok(())
         }
         Intent::Compound(items) => {
@@ -3310,7 +3697,7 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
     let text_ids: Vec<EntityId>;
     {
         let txn = doc.transact();
-        let resolved = resolve_placements(&read_placements(&tree_placements, &txn));
+        let resolved = resolve_placements_keyed(&read_placements_with_keys(&tree_placements, &txn));
 
         let mut kinds: BTreeMap<EntityId, String> = BTreeMap::new();
         let mut attrs_map: BTreeMap<EntityId, BTreeMap<String, String>> = BTreeMap::new();
@@ -3535,7 +3922,7 @@ fn probe_yrs_shadowed_writes(raw: &[u8], live_doc: &Doc, changed: &[EntityId]) -
     }
 
     // 2. Shadowed placement claims (losing concurrent move or delete).
-    for rec in read_placements(&tree_placements, &txn) {
+    for (_, rec) in read_placements_with_keys(&tree_placements, &txn) {
         let kind = if rec.deleted {
             EffectKind::NodeDelete
         } else {
@@ -3875,12 +4262,10 @@ mod tests {
                 counter: (i + 1) as u64,
                 deleted: false,
             };
-            all_records.push(rec.clone());
+            let key = canonical_placement_key(&rec);
+            all_records.push((key.clone(), rec.clone()));
             init_delta.placements.push(PlacementChange {
-                key: format!(
-                    "{}:{:016x}:{:016x}:{:016x}",
-                    entity.0, rec.rank, 10u64, rec.counter
-                ),
+                key,
                 old: None,
                 new: Some(rec),
             });
@@ -3900,13 +4285,11 @@ mod tests {
             counter: (DEPTH + 1) as u64,
             deleted: false,
         };
-        all_records.push(leaf_move.clone());
+        let leaf_key = canonical_placement_key(&leaf_move);
+        all_records.push((leaf_key.clone(), leaf_move.clone()));
         let move_effects = cache.apply_delta(YrsCacheDelta {
             placements: vec![PlacementChange {
-                key: format!(
-                    "{}:{:016x}:{:016x}:{:016x}",
-                    leaf.0, leaf_move.rank, 10u64, leaf_move.counter
-                ),
+                key: leaf_key,
                 old: None,
                 new: Some(leaf_move),
             }],
@@ -3917,7 +4300,7 @@ mod tests {
             vec![(leaf, EffectKind::NodeMove)]
         );
 
-        // Close a 1999-node cycle by moving root `ids[0]` under `leaf` (higher Lamport, so
+        // Close a 1999-node cycle by moving root `ids[0]` under `leaf` (higher rank, so
         // Kleppmann cycle-skip ignores it and `ids[0]` retains its prior `(None, "m")` placement).
         let cycle_move = PlacementRecord {
             entity: ids[0],
@@ -3928,13 +4311,11 @@ mod tests {
             counter: 1,
             deleted: false,
         };
-        all_records.push(cycle_move.clone());
+        let cycle_key = canonical_placement_key(&cycle_move);
+        all_records.push((cycle_key.clone(), cycle_move.clone()));
         let cycle_effects = cache.apply_delta(YrsCacheDelta {
             placements: vec![PlacementChange {
-                key: format!(
-                    "{}:{:016x}:{:016x}:{:016x}",
-                    ids[0].0, cycle_move.rank, 20u64, 1u64
-                ),
+                key: cycle_key,
                 old: None,
                 new: Some(cycle_move),
             }],
@@ -3952,8 +4333,8 @@ mod tests {
             Some((None, "m"))
         );
 
-        // Full `resolve_placements` must agree with the incremental cache and stay O(N).
-        let full = resolve_placements(&all_records);
+        // Full `resolve_placements_keyed` must agree with the incremental cache and stay O(N).
+        let full = resolve_placements_keyed(&all_records);
         assert_eq!(full.len(), cache.resolved_nodes.len());
         for (&id, rec) in &full {
             assert_eq!(
@@ -3966,6 +4347,421 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_secs(5),
             "2000-deep chain resolution + cycle detection took {elapsed:?} (expected O(N))"
+        );
+    }
+
+    fn make_test_yrs_engine(doc_seed: u128, peer: PeerId) -> YrsEngine {
+        YrsEngine::new(EngineConfig {
+            doc_id: DocumentId(Uuid::from_u128(doc_seed)),
+            codec: Codec::YrsV1,
+            schema: 1,
+            epoch: 1,
+            peer,
+            manifest: Digest([0x42; 32]),
+        })
+        .expect("create YrsEngine")
+    }
+
+    fn encode_raw_placements_update(peer: u64, entries: &[(String, PlacementRecord)]) -> Vec<u8> {
+        let doc = init_yrs_doc_only(ClientID::new(peer));
+        let tp = doc.get_or_insert_map("tree_placements");
+        let nm = doc.get_or_insert_map("nodes_meta");
+        {
+            let mut txn = doc.transact_mut();
+            for (key, rec) in entries {
+                let val = serde_json::to_string(rec).expect("serialize placement");
+                tp.insert(&mut txn, key.as_str(), val);
+                nm.insert(&mut txn, format!("kind:{}", rec.entity.0), "section");
+            }
+        }
+        doc.transact()
+            .encode_state_as_update_v1(&StateVector::default())
+    }
+
+    #[test]
+    fn yrs_import_rejects_out_of_range_ranks_and_leaves_doc_unchanged() {
+        let mut eng = make_test_yrs_engine(0x7100, PeerId(20));
+        let n1 = EntityId(Uuid::from_u128(0x7101));
+        let n2 = EntityId(Uuid::from_u128(0x7102));
+
+        let valid_rec = PlacementRecord {
+            entity: n1,
+            parent: None,
+            order_key: String::from("m"),
+            rank: 1,
+            peer: 10,
+            counter: 1,
+            deleted: false,
+        };
+        let valid_raw =
+            encode_raw_placements_update(10, &[(canonical_placement_key(&valid_rec), valid_rec)]);
+        eng.import(&valid_raw).expect("valid initial import");
+
+        let stamp_before = eng.stamp();
+        let digest_before = eng.project().expect("project before").canonical_digest();
+
+        for (idx, bad_rank) in [
+            u64::MAX,
+            MAX_PLACEMENT_RANK + 1,
+            1 + MAX_PLACEMENT_RANK_WINDOW + 1,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let peer = 30 + idx as u64;
+            let bad_rec = PlacementRecord {
+                entity: n2,
+                parent: None,
+                order_key: String::from("n"),
+                rank: bad_rank,
+                peer,
+                counter: 1,
+                deleted: false,
+            };
+            let raw =
+                encode_raw_placements_update(peer, &[(canonical_placement_key(&bad_rec), bad_rec)]);
+            assert_eq!(
+                eng.import(&raw),
+                Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                }),
+                "out-of-range rank {bad_rank} must be rejected"
+            );
+            assert_eq!(
+                eng.stamp(),
+                stamp_before,
+                "doc stamp must remain unchanged after rejecting rank {bad_rank}"
+            );
+            assert_eq!(
+                eng.project()
+                    .expect("project after reject")
+                    .canonical_digest(),
+                digest_before,
+                "doc projection must remain unchanged after rejecting rank {bad_rank}"
+            );
+        }
+
+        // Subsequent legitimate import must succeed cleanly.
+        let ok_rec = PlacementRecord {
+            entity: n2,
+            parent: None,
+            order_key: String::from("n"),
+            rank: 2,
+            peer: 40,
+            counter: 1,
+            deleted: false,
+        };
+        let ok_raw =
+            encode_raw_placements_update(40, &[(canonical_placement_key(&ok_rec), ok_rec)]);
+        eng.import(&ok_raw)
+            .expect("valid follow-up import after rejected ranks");
+        assert!(eng
+            .project()
+            .expect("project final")
+            .nodes
+            .contains_key(&n2));
+    }
+
+    #[test]
+    fn yrs_import_rejects_non_canonical_placement_key_and_key_breaks_ties() {
+        let mut eng = make_test_yrs_engine(0x7200, PeerId(20));
+        let p1 = EntityId(Uuid::from_u128(0x7201));
+        let p2 = EntityId(Uuid::from_u128(0x7202));
+        let child = EntityId(Uuid::from_u128(0x7203));
+
+        let setup_recs = [
+            PlacementRecord {
+                entity: p1,
+                parent: None,
+                order_key: String::from("g"),
+                rank: 1,
+                peer: 10,
+                counter: 1,
+                deleted: false,
+            },
+            PlacementRecord {
+                entity: p2,
+                parent: None,
+                order_key: String::from("m"),
+                rank: 2,
+                peer: 10,
+                counter: 2,
+                deleted: false,
+            },
+            PlacementRecord {
+                entity: child,
+                parent: Some(p1),
+                order_key: String::from("m"),
+                rank: 3,
+                peer: 10,
+                counter: 3,
+                deleted: false,
+            },
+        ];
+        let setup_entries: Vec<(String, PlacementRecord)> = setup_recs
+            .iter()
+            .cloned()
+            .map(|r| (canonical_placement_key(&r), r))
+            .collect();
+        let setup_raw = encode_raw_placements_update(10, &setup_entries);
+        eng.import(&setup_raw).expect("setup import");
+
+        let stamp_before = eng.stamp();
+        let digest_before = eng.project().expect("project before").canonical_digest();
+
+        // Two distinct map keys carrying the EXACT SAME `(entity, rank, peer, counter)` tuple
+        // with different parents: one canonical, one non-canonical.
+        let rec_a = PlacementRecord {
+            entity: child,
+            parent: Some(p1),
+            order_key: String::from("a"),
+            rank: 4,
+            peer: 15,
+            counter: 1,
+            deleted: false,
+        };
+        let rec_b = PlacementRecord {
+            entity: child,
+            parent: Some(p2),
+            order_key: String::from("z"),
+            rank: 4,
+            peer: 15,
+            counter: 1,
+            deleted: false,
+        };
+        let key_a = canonical_placement_key(&rec_a);
+        let key_b = format!("{key_a}:alt");
+
+        let hostile_raw = encode_raw_placements_update(
+            15,
+            &[
+                (key_a.clone(), rec_a.clone()),
+                (key_b.clone(), rec_b.clone()),
+            ],
+        );
+        assert_eq!(
+            eng.import(&hostile_raw),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            }),
+            "non-canonical placement map key must be rejected on import"
+        );
+        assert_eq!(
+            eng.restore(&Checkpoint {
+                at: Stamp {
+                    codec: Codec::YrsV1,
+                    schema: 1,
+                    epoch: 1,
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                },
+                snapshot: hostile_raw,
+                pending: None,
+                manifest: Digest([0x42; 32]),
+            }),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            }),
+            "non-canonical placement map key must be rejected on restore"
+        );
+        assert_eq!(eng.stamp(), stamp_before);
+        assert_eq!(
+            eng.project()
+                .expect("project after reject")
+                .canonical_digest(),
+            digest_before
+        );
+
+        // Even if fed directly into the incremental cache and full resolver in either order,
+        // the map key tie-breaker makes BOTH agree deterministically (`key_b > key_a` -> `p2`).
+        let mut base_entries = setup_entries;
+        base_entries.push((key_a, rec_a));
+        base_entries.push((key_b, rec_b));
+        let mut rev_entries = base_entries.clone();
+        rev_entries.reverse();
+
+        let full_fwd = resolve_placements_keyed(&base_entries);
+        let full_rev = resolve_placements_keyed(&rev_entries);
+        assert_eq!(full_fwd.get(&child).and_then(|r| r.parent), Some(p2));
+        assert_eq!(full_rev.get(&child).and_then(|r| r.parent), Some(p2));
+
+        let mut cache_fwd = YrsResolvedCache::default();
+        let _ = cache_fwd.apply_delta(YrsCacheDelta {
+            placements: base_entries
+                .iter()
+                .map(|(k, r)| PlacementChange {
+                    key: k.clone(),
+                    old: None,
+                    new: Some(r.clone()),
+                })
+                .collect(),
+            list_claims: Vec::new(),
+        });
+        let mut cache_rev = YrsResolvedCache::default();
+        let _ = cache_rev.apply_delta(YrsCacheDelta {
+            placements: rev_entries
+                .iter()
+                .map(|(k, r)| PlacementChange {
+                    key: k.clone(),
+                    old: None,
+                    new: Some(r.clone()),
+                })
+                .collect(),
+            list_claims: Vec::new(),
+        });
+        assert_eq!(
+            cache_fwd.resolved_nodes.get(&child).map(|(p, _)| *p),
+            Some(Some(p2))
+        );
+        assert_eq!(cache_fwd.resolved_nodes, cache_rev.resolved_nodes);
+        for (&id, rec) in &full_fwd {
+            assert_eq!(
+                cache_fwd
+                    .resolved_nodes
+                    .get(&id)
+                    .map(|(p, o)| (*p, o.as_str())),
+                Some((rec.parent, rec.order_key.as_str()))
+            );
+        }
+    }
+
+    #[test]
+    fn yrs_10000_node_reparented_chain_rejects_old_rank_op_fast() {
+        const COUNT: usize = 10_000;
+        const CHUNK: usize = 500;
+        let start = std::time::Instant::now();
+
+        let ids: Vec<EntityId> = (0..COUNT)
+            .map(|i| EntityId(Uuid::from_u128(0x8000_0000 + i as u128)))
+            .collect();
+
+        let mut eng = make_test_yrs_engine(0x7300, PeerId(20));
+        let author = init_yrs_doc_only(ClientID::new(10));
+        let tp = author.get_or_insert_map("tree_placements");
+        let nm = author.get_or_insert_map("nodes_meta");
+        let mut prev_sv = StateVector::default();
+        let mut rank = 0u64;
+        let mut counter = 0u64;
+
+        // 1. Create 10,000 nodes at root in bounded chunks.
+        for chunk in ids.chunks(CHUNK) {
+            {
+                let mut txn = author.transact_mut();
+                for &entity in chunk {
+                    rank += 1;
+                    counter += 1;
+                    let rec = PlacementRecord {
+                        entity,
+                        parent: None,
+                        order_key: String::from("m"),
+                        rank,
+                        peer: 10,
+                        counter,
+                        deleted: false,
+                    };
+                    let key = canonical_placement_key(&rec);
+                    let val = serde_json::to_string(&rec).expect("serialize create");
+                    tp.insert(&mut txn, key, val);
+                    nm.insert(&mut txn, format!("kind:{}", entity.0), "section");
+                }
+            }
+            let diff = author.transact().encode_diff_v1(&prev_sv);
+            prev_sv = author.transact().state_vector();
+            eng.import(&diff).expect("import create chunk");
+        }
+
+        // 2. Re-parent all 9,999 non-root nodes into a 10,000-deep chain (`ids[i]` under `ids[i-1]`).
+        for start_idx in (1..COUNT).step_by(CHUNK) {
+            let end_idx = (start_idx + CHUNK).min(COUNT);
+            {
+                let mut txn = author.transact_mut();
+                for i in start_idx..end_idx {
+                    rank += 1;
+                    counter += 1;
+                    let rec = PlacementRecord {
+                        entity: ids[i],
+                        parent: Some(ids[i - 1]),
+                        order_key: String::from("m"),
+                        rank,
+                        peer: 10,
+                        counter,
+                        deleted: false,
+                    };
+                    let key = canonical_placement_key(&rec);
+                    let val = serde_json::to_string(&rec).expect("serialize reparent");
+                    tp.insert(&mut txn, key, val);
+                }
+            }
+            let diff = author.transact().encode_diff_v1(&prev_sv);
+            prev_sv = author.transact().state_vector();
+            eng.import(&diff).expect("import reparent chunk");
+        }
+
+        assert_eq!(eng.resolved_cache.resolved_nodes.len(), COUNT);
+        assert_eq!(
+            eng.resolved_cache
+                .resolved_nodes
+                .get(&ids[COUNT - 1])
+                .map(|(p, _)| *p),
+            Some(Some(ids[COUNT - 2]))
+        );
+
+        // 3. An old-rank op (`rank = 1`, > MAX_KLEPPMANN_REPLAY_OPS behind the head) must be
+        //    rejected immediately with `BudgetExceeded` without replaying the 10,000-node chain.
+        let stamp_before = eng.stamp();
+        let old_rank_rec = PlacementRecord {
+            entity: ids[0],
+            parent: Some(ids[COUNT - 1]),
+            order_key: String::from("z"),
+            rank: 1,
+            peer: 30,
+            counter: 1,
+            deleted: false,
+        };
+        let old_rank_raw = encode_raw_placements_update(
+            30,
+            &[(canonical_placement_key(&old_rank_rec), old_rank_rec)],
+        );
+        assert_eq!(
+            eng.import(&old_rank_raw),
+            Err(CollabError::BudgetExceeded),
+            "old-rank op exceeding Kleppmann replay depth must fail with BudgetExceeded"
+        );
+        assert_eq!(eng.stamp(), stamp_before);
+        assert_eq!(
+            eng.resolved_cache
+                .resolved_nodes
+                .get(&ids[0])
+                .map(|(p, _)| *p),
+            Some(None)
+        );
+
+        // 4. A fresh-rank op near the head must still be accepted cleanly.
+        let fresh_rec = PlacementRecord {
+            entity: ids[COUNT - 1],
+            parent: Some(ids[COUNT - 3]),
+            order_key: String::from("n"),
+            rank: rank + 1,
+            peer: 31,
+            counter: 1,
+            deleted: false,
+        };
+        let fresh_raw =
+            encode_raw_placements_update(31, &[(canonical_placement_key(&fresh_rec), fresh_rec)]);
+        eng.import(&fresh_raw)
+            .expect("fresh-rank op after rejected old-rank op must succeed");
+        assert_eq!(
+            eng.resolved_cache
+                .resolved_nodes
+                .get(&ids[COUNT - 1])
+                .map(|(p, _)| *p),
+            Some(Some(ids[COUNT - 3]))
+        );
+
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "10,000-node re-parented chain + old-rank rejection took {elapsed:?}"
         );
     }
 }
