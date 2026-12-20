@@ -6,7 +6,7 @@
 mod storage_support;
 mod upload_support;
 
-use maktab_crypto::SecretBytes;
+use maktab_crypto::{OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::upload::{
     Engine, Intake, LimitDimension, UploadErrorCode, UploadId, JOB_LEASE_SECS,
@@ -46,7 +46,7 @@ fn replicas_share_one_bucket_and_logout_keeps_a_reserved_share() {
     // 300 calls a minute per actor, a tenth of them reserved: 270 ordinary calls fit,
     // whichever replica serves them.
     for call in 0..270 {
-        let replica = if call % 2 == 0 { &first } else { &second };
+        let replica = [&first, &second][call % 2];
         assert_eq!(replica.api_call(tenant, actor, false), Ok(()), "{call}");
     }
     // One token refills in 200 ms: wait one whole second.
@@ -362,7 +362,7 @@ fn source_identifiers_are_kept_only_as_keyed_digests() {
 
     // A short root secret is refused.
     let quota = Arc::new(InMemoryQuotaStore::new());
-    let short = SecretBytes::new(vec![7; 31]);
+    let short = SecretBytes::new(OsRandom.generate(31).unwrap());
     assert!(Limiter::new(HomeRegion::MeKsa, quota, clock, &short, 1).is_none());
 }
 

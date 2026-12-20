@@ -264,8 +264,8 @@ mod tests {
 
     #[test]
     fn altered_messages_keys_and_signatures_are_refused() {
-        let key = CheckpointKey::from_seed(&[7; 32]);
-        let other = CheckpointKey::from_seed(&[8; 32]);
+        let key = CheckpointKey::from_seed(&crate::random_array(&crate::OsRandom).unwrap());
+        let other = CheckpointKey::from_seed(&crate::random_array(&crate::OsRandom).unwrap());
         let message = checkpoint_bytes(
             HomeRegion::MeKsa,
             TenantId(Uuid::from_u128(1)),
