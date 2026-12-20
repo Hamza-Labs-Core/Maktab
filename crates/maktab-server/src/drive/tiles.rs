@@ -320,6 +320,16 @@ impl TileService {
         if !coord.is_valid() {
             return Err(Denied::Hidden);
         }
+        // The permit is good only for the session that passed the check, in its own
+        // workspace. A tile is never stamped or cached for another viewer.
+        let same_session = permit.session().is_some_and(|session| {
+            session.scope == scope
+                && session.link_id == viewer.link_id
+                && session.session_mac == viewer.session_mac
+        });
+        if !same_session {
+            return Err(Denied::Hidden);
+        }
         // An item without content has no tiles.
         let Some(version) = permit.version() else {
             return Err(Denied::Hidden);

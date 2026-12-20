@@ -501,6 +501,16 @@ pub struct Permit {
     epoch: AclEpoch,
     generation: Option<u64>,
     version: Option<VersionId>,
+    session: Option<PermitSession>,
+}
+
+/// The link session a permit was issued to: where it lives and which link and session
+/// passed the check. A release compares these with what it is about to serve.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PermitSession {
+    pub scope: DriveScope,
+    pub link_id: LinkId,
+    pub session_mac: Mac32,
 }
 
 impl Permit {
@@ -515,7 +525,19 @@ impl Permit {
                 Authority::Link { cap, .. } => Some(cap.generation),
             },
             version: None,
+            session: None,
         }
+    }
+
+    /// Bind the permit to the link session that passed the check.
+    pub(crate) fn with_session(mut self, session: PermitSession) -> Self {
+        self.session = Some(session);
+        self
+    }
+
+    /// The link session this permit was issued to, `None` for an account.
+    pub fn session(&self) -> Option<PermitSession> {
+        self.session
     }
 
     /// Attach the item's current version, read from the primary in the same check.
@@ -592,6 +614,8 @@ pub struct LinkRow {
     pub expires_at: UnixTime,
     pub generation: u64,
     pub revoked_at: Option<UnixTime>,
+    /// The link secret sealed for its tenant, workspace, link and generation.
+    pub token_box: Vec<u8>,
 }
 
 impl core::fmt::Debug for LinkRow {
@@ -663,6 +687,16 @@ pub struct TransferRow {
     pub expires_at: UnixTime,
 }
 
+/// Outcome of reserving one attempt for a source on a link.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttemptSlot {
+    /// The attempt is counted. `failures` is the consecutive count including it and
+    /// `day_failures` the count for the day.
+    Reserved { failures: u32, day_failures: u32 },
+    /// The source is backing off until `until`. Nothing was counted.
+    Blocked { until: UnixTime },
+}
+
 /// Database operations behind the single authority, invitations, links and the gateway.
 /// Every method runs inside the caller's scoped transaction on the regional primary.
 pub trait AclTxBackend {
@@ -693,6 +727,12 @@ pub trait AclTxBackend {
         entry: &AclEntryRow,
         keep_higher: bool,
     ) -> Result<(), DriveError>;
+    fn acl_entry_exists(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        subject: AclSubject,
+    ) -> Result<bool, DriveError>;
     fn acl_delete_entry(
         &mut self,
         scope: DriveScope,
@@ -836,11 +876,18 @@ pub trait AclTxBackend {
         now: UnixTime,
     ) -> Result<(), DriveError>;
 
-    /// Read the pending transfer of an item `FOR UPDATE`.
-    fn transfer_lock(
+    /// Delete receipts written before `before`. Sweeper role only.
+    fn receipts_purge(&mut self, scope: DriveScope, before: UnixTime) -> Result<u64, DriveError>;
+
+    /// Take the pending transfer of an item in one `DELETE ... RETURNING`: only if it
+    /// names this successor, comes from this owner and has not expired at `now`.
+    fn transfer_take(
         &mut self,
         scope: DriveScope,
         item_id: ItemId,
+        successor: ActorId,
+        from_owner: ActorId,
+        now: UnixTime,
     ) -> Result<Option<TransferRow>, DriveError>;
     /// Replace the pending transfer of an item.
     fn transfer_put(
@@ -849,30 +896,54 @@ pub trait AclTxBackend {
         transfer: &TransferRow,
         now: UnixTime,
     ) -> Result<(), DriveError>;
-    fn transfer_delete(&mut self, scope: DriveScope, item_id: ItemId) -> Result<bool, DriveError>;
+    /// Delete the pending transfer of an item and return the successor it named.
+    fn transfer_delete(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+    ) -> Result<Option<ActorId>, DriveError>;
 
-    /// Count one failed passcode or one-time-code attempt against a link on `day` (days
-    /// since the Unix epoch). Returns the consecutive failures and the failures that day.
-    fn link_failure_count(
+    /// Count one attempt of `source` on a link, unless the source is backing off at `now`.
+    /// `day` is days since the Unix epoch. One atomic statement.
+    fn attempt_reserve(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        source: &Mac32,
+        day: u64,
+        now: UnixTime,
+    ) -> Result<AttemptSlot, DriveError>;
+    fn attempt_block(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        source: &Mac32,
+        until: UnixTime,
+    ) -> Result<(), DriveError>;
+    /// Give a reserved attempt back. The day's count loses the reservation and the
+    /// back-off it set is cleared. `passed` also ends the run of consecutive failures;
+    /// without it (nothing was checked) only this reservation leaves that count.
+    fn attempt_refund(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        source: &Mac32,
+        passed: bool,
+    ) -> Result<(), DriveError>;
+    /// Add one failed attempt to the link's total for `day` and return that total.
+    fn link_pressure_add(
         &mut self,
         scope: DriveScope,
         link_id: LinkId,
         day: u64,
-    ) -> Result<(u32, u32), DriveError>;
-    /// When the link's back-off ends, if one was ever set.
-    fn link_blocked_until(
+    ) -> Result<u32, DriveError>;
+    /// The link's total of failed attempts on `day`.
+    fn link_pressure(
         &mut self,
         scope: DriveScope,
         link_id: LinkId,
-    ) -> Result<Option<UnixTime>, DriveError>;
-    fn link_failure_block(
-        &mut self,
-        scope: DriveScope,
-        link_id: LinkId,
-        until: UnixTime,
-    ) -> Result<(), DriveError>;
-    /// Clear the consecutive failures after a successful redemption. The daily count stays.
-    fn link_failure_reset(&mut self, scope: DriveScope, link_id: LinkId) -> Result<(), DriveError>;
+        day: u64,
+    ) -> Result<u32, DriveError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -1239,6 +1310,8 @@ pub const TOPIC_INVITE_MAIL: &str = "share.invite.mail";
 pub const TOPIC_LINK_DISCONNECT: &str = "share.link.disconnect";
 /// Outbox topic: mail a one-time code after the challenge has committed.
 pub const TOPIC_CODE_MAIL: &str = "share.code.mail";
+/// Outbox topic: tell a link's owner that the link is under a guessing attack.
+pub const TOPIC_LINK_ALERT: &str = "share.link.alert";
 /// Outbox topic: the sharing audit trail. Records carry opaque IDs and codes only.
 pub const TOPIC_SHARE_AUDIT: &str = "drive.audit.share";
 
@@ -1250,6 +1323,7 @@ pub enum ShareAuditEvent {
     BoundarySet,
     TransferOffer,
     TransferAccept,
+    TransferCancel,
     LinkCreate,
     LinkPatch,
     LinkRevoke,
@@ -1257,15 +1331,18 @@ pub enum ShareAuditEvent {
     InviteCancel,
     PasscodeLockout,
     OtpLockout,
+    /// The link's daily ceiling of failed attempts was reached.
+    LinkCeiling,
 }
 
 impl ShareAuditEvent {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::GrantPut,
         Self::GrantDelete,
         Self::BoundarySet,
         Self::TransferOffer,
         Self::TransferAccept,
+        Self::TransferCancel,
         Self::LinkCreate,
         Self::LinkPatch,
         Self::LinkRevoke,
@@ -1273,6 +1350,7 @@ impl ShareAuditEvent {
         Self::InviteCancel,
         Self::PasscodeLockout,
         Self::OtpLockout,
+        Self::LinkCeiling,
     ];
 
     /// Stable decision code.
@@ -1283,6 +1361,7 @@ impl ShareAuditEvent {
             Self::BoundarySet => "boundary.set",
             Self::TransferOffer => "transfer.offer",
             Self::TransferAccept => "transfer.accept",
+            Self::TransferCancel => "transfer.cancel",
             Self::LinkCreate => "link.create",
             Self::LinkPatch => "link.patch",
             Self::LinkRevoke => "link.revoke",
@@ -1290,6 +1369,7 @@ impl ShareAuditEvent {
             Self::InviteCancel => "invite.cancel",
             Self::PasscodeLockout => "passcode.lockout",
             Self::OtpLockout => "otp.lockout",
+            Self::LinkCeiling => "link.ceiling",
         }
     }
 
@@ -1946,12 +2026,55 @@ impl PermissionsService {
         })
     }
 
+    /// `DELETE I/transfer`: the owner withdraws the pending transfer. 404 when there is
+    /// none.
+    pub fn cancel_transfer(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        actor: &Actor,
+        op_id: OperationId,
+        item_id: ItemId,
+    ) -> Result<(), DriveError> {
+        let (item, _) =
+            self.authority
+                .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
+        if item.owner_id != actor.actor_id {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+        let scope = tx.scope();
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            actor.actor_id,
+            "share.transfer.cancel.v1",
+            item_id.0,
+            &[],
+        );
+        if self.outbox.replay(tx, &receipt)?.is_some() {
+            return Ok(());
+        }
+        let successor = tx
+            .backend()
+            .transfer_delete(scope, item_id)?
+            .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
+        let now = self.authority.now();
+        self.outbox.audit(
+            tx,
+            ShareAuditEvent::TransferCancel,
+            Some(actor.actor_id),
+            Some(item_id),
+            Some(successor.0),
+            now,
+        )?;
+        self.outbox.record(tx, &receipt, &[], now)
+    }
+
     /// `POST I/transfer/accept`, step two: the named successor accepts in a request
-    /// authenticated as the successor. Under the workspace and item locks the pending
-    /// transfer must name this caller, be unexpired and come from the item's current
-    /// owner, the item must be live and the caller an active member. Then the owner is
-    /// replaced atomically and the pending transfer is removed. Every refusal is the same
-    /// 404, so the item's existence is not revealed.
+    /// authenticated as the successor. Under the workspace and item locks the item must
+    /// be live and the caller an active member, and the pending transfer is taken by one
+    /// `DELETE ... RETURNING` that requires it to name this caller, come from the item's
+    /// current owner and be unexpired. Then the owner is replaced. Every refusal is the
+    /// same 404, so the item's existence is not revealed.
     pub fn accept_transfer(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -1993,20 +2116,17 @@ impl PermissionsService {
         if let Some(stored) = self.outbox.replay(tx, &receipt)? {
             return stored_epoch(&stored);
         }
-        let pending = tx
-            .backend()
-            .transfer_lock(scope, item_id)?
-            .filter(|pending| pending.successor == successor.actor_id)
-            .ok_or_else(hidden)?;
-        if now.secs() >= pending.expires_at.secs()
-            || item.owner_id != pending.from_owner
-            || !tx.backend().is_item_live(scope, item_id)?
-        {
+        if !tx.backend().is_item_live(scope, item_id)? {
             return Err(hidden());
         }
+        // One statement takes the offer: it must name this caller, come from the item's
+        // current owner and be unexpired. A second acceptance finds no row.
+        let pending = tx
+            .backend()
+            .transfer_take(scope, item_id, successor.actor_id, item.owner_id, now)?
+            .ok_or_else(hidden)?;
         tx.backend()
             .acl_set_owner(scope, item_id, successor.actor_id)?;
-        tx.backend().transfer_delete(scope, item_id)?;
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
         self.outbox.audit(
             tx,
@@ -2020,6 +2140,24 @@ impl PermissionsService {
             .record(tx, &receipt, &epoch_result(epoch), now)?;
         Ok(EpochResponse { epoch })
     }
+}
+
+/// How long an idempotency receipt is kept.
+pub const RECEIPT_RETENTION_SECS: u64 = 7 * 24 * 3600;
+
+/// Sweeper step (`maktab_drive_purge`): delete the sharing receipts of this scope that are
+/// older than [`RECEIPT_RETENTION_SECS`] at `now`. Returns how many were removed.
+///
+/// A receipt is the only memory of its `Idempotency-Key`. A key that is used again after
+/// its receipt was swept is a new request and runs again, so clients must not retry a
+/// sharing mutation for longer than the retention.
+pub fn purge_share_receipts(tx: &mut ScopedTx<'_>, now: UnixTime) -> Result<u64, DriveError> {
+    if tx.role() != DriveDbRole::Purge {
+        return Err(DriveError::new(DriveErrorCode::Forbidden));
+    }
+    let scope = tx.scope();
+    let before = UnixTime(now.secs().saturating_sub(RECEIPT_RETENTION_SECS));
+    tx.backend().receipts_purge(scope, before)
 }
 
 /// Synchronous identity fence (`maktab_drive_admin`): every membership or group change

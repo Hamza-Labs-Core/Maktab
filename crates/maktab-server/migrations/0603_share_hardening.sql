@@ -5,13 +5,20 @@
 --
 -- * A Private Vault item may be inserted only under another Vault item or directly under
 --   the workspace root. 0601_drive.sql enforced the Vault-parent rule on UPDATE only.
--- * `guard_share_link()` pins `pg_temp` last in its search path.
+-- * `share_links.token_box` keeps the link secret sealed under a regional key, bound to
+--   the tenant, workspace, link and generation, so a holder of link management can copy
+--   the URL again. `guard_share_link()` treats it as part of the secret and pins `pg_temp`
+--   last in its search path.
 -- * `share_receipts` binds an `Idempotency-Key` to its actor, operation, target and a keyed
 --   request digest, written in the same transaction as the sharing change it records.
 -- * `ownership_transfers` holds the one pending transfer of an item until its successor
---   accepts it in their own authenticated request.
--- * `link_failures` is the shared, per-link store of failed passcode and one-time-code
---   attempts behind the exponential back-off and the daily cap. It holds counters only.
+--   accepts it in their own authenticated request. A row is never updated: it is
+--   inserted, and deleted when accepted, cancelled or replaced.
+-- * `link_failures` is the shared store of failed passcode and one-time-code attempts,
+--   one row per link and source pseudonym, behind the exponential back-off and the daily
+--   cap. One visitor cannot use it to lock another out. `link_pressure` is the per-link
+--   daily total behind the high ceiling that makes a link ask for a one-time code. Both
+--   hold counters only.
 -- * Every table ENABLEs and FORCEs row-level security under the same tenant, workspace
 --   and region policy as the rest of Drive.
 
@@ -44,7 +51,40 @@ $$;
 CREATE TRIGGER check_vault_insert BEFORE INSERT ON drive_items
     FOR EACH ROW EXECUTE FUNCTION validate_vault_insert();
 
-ALTER FUNCTION guard_share_link() SET search_path = pg_catalog, public, pg_temp;
+-- Both migrations ship together, so no link exists without its box.
+ALTER TABLE share_links
+    ADD COLUMN token_box bytea NOT NULL CHECK (octet_length(token_box) BETWEEN 48 AND 256);
+
+CREATE OR REPLACE FUNCTION guard_share_link() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF (NEW.tenant_id, NEW.workspace_id, NEW.link_id, NEW.item_id) IS DISTINCT FROM
+       (OLD.tenant_id, OLD.workspace_id, OLD.link_id, OLD.item_id) THEN
+        RAISE EXCEPTION 'immutable share link binding';
+    END IF;
+    IF OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN
+        RAISE EXCEPTION 'revoked share link cannot be restored';
+    END IF;
+    IF NEW.generation < OLD.generation THEN
+        RAISE EXCEPTION 'share link generation cannot decrease';
+    END IF;
+    IF NEW.generation = OLD.generation
+       AND (NEW.token_mac, NEW.token_box, NEW.audience, NEW.role, NEW.tiles_only,
+            NEW.passcode_phc, NEW.otp_required, NEW.expires_at, NEW.revoked_at)
+           IS DISTINCT FROM
+           (OLD.token_mac, OLD.token_box, OLD.audience, OLD.role, OLD.tiles_only,
+            OLD.passcode_phc, OLD.otp_required, OLD.expires_at, OLD.revoked_at) THEN
+        RAISE EXCEPTION 'share link change must raise generation';
+    END IF;
+    -- A new secret always comes with its own box.
+    IF NEW.token_mac IS DISTINCT FROM OLD.token_mac
+       AND NEW.token_box IS NOT DISTINCT FROM OLD.token_box THEN
+        RAISE EXCEPTION 'share link secret and box must change together';
+    END IF;
+    RETURN NEW;
+END;
+$$;
 
 CREATE TABLE share_receipts (
     tenant_id uuid NOT NULL,
@@ -73,17 +113,45 @@ CREATE TABLE ownership_transfers (
     PRIMARY KEY (tenant_id, workspace_id, item_id),
     FOREIGN KEY (tenant_id, workspace_id, item_id) REFERENCES drive_items ON DELETE CASCADE,
     CHECK (from_owner <> successor),
-    CHECK (expires_at > created_at)
+    CHECK (expires_at > created_at),
+    CHECK (expires_at <= created_at + interval '7 days')
 );
+
+-- An offer is dated by the application. One dated in the future would outlive the seven
+-- days, so it is refused, with a small allowance for clock skew.
+CREATE FUNCTION validate_transfer_offer() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NEW.created_at > pg_catalog.statement_timestamp() + interval '5 minutes' THEN
+        RAISE EXCEPTION 'ownership transfer dated in the future';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER check_transfer_offer BEFORE INSERT ON ownership_transfers
+    FOR EACH ROW EXECUTE FUNCTION validate_transfer_offer();
 
 CREATE TABLE link_failures (
     tenant_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
     link_id uuid NOT NULL,
+    source_mac bytea NOT NULL CHECK (octet_length(source_mac) = 32),
     failures integer NOT NULL CHECK (failures >= 0),
     day bigint NOT NULL,
     day_failures integer NOT NULL CHECK (day_failures >= 0),
     blocked_until timestamptz,
+    PRIMARY KEY (tenant_id, workspace_id, link_id, source_mac),
+    FOREIGN KEY (tenant_id, workspace_id, link_id) REFERENCES share_links ON DELETE CASCADE
+);
+
+CREATE TABLE link_pressure (
+    tenant_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    link_id uuid NOT NULL,
+    day bigint NOT NULL,
+    day_failures integer NOT NULL CHECK (day_failures >= 0),
     PRIMARY KEY (tenant_id, workspace_id, link_id),
     FOREIGN KEY (tenant_id, workspace_id, link_id) REFERENCES share_links ON DELETE CASCADE
 );
@@ -105,29 +173,33 @@ $$;
 
 SELECT drive_rls('share_receipts'),
        drive_rls('ownership_transfers'),
-       drive_rls('link_failures');
+       drive_rls('link_failures'),
+       drive_rls('link_pressure');
 
 DROP FUNCTION drive_rls(regclass);
 
 ALTER POLICY drive_only ON share_receipts TO maktab_drive_app, maktab_drive_purge, maktab_drive_admin;
 ALTER POLICY drive_only ON ownership_transfers TO maktab_drive_app, maktab_drive_purge, maktab_drive_admin;
 ALTER POLICY drive_only ON link_failures TO maktab_drive_app, maktab_drive_purge, maktab_drive_admin;
+ALTER POLICY drive_only ON link_pressure TO maktab_drive_app, maktab_drive_purge, maktab_drive_admin;
 
 REVOKE ALL ON FUNCTION validate_vault_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION validate_transfer_offer() FROM PUBLIC;
 
-REVOKE ALL ON share_receipts, ownership_transfers, link_failures FROM PUBLIC;
+REVOKE ALL ON share_receipts, ownership_transfers, link_failures, link_pressure FROM PUBLIC;
 
 -- Runtime application role. A receipt is written once and never changed. A pending
--- transfer is replaced by deleting and inserting it: the one updatable column exists so
--- that acceptance may read the row FOR UPDATE, and it cannot change who the transfer
--- names. Failure counters only move through the listed columns.
+-- transfer is only inserted and deleted. Failure counters move only through the listed
+-- columns. The sealed link secret is written with the link and replaced with its secret.
 GRANT SELECT, INSERT ON share_receipts TO maktab_drive_app;
 GRANT SELECT, INSERT, DELETE ON ownership_transfers TO maktab_drive_app;
-GRANT UPDATE (expires_at) ON ownership_transfers TO maktab_drive_app;
 GRANT SELECT, INSERT ON link_failures TO maktab_drive_app;
 GRANT UPDATE (failures, day, day_failures, blocked_until) ON link_failures TO maktab_drive_app;
+GRANT SELECT, INSERT ON link_pressure TO maktab_drive_app;
+GRANT UPDATE (day, day_failures) ON link_pressure TO maktab_drive_app;
+GRANT UPDATE (token_box) ON share_links TO maktab_drive_app;
 
--- The sweeper retires old receipts.
+-- The sweeper retires receipts older than seven days.
 GRANT SELECT, DELETE ON share_receipts TO maktab_drive_purge;
 
 COMMIT;

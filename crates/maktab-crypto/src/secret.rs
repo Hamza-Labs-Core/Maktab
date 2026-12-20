@@ -223,10 +223,12 @@ pub enum KeyPurpose {
     ShareMailboxBox,
     ShareOutboxBox,
     ShareRequest,
+    ShareLinkSecret,
+    ShareSource,
 }
 
 impl KeyPurpose {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::LoginState,
         Self::BrowserBinding,
         Self::SessionHandle,
@@ -250,6 +252,8 @@ impl KeyPurpose {
         Self::ShareMailboxBox,
         Self::ShareOutboxBox,
         Self::ShareRequest,
+        Self::ShareLinkSecret,
+        Self::ShareSource,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -277,6 +281,8 @@ impl KeyPurpose {
             Self::ShareMailboxBox => "maktab.share.mailbox_box.v1",
             Self::ShareOutboxBox => "maktab.share.outbox_box.v1",
             Self::ShareRequest => "maktab.share.request_mac.v1",
+            Self::ShareLinkSecret => "maktab.share.link_secret_box.v1",
+            Self::ShareSource => "maktab.share.source_mac.v1",
         }
     }
 
@@ -289,6 +295,7 @@ impl KeyPurpose {
                 | Self::DeviceCodeBox
                 | Self::ShareMailboxBox
                 | Self::ShareOutboxBox
+                | Self::ShareLinkSecret
         )
     }
 
@@ -317,6 +324,8 @@ impl KeyPurpose {
             Self::ShareMailboxBox => 20,
             Self::ShareOutboxBox => 21,
             Self::ShareRequest => 22,
+            Self::ShareLinkSecret => 23,
+            Self::ShareSource => 24,
         }
     }
 }

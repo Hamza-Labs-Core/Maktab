@@ -150,6 +150,44 @@ impl ShareKeys {
         self.keys.mac(KeyPurpose::ShareRequest, parts)
     }
 
+    /// Keyed pseudonym of where a gateway attempt comes from, within one link. `parts`
+    /// are a signed-in account, or a network prefix and a browser digest. It is the key of
+    /// the per-source back-off and reveals neither.
+    pub fn source_mac(&self, link_id: Uuid, parts: &[&[u8]]) -> Mac32 {
+        let mut all: Vec<&[u8]> = Vec::with_capacity(parts.len() + 1);
+        all.push(link_id.as_bytes());
+        all.extend_from_slice(parts);
+        self.keys.mac(KeyPurpose::ShareSource, &all)
+    }
+
+    /// Encrypt a link secret so a holder of link management can copy the URL again.
+    /// `context` binds the box to its tenant, workspace, link and generation.
+    pub fn seal_link_secret(
+        &self,
+        rng: &dyn SecureRandom,
+        context: &[&[u8]],
+        token: &ShareToken,
+    ) -> Result<SealedBox, CryptoError> {
+        self.keys
+            .key(KeyPurpose::ShareLinkSecret)
+            .seal(rng, context, token.expose())
+    }
+
+    pub fn open_link_secret(
+        &self,
+        context: &[&[u8]],
+        sealed: &SealedBox,
+    ) -> Result<ShareToken, CryptoError> {
+        let bytes = self
+            .keys
+            .key(KeyPurpose::ShareLinkSecret)
+            .open(context, sealed)?;
+        if bytes.expose().len() != SHARE_TOKEN_BYTES {
+            return Err(CryptoError::Open);
+        }
+        Ok(ShareToken(bytes))
+    }
+
     /// Encrypt the invited mailbox so only the regional mail worker can read it back.
     pub fn seal_mailbox(
         &self,
@@ -494,5 +532,43 @@ mod tests {
         assert!(!is_valid_otp("123456789"));
         assert!(!is_valid_otp("1234567a"));
         assert!(!is_valid_otp("١٢٣٤٥٦٧٨"));
+    }
+
+    #[test]
+    fn a_link_secret_box_opens_only_in_its_own_context_and_region() {
+        let eu = keys(HomeRegion::Eu);
+        let token = ShareToken::generate(&OsRandom).unwrap();
+        let link = Uuid::from_u128(9);
+        let context: [&[u8]; 2] = [link.as_bytes(), &1u64.to_be_bytes()];
+        let sealed = eu.seal_link_secret(&OsRandom, &context, &token).unwrap();
+        assert!(!sealed
+            .as_bytes()
+            .windows(token.expose().len())
+            .any(|window| window == token.expose()));
+        assert!(eu.open_link_secret(&context, &sealed).unwrap() == token);
+        // Another generation, another link or another region cannot open it.
+        let next: [&[u8]; 2] = [link.as_bytes(), &2u64.to_be_bytes()];
+        assert!(eu.open_link_secret(&next, &sealed).is_err());
+        let other = Uuid::from_u128(10);
+        let moved: [&[u8]; 2] = [other.as_bytes(), &1u64.to_be_bytes()];
+        assert!(eu.open_link_secret(&moved, &sealed).is_err());
+        assert!(keys(HomeRegion::Us)
+            .open_link_secret(&context, &sealed)
+            .is_err());
+    }
+
+    #[test]
+    fn a_source_pseudonym_is_per_link_and_per_source() {
+        let eu = keys(HomeRegion::Eu);
+        let link = Uuid::from_u128(9);
+        let one = eu.source_mac(link, &[b"net", &[1; 32], &[2; 32]]);
+        assert_eq!(one, eu.source_mac(link, &[b"net", &[1; 32], &[2; 32]]));
+        assert_ne!(one, eu.source_mac(link, &[b"net", &[1; 32], &[3; 32]]));
+        assert_ne!(one, eu.source_mac(link, &[b"net", &[4; 32], &[2; 32]]));
+        assert_ne!(
+            one,
+            eu.source_mac(Uuid::from_u128(10), &[b"net", &[1; 32], &[2; 32]])
+        );
+        assert_ne!(one, eu.source_mac(link, &[b"actor", &[1; 32], &[2; 32]]));
     }
 }
