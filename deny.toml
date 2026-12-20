@@ -7,20 +7,23 @@ allow = [
     "BSL-1.0", # Boost Software License 1.0, used by xxhash-rust via Leptos 0.8.
     "CC0-1.0", # Creative Commons Zero v1.0 Universal (FSF Free/Libre; base16 via leptos/wasm_split_macros)
     "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
     "Unicode-3.0",
+    "Unlicense",
     "Zlib",
+    "0BSD",
     "CDLA-Permissive-2.0",
 ]
 private = { ignore = true }
 # libFuzzer itself is under the permissive University of Illinois/NCSA licence. It is
 # linked only into the fuzz targets under `fuzz/`, never into a shipped binary.
-# The Nosos engine crates are Hamza Labs' own code under MPL-2.0, linked only into the
-# `nosos` web worker. `imbl` and `imbl-sized-chunks` are Loro 1.21.1's transitive
-# persistent-collection crates under weak file-level MPL-2.0. The exceptions name these
-# crates and nothing else.
+# The Nosos and Wathaeq engine crates are Hamza Labs' own code under MPL-2.0, linked
+# only into their respective web workers. `imbl` and `imbl-sized-chunks` are Loro 1.21.1's
+# transitive persistent-collection crates under weak file-level MPL-2.0. The exceptions name
+# these crates and nothing else.
 exceptions = [
     { allow = ["NCSA"], crate = "libfuzzer-sys" },
     { allow = ["MPL-2.0"], crate = "imbl" },
@@ -28,6 +31,8 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "nosos-core" },
     { allow = ["MPL-2.0"], crate = "nosos-render" },
     { allow = ["MPL-2.0"], crate = "nosos-text" },
+    { allow = ["MPL-2.0"], crate = "wathaeq-core" },
+    { allow = ["MPL-2.0"], crate = "wathaeq-render" },
 ]
 
 [bans]
@@ -41,5 +46,8 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# The Nosos engine is pinned by commit in `crates/maktab-wasm/Cargo.toml`.
-allow-git = ["https://github.com/Hamza-Labs-Core/Nosos"]
+# The Nosos and Wathaeq engines are pinned by commit in `crates/maktab-wasm/Cargo.toml`.
+allow-git = [
+    "https://github.com/Hamza-Labs-Core/Nosos",
+    "https://github.com/Hamza-Labs-Core/Wathaeq",
+]

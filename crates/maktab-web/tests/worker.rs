@@ -811,10 +811,10 @@ fn an_edit_that_cannot_be_journaled_is_never_sent() {
     // A command of another engine family is refused before it is queued.
     assert_eq!(
         rig.sup
-            .edit(Command::Pdf(maktab_protocol::web::frame::PdfEdit {
-                page: 0,
-                quarter_turns: 1
-            })),
+            .edit(Command::Pdf(maktab_protocol::web::frame::PdfEdit::Rotate(
+                vec![maktab_protocol::web::pdf::PageSlotId([0; 16])],
+                90
+            ))),
         Err(WebErrorCode::Unsupported)
     );
 }
@@ -1382,4 +1382,45 @@ fn a_full_cache_prunes_inactive_packs_once_then_stays_in_memory() {
         loader.held(PackId::Base).is_some(),
         "the session keeps its fonts"
     );
+}
+
+#[test]
+fn non_wathaeq_engines_schedule_paint_and_present_frames_after_open() {
+    for engine in [
+        WebEngine::Nosos,
+        WebEngine::Jadawel,
+        WebEngine::Rosoom,
+        WebEngine::Shara2e7,
+    ] {
+        let mut rig = Rig::new(engine);
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        let actions = rig.sup.set_viewport(view(320, 96));
+        rig.run(actions);
+        assert!(
+            rig.posts
+                .iter()
+                .any(|(req, _)| matches!(req, Request::Paint(_))),
+            "{engine:?} must schedule Request::Paint after open"
+        );
+        assert_eq!(rig.drawn.len(), 1, "{engine:?} must draw one frame");
+        assert_eq!(rig.sup.ledger().presented(), 1);
+        assert_eq!(rig.sup.ledger().live(), 0);
+    }
+
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.start(DocSource::Bytes {
+        format: LocalFormat::PlainText,
+        bytes: Rc::from(b"Hello Maktab".as_slice()),
+    });
+    rig.run(actions);
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    assert!(rig
+        .posts
+        .iter()
+        .any(|(req, _)| matches!(req, Request::Paint(_))));
+    assert_eq!(rig.sup.ledger().presented(), 1);
+    assert_eq!(rig.sup.ledger().live(), 0);
 }

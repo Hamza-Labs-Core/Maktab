@@ -385,4 +385,37 @@ mod native {
             assert!(lines[1].get(absent).is_none(), "{absent} should be gated");
         }
     }
+
+    #[test]
+    fn drops_unnamed_dependency_events_and_source_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("unnamed");
+        let subscriber = subscriber(TelemetryConfig {
+            log_dir: log_dir.clone(),
+        })
+        .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                detail = "internal_dependency_message",
+                "unnamed upstream event"
+            );
+            tracing::info!(
+                name: "wathaeq.security_scan",
+                target: "wathaeq_core::security",
+                "engine internal event"
+            );
+            tracing::info!(name: "pdf.open", engine = "wathaeq", outcome = "ok", "named");
+        });
+        let entry = fs::read_dir(log_dir).unwrap().next().unwrap().unwrap();
+        let output = fs::read_to_string(entry.path()).unwrap();
+        assert!(!output.contains(".rs:"), "{output}");
+        assert!(!output.contains("internal_dependency_message"), "{output}");
+        assert!(!output.contains("wathaeq.security_scan"), "{output}");
+        let lines: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["event"], "pdf.open");
+    }
 }
