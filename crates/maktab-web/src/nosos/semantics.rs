@@ -89,7 +89,7 @@ pub fn overlay_style(surface: Option<&Surface>, scroll: i32) -> String {
         left
     };
     format!(
-        "left:{}px;top:{}px;width:{}px;min-height:{}px;font-size:{}px;line-height:{}px",
+        "left:{}px;top:{}px;width:{}px;height:{}px;font-size:{}px;line-height:{}px",
         left.saturating_add(CANVAS_BORDER),
         top.saturating_sub(scroll).saturating_add(CANVAS_BORDER),
         width,

@@ -143,7 +143,28 @@ mod wired {
             if self.draft.with_untracked(|old| *old != draft) {
                 self.draft.set(draft);
             }
+            // Placed before anything says which paragraph this is, so the box and
+            // its name never disagree.
+            self.place(surface.as_ref());
             self.surface.set(surface);
+        }
+
+        /// Put the overlay's box on its paragraph. Through the style object: the
+        /// content policy refuses style attributes.
+        fn place(&self, surface: Option<&Surface>) {
+            let Some(area) = self.area.get_untracked() else {
+                return;
+            };
+            let style = semantics::overlay_style(surface, self.host.get_value().scroll());
+            // The element's own style object, not the view builder's `style`.
+            let element: &web_sys::HtmlElement = &area;
+            let css = web_sys::HtmlElement::style(element);
+            for name in semantics::OVERLAY_PROPERTIES {
+                let _ = css.remove_property(name);
+            }
+            for (name, value) in style.split(';').filter_map(|part| part.split_once(':')) {
+                let _ = css.set_property(name, value);
+            }
         }
 
         /// Forget the document, when another one is opened or it is closed.
@@ -324,21 +345,11 @@ mod wired {
                 None => s.rich_surface_label,
             }
         };
-        // Placed through the style object: the content policy refuses style attributes.
+        // The view scrolled, or the element was mounted: the box follows.
         Effect::new(move |_| {
-            let style = semantics::overlay_style(editor.surface.get().as_ref(), view.get().scroll);
-            let Some(area) = editor.area.get() else {
-                return;
-            };
-            // The element's own style object, not the view builder's `style`.
-            let element: &web_sys::HtmlElement = &area;
-            let css = web_sys::HtmlElement::style(element);
-            for name in semantics::OVERLAY_PROPERTIES {
-                let _ = css.remove_property(name);
-            }
-            for (name, value) in style.split(';').filter_map(|part| part.split_once(':')) {
-                let _ = css.set_property(name, value);
-            }
+            let _scroll = view.get().scroll;
+            let _mounted = editor.area.get();
+            editor.place(editor.surface.get().as_ref());
         });
         view! {
             <textarea

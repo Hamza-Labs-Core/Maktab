@@ -59,7 +59,9 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await overlay(page).getAttribute("dir"), "ltr");
     assert.equal(await overlay(page).getAttribute("lang"), null);
     const second = (await overlay(page).boundingBox())!;
-    assert.ok(second.y > first.y, "the second paragraph is below the first");
+    assert.ok(second.y > first.y, "the second paragraph is below the first: " + JSON.stringify({
+      first, second, canvas, scroll: await page.locator("#enginePanel").getAttribute("data-engine-scroll"),
+    }));
     // Up from its start goes back, to the end of the one above.
     await select(page, 0);
     await page.keyboard.press("ArrowUp");

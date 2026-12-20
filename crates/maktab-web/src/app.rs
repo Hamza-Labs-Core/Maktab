@@ -756,11 +756,14 @@ pub fn AppShell() -> impl IntoView {
             // A quick note is plain text. A new document comes from the app itself.
             launch_named(WebEngine::Nosos, "Untitled.txt");
         }
-        if engine_view.get_untracked().rich {
-            rich.focus();
-        } else if let Some(area) = editor_ref.get_untracked() {
-            let _ = area.focus();
-        }
+        // After the editor is on screen: a surface that is not shown takes no focus.
+        request_animation_frame(move || {
+            if engine_view.get_untracked().rich {
+                rich.focus();
+            } else if let Some(area) = editor_ref.get_untracked() {
+                let _ = area.focus();
+            }
+        });
     };
     let toggle_locale_action = move |next| {
         supervisor.write_value().set_locale(next);

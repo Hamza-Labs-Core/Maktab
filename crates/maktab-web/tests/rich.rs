@@ -557,7 +557,7 @@ fn the_overlay_is_the_only_textbox_and_sits_on_its_paragraph() {
     // Scrolled by 100: the paragraph at 116 is 16 below the top, plus the border.
     assert_eq!(
         semantics::overlay_style(Some(&surface), 100),
-        "left:97px;top:17px;width:624px;min-height:19px;font-size:14px;line-height:19px"
+        "left:97px;top:17px;width:624px;height:19px;font-size:14px;line-height:19px"
     );
     // Without a paragraph the overlay takes no room and stays focusable.
     assert!(semantics::overlay_style(None, 0).contains("opacity:0"));
