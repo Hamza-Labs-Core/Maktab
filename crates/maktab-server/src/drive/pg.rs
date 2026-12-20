@@ -1240,6 +1240,20 @@ impl DriveTxBackend for PgDriveTx<'_> {
                 candidates.insert(BlobId::from_bytes(parse_bytes32(&b)?));
             }
         }
+        // The watermarked tiles rendered for the items. Their rows go with the items below
+        // (ON DELETE CASCADE), and nothing else names the tile blobs.
+        let tile_rows = self
+            .tx
+            .query(
+                "SELECT tile FROM drive_tile_derivatives \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = ANY($3)",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &uuids],
+            )
+            .map_err(map_pg_err)?;
+        for row in &tile_rows {
+            let b: Vec<u8> = row.get(0);
+            candidates.insert(BlobId::from_bytes(parse_bytes32(&b)?));
+        }
 
         // 4. Delete closure rows for purged items.
         self.tx
