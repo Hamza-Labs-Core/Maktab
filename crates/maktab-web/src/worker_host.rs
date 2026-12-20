@@ -226,6 +226,8 @@ struct Inner {
     partial: bool,
     /// Vertical scroll of the view, in document pixels.
     scroll: i32,
+    /// Diagram view: zoom, then the page point at the canvas's top left corner.
+    scene_view: Option<(f32, f32, f32)>,
     /// The engine edits the document in place.
     rich: bool,
     blocks: u32,
@@ -350,6 +352,7 @@ impl EngineHost {
             substituted: false,
             partial: false,
             scroll: 0,
+            scene_view: None,
             rich: false,
             blocks: 0,
             on_event: None,
@@ -549,6 +552,7 @@ impl EngineHost {
             inner.substituted = false;
             inner.partial = false;
             inner.scroll = 0;
+            inner.scene_view = None;
             inner.rich = false;
             inner.blocks = 0;
             inner.pdf_tile_cache.clear();
@@ -844,6 +848,7 @@ impl EngineHost {
             inner.rich = false;
             inner.blocks = 0;
             inner.scroll = 0;
+            inner.scene_view = None;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
             inner.active_slide = None;
@@ -1006,6 +1011,29 @@ impl EngineHost {
         self.0.borrow().scroll
     }
 
+    /// Show diagram page `page` at `zoom`, with page point `(x, y)` at the canvas's top
+    /// left corner.
+    pub fn set_scene_view(&self, page: u32, zoom: f32, x: f32, y: f32) {
+        let view = Some((zoom, x, y));
+        let changed = std::mem::replace(&mut self.0.borrow_mut().scene_view, view) != view;
+        let actions = self.with_supervisor(|supervisor| supervisor.set_scene_page(page));
+        let paged = !actions.is_empty();
+        self.run(actions, None);
+        if changed || paged {
+            self.measure();
+        }
+    }
+
+    /// Every scene edit of this session, for keeping unsaved work.
+    pub fn scene_ops(&self) -> Vec<SceneOp> {
+        self.0
+            .borrow()
+            .supervisor
+            .as_ref()
+            .map(WorkerSupervisor::scene_ops)
+            .unwrap_or_default()
+    }
+
     /// Scroll the view to this document line, in document pixels.
     pub fn scroll_to(&self, top: i32) {
         {
@@ -1074,13 +1102,21 @@ impl EngineHost {
         if canvas.height() != h {
             canvas.set_height(h);
         }
-        let scroll = f64::from(self.0.borrow().scroll);
+        let (scroll, scene) = {
+            let inner = self.0.borrow();
+            (f64::from(inner.scroll), inner.scene_view)
+        };
+        // A diagram is drawn at its zoom, from the page point at the top left corner.
+        let (zoom, x, y) = scene.map_or((1.0, 0.0, scroll), |(zoom, x, y)| {
+            let zoom = f64::from(zoom);
+            (zoom, f64::from(x) * zoom, f64::from(y) * zoom)
+        });
         let viewport = Viewport {
-            x: 0,
-            y: (scroll * ratio).round() as i32,
+            x: (x * ratio).round() as i32,
+            y: (y * ratio).round() as i32,
             w,
             h,
-            scale: (ratio * f64::from(Viewport::UNIT_SCALE)) as u32,
+            scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)) as u32,
             font_epoch: 0,
         };
         let actions = self.with_supervisor(|supervisor| supervisor.set_viewport(viewport));

@@ -6,10 +6,10 @@ pub mod presenter;
 pub mod slides;
 
 use crate::overlay::is_rtl_text;
-use crate::scene::{DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft};
+use crate::scene::{DragInput, Gesture, ResizeHandle, SentEdits, SnapGuide, TextDraft};
 use maktab_protocol::web::scene::{
-    DeckSummary, PresentState, SceneOp, ScenePoint, SceneRect, SceneTarget, SlideDetail,
-    SlideShapeSummary, SlideSummary,
+    DeckSummary, PresentState, SceneAngle, SceneOp, ScenePoint, SceneRect, SceneTarget,
+    SlideDetail, SlideShapeSummary, SlideSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use presenter::PresenterController;
@@ -36,6 +36,10 @@ pub struct Shara2e7EditorState {
     pub simplified_copy_acknowledged: bool,
     pub worker_restarted_notice: bool,
     pub presenter: PresenterController,
+    /// Edits on their way, already shown.
+    sent: SentEdits,
+    /// Revision last saved as a presentation.
+    pub saved_rev: u32,
 }
 
 impl Default for Shara2e7EditorState {
@@ -56,6 +60,8 @@ impl Default for Shara2e7EditorState {
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
             presenter: PresenterController::default(),
+            sent: SentEdits::default(),
+            saved_rev: 0,
         }
     }
 }
@@ -118,6 +124,36 @@ impl Shara2e7EditorState {
         self.summary.as_ref().map_or(0, |s| s.rev)
     }
 
+    /// Revision the deck will have once every edit on its way has arrived.
+    pub fn expected_rev(&self) -> u32 {
+        self.rev() + self.sent.len()
+    }
+
+    /// An edit left for the deck. A move, resize or turn shows at once.
+    pub fn sent(&mut self, op: SceneOp) {
+        self.sent.push(op);
+        if let Some(detail) = self.active_detail.as_mut() {
+            show_sent(detail, &self.sent.newest());
+        }
+    }
+
+    /// The deck refused an edit, and dropped the ones sent after it.
+    pub fn refused(&mut self) {
+        self.sent.clear();
+        self.text_edits_refused();
+    }
+
+    /// Edits or typing not yet saved as a presentation.
+    pub fn has_unsaved_work(&self) -> bool {
+        let edited = self
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.editing && s.dirty && s.rev != self.saved_rev);
+        let typed = self.can_edit_slide_text()
+            && (self.shape_text.is_unsaved() || self.notes.is_unsaved());
+        edited || !self.sent.is_empty() || typed
+    }
+
     /// Take every text typed but not yet in the document, as edits to send. Leaving a
     /// slide or a shape saves its text, as PowerPoint does.
     pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
@@ -125,7 +161,7 @@ impl Shara2e7EditorState {
         let Some(slide) = self.active_slide.filter(|_| self.can_edit_slide_text()) else {
             return ops;
         };
-        let rev = self.rev();
+        let rev = self.expected_rev();
         if let Some(shape) = self.selected_shape.filter(|_| self.can_edit_shape_text()) {
             if let Some(text) = self.shape_text.commit(rev + 1) {
                 ops.push(SceneOp::Label {
@@ -159,6 +195,9 @@ impl Shara2e7EditorState {
     }
 
     pub fn on_summary(&mut self, summary: DeckSummary) {
+        if let Some(old) = self.summary.as_ref() {
+            self.sent.confirmed(old.rev, summary.rev);
+        }
         let active_still_exists = self
             .active_slide
             .is_some_and(|id| summary.slides.iter().any(|s| s.id == id));
@@ -173,10 +212,6 @@ impl Shara2e7EditorState {
             self.shape_text.load("");
         }
         if let Some(sent) = self.text_sent_rev {
-            // Our own text edit moved the revision, not the shapes being dragged.
-            if let Some(gesture) = self.gesture.as_mut() {
-                gesture.base_rev = summary.rev;
-            }
             if summary.rev >= sent {
                 self.text_sent_rev = None;
             }
@@ -188,7 +223,8 @@ impl Shara2e7EditorState {
 
     /// Apply full untruncated per-slide detail received from the worker.
     /// Ignores stale out-of-order replies for slides that are no longer active/presented.
-    pub fn on_slide_detail(&mut self, detail: SlideDetail) {
+    pub fn on_slide_detail(&mut self, mut detail: SlideDetail) {
+        show_sent(&mut detail, &self.sent);
         let expected_id = if self.presenter.is_presenting() {
             self.presenter.current_slide_id().or(self.active_slide)
         } else {
@@ -330,7 +366,7 @@ impl Shara2e7EditorState {
         if !self.is_editing_mode() {
             return Err(WebErrorCode::Permission);
         }
-        let rev = self.rev();
+        let rev = self.expected_rev();
         self.select_shape(Some(shape_id));
         let target = SceneTarget::Shape {
             slide: slide_id,
@@ -365,7 +401,7 @@ impl Shara2e7EditorState {
             .and_then(|d| d.shapes.iter().find(|sh| sh.id == shape_id))
             .map(|sh| (sh.bounds, sh.angle.degrees()))
             .ok_or(WebErrorCode::Conflict)?;
-        let rev = self.rev();
+        let rev = self.expected_rev();
         self.select_shape(Some(shape_id));
         self.gesture = Some(Gesture::begin_resize(
             SceneTarget::Shape {
@@ -400,7 +436,7 @@ impl Shara2e7EditorState {
             sh.bounds.y() + sh.bounds.h() * 0.5,
         )?;
         let initial_deg = sh.angle.degrees();
-        let rev = self.rev();
+        let rev = self.expected_rev();
         self.select_shape(Some(shape_id));
         self.gesture = Some(Gesture::begin_rotate(
             SceneTarget::Shape {
@@ -447,13 +483,15 @@ impl Shara2e7EditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
-        let rev = self.rev();
+        let rev = self.expected_rev();
         gesture.finish(rev)
     }
 
     /// Handle worker crash/restart: drop transient ghosts, preserve pending drafts,
     /// and if presenting, blank audience + pause timer + require explicit Resume.
     pub fn on_worker_restarted(&mut self, now_ms: u64) -> bool {
+        // Edits on their way are kept aside as drafts, not applied.
+        self.sent.clear();
         self.gesture = None;
         self.active_guides.clear();
         self.worker_restarted_notice = true;
@@ -465,6 +503,24 @@ impl Shara2e7EditorState {
             true
         } else {
             false
+        }
+    }
+}
+
+/// Show the moves, resizes and turns still on their way on the slide.
+fn show_sent(detail: &mut SlideDetail, sent: &SentEdits) {
+    if sent.is_empty() {
+        return;
+    }
+    for shape in &mut detail.shapes {
+        let target = SceneTarget::Shape {
+            slide: detail.id,
+            shape: shape.id,
+        };
+        let (bounds, deg) = sent.shown(target, shape.bounds, shape.angle.degrees());
+        shape.bounds = bounds;
+        if let Ok(angle) = SceneAngle::new(deg) {
+            shape.angle = angle;
         }
     }
 }

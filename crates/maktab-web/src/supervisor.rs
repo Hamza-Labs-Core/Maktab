@@ -29,7 +29,7 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
 use maktab_protocol::web::scene::{
-    DeckSummary, DiagramSummary, ScenePoint, SceneReply, SceneRequest, SceneTarget, SlideDetail,
+    DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget, SlideDetail,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
@@ -356,6 +356,8 @@ pub struct WorkerSupervisor {
     visible: bool,
     view: u32,
     viewport: Option<Viewport>,
+    /// Diagram page the canvas shows.
+    scene_page: u32,
     font_epoch: u32,
     pending: BTreeMap<u32, Pending>,
     in_flight: Option<InFlight>,
@@ -409,6 +411,7 @@ impl WorkerSupervisor {
             visible: true,
             view: 0,
             viewport: None,
+            scene_page: 0,
             font_epoch: 0,
             pending: BTreeMap::new(),
             in_flight: None,
@@ -1107,6 +1110,34 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Show diagram page `page` on the canvas.
+    pub fn set_scene_page(&mut self, page: u32) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.scene_page != page {
+            self.scene_page = page;
+            self.view = self.view.wrapping_add(1);
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
+    /// Every scene edit of this session in order: acknowledged, on their way, queued
+    /// and kept as drafts after a lost worker.
+    pub fn scene_ops(&self) -> Vec<SceneOp> {
+        self.journal
+            .entries()
+            .iter()
+            .map(|entry| &entry.op)
+            .chain(self.in_flight.as_ref().map(|edit| &edit.op))
+            .chain(&self.queued)
+            .chain(&self.drafts)
+            .filter_map(|op| match &op.command {
+                Command::SceneOp(op) => Some(op.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Page visibility changed. A hidden tab paints nothing and trips no watchdog.
     pub fn set_visible(&mut self, visible: bool) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -1149,9 +1180,23 @@ impl WorkerSupervisor {
         let Some(tile) = self.tiles.pop_front() else {
             return;
         };
+        // A diagram draws the page the user is on.
+        let body = if self.engine == WebEngine::Rosoom {
+            Request::Scene(SceneRequest::RenderPage {
+                page: self.scene_page,
+                x: tile.x,
+                y: tile.y,
+                w: tile.w,
+                h: tile.h,
+                scale: tile.scale,
+                font_epoch: tile.font_epoch,
+            })
+        } else {
+            Request::Paint(tile)
+        };
         let sent = self.send(
             out,
-            Request::Paint(tile),
+            body,
             None,
             Some((Pending::Paint(tile), EDIT_WATCHDOG_MS)),
         );

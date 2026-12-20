@@ -4,10 +4,12 @@ pub mod outline;
 pub mod tools;
 
 use crate::overlay::is_rtl_text;
-use crate::scene::{DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft};
+use crate::scene::{
+    DragInput, Gesture, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft,
+};
 use maktab_protocol::web::scene::{
-    DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneOp, ScenePoint,
-    SceneRect, SceneTarget,
+    DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
+    ScenePoint, SceneRect, SceneTarget,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 
@@ -29,6 +31,12 @@ pub struct RosoomEditorState {
     pub inspect_failed: Option<WebErrorCode>,
     pub simplified_copy_acknowledged: bool,
     pub worker_restarted_notice: bool,
+    /// Edits on their way, already shown.
+    sent: SentEdits,
+    /// Revision last saved in the diagram's own format.
+    pub saved_rev: u32,
+    /// The page is to be fitted to the canvas once its size is known.
+    pub fit_pending: bool,
 }
 
 impl Default for RosoomEditorState {
@@ -47,6 +55,9 @@ impl Default for RosoomEditorState {
             inspect_failed: None,
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
+            sent: SentEdits::default(),
+            saved_rev: 0,
+            fit_pending: true,
         }
     }
 }
@@ -78,9 +89,53 @@ impl RosoomEditorState {
             .find(|n| n.id == node)
     }
 
-    pub fn on_summary(&mut self, summary: DiagramSummary) {
+    /// Revision the document will have once every edit on its way has arrived.
+    pub fn expected_rev(&self) -> u32 {
+        self.summary.as_ref().map_or(0, |s| s.rev) + self.sent.len()
+    }
+
+    /// An edit left for the document. A move, resize or turn shows at once.
+    pub fn sent(&mut self, op: SceneOp) {
+        self.sent.push(op);
+        if let Some(summary) = self.summary.as_mut() {
+            show_sent(summary, &self.sent.newest());
+        }
+    }
+
+    /// The document refused an edit, and dropped the ones sent after it.
+    pub fn refused(&mut self) {
+        self.sent.clear();
+        self.text_edits_refused();
+    }
+
+    /// Edits or typing not yet saved in the diagram's own format.
+    pub fn has_unsaved_work(&self) -> bool {
+        let edited = self
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.editable && s.dirty && s.rev != self.saved_rev);
+        edited || !self.sent.is_empty() || (self.can_edit() && self.label.is_unsaved())
+    }
+
+    /// Show page `index`: nothing stays selected, and the page is fitted to the canvas.
+    pub fn show_page(&mut self, index: u32) {
+        if self.active_page == index {
+            return;
+        }
+        self.select(None);
+        self.connect_from = None;
+        self.active_page = index;
+        self.fit_pending = true;
+    }
+
+    pub fn on_summary(&mut self, mut summary: DiagramSummary) {
+        if let Some(old) = self.summary.as_ref() {
+            self.sent.confirmed(old.rev, summary.rev);
+        }
+        show_sent(&mut summary, &self.sent);
         if summary.pages.iter().all(|p| p.index != self.active_page) {
             self.active_page = summary.pages.first().map_or(0, |p| p.index);
+            self.fit_pending = true;
         }
         // Keep stable selection if its ID still exists; orphan deleted targets without retargeting.
         if let Some(target) = self.selected {
@@ -118,10 +173,6 @@ impl RosoomEditorState {
             }
         }
         if let Some(sent) = self.text_sent_rev {
-            // Our own label edit moved the revision, not the node being dragged.
-            if let Some(gesture) = self.gesture.as_mut() {
-                gesture.base_rev = summary.rev;
-            }
             if summary.rev >= sent {
                 self.text_sent_rev = None;
             }
@@ -148,7 +199,7 @@ impl RosoomEditorState {
     /// Take a label typed but not yet in the document, as an edit to send. Leaving a
     /// node or connector saves its label.
     pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev) + 1;
+        let rev = self.expected_rev() + 1;
         let Some(target) = self.selected.filter(|_| self.can_edit()) else {
             return Vec::new();
         };
@@ -203,7 +254,7 @@ impl RosoomEditorState {
         if !self.can_edit() {
             return Err(WebErrorCode::Permission);
         }
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.expected_rev();
         self.select(Some(target));
         if self.selected_node().is_some_and(|n| n.locked) {
             // A locked node can be selected, not moved.
@@ -250,7 +301,7 @@ impl RosoomEditorState {
             .filter(|n| !n.locked)
             .map(|n| (n.bounds, n.angle.degrees()))
             .ok_or(WebErrorCode::Conflict)?;
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.expected_rev();
         self.select(Some(target));
         self.gesture = Some(Gesture::begin_resize(
             target, shape, handle, start_page, rev, pointer_id,
@@ -282,7 +333,7 @@ impl RosoomEditorState {
             n.bounds.y() + n.bounds.h() * 0.5,
         )?;
         let initial_deg = n.angle.degrees();
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.expected_rev();
         self.select(Some(target));
         self.gesture = Some(Gesture::begin_rotate(
             target,
@@ -304,7 +355,7 @@ impl RosoomEditorState {
         if !self.can_edit() {
             return Err(WebErrorCode::Permission);
         }
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.expected_rev();
         self.gesture = Some(Gesture::begin_connect(from, start_page, rev, pointer_id));
         Ok(())
     }
@@ -344,7 +395,7 @@ impl RosoomEditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
-        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        let rev = self.expected_rev();
         if matches!(gesture.kind, crate::scene::GestureKind::Connect { .. }) {
             let latest = gesture.latest;
             if let Some(page) = self.active_page_summary() {
@@ -370,10 +421,32 @@ impl RosoomEditorState {
 
     /// Drop transient drag ghosts on worker restart while keeping pending text draft and stable selection.
     pub fn on_worker_restarted(&mut self) {
+        // Edits on their way are kept aside as drafts, not applied.
+        self.sent.clear();
         self.gesture = None;
         self.active_guides.clear();
         self.connect_from = None;
         self.worker_restarted_notice = true;
+    }
+}
+
+/// Show the moves, resizes and turns still on their way.
+fn show_sent(summary: &mut DiagramSummary, sent: &SentEdits) {
+    if sent.is_empty() {
+        return;
+    }
+    for page in &mut summary.pages {
+        for node in &mut page.nodes {
+            let target = SceneTarget::Node {
+                page: page.index,
+                node: node.id,
+            };
+            let (bounds, deg) = sent.shown(target, node.bounds, node.angle.degrees());
+            node.bounds = bounds;
+            if let Ok(angle) = SceneAngle::new(deg) {
+                node.angle = angle;
+            }
+        }
     }
 }
 
