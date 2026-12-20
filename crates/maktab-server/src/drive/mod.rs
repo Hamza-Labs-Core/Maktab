@@ -14,6 +14,7 @@
 
 pub mod acl;
 pub mod blobs;
+pub mod gateway;
 pub mod http;
 pub mod invites;
 pub mod links;

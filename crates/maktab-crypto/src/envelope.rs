@@ -263,8 +263,12 @@ struct Parsed<'a> {
     records: Vec<(&'a [u8], &'a [u8])>,
 }
 
-fn parse<'a>(context: &StandardContext, sealed: &'a [u8]) -> Result<Parsed<'a>, EnvelopeError> {
-    let mut decoder = Decoder::new(sealed);
+/// Read and check the header `H` against the expected context. Returns the dimensions
+/// and the canonical `A` they were checked against.
+fn parse_header(
+    context: &StandardContext,
+    decoder: &mut Decoder<'_>,
+) -> Result<(EnvelopeLayout, Vec<u8>), EnvelopeError> {
     decoder.expect_array(7)?;
     if decoder.text(ENVELOPE_MAGIC.len())? != ENVELOPE_MAGIC {
         return Err(EnvelopeError::Header);
@@ -292,6 +296,22 @@ fn parse<'a>(context: &StandardContext, sealed: &'a [u8]) -> Result<Parsed<'a>, 
     if total_len == 0 && chunks != 1 {
         return Err(EnvelopeError::Bounds);
     }
+    Ok((
+        EnvelopeLayout {
+            salt,
+            chunks,
+            total_len,
+        },
+        expected_scope,
+    ))
+}
+
+fn parse<'a>(context: &StandardContext, sealed: &'a [u8]) -> Result<Parsed<'a>, EnvelopeError> {
+    let mut decoder = Decoder::new(sealed);
+    let (layout, expected_scope) = parse_header(context, &mut decoder)?;
+    let EnvelopeLayout {
+        chunks, total_len, ..
+    } = layout;
     let mut records = Vec::new();
     let mut seen: u64 = 0;
     for expected in 0..chunks {
@@ -322,11 +342,7 @@ fn parse<'a>(context: &StandardContext, sealed: &'a [u8]) -> Result<Parsed<'a>, 
         return Err(EnvelopeError::Bounds);
     }
     Ok(Parsed {
-        layout: EnvelopeLayout {
-            salt,
-            chunks,
-            total_len,
-        },
+        layout,
         scope: expected_scope,
         records,
     })
@@ -375,6 +391,104 @@ pub fn open(
         plaintext.extend_from_slice(&chunk);
     }
     Ok(plaintext)
+}
+
+/// Validate a header `H` alone, with nothing after it, against the expected context.
+pub(crate) fn inspect_header(
+    context: &StandardContext,
+    header: &[u8],
+) -> Result<EnvelopeLayout, EnvelopeError> {
+    let mut decoder = Decoder::new(header);
+    let (layout, _) = parse_header(context, &mut decoder)?;
+    if !decoder.is_empty() {
+        return Err(EnvelopeError::Trailing);
+    }
+    Ok(layout)
+}
+
+/// One write, a record at a time, for the streaming sealer and opener of [`crate::blob`].
+/// The key, header, nonces and associated data are those of [`seal_chunked`] and [`open`],
+/// so a stream and a one-shot call produce and accept the same bytes.
+pub(crate) struct RecordCipher {
+    cipher: Aes256Gcm,
+    header: Vec<u8>,
+}
+
+impl RecordCipher {
+    /// `salt` must be fresh and already reserved when sealing.
+    pub(crate) fn new(
+        context: &StandardContext,
+        dek: &[u8; 32],
+        salt: &[u8; SALT_BYTES],
+        count: u64,
+        total_len: u64,
+    ) -> Result<Self, EnvelopeError> {
+        if count == 0
+            || count > MAX_CHUNKS
+            || total_len > count * MAX_CHUNK_BYTES as u64
+            || (total_len == 0 && count != 1)
+        {
+            return Err(EnvelopeError::Bounds);
+        }
+        let scope = scope_context(&context.scope);
+        Ok(Self {
+            cipher: write_cipher(context, dek, salt, &scope)?,
+            header: header(context, salt, &scope, count, total_len),
+        })
+    }
+
+    /// The canonical header `H` that starts the wire form.
+    pub(crate) fn header(&self) -> &[u8] {
+        &self.header
+    }
+
+    /// `CBOR([index, ciphertext, tag])` for one chunk.
+    pub(crate) fn seal_record(&self, index: u64, chunk: &[u8]) -> Result<Vec<u8>, EnvelopeError> {
+        if chunk.len() > MAX_CHUNK_BYTES {
+            return Err(EnvelopeError::Limit);
+        }
+        let aad = chunk_aad(&self.header, index);
+        let sealed = self
+            .cipher
+            .encrypt(
+                &nonce(index).into(),
+                Payload {
+                    msg: chunk,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| EnvelopeError::Key)?;
+        let (ciphertext, tag) = sealed.split_at(sealed.len() - TAG_BYTES);
+        let mut record = Encoder::new();
+        record.array(3).uint(index).bytes(ciphertext).bytes(tag);
+        Ok(record.finish())
+    }
+
+    /// Authenticate and decrypt one chunk.
+    pub(crate) fn open_record(
+        &self,
+        index: u64,
+        ciphertext: &[u8],
+        tag: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
+        if tag.len() != TAG_BYTES || ciphertext.len() > MAX_CHUNK_BYTES {
+            return Err(EnvelopeError::Tag);
+        }
+        let aad = chunk_aad(&self.header, index);
+        let mut joined = Vec::with_capacity(ciphertext.len() + TAG_BYTES);
+        joined.extend_from_slice(ciphertext);
+        joined.extend_from_slice(tag);
+        self.cipher
+            .decrypt(
+                &nonce(index).into(),
+                Payload {
+                    msg: &joined,
+                    aad: &aad,
+                },
+            )
+            .map(Zeroizing::new)
+            .map_err(|_| EnvelopeError::Tag)
+    }
 }
 
 /// AES-256-GCM key wrap used only by the local in-memory KMS: `nonce || ciphertext || tag`
@@ -907,8 +1021,8 @@ mod tests {
     #[test]
     fn the_drive_blob_api_produces_and_opens_the_same_envelopes() {
         use crate::blob::{
-            inspect_standard_envelope_header, open_standard_envelope, seal_standard_envelope,
-            BlobEnvelopeContext,
+            inspect_standard_envelope_header, mks1_exact_wire_len, open_standard_envelope,
+            seal_standard_envelope, BlobEnvelopeContext, Mks1StreamOpener, Mks1StreamSealer,
         };
         use crate::SecretBytes;
         use maktab_protocol::drive::{BlobPurpose, DekId, ObjectId as DriveObjectId};
@@ -942,6 +1056,51 @@ mod tests {
                 .expose(),
             GOLDEN_PLAINTEXT
         );
+        // The streaming sealer and opener of the gateway are the same codec again: the
+        // golden vectors come out of the stream, and the stream opens them.
+        for (plaintext, golden) in [
+            (GOLDEN_PLAINTEXT, GOLDEN_TWO_CHUNKS),
+            (b"".as_slice(), GOLDEN_EMPTY),
+        ] {
+            let mut sealer =
+                Mks1StreamSealer::new(&key, salt(), &blob_context, plaintext.len() as u64, 16)
+                    .unwrap();
+            let mut streamed = sealer.take_header_bytes().unwrap();
+            if plaintext.is_empty() {
+                streamed.extend_from_slice(&sealer.seal_next_chunk(b"").unwrap());
+            }
+            for chunk in plaintext.chunks(16) {
+                streamed.extend_from_slice(&sealer.seal_next_chunk(chunk).unwrap());
+            }
+            sealer.finish().unwrap();
+            assert_eq!(streamed, unhex(golden));
+            assert_eq!(
+                mks1_exact_wire_len(&blob_context, plaintext.len() as u64, 16).unwrap(),
+                streamed.len() as u64
+            );
+
+            let mut opener = Mks1StreamOpener::new(&key, blob_context, Some(salt())).unwrap();
+            let mut opened = Vec::new();
+            for piece in unhex(golden).chunks(5) {
+                opener
+                    .push::<()>(piece, |chunk| {
+                        opened.extend_from_slice(chunk);
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
+            assert_eq!(opener.finish().unwrap().total_len, plaintext.len() as u64);
+            assert_eq!(opened, plaintext);
+        }
+        // A stream for another object refuses the header before any key is used.
+        let mut other = blob_context;
+        other.object_version = 4;
+        let mut wrong = Mks1StreamOpener::new(&key, other, Some(salt())).unwrap();
+        assert!(wrong
+            .push::<()>(&unhex(GOLDEN_TWO_CHUNKS), |_| Ok(()))
+            .is_err());
+
         let summary =
             inspect_standard_envelope_header(&blob_context, Some(salt()), &sealed).unwrap();
         assert_eq!((summary.chunk_count, summary.total_len), (4, 24));

@@ -270,20 +270,20 @@ describe("maktab edge-gateway anonymous static host", () => {
     assert.ok(!(await missingWasm.text()).includes("<html"));
   });
 
-  it("wrangler.jsonc binds only ASSETS with run_worker_first and zero R2/KV/D1/auth bindings", () => {
-    const raw = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
-    const cfg = JSON.parse(raw);
-    assert.equal(cfg.workers_dev, false);
-    assert.equal(cfg.preview_urls, false);
-    assert.equal(cfg.observability?.enabled, false);
-    assert.equal(cfg.assets?.binding, "ASSETS");
-    assert.equal(cfg.assets?.run_worker_first, true);
-    assert.equal(cfg.assets?.not_found_handling, "none");
-    assert.equal(cfg.assets?.html_handling, "none");
-    assert.equal(cfg.r2_buckets, undefined);
-    assert.equal(cfg.kv_namespaces, undefined);
-    assert.equal(cfg.d1_databases, undefined);
-    assert.equal(cfg.vars, undefined);
+  it("wrangler.shell.toml binds only ASSETS with run_worker_first and zero R2/KV/D1/auth bindings", () => {
+    const raw = readFileSync(new URL("../wrangler.shell.toml", import.meta.url), "utf8");
+    const active = raw
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith("#"))
+      .join("\n");
+    assert.match(active, /^workers_dev = false$/m);
+    assert.match(active, /^preview_urls = false$/m);
+    assert.match(active, /\[observability\]\r?\nenabled = false/m);
+    assert.match(active, /^binding = "ASSETS"$/m);
+    assert.match(active, /^run_worker_first = true$/m);
+    assert.match(active, /^not_found_handling = "none"$/m);
+    assert.match(active, /^html_handling = "none"$/m);
+    assert.doesNotMatch(active, /r2_buckets|kv_namespaces|d1_databases|\[vars\]/);
   });
 });
 

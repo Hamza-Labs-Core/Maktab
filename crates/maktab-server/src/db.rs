@@ -17,14 +17,39 @@
 /// The identity and native service role (`0401_identity.sql`, `0402_devices.sql`).
 pub const APP_SERVICE_ROLE: &str = "maktab_app";
 
+/// The Drive and R2 blob gateway service role (`0601_drive.sql`, `0301_drive_blob_grants.sql`).
+pub const DRIVE_APP_SERVICE_ROLE: &str = "maktab_drive_app";
+
+/// The Drive background purge/GC service role (`0601_drive.sql`, `0301_drive_blob_grants.sql`).
+pub const DRIVE_PURGE_SERVICE_ROLE: &str = "maktab_drive_purge";
+
+/// The Drive admin service role (`0601_drive.sql`, `0301_drive_blob_grants.sql`).
+pub const DRIVE_ADMIN_SERVICE_ROLE: &str = "maktab_drive_admin";
+
 /// First statement of every application transaction: become `maktab_app` until the
 /// transaction ends.
 pub const SET_APP_ROLE_SQL: &str = "SET LOCAL ROLE maktab_app";
+
+/// First statement of every Drive / R2 blob gateway transaction: become `maktab_drive_app`
+/// until the transaction ends.
+pub const SET_DRIVE_APP_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_app";
+
+/// First statement of every Drive purge/GC transaction: become `maktab_drive_purge` until the
+/// transaction ends.
+pub const SET_DRIVE_PURGE_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_purge";
+
+/// First statement of every Drive admin transaction: become `maktab_drive_admin` until the
+/// transaction ends.
+pub const SET_DRIVE_ADMIN_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_admin";
 
 /// Second statement, after the role switch, so neither the login's nor the role's
 /// settings can reorder name resolution. Transaction-local.
 pub const PIN_SEARCH_PATH_SQL: &str =
     "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true)";
+
+/// Drive transaction-local `search_path` pin including trailing `pg_temp` (matches `0601_drive`).
+pub const PIN_DRIVE_SEARCH_PATH_SQL: &str =
+    "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true)";
 
 /// [`SET_APP_ROLE_SQL`] and [`PIN_SEARCH_PATH_SQL`] as one string. Two statements: send it
 /// only through the simple-query protocol (for example `batch_execute`); with the
@@ -32,25 +57,12 @@ pub const PIN_SEARCH_PATH_SQL: &str =
 pub const BEGIN_APP_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_app; \
      SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
 
-/// The Drive application service role (`0601_drive.sql`, `0602_acl.sql`).
-pub const DRIVE_APP_SERVICE_ROLE: &str = "maktab_drive_app";
-
-/// The Drive purge sweeper service role (`0601_drive.sql`).
-pub const DRIVE_PURGE_SERVICE_ROLE: &str = "maktab_drive_purge";
-
-/// The Drive administration and identity-projection service role (`0601_drive.sql`).
-pub const DRIVE_ADMIN_SERVICE_ROLE: &str = "maktab_drive_admin";
-
 /// The isolated share-secret locator service role (`0602_acl.sql`). Its transactions bind
 /// only [`LOOKUP_GUC`], never a tenant or workspace scope.
 pub const DRIVE_LOCATOR_SERVICE_ROLE: &str = "maktab_drive_locator";
 
 /// First statement of every locator transaction.
 pub const SET_DRIVE_LOCATOR_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_locator";
-
-/// Search path pinned by every Drive transaction, after the role switch. Transaction-local.
-pub const PIN_DRIVE_SEARCH_PATH_SQL: &str =
-    "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true)";
 
 /// Transaction-local tenant scope setting.
 pub const TENANT_GUC: &str = "maktab.tenant_id";
@@ -279,6 +291,8 @@ mod tests {
         ] {
             assert!(role.starts_with("maktab_drive_"), "{role}");
         }
+        assert!(SET_DRIVE_APP_ROLE_SQL.ends_with(DRIVE_APP_SERVICE_ROLE));
+        assert!(PIN_DRIVE_SEARCH_PATH_SQL.contains("pg_catalog, public, pg_temp"));
         assert!(RUNTIME_ROLE_POSTURE_SQL.contains("session_user"));
         for attribute in [
             "rolsuper",

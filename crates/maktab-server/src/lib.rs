@@ -37,6 +37,10 @@ pub const NATIVE_MIGRATION_SQL: &str = include_str!("../migrations/0402_devices.
 /// Regional Drive schema, RLS, closure table and blob store (S06-01).
 pub const DRIVE_MIGRATION_SQL: &str = include_str!("../migrations/0601_drive.sql");
 
+/// Regional EU/US R2 signed blob gateway grants, nonces, staged uploads and audit chain (S03-01).
+pub const DRIVE_BLOB_GRANTS_MIGRATION_SQL: &str =
+    include_str!("../migrations/0301_drive_blob_grants.sql");
+
 /// Regional ACL entries, invitations, share links and the share gateway (S06-02).
 pub const ACL_MIGRATION_SQL: &str = include_str!("../migrations/0602_acl.sql");
 
@@ -64,7 +68,7 @@ pub struct Migration {
 ///
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` -> `0601_drive`
-/// -> `0602_acl` -> `0603_share_hardening` -> `0604_storage` -> `0301_*` gateway migration (#12) ->
+/// -> `0301_drive_blob_grants` -> `0602_acl` -> `0603_share_hardening` -> `0604_storage` ->
 /// `0802_sign_report`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -75,9 +79,14 @@ pub const MIGRATIONS: &[Migration] = &[
         id: "0402_devices",
         sql: NATIVE_MIGRATION_SQL,
     },
+    // Future `0501_*` collab migration (#17) inserts here (between `0402_devices` and `0601_drive`).
     Migration {
         id: "0601_drive",
         sql: DRIVE_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0301_drive_blob_grants",
+        sql: DRIVE_BLOB_GRANTS_MIGRATION_SQL,
     },
     Migration {
         id: "0602_acl",
@@ -91,7 +100,6 @@ pub const MIGRATIONS: &[Migration] = &[
         id: "0604_storage",
         sql: STORAGE_MIGRATION_SQL,
     },
-    // Future `0301_*` gateway migration (#12) inserts here (after `0604_storage`).
     Migration {
         id: "0802_sign_report",
         sql: SIGN_REPORT_MIGRATION_SQL,

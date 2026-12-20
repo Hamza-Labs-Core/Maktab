@@ -241,6 +241,32 @@ $$;
 CREATE TRIGGER workspaces_epoch_monotonic BEFORE UPDATE OF acl_epoch ON workspaces
     FOR EACH ROW EXECUTE FUNCTION workspaces_epoch_guard();
 
+-- The R2 blob gateway (0301) signs each grant over the `generation` of its
+-- drive_access_grants row and refuses a grant whose generation is no longer current.
+-- `acl_epoch` is the one counter that revokes access in a workspace, so every move of it
+-- moves those generations too: a gateway grant issued before the ACL changed stops
+-- working at the gateway's own generation check, and the next grant is issued from the
+-- new state. Runs as maktab_storage_definer because the role that moves the epoch has no
+-- right on the gateway's table.
+CREATE FUNCTION workspaces_epoch_fences_gateway()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    UPDATE public.drive_access_grants
+       SET generation = generation + 1, updated_at = pg_catalog.clock_timestamp()
+     WHERE tenant_id = NEW.tenant_id AND workspace_id = NEW.workspace_id;
+    RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER workspaces_epoch_fences_gateway AFTER UPDATE OF acl_epoch ON workspaces
+    FOR EACH ROW WHEN (NEW.acl_epoch IS DISTINCT FROM OLD.acl_epoch)
+    EXECUTE FUNCTION workspaces_epoch_fences_gateway();
+REVOKE ALL ON FUNCTION workspaces_epoch_fences_gateway() FROM PUBLIC;
+
 -- Items: the mode.
 
 -- Permanent registry: an item ID belongs to one mode forever.
@@ -270,6 +296,8 @@ INSERT INTO item_identities (tenant_id, workspace_id, item_id, encryption_mode)
 SELECT tenant_id, workspace_id, item_id, encryption_mode FROM drive_items;
 
 ALTER TABLE drive_items ALTER COLUMN encryption_mode SET NOT NULL;
+-- 0601 defaulted `vault` to false, so an insert that names no mode is still a Standard item.
+ALTER TABLE drive_items ALTER COLUMN encryption_mode SET DEFAULT 'standard';
 ALTER TABLE drive_items DROP COLUMN vault;
 
 ALTER TABLE drive_items
@@ -978,6 +1006,13 @@ TO maktab_drive_admin;
 ALTER FUNCTION blobs_guard() OWNER TO maktab_storage_definer;
 ALTER FUNCTION storage_create_object(uuid, encryption_mode, uuid, text, text, text, bytea)
     OWNER TO maktab_storage_definer;
+ALTER FUNCTION workspaces_epoch_fences_gateway() OWNER TO maktab_storage_definer;
+GRANT SELECT ON drive_access_grants TO maktab_storage_definer;
+GRANT UPDATE (generation, updated_at) ON drive_access_grants TO maktab_storage_definer;
+-- The trigger names the workspace whose epoch moved; the transaction that moved it may be
+-- bound to no Drive scope at all, so this policy cannot go through drive_scope().
+CREATE POLICY drive_access_grants_epoch_fence ON drive_access_grants
+    TO maktab_storage_definer USING (true) WITH CHECK (true);
 GRANT USAGE ON TYPE encryption_mode, workspace_key_status TO maktab_storage_definer;
 GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid), storage_actor(), storage_require_scope()
     TO maktab_storage_definer;

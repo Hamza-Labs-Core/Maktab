@@ -18,6 +18,7 @@ use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
 use crate::icons;
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
+use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
 use crate::regions::REGIONAL_TARGETS;
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
@@ -151,6 +152,10 @@ pub fn AppShell() -> impl IntoView {
     let (filename, set_filename) = signal(Option::<String>::None);
     let (editor_text, set_editor_text) = signal(String::new());
     let (is_composing, set_is_composing) = signal(false);
+    // Native input reconciliation: one edit per committed composition, none for a
+    // cancelled one. `text_rev` counts replacements of the committed editor text.
+    let reconciler = StoredValue::new_local(Reconciler::new());
+    let text_rev = StoredValue::new_local(0u32);
     let (is_dragover, set_is_dragover) = signal(false);
     let (has_dirty_prompt, set_has_dirty_prompt) = signal(false);
     let (toast_message, set_toast_message) = signal(Option::<String>::None);
@@ -285,6 +290,7 @@ pub fn AppShell() -> impl IntoView {
             };
             if editor_text.with_untracked(|last| last.as_str() != text) {
                 set_editor_text.set(text.to_owned());
+                text_rev.set_value(text_rev.get_value().wrapping_add(1));
             }
         }
         let announcement = sup.last_announcement();
@@ -342,6 +348,10 @@ pub fn AppShell() -> impl IntoView {
             EngineStatus::Recovering => s.engine_recovering,
             EngineStatus::Ready => s.engine_ready,
             EngineStatus::FontsUnavailable => s.engine_fonts_unavailable,
+            // The engine refused the file itself. Retrying cannot change that.
+            EngineStatus::Stopped(WebErrorCode::Unsupported | WebErrorCode::Limit) => {
+                s.engine_unreadable
+            }
             EngineStatus::Stopped(_) => s.engine_stopped,
         }
     };
@@ -663,13 +673,51 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     let engine_checkpoint = move |_: ev::MouseEvent| engine_host.get_value().checkpoint();
-    let on_editor_input = move |ev: ev::Event| {
-        if !is_composing.get_untracked() {
-            commit_text(event_target_value(&ev));
+    // The reconciler decides whether an event commits. The committed value is the
+    // whole surface text, and the engine receives its difference as one edit.
+    let settle = move |outcome: Outcome, value: String| match outcome {
+        Outcome::Ignore => set_is_composing.set(reconciler.read_value().is_composing()),
+        Outcome::Commit { .. } => commit_text(value),
+        Outcome::Conflict { .. } => {
+            // The surface shows what the user typed, so it is still committed, and
+            // the change underneath is announced.
+            commit_text(value);
+            announce_error(strings.get_untracked().ime_conflict);
         }
     };
+    let on_composition_start = move |_: ev::CompositionEvent| {
+        editor_text.with_untracked(|text| {
+            reconciler.write_value().start(text, text_rev.get_value());
+        });
+        set_is_composing.set(true);
+    };
+    let on_editor_input = move |ev: ev::Event| {
+        let value = event_target_value(&ev);
+        let outcome =
+            editor_text.with_untracked(|text| reconciler.write_value().input(&value, text));
+        settle(outcome, value);
+    };
     let on_composition_end = move |ev: ev::CompositionEvent| {
-        commit_text(event_target_value(&ev));
+        let value = event_target_value(&ev);
+        let outcome = editor_text.with_untracked(|text| {
+            reconciler
+                .write_value()
+                .end(&value, text, text_rev.get_value(), is_rtl_text(&value))
+        });
+        settle(outcome, value);
+    };
+    // Focus leaving the surface ends an open composition with what is visible.
+    let on_editor_blur = move |ev: ev::FocusEvent| {
+        if !reconciler.read_value().is_composing() {
+            return;
+        }
+        let value = event_target_value(&ev);
+        let outcome = editor_text.with_untracked(|text| {
+            reconciler
+                .write_value()
+                .blur(&value, text, text_rev.get_value(), is_rtl_text(&value))
+        });
+        settle(outcome, value);
     };
     let on_confirm_replace = move |_: ev::MouseEvent| {
         if is_composing.get_untracked() || busy.get_untracked() {
@@ -1498,9 +1546,10 @@ pub fn AppShell() -> impl IntoView {
                             readonly=move || !editable.get() || has_dirty_prompt.get()
                             placeholder=move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only }
                             prop:value=move || editor_text.get()
-                            on:compositionstart=move |_| set_is_composing.set(true)
+                            on:compositionstart=on_composition_start
                             on:compositionend=on_composition_end
                             on:input=on_editor_input
+                            on:blur=on_editor_blur
                         />
                         // Pixels come from the engine worker. The canvas belongs to the
                         // shell, so a stopped worker never strands it.
@@ -1523,6 +1572,9 @@ pub fn AppShell() -> impl IntoView {
                                 <span class="engine-status" id="engineStatus" role="status">{engine_status_text}</span>
                                 <span class="engine-status" id="engineSubstituted" hidden=move || !engine_view.get().substituted>
                                     {move || strings.get().engine_substituted}
+                                </span>
+                                <span class="engine-status" id="enginePartial" role="status" hidden=move || !engine_view.get().partial>
+                                    {move || strings.get().engine_partial}
                                 </span>
                                 <button
                                     type="button"

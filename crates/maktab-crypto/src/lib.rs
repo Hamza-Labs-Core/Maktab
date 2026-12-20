@@ -23,6 +23,7 @@
 
 pub mod access_jwt;
 pub mod blob;
+pub mod blob_grant;
 pub mod dpop;
 pub mod envelope;
 pub mod jose;

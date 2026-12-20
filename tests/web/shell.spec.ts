@@ -167,7 +167,7 @@ it("runs the lockfile-matched web build, complete transfer gate and browser suit
   const licenses = source("deny.toml").replace(/#.*/g, "");
   assert.match(licenses, /\[licenses\]\s+allow\s*=\s*\[[^\]]*"CC0-1\.0"/);
   assert.match(workflow, /wasm-shell-budget:\s+runs-on: ubuntu-24\.04\s/);
-  assert.match(workflow, /playwright@1\.56\.1\s/);
+  assert.match(workflow, /playwright@1\.66\.1\s/);
   assert.match(workflow, /Cargo\.lock.*wasm-bindgen/);
   assert.match(workflow, /wasm-bindgen-cli --locked --version "=\$VERSION"/);
   const order = ["target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm",

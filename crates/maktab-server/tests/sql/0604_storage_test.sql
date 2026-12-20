@@ -186,14 +186,15 @@ SELECT t_assert((
 -- SECURITY DEFINER functions of this file are owned by a role that is not a superuser,
 -- cannot log in, does not bypass row-level security and owns no table.
 SELECT t_assert((
-    SELECT count(*) = 2 AND bool_and(r.rolname = 'maktab_storage_definer'
+    SELECT count(*) = 3 AND bool_and(r.rolname = 'maktab_storage_definer'
                                      AND NOT r.rolsuper AND NOT r.rolbypassrls
                                      AND NOT r.rolcanlogin)
       FROM pg_proc p
       JOIN pg_roles r ON r.oid = p.proowner
      WHERE p.pronamespace = 'public'::regnamespace
        AND p.prosecdef
-       AND p.proname IN ('blobs_guard', 'storage_create_object')
+       AND p.proname IN ('blobs_guard', 'storage_create_object',
+                         'workspaces_epoch_fences_gateway')
 ), 'definer functions are owned by the definer role');
 SELECT t_assert((
     SELECT count(*) = 0
@@ -599,5 +600,30 @@ SELECT storage_test_expect(
     '23514');
 SELECT storage_test_expect($q$SELECT count(*) FROM workspace_keys$q$, '42501');
 RESET ROLE;
+
+-- 14. The R2 gateway's grants follow acl_epoch: moving the epoch of a workspace moves the
+--     generation of each of its gateway grants, and of no other workspace's, so a grant
+--     signed before the ACL changed fails the gateway's generation check.
+INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
+                                       object_version, blob_id, storage_mac, total_bytes)
+VALUES (tid(1), tid(20), tid(41), 'eu', 'v1', b32(71), b32(72), 10);
+INSERT INTO drive_access_grants (tenant_id, workspace_id, doc_id, subject_id, actor_id, role)
+VALUES (tid(1), tid(20), tid(41), 'owner:a', tid(11), 'owner'),
+       (tid(1), tid(20), tid(41), 'link:b', tid(12), 'viewer');
+SELECT t_assert((SELECT bool_and(generation = 1) FROM drive_access_grants), 'fresh grants');
+UPDATE workspaces SET acl_epoch = acl_epoch WHERE workspace_id = tid(20);
+SELECT t_assert((SELECT bool_and(generation = 1) FROM drive_access_grants),
+    'an unchanged epoch moves nothing');
+UPDATE workspaces SET acl_epoch = acl_epoch + 1 WHERE workspace_id <> tid(20);
+SELECT t_assert((SELECT bool_and(generation = 1) FROM drive_access_grants),
+    'another workspace moves nothing here');
+SET LOCAL ROLE maktab_drive_admin;
+SELECT t_scope(tid(1), tid(20), 'me-ksa', tid(11));
+UPDATE workspaces SET acl_epoch = acl_epoch + 1 WHERE workspace_id = tid(20);
+RESET ROLE;
+SELECT t_assert((SELECT count(*) = 2 AND bool_and(generation = 2) FROM drive_access_grants),
+    'an epoch move fences every gateway grant of the workspace');
+SELECT t_assert(NOT has_table_privilege('maktab_drive_admin', 'drive_access_grants', 'UPDATE'),
+    'the admin role itself cannot write gateway grants');
 
 ROLLBACK;

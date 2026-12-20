@@ -1,0 +1,43 @@
+# Maktab Revocable EU R2 Blob Gateway (`blobs.eu.maktab.hamzalabs.dev`)
+#
+# Hard invariants:
+# - Dedicated EU deployment principal; cannot bind US or ME storage.
+# - Request logging and body capture disabled (`observability.enabled = false`).
+# - Private bucket only: remove all r2.dev/public domains and direct client credentials.
+# - Required regional Wrangler secrets (set out-of-band by owner, NEVER committed):
+#     - GRANT_VERIFY_KEYS_JSON    (EU-only ES256 P-256 public JWKS for grant verification)
+#     - AUTHORIZER_CHANNEL_SECRET (EU-only shared secret for POST /internal/blob/authorize)
+
+name = "maktab-blobs-eu"
+main = "src/blob.ts"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "blobs.eu.maktab.hamzalabs.dev", custom_domain = true }]
+
+[observability]
+enabled = false
+
+# Paid Workers plan CPU & subrequest budget for bounded 2-to-1 R2 multipart finalize:
+# - Max object size: 2 GiB (MAX_STAGED_PARTS = 512 x 4 MiB -> <= 256 x 8 MiB R2 parts).
+# - Worst-case subrequests per finalize: 1 authorize + 1 create + 512 get + 256 uploadPart + 1 complete + 1 commit = 772
+#   (fits under both the legacy 1,000 Paid Worker limit and Cloudflare's current 10,000 default).
+# - 60 s CPU limit covers per-part SHA-256 verification across up to 2 GiB (Paid plan max is 300,000 ms).
+[limits]
+cpu_ms = 60000
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+REGION = "eu"
+BLOB_HOST = "blobs.eu.maktab.hamzalabs.dev"
+WEB_ORIGIN = "https://eu.maktab.hamzalabs.dev"
+AUTH_ORIGIN = "https://eu.maktab.hamzalabs.dev"
+EXPECTED_JURISDICTION = "eu"
+ROLLOUT_MODE = "deny_first"
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "maktab-eu-private"
+jurisdiction = "eu"
