@@ -21,6 +21,7 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aes = "0.8"
 brotli = "8"
+getrandom = "0.2"
 maktab-wasm = { path = "../maktab-wasm", features = ["wathaeq"] }
 miniz_oxide = "0.8"
 sha2 = { version = "0.10", default-features = false }

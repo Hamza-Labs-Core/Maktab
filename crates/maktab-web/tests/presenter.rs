@@ -18,27 +18,13 @@ use maktab_web::shara2e7::presenter::{
     PresenterController,
 };
 use maktab_web::shara2e7::slides::visible_slide_sequence;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECRET_NOTE: &str = "SECRET_SPEAKER_NOTE_DO_NOT_LEAK_948271";
 
-fn runtime_test_nonce(salt: u64) -> [u8; 16] {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0u128, |d| d.as_nanos());
-    let pid = std::process::id();
-    let mut h1 = DefaultHasher::new();
-    (nanos, pid, salt).hash(&mut h1);
-    let a = h1.finish().to_le_bytes();
-    let mut h2 = DefaultHasher::new();
-    (nanos.wrapping_add(1), pid, salt.wrapping_add(1)).hash(&mut h2);
-    let b = h2.finish().to_le_bytes();
-    let mut out = [0u8; 16];
-    out[..8].copy_from_slice(&a);
-    out[8..].copy_from_slice(&b);
-    out
+fn os_random_bytes_16() -> [u8; 16] {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).expect("OS CSPRNG must succeed in tests");
+    bytes
 }
 
 fn deck_with_hidden_slide() -> DeckSummary {
@@ -299,9 +285,14 @@ fn audience_handshake_enforces_origin_source_one_use_nonce_and_port_binding() {
     assert!(!is_audience_fragment("#audience?doc=123"));
     assert!(!is_audience_fragment(""));
 
-    let mut hs = AudienceHandshake::new("https://web.maktab.local", runtime_test_nonce(1));
+    let primary = os_random_bytes_16();
+    let mut other = os_random_bytes_16();
+    while other == primary {
+        other = os_random_bytes_16();
+    }
+    let mut hs = AudienceHandshake::new("https://web.maktab.local", primary);
     let valid_nonce = hs.nonce_hex().to_owned();
-    let wrong_nonce = AudienceHandshake::new("https://web.maktab.local", runtime_test_nonce(2))
+    let wrong_nonce = AudienceHandshake::new("https://web.maktab.local", other)
         .nonce_hex()
         .to_owned();
 
@@ -338,7 +329,7 @@ fn audience_handshake_enforces_origin_source_one_use_nonce_and_port_binding() {
     // Port transfer message nonce verification rejects empty/mismatched nonces.
     assert!(verify_port_nonce(&valid_nonce, &valid_nonce));
     assert!(!verify_port_nonce(&valid_nonce, &wrong_nonce));
-    assert!(!verify_port_nonce(&valid_nonce, ""));
+    assert!(!verify_port_nonce(&valid_nonce, &valid_nonce[..0]));
 }
 
 #[test]
