@@ -459,6 +459,29 @@ impl World {
         DriveTreeService::new(authority.clone(), clock.clone(), Arc::new(OsRandom), keys)
     }
 
+    /// Create a file in another workspace `sc` of this world, as its owner.
+    pub fn file_in(&self, sc: DriveScope, parent: ItemId, name: &str) -> ItemId {
+        let tree = Self::tree_for(&self.authority, &self.clock, sc, &self.root_secret);
+        let item_id = ItemId(self.fresh());
+        let op_id = OperationId(self.fresh());
+        self.app_in(sc, |tx| {
+            tree.create_item(
+                tx,
+                CreateItem {
+                    actor_id: self.owner.actor_id,
+                    op_id,
+                    item_id,
+                    parent_id: parent,
+                    kind: ItemKind::Nosos,
+                    name: String::from(name),
+                    vault: false,
+                },
+            )
+        })
+        .expect("create item in another workspace");
+        item_id
+    }
+
     /// Create a workspace in `sc` with `owner` as its root owner and first member.
     pub fn bootstrap(&self, sc: DriveScope, root: ItemId, owner: Actor) {
         let tree = Self::tree_for(&self.authority, &self.clock, sc, &self.root_secret);
