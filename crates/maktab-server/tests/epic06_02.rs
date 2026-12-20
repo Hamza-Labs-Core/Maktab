@@ -3401,7 +3401,8 @@ fn a_refused_gateway_step_persists_only_when_it_is_settled() {
         .expect("redeem");
     let outcome = outcome.settle(|| tx.commit()).expect("settle");
     assert_eq!(refused(outcome), Some(GateErrorCode::PasscodeRequired));
-    assert_eq!(counted(), 1);
+    // On both counters of the source: its network, and its browser within it.
+    assert_eq!(counted(), 2);
 }
 
 #[test]
