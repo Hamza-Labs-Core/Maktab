@@ -11,6 +11,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use maktab_crypto::{OsRandom, SecureRandom};
 use maktab_server::NATIVE_MIGRATION_SQL;
 use postgres::{Client, NoTls};
 use std::sync::{Arc, Barrier, Mutex, OnceLock};
@@ -18,8 +19,16 @@ use uuid::Uuid;
 
 const IDENTITY_SQL: &str = include_str!("../migrations/0401_identity.sql");
 const LOGIN_ROLE: &str = "maktab_test_native_login";
-const LOGIN_PASS: &str = "maktab_test_native_pw";
 const ISSUER: &str = "https://auth.qa.hamzalabs.dev";
+
+/// Login password generated at runtime for this test process.
+fn login_pass() -> &'static str {
+    static PASS: OnceLock<String> = OnceLock::new();
+    PASS.get_or_init(|| {
+        let bytes = OsRandom.generate(24).expect("random password");
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    })
+}
 
 fn base_database_url() -> Option<String> {
     match std::env::var("DATABASE_URL") {
@@ -45,7 +54,10 @@ fn login_url(base_url: &str, db_name: &str) -> String {
         .expect("postgres:// URL");
     let (_, host_and_db) = rest.split_once('@').expect("URL has credentials");
     let (host_port, _) = host_and_db.rsplit_once('/').expect("URL has /dbname");
-    format!("postgres://{LOGIN_ROLE}:{LOGIN_PASS}@{host_port}/{db_name}")
+    format!(
+        "postgres://{LOGIN_ROLE}:{}@{host_port}/{db_name}",
+        login_pass()
+    )
 }
 
 struct TestDb {
@@ -83,13 +95,14 @@ impl TestDb {
             .batch_execute(&format!(
                 "DO $$ BEGIN \
                      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{LOGIN_ROLE}') THEN \
-                         CREATE ROLE {LOGIN_ROLE} LOGIN PASSWORD '{LOGIN_PASS}' \
-                             NOSUPERUSER NOBYPASSRLS; \
+                         CREATE ROLE {LOGIN_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS; \
                      END IF; \
                  END $$; \
+                 ALTER ROLE {LOGIN_ROLE} PASSWORD '{password}'; \
                  GRANT maktab_app TO {LOGIN_ROLE}; \
                  GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
-                 GRANT USAGE ON SCHEMA public TO {LOGIN_ROLE};"
+                 GRANT USAGE ON SCHEMA public TO {LOGIN_ROLE};",
+                password = login_pass()
             ))
             .expect("non-owner login role");
         Some(Self {
