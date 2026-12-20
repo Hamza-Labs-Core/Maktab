@@ -425,6 +425,15 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
             hold_result = "none",
             outcome = "purged",
         );
+        // Non-Drive event must NOT accept Drive-only codes (drive_code is gated to Drive events).
+        tracing::info!(
+            name: "other.event",
+            region = "me-ksa",
+            byte_bucket = "le_64k",
+            hold_result = "legal_hold",
+            outcome = "purged",
+            reason = "blob_deleting",
+        );
     }
 
     let mut output = String::new();
@@ -466,6 +475,7 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
         "hold_result",
     ];
     let mut events = Vec::new();
+    let mut saw_other_event = false;
     for line in output.lines() {
         let entry: Value = serde_json::from_str(line).unwrap();
         for key in entry.as_object().unwrap().keys() {
@@ -474,11 +484,22 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
                 "unexpected telemetry field `{key}`"
             );
         }
+        if entry["event"].as_str() == Some("other.event") {
+            saw_other_event = true;
+            assert!(
+                entry.get("byte_bucket").is_none()
+                    && entry.get("hold_result").is_none()
+                    && entry.get("outcome").is_none()
+                    && entry.get("reason").is_none(),
+                "non-Drive event must drop Drive-only telemetry codes: {entry}"
+            );
+        }
         events.push((
             entry["event"].as_str().unwrap_or_default().to_owned(),
             entry["outcome"].as_str().unwrap_or_default().to_owned(),
         ));
     }
+    assert!(saw_other_event);
 
     let has = |event: &str, outcome: &str| events.iter().any(|(e, o)| e == event && o == outcome);
     assert!(has("tree.move", "moved"));

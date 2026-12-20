@@ -16,7 +16,7 @@ use maktab_protocol::{HomeRegion, TenantId, WorkspaceId};
 use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -62,18 +62,18 @@ pub fn hkdf_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> Result<(), Cr
     if out.is_empty() {
         return Ok(());
     }
-    let mut prev: Option<[u8; 32]> = None;
+    let mut prev: Option<Zeroizing<[u8; 32]>> = None;
     let mut counter: u8 = 1;
     let mut offset = 0usize;
     while offset < out.len() {
         let mut mac =
             <HmacSha256 as Mac>::new_from_slice(prk).expect("HMAC-SHA256 accepts 32-byte PRK");
-        if let Some(p) = &prev {
+        if let Some(p) = prev.as_deref() {
             mac.update(p);
         }
         mac.update(info);
         mac.update(&[counter]);
-        let block: [u8; 32] = mac.finalize().into_bytes().into();
+        let block = Zeroizing::new(<[u8; 32]>::from(mac.finalize().into_bytes()));
         let take = (out.len() - offset).min(32);
         out[offset..offset + take].copy_from_slice(&block[..take]);
         if let Some(mut old) = prev.replace(block) {
@@ -82,7 +82,7 @@ pub fn hkdf_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> Result<(), Cr
         offset += take;
         counter = counter.wrapping_add(1);
     }
-    if let Some(mut last) = prev {
+    if let Some(mut last) = prev.take() {
         last.zeroize();
     }
     Ok(())
@@ -90,9 +90,9 @@ pub fn hkdf_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> Result<(), Cr
 
 /// Derive a 32-byte key with RFC 5869 HKDF-SHA256, zeroizing the intermediate PRK.
 pub fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
-    let mut prk = hkdf_extract(salt, ikm);
-    let mut mac =
-        <HmacSha256 as Mac>::new_from_slice(&prk).expect("HMAC-SHA256 accepts 32-byte PRK");
+    let mut prk = Zeroizing::new(hkdf_extract(salt, ikm));
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(prk.as_slice())
+        .expect("HMAC-SHA256 accepts 32-byte PRK");
     mac.update(info);
     mac.update(&[1u8]);
     let okm: [u8; 32] = mac.finalize().into_bytes().into();
@@ -1061,6 +1061,7 @@ mod tests {
             bytes_to_hex(&okm),
             "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
         );
+        assert_eq!(hkdf_sha256_32(&salt, &ikm, &info).as_slice(), &okm[..32]);
 
         // RFC 5869 Appendix A.3 (Zero-length salt/info)
         let prk3 = hkdf_extract(&[], &ikm);
@@ -1073,6 +1074,15 @@ mod tests {
         assert_eq!(
             bytes_to_hex(&okm3),
             "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+        );
+        assert_eq!(hkdf_sha256_32(&[], &ikm, &[]).as_slice(), &okm3[..32]);
+
+        // MKS1 chunk nonce KATs: 0x00000000 || u64be(index).
+        assert_eq!(chunk_nonce(0), [0u8; NONCE_LEN]);
+        assert_eq!(chunk_nonce(1), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            chunk_nonce(0x0102_0304_0506_0708),
+            [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]
         );
     }
 

@@ -6,7 +6,7 @@
 -- * NOTE: 0601_drive.sql MUST run as a superuser (never a runtime login role) because it
 --   provisions/verifies cluster service roles and revokes CREATE ON SCHEMA public FROM PUBLIC.
 -- * Unified GUC namespace: every regional transaction binds transaction-local
---   `search_path` (`pg_catalog, public`), `maktab.tenant_id`, `maktab.workspace_id` and
+--   `search_path` (`pg_catalog, public, pg_temp`), `maktab.tenant_id`, `maktab.workspace_id` and
 --   `maktab.region` via parameterized `pg_catalog.set_config(..., true)` immediately after
 --   `SET LOCAL ROLE`. Missing scope matches zero rows.
 -- * Every workspace-owned relation carries composite (tenant_id, workspace_id) keys and
@@ -83,7 +83,28 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'drive service role % shares a login member with another drive role', r;
         END IF;
+
+        IF EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_database d
+             WHERE d.datname = pg_catalog.current_database()
+               AND (
+                   d.datdba = v_oid
+                   OR EXISTS (
+                       SELECT 1
+                         FROM pg_catalog.pg_shdepend sd
+                        WHERE sd.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass
+                          AND sd.refobjid = v_oid
+                          AND sd.deptype = 'o'
+                          AND sd.dbid IN (0::pg_catalog.oid, d.oid)
+                   )
+               )
+        ) THEN
+            RAISE EXCEPTION 'drive service role % must not own the database or any object in it', r;
+        END IF;
     END LOOP;
+
+    EXECUTE format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', pg_catalog.current_database());
 END
 $$;
 
@@ -290,11 +311,38 @@ BEGIN
        AND descendant_id = NEW.item_id
        AND depth = 1;
     IF cur_parent IS NULL THEN
-        IF d1_ancestor IS NOT NULL THEN
+        IF d1_ancestor IS NOT NULL OR EXISTS (
+            SELECT 1
+              FROM public.item_ancestors
+             WHERE tenant_id = NEW.tenant_id
+               AND workspace_id = NEW.workspace_id
+               AND descendant_id = NEW.item_id
+               AND depth >= 1
+        ) THEN
             RAISE EXCEPTION 'root item must not have depth-1 closure row';
         END IF;
-    ELSIF d1_ancestor IS DISTINCT FROM cur_parent THEN
-        RAISE EXCEPTION 'depth-1 closure ancestor does not match parent_id';
+    ELSE
+        IF d1_ancestor IS DISTINCT FROM cur_parent THEN
+            RAISE EXCEPTION 'depth-1 closure ancestor does not match parent_id';
+        END IF;
+        IF EXISTS (
+            SELECT 1
+              FROM public.item_ancestors pa
+             WHERE pa.tenant_id = NEW.tenant_id
+               AND pa.workspace_id = NEW.workspace_id
+               AND pa.descendant_id = cur_parent
+               AND NOT EXISTS (
+                   SELECT 1
+                     FROM public.item_ancestors xa
+                    WHERE xa.tenant_id = NEW.tenant_id
+                      AND xa.workspace_id = NEW.workspace_id
+                      AND xa.descendant_id = NEW.item_id
+                      AND xa.ancestor_id = pa.ancestor_id
+                      AND xa.depth = pa.depth + 1
+               )
+        ) THEN
+            RAISE EXCEPTION 'closure completeness violation: missing transitive ancestor row';
+        END IF;
     END IF;
     RETURN NULL;
 END;
@@ -363,8 +411,28 @@ BEGIN
         IF d1_ancestor IS NOT NULL THEN
             RAISE EXCEPTION 'root item must not have depth-1 closure row';
         END IF;
-    ELSIF d1_ancestor IS DISTINCT FROM cur_parent THEN
-        RAISE EXCEPTION 'depth-1 closure ancestor does not match parent_id';
+    ELSE
+        IF d1_ancestor IS DISTINCT FROM cur_parent THEN
+            RAISE EXCEPTION 'depth-1 closure ancestor does not match parent_id';
+        END IF;
+        IF EXISTS (
+            SELECT 1
+              FROM public.item_ancestors pa
+             WHERE pa.tenant_id = v_tenant
+               AND pa.workspace_id = v_workspace
+               AND pa.descendant_id = cur_parent
+               AND NOT EXISTS (
+                   SELECT 1
+                     FROM public.item_ancestors xa
+                    WHERE xa.tenant_id = v_tenant
+                      AND xa.workspace_id = v_workspace
+                      AND xa.descendant_id = v_desc
+                      AND xa.ancestor_id = pa.ancestor_id
+                      AND xa.depth = pa.depth + 1
+               )
+        ) THEN
+            RAISE EXCEPTION 'closure completeness violation: missing transitive ancestor row';
+        END IF;
     END IF;
 
     IF v_depth >= 1 THEN

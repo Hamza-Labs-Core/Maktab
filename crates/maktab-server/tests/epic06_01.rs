@@ -1267,6 +1267,83 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
             raw.commit().is_err(),
             "deferred closure induction trigger must reject deleting required depth-2 row"
         );
+
+        // (d) Depth-3 item missing its root row at depth 3 -> commit MUST fail with closure completeness error.
+        let depth2_folder = ItemId(Uuid::from_u128(3100));
+        let depth3_leaf = ItemId(Uuid::from_u128(3101));
+        {
+            let mut tx = PgDriveTx::begin(&mut app, &app_v, sc_t1_w1, true).unwrap();
+            tree.create_item(
+                &mut tx.scoped(),
+                CreateItem {
+                    actor_id: owner,
+                    op_id: OperationId(Uuid::from_u128(3100)),
+                    item_id: depth2_folder,
+                    parent_id: orphan_folder,
+                    kind: ItemKind::Folder,
+                    name: String::from("depth2-folder"),
+                    vault: false,
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let mut raw = app.transaction().unwrap();
+        raw.batch_execute("SET LOCAL ROLE maktab_drive_app")
+            .unwrap();
+        raw.query_one(
+            "SELECT set_config('maktab.tenant_id', $1, true), \
+                    set_config('maktab.workspace_id', $2, true), \
+                    set_config('maktab.region', $3, true)",
+            &[
+                &sc_t1_w1.tenant_id.0.to_string(),
+                &sc_t1_w1.workspace_id.0.to_string(),
+                &sc_t1_w1.region.as_str(),
+            ],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO drive_items \
+                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
+             VALUES ($1, $2, $3, $4, 'file', 'missing-root-depth3.txt', $5)",
+            &[
+                &sc_t1_w1.tenant_id.0,
+                &sc_t1_w1.workspace_id.0,
+                &depth3_leaf.0,
+                &depth2_folder.0,
+                &owner.0,
+            ],
+        )
+        .unwrap();
+        // Insert depths 0, 1, 2 ONLY — intentionally omitting (shared_root_id, depth3_leaf, 3).
+        for (anc, depth) in [
+            (depth3_leaf.0, 0i32),
+            (depth2_folder.0, 1i32),
+            (orphan_folder.0, 2i32),
+        ] {
+            raw.execute(
+                "INSERT INTO item_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth) \
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[
+                    &sc_t1_w1.tenant_id.0,
+                    &sc_t1_w1.workspace_id.0,
+                    &anc,
+                    &depth3_leaf.0,
+                    &depth,
+                ],
+            )
+            .unwrap();
+        }
+        let complete_err = raw.commit().expect_err(
+            "depth-3 item missing its root row must fail closure completeness at commit",
+        );
+        assert!(
+            complete_err
+                .as_db_error()
+                .map(|e| e.message().contains("closure completeness violation"))
+                .unwrap_or(false),
+            "expected closure completeness violation, got: {complete_err}"
+        );
     }
 
     // 11. Dedicated maktab_drive_admin role CAN update quota_bytes and legal_hold cleanly!
@@ -1312,10 +1389,20 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
     impl Drop for RestoreRoles {
         fn drop(&mut self) {
             if let Ok(mut c) = Client::connect(&self.base_url, NoTls) {
+                let _ =
+                    c.batch_execute("DROP DATABASE IF EXISTS maktab_s06_01_role_neg WITH (FORCE)");
+                let _ =
+                    c.batch_execute("DROP DATABASE IF EXISTS maktab_s06_01_owner_neg WITH (FORCE)");
                 let _ = c.batch_execute(
                     "ALTER ROLE maktab_drive_app NOBYPASSRLS; \
-                     REVOKE maktab_drive_admin FROM maktab_drive_app; \
-                     DROP ROLE IF EXISTS maktab_test_bad_inherit_login;",
+                     DO $$ BEGIN REVOKE maktab_drive_admin FROM maktab_drive_app; \
+                     EXCEPTION WHEN undefined_object THEN NULL; END $$; \
+                     DO $$ BEGIN REVOKE maktab_drive_app FROM maktab_test_bad_inherit_login; \
+                     EXCEPTION WHEN undefined_object THEN NULL; END $$; \
+                     DO $$ BEGIN REVOKE maktab_drive_app FROM maktab_test_db_owner_login; \
+                     EXCEPTION WHEN undefined_object THEN NULL; END $$; \
+                     DROP ROLE IF EXISTS maktab_test_bad_inherit_login; \
+                     DROP ROLE IF EXISTS maktab_test_db_owner_login;",
                 );
             }
         }
@@ -1347,13 +1434,11 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
         msg.contains("NOLOGIN NOSUPERUSER NOBYPASSRLS"),
         "expected role hardening error, got: {msg}"
     );
-    drop(migrator);
     admin
         .batch_execute("ALTER ROLE maktab_drive_app NOBYPASSRLS;")
         .unwrap();
 
-    // Cleanly migrate db_name on a fresh connection for runtime login negative tests.
-    let mut migrator = Client::connect(&db_url, NoTls).unwrap();
+    // Reuse the SAME migrator connection to prove apply_drive_migration rolled back the aborted tx.
     apply_drive_migration(&mut migrator).unwrap();
     migrator
         .batch_execute(&format!(
@@ -1365,7 +1450,11 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
     let pass = test_role_pass();
     admin
         .batch_execute(&format!(
-            "DROP ROLE IF EXISTS maktab_test_bad_inherit_login; \
+            "DO $$ BEGIN \
+                 REVOKE ALL ON DATABASE {db_name} FROM maktab_test_bad_inherit_login; \
+                 REVOKE maktab_drive_app FROM maktab_test_bad_inherit_login; \
+             EXCEPTION WHEN undefined_object THEN NULL; END $$; \
+             DROP ROLE IF EXISTS maktab_test_bad_inherit_login; \
              CREATE ROLE maktab_test_bad_inherit_login LOGIN NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
              GRANT maktab_drive_app TO maktab_test_bad_inherit_login WITH INHERIT TRUE, SET TRUE; \
              GRANT CONNECT ON DATABASE {db_name} TO maktab_test_bad_inherit_login;"
@@ -1382,10 +1471,11 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
     );
     drop(bad_client);
     admin
-        .batch_execute(
-            "REVOKE maktab_drive_app FROM maktab_test_bad_inherit_login; \
-             DROP ROLE maktab_test_bad_inherit_login;",
-        )
+        .batch_execute(&format!(
+            "REVOKE ALL ON DATABASE {db_name} FROM maktab_test_bad_inherit_login; \
+             REVOKE maktab_drive_app FROM maktab_test_bad_inherit_login; \
+             DROP ROLE maktab_test_bad_inherit_login;"
+        ))
         .unwrap();
 
     // 3. Service role nested into another role (`maktab_drive_app` granted `maktab_drive_admin`) ->
@@ -1415,6 +1505,73 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
         Some(DriveErrorCode::Forbidden),
         "PgDriveTx::begin must reject even a previously verified login if service role gains membership"
     );
+    admin
+        .batch_execute("REVOKE maktab_drive_admin FROM maktab_drive_app;")
+        .unwrap();
+
+    // 4. Service role gains BYPASSRLS AFTER startup verification -> PgDriveTx::begin MUST reject!
+    admin
+        .batch_execute("ALTER ROLE maktab_drive_app BYPASSRLS;")
+        .unwrap();
+    assert_eq!(
+        PgDriveTx::begin(
+            &mut app_client,
+            &pre_verified,
+            scope(99, 99, HomeRegion::MeKsa),
+            false
+        )
+        .err()
+        .map(|e| e.code),
+        Some(DriveErrorCode::Forbidden),
+        "PgDriveTx::begin must re-run full predicate and reject if service role gains BYPASSRLS"
+    );
+    admin
+        .batch_execute("ALTER ROLE maktab_drive_app NOBYPASSRLS;")
+        .unwrap();
+
+    // 5. Login role owns the database (pg_database.datdba / pg_shdepend) -> verify_runtime_login_role fails!
+    let owner_db = "maktab_s06_01_owner_neg";
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {owner_db} WITH (FORCE)"))
+        .unwrap();
+    admin
+        .batch_execute(&format!(
+            "DO $$ BEGIN REVOKE maktab_drive_app FROM maktab_test_db_owner_login; \
+             EXCEPTION WHEN undefined_object THEN NULL; END $$; \
+             DROP ROLE IF EXISTS maktab_test_db_owner_login; \
+             CREATE ROLE maktab_test_db_owner_login LOGIN NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
+             GRANT maktab_drive_app TO maktab_test_db_owner_login WITH INHERIT FALSE, SET TRUE;"
+        ))
+        .unwrap();
+    admin
+        .batch_execute(&format!(
+            "CREATE DATABASE {owner_db} OWNER maktab_test_db_owner_login"
+        ))
+        .unwrap();
+    let owner_db_url = with_db_name(&base_url, owner_db);
+    let mut owner_migrator = Client::connect(&owner_db_url, NoTls).unwrap();
+    apply_drive_migration(&mut owner_migrator).unwrap();
+    drop(owner_migrator);
+    let owner_login_url = role_url(&base_url, "maktab_test_db_owner_login", pass, owner_db);
+    let mut owner_client = Client::connect(&owner_login_url, NoTls).unwrap();
+    assert_eq!(
+        verify_runtime_login_role(&mut owner_client, DriveDbRole::App)
+            .unwrap_err()
+            .code,
+        DriveErrorCode::Forbidden,
+        "verify_runtime_login_role must reject a login role that owns the database"
+    );
+    drop(owner_client);
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {owner_db} WITH (FORCE)"))
+        .unwrap();
+    admin
+        .batch_execute(
+            "REVOKE maktab_drive_app FROM maktab_test_db_owner_login; \
+             DROP ROLE maktab_test_db_owner_login;",
+        )
+        .unwrap();
+
     drop(app_client);
     drop(migrator);
     drop(_restore);

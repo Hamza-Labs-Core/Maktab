@@ -61,10 +61,65 @@ impl VerifiedLogin {
     }
 }
 
+/// Shared security predicate executed both at startup ([`verify_runtime_login_role`]) and
+/// inside every transaction ([`PgDriveTx::begin`]):
+///
+/// 1. `current_user` (runtime login) is `NOSUPERUSER`, `NOBYPASSRLS`, `NOINHERIT`, has zero
+///    PG16 per-grant `inherit_option` memberships, and is a member of ONLY `$1` (the
+///    expected service role).
+/// 2. `$1` (the service role) exists and is `NOLOGIN`, `NOSUPERUSER`, `NOBYPASSRLS`,
+///    `NOCREATEROLE`, `NOCREATEDB`, `NOREPLICATION`, and belongs to zero parent roles.
+/// 3. Neither `current_user` nor `$1` owns the current database (`pg_database.datdba`) or
+///    any object in the current database or cluster (`pg_shdepend` with `deptype = 'o'`).
+const VERIFY_RUNTIME_LOGIN_SQL: &str = "\
+SELECT EXISTS ( \
+    SELECT 1 \
+      FROM pg_catalog.pg_roles r \
+      JOIN pg_catalog.pg_roles s ON s.rolname::text = $1::text \
+      JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database() \
+     WHERE r.rolname = current_user \
+       AND NOT r.rolsuper \
+       AND NOT r.rolbypassrls \
+       AND NOT r.rolinherit \
+       AND NOT EXISTS ( \
+           SELECT 1 \
+             FROM pg_catalog.pg_auth_members m \
+            WHERE m.member = r.oid \
+              AND m.inherit_option \
+       ) \
+       AND ARRAY( \
+           SELECT g.rolname::text \
+             FROM pg_catalog.pg_auth_members m \
+             JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
+            WHERE m.member = r.oid \
+            ORDER BY g.rolname \
+       ) = ARRAY[$1::text] \
+       AND NOT s.rolsuper \
+       AND NOT s.rolbypassrls \
+       AND NOT s.rolcanlogin \
+       AND NOT s.rolcreaterole \
+       AND NOT s.rolcreatedb \
+       AND NOT s.rolreplication \
+       AND NOT EXISTS ( \
+           SELECT 1 \
+             FROM pg_catalog.pg_auth_members sm \
+            WHERE sm.member = s.oid \
+       ) \
+       AND d.datdba NOT IN (r.oid, s.oid) \
+       AND NOT EXISTS ( \
+           SELECT 1 \
+             FROM pg_catalog.pg_shdepend sd \
+            WHERE sd.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass \
+              AND sd.refobjid IN (r.oid, s.oid) \
+              AND sd.deptype = 'o' \
+              AND sd.dbid IN (0::pg_catalog.oid, d.oid) \
+       ) \
+)";
+
 /// Startup assertion verifying that the connected runtime login role is `NOINHERIT`,
-/// `NOSUPERUSER`, `NOBYPASSRLS`, owns no Drive table, has zero PG16 per-grant
-/// `inherit_option` memberships, is a member of ONLY `expected_role`, and `expected_role`
-/// itself has no privileged attributes or memberships in other roles.
+/// `NOSUPERUSER`, `NOBYPASSRLS`, owns neither the database nor any object in it, has zero
+/// PG16 per-grant `inherit_option` memberships, is a member of ONLY `expected_role`, and
+/// `expected_role` itself has no privileged attributes, ownership or memberships.
 ///
 /// Call once per pooled connection at startup and pass the resulting [`VerifiedLogin`] token
 /// into [`PgDriveTx::begin`].
@@ -73,68 +128,11 @@ pub fn verify_runtime_login_role(
     expected_role: DriveDbRole,
 ) -> Result<VerifiedLogin, DriveError> {
     let expected_name = expected_role.pg_role_name();
-    let row = client
-        .query_one(
-            "SELECT r.rolsuper, \
-                    r.rolbypassrls, \
-                    r.rolinherit, \
-                    EXISTS ( \
-                        SELECT 1 \
-                          FROM pg_catalog.pg_class c \
-                          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                         WHERE n.nspname = 'public' \
-                           AND c.relname IN ( \
-                               'organizations', 'workspaces', 'drive_items', 'item_ancestors', \
-                               'blobs', 'uploads', 'versions', 'outbox' \
-                           ) \
-                           AND c.relowner = r.oid \
-                    ) AS owns_drive_table, \
-                    EXISTS ( \
-                        SELECT 1 \
-                          FROM pg_catalog.pg_auth_members m \
-                         WHERE m.member = r.oid AND m.inherit_option \
-                    ) AS has_inherit_grant, \
-                    ARRAY( \
-                        SELECT g.rolname::text \
-                          FROM pg_catalog.pg_auth_members m \
-                          JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
-                         WHERE m.member = r.oid \
-                         ORDER BY g.rolname \
-                    ) AS member_of, \
-                    EXISTS ( \
-                        SELECT 1 \
-                          FROM pg_catalog.pg_roles s \
-                         WHERE s.rolname = $1 \
-                           AND NOT s.rolsuper \
-                           AND NOT s.rolbypassrls \
-                           AND NOT s.rolcanlogin \
-                           AND NOT s.rolcreaterole \
-                           AND NOT s.rolcreatedb \
-                           AND NOT s.rolreplication \
-                           AND NOT EXISTS ( \
-                               SELECT 1 FROM pg_catalog.pg_auth_members sm WHERE sm.member = s.oid \
-                           ) \
-                    ) AS service_role_clean \
-               FROM pg_catalog.pg_roles r \
-              WHERE r.rolname = current_user",
-            &[&expected_name],
-        )
-        .map_err(map_pg_err)?;
-    let is_super: bool = row.get(0);
-    let bypass_rls: bool = row.get(1);
-    let inherits: bool = row.get(2);
-    let owns_table: bool = row.get(3);
-    let has_inherit_grant: bool = row.get(4);
-    let member_of: Vec<String> = row.get(5);
-    let service_role_clean: bool = row.get(6);
-    if is_super
-        || bypass_rls
-        || inherits
-        || owns_table
-        || has_inherit_grant
-        || !service_role_clean
-        || member_of != [expected_name]
-    {
+    let ok: bool = client
+        .query_one(VERIFY_RUNTIME_LOGIN_SQL, &[&expected_name])
+        .map_err(map_pg_err)?
+        .get(0);
+    if !ok {
         return Err(DriveError::new(DriveErrorCode::Forbidden));
     }
     Ok(VerifiedLogin {
@@ -151,8 +149,8 @@ pub struct PgDriveTx<'a> {
 
 impl<'a> PgDriveTx<'a> {
     /// Start a transaction under `READ COMMITTED`, require a [`VerifiedLogin`] token from
-    /// [`verify_runtime_login_role`], re-assert login/service-role membership invariants,
-    /// switch to `verified.role()`, lock `search_path = pg_catalog, public` and bind
+    /// [`verify_runtime_login_role`], re-run the full [`VERIFY_RUNTIME_LOGIN_SQL`] predicate,
+    /// switch to `verified.role()`, lock `search_path = pg_catalog, public, pg_temp` and bind
     /// transaction-local `maktab.tenant_id`, `maktab.workspace_id` and `maktab.region` via
     /// parameterized `pg_catalog.set_config(..., true)`, and optionally verify workspace existence.
     pub fn begin(
@@ -165,24 +163,7 @@ impl<'a> PgDriveTx<'a> {
         let role_name = role.pg_role_name();
         let mut tx = client.transaction().map_err(map_pg_err)?;
         let login_ok: bool = tx
-            .query_one(
-                "SELECT NOT r.rolsuper \
-                    AND NOT r.rolbypassrls \
-                    AND NOT r.rolinherit \
-                    AND NOT EXISTS ( \
-                        SELECT 1 FROM pg_catalog.pg_auth_members m \
-                         WHERE m.member = r.oid AND m.inherit_option \
-                    ) \
-                    AND NOT EXISTS ( \
-                        SELECT 1 \
-                          FROM pg_catalog.pg_auth_members sm \
-                          JOIN pg_catalog.pg_roles s ON s.oid = sm.member \
-                         WHERE s.rolname = $1 \
-                    ) \
-                   FROM pg_catalog.pg_roles r \
-                  WHERE r.rolname = current_user",
-                &[&role_name],
-            )
+            .query_one(VERIFY_RUNTIME_LOGIN_SQL, &[&role_name])
             .map_err(map_pg_err)?
             .get(0);
         if !login_ok {
@@ -200,7 +181,7 @@ impl<'a> PgDriveTx<'a> {
         let ws_s = scope.workspace_id.0.to_string();
         let region_s = scope.region.as_str();
         tx.query_one(
-            "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true), \
+            "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true), \
                     pg_catalog.set_config('maktab.tenant_id', $1, true), \
                     pg_catalog.set_config('maktab.workspace_id', $2, true), \
                     pg_catalog.set_config('maktab.region', $3, true)",
