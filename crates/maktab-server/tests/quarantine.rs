@@ -198,8 +198,10 @@ fn every_engine_accepts_its_ceilings_and_rejects_one_unit_over() {
             points,
             materialized_bytes,
         );
-        let mut checked = 0;
-        for (field, usage) in over.into_iter().flatten() {
+        let over: Vec<(&str, Usage)> = over.into_iter().flatten().collect();
+        // Seven service dimensions and the entry count always have a ceiling.
+        assert!(over.len() >= 8, "{engine:?}");
+        for (field, usage) in over {
             // The child still claims success: the measured usage decides.
             let (row, published) = validate(*engine, usage);
             assert_eq!(row.state, Intake::Rejected, "{engine:?} over {field}");
@@ -207,10 +209,7 @@ fn every_engine_accepts_its_ceilings_and_rejects_one_unit_over() {
             assert_eq!(row.verdict, Some(Verdict::LimitExceeded));
             assert_eq!(row.attempts, 1, "a limit violation is never retried");
             assert!(!published, "{engine:?} over {field}");
-            checked += 1;
         }
-        // Seven service dimensions and the entry count always have a ceiling.
-        assert!(checked >= 8, "{engine:?}");
     }
     // A killed job is over budget whatever it measured.
     p.sandbox.exit(SandboxExit::Killed);
