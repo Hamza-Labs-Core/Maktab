@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod auth;
+pub mod collab;
 pub mod drive;
 pub mod native;
 mod region;

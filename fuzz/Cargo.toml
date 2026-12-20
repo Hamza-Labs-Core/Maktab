@@ -1,4 +1,4 @@
-# cargo-fuzz targets for the parsers that read untrusted bytes in the web workers.
+# cargo-fuzz targets for untrusted-input parsers (web workers and collab preservation).
 # This crate is outside the workspace: libFuzzer needs a nightly toolchain and its own
 # sanitizer flags. CI runs each target briefly; run one longer with
 # `cargo +nightly fuzz run <target>`.
@@ -15,6 +15,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+maktab-collab = { path = "../crates/maktab-collab" }
 maktab-protocol = { path = "../crates/maktab-protocol" }
 maktab-wasm = { path = "../crates/maktab-wasm" }
 
@@ -42,6 +43,13 @@ bench = false
 [[bin]]
 name = "sfnt"
 path = "fuzz_targets/sfnt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
 test = false
 doc = false
 bench = false

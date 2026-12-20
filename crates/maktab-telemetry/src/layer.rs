@@ -22,6 +22,7 @@ struct SafeFields {
     /// Set only while recording a `pack.verify` event, the one place the public
     /// release manifest digest is accepted.
     allow_manifest: bool,
+    allow_collab: bool,
 }
 
 impl Visit for SafeFields {
@@ -54,7 +55,8 @@ impl Visit for SafeFields {
                 | "generation"
                 | "byte_len"
                 | "replay_count"
-        ) {
+        ) || (self.allow_collab && collab_u64(field.name()))
+        {
             self.fields.insert(field.name().into(), value.into());
         }
     }
@@ -152,6 +154,7 @@ impl Visit for SafeFields {
             || sign_code(field.name(), value)
             || (self.allow_drive && drive_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
+            || (self.allow_collab && collab_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -231,6 +234,37 @@ fn native_code(name: &str, value: &str) -> bool {
     match name {
         "outcome" => NativeOutcome::from_code(value).is_some(),
         "reason" => value == "none" || NativeError::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// Exact S05-01 collaboration event names permitted to emit collab allowlist fields.
+fn is_collab_event(name: &str) -> bool {
+    matches!(
+        name,
+        "collab.genesis"
+            | "engine.commit"
+            | "engine.import"
+            | "engine.undo"
+            | "preservation.verify"
+    )
+}
+
+/// S05-01 collaboration numeric fields (`schema`, `epoch`, `pending_count`, `changed_parts`).
+fn collab_u64(name: &str) -> bool {
+    matches!(name, "schema" | "epoch" | "pending_count" | "changed_parts")
+}
+
+/// S05-01 collaboration events (`collab.genesis`, `engine.commit`, `engine.import`,
+/// `engine.undo`, `preservation.verify`) allow only typed opaque protocol codes.
+/// Native file paths, document text, user content hashes, and raw updates never match.
+fn collab_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::collab::{Codec, CollabErrorCode, CollabOutcome, ExportRoute};
+    match name {
+        "codec" => Codec::from_code(value).is_some(),
+        "export_route" => ExportRoute::from_code(value).is_some(),
+        "outcome" => CollabOutcome::from_code(value).is_some(),
+        "reason" => CollabErrorCode::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -317,6 +351,7 @@ impl Layer<Registry> for JsonLayer {
                     "tree.move" | "quota.reserve" | "blob.finalize" | "trash.purge"
                 ),
             allow_manifest: event_name == "pack.verify",
+            allow_collab: is_collab_event(event_name),
         };
         event.record(&mut own);
         fields.fields.extend(own.fields);

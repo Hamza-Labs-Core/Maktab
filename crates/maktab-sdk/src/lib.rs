@@ -7,3 +7,4 @@
 //! ([`auth::refresh`]).
 
 pub mod auth;
+pub mod collab;

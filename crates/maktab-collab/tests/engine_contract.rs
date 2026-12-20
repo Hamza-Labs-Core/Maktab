@@ -1,0 +1,919 @@
+//! S05-01 TDD contract, property, convergence, and cross-codec tests for `CollabEngine`.
+
+use maktab_collab::engine::{
+    utf16_to_scalar_offset, CollabEngine, EngineCapabilities, EngineConfig, S00_03_VERDICT,
+};
+use maktab_collab::identity::{mint_entity_id, PeerRegistry};
+use maktab_collab::{migrate_codec, open_engine};
+use maktab_protocol::collab::{
+    decode_frame_header, decode_offer_cbor, encode_frame_header, encode_offer_cbor, ActionSource,
+    Codec, CollabError, CollabMessage, CollabShortcut, Cut, Digest, EntityId, FrameHeader,
+    FrameKind, Intent, IntentErrorCode, LocalOrigin, OfferMetadata, PeerId, Stamp,
+    COLLAB_SCHEMA_VERSION,
+};
+use maktab_protocol::native::Locale;
+use maktab_protocol::{ActorId, DocumentId, DocumentRole, OperationId};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+fn doc_id(n: u128) -> DocumentId {
+    DocumentId(Uuid::from_u128(0x5010_0000 + n))
+}
+
+fn actor_id(n: u128) -> ActorId {
+    ActorId(Uuid::from_u128(0xA010_0000 + n))
+}
+
+fn entity(n: u128) -> EntityId {
+    EntityId(Uuid::from_u128(0xE010_0000 + n))
+}
+
+fn origin(doc: DocumentId, actor: ActorId, peer: PeerId, group: u128) -> LocalOrigin {
+    LocalOrigin {
+        doc_id: doc,
+        account_id: actor,
+        peer,
+        action_group: Uuid::from_u128(0x6000 + group),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    }
+}
+
+fn both_caps() -> EngineCapabilities {
+    EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: true,
+    }
+}
+
+fn make_engine(codec: Codec, doc: DocumentId, peer: PeerId, epoch: u32) -> Box<dyn CollabEngine> {
+    let cfg = EngineConfig {
+        doc_id: doc,
+        codec,
+        schema: COLLAB_SCHEMA_VERSION,
+        epoch,
+        peer,
+        manifest: Digest([0x42; 32]),
+    };
+    open_engine(cfg, both_caps()).expect("open engine")
+}
+
+#[test]
+fn s00_03_verdict_enables_loro_primary_and_disabled_codec_fails_explicitly() {
+    assert_eq!(S00_03_VERDICT.primary, Codec::LoroV1);
+    assert!(S00_03_VERDICT.loro_approved);
+    let disabled = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let cfg = EngineConfig {
+        doc_id: doc_id(1),
+        codec: Codec::YrsV1,
+        schema: COLLAB_SCHEMA_VERSION,
+        epoch: 1,
+        peer: PeerId(10),
+        manifest: Digest::ZERO,
+    };
+    let err = open_engine(cfg, disabled).err().expect("yrs disabled");
+    assert_eq!(
+        err,
+        CollabError::CodecDisabled {
+            codec: Codec::YrsV1
+        }
+    );
+}
+
+#[test]
+fn round_trip_stamps_checkpoints_and_stable_ids_across_both_codecs() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(10);
+        let a = actor_id(1);
+        let mut eng = make_engine(codec, doc, PeerId(11), 1);
+
+        let root_id = mint_entity_id(doc, Digest([7; 32]), "word/document.xml#root");
+        let child_id = mint_entity_id(doc, Digest([7; 32]), "word/document.xml#p1");
+        // Deterministic across calls and peers.
+        assert_eq!(
+            root_id,
+            mint_entity_id(doc, Digest([7; 32]), "word/document.xml#root")
+        );
+
+        let b1 = eng
+            .transact(
+                origin(doc, a, PeerId(11), 1),
+                Intent::CreateNode {
+                    id: root_id,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("section"),
+                    attrs: BTreeMap::from([(String::from("dir"), String::from("rtl"))]),
+                },
+            )
+            .expect("create root");
+        assert_eq!(b1.peer, PeerId(11));
+        assert_eq!(b1.base.codec, codec);
+
+        eng.transact(
+            origin(doc, a, PeerId(11), 2),
+            Intent::CreateNode {
+                id: child_id,
+                parent: Some(root_id),
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .expect("create child");
+
+        eng.transact(
+            origin(doc, a, PeerId(11), 3),
+            Intent::TextInsert {
+                target: child_id,
+                pos: 0,
+                text: String::from("عَقْد ١٢ A3"),
+            },
+        )
+        .expect("insert bilingual text");
+
+        let cp = eng.checkpoint(Cut::Full).expect("full checkpoint");
+        assert_eq!(cp.at.codec, codec);
+        assert_eq!(cp.manifest, Digest([0x42; 32]));
+        assert!(cp.pending.is_none());
+
+        let mut restored = make_engine(codec, doc, PeerId(22), 1);
+        restored.restore(&cp).expect("restore checkpoint");
+        assert_eq!(
+            eng.project().unwrap().canonical_digest(),
+            restored.project().unwrap().canonical_digest()
+        );
+        assert_eq!(
+            restored.project().unwrap().plain_text(child_id).as_deref(),
+            Some("عَقْد ١٢ A3")
+        );
+    }
+}
+
+#[test]
+fn typed_errors_leave_actor_state_unchanged() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(20);
+        let a = actor_id(1);
+        let mut eng = make_engine(codec, doc, PeerId(31), 2);
+        let n1 = entity(1);
+        eng.transact(
+            origin(doc, a, PeerId(31), 1),
+            Intent::CreateNode {
+                id: n1,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        let before_stamp = eng.stamp();
+        let before_digest = eng.project().unwrap().canonical_digest();
+
+        // 1. WrongCodec on delta & restore
+        let other = match codec {
+            Codec::LoroV1 => Codec::YrsV1,
+            Codec::YrsV1 => Codec::LoroV1,
+        };
+        let wrong_stamp = Stamp {
+            codec: other,
+            ..before_stamp.clone()
+        };
+        assert_eq!(
+            eng.delta(&wrong_stamp),
+            Err(CollabError::WrongCodec {
+                expected: codec,
+                actual: other
+            })
+        );
+        let mut wrong_cp = eng.checkpoint(Cut::Full).unwrap();
+        wrong_cp.at.codec = other;
+        assert_eq!(
+            eng.restore(&wrong_cp),
+            Err(CollabError::WrongCodec {
+                expected: codec,
+                actual: other
+            })
+        );
+
+        // 2. StaleEpoch on delta & restore
+        let stale_stamp = Stamp {
+            epoch: 1,
+            ..before_stamp.clone()
+        };
+        assert_eq!(
+            eng.delta(&stale_stamp),
+            Err(CollabError::StaleEpoch {
+                expected: 2,
+                actual: 1
+            })
+        );
+        let mut stale_cp = eng.checkpoint(Cut::Full).unwrap();
+        stale_cp.at.epoch = 1;
+        assert_eq!(
+            eng.restore(&stale_cp),
+            Err(CollabError::StaleEpoch {
+                expected: 2,
+                actual: 1
+            })
+        );
+
+        // 3. SchemaDrift on delta & restore
+        let drift_stamp = Stamp {
+            schema: COLLAB_SCHEMA_VERSION + 1,
+            ..before_stamp.clone()
+        };
+        assert_eq!(
+            eng.delta(&drift_stamp),
+            Err(CollabError::SchemaDrift {
+                expected: COLLAB_SCHEMA_VERSION,
+                actual: COLLAB_SCHEMA_VERSION + 1
+            })
+        );
+
+        // 4. MissingBase on corrupt vector
+        let bad_base = Stamp {
+            vector: vec![0xff, 0xfe, 0xfd, 0xfc, 0xfb],
+            ..before_stamp.clone()
+        };
+        assert_eq!(eng.delta(&bad_base), Err(CollabError::MissingBase));
+
+        // 5. Corrupt import bytes
+        assert!(eng.import(&[0xde, 0xad, 0xbe, 0xef]).is_err());
+
+        // 6. PermissionDenied for Viewer
+        let mut viewer_origin = origin(doc, a, PeerId(31), 99);
+        viewer_origin.role = DocumentRole::Viewer;
+        assert_eq!(
+            eng.transact(
+                viewer_origin,
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 0,
+                    text: String::from("forbidden"),
+                },
+            ),
+            Err(CollabError::PermissionDenied)
+        );
+
+        // 7. Reused/wrong peer origin
+        let wrong_peer = origin(doc, a, PeerId(999), 100);
+        assert_eq!(
+            eng.transact(
+                wrong_peer,
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 0,
+                    text: String::from("wrong peer"),
+                },
+            ),
+            Err(CollabError::ReusedPeer { peer: PeerId(999) })
+        );
+
+        // 8. State is completely unchanged after every failed operation.
+        assert_eq!(eng.stamp(), before_stamp);
+        assert_eq!(eng.project().unwrap().canonical_digest(), before_digest);
+    }
+}
+
+#[test]
+fn peer_registry_forbids_reused_or_cloned_live_peers() {
+    let mut reg = PeerRegistry::new();
+    let d = doc_id(30);
+    let lease_a = reg.allocate_exclusive(d, "writer-a").expect("first peer");
+    let lease_b = reg.allocate_exclusive(d, "writer-b").expect("second peer");
+    assert_ne!(lease_a.peer(), lease_b.peer());
+    assert!(lease_a.peer().is_valid());
+
+    // Claiming an already live peer fails closed with ReusedPeer.
+    assert_eq!(
+        reg.claim_existing(d, lease_a.peer(), "cloned-profile"),
+        Err(CollabError::ReusedPeer {
+            peer: lease_a.peer()
+        })
+    );
+}
+
+#[test]
+fn shallow_cut_works_on_loro_and_rejects_pending_or_yrs() {
+    let doc = doc_id(40);
+    let a = actor_id(1);
+    let n1 = entity(40);
+
+    // Yrs returns UnsupportedCut for shallow checkpoints.
+    let mut yrs = make_engine(Codec::YrsV1, doc, PeerId(1), 1);
+    yrs.transact(
+        origin(doc, a, PeerId(1), 1),
+        Intent::CreateNode {
+            id: n1,
+            parent: None,
+            index: Some(0),
+            node_kind: String::from("paragraph"),
+            attrs: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        yrs.checkpoint(Cut::Shallow { frontier: vec![] }),
+        Err(CollabError::UnsupportedCut)
+    );
+
+    // Loro supports shallow cuts when no pending updates exist and frontier is known.
+    let mut loro = make_engine(Codec::LoroV1, doc, PeerId(1), 1);
+    loro.transact(
+        origin(doc, a, PeerId(1), 1),
+        Intent::CreateNode {
+            id: n1,
+            parent: None,
+            index: Some(0),
+            node_kind: String::from("paragraph"),
+            attrs: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    loro.transact(
+        origin(doc, a, PeerId(1), 2),
+        Intent::TextInsert {
+            target: n1,
+            pos: 0,
+            text: String::from("v1"),
+        },
+    )
+    .unwrap();
+    let cut_frontier = loro.stamp().frontier;
+    let shallow_cp = loro
+        .checkpoint(Cut::Shallow {
+            frontier: cut_frontier,
+        })
+        .expect("loro shallow checkpoint");
+    let mut restored = make_engine(Codec::LoroV1, doc, PeerId(2), 1);
+    restored.restore(&shallow_cp).expect("restore shallow");
+    assert_eq!(
+        restored.project().unwrap().plain_text(n1).as_deref(),
+        Some("v1")
+    );
+}
+
+#[test]
+fn pending_b_before_a_checkpoint_restore_then_deliver_a_converges() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(50);
+        let a = actor_id(1);
+        let n1 = entity(50);
+
+        let mut writer = make_engine(codec, doc, PeerId(10), 1);
+        let genesis = writer
+            .transact(
+                origin(doc, a, PeerId(10), 1),
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let batch_a = writer
+            .transact(
+                origin(doc, a, PeerId(10), 2),
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 0,
+                    text: String::from("Alpha "),
+                },
+            )
+            .unwrap();
+        let batch_b = writer
+            .transact(
+                origin(doc, a, PeerId(10), 3),
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 6,
+                    text: String::from("Beta"),
+                },
+            )
+            .unwrap();
+
+        // Replica receives genesis, then B BEFORE A.
+        let mut replica = make_engine(codec, doc, PeerId(20), 1);
+        replica.import(&genesis.raw).unwrap();
+        let applied_b = replica.import(&batch_b.raw).unwrap();
+        assert!(
+            applied_b.pending,
+            "B before A must be pending for {codec:?}"
+        );
+
+        // Loro shallow cut must be rejected while pending updates exist.
+        if codec == Codec::LoroV1 {
+            let f = replica.stamp().frontier;
+            assert_eq!(
+                replica.checkpoint(Cut::Shallow { frontier: f }),
+                Err(CollabError::MissingBase)
+            );
+        }
+
+        // Full checkpoint captures snapshot + pending sidecar together.
+        let cp = replica.checkpoint(Cut::Full).unwrap();
+        assert!(
+            cp.pending.is_some(),
+            "checkpoint must include pending sidecar for {codec:?}"
+        );
+
+        // Restore into a fresh replica, then deliver missing A.
+        let mut fresh = make_engine(codec, doc, PeerId(30), 1);
+        fresh.restore(&cp).unwrap();
+        let applied_a = fresh.import(&batch_a.raw).unwrap();
+        assert!(!applied_a.pending, "delivering A resolves pending B");
+
+        assert_eq!(
+            writer.project().unwrap().canonical_digest(),
+            fresh.project().unwrap().canonical_digest(),
+            "converged state mismatch for {codec:?}"
+        );
+        assert_eq!(
+            fresh.project().unwrap().plain_text(n1).as_deref(),
+            Some("Alpha Beta")
+        );
+    }
+}
+
+#[test]
+fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_converge() {
+    // Deterministic seeded PRNG (xorshift64*) for reproducible property schedules.
+    fn next_u64(state: &mut u64) -> u64 {
+        *state ^= *state >> 12;
+        *state ^= *state << 25;
+        *state ^= *state >> 27;
+        state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        for seed in [1u64, 7, 42, 1337, 99_991] {
+            let mut rng = seed;
+            let doc = doc_id(100 + u128::from(seed));
+            let root = entity(1000);
+            let child_a = entity(1001);
+            let child_b = entity(1002);
+            let child_c = entity(1003);
+            let list_id = entity(2000);
+
+            // Genesis setup shared by all 3 peers.
+            let mut gen = make_engine(codec, doc, PeerId(1), 1);
+            for (g, intent) in [
+                (
+                    1u128,
+                    Intent::CreateNode {
+                        id: root,
+                        parent: None,
+                        index: Some(0),
+                        node_kind: String::from("doc"),
+                        attrs: BTreeMap::new(),
+                    },
+                ),
+                (
+                    2,
+                    Intent::CreateNode {
+                        id: child_a,
+                        parent: Some(root),
+                        index: Some(0),
+                        node_kind: String::from("paragraph"),
+                        attrs: BTreeMap::new(),
+                    },
+                ),
+                (
+                    3,
+                    Intent::CreateNode {
+                        id: child_b,
+                        parent: Some(root),
+                        index: Some(1),
+                        node_kind: String::from("paragraph"),
+                        attrs: BTreeMap::new(),
+                    },
+                ),
+                (
+                    4,
+                    Intent::CreateNode {
+                        id: child_c,
+                        parent: Some(root),
+                        index: Some(2),
+                        node_kind: String::from("paragraph"),
+                        attrs: BTreeMap::new(),
+                    },
+                ),
+                (
+                    5,
+                    Intent::TextInsert {
+                        target: child_a,
+                        pos: 0,
+                        text: String::from("بداية Start"),
+                    },
+                ),
+                (
+                    6,
+                    Intent::ListInsert {
+                        list_id,
+                        index: 0,
+                        item_id: entity(2001),
+                        value: String::from("r0"),
+                    },
+                ),
+                (
+                    7,
+                    Intent::ListInsert {
+                        list_id,
+                        index: 1,
+                        item_id: entity(2002),
+                        value: String::from("r1"),
+                    },
+                ),
+            ] {
+                gen.transact(origin(doc, actor_id(1), PeerId(1), g), intent)
+                    .unwrap();
+            }
+            let gen_cp = gen.checkpoint(Cut::Full).unwrap();
+
+            let mut peers: Vec<Box<dyn CollabEngine>> = (0..3u64)
+                .map(|idx| {
+                    let mut p = make_engine(codec, doc, PeerId(100 + idx), 1);
+                    p.restore(&gen_cp).unwrap();
+                    p
+                })
+                .collect();
+
+            // Each peer generates independent offline edits: moves, attrs, marks, text, lists.
+            let mut updates_per_peer: Vec<Vec<Vec<u8>>> = vec![Vec::new(); 3];
+
+            // Peer 0: move child_c under child_b, mark text, insert Arabic text.
+            updates_per_peer[0].push(
+                peers[0]
+                    .transact(
+                        origin(doc, actor_id(10), PeerId(100), 10),
+                        Intent::MoveNode {
+                            id: child_c,
+                            new_parent: Some(child_b),
+                            index: Some(0),
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+            updates_per_peer[0].push(
+                peers[0]
+                    .transact(
+                        origin(doc, actor_id(10), PeerId(100), 11),
+                        Intent::TextMark {
+                            target: child_a,
+                            start: 0,
+                            end: 5,
+                            key: String::from("bold"),
+                            value: String::from("true"),
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+            updates_per_peer[0].push(
+                peers[0]
+                    .transact(
+                        origin(doc, actor_id(10), PeerId(100), 12),
+                        Intent::SetAttr {
+                            id: child_a,
+                            key: String::from("align"),
+                            value: Some(String::from("right")),
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+
+            // Peer 1: concurrent move of child_b under child_c (potential cycle!), text edit, attr conflict.
+            updates_per_peer[1].push(
+                peers[1]
+                    .transact(
+                        origin(doc, actor_id(11), PeerId(101), 20),
+                        Intent::MoveNode {
+                            id: child_b,
+                            new_parent: Some(child_c),
+                            index: Some(0),
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+            updates_per_peer[1].push(
+                peers[1]
+                    .transact(
+                        origin(doc, actor_id(11), PeerId(101), 21),
+                        Intent::TextInsert {
+                            target: child_a,
+                            pos: 5,
+                            text: String::from(" عَقْد"),
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+            updates_per_peer[1].push(
+                peers[1]
+                    .transact(
+                        origin(doc, actor_id(11), PeerId(101), 22),
+                        Intent::SetAttr {
+                            id: child_a,
+                            key: String::from("align"),
+                            value: Some(String::from("justify")),
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+
+            // Peer 2: list move + text insert + list insert.
+            updates_per_peer[2].push(
+                peers[2]
+                    .transact(
+                        origin(doc, actor_id(12), PeerId(102), 30),
+                        Intent::ListMove {
+                            list_id,
+                            from: 1,
+                            to: 0,
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+            updates_per_peer[2].push(
+                peers[2]
+                    .transact(
+                        origin(doc, actor_id(12), PeerId(102), 31),
+                        Intent::TextInsert {
+                            target: child_a,
+                            pos: 0,
+                            text: String::from("[P2] "),
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+            updates_per_peer[2].push(
+                peers[2]
+                    .transact(
+                        origin(doc, actor_id(12), PeerId(102), 32),
+                        Intent::ListInsert {
+                            list_id,
+                            index: 1,
+                            item_id: entity(2003),
+                            value: String::from("r2"),
+                        },
+                    )
+                    .unwrap()
+                    .raw,
+            );
+
+            // Deliver all remote updates to each peer in distinct shuffled + duplicated orders.
+            for (target_idx, peer) in peers.iter_mut().enumerate() {
+                let mut inbox: Vec<Vec<u8>> = Vec::new();
+                for (src_idx, list) in updates_per_peer.iter().enumerate() {
+                    if src_idx != target_idx {
+                        for u in list {
+                            inbox.push(u.clone());
+                            // Duplicate half the updates to verify idempotence.
+                            if next_u64(&mut rng) % 2 == 0 {
+                                inbox.push(u.clone());
+                            }
+                        }
+                    }
+                }
+                // Deterministic Fisher-Yates shuffle.
+                for i in (1..inbox.len()).rev() {
+                    let j = (next_u64(&mut rng) as usize) % (i + 1);
+                    inbox.swap(i, j);
+                }
+                for raw in &inbox {
+                    peer.import(raw).expect("import shuffled/duplicated update");
+                }
+            }
+
+            let d0 = peers[0].project().unwrap().canonical_digest();
+            let d1 = peers[1].project().unwrap().canonical_digest();
+            let d2 = peers[2].project().unwrap().canonical_digest();
+            assert_eq!(d0, d1, "peers 0 and 1 diverged for {codec:?} seed={seed}");
+            assert_eq!(d1, d2, "peers 1 and 2 diverged for {codec:?} seed={seed}");
+            // Verify tree remains acyclic after concurrent moves!
+            assert!(
+                peers[0].project().unwrap().is_tree_acyclic(),
+                "tree must remain acyclic after concurrent moves ({codec:?}, seed={seed})"
+            );
+        }
+    }
+}
+
+#[test]
+fn shadowed_writes_are_reported_in_import_effects() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(60);
+        let n1 = entity(60);
+        let mut p_low = make_engine(codec, doc, PeerId(10), 1);
+        let gen = p_low
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 1),
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let mut p_high = make_engine(codec, doc, PeerId(900), 1);
+        p_high.import(&gen.raw).unwrap();
+
+        // Concurrent LWW writes to the same attr key on n1.
+        let b_low = p_low
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 2),
+                Intent::SetAttr {
+                    id: n1,
+                    key: String::from("status"),
+                    value: Some(String::from("draft")),
+                },
+            )
+            .unwrap();
+        let _b_high = p_high
+            .transact(
+                origin(doc, actor_id(2), PeerId(900), 2),
+                Intent::SetAttr {
+                    id: n1,
+                    key: String::from("status"),
+                    value: Some(String::from("final")),
+                },
+            )
+            .unwrap();
+
+        // Importing the losing concurrent write into p_high must still surface it in EffectSet.
+        let applied = p_high.import(&b_low.raw).unwrap();
+        assert!(
+            !applied.effects.is_empty(),
+            "shadowed write must be normalized into EffectSet for {codec:?}"
+        );
+        assert!(
+            applied.effects.has_shadowed(),
+            "losing concurrent write must be flagged as shadowed for {codec:?}"
+        );
+    }
+}
+
+#[test]
+fn cross_codec_fixture_and_epoch_migration_preserve_exact_semantics() {
+    let doc = doc_id(70);
+    let a = actor_id(1);
+    let n1 = entity(701);
+    let n2 = entity(702);
+    let list_id = entity(703);
+
+    let intents = vec![
+        Intent::CreateNode {
+            id: n1,
+            parent: None,
+            index: Some(0),
+            node_kind: String::from("section"),
+            attrs: BTreeMap::from([(String::from("lang"), String::from("ar"))]),
+        },
+        Intent::CreateNode {
+            id: n2,
+            parent: Some(n1),
+            index: Some(0),
+            node_kind: String::from("paragraph"),
+            attrs: BTreeMap::new(),
+        },
+        Intent::TextInsert {
+            target: n2,
+            pos: 0,
+            text: String::from("تقرير مالي 2026"),
+        },
+        Intent::ListInsert {
+            list_id,
+            index: 0,
+            item_id: entity(704),
+            value: String::from("sheet-1"),
+        },
+    ];
+
+    let mut loro = make_engine(Codec::LoroV1, doc, PeerId(7), 1);
+    let mut yrs = make_engine(Codec::YrsV1, doc, PeerId(7), 1);
+    for (idx, intent) in intents.into_iter().enumerate() {
+        loro.transact(origin(doc, a, PeerId(7), idx as u128 + 1), intent.clone())
+            .unwrap();
+        yrs.transact(origin(doc, a, PeerId(7), idx as u128 + 1), intent)
+            .unwrap();
+    }
+
+    assert_eq!(
+        loro.project().unwrap(),
+        yrs.project().unwrap(),
+        "Loro and Yrs must produce identical SemanticDoc on shared fixture"
+    );
+
+    // Authorized frozen migration LoroV1 (epoch 1) -> YrsV1 (epoch 2).
+    let migrated = migrate_codec(loro.as_mut(), Codec::YrsV1, doc, PeerId(8), both_caps())
+        .expect("codec migration");
+    assert_eq!(migrated.new_engine.stamp().codec, Codec::YrsV1);
+    assert_eq!(migrated.new_engine.stamp().epoch, 2);
+    assert_eq!(migrated.archived_checkpoint.at.epoch, 1);
+    assert_eq!(migrated.archived_checkpoint.at.codec, Codec::LoroV1);
+    assert_eq!(
+        migrated.new_engine.project().unwrap().canonical_digest(),
+        loro.project().unwrap().canonical_digest()
+    );
+}
+
+#[test]
+fn utf16_surrogate_boundary_rejected_cleanly() {
+    // 😀 is U+1F600 (2 UTF-16 code units: surrogate pair). Offset 1 splits the surrogate!
+    let text = "a😀b";
+    assert_eq!(utf16_to_scalar_offset(text, 0), Ok(0));
+    assert_eq!(utf16_to_scalar_offset(text, 1), Ok(1));
+    assert_eq!(
+        utf16_to_scalar_offset(text, 2),
+        Err(CollabError::InvalidIntent {
+            code: IntentErrorCode::InvalidUtf16Boundary
+        })
+    );
+    assert_eq!(utf16_to_scalar_offset(text, 3), Ok(2));
+    assert_eq!(utf16_to_scalar_offset(text, 4), Ok(3));
+}
+
+#[test]
+fn cbor_offer_and_36_byte_frame_header_round_trip_and_reject_malformed() {
+    let header = FrameHeader {
+        kind: FrameKind::Offer,
+        doc_id: doc_id(88),
+        epoch: 3,
+        seq: 42,
+        payload_len: 128,
+    };
+    let encoded_hdr = encode_frame_header(header).unwrap();
+    assert_eq!(encoded_hdr.len(), 36);
+    assert_eq!(&encoded_hdr[0..2], b"MK");
+    assert_eq!(decode_frame_header(&encoded_hdr).unwrap(), header);
+
+    // Reject bad flags & bad magic.
+    let mut bad_flags = encoded_hdr;
+    bad_flags[5] = 1;
+    assert!(decode_frame_header(&bad_flags).is_err());
+
+    let offer = OfferMetadata {
+        op_id: OperationId(Uuid::from_u128(0x7777)),
+        peer: PeerId(55),
+        base: Stamp {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 3,
+            vector: vec![1, 2, 3],
+            frontier: vec![4, 5],
+        },
+        intent_json: br#"{"kind":"set_metadata","key":"title","value":"x"}"#.to_vec(),
+        bytes: 16,
+        sha256: Digest([0xaa; 32]),
+        lsn: Some(9),
+        actor: Some(actor_id(5)),
+        policy_rev: 2,
+    };
+    let cbor = encode_offer_cbor(&offer).unwrap();
+    assert_eq!(decode_offer_cbor(&cbor).unwrap(), offer);
+
+    // Reject indefinite-length CBOR map (0xbf ... 0xff).
+    assert!(decode_offer_cbor(&[0xbf, 0xff]).is_err());
+    // Reject truncated CBOR.
+    assert!(decode_offer_cbor(&cbor[..cbor.len() - 3]).is_err());
+}
+
+#[test]
+fn bilingual_messages_and_shortcuts_cover_en_ltr_and_ar_rtl() {
+    for msg in CollabMessage::ALL {
+        let en = msg.text(Locale::En);
+        let ar = msg.text(Locale::Ar);
+        assert!(!en.is_empty() && !ar.is_empty());
+        assert_ne!(en, ar);
+        assert!(en.is_ascii(), "{msg:?} EN must be ASCII");
+        assert!(
+            ar.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)),
+            "{msg:?} AR must contain Arabic script"
+        );
+        assert!(!en.contains('{') && !ar.contains('{'));
+    }
+    for shortcut in CollabShortcut::ALL {
+        assert!(shortcut.label(Locale::En).is_ascii());
+        assert!(shortcut
+            .label(Locale::Ar)
+            .chars()
+            .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)));
+        assert!(!shortcut.keys_windows_linux().is_empty());
+        assert!(!shortcut.keys_apple().is_empty());
+    }
+}

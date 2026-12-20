@@ -8,8 +8,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+maktab-collab.workspace = true
 maktab-crypto.workspace = true
 maktab-protocol.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
 tracing.workspace = true
 uuid.workspace = true
 
