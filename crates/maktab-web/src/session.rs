@@ -152,6 +152,8 @@ pub struct SessionSupervisor<P: SessionPort> {
     editable: bool,
     /// The engine edits this document in place and writes the file itself.
     engine_writer: bool,
+    /// Typing or edits that are not part of the document yet, as the shell last said.
+    loose_work: bool,
     /// Revision the retained engine-written file belongs to.
     draft_rev: u32,
     in_flight_save: Option<SaveTicket>,
@@ -184,6 +186,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
             restart_succeeded: false,
             editable: false,
             engine_writer: false,
+            loose_work: false,
             draft_rev: 0,
             in_flight_save: None,
             automatic_restarts_in_episode: 0,
@@ -341,11 +344,22 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.enqueue_sources([blank])
     }
 
+    /// Work that is not part of the document yet: typing not entered, or edits on their
+    /// way to the worker. The shell says so just before a file is replaced or closed.
+    pub fn set_loose_work(&mut self, loose: bool) {
+        self.loose_work = loose;
+    }
+
+    /// Replacing or closing the document now would lose work.
+    pub fn has_unsaved_work(&self) -> bool {
+        self.state.is_dirty() || (self.loose_work && self.active_source.is_some())
+    }
+
     pub fn request_close(&mut self) -> Result<(), WebErrorCode> {
         if self.in_flight_save.is_some() || self.pending_replace.is_some() {
             return Err(WebErrorCode::Conflict);
         }
-        if self.state.is_dirty() {
+        if self.has_unsaved_work() {
             self.pending_close = true;
             self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
             return Ok(());
@@ -380,7 +394,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         let Some(next) = self.queued_activations.pop_front() else {
             return Ok(());
         };
-        if self.state.is_dirty() && self.active_source.is_some() {
+        if self.has_unsaved_work() && self.active_source.is_some() {
             self.pending_replace = Some(next);
             self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
             return Ok(());
@@ -412,6 +426,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 self.draft_bytes = source.original_bytes.clone();
                 self.editable = source.can_edit_text();
                 self.engine_writer = false;
+                self.loose_work = false;
                 self.draft_rev = 0;
                 self.restart_succeeded = false;
                 self.active_source = Some(source);
@@ -503,6 +518,22 @@ impl<P: SessionPort> SessionSupervisor<P> {
             return Err(WebErrorCode::Conflict);
         }
         if !self.engine_writer {
+            return Err(WebErrorCode::UnsafeExport);
+        }
+        let next_rev = self.state.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
+        self.state.rev = next_rev;
+        Ok(next_rev)
+    }
+
+    /// The worker changed a sheet or a PDF. Only the worker holds the change, so the
+    /// document has unsaved work from now until it is saved.
+    pub fn record_worker_edit(&mut self) -> Result<u32, WebErrorCode> {
+        let engine = self
+            .active_source
+            .as_ref()
+            .map(|source| source.engine)
+            .ok_or(WebErrorCode::Conflict)?;
+        if self.engine_writer || !matches!(engine, WebEngine::Jadawel | WebEngine::Wathaeq) {
             return Err(WebErrorCode::UnsafeExport);
         }
         let next_rev = self.state.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
@@ -945,9 +976,10 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     /// Close the active document, dropping all local buffers and handles after confirmation.
     pub fn close_document(&mut self, allow_discard_dirty: bool) -> Result<(), WebErrorCode> {
-        if self.state.is_dirty() && !allow_discard_dirty {
+        if self.has_unsaved_work() && !allow_discard_dirty {
             return Err(WebErrorCode::Conflict);
         }
+        self.loose_work = false;
         self.editable = false;
         self.engine_writer = false;
         self.draft_rev = 0;

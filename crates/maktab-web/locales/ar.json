@@ -203,5 +203,10 @@
   "sheetCsvConfirmBtn": "تصدير نسخة CSV",
   "sheetExportRefused": "تم رفض التصدير · لا يمكن إعادة كتابة مصنف مبتور بأمان",
   "sheetFillMergeRefused": "للقيام بذلك، يجب أن تكون كل الخلايا المدمجة بالحجم نفسه.",
-  "sheetProtectedEditRefused": "هذه الورقة محمية ولا يمكن تعديلها"
+  "sheetProtectedEditRefused": "هذه الورقة محمية ولا يمكن تعديلها",
+  "sheetFinishFirst": "أنهِ الخلية التي تحررها أولاً: اضغط Enter لإدخالها، أو Esc لتركها.",
+  "sheetBusy": "هناك الكثير بانتظار الورقة. انتظر لحظة ثم حاول مجدداً.",
+  "sheetRefusedEntry": "تعذّر إدخال هذا:",
+  "sheetEditRefused": "تعديله",
+  "sheetDismissRefused": "تجاهل"
 }

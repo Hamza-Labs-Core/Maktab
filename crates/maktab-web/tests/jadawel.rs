@@ -10,7 +10,9 @@ use maktab_protocol::web::sheet::{
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use maktab_web::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
 use maktab_web::jadawel::grid::{GridKeyOutcome, JadawelGridState};
-use maktab_web::jadawel::held::{NavKind, NavRequest, SheetEffect, SheetInput, SheetKey};
+use maktab_web::jadawel::queue::{
+    ClickRequest, NavKind, NavRequest, SheetEffect, SheetInput, SheetKey, MAX_QUEUED_STEPS,
+};
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
     project_accessible_rows, project_accessible_rows_with_selection, sheet_edit_refusal,
@@ -608,12 +610,23 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
     );
 }
 
-/// The shell's side of the grid, with the worker's replies delivered by hand.
+/// Where the keyboard focus is in the shell.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Focus {
+    Grid,
+    Editor,
+    Bar,
+}
+
+/// The shell's side of the sheet, with the worker's replies delivered by hand. Text keys
+/// the shell leaves to the browser are typed into the field with the focus, as the
+/// browser does, with the caret at the end.
 struct Keyboard {
     grid: JadawelGridState,
     formula: FormulaBarState,
     date: CivilDate,
     merges: bool,
+    focus: Focus,
 }
 
 impl Keyboard {
@@ -626,17 +639,93 @@ impl Keyboard {
             formula: FormulaBarState::default(),
             date: CivilDate::new(2026, 6, 15).unwrap(),
             merges,
+            focus: Focus::Grid,
         };
         assert_eq!(keyboard.show("old", None), []);
         keyboard
     }
 
-    fn press(&mut self, key: SheetKey) -> Vec<SheetEffect> {
-        self.send(SheetInput::Key(key))
+    /// Follow the focus as the shell moves it.
+    fn effects(&mut self, out: Vec<SheetEffect>) -> Vec<SheetEffect> {
+        for effect in &out {
+            match effect {
+                SheetEffect::FocusEditor => self.focus = Focus::Editor,
+                SheetEffect::FocusGrid => self.focus = Focus::Grid,
+                _ => {}
+            }
+        }
+        out
     }
 
+    fn press(&mut self, key: SheetKey) -> Vec<SheetEffect> {
+        let caret = self.formula.draft.encode_utf16().count() as u32;
+        let out = match self.focus {
+            Focus::Grid => {
+                self.grid
+                    .input(&mut self.formula, SheetInput::Key(key.clone()), self.date)
+            }
+            Focus::Editor | Focus::Bar => {
+                self.grid
+                    .editor_key(&mut self.formula, &key, (caret, caret), self.date)
+            }
+        };
+        let out = self.effects(out);
+        // Nothing stopped the key: the browser acts on the field with the focus.
+        let free = out.is_empty() || out == [SheetEffect::FocusEditor];
+        if free && self.focus != Focus::Grid && !key.composing && !key.ctrl {
+            if key.key == "Backspace" {
+                let mut draft = self.formula.draft.clone();
+                draft.pop();
+                self.formula.on_input(draft);
+            } else if key.types_text() && !matches!(key.key.as_str(), "Dead" | "Process") {
+                let draft = format!("{}{}", self.formula.draft, key.key);
+                self.formula.on_input(draft);
+            }
+        }
+        out
+    }
+
+    /// Type text, one key per character.
+    fn typ(&mut self, text: &str) {
+        for c in text.chars() {
+            let out = self.press(SheetKey::new(&c.to_string()));
+            assert!(
+                out.is_empty() || out == [SheetEffect::FocusEditor],
+                "{c}: {out:?}"
+            );
+        }
+    }
+
+    /// A click, a button or a tab: something other than a key.
     fn send(&mut self, input: SheetInput) -> Vec<SheetEffect> {
-        self.grid.input(&mut self.formula, input, self.date)
+        let out = self.grid.input(&mut self.formula, input, self.date);
+        self.effects(out)
+    }
+
+    /// A click on the picture of the sheet.
+    fn click(&mut self, x: i32, y: i32) -> (ClickRequest, Vec<SheetEffect>) {
+        let viewport = self.grid.click_viewport();
+        let out = self.send(SheetInput::Click {
+            viewport,
+            x,
+            y,
+            extend: false,
+        });
+        let ask = out
+            .iter()
+            .find_map(|effect| match effect {
+                SheetEffect::AskClick(ask) => Some(*ask),
+                _ => None,
+            })
+            .expect("the worker is asked where the click landed");
+        (ask, out)
+    }
+
+    /// The formula bar takes the focus.
+    fn bar(&mut self) -> Vec<SheetEffect> {
+        self.focus = Focus::Bar;
+        let out = self.grid.focus_formula_bar(&mut self.formula);
+        self.effects(out)
     }
 
     /// A jump, which must reach the worker.
@@ -647,14 +736,8 @@ impl Keyboard {
         }
     }
 
-    fn hold(&mut self, keys: &[SheetKey]) {
-        for key in keys {
-            assert_eq!(self.press(key.clone()), [SheetEffect::Held], "{key:?}");
-        }
-    }
-
     /// The worker answers a jump. The new cell's contents are still on their way.
-    fn answer(&mut self, ask: NavRequest, row: u32, col: u32) {
+    fn answer(&mut self, ask: NavRequest, row: u32, col: u32) -> Vec<SheetEffect> {
         let extend = !matches!(ask.kind, NavKind::Edge { extend: false });
         assert!(self.grid.on_edge(&GridEdge {
             sheet: ask.sheet,
@@ -664,11 +747,25 @@ impl Keyboard {
             nav_epoch: ask.nav_epoch,
             nav_seq: ask.nav_seq,
         }));
-        assert_eq!(self.grid.resume(&mut self.formula, self.date), []);
+        self.formula.set_active_cell(self.grid.active_cell());
+        let out = self.grid.run(&mut self.formula, self.date);
+        self.effects(out)
+    }
+
+    /// The worker has made every edit sent so far.
+    fn acked(&mut self) -> Vec<SheetEffect> {
+        let mut out = Vec::new();
+        if self.grid.set_edit_state(&mut self.formula, false, false) {
+            out.push(SheetEffect::Sync);
+        }
+        out.extend(self.grid.run(&mut self.formula, self.date));
+        self.effects(out)
     }
 
     /// The worker sends the viewport, with the active cell holding `raw`.
     fn show(&mut self, raw: &str, selection: Option<GridRange>) -> Vec<SheetEffect> {
+        let _ = self.grid.request_view();
+        self.grid.view_answered();
         let vp = self.grid.to_viewport();
         let at = self.grid.active_cell();
         self.formula.set_active_cell(at);
@@ -706,13 +803,18 @@ impl Keyboard {
             selection: selection.unwrap_or(GridRange::spanning((r0, c0), (r1, c1))),
             has_merges: self.merges,
         }));
-        self.formula.hydrate(at, raw);
-        self.grid.resume(&mut self.formula, self.date)
+        self.grid.show_contents(&mut self.formula, raw);
+        let out = self.grid.run(&mut self.formula, self.date);
+        self.effects(out)
     }
 
     fn set(&self, row: u32, col: u32, raw: &str) -> SheetEffect {
+        self.set_on(1, row, col, raw)
+    }
+
+    fn set_on(&self, sheet: u32, row: u32, col: u32, raw: &str) -> SheetEffect {
         SheetEffect::Apply(GridEdit::SetInput {
-            at: CellRef::new(1, row, col),
+            at: CellRef::new(sheet, row, col),
             raw: raw.into(),
             date: self.date,
         })
@@ -729,49 +831,57 @@ impl Keyboard {
             date: self.date,
         })
     }
+
+    fn clear(&self, row: u32, col: u32) -> SheetEffect {
+        SheetEffect::Apply(GridEdit::ClearRange {
+            sheet: SheetId(1),
+            start_row: RowId(row),
+            start_col: ColId(col),
+            end_row: RowId(row),
+            end_col: ColId(col),
+            date: self.date,
+        })
+    }
 }
 
-fn typed(text: &str) -> Vec<SheetKey> {
-    text.chars()
-        .map(|c| SheetKey::new(&c.to_string()))
-        .collect()
+fn key(name: &str) -> SheetKey {
+    SheetKey::new(name)
 }
 
 #[test]
 fn keys_wait_for_a_delayed_jump_then_run_on_the_new_cell() {
+    use SheetEffect::{FocusEditor, FocusGrid, Held, Sync};
     // Ctrl+Down, 512, Enter writes the cell the jump lands on, not the one it left.
     let mut k = Keyboard::at(0, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
-    k.hold(&typed("512"));
-    k.hold(&[SheetKey::new("Enter")]);
-    // The viewport of the old cell may still arrive. It must not release the keys.
+    k.typ("512");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    // The view of the old cell may still arrive. It must not run the entry.
     assert_eq!(k.show("old", None), []);
     assert_eq!(k.formula.draft, "old");
-    k.answer(ask, 49, 0);
-    assert_eq!(
-        k.show("fifty", None),
-        [k.set(49, 0, "512"), SheetEffect::Sync]
-    );
+    assert_eq!(k.answer(ask, 49, 0), [k.set(49, 0, "512"), Sync]);
     assert_eq!((k.grid.active_row, k.grid.active_col), (50, 0));
     assert!(!k.formula.inline_open);
     // Nothing is left behind: the next key acts at once.
+    assert_eq!(k.acked(), [Sync]);
     assert_eq!(k.show("", None), []);
-    assert_eq!(k.press(SheetKey::new("ArrowDown")), [SheetEffect::Sync]);
+    assert_eq!(k.press(key("ArrowDown")), [Sync]);
+    assert!(!k.grid.is_waiting());
 
     // Ctrl+Shift+Down, Ctrl+D fills the new selection.
     let mut k = Keyboard::at(4, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown").shift());
-    k.hold(&[SheetKey::ctrl("d")]);
-    k.answer(ask, 20, 0);
+    assert_eq!(k.press(SheetKey::ctrl("d")), [Held]);
+    assert_eq!(k.answer(ask, 20, 0), []);
     assert_eq!(k.show("old", None), [k.fill((4, 0, 20, 0))]);
 
     // Typing that is not finished when the answer comes stays open as a draft.
     let mut k = Keyboard::at(0, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
-    k.hold(&typed("51x"));
-    k.hold(&[SheetKey::new("Backspace")]);
-    k.answer(ask, 49, 0);
-    assert_eq!(k.show("fifty", None), [SheetEffect::FocusEditor]);
+    k.typ("51x");
+    assert_eq!(k.press(key("Backspace")), []);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert_eq!(k.show("fifty", None), []);
     assert!(k.formula.inline_open && k.formula.conflict_candidate.is_none());
     assert_eq!(k.formula.draft, "51");
     assert_eq!(k.formula.active, CellRef::new(1, 49, 0));
@@ -779,82 +889,71 @@ fn keys_wait_for_a_delayed_jump_then_run_on_the_new_cell() {
     // F2 waits for the new cell's contents, so it edits them and not an empty draft.
     let mut k = Keyboard::at(0, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
-    k.hold(&[
-        SheetKey::new("F2"),
-        SheetKey::new("!"),
-        SheetKey::new("Enter"),
-    ]);
-    k.answer(ask, 49, 0);
-    assert_eq!(
-        k.show("fifty", None),
-        [k.set(49, 0, "fifty!"), SheetEffect::Sync]
-    );
+    assert_eq!(k.press(key("F2")), [FocusEditor]);
+    k.typ("!");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert_eq!(k.show("fifty", None), [k.set(49, 0, "fifty!"), Sync]);
 }
 
 #[test]
 fn held_input_replays_in_order_across_further_jumps_clicks_and_restarts() {
+    use SheetEffect::{FocusGrid, Held, Sync};
     // A second jump waits for its own answer, and the keys after it wait too.
     let mut k = Keyboard::at(0, 0, false);
     let first = k.ask(SheetKey::ctrl("ArrowDown"));
-    k.hold(&[
-        SheetKey::ctrl("ArrowRight"),
-        SheetKey::new("7"),
-        SheetKey::new("Tab"),
-    ]);
-    k.answer(first, 49, 0);
+    assert_eq!(k.press(SheetKey::ctrl("ArrowRight")), [Held]);
+    k.typ("7");
+    assert_eq!(k.press(key("Tab")), [FocusGrid]);
+    assert_eq!(k.answer(first, 49, 0), []);
     let effects = k.show("a", None);
     let [SheetEffect::Ask(second)] = effects.as_slice() else {
         panic!("{effects:?}");
     };
+    let second = *second;
     assert_eq!((second.from_row, second.from_col), (49, 0));
-    k.answer(*second, 49, 8);
-    assert_eq!(k.show("b", None), [k.set(49, 8, "7"), SheetEffect::Sync]);
+    assert_eq!(k.answer(second, 49, 8), [k.set(49, 8, "7"), Sync]);
     assert_eq!((k.grid.active_row, k.grid.active_col), (49, 9));
 
     // A click made while waiting comes after the keys typed before it.
     let mut k = Keyboard::at(0, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
-    k.hold(&typed("9"));
+    k.typ("9");
     let click = SheetInput::Select {
+        sheet: Some(SheetId(1)),
         row: 2,
         col: 2,
         extend: false,
     };
-    assert_eq!(k.send(click), [SheetEffect::Held]);
-    k.answer(ask, 49, 0);
-    assert_eq!(k.show("a", None), [k.set(49, 0, "9"), SheetEffect::Sync]);
+    assert_eq!(k.send(click), [Held]);
+    assert_eq!(k.answer(ask, 49, 0), [k.set(49, 0, "9"), Sync]);
     assert_eq!((k.grid.active_row, k.grid.active_col), (2, 2));
 
-    // A restarted worker is asked again, and the old answer no longer counts.
+    // A restarted worker is asked again, once, and the old answer no longer counts.
     let mut k = Keyboard::at(0, 0, false);
-    assert_eq!(k.grid.repeat_nav(), None);
+    assert_eq!(k.grid.repeat_requests(), []);
     let lost = k.ask(SheetKey::ctrl("ArrowDown"));
-    k.hold(&[SheetKey::new("Delete")]);
+    assert_eq!(k.press(key("Delete")), [Held]);
     k.grid.on_worker_restarted();
     assert!(!k.grid.on_nav_failed(true, lost.nav_epoch, lost.nav_seq));
-    let again = k.grid.repeat_nav().expect("the jump is still wanted");
+    let again = match k.grid.repeat_requests().as_slice() {
+        [SheetEffect::Ask(again)] => *again,
+        other => panic!("the jump is still wanted: {other:?}"),
+    };
+    assert_eq!(k.grid.repeat_requests(), []);
     assert_eq!((again.from_row, again.kind), (lost.from_row, lost.kind));
     assert_ne!(again.nav_epoch, lost.nav_epoch);
-    k.answer(again, 49, 0);
-    let effects = k.show("a", None);
-    assert!(
-        matches!(
-            effects.as_slice(),
-            [SheetEffect::Apply(GridEdit::ClearRange {
-                start_row: RowId(49),
-                ..
-            })]
-        ),
-        "{effects:?}"
-    );
+    assert_eq!(k.answer(again, 49, 0), [k.clear(49, 0)]);
 
     // Browser shortcuts are not held.
     let mut k = Keyboard::at(0, 0, false);
     k.ask(SheetKey::ctrl("ArrowDown"));
     for key in [
         SheetKey::ctrl("c"),
+        SheetKey::ctrl("v"),
         SheetKey::new("F5"),
         SheetKey::new("Shift"),
+        SheetKey::new("Escape"),
     ] {
         assert_eq!(k.press(key), []);
     }
@@ -862,41 +961,57 @@ fn held_input_replays_in_order_across_further_jumps_clicks_and_restarts() {
 
 #[test]
 fn a_refused_jump_releases_the_held_keys_in_order() {
+    use SheetEffect::{FocusGrid, Held, Sync};
     let mut k = Keyboard::at(4, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
-    k.hold(&[
-        SheetKey::new("ArrowRight"),
-        SheetKey::new("8"),
-        SheetKey::new("Enter"),
-    ]);
+    assert_eq!(k.press(key("ArrowRight")), [Held]);
+    k.typ("8");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
     // A failure of something else does not release them.
     assert!(!k.grid.on_nav_failed(false, ask.nav_epoch, ask.nav_seq));
     assert!(!k.grid.on_nav_failed(true, ask.nav_epoch, ask.nav_seq - 1));
+    assert_eq!(k.grid.run(&mut k.formula, k.date), []);
     assert!(k.grid.on_nav_failed(true, ask.nav_epoch, ask.nav_seq));
-    assert_eq!(k.grid.resume(&mut k.formula, k.date), [SheetEffect::Sync]);
-    assert_eq!(k.show("", None), [k.set(4, 1, "8"), SheetEffect::Sync]);
+    assert_eq!(
+        k.grid.run(&mut k.formula, k.date),
+        [Sync, k.set(4, 1, "8"), Sync]
+    );
     assert_eq!((k.grid.active_row, k.grid.active_col), (5, 1));
-    assert!(!k.grid.nav.is_waiting());
+    assert!(!k.grid.is_waiting());
 }
 
 #[test]
-fn editing_in_the_formula_bar_drops_a_jump_that_would_erase_the_draft() {
+fn focusing_the_formula_bar_while_the_sheet_catches_up_keeps_every_entry() {
+    use SheetEffect::{FinishFirst, FocusGrid, Held, ShowDraft, Sync};
     let mut k = Keyboard::at(0, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
-    assert!(k.grid.cancel_nav());
-    k.formula.begin_edit(None, false);
-    k.formula.on_input("draft".into());
-    assert!(!k.grid.on_edge(&GridEdge {
-        sheet: SheetId(1),
-        row_index: 49,
-        col_index: 0,
-        extend: false,
-        nav_epoch: ask.nav_epoch,
-        nav_seq: ask.nav_seq,
-    }));
-    k.formula.set_active_cell(k.grid.active_cell());
-    assert_eq!(k.formula.draft, "draft");
-    assert_eq!(k.formula.active, CellRef::new(1, 0, 0));
+    k.typ("5");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    // The bar shows a cell that is about to change: what is typed there waits for the
+    // right one, and is not entered before the user has seen it whole.
+    assert_eq!(k.bar(), [Held]);
+    assert_eq!(k.formula.draft, "");
+    k.typ("x");
+    assert_eq!(k.press(key("Enter")), [FinishFirst]);
+    assert_eq!(k.formula.draft, "x");
+    assert_eq!(k.answer(ask, 49, 0), [k.set(49, 0, "5"), Sync]);
+    assert_eq!(k.formula.draft, "x");
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("below", None), [ShowDraft]);
+    assert_eq!(k.formula.draft, "belowx");
+    assert_eq!(
+        k.press(key("Enter")),
+        [FocusGrid, k.set(50, 0, "belowx"), Sync]
+    );
+
+    // Only looking at the bar, and leaving it, changes nothing.
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.bar(), [Held]);
+    assert_eq!(k.press(key("Escape")), [FocusGrid, ShowDraft]);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert!(!k.formula.editing);
+    assert!(!k.grid.has_unfinished_input(&k.formula));
 }
 
 #[test]
@@ -916,10 +1031,13 @@ fn shift_arrow_then_ctrl_d_fills_whole_merged_rows() {
             GridNavDirection::Down
         )
     );
-    k.hold(&[SheetKey::ctrl("d")]);
-    k.answer(ask, 1, 0);
+    assert_eq!(k.press(SheetKey::ctrl("d")), [SheetEffect::Held]);
+    assert_eq!(k.answer(ask, 1, 0), []);
     let both = GridRange::spanning((0, 0), (1, 1));
     assert_eq!(k.show("head", Some(both)), [k.fill((0, 0, 1, 1))]);
+    // The fill can change the merges: the worker describes the selection again.
+    assert_eq!(k.acked(), [SheetEffect::Sync]);
+    assert_eq!(k.show("head", Some(both)), []);
     assert_eq!(k.grid.selection_bounds(), (0, 0, 1, 1));
     // Without merged cells the selection moves at once, as before.
     let mut k = Keyboard::at(0, 0, false);
@@ -928,6 +1046,13 @@ fn shift_arrow_then_ctrl_d_fills_whole_merged_rows() {
         [SheetEffect::Sync]
     );
     assert_eq!(k.grid.selection_bounds(), (0, 0, 1, 0));
+    // With merged cells, a step from a cell the worker has not described yet waits
+    // for it: that cell may be merged.
+    let mut k = Keyboard::at(0, 0, true);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.answer(ask, 5, 0), []);
+    assert_eq!(k.press(key("Delete")), [SheetEffect::Held]);
+    assert_eq!(k.show("x", None), [k.clear(5, 0)]);
 }
 
 #[test]
@@ -947,4 +1072,358 @@ fn a_refused_fill_names_the_merged_cells_in_both_languages() {
             strings.save_failed
         );
     }
+}
+
+#[test]
+fn text_keys_open_the_cell_editor_and_go_into_it() {
+    use SheetEffect::{FocusEditor, FocusGrid, Sync};
+    // The first key opens the editor and goes into it, with every key after it.
+    let mut k = Keyboard::at(0, 0, false);
+    assert_eq!(k.press(key("5")), [FocusEditor]);
+    k.typ("13");
+    assert_eq!(k.press(key("Backspace")), []);
+    // Should the focus slip back to the grid, the next key still goes on in the same draft.
+    k.focus = Focus::Grid;
+    assert_eq!(k.press(key("2")), [FocusEditor]);
+    assert_eq!(k.formula.draft, "512");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "512"), Sync]);
+
+    // The same after a jump: the draft belongs to the cell the jump lands on.
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    k.typ("5");
+    assert_eq!(k.answer(ask, 49, 0), []);
+    k.typ("12");
+    assert_eq!(
+        k.press(key("Enter")),
+        [FocusGrid, k.set(49, 0, "512"), Sync]
+    );
+
+    // A click while the editor is open enters the draft, in the cell it was typed for.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("7");
+    let click = SheetInput::Select {
+        sheet: Some(SheetId(1)),
+        row: 3,
+        col: 2,
+        extend: false,
+    };
+    assert_eq!(k.send(click), [k.set(0, 0, "7"), Sync]);
+    assert_eq!((k.grid.active_row, k.grid.active_col), (3, 2));
+
+    // Typing and then erasing it all clears the cell, as in Excel.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("a");
+    assert_eq!(k.press(key("Backspace")), []);
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, ""), Sync]);
+    // Opening the editor and leaving it unchanged changes nothing.
+    let mut k = Keyboard::at(0, 0, false);
+    assert_eq!(k.press(key("F2")), [FocusEditor]);
+    assert_eq!(k.formula.draft, "old");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, Sync]);
+    // The worker's view does not close an open editor, or change what is in it.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("new");
+    assert_eq!(k.show("other", None), []);
+    assert!(k.formula.inline_open);
+    assert_eq!(k.formula.draft, "new");
+}
+
+#[test]
+fn every_way_of_typing_opens_the_editor_and_keeps_all_of_it() {
+    use SheetEffect::{FocusEditor, FocusGrid, Sync};
+    let typing = [
+        SheetKey::new("لا"),
+        SheetKey::new("Dead"),
+        SheetKey::new("Process"),
+        SheetKey::new(" "),
+        // AltGr: the shell does not count it as Ctrl+Alt.
+        SheetKey::new("€"),
+        // Option on a Mac.
+        SheetKey {
+            key: "å".into(),
+            alt: true,
+            ..SheetKey::default()
+        },
+        SheetKey {
+            key: "Unidentified".into(),
+            composing: true,
+            ..SheetKey::default()
+        },
+    ];
+    for k in typing {
+        assert!(k.types_text(), "{k:?}");
+    }
+    let not_typing = [
+        SheetKey::ctrl("v"),
+        SheetKey::new("ArrowUp"),
+        SheetKey::new("Enter"),
+        SheetKey::new("F2"),
+        SheetKey::new("Tab"),
+        SheetKey::new("Unidentified"),
+        SheetKey {
+            key: "f".into(),
+            alt: true,
+            ..SheetKey::default()
+        },
+    ];
+    for k in not_typing {
+        assert!(!k.types_text(), "{k:?}");
+    }
+
+    // سلام with the two-letter لا key: none of it is lost.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("س");
+    assert_eq!(k.press(key("لا")), []);
+    k.typ("م");
+    assert_eq!(k.formula.draft, "سلام");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "سلام"), Sync]);
+
+    // The لا key first, while a jump waits.
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.press(key("لا")), [FocusEditor]);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(49, 0, "لا"), Sync]);
+
+    // An accent key opens the editor; the browser composes the letter there. Enter
+    // does nothing until the letter is done.
+    let mut k = Keyboard::at(0, 0, false);
+    assert_eq!(k.press(key("Dead")), [FocusEditor]);
+    k.formula.on_composition_start();
+    let composing = SheetKey {
+        key: "Enter".into(),
+        composing: true,
+        ..SheetKey::default()
+    };
+    assert_eq!(k.press(composing), []);
+    k.formula.on_composition_end("é".into());
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "é"), Sync]);
+
+    // AltGr and Option characters, on the grid and in the editor.
+    let mut k = Keyboard::at(0, 0, false);
+    assert_eq!(k.press(key("@")), [FocusEditor]);
+    let option = SheetKey {
+        key: "å".into(),
+        alt: true,
+        ..SheetKey::default()
+    };
+    assert_eq!(k.press(option), []);
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "@å"), Sync]);
+}
+
+#[test]
+fn pasted_text_goes_into_the_draft_as_plain_text() {
+    use SheetEffect::{FocusEditor, FocusGrid, Sync};
+    // Typed, then pasted, then entered: all of it.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("a");
+    k.formula.apply_paste("=b\nc", Some(1), Some(1));
+    assert_eq!(
+        k.press(key("Enter")),
+        [FocusGrid, k.set(0, 0, "a=b c"), Sync]
+    );
+
+    // Ctrl+V on the grid is left to the browser, which then pastes there: the editor opens
+    // with the text, which is never a formula of its own.
+    let mut k = Keyboard::at(0, 0, false);
+    assert_eq!(k.press(SheetKey::ctrl("v")), []);
+    let out = k.grid.start_typing(&mut k.formula);
+    assert_eq!(k.effects(out), [FocusEditor]);
+    k.formula.apply_paste("=1+1", None, None);
+    assert_eq!(
+        k.press(key("Enter")),
+        [FocusGrid, k.set(0, 0, "'=1+1"), Sync]
+    );
+
+    // A paste while a jump waits goes to the cell the jump lands on.
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    let out = k.grid.start_typing(&mut k.formula);
+    k.effects(out);
+    k.formula.apply_paste("pasted", None, None);
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert_eq!(k.answer(ask, 7, 0), [k.set(7, 0, "pasted"), Sync]);
+}
+
+#[test]
+fn a_click_is_placed_when_it_happens_on_the_sheet_the_user_saw() {
+    use SheetEffect::{FocusGrid, Held, Sync};
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    // The user picks the second sheet, then clicks the picture, which still shows the
+    // first one, then types.
+    assert_eq!(k.send(SheetInput::Sheet(SheetId(2))), [Held]);
+    let (click, out) = k.click(30, 40);
+    assert_eq!(out, [SheetEffect::AskClick(click)]);
+    assert_eq!(click.viewport.sheet, SheetId(1));
+    k.typ("x");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    // The worker answers the click first. It still waits for its turn.
+    k.grid.on_click_answer(click.id, Some((3, 3)));
+    assert_eq!(k.grid.run(&mut k.formula, k.date), []);
+    assert_eq!(
+        k.answer(ask, 49, 0),
+        [Sync, Sync, k.set_on(1, 3, 3, "x"), Sync]
+    );
+    assert_eq!(
+        (k.grid.active_sheet, k.grid.active_row, k.grid.active_col),
+        (SheetId(1), 4, 3)
+    );
+
+    // A click the worker cannot place is dropped, and what came after it goes on.
+    let mut k = Keyboard::at(0, 0, false);
+    let (click, _) = k.click(5, 5);
+    assert_eq!(k.press(key("ArrowDown")), [Held]);
+    k.grid.on_click_answer(click.id, None);
+    assert_eq!(k.grid.run(&mut k.formula, k.date), [Sync]);
+    assert_eq!((k.grid.active_row, k.grid.active_col), (1, 0));
+
+    // A restarted worker is asked about the click again.
+    let mut k = Keyboard::at(0, 0, false);
+    let (click, _) = k.click(5, 5);
+    k.grid.on_worker_restarted();
+    assert_eq!(k.grid.repeat_requests(), [SheetEffect::AskClick(click)]);
+    assert_eq!(k.grid.repeat_requests(), []);
+    k.grid.on_click_answer(click.id, Some((2, 1)));
+    assert_eq!(k.grid.run(&mut k.formula, k.date), [Sync]);
+    assert_eq!((k.grid.active_row, k.grid.active_col), (2, 1));
+}
+
+#[test]
+fn save_and_export_wait_for_everything_typed_before_them() {
+    use SheetEffect::{FocusGrid, Held, Sync};
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("5");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "5"), Sync]);
+    assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("5", None), [SheetEffect::Save(LocalFormat::Xlsx)]);
+
+    // Behind a jump, with a draft still open: the draft is entered first.
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    k.typ("7");
+    assert_eq!(k.send(SheetInput::ExportCsv(SheetId(1))), [Held]);
+    assert!(!k.formula.editing);
+    assert_eq!(k.answer(ask, 49, 0), [k.set(49, 0, "7")]);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("7", None), [SheetEffect::ExportCsv(SheetId(1))]);
+
+    // While earlier edits wait for the user's choice, saving is refused at once, and the
+    // shell says so.
+    let mut k = Keyboard::at(0, 0, false);
+    assert!(!k.grid.set_edit_state(&mut k.formula, false, true));
+    assert_eq!(
+        k.send(SheetInput::Save(LocalFormat::Xlsx)),
+        [SheetEffect::Save(LocalFormat::Xlsx)]
+    );
+}
+
+#[test]
+fn entries_wait_for_what_the_cell_holds_after_earlier_edits() {
+    use SheetEffect::{FinishFirst, FocusEditor, FocusGrid, Held, ShowDraft, Sync};
+    // Delete, then F2, !, Enter: the cell was cleared, so it holds "!" and not "old!".
+    let mut k = Keyboard::at(0, 0, false);
+    assert_eq!(k.press(key("Delete")), [k.clear(0, 0)]);
+    assert_eq!(k.press(key("F2")), [FocusEditor]);
+    k.typ("!");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("", None), [k.set(0, 0, "!"), Sync]);
+
+    // Backspace in F2 before the contents are here takes characters off their end. A
+    // mark on an Arabic letter goes by itself.
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.press(key("F2")), [FocusEditor]);
+    assert_eq!(k.press(key("Backspace")), [Held]);
+    assert_eq!(k.press(key("Backspace")), [Held]);
+    k.typ("X");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert_eq!(k.show("fifty", None), [k.set(49, 0, "fifX"), Sync]);
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.press(key("F2")), [FocusEditor]);
+    assert_eq!(k.press(key("Backspace")), [Held]);
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert_eq!(k.show("كتبَ", None), [k.set(49, 0, "كتب"), Sync]);
+
+    // A key that needs the text that is not there yet keeps the draft open until it is,
+    // and the user goes on from there.
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.press(key("F2")), [FocusEditor]);
+    assert_eq!(k.press(key("ArrowLeft")), [Held]);
+    k.typ("y");
+    assert_eq!(k.press(key("Enter")), [FinishFirst]);
+    assert_eq!(k.press(key("ArrowUp")), [Held]);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert_eq!(k.show("ab", None), [ShowDraft]);
+    assert_eq!(k.formula.draft, "aby");
+    assert_eq!(
+        k.press(key("Enter")),
+        [FocusGrid, k.set(49, 0, "aby"), Sync]
+    );
+}
+
+#[test]
+fn nothing_typed_is_dropped_when_the_queue_is_full_or_the_worker_waits() {
+    use SheetEffect::{Busy, FocusGrid, Held, Sync};
+    let mut k = Keyboard::at(0, 0, false);
+    k.ask(SheetKey::ctrl("ArrowDown"));
+    for _ in 0..MAX_QUEUED_STEPS {
+        assert_eq!(k.press(key("ArrowDown")), [Held]);
+    }
+    // Refused, and the user is told; the draft stays open.
+    assert_eq!(k.press(key("ArrowDown")), [Busy]);
+    k.typ("x");
+    assert_eq!(k.press(key("Enter")), [Busy]);
+    assert!(k.formula.editing);
+    assert_eq!(k.formula.draft, "x");
+    assert!(k.grid.has_unfinished_input(&k.formula));
+
+    // Entries wait while earlier edits wait for the user's choice.
+    let mut k = Keyboard::at(0, 0, false);
+    assert!(!k.grid.set_edit_state(&mut k.formula, false, true));
+    k.typ("7");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert!(k.grid.has_unfinished_input(&k.formula));
+    assert!(!k.grid.set_edit_state(&mut k.formula, false, false));
+    assert_eq!(k.grid.run(&mut k.formula, k.date), [k.set(0, 0, "7"), Sync]);
+}
+
+#[test]
+fn a_refused_entry_is_kept_and_the_edits_after_it_are_sent_again() {
+    use SheetEffect::{FocusEditor, Sync};
+    let mut k = Keyboard::at(0, 0, false);
+    let date = k.date;
+    k.grid.on_refused(vec![
+        GridEdit::SetInput {
+            at: CellRef::new(1, 0, 0),
+            raw: "=SUM(".into(),
+            date,
+        },
+        GridEdit::SetInput {
+            at: CellRef::new(1, 1, 0),
+            raw: "x".into(),
+            date,
+        },
+    ]);
+    assert_eq!(
+        k.grid.refused_entry(),
+        Some(&(CellRef::new(1, 0, 0), "=SUM(".to_string()))
+    );
+    assert!(k.grid.has_unfinished_input(&k.formula));
+    assert_eq!(k.grid.run(&mut k.formula, date), [k.set(1, 0, "x")]);
+    assert_eq!(k.press(key("ArrowRight")), [Sync]);
+    // The user goes back to it, with the text in the editor.
+    let out = k.grid.edit_refused(&mut k.formula, date);
+    assert_eq!(k.effects(out), [Sync, FocusEditor]);
+    assert_eq!((k.grid.active_row, k.grid.active_col), (0, 0));
+    assert_eq!(k.formula.draft, "=SUM(");
+    assert!(k.formula.inline_open);
+    assert_eq!(k.grid.refused_entry(), None);
 }

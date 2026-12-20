@@ -217,7 +217,7 @@ impl PdfRig {
                     | HostAction::PdfUnlockFailed(_)
                     | HostAction::SheetWorkbook(_)
                     | HostAction::SheetGrid(_)
-                    | HostAction::SheetHit(_)
+                    | HostAction::SheetHit { .. }
                     | HostAction::SheetCell(_)
                     | HostAction::SheetEdge(_)
                     | HostAction::SheetNavFailed { .. }

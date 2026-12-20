@@ -1,0 +1,888 @@
+//! The one ordered queue for everything the user does to a sheet.
+//!
+//! Text is never queued key by key. The cell editor takes the focus inside the key press
+//! that starts it, so the browser itself delivers every character, accent, input method
+//! and paste to it. What queues is finished steps: an entry, a move, a click, a command.
+//! Each step keeps its place from the moment it happened, and runs once the sheet is in
+//! the state it depends on. Most steps need nothing from the worker and run at once.
+//!
+//! An open editor always comes after every queued step. It belongs to the cell that is
+//! active when the queue is empty.
+
+use super::formula_bar::{EditBase, Entry, FormulaBarState};
+use super::grid::{GridKeyOutcome, JadawelGridState};
+use maktab_protocol::web::sheet::{
+    CellRef, CivilDate, GridEdit, GridNavDirection, GridViewport, SheetId,
+};
+use maktab_protocol::web::LocalFormat;
+use std::collections::VecDeque;
+
+/// More steps than this are refused, and the user is told. Nothing is dropped silently.
+pub const MAX_QUEUED_STEPS: usize = 4096;
+
+/// One key press on the grid or in the cell editor.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SheetKey {
+    pub key: String,
+    /// Ctrl or Cmd as a shortcut. False for AltGr, which types a character.
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub composing: bool,
+}
+
+impl SheetKey {
+    pub fn new(key: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    pub fn ctrl(key: &str) -> Self {
+        Self {
+            ctrl: true,
+            ..Self::new(key)
+        }
+    }
+
+    pub fn shift(mut self) -> Self {
+        self.shift = true;
+        self
+    }
+
+    /// Whether the browser turns this key into text, at once or later: a character, the
+    /// two-letter Arabic `لا` key, an accent key or an input method. Names of other keys,
+    /// such as `ArrowUp`, are plain ASCII words.
+    pub fn types_text(&self) -> bool {
+        if self.ctrl {
+            return false;
+        }
+        if self.composing || matches!(self.key.as_str(), "Dead" | "Process") {
+            return true;
+        }
+        let mut chars = self.key.chars();
+        match (chars.next(), chars.next()) {
+            // Alt with a Latin letter is a menu key. Option on a Mac gives other characters.
+            (Some(c), None) => !c.is_control() && (!self.alt || !c.is_ascii()),
+            _ => !self.key.is_ascii(),
+        }
+    }
+
+    fn is_arrow(&self) -> bool {
+        matches!(
+            self.key.as_str(),
+            "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"
+        )
+    }
+
+    /// Whether the grid uses this key. Browser shortcuts are left alone.
+    fn is_for_grid(&self, editable: bool) -> bool {
+        if self.alt {
+            return false;
+        }
+        if self.ctrl {
+            return match self.key.as_str() {
+                "z" | "Z" | "y" | "Y" | "d" | "D" | "r" | "R" => editable,
+                "Home" | "End" | "+" | "=" | "-" | "0" => true,
+                _ => self.is_arrow(),
+            };
+        }
+        match self.key.as_str() {
+            "F9" | "Delete" | "Backspace" => editable,
+            "Home" | "End" | "Tab" | "Enter" | "PageUp" | "PageDown" => true,
+            _ => self.is_arrow(),
+        }
+    }
+}
+
+/// Something the user did to the sheet, other than typing text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SheetInput {
+    Key(SheetKey),
+    /// A toolbar button, named by its keyboard shortcut.
+    Command(SheetKey),
+    /// Go to a cell, on the sheet the user saw, or on the active one.
+    Select {
+        sheet: Option<SheetId>,
+        row: u32,
+        col: u32,
+        extend: bool,
+    },
+    /// A click on the picture. Only the worker knows which cell is there.
+    Click {
+        viewport: GridViewport,
+        x: i32,
+        y: i32,
+        extend: bool,
+    },
+    Sheet(SheetId),
+    Save(LocalFormat),
+    ExportCsv(SheetId),
+}
+
+/// What the shell must do after an input, in order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SheetEffect {
+    /// Nothing to do now, but the sheet used the input, so the browser must not.
+    Held,
+    /// Show the new active cell and send the viewport.
+    Sync,
+    Ask(NavRequest),
+    AskClick(ClickRequest),
+    Apply(GridEdit),
+    /// Give the open cell editor the focus.
+    FocusEditor,
+    FocusGrid,
+    /// The draft was changed here, not by the browser. Show it, with the caret at its end.
+    ShowDraft,
+    Save(LocalFormat),
+    ExportCsv(SheetId),
+    /// Say that the open cell has to be finished first. Its draft stays open.
+    FinishFirst,
+    /// Say that the sheet is still busy. The input was not taken.
+    Busy,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NavKind {
+    /// `Ctrl+Arrow`: the data edge.
+    Edge { extend: bool },
+    /// `Shift+Arrow`: the next cell that grows or shrinks the selection by whole merges.
+    Extend { anchor_row: u32, anchor_col: u32 },
+}
+
+/// A jump only the worker can resolve.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NavRequest {
+    pub kind: NavKind,
+    pub sheet: SheetId,
+    pub from_row: u32,
+    pub from_col: u32,
+    pub direction: GridNavDirection,
+    pub nav_epoch: u32,
+    pub nav_seq: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClickRequest {
+    pub id: u32,
+    pub viewport: GridViewport,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Input(SheetInput),
+    Entry(Entry),
+    /// An edit that was not sent because the worker refused one before it.
+    Resend(GridEdit),
+    Click {
+        ask: ClickRequest,
+        asked: bool,
+        extend: bool,
+        /// The worker's answer: the cell, or nothing there.
+        cell: Option<Option<(u32, u32)>>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Jump {
+    request: NavRequest,
+    asked: bool,
+}
+
+/// Steps that have not run yet, and what they wait for.
+#[derive(Clone, Debug, Default)]
+pub struct SheetQueue {
+    steps: VecDeque<Step>,
+    jump: Option<Jump>,
+    clicks: u32,
+    /// An edit was sent and the sheet after it is not known yet.
+    edits_pending: bool,
+    /// The edit can add or remove merged cells.
+    layout_pending: bool,
+    /// Edits cannot be sent: the user has to decide about earlier ones first.
+    stalled: bool,
+    /// The worker refused to describe the view of this navigation number.
+    view_failed: Option<u64>,
+    /// The view asked for and not answered yet. One at a time: a newer one is asked for
+    /// when it is answered.
+    view_asked: Option<GridViewport>,
+    view_again: bool,
+    /// The last view the worker answered, which is the picture on screen.
+    shown: Option<GridViewport>,
+    /// Entries the worker refused, kept for the user to correct.
+    refused: VecDeque<(CellRef, String)>,
+}
+
+impl JadawelGridState {
+    /// The worker's description of the sheet is complete and includes every edit.
+    fn is_current(&self) -> bool {
+        self.queue.jump.is_none()
+            && !self.queue.edits_pending
+            && self.patch.as_ref().is_some_and(|p| {
+                p.sheet == self.active_sheet
+                    && p.nav_epoch == self.nav_epoch
+                    && p.nav_seq == self.nav_seq
+            })
+    }
+
+    /// The sheet is as well known as it will get. Without a description, moves go on from
+    /// the cell the shell shows.
+    fn is_known(&self) -> bool {
+        self.is_current()
+            || (self.queue.jump.is_none()
+                && !self.queue.edits_pending
+                && self.queue.view_failed == Some(self.nav_seq))
+    }
+
+    /// Single steps on a sheet without merged cells need nothing from the worker.
+    fn can_step(&self) -> bool {
+        self.is_known()
+            || (!self.queue.layout_pending
+                && self
+                    .patch
+                    .as_ref()
+                    .is_some_and(|p| p.sheet == self.active_sheet && !p.has_merges))
+    }
+
+    fn is_ready(&self, step: &Step) -> bool {
+        if self.queue.jump.is_some() {
+            return false;
+        }
+        match step {
+            Step::Entry(entry) => {
+                if entry.is_untouched() {
+                    self.can_step()
+                } else if entry.needs_contents() {
+                    !self.queue.stalled && self.is_current()
+                } else {
+                    !self.queue.stalled && self.can_step()
+                }
+            }
+            Step::Click { cell, extend, .. } => {
+                cell.is_some() && (!extend && !self.queue.layout_pending || self.can_step())
+            }
+            Step::Resend(_) => !self.queue.stalled,
+            Step::Input(input) => match input {
+                SheetInput::Key(k) | SheetInput::Command(k) => {
+                    let single = match k.key.as_str() {
+                        "Delete" | "Backspace" => !self.queue.stalled,
+                        "Tab" | "Enter" | "Home" | "End" | "+" | "=" | "-" | "0" => {
+                            !(k.ctrl && k.key == "End")
+                        }
+                        _ => k.is_arrow() && !k.ctrl && !self.end_mode,
+                    };
+                    if single {
+                        self.can_step()
+                    } else {
+                        self.is_known() && !self.queue.stalled
+                    }
+                }
+                SheetInput::Select { extend, .. } => {
+                    !extend && !self.queue.layout_pending || self.can_step()
+                }
+                SheetInput::Sheet(_) | SheetInput::Click { .. } => true,
+                SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
+                    self.is_known() && !self.queue.stalled
+                }
+            },
+        }
+    }
+
+    /// Nothing the user did is waiting, and the worker's view includes all of it.
+    pub fn is_settled(&self) -> bool {
+        self.queue.steps.is_empty()
+            && self.queue.view_asked.is_none()
+            && !self.queue.view_again
+            && self.is_current()
+    }
+
+    /// Steps that have not run yet, or a jump the worker has not answered.
+    pub fn is_waiting(&self) -> bool {
+        !self.queue.steps.is_empty() || self.queue.jump.is_some()
+    }
+
+    /// Steps or edits the worker has not answered, or typing that is not finished.
+    pub fn has_unfinished_input(&self, formula: &FormulaBarState) -> bool {
+        !self.queue.steps.is_empty()
+            || self.queue.jump.is_some()
+            || self.queue.edits_pending
+            || !self.queue.refused.is_empty()
+            || formula.is_changed()
+    }
+
+    /// Handle one input. An empty result means it is not for the sheet.
+    pub fn input(
+        &mut self,
+        formula: &mut FormulaBarState,
+        input: SheetInput,
+        date: CivilDate,
+    ) -> Vec<SheetEffect> {
+        let mut out = Vec::new();
+        if let SheetInput::Key(key) = &input {
+            if key.types_text() {
+                return self.start_typing(formula);
+            }
+            if formula.editing && matches!(key.key.as_str(), "Enter" | "Tab" | "Escape") {
+                return self.editor_key(formula, key, (u32::MAX, u32::MAX), date);
+            }
+            if key.key == "F2" && !key.ctrl && !key.alt {
+                return self.edit_contents(formula, true);
+            }
+            if !key.is_for_grid(self.is_editable()) {
+                return out;
+            }
+        }
+        if self.queue.stalled && !self.queue.edits_pending {
+            // Earlier edits wait for the user's choice. Saving now is refused, and says so.
+            if let SheetInput::Save(_) | SheetInput::ExportCsv(_) = input {
+                let mut out = Vec::new();
+                self.run_input(input, date, &mut out);
+                return out;
+            }
+        }
+        if formula.editing {
+            // Anything but typing ends the open entry first.
+            if formula.is_unfinishable() {
+                return vec![SheetEffect::FinishFirst];
+            }
+            if self.is_full(2) {
+                return vec![SheetEffect::Busy];
+            }
+            if let Some(entry) = formula.finish(0, 0) {
+                self.queue.steps.push_back(Step::Entry(entry));
+            }
+        } else if self.is_full(1) {
+            return vec![SheetEffect::Busy];
+        }
+        let step = match input {
+            SheetInput::Click {
+                viewport,
+                x,
+                y,
+                extend,
+            } => {
+                self.queue.clicks = self.queue.clicks.wrapping_add(1);
+                let ask = ClickRequest {
+                    id: self.queue.clicks,
+                    viewport,
+                    x,
+                    y,
+                };
+                out.push(SheetEffect::AskClick(ask));
+                Step::Click {
+                    ask,
+                    asked: true,
+                    extend,
+                    cell: None,
+                }
+            }
+            other => Step::Input(other),
+        };
+        self.queue.steps.push_back(step);
+        if self.queue.view_failed.take().is_some() {
+            out.push(SheetEffect::Sync);
+        }
+        out.extend(self.run(formula, date));
+        if out.is_empty() {
+            out.push(SheetEffect::Held);
+        }
+        out
+    }
+
+    /// Typing is taken on an editable workbook. Whether the cell it ends in is protected
+    /// is known only once the steps before it have run: the worker then says so.
+    fn may_type(&self) -> bool {
+        self.summary.as_ref().is_some_and(|s| s.editable)
+            && (!self.queue.steps.is_empty() || !self.is_protected())
+    }
+
+    fn is_full(&self, more: usize) -> bool {
+        self.queue.steps.len() + more > MAX_QUEUED_STEPS
+    }
+
+    /// Open the empty cell editor, or go on in the open one, before the browser delivers
+    /// the text of the key that is being pressed.
+    pub fn start_typing(&mut self, formula: &mut FormulaBarState) -> Vec<SheetEffect> {
+        if !self.may_type() {
+            return Vec::new();
+        }
+        if !formula.editing {
+            formula.begin_replace();
+        }
+        formula.inline_open = true;
+        vec![SheetEffect::FocusEditor]
+    }
+
+    /// `F2` or a double click: edit what the cell holds. If that is not known yet, typing
+    /// goes after it once it arrives.
+    pub fn edit_contents(
+        &mut self,
+        formula: &mut FormulaBarState,
+        inline: bool,
+    ) -> Vec<SheetEffect> {
+        if !self.may_type() {
+            return Vec::new();
+        }
+        if !formula.editing {
+            if self.queue.steps.is_empty() && self.is_current() && formula.loaded {
+                formula.begin_edit(None, inline);
+            } else {
+                // In the formula bar the caret was put somewhere in text that is not there
+                // yet, so nothing typed there can be saved without the user seeing it.
+                formula.begin_pending(inline, !inline);
+            }
+        }
+        if inline {
+            formula.inline_open = true;
+            vec![SheetEffect::FocusEditor]
+        } else {
+            vec![SheetEffect::Held]
+        }
+    }
+
+    /// The formula bar got the focus. If the sheet is still catching up, the bar shows a
+    /// cell that is about to change.
+    pub fn focus_formula_bar(&mut self, formula: &mut FormulaBarState) -> Vec<SheetEffect> {
+        if formula.editing || (self.queue.steps.is_empty() && self.is_current()) {
+            return Vec::new();
+        }
+        self.edit_contents(formula, false)
+    }
+
+    /// A key in the open cell editor or formula bar. An empty result leaves it to the
+    /// browser. `caret` is the selection in the field, in UTF-16 units.
+    pub fn editor_key(
+        &mut self,
+        formula: &mut FormulaBarState,
+        key: &SheetKey,
+        caret: (u32, u32),
+        date: CivilDate,
+    ) -> Vec<SheetEffect> {
+        if key.composing || formula.composing || key.alt {
+            return Vec::new();
+        }
+        match key.key.as_str() {
+            "Escape" => {
+                formula.cancel();
+                let mut out = vec![SheetEffect::FocusGrid, SheetEffect::ShowDraft];
+                out.extend(self.run(formula, date));
+                return out;
+            }
+            "Enter" | "Tab" => {
+                let step = if key.shift { -1 } else { 1 };
+                let (rows, cols) = if key.key == "Enter" {
+                    (step, 0)
+                } else {
+                    (0, step)
+                };
+                if formula.is_unfinishable() {
+                    return vec![SheetEffect::FinishFirst];
+                }
+                if self.is_full(1) {
+                    return vec![SheetEffect::Busy];
+                }
+                let mut out = vec![SheetEffect::FocusGrid];
+                if !formula.editing {
+                    // The formula bar had the focus and nothing was typed.
+                    formula.begin_replace();
+                }
+                if let Some(entry) = formula.finish(rows, cols) {
+                    self.queue.steps.push_back(Step::Entry(entry));
+                }
+                out.extend(self.run(formula, date));
+                return out;
+            }
+            _ => {}
+        }
+        if let EditBase::Pending { trim, stuck } = &mut formula.base {
+            let moves = matches!(key.key.as_str(), "Home" | "End" | "PageUp" | "PageDown")
+                || key.is_arrow();
+            let edits_whole = key.ctrl && matches!(key.key.as_str(), "a" | "x" | "y" | "z");
+            if key.key == "Backspace" && caret == (0, 0) {
+                if formula.draft.is_empty() && !key.ctrl {
+                    *trim += 1;
+                } else {
+                    *stuck = true;
+                }
+                formula.untouched = false;
+                return vec![SheetEffect::Held];
+            }
+            if moves || edits_whole || (key.ctrl && key.key == "Backspace") {
+                // The rest of the text is not here to move or select in. The draft stays
+                // open until it is, and the user goes on from there.
+                *stuck = true;
+                return vec![SheetEffect::Held];
+            }
+        }
+        Vec::new()
+    }
+
+    /// Run queued steps, in order, until one has to wait.
+    pub fn run(&mut self, formula: &mut FormulaBarState, date: CivilDate) -> Vec<SheetEffect> {
+        let mut out = Vec::new();
+        while self
+            .queue
+            .steps
+            .front()
+            .is_some_and(|step| self.is_ready(step))
+        {
+            match self.queue.steps.pop_front() {
+                Some(Step::Entry(entry)) => self.enter(formula, entry, date, &mut out),
+                Some(Step::Click {
+                    ask, extend, cell, ..
+                }) => {
+                    if let Some(Some((row, col))) = cell {
+                        self.go_to(Some(ask.viewport.sheet), row, col, extend, &mut out);
+                    }
+                }
+                Some(Step::Resend(edit)) => {
+                    self.send(edit, &mut out);
+                    formula.loaded = false;
+                }
+                Some(Step::Input(input)) => {
+                    self.run_input(input, date, &mut out);
+                    if self.queue.edits_pending {
+                        // The edit may have changed what the cell holds.
+                        formula.loaded = false;
+                    }
+                }
+                None => break,
+            }
+            // A finished step may have moved on from the cell an idle editor shows.
+            if out.contains(&SheetEffect::Sync) {
+                formula.set_active_cell(self.active_cell());
+            }
+        }
+        if self.queue.steps.is_empty()
+            && self.is_current()
+            && formula.loaded
+            && formula.resolve_pending()
+        {
+            out.push(SheetEffect::ShowDraft);
+        }
+        out
+    }
+
+    fn enter(
+        &mut self,
+        formula: &mut FormulaBarState,
+        entry: Entry,
+        date: CivilDate,
+        out: &mut Vec<SheetEffect>,
+    ) {
+        formula.set_active_cell(self.active_cell());
+        let (rows, cols) = (entry.move_row, entry.move_col);
+        if let Some(raw) = formula.take_entry(entry) {
+            let at = self.active_cell();
+            self.send(GridEdit::SetInput { at, raw, date }, out);
+        }
+        if rows != 0 || cols != 0 {
+            self.move_after_commit(rows, cols);
+            out.push(SheetEffect::Sync);
+        }
+    }
+
+    fn send(&mut self, edit: GridEdit, out: &mut Vec<SheetEffect>) {
+        self.queue.edits_pending = true;
+        self.queue.layout_pending |= matches!(
+            edit,
+            GridEdit::FillRange { .. } | GridEdit::Undo | GridEdit::Redo { .. }
+        );
+        // Views asked for before this edit no longer describe the sheet.
+        self.bump_nav_seq();
+        out.push(SheetEffect::Apply(edit));
+    }
+
+    fn go_to(
+        &mut self,
+        sheet: Option<SheetId>,
+        row: u32,
+        col: u32,
+        extend: bool,
+        out: &mut Vec<SheetEffect>,
+    ) {
+        if let Some(sheet) = sheet {
+            self.select_sheet(sheet);
+            if self.active_sheet != sheet {
+                return;
+            }
+        }
+        self.select_cell(row, col, extend);
+        out.push(SheetEffect::Sync);
+    }
+
+    fn run_input(&mut self, input: SheetInput, date: CivilDate, out: &mut Vec<SheetEffect>) {
+        match input {
+            SheetInput::Key(k) | SheetInput::Command(k) => {
+                match self.handle_key(&k.key, k.ctrl, k.shift, k.alt, false, date) {
+                    GridKeyOutcome::Ignored | GridKeyOutcome::BeginInlineEdit { .. } => {}
+                    GridKeyOutcome::ViewportChanged => out.push(SheetEffect::Sync),
+                    GridKeyOutcome::FindEdge {
+                        from_row,
+                        from_col,
+                        direction,
+                        extend,
+                        ..
+                    } => self.ask(
+                        NavKind::Edge { extend },
+                        (from_row, from_col),
+                        direction,
+                        out,
+                    ),
+                    GridKeyOutcome::ExtendSelection {
+                        anchor_row,
+                        anchor_col,
+                        from_row,
+                        from_col,
+                        direction,
+                    } => self.ask(
+                        NavKind::Extend {
+                            anchor_row,
+                            anchor_col,
+                        },
+                        (from_row, from_col),
+                        direction,
+                        out,
+                    ),
+                    GridKeyOutcome::ApplyEdit(edit) => self.send(edit, out),
+                }
+            }
+            SheetInput::Select {
+                sheet,
+                row,
+                col,
+                extend,
+            } => self.go_to(sheet, row, col, extend, out),
+            SheetInput::Sheet(id) => {
+                if self.select_sheet(id) {
+                    out.push(SheetEffect::Sync);
+                }
+            }
+            SheetInput::Save(format) => out.push(SheetEffect::Save(format)),
+            SheetInput::ExportCsv(sheet) => out.push(SheetEffect::ExportCsv(sheet)),
+            // A click is queued as its own step.
+            SheetInput::Click { .. } => {}
+        }
+    }
+
+    fn ask(
+        &mut self,
+        kind: NavKind,
+        from: (u32, u32),
+        direction: GridNavDirection,
+        out: &mut Vec<SheetEffect>,
+    ) {
+        let request = NavRequest {
+            kind,
+            sheet: self.active_sheet,
+            from_row: from.0,
+            from_col: from.1,
+            direction,
+            nav_epoch: self.nav_epoch,
+            nav_seq: self.nav_seq,
+        };
+        self.queue.jump = Some(Jump {
+            request,
+            asked: true,
+        });
+        out.push(SheetEffect::Ask(request));
+    }
+
+    pub(super) fn jump_answered(&mut self) {
+        self.queue.jump = None;
+    }
+
+    pub(super) fn view_arrived(&mut self) {
+        self.queue.view_failed = None;
+        if !self.queue.edits_pending {
+            self.queue.layout_pending = false;
+        }
+    }
+
+    /// The worker said which cell a click hit, or could not say.
+    pub fn on_click_answer(&mut self, id: u32, cell: Option<(u32, u32)>) {
+        for step in &mut self.queue.steps {
+            if let Step::Click {
+                ask, cell: answer, ..
+            } = step
+            {
+                if ask.id == id {
+                    *answer = Some(cell);
+                }
+            }
+        }
+    }
+
+    /// The worker refused the jump (`jump`), or the view that was asked for. The active
+    /// cell stays where it is and the queue goes on. Returns whether to ask for the view.
+    pub fn on_nav_failed(&mut self, jump: bool, nav_epoch: u32, nav_seq: u64) -> bool {
+        if nav_epoch != self.nav_epoch || nav_seq != self.nav_seq {
+            return false;
+        }
+        if jump {
+            self.queue.jump.take().is_some()
+        } else {
+            self.queue.view_failed = Some(nav_seq);
+            false
+        }
+    }
+
+    /// Show what the worker says the active cell holds. An edit it has not made yet can
+    /// still change that.
+    pub fn show_contents(&self, formula: &mut FormulaBarState, raw: &str) {
+        formula.hydrate(self.active_cell(), raw);
+        formula.loaded = self.is_current();
+    }
+
+    /// Whether edits are still on their way, and whether new ones would be refused.
+    /// Returns true when the sheet has to be read again, now that the edits are in it.
+    pub fn set_edit_state(
+        &mut self,
+        formula: &mut FormulaBarState,
+        pending: bool,
+        stalled: bool,
+    ) -> bool {
+        self.queue.stalled = stalled;
+        if pending {
+            if !self.queue.edits_pending {
+                // Edits sent again after a choice of the user. Any of them can change
+                // what a cell holds, or which cells are merged.
+                self.queue.edits_pending = true;
+                self.queue.layout_pending = true;
+                formula.loaded = false;
+                self.bump_nav_seq();
+            }
+            return false;
+        }
+        if !self.queue.edits_pending {
+            return false;
+        }
+        self.queue.edits_pending = false;
+        self.bump_nav_seq();
+        true
+    }
+
+    /// The worker refused an edit. The edits after it were not sent. The first, if it was
+    /// an entry, is kept for the user to correct; the others are sent again, in order.
+    pub fn on_refused(&mut self, edits: Vec<GridEdit>) {
+        let mut edits = edits.into_iter();
+        if let Some(GridEdit::SetInput { at, raw, .. }) = edits.next() {
+            self.queue.refused.push_back((at, raw));
+        }
+        let rest: Vec<GridEdit> = edits.collect();
+        for edit in rest.into_iter().rev() {
+            self.queue.steps.push_front(Step::Resend(edit));
+        }
+    }
+
+    /// The oldest refused entry: its cell and its text.
+    pub fn refused_entry(&self) -> Option<&(CellRef, String)> {
+        self.queue.refused.front()
+    }
+
+    pub fn dismiss_refused(&mut self) {
+        self.queue.refused.pop_front();
+    }
+
+    /// Go back to the oldest refused entry, with its text in the cell editor.
+    pub fn edit_refused(
+        &mut self,
+        formula: &mut FormulaBarState,
+        date: CivilDate,
+    ) -> Vec<SheetEffect> {
+        let Some((at, raw)) = self.queue.refused.front().cloned() else {
+            return Vec::new();
+        };
+        let go = SheetInput::Select {
+            sheet: Some(at.sheet),
+            row: at.row.0,
+            col: at.col.0,
+            extend: false,
+        };
+        let mut out = self.input(formula, go, date);
+        if out.contains(&SheetEffect::FinishFirst) || out.contains(&SheetEffect::Busy) {
+            return out;
+        }
+        self.queue.refused.pop_front();
+        // The editor comes after the move, so it opens on the refused cell.
+        formula.begin_edit(Some(&raw), true);
+        out.push(SheetEffect::FocusEditor);
+        out
+    }
+
+    /// The view to ask the worker for, unless one is still on its way.
+    pub fn request_view(&mut self) -> Option<GridViewport> {
+        if self.queue.view_asked.is_some() {
+            self.queue.view_again = true;
+            return None;
+        }
+        let view = self.to_viewport();
+        self.queue.view_asked = Some(view);
+        Some(view)
+    }
+
+    /// The view request did not go out.
+    pub fn view_not_sent(&mut self) {
+        self.queue.view_asked = None;
+    }
+
+    /// The worker answered the view request. Returns whether to ask for a newer one.
+    pub fn view_answered(&mut self) -> bool {
+        if let Some(view) = self.queue.view_asked.take() {
+            self.queue.shown = Some(view);
+        }
+        std::mem::take(&mut self.queue.view_again)
+    }
+
+    /// The view a click lands in: the picture on screen, at the size it has now.
+    pub fn click_viewport(&self) -> GridViewport {
+        let now = self.to_viewport();
+        match self.queue.shown {
+            Some(shown) => GridViewport {
+                width_px: now.width_px,
+                height_px: now.height_px,
+                ..shown
+            },
+            None => now,
+        }
+    }
+
+    /// The requests could not be sent, or went to a worker that is gone.
+    pub fn forget_requests(&mut self) {
+        self.queue.view_failed = None;
+        self.queue.view_asked = None;
+        self.queue.view_again = false;
+        if let Some(jump) = &mut self.queue.jump {
+            jump.asked = false;
+        }
+        for step in &mut self.queue.steps {
+            if let Step::Click { asked, cell, .. } = step {
+                *asked = cell.is_some();
+            }
+        }
+    }
+
+    /// Ask again for everything the worker has not answered and no longer knows about.
+    pub fn repeat_requests(&mut self) -> Vec<SheetEffect> {
+        let mut out = Vec::new();
+        if let Some(jump) = self.queue.jump.as_mut().filter(|jump| !jump.asked) {
+            jump.asked = true;
+            jump.request.nav_epoch = self.nav_epoch;
+            jump.request.nav_seq = self.nav_seq;
+            out.push(SheetEffect::Ask(jump.request));
+        }
+        for step in &mut self.queue.steps {
+            if let Step::Click { ask, asked, .. } = step {
+                if !*asked {
+                    *asked = true;
+                    out.push(SheetEffect::AskClick(*ask));
+                }
+            }
+        }
+        out
+    }
+}

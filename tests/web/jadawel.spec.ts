@@ -25,7 +25,11 @@ import { test, type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
 import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
-import { buildKeyboardNavXlsx, buildSparseWorkloadXlsx } from "./fixtures/generate-sparse.ts";
+import {
+  buildKeyboardNavXlsx,
+  buildRandomInputXlsx,
+  buildSparseWorkloadXlsx,
+} from "./fixtures/generate-sparse.ts";
 import {
   COLD_DOCUMENT_BUDGET_BYTES,
   LAUNCHER_BUDGET_BYTES,
@@ -129,9 +133,16 @@ async function goTo(page: Page, addr: string) {
   await page.locator("#jadawelGrid").focus();
 }
 
-async function closeDoc(page: Page) {
+/** Close the document. An edited one asks first, and its edits are discarded. */
+async function closeDoc(page: Page, edited = false) {
   await page.locator("#btnCloseDoc").click();
+  const prompt = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
+  if (edited) {
+    await prompt.waitFor();
+    await prompt.locator(".btn-primary").click();
+  }
   await page.locator("#btnOpenTop:focus").waitFor();
+  assert.equal(await prompt.count(), 0);
 }
 
 async function setLang(page: Page, lang: string) {
@@ -288,7 +299,8 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator('#sheetTabs [data-sheet-tab="1"]').click();
       const savedXlsx = await downloadClick(page, "#sheetExportXlsx");
       assert.equal(savedXlsx.subarray(0, 2).toString("latin1"), "PK");
-      await closeDoc(page);
+      // A download is not proof the file was kept: closing still asks.
+      await closeDoc(page, true);
 
       await openSheet(
         page,
@@ -353,7 +365,7 @@ for (const engine of [chromium, firefox, webkit]) {
       const hijriVal = await page.locator("#grid-cell-r1-c0").innerText();
       assert.notEqual(todayVal, "11111");
       assert.equal(todayVal, hijriVal, "TODAY() and HIJRI.TODAY() should agree on serial date");
-      await closeDoc(page);
+      await closeDoc(page, true);
 
       // 3. Whole-sheet Ctrl+Arrow / Ctrl+Shift+Arrow / End+Arrow, merged-cell arrows, and leading `'` round-trip.
       await openSheet(
@@ -392,6 +404,17 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator('#jadawelWorkspace[data-sheet-active="A51"]').waitFor();
       await goTo(page, "A1");
       assert.equal(await page.locator("#sheetFormulaInput").inputValue(), "1");
+
+      // Digits typed with the keyboard stay in the sheet: 1 to 5 also start apps elsewhere.
+      await page.locator("#sheetFormulaInput").focus();
+      await page.keyboard.type("2345");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator("#sheetFormulaInput").inputValue(), "1");
+      await page.locator("#sheetNameBox").fill("");
+      await page.locator("#sheetNameBox").focus();
+      await page.keyboard.type("B12");
+      await page.keyboard.press("Enter");
+      await page.locator('#jadawelWorkspace[data-sheet-active="B12"]').waitFor();
 
       // Shift+ArrowDown takes in whole merged rows, so Ctrl+D fills G1:H1 into G2:H2.
       await goTo(page, "G1");
@@ -466,7 +489,7 @@ for (const engine of [chromium, firefox, webkit]) {
         assert.equal(await page.locator(cellId).innerText(), editedDisplay);
         assert.equal(await page.locator("#sheetFormulaInput").inputValue(), editedRaw);
       }
-      await closeDoc(page);
+      await closeDoc(page, true);
 
       // 3. Worker-crash recovery: fresh context so the immutable-cached worker from steps 1-2
       // does not bypass the injected trap; verify auto-recovery to generation 2 replays edit.
@@ -506,6 +529,280 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.deepEqual(crash.errors, []);
       assert.deepEqual(crash.external, []);
       assertSheetTelemetryRedacted(crash.log);
+    },
+  );
+}
+
+/** Small generator with a fixed seed (mulberry32), so a failing run can be repeated. */
+function seeded(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+type Step =
+  | { kind: "key"; key: string }
+  | { kind: "type"; text: string }
+  | { kind: "paste"; text: string }
+  | { kind: "cell"; row: number; col: number }
+  | { kind: "canvas"; x: number; y: number }
+  | { kind: "tab"; sheet: number }
+  | { kind: "name"; addr: string };
+
+const GRID_KEYS = [
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Shift+Tab", "Enter", "Shift+Enter",
+  "Shift+ArrowDown", "Shift+ArrowRight", "Control+ArrowDown", "Control+ArrowRight",
+  "Control+ArrowUp", "Control+ArrowLeft", "Home", "End", "Delete", "Backspace", "F2", "Escape",
+  "Control+d", "Control+z", "Control+y", "Control+Home",
+];
+// Keys that leave the caret where it is: a key that moves it in text that is still on
+// its way keeps the draft open on purpose, which a slow run would not do.
+const EDITOR_KEYS = ["Enter", "Tab", "Shift+Enter", "Shift+Tab", "Escape", "Backspace", "Delete"];
+const LETTERS = "ab12345 xy";
+
+async function settled(page: Page) {
+  const ready = () =>
+    document.querySelector("#jadawelWorkspace")?.getAttribute("data-sheet-settled") === "true" &&
+    document.querySelector("#enginePanel")?.getAttribute("data-engine-status") === "ready";
+  await page.waitForFunction(ready);
+  // A view asked for after the last edit may still be on its way.
+  await page.waitForTimeout(40);
+  await page.waitForFunction(ready);
+}
+
+async function sheetState(page: Page) {
+  return page.evaluate(() => {
+    const cells: string[] = [];
+    for (let r = 0; r < 12; r++) {
+      for (let c = 0; c < 9; c++) {
+        cells.push(document.querySelector(`#grid-cell-r${r}-c${c}`)?.textContent ?? "-");
+      }
+    }
+    const wrap = document.querySelector("#sheetInlineEditorWrap");
+    return {
+      active: document.querySelector("#jadawelWorkspace")?.getAttribute("data-sheet-active"),
+      sheet: document.querySelector("#sheetTabs .sheet-tab.active")?.getAttribute("data-sheet-tab"),
+      editor: wrap?.classList.contains("open")
+        ? (document.querySelector("#sheetInlineEditor") as HTMLInputElement).value
+        : null,
+      refused: document.querySelector("#sheetRefusedText")?.textContent ?? null,
+      cells,
+    };
+  });
+}
+
+async function editorOpen(page: Page) {
+  return page.evaluate(() => document.querySelector("#sheetInlineEditorWrap")?.classList.contains("open") ?? false);
+}
+
+async function play(page: Page, step: Step) {
+  switch (step.kind) {
+    case "key":
+      return page.keyboard.press(step.key);
+    case "type":
+      return page.keyboard.type(step.text);
+    case "paste":
+      return page.evaluate((text) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", text);
+        const target = document.activeElement ?? document.body;
+        target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }, step.text);
+    case "cell":
+      return page.locator(`#grid-cell-r${step.row}-c${step.col}`).click();
+    case "canvas": {
+      const canvas = page.locator("#enginePanel canvas").first();
+      const box = await canvas.boundingBox();
+      assert.ok(box);
+      return canvas.dispatchEvent("click", { clientX: box.x + step.x, clientY: box.y + step.y });
+    }
+    case "tab":
+      await page.locator(`#sheetTabs [data-sheet-tab="${step.sheet}"]`).click();
+      return page.locator("#jadawelGrid").focus();
+    case "name":
+      await page.locator("#sheetNameBox").fill(step.addr);
+      return page.locator("#sheetNameBox").press("Enter");
+  }
+}
+
+/** Open the random-input workbook in a page whose worker messages can be held back. */
+async function openSlowable(browser: Browser, origin: string) {
+  const opened = await openApp(browser, origin, false);
+  await opened.page.close();
+  const page = await opened.context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  // Every message to the worker leaves `__delay` ms after the one before it, in order.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __delay: number };
+    w.__delay = 0;
+    const post = Worker.prototype.postMessage;
+    let last = 0;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const at = Math.max(performance.now() + w.__delay, last);
+      last = at;
+      const send = () => (post as (...a: unknown[]) => void).apply(this, args);
+      if (at <= performance.now()) send();
+      else setTimeout(send, at - performance.now());
+    } as typeof Worker.prototype.postMessage;
+  });
+  await page.goto(origin);
+  await page.locator("#btnOpenMain").waitFor();
+  await openSheet(page, "random-input.xlsx", XLSX_MIME, randomInputXlsx);
+  await page.locator("#jadawelGrid").focus();
+  await settled(page);
+  return { page, errors };
+}
+
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const randomInputXlsx = buildRandomInputXlsx();
+
+for (const engine of [chromium, firefox, webkit]) {
+  const name = engine.name();
+
+  test(
+    name + " Jadawel: plain keys stay in the sheet, unsaved work asks, refusals stay on screen",
+    async (t) => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const { page, errors, external } = await openApp(browser, origin, false);
+      await openSheet(page, "nav-keyboard.xlsx", XLSX_MIME, keyboardNavXlsx);
+      const filename = await page.locator("#docFilename").innerText();
+
+      // Digits typed on the grid go into the cell, also as its first key.
+      await page.locator("#jadawelGrid").focus();
+      await page.keyboard.type("3");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector("#grid-cell-r0-c0")?.textContent === "3");
+      // With nothing focused a digit still does not start another app while a file is open,
+      // and the tiles no longer offer the keys.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      for (const digit of ["1", "2", "3", "4", "5"]) await page.keyboard.press(digit);
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator("#docFilename").innerText(), filename);
+      await page.locator("#jadawelWorkspace").waitFor();
+      assert.equal(await page.locator('[data-app="nosos"]').getAttribute("aria-keyshortcuts"), null);
+      assert.equal(await page.locator('[data-app="nosos"] .app-key').isVisible(), false);
+
+      // Another app, for an edited sheet, asks first. Staying keeps the sheet as it was.
+      await page.locator('[data-app="nosos"]').click();
+      await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
+      await page.locator("#btnStay").click();
+      assert.equal(await page.locator("#docFilename").innerText(), filename);
+      assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "3");
+
+      // A cell still being typed asks too, and its text is still there after staying.
+      await goTo(page, "B2");
+      await page.keyboard.type("draft");
+      await page.locator("#btnCloseDoc").click();
+      await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
+      await page.locator("#btnStay").click();
+      assert.equal(await page.locator("#sheetInlineEditor").inputValue(), "draft");
+      await page.locator("#sheetInlineEditor").press("Escape");
+
+      // A refused fill says why, and the message stays: no general message replaces it.
+      await goTo(page, "J1");
+      await page.keyboard.press("Shift+ArrowDown");
+      await page.keyboard.press("Control+d");
+      const why = /merged cells need to be the same size/;
+      await page.waitForFunction((source) => new RegExp(source).test(document.body.innerText), why.source);
+      await page.waitForTimeout(1500);
+      const shown = await page.evaluate(() => document.body.innerText);
+      assert.match(shown, why);
+      assert.doesNotMatch(shown, /That change couldn't be made/);
+
+      // Save waits for what was typed before it: the file has the last entry.
+      await goTo(page, "A3");
+      await page.keyboard.type("saved last");
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.locator("#sheetExportXlsx").click(),
+      ]);
+      const saved = readFileSync((await download.path())!);
+      await closeDoc(page, true);
+      await openSheet(page, "saved.xlsx", XLSX_MIME, saved);
+      await page.waitForFunction(() => document.querySelector("#grid-cell-r2-c0")?.textContent === "saved last");
+      assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "3");
+      await closeDoc(page);
+
+      assert.deepEqual(errors, []);
+      assert.deepEqual(external, []);
+    },
+  );
+
+  test(
+    name + " Jadawel: random keys, clicks and pastes with a slow worker end as the same input given slowly",
+    async (t) => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      for (const seed of [20261220, 7]) {
+        const random = seeded(seed);
+        function pick<T>(items: readonly T[]): T {
+          return items[Math.floor(random() * items.length)];
+        }
+        const word = () => Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick([...LETTERS])).join("").trim() || "a";
+        const slow = await openSlowable(browser, origin);
+        const fast = await openSlowable(browser, origin);
+        for (let burst = 0; burst < 3; burst++) {
+          // Steps are chosen while the slow run plays them, so each fits the state it meets.
+          const steps: Step[] = [];
+          let clicksSafe = true;
+          for (let n = 0; n < 14; n++) {
+            const open = await editorOpen(slow.page);
+            const roll = random();
+            let step: Step;
+            if (roll < 0.34) step = { kind: "key", key: pick(open ? EDITOR_KEYS : GRID_KEYS) };
+            else if (roll < 0.58) step = { kind: "type", text: word() };
+            else if (roll < 0.66) step = { kind: "paste", text: word() };
+            else if (roll < 0.76 && clicksSafe) step = { kind: "cell", row: Math.floor(random() * 8), col: Math.floor(random() * 7) };
+            else if (roll < 0.86 && clicksSafe) step = { kind: "canvas", x: 80 + Math.floor(random() * 380), y: 30 + Math.floor(random() * 190) };
+            else if (roll < 0.92) step = { kind: "tab", sheet: 1 + Math.floor(random() * 2) };
+            else step = { kind: "name", addr: pick(["A1", "B3", "C3", "D2", "F2", "E6"]) };
+            steps.push(step);
+            await play(slow.page, step);
+            await settled(slow.page);
+            const at = await slow.page.evaluate(() => document.querySelector("#jadawelWorkspace")?.getAttribute("data-sheet-active") ?? "A1");
+            const match = /^([A-Z]+)(\d+)$/.exec(at);
+            const far = !match || match[1].length > 1 || match[1] > "H" || Number(match[2]) > 14;
+            // A click lands on the picture the user sees. Once the view may have moved or
+            // the sheet changed, a fast run can show another picture: no clicks after that.
+            if (far || step.kind === "tab") clicksSafe = false;
+          }
+          // The same steps, as fast as the keyboard goes, with every worker message held back.
+          await fast.page.evaluate(() => { (window as unknown as { __delay: number }).__delay = 70; });
+          for (const step of steps) await play(fast.page, step);
+          await fast.page.evaluate(() => { (window as unknown as { __delay: number }).__delay = 0; });
+          await settled(fast.page);
+          const label = `seed ${seed}, burst ${burst}: ${JSON.stringify(steps)}`;
+          assert.deepEqual(await sheetState(fast.page), await sheetState(slow.page), label);
+          // Next burst from A1, with any open entry entered.
+          for (const run of [slow, fast]) {
+            await run.page.locator("#jadawelGrid").focus();
+            await run.page.keyboard.press("Control+Home");
+            await settled(run.page);
+          }
+          assert.deepEqual(await sheetState(fast.page), await sheetState(slow.page), label + " after Ctrl+Home");
+        }
+        // Both sheets hold the same.
+        for (const sheet of [1, 2]) {
+          for (const run of [slow, fast]) {
+            await play(run.page, { kind: "tab", sheet });
+            await settled(run.page);
+          }
+          assert.deepEqual(await sheetState(fast.page), await sheetState(slow.page), `seed ${seed}, sheet ${sheet}`);
+        }
+        assert.deepEqual(slow.errors, []);
+        assert.deepEqual(fast.errors, []);
+        await slow.page.context().close();
+        await fast.page.context().close();
+      }
     },
   );
 }

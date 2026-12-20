@@ -11,7 +11,7 @@ use crate::font_cache::{
     fetch_pack, IdbPackStore, LoadAction, PackLoader, PackSource, ReleaseManifest,
 };
 use crate::graphemes::diff_edit;
-use crate::jadawel::held::{NavKind, NavRequest};
+use crate::jadawel::queue::{NavKind, NavRequest};
 use crate::recovery::DocSource;
 use crate::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
@@ -108,7 +108,11 @@ pub enum PdfHostEvent {
 pub enum SheetHostEvent {
     Workbook(WorkbookSummary),
     Grid(GridPatch),
-    Hit(GridHit),
+    /// Where click `id` landed, if anywhere.
+    Hit {
+        id: u32,
+        hit: Option<GridHit>,
+    },
     Cell(CellDetail),
     Edge(GridEdge),
     NavFailed {
@@ -578,15 +582,49 @@ impl EngineHost {
     }
 
     /// Synchronize the Jadawel viewport and retrieve the bounded accessible grid patch.
-    pub fn sheet_sync_viewport(&self, vp: GridViewport) {
+    /// Returns whether the request went out, and so will be answered.
+    pub fn sheet_sync_viewport(&self, vp: GridViewport) -> bool {
         let actions = self.with_supervisor(|supervisor| supervisor.sheet_sync_viewport(vp));
+        let sent = !actions.is_empty();
         self.run(actions, None);
+        sent
     }
 
-    /// Hit-test CSS viewport coordinates in the active Jadawel sheet.
-    pub fn sheet_hit_test(&self, vp: GridViewport, x_px: i32, y_px: i32) {
-        let actions = self.with_supervisor(|supervisor| supervisor.sheet_hit_test(vp, x_px, y_px));
+    /// Hit-test CSS viewport coordinates in the active Jadawel sheet, for click `id`.
+    /// Returns whether the request went out.
+    pub fn sheet_hit_test(&self, id: u32, vp: GridViewport, x_px: i32, y_px: i32) -> bool {
+        let actions =
+            self.with_supervisor(|supervisor| supervisor.sheet_hit_test(id, vp, x_px, y_px));
+        let sent = !actions.is_empty();
         self.run(actions, None);
+        sent
+    }
+
+    /// Whether sheet edits are still on their way to the worker, and whether a new one
+    /// would be refused now.
+    pub fn sheet_edit_state(&self) -> (bool, bool) {
+        let inner = self.0.borrow();
+        match inner.supervisor.as_ref() {
+            Some(supervisor) => (!supervisor.is_idle(), !supervisor.accepts_edits()),
+            None => (false, true),
+        }
+    }
+
+    /// The cell entries the worker refused, and the edits that were not sent because of
+    /// that: entries come back to be offered again, other edits are sent again.
+    pub fn take_refused_sheet_edits(&self) -> Vec<GridEdit> {
+        self.0
+            .borrow_mut()
+            .supervisor
+            .as_mut()
+            .map(WorkerSupervisor::take_refused)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|op| match op.command {
+                Command::Grid(edit) => Some(edit),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Request raw/display cell details for formula bar hydration.
@@ -595,8 +633,9 @@ impl EngineHost {
         self.run(actions, None);
     }
 
-    /// Ask the worker where a jump over the whole sheet lands.
-    pub fn sheet_navigate(&self, ask: NavRequest) {
+    /// Ask the worker where a jump over the whole sheet lands. Returns whether the
+    /// request went out.
+    pub fn sheet_navigate(&self, ask: NavRequest) -> bool {
         let NavRequest {
             kind,
             sheet,
@@ -622,7 +661,9 @@ impl EngineHost {
                 nav_seq,
             ),
         });
+        let sent = !actions.is_empty();
         self.run(actions, None);
+        sent
     }
 
     /// Explicitly export one Jadawel sheet as delimited CSV/TSV with formula neutralization.
@@ -799,13 +840,19 @@ impl EngineHost {
                 return None;
             }
             supervisor.discard_drafts();
-            let text = replay_text(inner.base.as_deref()?, supervisor.journal())?;
-            inner.shadow = Some(text.clone());
-            inner.latest = Some(text.clone());
+            // A sheet or a PDF has no shell text: only the drafts go.
+            let text = inner
+                .base
+                .as_deref()
+                .and_then(|base| replay_text(base, supervisor.journal()));
+            if let Some(text) = &text {
+                inner.shadow = Some(text.clone());
+                inner.latest = Some(text.clone());
+            }
             text
         };
         self.run(Vec::new(), None);
-        Some(text)
+        text
     }
 
     /// Reopen the session from the current shell text. The journal starts empty again
@@ -1193,7 +1240,16 @@ impl EngineHost {
                     // The worker no longer matches the shell text. Stop sending edits
                     // instead of building on a state the user is not looking at.
                     self.0.borrow_mut().shadow = None;
-                    events.push(EngineEvent::Rejected(code));
+                    // A sheet says why itself, more exactly than the general message.
+                    let sheet = self
+                        .0
+                        .borrow()
+                        .supervisor
+                        .as_ref()
+                        .is_some_and(|s| s.engine() == WebEngine::Jadawel);
+                    if !sheet {
+                        events.push(EngineEvent::Rejected(code));
+                    }
                     self.emit_pdf(PdfHostEvent::EditRejected(code));
                     self.emit_sheet(SheetHostEvent::EditRejected(code));
                 }
@@ -1282,8 +1338,8 @@ impl EngineHost {
                 HostAction::SheetGrid(patch) => {
                     self.emit_sheet(SheetHostEvent::Grid(patch));
                 }
-                HostAction::SheetHit(hit) => {
-                    self.emit_sheet(SheetHostEvent::Hit(hit));
+                HostAction::SheetHit { id, hit } => {
+                    self.emit_sheet(SheetHostEvent::Hit { id, hit });
                 }
                 HostAction::SheetCell(detail) => {
                     self.emit_sheet(SheetHostEvent::Cell(detail));

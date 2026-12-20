@@ -218,8 +218,11 @@ pub enum HostAction {
     SheetWorkbook(WorkbookSummary),
     /// Jadawel bounded virtual grid patch for the active viewport.
     SheetGrid(GridPatch),
-    /// Jadawel viewport hit-test result.
-    SheetHit(GridHit),
+    /// Jadawel viewport hit-test result for click `id`, or `None` if the worker could not say.
+    SheetHit {
+        id: u32,
+        hit: Option<GridHit>,
+    },
     /// Jadawel cell detail for formula bar hydration.
     SheetCell(CellDetail),
     /// Jadawel whole-sheet data-edge navigation result (`Ctrl+Arrow` / `End+Arrow`).
@@ -254,7 +257,7 @@ enum Pending {
     PdfTile { req: PdfTileRequest, retries: u8 },
     SheetInspect,
     SheetSync { nav_epoch: u32, nav_seq: u64 },
-    SheetHit,
+    SheetHit(u32),
     SheetCell,
     SheetEdge { nav_epoch: u32, nav_seq: u64 },
 }
@@ -359,6 +362,8 @@ pub struct WorkerSupervisor {
     font_epoch: u32,
     pending: BTreeMap<u32, Pending>,
     in_flight: Option<InFlight>,
+    /// Edits the worker refused, and the ones queued behind them, which were not sent.
+    refused: Vec<Op>,
     queued: VecDeque<Op>,
     /// An acknowledged edit moved blocks, and the nodes after it are still to be
     /// described again. Kept until no edit is queued behind it.
@@ -410,6 +415,7 @@ impl WorkerSupervisor {
             font_epoch: 0,
             pending: BTreeMap::new(),
             in_flight: None,
+            refused: Vec::new(),
             queued: VecDeque::new(),
             redescribe: false,
             drafts: Vec::new(),
@@ -1035,7 +1041,8 @@ impl WorkerSupervisor {
         let reserved = match self.journal.reserve(&op) {
             Ok(reserved) => reserved,
             Err(code) => {
-                self.queued.clear();
+                self.refused.push(op);
+                self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
                 return;
             }
@@ -1055,7 +1062,8 @@ impl WorkerSupervisor {
             Ok(_) => self.in_flight = Some(InFlight { op, reserved }),
             Err(code) => {
                 self.journal.release(reserved);
-                self.queued.clear();
+                self.refused.push(op);
+                self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
             }
         }
@@ -1073,6 +1081,19 @@ impl WorkerSupervisor {
 
     pub fn discard_drafts(&mut self) {
         self.drafts.clear();
+    }
+
+    /// Take the edits that were refused, or not sent because one before them was.
+    pub fn take_refused(&mut self) -> Vec<Op> {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// Whether [`Self::edit`] would take one more edit now.
+    pub fn accepts_edits(&self) -> bool {
+        (matches!(self.stage, Stage::Ready | Stage::Replaying | Stage::Opening) || self.recovering)
+            && self.meta.is_none_or(|meta| meta.editable)
+            && self.drafts.is_empty()
+            && self.queued.len() < MAX_QUEUED_EDITS
     }
 
     /// No edit is in flight or queued. Pending drafts may still exist.
@@ -1346,6 +1367,7 @@ impl WorkerSupervisor {
     /// Hit-test CSS viewport coordinates in the active Jadawel sheet.
     pub fn sheet_hit_test(
         &mut self,
+        id: u32,
         viewport: GridViewport,
         x_px: i32,
         y_px: i32,
@@ -1360,7 +1382,7 @@ impl WorkerSupervisor {
                     y_px,
                 }),
                 None,
-                Some((Pending::SheetHit, EDIT_WATCHDOG_MS)),
+                Some((Pending::SheetHit(id), EDIT_WATCHDOG_MS)),
             );
         }
         out
@@ -1636,9 +1658,11 @@ impl WorkerSupervisor {
             (Pending::Edit, Reply::Failed { code, .. }) => {
                 if let Some(edit) = self.in_flight.take() {
                     self.journal.release(edit.reserved);
+                    self.refused.push(edit.op);
                 }
-                // Later edits were typed on top of the refused one.
-                self.queued.clear();
+                // Later edits were typed on top of the refused one. They are not sent, but
+                // kept for the shell to offer again.
+                self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
                 if std::mem::take(&mut self.redescribe) {
                     self.describe(&mut out);
@@ -1741,8 +1765,12 @@ impl WorkerSupervisor {
             (Pending::SheetSync { .. }, Reply::Sheet(SheetReply::Grid(patch))) => {
                 out.push(HostAction::SheetGrid(patch));
             }
-            (Pending::SheetHit, Reply::Sheet(SheetReply::Hit(hit))) => {
-                out.push(HostAction::SheetHit(hit));
+            (Pending::SheetHit(id), Reply::Sheet(SheetReply::Hit(hit))) => {
+                out.push(HostAction::SheetHit { id, hit: Some(hit) });
+            }
+            // The click is not lost: the shell is told that nothing was found there.
+            (Pending::SheetHit(id), Reply::Failed { .. }) => {
+                out.push(HostAction::SheetHit { id, hit: None });
             }
             (Pending::SheetCell, Reply::Sheet(SheetReply::Cell(cell))) => {
                 out.push(HostAction::SheetCell(cell));
@@ -1764,10 +1792,7 @@ impl WorkerSupervisor {
                     nav_seq,
                 });
             }
-            (
-                Pending::SheetInspect | Pending::SheetHit | Pending::SheetCell,
-                Reply::Failed { .. },
-            ) => {}
+            (Pending::SheetInspect | Pending::SheetCell, Reply::Failed { .. }) => {}
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
                 if let Pending::Export(_) = pending {

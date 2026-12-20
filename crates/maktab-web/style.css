@@ -1921,9 +1921,18 @@ html[dir="rtl"] .icon-dir {
 }
 
 .sheet-inline-editor-wrap {
-  display: flex;
+  display: none;
   align-items: center;
   gap: 6px;
+}
+
+.sheet-inline-editor-wrap.open {
+  display: flex;
+}
+
+.app-grid.doc-open .app-key,
+.app-grid.doc-open .tip-kbd {
+  display: none;
 }
 
 .sheet-tabs-row {

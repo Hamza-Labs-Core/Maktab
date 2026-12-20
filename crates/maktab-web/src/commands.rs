@@ -191,7 +191,12 @@ pub fn dispatch_keyboard_shortcut(
         if binding.require_primary_mod != primary_mod {
             continue;
         }
-        if !primary_mod && (input.shift || input.in_editor && !binding.allow_inside_editor) {
+        // A plain key is text wherever a document is open or a field has the focus. It
+        // starts an app only on the launcher itself.
+        if !primary_mod
+            && (input.shift
+                || (input.in_editor || ctx.has_document) && !binding.allow_inside_editor)
+        {
             continue;
         }
         if normalized == binding.key && is_command_enabled(cmd, ctx) {

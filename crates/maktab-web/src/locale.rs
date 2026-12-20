@@ -356,6 +356,11 @@ pub struct LocaleStrings {
     pub sheet_csv_confirm_btn: String,
     pub sheet_export_refused: String,
     pub sheet_protected_edit_refused: String,
+    pub sheet_finish_first: String,
+    pub sheet_busy: String,
+    pub sheet_refused_entry: String,
+    pub sheet_edit_refused: String,
+    pub sheet_dismiss_refused: String,
     pub sheet_fill_merge_refused: String,
 }
 

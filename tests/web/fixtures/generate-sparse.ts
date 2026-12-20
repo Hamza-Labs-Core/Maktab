@@ -353,6 +353,30 @@ export function buildKeyboardNavXlsx(): Buffer {
   });
 }
 
+/**
+ * Two small sheets for random input: values, gaps and merged cells close to A1, so data
+ * edges and merges are met often.
+ */
+export function buildRandomInputXlsx(): Buffer {
+  const cells: XlsxCell[] = [];
+  for (let r = 1; r <= 6; r++) cells.push({ ref: `A${r}`, value: r });
+  cells.push(
+    { ref: "C2", value: "Merged" },
+    { ref: "D1", value: "d1" },
+    { ref: "D2", value: "d2" },
+    { ref: "D3", value: "d3" },
+    { ref: "F1", value: "Wide" },
+    { ref: "B8", value: 8 },
+    { ref: "E9", value: "e9" },
+  );
+  return buildXlsx({
+    sheets: [
+      { name: "Mixed", rtl: false, merges: ["C2:C4", "F1:G1", "F2:G2", "B5:C5"], cells },
+      { name: "Plain", rtl: false, merges: [], cells: [{ ref: "B2", value: "b2" }, { ref: "B3", value: 3 }] },
+    ],
+  });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const here = dirname(fileURLToPath(import.meta.url));
   writeFileSync(join(here, "rtl-frozen.xlsx"), buildRtlFrozenXlsx());

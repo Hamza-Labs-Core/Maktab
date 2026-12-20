@@ -1,7 +1,7 @@
 //! Sans-I/O Excel-compatible grid state machine: RTL visual arrows, range selection,
 //! scroll normalization, zoom clamping, sheet tabs, fill and keyboard shortcuts.
 
-use crate::jadawel::held::PendingNav;
+use crate::jadawel::queue::SheetQueue;
 use crate::jadawel::{normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump};
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::sheet::{
@@ -69,8 +69,8 @@ pub struct JadawelGridState {
     pub nav_seq: u64,
     /// Excel `End` mode toggle: the next arrow key jumps to the data edge.
     pub end_mode: bool,
-    /// A jump waiting for the worker, and the input held behind it.
-    pub nav: PendingNav,
+    /// What the user did that has not run yet, in order.
+    pub queue: SheetQueue,
 }
 
 impl Default for JadawelGridState {
@@ -96,7 +96,7 @@ impl Default for JadawelGridState {
             nav_epoch: 1,
             nav_seq: 0,
             end_mode: false,
-            nav: PendingNav::default(),
+            queue: SheetQueue::default(),
         }
     }
 }
@@ -118,6 +118,7 @@ impl JadawelGridState {
         self.nav_epoch = self.nav_epoch.wrapping_add(1).max(1);
         self.nav_seq = 0;
         self.end_mode = false;
+        self.forget_requests();
     }
 
     pub fn active_tab(&self) -> Option<&SheetTabSummary> {
@@ -130,16 +131,14 @@ impl JadawelGridState {
     }
 
     pub fn is_rtl(&self) -> bool {
-        self.patch
-            .as_ref()
+        self.sheet_patch()
             .map(|p| p.rtl)
             .or_else(|| self.active_tab().map(|t| t.rtl))
             .unwrap_or(false)
     }
 
     pub fn is_protected(&self) -> bool {
-        self.patch
-            .as_ref()
+        self.sheet_patch()
             .map(|p| p.protected)
             .or_else(|| self.active_tab().map(|t| t.protected))
             .unwrap_or(false)
@@ -162,8 +161,7 @@ impl JadawelGridState {
     }
 
     pub fn max_rows(&self) -> u32 {
-        self.patch
-            .as_ref()
+        self.sheet_patch()
             .map(|p| p.total_rows)
             .or_else(|| self.active_tab().map(|t| t.row_count))
             .unwrap_or(MAX_GRID_ROWS)
@@ -171,8 +169,7 @@ impl JadawelGridState {
     }
 
     pub fn max_cols(&self) -> u32 {
-        self.patch
-            .as_ref()
+        self.sheet_patch()
             .map(|p| p.total_cols)
             .or_else(|| self.active_tab().map(|t| t.col_count))
             .unwrap_or(MAX_GRID_COLS)
@@ -384,7 +381,7 @@ impl JadawelGridState {
             self.sel_focus_col = patch.active_col_index;
         }
         self.patch = Some(patch);
-        self.nav.contents_arrived();
+        self.view_arrived();
         true
     }
 
@@ -398,7 +395,7 @@ impl JadawelGridState {
             return false;
         }
         self.select_cell(edge.row_index, edge.col_index, edge.extend);
-        self.nav.answered();
+        self.jump_answered();
         true
     }
 
@@ -844,7 +841,7 @@ impl JadawelGridState {
     }
 
     fn merge_bounds_at(&self, row: u32, col: u32) -> (u32, u32, u32, u32) {
-        if let Some(patch) = &self.patch {
+        if let Some(patch) = self.sheet_patch() {
             for cell in &patch.cells {
                 if let Some(span) = cell.merge {
                     let r1 = cell
@@ -876,7 +873,7 @@ impl JadawelGridState {
     fn used_last_cell(&self) -> (u32, u32) {
         let mut last_r = 0u32;
         let mut last_c = 0u32;
-        if let Some(patch) = &self.patch {
+        if let Some(patch) = self.sheet_patch() {
             for cell in &patch.cells {
                 if !cell.display.is_empty() || cell.is_formula {
                     last_r = last_r.max(cell.row_index);
@@ -899,14 +896,20 @@ impl JadawelGridState {
     }
 
     fn visible_row_step(&self) -> u32 {
-        self.patch
-            .as_ref()
+        self.sheet_patch()
             .map(|p| p.visible_row_end.saturating_sub(p.visible_row_start).max(1))
             .unwrap_or(16)
     }
 
     fn ensure_cell_in_scroll_view(&mut self, row: u32, col: u32) {
-        let Some(patch) = &self.patch else {
+        let Some(patch) = self.sheet_patch().map(|p| ViewSpan {
+            frozen_rows: p.frozen_rows,
+            frozen_cols: p.frozen_cols,
+            visible_row_start: p.visible_row_start,
+            visible_row_end: p.visible_row_end,
+            visible_col_start: p.visible_col_start,
+            visible_col_end: p.visible_col_end,
+        }) else {
             return;
         };
         if row >= patch.frozen_rows {
@@ -932,4 +935,14 @@ impl JadawelGridState {
             }
         }
     }
+}
+
+/// The part of the sheet on screen, as the worker last described it.
+struct ViewSpan {
+    frozen_rows: u32,
+    frozen_cols: u32,
+    visible_row_start: u32,
+    visible_row_end: u32,
+    visible_col_start: u32,
+    visible_col_end: u32,
 }

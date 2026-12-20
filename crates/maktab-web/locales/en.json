@@ -203,5 +203,10 @@
   "sheetCsvConfirmBtn": "Export CSV copy",
   "sheetExportRefused": "Export refused · Truncated workbook cannot be rewritten safely",
   "sheetFillMergeRefused": "To do this, all the merged cells need to be the same size.",
-  "sheetProtectedEditRefused": "This sheet is protected and cannot be edited"
+  "sheetProtectedEditRefused": "This sheet is protected and cannot be edited",
+  "sheetFinishFirst": "Finish the cell you're editing first: press Enter to enter it, or Esc to leave it.",
+  "sheetBusy": "Too much is waiting for the sheet. Wait a moment, then try again.",
+  "sheetRefusedEntry": "This entry couldn't be made:",
+  "sheetEditRefused": "Edit it",
+  "sheetDismissRefused": "Discard"
 }

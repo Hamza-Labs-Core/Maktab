@@ -18,9 +18,9 @@ use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
 use crate::graphemes::{typed_surface_change, GraphemeIndex, Snap};
 use crate::icons;
-use crate::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
+use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
-use crate::jadawel::held::{SheetEffect, SheetInput, SheetKey};
+use crate::jadawel::queue::{SheetEffect, SheetInput, SheetKey};
 use crate::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
     project_accessible_rows_with_selection, sheet_edit_refusal,
@@ -55,7 +55,7 @@ use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
 use maktab_protocol::web::pdf::{LinkKind, PageSlotId, PdfReadOnlyReason, UnlockInput};
-use maktab_protocol::web::sheet::{CellRef, CellValueState, GridEdit};
+use maktab_protocol::web::sheet::{CellValueState, GridEdit};
 use maktab_protocol::web::{
     LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
@@ -265,7 +265,6 @@ pub fn AppShell() -> impl IntoView {
     let sheet_formula_ref = NodeRef::<Input>::new();
     let sheet_inline_ref = NodeRef::<Input>::new();
     let sheet_grid_ref = NodeRef::<leptos::html::Div>::new();
-    let sheet_extend_next_hit = StoredValue::new_local(false);
     let initial_theme = initial_theme();
     apply_document_theme(initial_theme);
     let theme = RwSignal::new(initial_theme);
@@ -545,110 +544,214 @@ pub fn AppShell() -> impl IntoView {
             .and_then(|d| d.active_element())
             .is_some_and(|el| el.id() == id)
     };
-    let sync_sheet_viewport = move || {
-        let dark = theme.get_untracked() == Theme::Dark;
-        let vp = sheet_grid
-            .try_update(|g| {
-                g.dark = dark;
-                g.to_viewport()
-            })
-            .unwrap_or_else(|| sheet_grid.with_untracked(JadawelGridState::to_viewport));
-        let addr = a1_address(vp.active_row.0, vp.active_col.0);
-        sheet_formula.update(|f| {
-            f.set_active_cell(CellRef {
-                sheet: vp.sheet,
-                row: vp.active_row,
-                col: vp.active_col,
-            });
-        });
-        if !is_element_focused("sheetNameBox") {
-            sheet_name_input.set(addr);
-        }
-        if !is_element_focused("sheetZoomInput") {
-            sheet_zoom_input.set(format!(
-                "{}%",
-                sheet_grid.with_untracked(JadawelGridState::zoom_percent)
-            ));
-        }
-        engine_host.get_value().sheet_sync_viewport(vp);
-    };
-    let apply_sheet_edit = move |edit: GridEdit| {
-        if let Err(code) = engine_host.get_value().sheet_edit(edit) {
-            announce_error(sheet_edit_refusal(&strings.get_untracked(), code));
+    let focus_sheet_grid = move || {
+        if let Some(grid_el) = sheet_grid_ref.get_untracked() {
+            let _ = grid_el.focus();
         }
     };
-    let run_sheet_effects = move |effects: Vec<SheetEffect>| {
-        for effect in effects {
-            match effect {
-                SheetEffect::Held => {}
-                SheetEffect::Sync => sync_sheet_viewport(),
-                SheetEffect::Ask(ask) => engine_host.get_value().sheet_navigate(ask),
-                SheetEffect::Apply(edit) => apply_sheet_edit(edit),
-                SheetEffect::FocusEditor => {
-                    request_animation_frame(move || {
-                        if let Some(input) = sheet_inline_ref.get_untracked() {
-                            let _ = input.focus();
-                        }
-                    });
-                }
+    // The cell editor or the formula bar, if one of them has the focus.
+    let focused_sheet_field = move || -> Option<web_sys::HtmlInputElement> {
+        let active = web_sys::window()?.document()?.active_element()?;
+        if matches!(
+            active.id().as_str(),
+            "sheetInlineEditor" | "sheetFormulaInput"
+        ) {
+            active.dyn_into().ok()
+        } else {
+            None
+        }
+    };
+    // Put the draft in both fields now, not when the page is next drawn, so a key that
+    // follows at once lands after it. `caret_end` puts the caret after it.
+    let show_sheet_draft = move |caret_end: bool| {
+        let draft = sheet_formula.with_untracked(|f| f.draft.clone());
+        for field in [
+            sheet_inline_ref.get_untracked(),
+            sheet_formula_ref.get_untracked(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if field.value() != draft {
+                field.set_value(&draft);
+            }
+        }
+        if caret_end {
+            if let Some(field) = focused_sheet_field() {
+                let end = draft.encode_utf16().count() as u32;
+                let _ = field.set_selection_range(end, end);
             }
         }
     };
-    // Every key, click and toolbar button that depends on the active cell goes through
-    // here, so none can overtake a jump the worker has not answered. Returns whether the
-    // sheet used it.
-    let sheet_input = move |input: SheetInput| -> bool {
-        let effects = sheet_grid
+    // The cell editor takes the focus inside the key press that opens it, so the browser
+    // gives it the text of that key, accent or input method, and of every key after it.
+    let open_sheet_editor = move || {
+        let Some(input) = sheet_inline_ref.get_untracked() else {
+            return;
+        };
+        if let Some(wrap) = input.parent_element() {
+            let _ = wrap.class_list().add_1("open");
+        }
+        if focused_sheet_field().is_some_and(|field| field.id() == "sheetInlineEditor") {
+            return;
+        }
+        let _ = input.focus();
+        show_sheet_draft(true);
+    };
+    let sync_sheet_viewport = move || {
+        let dark = theme.get_untracked() == Theme::Dark;
+        let (view, at, zoom) = sheet_grid
             .try_update(|g| {
-                sheet_formula
-                    .try_update(|f| g.input(f, input, local_civil_date()))
-                    .unwrap_or_default()
+                g.dark = dark;
+                (g.request_view(), g.active_cell(), g.zoom_percent())
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                sheet_grid.with_untracked(|g| (None, g.active_cell(), g.zoom_percent()))
+            });
+        sheet_formula.update(|f| f.set_active_cell(at));
+        if !is_element_focused("sheetNameBox") {
+            sheet_name_input.set(a1_address(at.row.0, at.col.0));
+        }
+        if !is_element_focused("sheetZoomInput") {
+            sheet_zoom_input.set(format!("{zoom}%"));
+        }
+        if let Some(view) = view {
+            if !engine_host.get_value().sheet_sync_viewport(view) {
+                sheet_grid.update(JadawelGridState::view_not_sent);
+            }
+        }
+    };
+    let apply_sheet_edit = move |edit: GridEdit| {
+        if let Err(code) = engine_host.get_value().sheet_edit(edit.clone()) {
+            announce_error(sheet_edit_refusal(&strings.get_untracked(), code));
+            // An entry is kept for the user to correct, as if the worker had refused it.
+            sheet_grid.update(|g| g.on_refused(vec![edit]));
+        }
+    };
+    let run_sheet_effects = move |effects: Vec<SheetEffect>| {
+        let mut sync = false;
+        for effect in effects {
+            match effect {
+                SheetEffect::Held => {}
+                SheetEffect::Sync => sync = true,
+                SheetEffect::Ask(ask) => {
+                    if !engine_host.get_value().sheet_navigate(ask) {
+                        sheet_grid.update(JadawelGridState::forget_requests);
+                    }
+                }
+                SheetEffect::AskClick(ask) => {
+                    if !engine_host
+                        .get_value()
+                        .sheet_hit_test(ask.id, ask.viewport, ask.x, ask.y)
+                    {
+                        sheet_grid.update(JadawelGridState::forget_requests);
+                    }
+                }
+                SheetEffect::Apply(edit) => apply_sheet_edit(edit),
+                SheetEffect::FocusEditor => open_sheet_editor(),
+                SheetEffect::FocusGrid => focus_sheet_grid(),
+                SheetEffect::ShowDraft => show_sheet_draft(true),
+                SheetEffect::Save(format) => {
+                    if engine_host.get_value().export(format).is_err() {
+                        announce_error(strings.get_untracked().save_failed);
+                    }
+                }
+                SheetEffect::ExportCsv(sheet) => {
+                    if engine_host
+                        .get_value()
+                        .sheet_export_delimited(sheet, b',')
+                        .is_err()
+                    {
+                        announce_error(strings.get_untracked().sheet_export_refused);
+                    }
+                }
+                SheetEffect::FinishFirst => {
+                    announce_error(strings.get_untracked().sheet_finish_first);
+                    // Back to the open draft, which is kept as it is.
+                    if sheet_formula.with_untracked(|f| f.inline_open) {
+                        open_sheet_editor();
+                    } else if let Some(bar) = sheet_formula_ref.get_untracked() {
+                        let _ = bar.focus();
+                    }
+                }
+                SheetEffect::Busy => announce_error(strings.get_untracked().sheet_busy),
+            }
+        }
+        if sync {
+            sync_sheet_viewport();
+        }
+    };
+    // Every key, click and button that acts on the sheet goes through its queue, in the
+    // order the user gave them. Returns whether the sheet used the input.
+    let sheet_input = move |input: SheetInput| -> bool {
+        let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+            g.input(f, input, local_civil_date())
+        });
         let used = !effects.is_empty();
         run_sheet_effects(effects);
         used
     };
-    let resume_sheet_input = move || {
-        let effects = sheet_grid
-            .try_update(|g| {
-                sheet_formula
-                    .try_update(|f| g.resume(f, local_civil_date()))
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
+    // The worker answered, or its edits moved on: run what can run now.
+    let settle_sheet = move || {
+        if !is_sheet_document.get_untracked() {
+            return;
+        }
+        let (pending, stalled) = engine_host.get_value().sheet_edit_state();
+        let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+            let mut out = Vec::new();
+            if g.set_edit_state(f, pending, stalled) {
+                out.push(SheetEffect::Sync);
+            }
+            out.extend(g.repeat_requests());
+            out.extend(g.run(f, local_civil_date()));
+            out
+        });
         run_sheet_effects(effects);
     };
-    let handle_formula_commit = move |action: FormulaCommitAction| match action {
-        FormulaCommitAction::None => {}
-        FormulaCommitAction::Commit {
-            edit,
-            move_row,
-            move_col,
-        } => {
-            apply_sheet_edit(edit);
-            if move_row != 0 || move_col != 0 {
-                sheet_grid.update(|g| g.move_after_commit(move_row, move_col));
-                sync_sheet_viewport();
-            }
-            if let Some(grid_el) = sheet_grid_ref.get_untracked() {
-                let _ = grid_el.focus();
-            }
+    // A key in the cell editor or the formula bar.
+    let sheet_editor_key = move |ev: ev::KeyboardEvent| {
+        let key = sheet_key(&ev);
+        let caret = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .map_or((0, 0), |el| {
+                (
+                    el.selection_start().ok().flatten().unwrap_or(0),
+                    el.selection_end().ok().flatten().unwrap_or(0),
+                )
+            });
+        let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+            g.editor_key(f, &key, caret, local_civil_date())
+        });
+        if !effects.is_empty() {
+            ev.prevent_default();
         }
-        FormulaCommitAction::NoChange { move_row, move_col } => {
-            if move_row != 0 || move_col != 0 {
-                sheet_grid.update(|g| g.move_after_commit(move_row, move_col));
-                sync_sheet_viewport();
-            }
-            if let Some(grid_el) = sheet_grid_ref.get_untracked() {
-                let _ = grid_el.focus();
-            }
+        run_sheet_effects(effects);
+    };
+    // Pasted text goes into the draft as plain text, never as a formula of its own.
+    let sheet_field_paste = move |ev: ev::ClipboardEvent| {
+        let pasted = ev
+            .clipboard_data()
+            .and_then(|dt| dt.get_data("text/plain").ok())
+            .unwrap_or_default();
+        if pasted.is_empty() {
+            return;
         }
-        FormulaCommitAction::Cancel => {
-            if let Some(grid_el) = sheet_grid_ref.get_untracked() {
-                let _ = grid_el.focus();
-            }
-        }
+        ev.prevent_default();
+        let (sel_start, sel_end) = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .map(|el| {
+                (
+                    el.selection_start().ok().flatten().map(|n| n as usize),
+                    el.selection_end().ok().flatten().map(|n| n as usize),
+                )
+            })
+            .unwrap_or((None, None));
+        sheet_formula.update(|f| {
+            let _ = f.apply_paste(&pasted, sel_start, sel_end);
+        });
+        show_sheet_draft(true);
     };
     engine_host
         .get_value()
@@ -658,17 +761,11 @@ pub fn AppShell() -> impl IntoView {
                 let recalc_msg = announce_recalc_status(loc, summary.recalc);
                 sheet_grid.update(|g| g.on_summary(summary));
                 sheet_live.set(recalc_msg);
-                if let Some(ask) = sheet_grid
-                    .try_update(JadawelGridState::repeat_nav)
-                    .flatten()
-                {
-                    engine_host.get_value().sheet_navigate(ask);
-                }
                 sync_sheet_viewport();
+                settle_sheet();
             }
             SheetHostEvent::Grid(patch) => {
                 let loc = locale.get_untracked();
-                let active = patch.active;
                 let active_raw = patch.active_raw.clone();
                 let announcement = announce_active_cell(
                     loc,
@@ -678,64 +775,69 @@ pub fn AppShell() -> impl IntoView {
                     patch.active_state,
                 );
                 let addr = a1_address(patch.active_row_index, patch.active_col_index);
+                let again = sheet_grid
+                    .try_update(JadawelGridState::view_answered)
+                    .unwrap_or(false);
                 let accepted = sheet_grid
                     .try_update(|g| g.on_patch(patch))
                     .unwrap_or(false);
                 if accepted {
-                    sheet_formula.update(|f| f.hydrate(active, &active_raw));
+                    sheet_grid.with_untracked(|g| {
+                        sheet_formula.update(|f| g.show_contents(f, &active_raw));
+                    });
                     if !is_element_focused("sheetNameBox") {
                         sheet_name_input.set(addr);
                     }
                     sheet_live.set(announcement);
-                    resume_sheet_input();
                 }
-            }
-            SheetHostEvent::Hit(hit) => {
-                let extend = sheet_extend_next_hit.get_value();
-                sheet_extend_next_hit.set_value(false);
-                if sheet_grid.with_untracked(|g| g.nav.is_waiting()) {
-                    if hit.hit.is_some() {
-                        sheet_input(SheetInput::Select {
-                            row: hit.row_index,
-                            col: hit.col_index,
-                            extend,
-                        });
-                    }
-                    return;
-                }
-                let moved = sheet_grid
-                    .try_update(|g| g.on_hit(&hit, extend))
-                    .unwrap_or(false);
-                if moved {
-                    if let Some(cell) = hit.hit {
-                        sheet_formula.update(|f| f.hydrate(cell, &hit.raw));
-                    }
+                if again {
                     sync_sheet_viewport();
                 }
+                settle_sheet();
+            }
+            SheetHostEvent::Hit { id, hit } => {
+                let cell = hit
+                    .filter(|hit| hit.hit.is_some())
+                    .map(|hit| (hit.row_index, hit.col_index));
+                sheet_grid.update(|g| g.on_click_answer(id, cell));
+                settle_sheet();
             }
             SheetHostEvent::Cell(detail) => {
-                sheet_formula.update(|f| f.hydrate(detail.at, &detail.raw));
+                sheet_grid.with_untracked(|g| {
+                    if g.active_cell() == detail.at {
+                        sheet_formula.update(|f| g.show_contents(f, &detail.raw));
+                    }
+                });
             }
             SheetHostEvent::Edge(edge) => {
                 let moved = sheet_grid.try_update(|g| g.on_edge(&edge)).unwrap_or(false);
                 if moved {
                     sync_sheet_viewport();
                 }
+                settle_sheet();
             }
             SheetHostEvent::NavFailed {
                 jump,
                 nav_epoch,
                 nav_seq,
             } => {
-                let released = sheet_grid
-                    .try_update(|g| g.on_nav_failed(jump, nav_epoch, nav_seq))
-                    .unwrap_or(false);
-                if released {
-                    resume_sheet_input();
+                let again = !jump
+                    && sheet_grid
+                        .try_update(JadawelGridState::view_answered)
+                        .unwrap_or(false);
+                sheet_grid.update(|g| {
+                    g.on_nav_failed(jump, nav_epoch, nav_seq);
+                });
+                if again {
+                    sync_sheet_viewport();
                 }
+                settle_sheet();
             }
             SheetHostEvent::EditRejected(code) => {
                 announce_error(sheet_edit_refusal(&strings.get_untracked(), code));
+                let refused = engine_host.get_value().take_refused_sheet_edits();
+                sheet_grid.update(|g| g.on_refused(refused));
+                settle_sheet();
             }
             SheetHostEvent::Exported { format, bytes } => {
                 let base_name = supervisor
@@ -766,13 +868,8 @@ pub fn AppShell() -> impl IntoView {
                 announce_error(strings.get_untracked().sheet_conflict_banner);
             }
             SheetHostEvent::WorkerRestarted => {
+                // An open draft stays open: it was never sent, so nothing is replayed.
                 sheet_grid.update(JadawelGridState::on_worker_restarted);
-                // Preserve any unsent draft as a visible conflict candidate without auto-replaying.
-                sheet_formula.update(|f| {
-                    if f.editing && f.draft != f.committed_raw {
-                        f.conflict_candidate = Some(f.draft.clone());
-                    }
-                });
             }
         });
     let apply_pdf_edit = move |edit: PdfEdit| {
@@ -1009,7 +1106,13 @@ pub fn AppShell() -> impl IntoView {
         rich.event(&event);
         match event {
             EngineEvent::Advanced { .. } => {
-                if supervisor.write_value().record_engine_edit().is_ok() {
+                // A sheet or PDF edit is held by the worker only: the document has
+                // unsaved work, and replacing or closing it asks first.
+                let recorded = {
+                    let mut sup = supervisor.write_value();
+                    sup.record_engine_edit().is_ok() || sup.record_worker_edit().is_ok()
+                };
+                if recorded {
                     sync();
                 }
                 ensure_export();
@@ -1051,6 +1154,8 @@ pub fn AppShell() -> impl IntoView {
         }
         engine_saved.set(!supervisor.read_value().engine_draft_stale());
         export_tick.update(|tick| *tick = tick.wrapping_add(1));
+        // Edits moved on, or wait for the user's choice.
+        settle_sheet();
     });
     Effect::new(move |_| {
         if engine_view.get().rich {
@@ -1089,15 +1194,29 @@ pub fn AppShell() -> impl IntoView {
             let rect = el.get_bounding_client_rect();
             let x = (ev.client_x() as f64 - rect.left()).round() as i32;
             let y = (ev.client_y() as f64 - rect.top()).round() as i32;
-            sheet_extend_next_hit.set_value(ev.shift_key());
-            let vp = sheet_grid
-                .try_update(|g| {
-                    g.viewport_w = rect.width().round().max(64.0) as u32;
-                    g.viewport_h = rect.height().round().max(64.0) as u32;
-                    g.to_viewport()
-                })
-                .unwrap_or_else(|| sheet_grid.with_untracked(JadawelGridState::to_viewport));
-            engine_host.get_value().sheet_hit_test(vp, x, y);
+            let extend = ev.shift_key();
+            // The click is placed now, on the picture the user sees. Only the worker can
+            // say which cell is there; the queue keeps its turn until it does.
+            let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+                g.viewport_w = rect.width().round().max(64.0) as u32;
+                g.viewport_h = rect.height().round().max(64.0) as u32;
+                let viewport = g.click_viewport();
+                g.input(
+                    f,
+                    SheetInput::Click {
+                        viewport,
+                        x,
+                        y,
+                        extend,
+                    },
+                    local_civil_date(),
+                )
+            });
+            let finish_first = effects.contains(&SheetEffect::FinishFirst);
+            run_sheet_effects(effects);
+            if !finish_first {
+                focus_sheet_grid();
+            }
             return;
         }
         let view = engine_view.get_untracked();
@@ -1124,6 +1243,18 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
+    // Say whether anything is not part of the document yet, just before it may be
+    // replaced or closed: then the user is asked first.
+    let note_loose_work = move || {
+        let view = engine_view.get_untracked();
+        let loose = (is_sheet_document.get_untracked()
+            && sheet_grid
+                .with_untracked(|g| sheet_formula.with_untracked(|f| g.has_unfinished_input(f))))
+            || pdf_edit_pending.get_value()
+            || is_composing.get_untracked()
+            || (view.active && (view.busy || view.drafts));
+        supervisor.write_value().set_loose_work(loose);
+    };
     let changed_document = move |handle| {
         downloads.clear();
         active_handle.set_value(handle);
@@ -1143,6 +1274,7 @@ pub fn AppShell() -> impl IntoView {
             if !enabled(CommandId::OpenFile) {
                 return;
             }
+            note_loose_work();
             let opened = source.and_then(|src| supervisor.write_value().enqueue_sources([src]));
             if opened.is_ok() && supervisor.read_value().pending_replace().is_some() {
                 // Keep the invoking control and its file alive if the user cancels.
@@ -1294,9 +1426,8 @@ pub fn AppShell() -> impl IntoView {
             } else {
                 LocalFormat::Xlsx
             };
-            if engine_host.get_value().export(export_fmt).is_err() {
-                announce_error(strings.get_untracked().save_failed);
-            }
+            // After everything typed before it.
+            sheet_input(SheetInput::Save(export_fmt));
             return;
         }
         let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
@@ -1359,6 +1490,7 @@ pub fn AppShell() -> impl IntoView {
             return;
         }
         remember_focus();
+        note_loose_work();
         if supervisor.write_value().launch_engine(engine, name).is_ok() {
             if supervisor.read_value().pending_replace().is_none() {
                 changed_document(None);
@@ -1584,6 +1716,7 @@ pub fn AppShell() -> impl IntoView {
         restore_focus();
     };
     let close_to_launcher = move || {
+        note_loose_work();
         let requested = supervisor.write_value().request_close();
         if requested.is_ok() && !supervisor.read_value().pending_close() {
             changed_document(None);
@@ -1847,14 +1980,17 @@ pub fn AppShell() -> impl IntoView {
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
                 .is_some_and(|el| {
-                    matches!(
-                        el.id().as_str(),
-                        "editorSurface"
-                            | "pdfPageInput"
-                            | "pdfSearchInput"
-                            | "pdfPasswordInput"
-                            | "pdfOrganizer"
-                    ) || el.id() == semantics::OVERLAY_ID
+                    // Any field that takes text. With a document open no plain key starts
+                    // an app at all: see `dispatch_keyboard_shortcut`.
+                    el.id() == semantics::OVERLAY_ID
+                        || el
+                            .closest(
+                                "input, textarea, select, \
+                                 [contenteditable]:not([contenteditable='false'])",
+                            )
+                            .ok()
+                            .flatten()
+                            .is_some()
                 });
             let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
@@ -3083,6 +3219,7 @@ pub fn AppShell() -> impl IntoView {
                                 data-sheet-incomplete=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.incomplete).to_string())
                                 data-sheet-active-state=move || sheet_grid.with(|g| g.patch.as_ref().map_or("literal", |p| p.active_state.as_str()))
                                 data-sheet-conflict=move || sheet_grid.with(|g| g.recovery_conflict.to_string())
+                                data-sheet-settled=move || sheet_grid.with(|g| g.is_settled().to_string())
                                 data-sheet-cells-projected=move || sheet_grid.with(|g| g.patch.as_ref().map_or(0, |p| p.cells.len()).to_string())
                             >
                                 <div class="sheet-toolbar" id="sheetToolbar" role="toolbar" aria-label=move || strings.get().sheet_toolbar_label>
@@ -3094,7 +3231,12 @@ pub fn AppShell() -> impl IntoView {
                                                 ev.prevent_default();
                                                 let raw = sheet_name_input.get_untracked();
                                                 if let Some((row, col)) = parse_a1_jump(&raw) {
-                                                    sheet_input(SheetInput::Select { row, col, extend: false });
+                                                    sheet_input(SheetInput::Select {
+                                                        sheet: None,
+                                                        row,
+                                                        col,
+                                                        extend: false,
+                                                    });
                                                     if let Some(grid_el) = sheet_grid_ref.get_untracked() {
                                                         let _ = grid_el.focus();
                                                     }
@@ -3214,9 +3356,7 @@ pub fn AppShell() -> impl IntoView {
                                             class="btn btn-primary btn-xs"
                                             id="sheetExportXlsx"
                                             on:click=move |_| {
-                                                if engine_host.get_value().export(LocalFormat::Xlsx).is_err() {
-                                                    announce_error(strings.get_untracked().save_failed);
-                                                }
+                                                sheet_input(SheetInput::Save(LocalFormat::Xlsx));
                                             }
                                         >
                                             {move || strings.get().sheet_export_xlsx}
@@ -3254,10 +3394,13 @@ pub fn AppShell() -> impl IntoView {
                                         readonly=move || !sheet_grid.with(JadawelGridState::is_editable)
                                         prop:value=move || sheet_formula.with(|f| f.draft.clone())
                                         on:focus=move |_| {
-                                            if sheet_grid.with_untracked(|g| g.nav.is_waiting()) {
-                                                sheet_grid.update(|g| { g.cancel_nav(); });
-                                                sync_sheet_viewport();
+                                            // While the sheet catches up the bar shows a cell that
+                                            // is about to change: typing waits for the right one.
+                                            let effects = sheet_step(sheet_grid, sheet_formula, |g, f| g.focus_formula_bar(f));
+                                            if !effects.is_empty() {
+                                                show_sheet_draft(false);
                                             }
+                                            run_sheet_effects(effects);
                                         }
                                         on:compositionstart=move |_| sheet_formula.update(FormulaBarState::on_composition_start)
                                         on:compositionend=move |ev: ev::CompositionEvent| {
@@ -3267,51 +3410,14 @@ pub fn AppShell() -> impl IntoView {
                                                 .map(|el| el.value())
                                                 .unwrap_or_default();
                                             sheet_formula.update(|f| f.on_composition_end(val));
+                                            settle_sheet();
                                         }
                                         on:input=move |ev| {
                                             let val = event_target_value(&ev);
                                             sheet_formula.update(|f| f.on_input(val));
                                         }
-                                        on:paste=move |ev: ev::ClipboardEvent| {
-                                            let pasted = ev
-                                                .clipboard_data()
-                                                .and_then(|dt| dt.get_data("text/plain").ok())
-                                                .unwrap_or_default();
-                                            if !pasted.is_empty() {
-                                                ev.prevent_default();
-                                                let (sel_start, sel_end) = ev
-                                                    .target()
-                                                    .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                                                    .map(|el| {
-                                                        (
-                                                            el.selection_start().ok().flatten().map(|n| n as usize),
-                                                            el.selection_end().ok().flatten().map(|n| n as usize),
-                                                        )
-                                                    })
-                                                    .unwrap_or((None, None));
-                                                sheet_formula.update(|f| {
-                                                    let _ = f.apply_paste(&pasted, sel_start, sel_end);
-                                                });
-                                            }
-                                        }
-                                        on:keydown=move |ev: ev::KeyboardEvent| {
-                                            let rtl = sheet_grid.with_untracked(JadawelGridState::is_rtl);
-                                            let action = sheet_formula
-                                                .try_update(|f| {
-                                                    f.handle_key(
-                                                        &ev.key(),
-                                                        ev.shift_key(),
-                                                        ev.is_composing(),
-                                                        rtl,
-                                                        local_civil_date(),
-                                                    )
-                                                })
-                                                .unwrap_or(FormulaCommitAction::None);
-                                            if action != FormulaCommitAction::None {
-                                                ev.prevent_default();
-                                                handle_formula_commit(action);
-                                            }
-                                        }
+                                        on:paste=sheet_field_paste
+                                        on:keydown=sheet_editor_key
                                     />
                                     <span class="sheet-state-pill" id="sheetValueStateBadge">
                                         {move || {
@@ -3372,6 +3478,36 @@ pub fn AppShell() -> impl IntoView {
                                             </button>
                                         </div>
                                     </Show>
+                                    <Show when=move || sheet_grid.with(|g| g.refused_entry().is_some())>
+                                        <div class="pdf-banner pdf-banner-error" id="sheetRefusedBanner" role="alert">
+                                            <span>
+                                                {move || strings.get().sheet_refused_entry}
+                                                " "
+                                                <bdi dir="ltr">{move || sheet_grid.with(|g| g.refused_entry().map(|(at, _)| a1_address(at.row.0, at.col.0)).unwrap_or_default())}</bdi>
+                                                " · "
+                                                <bdi id="sheetRefusedText">{move || sheet_grid.with(|g| g.refused_entry().map(|(_, raw)| raw.clone()).unwrap_or_default())}</bdi>
+                                            </span>
+                                            <button
+                                                type="button"
+                                                class="btn btn-secondary btn-xs"
+                                                id="sheetEditRefused"
+                                                on:click=move |_| {
+                                                    let effects = sheet_step(sheet_grid, sheet_formula, |g, f| g.edit_refused(f, local_civil_date()));
+                                                    run_sheet_effects(effects);
+                                                }
+                                            >
+                                                {move || strings.get().sheet_edit_refused}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn btn-secondary btn-xs"
+                                                id="sheetDismissRefused"
+                                                on:click=move |_| sheet_grid.update(JadawelGridState::dismiss_refused)
+                                            >
+                                                {move || strings.get().sheet_dismiss_refused}
+                                            </button>
+                                        </div>
+                                    </Show>
                                 </div>
 
                                 <Show when=move || sheet_grid.with(|g| g.pending_csv_confirm.is_some())>
@@ -3397,9 +3533,7 @@ pub fn AppShell() -> impl IntoView {
                                                     let target = sheet_grid.with_untracked(|g| g.pending_csv_confirm);
                                                     sheet_grid.update(|g| g.pending_csv_confirm = None);
                                                     if let Some(sheet) = target {
-                                                        if engine_host.get_value().sheet_export_delimited(sheet, b',').is_err() {
-                                                            announce_error(strings.get_untracked().sheet_export_refused);
-                                                        }
+                                                        sheet_input(SheetInput::ExportCsv(sheet));
                                                     }
                                                 }
                                             >
@@ -3421,28 +3555,43 @@ pub fn AppShell() -> impl IntoView {
                                     aria-colcount=move || sheet_grid.with(|g| g.max_cols().to_string())
                                     aria-activedescendant=move || sheet_grid.with(|g| cell_dom_id(g.active_row, g.active_col))
                                     on:keydown=move |ev: ev::KeyboardEvent| {
-                                        if sheet_formula.with_untracked(|f| f.inline_open) {
-                                            return;
-                                        }
-                                        let used = sheet_input(SheetInput::Key(SheetKey {
-                                            key: ev.key(),
-                                            ctrl: ev.ctrl_key() || ev.meta_key(),
-                                            shift: ev.shift_key(),
-                                            alt: ev.alt_key(),
-                                            composing: ev.is_composing(),
-                                        }));
-                                        if used {
+                                        let key = sheet_key(&ev);
+                                        // Text keys open the cell editor and go on to it: the
+                                        // browser types them there.
+                                        let typing = key.types_text();
+                                        if sheet_input(SheetInput::Key(key)) && !typing {
                                             ev.prevent_default();
                                         }
                                     }
+                                    on:paste=move |ev: ev::ClipboardEvent| {
+                                        let pasted = ev
+                                            .clipboard_data()
+                                            .and_then(|dt| dt.get_data("text/plain").ok())
+                                            .unwrap_or_default();
+                                        if pasted.is_empty() {
+                                            return;
+                                        }
+                                        ev.prevent_default();
+                                        let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+                                            let out = g.start_typing(f);
+                                            if !out.is_empty() {
+                                                let _ = f.apply_paste(&pasted, None, None);
+                                            }
+                                            out
+                                        });
+                                        run_sheet_effects(effects);
+                                    }
                                 >
                                     {move || {
-                                        let rows = sheet_grid.with(|g| {
+                                        let (sheet, rows) = sheet_grid.with(|g| {
                                             let sel = g.selection_bounds();
-                                            g.patch
-                                                .as_ref()
-                                                .map(|p| project_accessible_rows_with_selection(p, sel))
-                                                .unwrap_or_default()
+                                            (
+                                                g.patch.as_ref().map(|p| p.sheet),
+                                                g.patch
+                                                    .as_ref()
+                                                    .map(|p| project_accessible_rows_with_selection(p, sel))
+                                                    .unwrap_or_default(),
+                                            )
                                         });
                                         rows.into_iter().map(|row| {
                                             view! {
@@ -3474,13 +3623,15 @@ pub fn AppShell() -> impl IntoView {
                                                                 data-cell-state=state_str
                                                                 on:click=move |ev: ev::MouseEvent| {
                                                                     sheet_input(SheetInput::Select {
+                                                                        sheet,
                                                                         row: r_idx,
                                                                         col: c_idx,
                                                                         extend: ev.shift_key(),
                                                                     });
                                                                 }
                                                                 on:dblclick=move |_| {
-                                                                    sheet_input(SheetInput::EditCell { row: r_idx, col: c_idx });
+                                                                    let effects = sheet_step(sheet_grid, sheet_formula, |g, f| g.edit_contents(f, true));
+                                                                    run_sheet_effects(effects);
                                                                 }
                                                             >
                                                                 {cell.display}
@@ -3493,77 +3644,44 @@ pub fn AppShell() -> impl IntoView {
                                     }}
                                 </div>
 
-                                <Show when=move || sheet_formula.with(|f| f.inline_open)>
-                                    <div class="sheet-inline-editor-wrap" id="sheetInlineEditorWrap">
-                                        <input
-                                            type="text"
-                                            id="sheetInlineEditor"
-                                            class="sheet-formula-input"
-                                            node_ref=sheet_inline_ref
-                                            autocomplete="off"
-                                            spellcheck="false"
-                                            dir=move || {
-                                                let rtl = sheet_grid.with(JadawelGridState::is_rtl);
-                                                sheet_formula.with(|f| f.input_dir(rtl))
-                                            }
-                                            aria-label=move || strings.get().sheet_inline_editor_label
-                                            prop:value=move || sheet_formula.with(|f| f.draft.clone())
-                                            on:compositionstart=move |_| sheet_formula.update(FormulaBarState::on_composition_start)
-                                            on:compositionend=move |ev: ev::CompositionEvent| {
-                                                let val = ev
-                                                    .target()
-                                                    .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                                                    .map(|el| el.value())
-                                                    .unwrap_or_default();
-                                                sheet_formula.update(|f| f.on_composition_end(val));
-                                            }
-                                            on:input=move |ev| {
-                                                let val = event_target_value(&ev);
-                                                sheet_formula.update(|f| f.on_input(val));
-                                            }
-                                            on:paste=move |ev: ev::ClipboardEvent| {
-                                                let pasted = ev
-                                                    .clipboard_data()
-                                                    .and_then(|dt| dt.get_data("text/plain").ok())
-                                                    .unwrap_or_default();
-                                                if !pasted.is_empty() {
-                                                    ev.prevent_default();
-                                                    let (sel_start, sel_end) = ev
-                                                        .target()
-                                                        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                                                        .map(|el| {
-                                                            (
-                                                                el.selection_start().ok().flatten().map(|n| n as usize),
-                                                                el.selection_end().ok().flatten().map(|n| n as usize),
-                                                            )
-                                                        })
-                                                        .unwrap_or((None, None));
-                                                    sheet_formula.update(|f| {
-                                                        let _ = f.apply_paste(&pasted, sel_start, sel_end);
-                                                    });
-                                                }
-                                            }
-                                            on:keydown=move |ev: ev::KeyboardEvent| {
-                                                let rtl = sheet_grid.with_untracked(JadawelGridState::is_rtl);
-                                                let action = sheet_formula
-                                                    .try_update(|f| {
-                                                        f.handle_key(
-                                                            &ev.key(),
-                                                            ev.shift_key(),
-                                                            ev.is_composing(),
-                                                            rtl,
-                                                            local_civil_date(),
-                                                        )
-                                                    })
-                                                    .unwrap_or(FormulaCommitAction::None);
-                                                if action != FormulaCommitAction::None {
-                                                    ev.prevent_default();
-                                                    handle_formula_commit(action);
-                                                }
-                                            }
-                                        />
-                                    </div>
-                                </Show>
+                                // Always in the page, so it can take the focus inside the key
+                                // press that opens it.
+                                <div
+                                    class="sheet-inline-editor-wrap"
+                                    class:open=move || sheet_formula.with(|f| f.inline_open)
+                                    id="sheetInlineEditorWrap"
+                                >
+                                    <input
+                                        type="text"
+                                        id="sheetInlineEditor"
+                                        class="sheet-formula-input"
+                                        node_ref=sheet_inline_ref
+                                        autocomplete="off"
+                                        spellcheck="false"
+                                        dir=move || {
+                                            let rtl = sheet_grid.with(JadawelGridState::is_rtl);
+                                            sheet_formula.with(|f| f.input_dir(rtl))
+                                        }
+                                        aria-label=move || strings.get().sheet_inline_editor_label
+                                        prop:value=move || sheet_formula.with(|f| f.draft.clone())
+                                        on:compositionstart=move |_| sheet_formula.update(FormulaBarState::on_composition_start)
+                                        on:compositionend=move |ev: ev::CompositionEvent| {
+                                            let val = ev
+                                                .target()
+                                                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                                .map(|el| el.value())
+                                                .unwrap_or_default();
+                                            sheet_formula.update(|f| f.on_composition_end(val));
+                                            settle_sheet();
+                                        }
+                                        on:input=move |ev| {
+                                            let val = event_target_value(&ev);
+                                            sheet_formula.update(|f| f.on_input(val));
+                                        }
+                                        on:paste=sheet_field_paste
+                                        on:keydown=sheet_editor_key
+                                    />
+                                </div>
 
                                 <div class="sheet-tabs-row" id="sheetTabs" role="tablist" aria-label=move || strings.get().sheet_tabs_label>
                                     {move || {
@@ -3880,7 +3998,7 @@ pub fn AppShell() -> impl IntoView {
                     <div class="section-header">
                         <span class="section-label">{move || strings.get().apps_heading}</span>
                     </div>
-                    <div class="app-grid" role="list">
+                    <div class="app-grid" class:doc-open=move || filename.get().is_some() role="list">
                         <span class="app-cell" role="listitem">
                             <button
                                 type="button"
@@ -3890,7 +4008,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-label=move || format!("{} · {}", strings.get().app_wathaeq, strings.get().type_wathaeq)
                                 aria-describedby="tip-app-wathaeq"
                                 data-tip="tip-app-wathaeq"
-                                aria-keyshortcuts="1"
+                                aria-keyshortcuts=move || filename.get().is_none().then_some("1")
                                 on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
                             >
                                 <span class="app-badge" aria-hidden="true">
@@ -3914,7 +4032,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-label=move || format!("{} · {}", strings.get().app_nosos, strings.get().type_nosos)
                                 aria-describedby="tip-app-nosos"
                                 data-tip="tip-app-nosos"
-                                aria-keyshortcuts="2"
+                                aria-keyshortcuts=move || filename.get().is_none().then_some("2")
                                 on:click=move |_| launch_engine_action(WebEngine::Nosos)
                             >
                                 <span class="app-badge" aria-hidden="true">
@@ -3939,7 +4057,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-label=move || format!("{} · {}", strings.get().app_jadawel, strings.get().type_jadawel)
                                 aria-describedby="tip-app-jadawel"
                                 data-tip="tip-app-jadawel"
-                                aria-keyshortcuts="3"
+                                aria-keyshortcuts=move || filename.get().is_none().then_some("3")
                                 on:click=move |_| launch_engine_action(WebEngine::Jadawel)
                             >
                                 <span class="app-badge" aria-hidden="true">
@@ -3965,7 +4083,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-label=move || format!("{} · {}", strings.get().app_shara2e7, strings.get().type_shara2e7)
                                 aria-describedby="tip-app-shara2e7"
                                 data-tip="tip-app-shara2e7"
-                                aria-keyshortcuts="4"
+                                aria-keyshortcuts=move || filename.get().is_none().then_some("4")
                                 on:click=move |_| launch_engine_action(WebEngine::Shara2e7)
                             >
                                 <span class="app-badge" aria-hidden="true">
@@ -3990,7 +4108,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-label=move || format!("{} · {}", strings.get().app_rosoom, strings.get().type_rosoom)
                                 aria-describedby="tip-app-rosoom"
                                 data-tip="tip-app-rosoom"
-                                aria-keyshortcuts="5"
+                                aria-keyshortcuts=move || filename.get().is_none().then_some("5")
                                 on:click=move |_| launch_engine_action(WebEngine::Rosoom)
                             >
                                 <span class="app-badge" aria-hidden="true">
@@ -4180,4 +4298,27 @@ pub fn verified_landmarks() -> [Landmark; 7] {
         Landmark::RegionalCloudRail,
         Landmark::StatusBar,
     ]
+}
+
+/// Run one step of the sheet's input queue on its state.
+fn sheet_step(
+    grid: RwSignal<JadawelGridState>,
+    formula: RwSignal<FormulaBarState>,
+    step: impl FnOnce(&mut JadawelGridState, &mut FormulaBarState) -> Vec<SheetEffect>,
+) -> Vec<SheetEffect> {
+    grid.try_update(|g| formula.try_update(|f| step(g, f)))
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// A key press, as the sheet reads it. AltGr types a character: it is no shortcut.
+fn sheet_key(ev: &ev::KeyboardEvent) -> SheetKey {
+    let alt_gr = ev.get_modifier_state("AltGraph");
+    SheetKey {
+        key: ev.key(),
+        ctrl: (ev.ctrl_key() || ev.meta_key()) && !alt_gr,
+        shift: ev.shift_key(),
+        alt: ev.alt_key() && !alt_gr,
+        composing: ev.is_composing() || ev.key_code() == 229,
+    }
 }
