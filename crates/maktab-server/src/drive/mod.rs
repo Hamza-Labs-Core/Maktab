@@ -55,6 +55,13 @@ pub enum DriveDbRole {
     /// Admin/compliance role (`maktab_drive_admin`): scoped exclusively to `workspaces.quota_bytes`
     /// and `drive_items.legal_hold` administration.
     Admin,
+    /// Regional checkpoint signer (`maktab_audit_signer`): reads the audit chains of its
+    /// region and records signed checkpoints. It has no right on any Drive table.
+    AuditSigner,
+    /// Scanner worker (`maktab_scanner`): leases a quarantined upload, records its verdict,
+    /// rejects it or publishes it, through the restricted functions of
+    /// `0606_quarantine_audit.sql` only. It has no right on any table.
+    Scanner,
 }
 
 impl DriveDbRole {
@@ -63,6 +70,8 @@ impl DriveDbRole {
             Self::App => "maktab_drive_app",
             Self::Purge => "maktab_drive_purge",
             Self::Admin => "maktab_drive_admin",
+            Self::AuditSigner => "maktab_audit_signer",
+            Self::Scanner => "maktab_scanner",
         }
     }
 }
