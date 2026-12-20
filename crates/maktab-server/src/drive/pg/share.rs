@@ -12,9 +12,11 @@ use crate::db::{
     SET_LOOKUP_SQL,
 };
 use crate::drive::acl::{
-    AclEntryRow, AclSubject, AclTxBackend, AttemptSlot, ChallengeRow, InviteRow, LinkRow,
-    MemberRow, PathNode, ReceiptRow, RowLock, SessionRow, Standing, TransferRow,
+    AclEntryRow, AclSubject, AclTxBackend, AttemptSlot, BlobAccess, ChallengeRow, InviteRow,
+    LinkRow, MemberRow, PathNode, ReceiptRow, RowLock, SessionRow, Standing, TransferRow,
 };
+use crate::drive::gateway::pg_store::{AuditRecord, PgDriveStore};
+use crate::drive::gateway::RlsScope;
 use crate::drive::share_gateway::ShareLocator;
 use crate::drive::DriveError;
 use maktab_crypto::Mac32;
@@ -23,7 +25,7 @@ use maktab_protocol::drive::{AccessBoundary, DriveErrorCode, DriveScope, ItemId,
 use maktab_protocol::sharing::{
     ChallengeId, GroupId, InviteId, LinkAudience, LinkId, ShareRole, SubjectKind,
 };
-use maktab_protocol::{ActorId, OperationId, TenantId, WorkspaceId};
+use maktab_protocol::{ActorId, DocumentId, OperationId, TenantId, WorkspaceId};
 use postgres::{Client, Row};
 use uuid::Uuid;
 
@@ -1269,6 +1271,183 @@ impl AclTxBackend for PgDriveTx<'_> {
             .map_err(map_pg_err)?
             .map(|row| row.get(0));
         u32::try_from(total.unwrap_or(0)).map_err(|_| corrupt())
+    }
+
+    fn blob_access_project(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        subject: &str,
+        access: Option<&BlobAccess>,
+    ) -> Result<(), DriveError> {
+        let Some(access) = access else {
+            self.tx
+                .execute(
+                    "UPDATE drive_access_grants SET revoked = true, updated_at = now() \
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
+                        AND subject_id = $4 AND NOT revoked",
+                    &[
+                        &scope.tenant_id.0,
+                        &scope.workspace_id.0,
+                        &item_id.0,
+                        &subject,
+                    ],
+                )
+                .map_err(map_pg_err)?;
+            return Ok(());
+        };
+        let generation = generation_param(access.generation)?;
+        let expires = access.expires_at.map(secs);
+        let role = access.role.as_str();
+        // The row exists only for an item that has blob storage (the SELECT finds it).
+        self.tx
+            .execute(
+                "INSERT INTO drive_access_grants \
+                   (tenant_id, workspace_id, doc_id, subject_id, actor_id, role, view_only, \
+                    generation, revoked, share_expires_at) \
+                 SELECT d.tenant_id, d.workspace_id, d.doc_id, $4::text, $5::uuid, $6::text, \
+                        $7::boolean, $8::bigint, false, to_timestamp($9::double precision) \
+                   FROM drive_blob_authorizations d \
+                  WHERE d.tenant_id = $1 AND d.workspace_id = $2 AND d.doc_id = $3 \
+                 ON CONFLICT (tenant_id, workspace_id, doc_id, subject_id) DO UPDATE \
+                    SET actor_id = EXCLUDED.actor_id, role = EXCLUDED.role, \
+                        view_only = EXCLUDED.view_only, generation = EXCLUDED.generation, \
+                        revoked = false, share_expires_at = EXCLUDED.share_expires_at, \
+                        updated_at = now()",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &item_id.0,
+                    &subject,
+                    &access.actor,
+                    &role,
+                    &access.view_only,
+                    &generation,
+                    &expires,
+                ],
+            )
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    fn audit_chain_append(
+        &mut self,
+        scope: DriveScope,
+        event_code: &str,
+        actor: Option<ActorId>,
+        item_id: Option<ItemId>,
+        now: UnixTime,
+    ) -> Result<(), DriveError> {
+        let epoch: i64 = self
+            .tx
+            .query_one(
+                "SELECT acl_epoch FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(map_pg_err)?
+            .get(0);
+        let rls = RlsScope {
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            region: scope.region,
+        };
+        // A record about no one item, or by no account, carries the nil id.
+        PgDriveStore::append_audit_tx(
+            &mut self.tx,
+            &AuditRecord {
+                scope: &rls,
+                doc_id: DocumentId(item_id.map_or_else(Uuid::nil, |item| item.0)),
+                actor_id: actor.unwrap_or(ActorId(Uuid::nil())),
+                event: event_code,
+                generation: 0,
+                epoch: u64::try_from(epoch).unwrap_or(0),
+                now,
+            },
+        )
+        .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))
+    }
+
+    fn link_alert_claim(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        day: u64,
+    ) -> Result<bool, DriveError> {
+        let day = i64::try_from(day).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let claimed = self
+            .tx
+            .execute(
+                "UPDATE link_pressure SET alerted_day = $4 \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3 \
+                    AND alerted_day IS DISTINCT FROM $4",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0, &day],
+            )
+            .map_err(map_pg_err)?;
+        Ok(claimed > 0)
+    }
+
+    fn link_lane_take(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        minute: u64,
+        limit: u32,
+    ) -> Result<bool, DriveError> {
+        let minute =
+            i64::try_from(minute).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let limit = i32::try_from(limit).unwrap_or(i32::MAX);
+        // One statement: concurrent checks of the same link wait here for each other.
+        let taken = self
+            .tx
+            .execute(
+                "UPDATE link_pressure \
+                    SET lane_checks = CASE WHEN lane_minute = $4 THEN lane_checks + 1 ELSE 1 END, \
+                        lane_minute = $4 \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3 \
+                    AND (lane_minute <> $4 OR lane_checks < $5)",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &link_id.0,
+                    &minute,
+                    &limit,
+                ],
+            )
+            .map_err(map_pg_err)?;
+        Ok(taken > 0)
+    }
+
+    fn link_counters_purge(
+        &mut self,
+        scope: DriveScope,
+        before_day: u64,
+        now: UnixTime,
+    ) -> Result<u64, DriveError> {
+        let before_day =
+            i64::try_from(before_day).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let sources = self
+            .tx
+            .execute(
+                "DELETE FROM link_failures \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND day < $3 \
+                    AND (blocked_until IS NULL OR blocked_until <= to_timestamp($4::float8))",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &before_day,
+                    &secs(now),
+                ],
+            )
+            .map_err(map_pg_err)?;
+        let links = self
+            .tx
+            .execute(
+                "DELETE FROM link_pressure \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND day < $3",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &before_day],
+            )
+            .map_err(map_pg_err)?;
+        Ok(sources + links)
     }
 }
 

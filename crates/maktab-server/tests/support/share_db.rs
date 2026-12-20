@@ -1,7 +1,8 @@
 //! Shared PostgreSQL harness for the S06-02 sharing tests.
 //!
-//! Each [`World`] owns a fresh database with `0601_drive`, `0602_acl` and
-//! `0603_share_hardening` applied, one bootstrapped workspace, and the real services wired to the real backend. Connections
+//! Each [`World`] owns a fresh database with `0601_drive`, `0602_acl`,
+//! `0603_share_hardening` and `0301_drive_blob_grants` applied (the order of `MIGRATIONS`),
+//! one bootstrapped workspace, and the real services wired to the real backend. Connections
 //! use non-superuser, `NOINHERIT` logins that are members of exactly one service role.
 
 #![allow(dead_code)]
@@ -180,6 +181,10 @@ impl TestDb {
         apply_drive_migration(&mut migrator).expect("apply 0601_drive.sql");
         apply_acl_migration(&mut migrator).expect("apply 0602_acl.sql");
         apply_share_hardening_migration(&mut migrator).expect("apply 0603_share_hardening.sql");
+        // The blob gateway's tables: its access rows and the audit hash chain.
+        migrator
+            .batch_execute(maktab_server::DRIVE_BLOB_GRANTS_MIGRATION_SQL)
+            .expect("apply 0301_drive_blob_grants.sql");
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} \
@@ -201,6 +206,11 @@ impl TestDb {
     /// Superuser connection, for assertions about stored bytes and catalog state.
     pub fn connect_superuser(&self) -> Client {
         Client::connect(&self.db_url, NoTls).expect("connect test db superuser")
+    }
+
+    /// Connection string of the application login, for a store that connects itself.
+    pub fn app_url(&self) -> &str {
+        &self.app_url
     }
 
     pub fn connect_app_raw(&self) -> Client {

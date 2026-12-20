@@ -17,8 +17,9 @@
 -- * `link_failures` is the shared store of failed passcode and one-time-code attempts,
 --   one row per link and source pseudonym, behind the exponential back-off and the daily
 --   cap. One visitor cannot use it to lock another out. `link_pressure` is the per-link
---   daily total behind the high ceiling that makes a link ask for a one-time code. Both
---   hold counters only.
+--   daily total behind the high ceiling that makes a link ask for a one-time code, with
+--   the day of its last alert and the slow lane for passcode checks at the ceiling. Both
+--   hold counters only, and the sweeper removes rows more than a day old.
 -- * Every table ENABLEs and FORCEs row-level security under the same tenant, workspace
 --   and region policy as the rest of Drive.
 
@@ -152,6 +153,11 @@ CREATE TABLE link_pressure (
     link_id uuid NOT NULL,
     day bigint NOT NULL,
     day_failures integer NOT NULL CHECK (day_failures >= 0),
+    -- The day the link's ceiling alert was last raised: one alert per link and day.
+    alerted_day bigint,
+    -- The slow lane of a link at its ceiling: passcode checks run in `lane_minute`.
+    lane_minute bigint NOT NULL DEFAULT 0,
+    lane_checks integer NOT NULL DEFAULT 0 CHECK (lane_checks >= 0),
     PRIMARY KEY (tenant_id, workspace_id, link_id),
     FOREIGN KEY (tenant_id, workspace_id, link_id) REFERENCES share_links ON DELETE CASCADE
 );
@@ -196,10 +202,15 @@ GRANT SELECT, INSERT, DELETE ON ownership_transfers TO maktab_drive_app;
 GRANT SELECT, INSERT ON link_failures TO maktab_drive_app;
 GRANT UPDATE (failures, day, day_failures, blocked_until) ON link_failures TO maktab_drive_app;
 GRANT SELECT, INSERT ON link_pressure TO maktab_drive_app;
-GRANT UPDATE (day, day_failures) ON link_pressure TO maktab_drive_app;
+GRANT UPDATE (day, day_failures, alerted_day, lane_minute, lane_checks)
+    ON link_pressure TO maktab_drive_app;
 GRANT UPDATE (token_box) ON share_links TO maktab_drive_app;
 
 -- The sweeper retires receipts older than seven days.
 GRANT SELECT, DELETE ON share_receipts TO maktab_drive_purge;
+
+-- It also removes failure counters more than a day old. It can read and delete them,
+-- never write them.
+GRANT SELECT, DELETE ON link_failures, link_pressure TO maktab_drive_purge;
 
 COMMIT;
