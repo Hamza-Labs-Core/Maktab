@@ -164,7 +164,6 @@ mod wired {
             }
             let step = {
                 let mut doc = self.doc.write_value();
-                doc.set_blocks(view.blocks);
                 match view.status {
                     EngineStatus::Ready => doc.resume(),
                     _ => doc.suspend(),
@@ -313,7 +312,7 @@ mod wired {
                     &s.rich_paragraph_label,
                     locale.get(),
                     surface.block,
-                    view.get().blocks,
+                    surface.blocks,
                 ),
                 None => s.rich_surface_label,
             }

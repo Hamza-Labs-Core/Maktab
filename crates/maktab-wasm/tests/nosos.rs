@@ -902,7 +902,7 @@ fn a_caret_comes_with_its_paragraph_and_sits_inside_it() {
     let start = caret_at(&adapter, &fonts, 0, 0);
     assert!(start.rtl);
     assert_eq!(start.text, MIXED);
-    assert_eq!(start.point.byte, 0);
+    assert_eq!((start.point.byte, start.blocks), (0, 72));
     let [left, top, width, height] = start.bounds;
     assert!(left >= 0 && top >= 0 && width > 0 && height > 0);
     assert!(left + width <= 816, "{:?}", start.bounds);
@@ -1116,14 +1116,18 @@ fn the_mixed_line_matches_its_golden_clusters_at_both_pixel_ratios() {
     }
 
     // Twice the pixel ratio is the same line at twice the size: the ink starts on the
-    // same row, about four times as much of it, and carets do not move.
+    // same row, several times as much of it (thin strokes that are only grey at one
+    // ratio are solid at two), and carets do not move.
     let (ink1, top1) = ink(&mut adapter, &fonts, line.bounds, 1);
     let (ink2, top2) = ink(&mut adapter, &fonts, line.bounds, 2);
     assert!(ink1 > 50, "{ink1}");
-    assert!(ink2 > ink1 * 3 && ink2 < ink1 * 5, "{ink1} {ink2}");
+    assert!(ink2 > ink1 * 3 && ink2 < ink1 * 8, "{ink1} {ink2}");
     assert!(top2.abs_diff(top1 * 2) <= 3, "{top1} {top2}");
     assert_eq!(caret_at(&adapter, &fonts, 0, 14).caret[0], x(14));
 
-    assert_eq!(carets, GOLDEN_CARETS, "caret stops");
-    assert_eq!((ink1, ink2), GOLDEN_INK, "ink");
+    assert_eq!(
+        (carets.as_slice(), (ink1, ink2)),
+        (GOLDEN_CARETS, GOLDEN_INK),
+        "caret stops and ink"
+    );
 }

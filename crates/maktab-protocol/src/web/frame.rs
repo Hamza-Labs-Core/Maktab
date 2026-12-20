@@ -238,6 +238,8 @@ pub struct Caret {
     pub bounds: [i32; 4],
     /// Left, top, width and height of the caret.
     pub caret: [i32; 4],
+    /// Blocks in the document now. Edits change it, so it travels with the caret.
+    pub blocks: u32,
 }
 
 /// Bounded page of semantic nodes.
@@ -1090,6 +1092,7 @@ impl WireBody for Reply {
                 w.str(&caret.text);
                 write_rect(w, &caret.bounds);
                 write_rect(w, &caret.caret);
+                w.u32(caret.blocks);
             }
         }
     }
@@ -1164,6 +1167,7 @@ impl WireBody for Reply {
                     text,
                     bounds: read_rect(r)?,
                     caret: read_rect(r)?,
+                    blocks: r.u32()?,
                 })
             }
             _ => return Err(WebErrorCode::BadFrame),

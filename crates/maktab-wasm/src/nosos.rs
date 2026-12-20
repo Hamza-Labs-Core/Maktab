@@ -741,6 +741,7 @@ impl EngineSession for NososAdapter {
             text,
             bounds: narrow(bounds),
             caret: narrow(caret),
+            blocks: open.doc().blocks.len().min(u32::MAX as usize) as u32,
         })
     }
 

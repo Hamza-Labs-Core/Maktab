@@ -28,8 +28,12 @@ fn point(block: u32, byte: u32) -> TextPoint {
     }
 }
 
+/// Blocks every synthetic caret reports.
+const BLOCKS: u32 = 72;
+
 fn caret(block: u32, byte: u32, text: &str) -> Caret {
     Caret {
+        blocks: BLOCKS,
         point: point(block, byte),
         rtl: maktab_web::overlay::is_rtl_text(text),
         text: text.to_owned(),
@@ -38,10 +42,9 @@ fn caret(block: u32, byte: u32, text: &str) -> Caret {
     }
 }
 
-/// A document of `blocks` paragraphs with the caret placed in one of them.
-fn placed(blocks: u32, block: u32, byte: u32, text: &str) -> RichDocument {
+/// A document with the caret placed in one of its paragraphs.
+fn placed(_blocks: u32, block: u32, byte: u32, text: &str) -> RichDocument {
     let mut doc = RichDocument::new();
-    doc.set_blocks(blocks);
     let step = doc.place(point(block, byte));
     assert_eq!(step.intents, [Intent::Locate(point(block, byte))]);
     assert!(
@@ -103,6 +106,7 @@ fn the_surface_shows_the_paragraph_with_the_caret_in_utf16_units() {
     assert!(surface.rtl && !surface.read_only);
     assert_eq!(surface.select, (9, 9));
     assert_eq!(surface.bounds, [96, 116, 624, 19]);
+    assert_eq!(surface.blocks, BLOCKS);
     assert!(!doc.is_busy() && !doc.is_composing());
     assert_eq!(doc.wanted(), Some(point(1, 18)));
 }
@@ -219,6 +223,11 @@ fn enter_splits_at_the_caret_and_backspace_at_the_start_joins() {
     // The rest is the new paragraph, with the caret leading it, before any answer.
     let surface = doc.surface().unwrap();
     assert_eq!((surface.block, surface.text.as_str()), (2, " paragraph"));
+    assert_eq!(
+        surface.blocks,
+        BLOCKS + 1,
+        "the new paragraph is counted at once"
+    );
     assert_eq!(surface.select, (0, 0));
     assert_eq!(doc.wanted(), Some(point(2, 0)));
     // Typing straight away lands in the new paragraph.
@@ -290,7 +299,7 @@ fn arrows_leave_the_paragraph_only_at_its_ends_and_skip_what_holds_no_caret() {
     let step = doc.locate_failed(WebErrorCode::Unsupported);
     assert_eq!(locates(&step), [point(3, 0)]);
     // Past the last block there is nowhere to go, and the caret stays.
-    let step = doc.locate_failed(WebErrorCode::Unsupported);
+    let step = doc.locate_failed(WebErrorCode::Conflict);
     assert!(step.intents.is_empty() && step.render);
     assert_eq!(doc.surface().unwrap().block, 1);
     assert!(!doc.surface().unwrap().read_only);
@@ -303,10 +312,15 @@ fn arrows_leave_the_paragraph_only_at_its_ends_and_skip_what_holds_no_caret() {
     );
     doc.located(caret(0, 5, "first"));
     assert_eq!(doc.surface().unwrap().select, (5, 5));
-    // The first paragraph has none above it and the last none below.
+    // The first paragraph has none above it. Below the last one the engine has no
+    // block, and the caret stays where it is.
     assert_eq!(doc.key(Key::Up, (0, 0)), Step::default());
     let mut doc = placed(4, 3, 4, "last");
-    assert_eq!(doc.key(Key::Down, (4, 4)), Step::default());
+    let step = doc.key(Key::Down, (4, 4));
+    assert_eq!(locates(&step), [point(4, 0)]);
+    let step = doc.locate_failed(WebErrorCode::Conflict);
+    assert!(step.intents.is_empty());
+    assert_eq!(doc.surface().unwrap().block, 3);
 
     // A paragraph too long to edit in place says so.
     let mut doc = placed(4, 1, 0, "middle");
@@ -504,7 +518,6 @@ fn a_worker_restart_voids_geometry_keeps_the_composition_and_restores_the_caret(
 #[test]
 fn focus_without_a_pointer_starts_at_the_first_paragraph_that_holds_a_caret() {
     let mut doc = RichDocument::new();
-    doc.set_blocks(3);
     let step = doc.enter();
     assert_eq!(locates(&step), [point(0, 0)]);
     // The document opens with a table.

@@ -90,6 +90,8 @@ pub struct Surface {
     pub select: (u32, u32),
     /// The paragraph is not known right now, so typing waits.
     pub read_only: bool,
+    /// Blocks in the document.
+    pub blocks: u32,
 }
 
 /// One document being edited in place.
@@ -120,6 +122,7 @@ pub struct RichDocument {
     seek: i8,
     /// A composition that could not be applied, kept for the user to review.
     draft: Option<String>,
+    /// Blocks in the document, as of the last caret and the edits since.
     blocks: u32,
 }
 
@@ -149,10 +152,6 @@ impl RichDocument {
         *self = Self::default();
     }
 
-    pub fn set_blocks(&mut self, blocks: u32) {
-        self.blocks = blocks;
-    }
-
     pub fn is_composing(&self) -> bool {
         self.reconciler.is_composing()
     }
@@ -180,6 +179,7 @@ impl RichDocument {
             caret: window.caret,
             select: self.select,
             read_only: self.settling || self.suspended,
+            blocks: self.blocks,
         })
     }
 
@@ -245,6 +245,7 @@ impl RichDocument {
         let at = index.snap_utf8(caret.point.byte, Snap::Back).utf16;
         self.text.clone_from(&caret.text);
         self.block = caret.point.block;
+        self.blocks = caret.blocks;
         self.select = (at, at);
         self.wanted = Some(caret.point);
         self.stable = Some(caret.point);
@@ -264,14 +265,16 @@ impl RichDocument {
             // The paragraph went away under the caret. Look for the nearest one before it.
             self.seek = -1;
         }
-        if let (Some(wanted), true) = (self.wanted, self.seek != 0) {
+        // Backwards there is always an earlier block to try. Forwards, a block that
+        // is not a paragraph is skipped, and one that does not exist ends the search.
+        let onward = self.seek < 0 || (self.seek > 0 && code == WebErrorCode::Unsupported);
+        if let (Some(wanted), true) = (self.wanted, onward) {
             let next = if self.seek < 0 {
                 wanted.block.checked_sub(1).map(end_of)
             } else {
                 wanted
                     .block
                     .checked_add(1)
-                    .filter(|block| *block < self.blocks)
                     .map(|block| downstream(block, 0))
             };
             if let Some(next) = next {
@@ -528,9 +531,10 @@ impl RichDocument {
                     ..Step::default()
                 }
             }
-            Key::Down if collapsed && start == length && self.block + 1 < self.blocks => {
+            Key::Down if collapsed && start == length => {
+                // Past the last paragraph the engine says so, and the caret stays.
                 self.seek = 1;
-                self.wanted = Some(downstream(self.block + 1, 0));
+                self.wanted = Some(downstream(self.block.saturating_add(1), 0));
                 Step {
                     intents: self.locate(),
                     handled: true,

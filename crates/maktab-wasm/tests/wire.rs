@@ -114,6 +114,7 @@ fn caret() -> Caret {
         text: "\u{639}\u{644}\u{645}".into(),
         bounds: [96, -40, 624, 19],
         caret: [700, -40, 1, 19],
+        blocks: 72,
     }
 }
 
