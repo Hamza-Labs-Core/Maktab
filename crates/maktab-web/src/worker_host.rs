@@ -1175,13 +1175,22 @@ impl EngineHost {
                     request,
                     ms,
                 } => {
+                    let Some(session) = self
+                        .0
+                        .borrow()
+                        .supervisor
+                        .as_ref()
+                        .map(WorkerSupervisor::session)
+                    else {
+                        continue;
+                    };
                     let weak = self.weak();
                     set_timeout(
                         move || {
                             if let Some(inner) = weak.upgrade() {
                                 let host = EngineHost(inner);
                                 let actions = host.with_supervisor(|supervisor| {
-                                    supervisor.timed_out(generation, request)
+                                    supervisor.timed_out(session, generation, request)
                                 });
                                 host.run(actions, None);
                             }

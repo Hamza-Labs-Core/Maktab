@@ -3580,46 +3580,45 @@ pub fn AppShell() -> impl IntoView {
                                     if ev.is_composing() {
                                         return;
                                     }
-                                    if is_rosoom_document.get_untracked() {
-                                        if !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key() {
-                                            if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
-                                                let op = rosoom_state.with_untracked(|st| {
-                                                    if !st.can_edit() {
-                                                        return None;
-                                                    }
-                                                    let SceneTarget::Node { page: _, node } = st.selected.filter(|_| st.can_move_selected())? else {
-                                                        return None;
-                                                    };
-                                                    let page = st.active_page_summary()?;
-                                                    nudge_node(page, node, dx, dy).ok()
-                                                });
-                                                if let Some(op) = op {
-                                                    ev.prevent_default();
-                                                    let _ = engine_host.get_value().scene_edit(op);
+                                    if is_rosoom_document.get_untracked()
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                    {
+                                        if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
+                                            let op = rosoom_state.with_untracked(|st| {
+                                                if !st.can_edit() {
+                                                    return None;
                                                 }
-                                                return;
+                                                let SceneTarget::Node { page: _, node } = st.selected.filter(|_| st.can_move_selected())? else {
+                                                    return None;
+                                                };
+                                                let page = st.active_page_summary()?;
+                                                nudge_node(page, node, dx, dy).ok()
+                                            });
+                                            if let Some(op) = op {
+                                                ev.prevent_default();
+                                                let _ = engine_host.get_value().scene_edit(op);
                                             }
+                                            return;
                                         }
                                     }
                                     if is_shara2e7_document.get_untracked()
                                         && !shara2e7_state.with_untracked(|d| d.presenter.is_presenting())
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
                                     {
-                                        if !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key() {
-                                            if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
-                                                let op = shara2e7_state.with_untracked(|d| {
-                                                    if !d.can_edit_slide_text() {
-                                                        return None;
-                                                    }
-                                                    let detail = d.active_slide_detail()?;
-                                                    let shape_id = d.selected_shape?;
-                                                    nudge_shape(detail, shape_id, dx, dy).ok()
-                                                });
-                                                if let Some(op) = op {
-                                                    ev.prevent_default();
-                                                    let _ = engine_host.get_value().scene_edit(op);
+                                        if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
+                                            let op = shara2e7_state.with_untracked(|d| {
+                                                if !d.can_edit_slide_text() {
+                                                    return None;
                                                 }
-                                                return;
+                                                let detail = d.active_slide_detail()?;
+                                                let shape_id = d.selected_shape?;
+                                                nudge_shape(detail, shape_id, dx, dy).ok()
+                                            });
+                                            if let Some(op) = op {
+                                                ev.prevent_default();
+                                                let _ = engine_host.get_value().scene_edit(op);
                                             }
+                                            return;
                                         }
                                     }
                                     if !is_pdf_document.get_untracked() {

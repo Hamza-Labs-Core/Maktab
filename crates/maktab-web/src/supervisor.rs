@@ -446,6 +446,11 @@ impl WorkerSupervisor {
         self.status
     }
 
+    /// Random nonce of this document session.
+    pub fn session(&self) -> [u8; 16] {
+        self.session
+    }
+
     pub fn generation(&self) -> u32 {
         self.generation
     }
@@ -860,10 +865,20 @@ impl WorkerSupervisor {
         self.spawn(out);
     }
 
-    /// A watchdog armed by [`HostAction::Watch`] fired.
-    pub fn timed_out(&mut self, generation: u32, request: u32) -> Vec<HostAction> {
+    /// A watchdog armed by [`HostAction::Watch`] during `session` fired. Every opened
+    /// document counts its generations and requests from the start again, so a timer
+    /// left over from the previous document names the same numbers as a live request.
+    pub fn timed_out(
+        &mut self,
+        session: [u8; 16],
+        generation: u32,
+        request: u32,
+    ) -> Vec<HostAction> {
         let mut out = Vec::new();
-        if generation != self.generation || matches!(self.stage, Stage::Idle | Stage::Failed) {
+        if session != self.session
+            || generation != self.generation
+            || matches!(self.stage, Stage::Idle | Stage::Failed)
+        {
             return out;
         }
         let waiting = if request == BOOT_REQUEST {

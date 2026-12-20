@@ -527,7 +527,7 @@ fn the_watchdog_restarts_a_silent_worker_and_ignores_answered_requests() {
     let (generation, answered, ms) = *rig.watches.last().unwrap();
     assert_eq!(ms, EDIT_WATCHDOG_MS);
     // The request was answered, so its timer does nothing when it fires.
-    assert!(rig.sup.timed_out(generation, answered).is_empty());
+    assert!(rig.sup.timed_out(SESSION, generation, answered).is_empty());
     assert_eq!(rig.spawned, [1]);
 
     rig.drop_replies = true;
@@ -538,7 +538,7 @@ fn the_watchdog_restarts_a_silent_worker_and_ignores_answered_requests() {
     // A hidden tab is throttled: the timer is re-armed instead of killing the worker.
     let actions = rig.sup.set_visible(false);
     rig.run(actions);
-    let rearmed = rig.sup.timed_out(generation, silent);
+    let rearmed = rig.sup.timed_out(SESSION, generation, silent);
     assert_eq!(
         rearmed,
         [HostAction::Watch {
@@ -550,14 +550,31 @@ fn the_watchdog_restarts_a_silent_worker_and_ignores_answered_requests() {
     let actions = rig.sup.set_visible(true);
     rig.run(actions);
 
-    let actions = rig.sup.timed_out(generation, silent);
+    let actions = rig.sup.timed_out(SESSION, generation, silent);
     rig.run(actions);
     assert_eq!(rig.spawned, [1, 2]);
     assert_eq!(rig.sup.stage(), Stage::Ready);
     assert_eq!(rig.sup.rev(), 1);
     assert_eq!(rig.sup.drafts().len(), 1);
     // A timer of the old generation is ignored.
-    assert!(rig.sup.timed_out(generation, silent).is_empty());
+    assert!(rig.sup.timed_out(SESSION, generation, silent).is_empty());
+}
+
+#[test]
+fn a_timer_of_the_document_closed_before_does_not_restart_the_next_one() {
+    let mut rig = Rig::ready();
+    rig.drop_replies = true;
+    rig.edit(insert(0, "a"));
+    rig.drop_replies = false;
+    let (generation, request, _) = *rig.watches.last().unwrap();
+
+    // The same generation and request numbers, waiting for an answer in this session.
+    let mut previous = SESSION;
+    previous[0] ^= 1;
+    assert!(rig.sup.timed_out(previous, generation, request).is_empty());
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert!(rig.sup.has_edit_in_flight());
+    assert!(!rig.sup.timed_out(SESSION, generation, request).is_empty());
 }
 
 #[test]
@@ -568,10 +585,10 @@ fn a_worker_that_never_boots_trips_the_boot_watchdog() {
     rig.run(actions);
     let (generation, request, _) = rig.watches[0];
     assert_eq!((generation, request), (1, 0));
-    let actions = rig.sup.timed_out(generation, request);
+    let actions = rig.sup.timed_out(SESSION, generation, request);
     rig.run(actions);
     assert_eq!(rig.spawned, [1, 2]);
-    let actions = rig.sup.timed_out(2, 0);
+    let actions = rig.sup.timed_out(SESSION, 2, 0);
     rig.run(actions);
     assert_eq!(rig.sup.stage(), Stage::Failed);
     assert_eq!(
