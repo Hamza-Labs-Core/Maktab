@@ -134,6 +134,18 @@ pub enum DocEdit {
     },
 }
 
+/// Text typed at the caret.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Typed {
+    pub edit: TextEdit,
+    /// The edit may join the undo step of the one before it, when both insert one
+    /// character right after the other.
+    pub join: bool,
+    /// Bold, italic or underline switched at the caret before typing, as Word keeps
+    /// them for the next typed text. Unset switches follow the text before.
+    pub format: FormatPatch,
+}
+
 /// Deepest list level a paragraph can be indented to, as in Word.
 pub const MAX_LIST_LEVEL: u8 = 8;
 
@@ -161,9 +173,8 @@ pub enum Command {
     Text(TextEdit),
     /// Paragraph structure, formatting and history of a text engine.
     Doc(DocEdit),
-    /// Typing: a text edit that may join the undo step of the one before it, when
-    /// both insert one character right after the other. Otherwise it is `Text`.
-    Type(TextEdit),
+    /// Typing at the caret, with the format set for the next typed text.
+    Type(Typed),
     Pdf(PdfEdit),
     Sheet(SheetEdit),
     Scene(SceneEdit),
@@ -770,7 +781,7 @@ fn pixel_from(tag: u8) -> Result<PixelMode, WebErrorCode> {
 fn write_op(w: &mut Writer, op: &Op) {
     w.raw(&op.id);
     match &op.command {
-        Command::Text(edit) | Command::Type(edit) => {
+        Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
             w.u8(if matches!(op.command, Command::Type(_)) {
                 6
             } else {
@@ -780,6 +791,10 @@ fn write_op(w: &mut Writer, op: &Op) {
             w.u32(edit.start);
             w.u32(edit.end);
             w.str(&edit.text);
+            if let Command::Type(typed) = &op.command {
+                w.bool(typed.join);
+                write_toggles(w, &typed.format);
+            }
         }
         Command::Pdf(edit) => {
             w.u8(2);
@@ -820,13 +835,7 @@ fn write_op(w: &mut Writer, op: &Op) {
                     w.u32(*block);
                     w.u32(*start);
                     w.u32(*end);
-                    for toggle in [patch.bold, patch.italic, patch.underline] {
-                        w.u8(match toggle {
-                            None => 0,
-                            Some(false) => 1,
-                            Some(true) => 2,
-                        });
-                    }
+                    write_toggles(w, patch);
                 }
                 DocEdit::Undo => w.u8(4),
                 DocEdit::Redo => w.u8(5),
@@ -870,6 +879,16 @@ fn read_mark_runs(r: &mut Reader<'_>, text: &str) -> Result<Vec<MarkRun>, WebErr
         return Err(WebErrorCode::BadFrame);
     }
     Ok(runs)
+}
+
+fn write_toggles(w: &mut Writer, patch: &FormatPatch) {
+    for toggle in [patch.bold, patch.italic, patch.underline] {
+        w.u8(match toggle {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        });
+    }
 }
 
 fn read_toggle(r: &mut Reader<'_>) -> Result<Toggle, WebErrorCode> {
@@ -955,7 +974,15 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
                 text: r.string(MAX_COMMAND_TEXT_BYTES)?,
             };
             if tag == 6 {
-                Command::Type(edit)
+                Command::Type(Typed {
+                    edit,
+                    join: r.bool()?,
+                    format: FormatPatch {
+                        bold: read_toggle(r)?,
+                        italic: read_toggle(r)?,
+                        underline: read_toggle(r)?,
+                    },
+                })
             } else {
                 Command::Text(edit)
             }

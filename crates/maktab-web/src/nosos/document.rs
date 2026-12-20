@@ -15,7 +15,7 @@ use crate::commands::shortcut_key;
 use crate::graphemes::{GraphemeIndex, Snap};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use maktab_protocol::web::frame::{
-    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit, MAX_LIST_LEVEL,
+    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit, Typed, MAX_LIST_LEVEL,
 };
 use maktab_protocol::web::patch::{Affinity, TextPoint};
 use maktab_protocol::web::WebErrorCode;
@@ -82,6 +82,16 @@ struct TypingRun {
     at: u64,
     /// The last character typed was a space: the next word starts a new step.
     space: bool,
+}
+
+/// Bold, italic or underline switched at a caret with no word to format. The text
+/// typed there next takes it, as in Word, until the caret goes elsewhere.
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    block: u32,
+    /// Byte the next character goes in at.
+    at: u32,
+    patch: FormatPatch,
 }
 
 /// Something the user is told.
@@ -182,8 +192,37 @@ pub struct RichDocument {
     list: Option<u8>,
     /// The typing run the next character may join.
     run: Option<TypingRun>,
+    /// Formatting switched at the caret for the text typed next.
+    pending: Option<Pending>,
     /// Milliseconds of the clock the shell last passed in.
     now: u64,
+}
+
+/// A format patch with one of bold, italic or underline set, or left alone.
+fn with_mark(mut patch: FormatPatch, mark: u8, on: Option<bool>) -> FormatPatch {
+    match mark {
+        marks::BOLD => patch.bold = on,
+        marks::ITALIC => patch.italic = on,
+        marks::UNDERLINE => patch.underline = on,
+        _ => {}
+    }
+    patch
+}
+
+/// Marks as they are after a patch.
+fn overlay(mut shown: u8, patch: FormatPatch) -> u8 {
+    for (bit, value) in [
+        (marks::BOLD, patch.bold),
+        (marks::ITALIC, patch.italic),
+        (marks::UNDERLINE, patch.underline),
+    ] {
+        match value {
+            Some(true) => shown |= bit,
+            Some(false) => shown &= !bit,
+            None => {}
+        }
+    }
+    shown
 }
 
 fn downstream(block: u32, byte: u32) -> TextPoint {
@@ -242,7 +281,13 @@ impl RichDocument {
     /// The caret moved without an edit, by arrow key or pointer: typing after it
     /// starts a new undo step.
     pub fn moved(&mut self) {
+        self.break_run();
+    }
+
+    /// End the typing run, and with it any formatting waiting for the next text.
+    fn break_run(&mut self) {
         self.run = None;
+        self.pending = None;
     }
 
     /// Bytes of the list marker the reader drew at the start of the paragraph.
@@ -282,7 +327,17 @@ impl RichDocument {
     /// The marks of the selection, in UTF-16 units: what the toolbar shows as pressed.
     pub fn marks(&self, select: (u32, u32)) -> u8 {
         let (start, end) = self.bytes(select.0, select.1);
-        self.marks_in(start, end)
+        let shown = self.marks_in(start, end);
+        match self.pending {
+            Some(pending) if start == end && self.waits_at(start) => overlay(shown, pending.patch),
+            _ => shown,
+        }
+    }
+
+    /// Formatting waits for text typed at this byte of the paragraph.
+    fn waits_at(&self, at: u32) -> bool {
+        self.pending
+            .is_some_and(|pending| pending.block == self.block && pending.at == at)
     }
 
     /// The word the caret is inside of, not at an edge of, as Word formats it.
@@ -338,8 +393,24 @@ impl RichDocument {
     /// formatting of the character before it.
     fn shift_marks(&mut self, start: u32, end: u32, inserted: u32) {
         let removed = end.saturating_sub(start);
+        // Text typed right after a list marker is not part of the marker.
+        let after_marker = start == end
+            && self
+                .runs
+                .iter()
+                .any(|run| run.end == start && run.marks & marks::MARKER != 0);
+        if after_marker && inserted > 0 && self.runs.last().is_some_and(|run| run.end == start) {
+            self.runs.push(MarkRun {
+                end: start,
+                marks: 0,
+            });
+        }
+        let mut seen_marker = false;
         for run in &mut self.runs {
-            run.end = if run.end < start || (run.end == start && start != end) {
+            let marker_edge =
+                after_marker && !seen_marker && run.end == start && run.marks & marks::MARKER != 0;
+            seen_marker |= marker_edge;
+            run.end = if run.end < start || (run.end == start && start != end) || marker_edge {
                 run.end
             } else if run.end >= end {
                 (run.end - removed).saturating_add(inserted)
@@ -359,31 +430,62 @@ impl RichDocument {
     }
 
     /// Text input as an edit. A character typed right after the one before it, soon
-    /// enough and in the same word, joins its undo step, as in Word.
+    /// enough and in the same word, joins its undo step, as in Word. Text typed where
+    /// formatting waits takes that formatting.
     fn typed(&mut self, edit: TextEdit) -> Command {
-        let one = edit.start == edit.end
-            && edit.text.graphemes(true).count() == 1
-            && !edit.text.contains(['\n', '\r']);
+        let lines = edit.text.contains(['\n', '\r']);
+        let format = match self.pending {
+            Some(pending)
+                if edit.start == edit.end
+                    && !lines
+                    && !edit.text.is_empty()
+                    && self.waits_at(edit.start) =>
+            {
+                Some(pending.patch)
+            }
+            _ => None,
+        };
+        let length = u32::try_from(edit.text.len()).unwrap_or(u32::MAX);
+        let end = edit.start.saturating_add(length);
+        self.pending = format.map(|patch| Pending {
+            block: edit.block,
+            at: end,
+            patch,
+        });
+        if let Some(patch) = format {
+            self.paint(edit.start, end, patch);
+        }
+        let one = edit.start == edit.end && edit.text.graphemes(true).count() == 1 && !lines;
         if !one {
             self.run = None;
-            return Command::Text(edit);
+            return match format {
+                Some(format) => Command::Type(Typed {
+                    edit,
+                    join: false,
+                    format,
+                }),
+                None => Command::Text(edit),
+            };
         }
         let space = edit.text.chars().all(char::is_whitespace);
-        let joins = self.run.is_some_and(|run| {
+        let join = self.run.is_some_and(|run| {
             run.block == edit.block
                 && run.end == edit.start
                 && self.now.saturating_sub(run.at) <= RUN_PAUSE_MS
                 && (space || !run.space)
         });
-        let length = u32::try_from(edit.text.len()).unwrap_or(u32::MAX);
         self.run = Some(TypingRun {
             block: edit.block,
-            end: edit.start.saturating_add(length),
+            end,
             at: self.now,
             space,
         });
-        if joins {
-            Command::Type(edit)
+        if join || format.is_some() {
+            Command::Type(Typed {
+                edit,
+                join,
+                format: format.unwrap_or_default(),
+            })
         } else {
             Command::Text(edit)
         }
@@ -436,7 +538,7 @@ impl RichDocument {
         self.wanted = Some(point);
         self.seek = 0;
         self.join_tail = None;
-        self.run = None;
+        self.break_run();
         Step {
             intents: self.locate(),
             ..Step::default()
@@ -466,7 +568,7 @@ impl RichDocument {
         let index = GraphemeIndex::new(&caret.text);
         let at = index.snap_utf8(caret.point.byte, Snap::Back).utf16;
         if self.block != caret.point.block {
-            self.run = None;
+            self.break_run();
         }
         self.text.clone_from(&caret.text);
         self.block = caret.point.block;
@@ -576,7 +678,7 @@ impl RichDocument {
                 let breaks = edit.text.contains(['\n', '\r']);
                 self.settling |= breaks;
                 if breaks {
-                    self.run = None;
+                    self.break_run();
                 }
                 let command = self.typed(TextEdit {
                     block: self.block,
@@ -664,7 +766,7 @@ impl RichDocument {
         select: (u32, u32),
     ) -> Step {
         self.select = select;
-        self.run = None;
+        self.break_run();
         self.paint(start, end, patch);
         let intents = self.send(vec![Command::Doc(DocEdit::Format {
             block: self.block,
@@ -681,28 +783,46 @@ impl RichDocument {
 
     /// Switch one of bold, italic or underline: off when the whole selection has it,
     /// on otherwise. A caret inside a word formats the word, as in Word. A caret
-    /// anywhere else has nothing to format.
+    /// anywhere else, between words or in an empty paragraph, keeps the switch for
+    /// the text typed next, as Word does.
     pub fn toggle(&mut self, mark: u8, select: (u32, u32)) -> Step {
         if self.is_composing() || !self.can_edit() {
             return Step::default();
         }
+        if ![marks::BOLD, marks::ITALIC, marks::UNDERLINE].contains(&mark) {
+            return Step::default();
+        }
         let (start, end) = self.bytes(select.0, select.1);
-        let Some((start, end)) = (if start == end {
+        let word = if start == end {
             self.word_at(start)
         } else {
             Some((start, end))
-        }) else {
-            return Step::handled();
+        };
+        let Some((start, end)) = word else {
+            let on = self.marks(select) & mark == 0;
+            let kept = if self.waits_at(start) {
+                self.pending.map(|pending| pending.patch)
+            } else {
+                None
+            };
+            // Switching back to what the text there has is no switch at all.
+            let had = self.marks_in(start, start) & mark != 0;
+            let patch = with_mark(kept.unwrap_or_default(), mark, (on != had).then_some(on));
+            self.select = select;
+            self.run = None;
+            self.pending = (!patch.is_empty()).then_some(Pending {
+                block: self.block,
+                at: start,
+                patch,
+            });
+            return Step {
+                handled: true,
+                notice: Some(Notice::Format { mark, on }),
+                ..Step::default()
+            };
         };
         let on = self.marks_in(start, end) & mark == 0;
-        let patch = FormatPatch {
-            bold: (mark == marks::BOLD).then_some(on),
-            italic: (mark == marks::ITALIC).then_some(on),
-            underline: (mark == marks::UNDERLINE).then_some(on),
-        };
-        if patch.is_empty() {
-            return Step::default();
-        }
+        let patch = with_mark(FormatPatch::default(), mark, Some(on));
         let mut step = self.format_bytes(start, end, patch, select);
         step.notice = Some(Notice::Format { mark, on });
         step
@@ -710,6 +830,7 @@ impl RichDocument {
 
     /// Put the paragraph at a list level, or take it out of its list.
     fn list_edit(&mut self, level: Option<u8>) -> Step {
+        self.break_run();
         self.list = level;
         let leaving = level.is_none();
         if leaving {
@@ -733,7 +854,7 @@ impl RichDocument {
     fn history(&mut self, edit: DocEdit) -> Step {
         // The whole document may change, so the paragraph is looked up again.
         self.settling = true;
-        self.run = None;
+        self.break_run();
         self.epoch = self.epoch.wrapping_add(1);
         let intents = self.send(vec![Command::Doc(edit)]);
         Step {
@@ -870,8 +991,13 @@ impl RichDocument {
             Key::Backspace | Key::Up | Key::Down => Step::default(),
         };
         if step.handled {
-            // Anything a key does ends the typing run.
-            self.run = None;
+            // Anything a key does ends the typing run. Formatting switched for the
+            // text typed next waits until the caret goes elsewhere.
+            if matches!(key, Key::Bold | Key::Italic | Key::Underline) {
+                self.run = None;
+            } else {
+                self.break_run();
+            }
         }
         step
     }
@@ -893,7 +1019,7 @@ impl RichDocument {
     /// surface assumed is thrown away and read again.
     pub fn rejected(&mut self, code: WebErrorCode) -> Step {
         self.unacked = 0;
-        self.run = None;
+        self.break_run();
         self.join_tail = None;
         self.seek = 0;
         self.epoch = self.epoch.wrapping_add(1);
@@ -916,7 +1042,7 @@ impl RichDocument {
         }
         self.suspended = true;
         self.unacked = 0;
-        self.run = None;
+        self.break_run();
         self.join_tail = None;
         self.seek = 0;
         self.epoch = self.epoch.wrapping_add(1);
@@ -952,7 +1078,7 @@ impl RichDocument {
         let Some(draft) = self.draft.take() else {
             return Step::default();
         };
-        self.run = None;
+        self.break_run();
         let (start, end) = self.bytes(select.0, select.1);
         self.text
             .replace_range(start as usize..end as usize, &draft);

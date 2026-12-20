@@ -20,8 +20,8 @@ use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use maktab_protocol::web::frame::{
-    marks, Caret, Command, DocEdit, MarkRun, Meta, Op, Point, TextEdit, Viewport, Window,
-    MAX_LIST_LEVEL,
+    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, Meta, Op, Point, TextEdit, Typed,
+    Viewport, Window, MAX_LIST_LEVEL,
 };
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -32,7 +32,7 @@ use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use nosos_core::edit::{
     DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
 };
-use nosos_core::{Block, BodyLine, Document, Page, Paragraph};
+use nosos_core::{Block, BodyLine, Document, Format, Page, Paragraph};
 use std::cell::{Ref, RefCell};
 use std::sync::atomic::AtomicBool;
 
@@ -159,6 +159,36 @@ fn mark_runs(paragraph: &Paragraph) -> Vec<MarkRun> {
         }
     }
     runs
+}
+
+/// The format text typed at `offset` takes: the format it would inherit, as the
+/// engine inherits it, with the switches set for the next typed text on top.
+fn typing_format(paragraph: &Paragraph, offset: usize, patch: FormatPatch) -> Format {
+    let mut start = 0;
+    let mut before = None;
+    let mut after = None;
+    for run in &paragraph.runs {
+        let end = start + run.text.len();
+        // A list marker is not text: what is typed after it does not look like it.
+        if !run.format.generated_marker {
+            if start < offset {
+                before = Some(&run.format);
+            } else if after.is_none() {
+                after = Some(&run.format);
+            }
+        }
+        start = end;
+    }
+    let mut format = before.or(after).unwrap_or(&paragraph.format).clone();
+    RunFormatPatch {
+        bold: patch.bold,
+        italic: patch.italic,
+        underline: patch.underline,
+        ..RunFormatPatch::default()
+    }
+    .apply_to(&mut format);
+    format.generated_marker = false;
+    format
 }
 
 fn paragraph_rtl(paragraph: &Paragraph, text: &str) -> bool {
@@ -348,9 +378,15 @@ impl Open {
 
     /// Replace a byte range of one body paragraph. Everything is validated first: a
     /// refused edit leaves the document untouched.
-    /// `typing` lets one inserted character join the undo step of the character
-    /// typed right before it. Anything else is an undo step of its own.
-    fn replace(&mut self, edit: &TextEdit, typing: bool) -> Result<Patch, WebErrorCode> {
+    /// `join` lets one inserted character join the undo step of the character typed
+    /// right before it. Anything else is an undo step of its own. `format` is set on
+    /// the inserted text, over what it would inherit.
+    fn replace(
+        &mut self,
+        edit: &TextEdit,
+        join: bool,
+        format: FormatPatch,
+    ) -> Result<Patch, WebErrorCode> {
         let block = edit.block as usize;
         let text = self.paragraph(block)?;
         let (start, end) = (edit.start as usize, edit.end as usize);
@@ -369,19 +405,30 @@ impl Open {
         let typed = start == end
             && nosos_text::is_single_grapheme(&edit.text)
             && !edit.text.contains(['\n', '\r']);
-        if !typing {
+        if !join {
             self.session.break_typing_coalesce();
         }
+        let explicit = match (format.is_empty(), self.doc().blocks.get(block)) {
+            (false, Some(Block::Paragraph(paragraph))) => {
+                Some(typing_format(paragraph, start, format))
+            }
+            _ => None,
+        };
         let caret = if typed {
             self.session
-                .insert_text(DocPos::new(block, start), &edit.text, None, true)
+                .insert_text(
+                    DocPos::new(block, start),
+                    &edit.text,
+                    explicit.as_ref(),
+                    true,
+                )
                 .map_err(error_code)?
         } else {
             self.session.break_typing_coalesce();
             let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
             let caret = self
                 .session
-                .replace_selection(range, &edit.text, None)
+                .replace_selection(range, &edit.text, explicit.as_ref())
                 .map_err(error_code)?;
             self.session.break_typing_coalesce();
             caret
@@ -784,8 +831,8 @@ impl EngineSession for NososAdapter {
             return Err(WebErrorCode::Unsupported);
         }
         match &op.command {
-            Command::Text(edit) => open.replace(edit, false),
-            Command::Type(edit) => open.replace(edit, true),
+            Command::Text(edit) => open.replace(edit, false, FormatPatch::default()),
+            Command::Type(Typed { edit, join, format }) => open.replace(edit, *join, *format),
             Command::Doc(edit) => open.restructure(*edit),
             _ => Err(WebErrorCode::Unsupported),
         }

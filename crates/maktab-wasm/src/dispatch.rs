@@ -9,7 +9,8 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{self, Surface};
 use maktab_protocol::web::frame::{
     check_attachment, Attachment, Caps, Caret, Command, CommandFamily, Envelope, EnvelopeHead,
-    FrameMeta, Meta, Op, PixelMode, Point, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
+    FrameMeta, Meta, Op, PixelMode, Point, Reply, Request, Typed, Viewport, Window,
+    PROTOCOL_VERSION,
 };
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
@@ -510,7 +511,7 @@ impl<E: EngineSession> Dispatcher<E> {
         if op.command.family() != CommandFamily::of_engine(self.engine) {
             return Err(WebErrorCode::Unsupported);
         }
-        if let Command::Text(edit) | Command::Type(edit) = &op.command {
+        if let Command::Text(edit) | Command::Type(Typed { edit, .. }) = &op.command {
             if edit.end < edit.start {
                 return Err(WebErrorCode::BadFrame);
             }

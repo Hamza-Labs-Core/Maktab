@@ -5,7 +5,7 @@
 //! to IndexedDB, the public font cache or any network. Reload and process loss need a
 //! separately authorized regional store.
 
-use maktab_protocol::web::frame::{Command, Op};
+use maktab_protocol::web::frame::{Command, Op, Typed};
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::rc::Rc;
 
@@ -69,7 +69,7 @@ impl Journal {
     /// not counted.
     pub fn cost(op: &Op) -> usize {
         let heap = match &op.command {
-            Command::Text(edit) | Command::Type(edit) => edit.text.capacity(),
+            Command::Text(edit) | Command::Type(Typed { edit, .. }) => edit.text.capacity(),
             Command::Sheet(edit) => edit.input.capacity(),
             Command::Pdf(edit) => edit.heap_bytes(),
             Command::Scene(_) => 0,

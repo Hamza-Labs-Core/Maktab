@@ -5,7 +5,9 @@
 //! Every fixture is synthetic.
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_protocol::web::frame::{marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit};
+use maktab_protocol::web::frame::{
+    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit, Typed,
+};
 use maktab_protocol::web::patch::{Affinity, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_web::commands::shortcut_key;
@@ -342,10 +344,13 @@ fn formatting_covers_whole_clusters_and_needs_a_selection() {
         underline: None,
     };
     let mut doc = placed(1, 0, 0, ARABIC);
-    // A caret after a word, not inside it, formats nothing, and the key is still not
-    // typed. Inside a word it formats the word, as Word does.
+    // A caret after a word, not inside it, formats nothing yet: bold waits for the
+    // text typed next, and the key is still not typed. Inside a word it formats the
+    // word, as Word does.
     let step = doc.key(Key::Bold, (9, 9));
     assert!(step.handled && step.intents.is_empty());
+    assert_eq!(doc.marks((9, 9)), marks::BOLD);
+    doc.moved();
     let step = doc.key(Key::Bold, (2, 2));
     assert_eq!(
         edits(&step),
@@ -740,11 +745,19 @@ fn an_opened_docx_saves_its_original_until_edited_and_then_the_engines_file() {
 }
 
 fn typed(block: u32, at: u32, text: &str) -> Command {
-    Command::Type(TextEdit {
-        block,
-        start: at,
-        end: at,
-        text: text.to_owned(),
+    typed_with(block, at, text, true, FormatPatch::default())
+}
+
+fn typed_with(block: u32, at: u32, text: &str, join: bool, format: FormatPatch) -> Command {
+    Command::Type(Typed {
+        edit: TextEdit {
+            block,
+            start: at,
+            end: at,
+            text: text.to_owned(),
+        },
+        join,
+        format,
     })
 }
 
@@ -1063,4 +1076,124 @@ fn a_change_put_into_the_plain_surface_types_over_only_what_changed() {
     );
     let (start, end, text) = surface_change(BASE, COMPOSED).unwrap();
     assert_eq!((start, end, text.as_str()), (2, 2, "\u{62A}"));
+}
+
+#[test]
+fn bold_switched_where_there_is_no_word_waits_for_the_text_typed_next() {
+    let bold = FormatPatch {
+        bold: Some(true),
+        italic: None,
+        underline: None,
+    };
+    let mut doc = RichDocument::new();
+    doc.tick(10_000);
+    doc.place(point(0, 0));
+    doc.located(formatted(0, "one two", &[(7, 0)], None));
+    // Between two words Ctrl+B changes nothing in the text. The button shows bold
+    // pressed and the change is said.
+    let step = doc.key(Key::Bold, (3, 3));
+    assert!(step.handled && step.intents.is_empty());
+    assert_eq!(
+        step.notice,
+        Some(Notice::Format {
+            mark: marks::BOLD,
+            on: true
+        })
+    );
+    assert_eq!(doc.marks((3, 3)), marks::BOLD);
+    // Somewhere else the toolbar is as the text is.
+    assert_eq!(doc.marks((7, 7)), 0);
+    // Italic on top keeps bold.
+    doc.key(Key::Italic, (3, 3));
+    assert_eq!(doc.marks((3, 3)), marks::BOLD | marks::ITALIC);
+    doc.key(Key::Italic, (3, 3));
+    assert_eq!(doc.marks((3, 3)), marks::BOLD);
+    // What is typed there is bold, as one typing run.
+    assert_eq!(
+        edits(&doc.input("oneX two", (4, 4))),
+        [typed_with(0, 3, "X", false, bold)]
+    );
+    assert_eq!(
+        edits(&doc.input("oneXY two", (5, 5))),
+        [typed_with(0, 4, "Y", true, bold)]
+    );
+    // It shows bold at once, before the engine answers.
+    assert_eq!(doc.marks((3, 5)), marks::BOLD);
+    assert_eq!(doc.marks((5, 5)), marks::BOLD);
+    assert_eq!(doc.marks((6, 9)), 0);
+    // A pause starts a new step, still bold.
+    doc.tick(10_000 + RUN_PAUSE_MS + 1);
+    assert_eq!(
+        edits(&doc.input("oneXYZ two", (6, 6))),
+        [typed_with(0, 5, "Z", false, bold)]
+    );
+
+    // Moving the caret forgets the switch, even back to the same place.
+    let mut doc = RichDocument::new();
+    doc.place(point(0, 0));
+    doc.located(formatted(0, "one two", &[(7, 0)], None));
+    doc.key(Key::Bold, (3, 3));
+    doc.moved();
+    assert_eq!(doc.marks((3, 3)), 0);
+    assert_eq!(edits(&doc.input("oneX two", (4, 4))), [text(0, 3, 3, "X")]);
+    // So does typing somewhere else, or any other key.
+    doc.key(Key::Bold, (4, 4));
+    assert_eq!(doc.marks((4, 4)), marks::BOLD);
+    assert_eq!(edits(&doc.input("XoneX two", (1, 1))), [text(0, 0, 0, "X")]);
+    assert_eq!(doc.marks((5, 5)), 0);
+    doc.key(Key::Underline, (5, 5));
+    assert_eq!(doc.marks((5, 5)), marks::UNDERLINE);
+    doc.key(Key::Bold, (5, 5));
+    assert_eq!(doc.marks((5, 5)), marks::UNDERLINE | marks::BOLD);
+    doc.key(Key::Undo, (5, 5));
+    assert_eq!(doc.marks((5, 5)), 0);
+
+    // Switching off works the same way: after bold text, Ctrl+B makes the next
+    // text plain.
+    let mut doc = RichDocument::new();
+    doc.place(point(0, 0));
+    doc.located(formatted(0, "Bold ", &[(5, marks::BOLD)], None));
+    let step = doc.key(Key::Bold, (5, 5));
+    assert_eq!(
+        step.notice,
+        Some(Notice::Format {
+            mark: marks::BOLD,
+            on: false
+        })
+    );
+    assert_eq!(doc.marks((5, 5)), 0);
+    let plain = FormatPatch {
+        bold: Some(false),
+        italic: None,
+        underline: None,
+    };
+    assert_eq!(
+        edits(&doc.input("Bold p", (6, 6))),
+        [typed_with(0, 5, "p", false, plain)]
+    );
+    assert_eq!(doc.marks((6, 6)), 0);
+
+    // In an empty paragraph, and in an empty list item after its marker, too.
+    let mut doc = RichDocument::new();
+    doc.place(point(0, 0));
+    doc.located(formatted(0, "", &[], None));
+    doc.key(Key::Bold, (0, 0));
+    assert_eq!(doc.marks((0, 0)), marks::BOLD);
+    assert_eq!(
+        edits(&doc.input("a", (1, 1))),
+        [typed_with(0, 0, "a", false, bold)]
+    );
+    assert_eq!(doc.marks((1, 1)), marks::BOLD);
+    let mut doc = RichDocument::new();
+    doc.place(point(0, 4));
+    doc.located(formatted(0, "1.  ", &[(4, marks::MARKER)], Some(0)));
+    doc.key(Key::Bold, (4, 4));
+    assert_eq!(doc.marks((4, 4)), marks::BOLD);
+    assert_eq!(
+        edits(&doc.input("1.  a", (5, 5))),
+        [typed_with(0, 4, "a", false, bold)]
+    );
+    // The marker stays the marker: the typed letter is text, and bold.
+    assert_eq!(doc.marks((5, 5)), marks::BOLD);
+    assert_eq!(doc.marks((4, 5)), marks::BOLD);
 }

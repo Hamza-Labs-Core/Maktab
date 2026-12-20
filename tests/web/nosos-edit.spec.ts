@@ -492,6 +492,36 @@ for (const engine of [chromium, firefox, webkit]) {
       wanted => document.querySelector("#statusFile")?.textContent?.includes(wanted), locales.en.toastSaved);
     assert.equal(await page.locator("footer.statusbar").getAttribute("aria-live"), "polite");
 
+    // With no word at the caret, Ctrl+B waits for the text typed next, as in Word.
+    await overlay(page).focus();
+    await at(page, 0, "Alpha beta gamma ");
+    await selectEnd(page);
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowRight");
+    const before = await bold.getAttribute("aria-pressed");
+    const after = before === "true" ? "false" : "true";
+    count = await rev(page);
+    await page.keyboard.press("Control+b");
+    await page.locator(`#richBold[aria-pressed="${after}"]`).waitFor();
+    assert.equal(await said(), after === "true" ? "Bold on" : "Bold off");
+    assert.equal(await rev(page), count, "nothing is formatted yet");
+    await page.keyboard.type("x");
+    await revIs(page, ++count);
+    await nodeIs(page, 0, "Alpha beta gamma x");
+    await at(page, 0, "Alpha beta gamma x");
+    // The engine wrote it that way: the button says so after the caret moves.
+    await selectEnd(page);
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowRight");
+    await page.locator(`#richBold[aria-pressed="${after}"]`).waitFor();
+    // Moving the caret forgets a switch nothing was typed with.
+    await page.keyboard.press("Control+b");
+    await page.locator(`#richBold[aria-pressed="${before}"]`).waitFor();
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowRight");
+    await page.locator(`#richBold[aria-pressed="${after}"]`).waitFor();
+    assert.equal(await rev(page), count);
+
     // Lists: Tab goes a level deeper, Shift+Tab back, and the keyboard stays.
     await overlay(page).focus();
     await selectEnd(page);

@@ -6,8 +6,8 @@ mod support;
 use maktab_protocol::web::frame::{
     check_attachment, marks, release_tag, Attachment, Caps, Caret, Command, DocEdit, Envelope,
     EnvelopeHead, FormatPatch, FrameMeta, MarkRun, Meta, Op, PdfEdit, PixelMode, Point, Reply,
-    Request, SceneEdit, SheetEdit, TextEdit, Viewport, Window, ENVELOPE_LEN, MAX_HEADER_BYTES,
-    PROTOCOL_VERSION, WEB_RELEASE,
+    Request, SceneEdit, SheetEdit, TextEdit, Typed, Viewport, Window, ENVELOPE_LEN,
+    MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{
@@ -257,11 +257,19 @@ fn every_request() -> Vec<Request> {
         ),
         Request::Apply(Op {
             id: [0xD8; 16],
-            command: Command::Type(TextEdit {
-                block: 1,
-                start: 6,
-                end: 6,
-                text: "\u{639}".into(),
+            command: Command::Type(Typed {
+                edit: TextEdit {
+                    block: 1,
+                    start: 6,
+                    end: 6,
+                    text: "\u{639}".into(),
+                },
+                join: true,
+                format: FormatPatch {
+                    bold: Some(true),
+                    italic: None,
+                    underline: Some(false),
+                },
             }),
         }),
         Request::Pdf(PdfRequest::Inspect),
@@ -488,11 +496,12 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
     assert_eq!(encoded[6], op(0xD5, &[5]));
     assert_eq!(encoded[7], op(0xD6, &[6, 2, 0, 0, 0, 1]));
     assert_eq!(encoded[8], op(0xD7, &[6, 2, 0, 0, 0, 0xFF]));
-    // Typing is a text edit under its own tag, after the five main ships.
+    // Typing is a text edit under its own tag, after the five main ships, then
+    // whether it joins the typing run and the switches it is typed with.
     let mut typing = vec![0x05];
     typing.extend_from_slice(&[0xD8; 16]);
     typing.extend_from_slice(&[
-        6, 1, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0, 2, 0, 0, 0, 0xD8, 0xB9,
+        6, 1, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0, 2, 0, 0, 0, 0xD8, 0xB9, 1, 2, 0, 1,
     ]);
     assert_eq!(encoded[9], golden(&typing));
 
@@ -506,6 +515,27 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
         &[6, 2, 0, 0, 0, 9],
         &[7],
     ] {
+        assert_eq!(
+            Envelope::<Request>::decode(&op(1, tail)).err(),
+            Some(WebErrorCode::BadFrame)
+        );
+    }
+    // Typing that neither joins nor stands alone, or with an unknown switch.
+    let typed = |join: u8, bold: u8| {
+        let mut bytes = vec![0x05];
+        bytes.extend_from_slice(&[1; 16]);
+        bytes.extend_from_slice(&[6, 1, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, b'a']);
+        bytes.extend_from_slice(&[join, bold, 0, 0]);
+        golden(&bytes)
+    };
+    assert!(Envelope::<Request>::decode(&typed(0, 2)).is_ok());
+    for broken in [typed(2, 0), typed(1, 3)] {
+        assert_eq!(
+            Envelope::<Request>::decode(&broken).err(),
+            Some(WebErrorCode::BadFrame)
+        );
+    }
+    for tail in [&[7u8][..]] {
         assert_eq!(
             Envelope::<Request>::decode(&op(1, tail)).err(),
             Some(WebErrorCode::BadFrame)

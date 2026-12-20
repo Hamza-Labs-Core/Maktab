@@ -19,8 +19,8 @@ use crate::compositor::{
 use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
 use maktab_protocol::web::frame::{
     check_attachment, release_tag, Attachment, Caps, Caret, Command, CommandFamily, Envelope,
-    FrameMeta, Meta, Op, Point, Reply, Request, TextEdit, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
-    PROTOCOL_VERSION, WEB_RELEASE,
+    FrameMeta, Meta, Op, Point, Reply, Request, TextEdit, Typed, Viewport, Window,
+    MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint, MAX_PATCH_NODES};
@@ -252,7 +252,7 @@ pub fn apply_text_ops<'a>(
     ops: impl IntoIterator<Item = &'a Op>,
 ) -> Option<String> {
     for op in ops {
-        if let Command::Text(edit) | Command::Type(edit) = &op.command {
+        if let Command::Text(edit) | Command::Type(Typed { edit, .. }) = &op.command {
             let (start, end) = (edit.start as usize, edit.end as usize);
             if start > end
                 || end > text.len()
@@ -951,7 +951,9 @@ impl WorkerSupervisor {
             return Err(WebErrorCode::Conflict);
         }
         let oversized = |command: &Command| match command {
-            Command::Text(edit) | Command::Type(edit) => edit.text.len() > MAX_COMMAND_TEXT_BYTES,
+            Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
+                edit.text.len() > MAX_COMMAND_TEXT_BYTES
+            }
             Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Pdf(edit) => !edit.is_within_limits(),
             Command::Scene(_) => false,

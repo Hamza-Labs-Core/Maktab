@@ -8,7 +8,8 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, Op, Point, TextEdit, Viewport, Window,
+    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, Op, Point, TextEdit, Typed, Viewport,
+    Window,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId};
 use maktab_protocol::web::patch::{Affinity, PatchStatus, Role, TextPoint};
@@ -1197,15 +1198,79 @@ fn the_mixed_line_matches_its_golden_clusters_at_both_pixel_ratios() {
 }
 
 fn typed(id: u8, block: u32, at: u32, text: &str) -> Op {
+    typed_with(id, block, at, text, true, FormatPatch::default())
+}
+
+fn typed_with(id: u8, block: u32, at: u32, text: &str, join: bool, format: FormatPatch) -> Op {
     Op {
         id: [id; 16],
-        command: Command::Type(TextEdit {
-            block,
-            start: at,
-            end: at,
-            text: text.to_owned(),
+        command: Command::Type(Typed {
+            edit: TextEdit {
+                block,
+                start: at,
+                end: at,
+                text: text.to_owned(),
+            },
+            join,
+            format,
         }),
     }
+}
+
+#[test]
+fn text_typed_with_bold_switched_on_is_bold_and_one_undo_step() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let english = adapter.paragraph_text(1).unwrap();
+    let end = english.len() as u32;
+    let bold = FormatPatch {
+        bold: Some(true),
+        italic: None,
+        underline: None,
+    };
+    adapter
+        .apply(&typed_with(1, 1, end, "a", false, bold), &fonts)
+        .unwrap();
+    adapter
+        .apply(&typed_with(2, 1, end + 1, "b", true, bold), &fonts)
+        .unwrap();
+    assert_eq!(adapter.paragraph_text(1).unwrap(), format!("{english}ab"));
+    assert_eq!(
+        caret_at(&adapter, &fonts, 1, 0).runs,
+        [
+            MarkRun { end, marks: 0 },
+            MarkRun {
+                end: end + 2,
+                marks: marks::BOLD,
+            },
+        ]
+    );
+    // Switching bold off makes what follows plain again.
+    let plain = FormatPatch {
+        bold: Some(false),
+        ..bold
+    };
+    adapter
+        .apply(&typed_with(3, 1, end + 2, "c", false, plain), &fonts)
+        .unwrap();
+    assert_eq!(
+        caret_at(&adapter, &fonts, 1, 0).runs,
+        [
+            MarkRun { end, marks: 0 },
+            MarkRun {
+                end: end + 2,
+                marks: marks::BOLD,
+            },
+            MarkRun {
+                end: end + 3,
+                marks: 0,
+            },
+        ]
+    );
+    adapter.apply(&doc(4, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(adapter.paragraph_text(1).unwrap(), format!("{english}ab"));
+    // The bold run was typed as one step.
+    adapter.apply(&doc(5, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(adapter.paragraph_text(1).unwrap(), english);
 }
 
 #[test]
