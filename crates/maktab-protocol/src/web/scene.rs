@@ -966,6 +966,8 @@ pub struct DiagramSummary {
     pub can_undo: bool,
     pub can_redo: bool,
     pub dirty: bool,
+    /// Too large to edit here: opened for viewing only, with what could be shown.
+    pub too_large: bool,
     pub pages: Vec<DiagramPageSummary>,
 }
 
@@ -1058,6 +1060,7 @@ impl SceneReply {
                 w.bool(summary.can_undo);
                 w.bool(summary.can_redo);
                 w.bool(summary.dirty);
+                w.bool(summary.too_large);
                 w.u32(summary.pages.len() as u32);
                 for page in &summary.pages {
                     w.u32(page.index);
@@ -1155,6 +1158,7 @@ impl SceneReply {
                 let can_undo = r.bool()?;
                 let can_redo = r.bool()?;
                 let dirty = r.bool()?;
+                let too_large = r.bool()?;
                 let page_len = r.u32()? as usize;
                 if page_len > MAX_DIAGRAM_PAGES {
                     return Err(WebErrorCode::Limit);
@@ -1229,6 +1233,7 @@ impl SceneReply {
                     can_undo,
                     can_redo,
                     dirty,
+                    too_large,
                     pages,
                 })
             }
