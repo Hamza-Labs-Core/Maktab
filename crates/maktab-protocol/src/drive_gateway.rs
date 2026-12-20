@@ -53,6 +53,8 @@ pub const MAX_GRANT_CLOCK_SKEW_SECS: u64 = 5;
 /// (`PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS` = 905 s).
 pub const ORPHAN_SWEEP_MIN_GRACE_SECS: u64 =
     PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS;
+/// Short-lived HMAC ticket validity window (seconds) for Worker cron orphan GC deletions.
+pub const GC_TICKET_TTL_SECS: u64 = 300;
 /// Hard deadline for Worker -> Regional API `POST /internal/blob/authorize`.
 pub const AUTHORIZE_DEADLINE_MS: u64 = 2_000;
 /// Exact JOSE `typ` for signed blob grants.
@@ -71,6 +73,8 @@ pub const DECISION_ID_HEADER: &str = "x-maktab-decision-id";
 pub const INTERNAL_AUTHORIZE_PATH: &str = "/internal/blob/authorize";
 /// Fixed internal two-phase upload commit path on the regional API (called ONLY after R2 publish).
 pub const INTERNAL_COMMIT_PATH: &str = "/internal/blob/commit";
+/// Fixed internal stage-1 orphan GC sweep path on the regional API (called by Worker `scheduled()` cron).
+pub const INTERNAL_GC_SWEEP_PATH: &str = "/internal/blob/gc/sweep";
 /// Fixed internal stage-2 orphan GC confirmation path on the regional API (called ONLY after R2 delete).
 pub const INTERNAL_GC_CONFIRM_PATH: &str = "/internal/blob/gc/confirm";
 /// Fixed authenticated channel header between the regional Worker and regional API.
@@ -79,9 +83,6 @@ pub const CHANNEL_AUTH_HEADER: &str = "x-maktab-channel-auth";
 pub const BLOB_DATA_PATH: &str = "/v1/blob";
 /// Canonical staged-upload finalization endpoint on `blobs.{eu,us}.maktab.hamzalabs.dev`.
 pub const BLOB_FINALIZE_PATH: &str = "/v1/blob/finalize";
-/// Channel-authenticated internal Worker endpoint that deletes a marked orphan from R2 and calls
-/// [`INTERNAL_GC_CONFIRM_PATH`] only after R2 deletion succeeds.
-pub const BLOB_GC_DELETE_PATH: &str = "/internal/gc/delete";
 
 /// Regions permitted to use the Cloudflare R2 blob gateway (`eu` and `us` ONLY).
 ///
@@ -696,7 +697,74 @@ impl fmt::Debug for CommitBlobResponse {
     }
 }
 
-/// Stage-2 orphan GC confirmation request sent by the Worker to
+/// Build the canonical HMAC-SHA256 preimage for a server-minted orphan GC deletion ticket.
+/// Identical to TypeScript `gcTicketMacPreimage`.
+pub fn gc_ticket_mac_preimage(
+    region: BlobRegion,
+    tenant_id: crate::TenantId,
+    workspace_id: crate::WorkspaceId,
+    storage_key: &str,
+    pending_delete_at: UnixTime,
+    expires_at: UnixTime,
+) -> String {
+    format!(
+        "maktab.drive.gc_ticket.v1\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        region.as_str(),
+        tenant_id.0,
+        workspace_id.0,
+        storage_key,
+        pending_delete_at.secs(),
+        expires_at.secs()
+    )
+}
+
+/// Stage-1 orphan GC sweep request sent by the Worker's `scheduled()` cron handler to
+/// `POST /internal/blob/gc/sweep`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GcSweepRequest {
+    pub decision_id: String,
+    pub region: BlobRegion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<crate::TenantId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<crate::WorkspaceId>,
+    pub limit: u32,
+}
+
+/// Server-HMAC'd deletion ticket authorizing the regional Worker `scheduled()` cron to delete
+/// ONE `pending_delete_at`-marked orphan object from R2 and confirm its exact `pending_delete_at`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GcDeleteTicket {
+    pub region: BlobRegion,
+    pub tenant_id: crate::TenantId,
+    pub workspace_id: crate::WorkspaceId,
+    pub storage_key: String,
+    pub pending_delete_at: UnixTime,
+    pub expires_at: UnixTime,
+    pub mac: String,
+}
+
+impl fmt::Debug for GcDeleteTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GcDeleteTicket")
+            .field("region", &self.region)
+            .field("pending_delete_at", &self.pending_delete_at)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stage-1 orphan GC sweep response returned by `POST /internal/blob/gc/sweep`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GcSweepResponse {
+    pub decision_id: String,
+    pub tickets: Vec<GcDeleteTicket>,
+}
+
+/// Stage-2 orphan GC confirmation request sent by the Worker `scheduled()` cron to
 /// `POST /internal/blob/gc/confirm` ONLY after R2 `DELETE` succeeds.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -706,6 +774,9 @@ pub struct ConfirmDeleteBlobRequest {
     pub tenant_id: crate::TenantId,
     pub workspace_id: crate::WorkspaceId,
     pub storage_key: String,
+    pub pending_delete_at: UnixTime,
+    pub ticket_expires_at: UnixTime,
+    pub ticket_mac: String,
 }
 
 impl fmt::Debug for ConfirmDeleteBlobRequest {
@@ -713,6 +784,7 @@ impl fmt::Debug for ConfirmDeleteBlobRequest {
         f.debug_struct("ConfirmDeleteBlobRequest")
             .field("decision_id", &self.decision_id)
             .field("region", &self.region)
+            .field("pending_delete_at", &self.pending_delete_at)
             .finish_non_exhaustive()
     }
 }
@@ -724,6 +796,24 @@ pub struct ConfirmDeleteBlobResponse {
     pub decision_id: String,
     pub confirmed: bool,
     pub reason: BlobDenyReason,
+}
+
+impl ConfirmDeleteBlobResponse {
+    /// Canonical HTTP status for `POST /internal/blob/gc/confirm`:
+    /// - `200 OK`: confirmed deleted
+    /// - `409 Conflict`: refused confirm (row not marked, `pending_delete_at` mismatch, or re-referenced)
+    /// - `403 Forbidden`: channel auth, region, or ticket MAC/expiry failure
+    /// - `503 Service Unavailable`: transient DB/transport outage (retryable)
+    pub const fn http_status(&self) -> u16 {
+        if self.confirmed {
+            return 200;
+        }
+        match self.reason {
+            BlobDenyReason::VersionMismatch => 409,
+            BlobDenyReason::AuthorityUnavailable | BlobDenyReason::StorageUnavailable => 503,
+            _ => 403,
+        }
+    }
 }
 
 impl fmt::Debug for ConfirmDeleteBlobResponse {

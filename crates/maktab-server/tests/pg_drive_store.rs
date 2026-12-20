@@ -28,8 +28,9 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::BlobPurpose;
 use maktab_protocol::drive_gateway::{
     pending_finalize_ttl_secs, AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims,
-    BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, RolloutMode, StagedPartRef,
-    CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH,
+    BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, ConfirmDeleteBlobRequest,
+    GcSweepRequest, RolloutMode, StagedPartRef, CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH,
+    INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH, INTERNAL_GC_SWEEP_PATH,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, RequestId, TenantId, WorkspaceId,
@@ -678,19 +679,38 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         .unwrap();
     assert_eq!(expired.len(), 2);
 
-    // Stage 1: sweep marks ONLY `orphan_pub_key` with `pending_delete_at` (row STILL exists until
-    // Worker confirms R2 DELETE!), while preserving live committed `published_key`.
-    let swept = authorizer
-        .sweep_orphaned_published_objects(&scope_a, 0, 100)
+    // Stage 1: regional cron `POST /internal/blob/gc/sweep` discovers candidate scopes via
+    // `drive_list_gc_candidate_scopes`, runs `drive_sweep_orphaned_published_objects` (SECURITY
+    // DEFINER owned by `maktab_drive_gc` under FORCE RLS), marks ONLY `orphan_pub_key` with
+    // `pending_delete_at`, and mints an HMAC-signed deletion ticket.
+    let sweep_resp = authorizer
+        .handle_gc_sweep(
+            &head(INTERNAL_GC_SWEEP_PATH),
+            &GcSweepRequest {
+                decision_id: Uuid::from_u128(1910).to_string(),
+                region: BlobRegion::Eu,
+                tenant_id: None,
+                workspace_id: None,
+                limit: 64,
+            },
+        )
         .unwrap();
-    assert_eq!(swept, vec![orphan_pub_key.clone()]);
+    assert_eq!(sweep_resp.tickets.len(), 1);
+    let orphan_ticket = sweep_resp.tickets[0].clone();
+    assert_eq!(orphan_ticket.storage_key, orphan_pub_key);
+    assert_eq!(orphan_ticket.tenant_id, tenant_a);
+    assert_eq!(orphan_ticket.workspace_id, ws_a);
     assert!(authorizer
         .sweep_orphaned_published_objects(&scope_a, 0, 100)
         .unwrap()
         .is_empty());
 
-    // Confirm row still exists in `drive_published_objects` with `pending_delete_at IS NOT NULL`,
-    // and verify column-scoped `GRANT UPDATE (pending_delete_at)` denies UPDATE on `created_at`.
+    // Verify role-bound `maktab_drive_gc` protections on `drive_published_objects`:
+    // 1. Row still exists with `pending_delete_at IS NOT NULL`.
+    // 2. `maktab_drive_app` cannot INSERT a row with non-NULL `pending_delete_at` (BEFORE INSERT trigger).
+    // 3. `maktab_drive_app` cannot UPDATE `pending_delete_at` (ACL revoked + trigger requires `maktab_drive_gc`).
+    // 4. `maktab_drive_app` cannot UPDATE `created_at` (trigger forbids immutable edits) or DELETE directly.
+    // 5. `maktab_drive_app` cannot call `drive_admin_clear_pending_delete`.
     {
         let mut chk = Client::connect(&runtime_dsn, NoTls).unwrap();
         let mut tx = chk.transaction().unwrap();
@@ -713,7 +733,6 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             .unwrap()
             .get(0);
         assert!(marked);
-        // Column-scoped `GRANT UPDATE (pending_delete_at)` denies UPDATE on `created_at`.
         assert!(tx
             .execute(
                 "UPDATE drive_published_objects SET created_at = now() WHERE storage_key = $1",
@@ -721,9 +740,31 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             )
             .is_err());
     }
-    // Direct UPDATE on `pending_delete_at` as `maktab_drive_app` without `maktab.gc_stamp = 'on'`
-    // MUST be rejected by `drive_published_objects_protect_immutable_trg`, AND
-    // `drive_admin_clear_pending_delete` MUST be denied to `maktab_drive_app`.
+    {
+        let mut chk = Client::connect(&runtime_dsn, NoTls).unwrap();
+        let mut tx = chk.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        let t_s = tenant_a.0.to_string();
+        let w_s = ws_a.0.to_string();
+        tx.query_one(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                    pg_catalog.set_config('maktab.region', 'eu', true)",
+            &[&t_s, &w_s],
+        )
+        .unwrap();
+        let premarked_mac = ws_keys.compute_storage_mac(b"premarked-insert-forbidden");
+        let premarked_key = ws_keys.storage_object_key(&premarked_mac);
+        assert!(tx
+            .execute(
+                "INSERT INTO drive_published_objects \
+                 (tenant_id, workspace_id, storage_mac, storage_key, created_at, pending_delete_at) \
+                 VALUES ($1, $2, $3, $4, now(), now())",
+                &[&tenant_a.0, &ws_a.0, &premarked_mac.as_bytes().as_slice(), &premarked_key],
+            )
+            .is_err());
+    }
     {
         let mut chk = Client::connect(&runtime_dsn, NoTls).unwrap();
         let mut tx = chk.transaction().unwrap();
@@ -750,14 +791,49 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         let mut tx = chk.transaction().unwrap();
         tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
         tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        let t_s = tenant_a.0.to_string();
+        let w_s = ws_a.0.to_string();
+        tx.query_one(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                    pg_catalog.set_config('maktab.region', 'eu', true)",
+            &[&t_s, &w_s],
+        )
+        .unwrap();
         assert!(tx
-            .query_one(
-                "SELECT drive_admin_clear_pending_delete($1)",
+            .execute(
+                "DELETE FROM drive_published_objects WHERE storage_key = $1",
                 &[&orphan_pub_key],
             )
             .is_err());
     }
-    // Under `maktab_drive_admin`: clearing an UNREFERENCED marked orphan MUST return false.
+    {
+        let mut chk = Client::connect(&runtime_dsn, NoTls).unwrap();
+        let mut tx = chk.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        assert!(tx
+            .query_one(
+                "SELECT drive_admin_clear_pending_delete($1, true)",
+                &[&orphan_pub_key],
+            )
+            .is_err());
+    }
+    // Under `maktab_drive_admin`:
+    // - Calling without `p_r2_head_verified = true` MUST fail (operator must HEAD R2 first).
+    // - Calling with `p_r2_head_verified = true` on an UNREFERENCED marked orphan MUST return false.
+    {
+        let mut adm = Client::connect(&admin_runtime_dsn, NoTls).unwrap();
+        let mut tx = adm.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_ADMIN_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        assert!(tx
+            .query_one(
+                "SELECT drive_admin_clear_pending_delete($1, false)",
+                &[&orphan_pub_key],
+            )
+            .is_err());
+    }
     {
         let mut adm = Client::connect(&admin_runtime_dsn, NoTls).unwrap();
         let mut tx = adm.transaction().unwrap();
@@ -774,7 +850,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         .unwrap();
         let cleared: bool = tx
             .query_one(
-                "SELECT drive_admin_clear_pending_delete($1)",
+                "SELECT drive_admin_clear_pending_delete($1, true)",
                 &[&orphan_pub_key],
             )
             .unwrap()
@@ -783,17 +859,49 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         tx.commit().unwrap();
     }
 
-    // Stage 2: confirm deletes ONLY the marked orphan row after R2 DELETE succeeds;
-    // unmarked live `published_key` returns false and remains intact.
+    // Stage 2: confirm requires exact `pending_delete_at` equality; wrong timestamp or unmarked
+    // live key returns false (HTTP 409 Conflict via `handle_confirm_delete`), valid ticket
+    // deletes the row (HTTP 200), and replay confirm returns HTTP 409 Conflict!
     assert!(!authorizer
-        .confirm_published_object_deleted(&scope_a, &published_key)
-        .unwrap());
-    assert!(authorizer
-        .confirm_published_object_deleted(&scope_a, &orphan_pub_key)
+        .confirm_published_object_deleted(
+            &scope_a,
+            &orphan_pub_key,
+            orphan_ticket.pending_delete_at.plus(1)
+        )
         .unwrap());
     assert!(!authorizer
-        .confirm_published_object_deleted(&scope_a, &orphan_pub_key)
+        .confirm_published_object_deleted(&scope_a, &published_key, orphan_ticket.pending_delete_at)
         .unwrap());
+    let ok_confirm = authorizer.handle_confirm_delete(
+        &head(INTERNAL_GC_CONFIRM_PATH),
+        &ConfirmDeleteBlobRequest {
+            decision_id: Uuid::from_u128(1911).to_string(),
+            region: BlobRegion::Eu,
+            tenant_id: orphan_ticket.tenant_id,
+            workspace_id: orphan_ticket.workspace_id,
+            storage_key: orphan_ticket.storage_key.clone(),
+            pending_delete_at: orphan_ticket.pending_delete_at,
+            ticket_expires_at: orphan_ticket.expires_at,
+            ticket_mac: orphan_ticket.mac.clone(),
+        },
+    );
+    assert!(ok_confirm.confirmed);
+    assert_eq!(ok_confirm.http_status(), 200);
+    let conflict_confirm = authorizer.handle_confirm_delete(
+        &head(INTERNAL_GC_CONFIRM_PATH),
+        &ConfirmDeleteBlobRequest {
+            decision_id: Uuid::from_u128(1912).to_string(),
+            region: BlobRegion::Eu,
+            tenant_id: orphan_ticket.tenant_id,
+            workspace_id: orphan_ticket.workspace_id,
+            storage_key: orphan_ticket.storage_key,
+            pending_delete_at: orphan_ticket.pending_delete_at,
+            ticket_expires_at: orphan_ticket.expires_at,
+            ticket_mac: orphan_ticket.mac,
+        },
+    );
+    assert!(!conflict_confirm.confirmed);
+    assert_eq!(conflict_confirm.http_status(), 409);
 
     // 2b. Two-session PostgreSQL concurrency tests for sweep vs concurrent finalize of same content.
     let bind_scope = |tx: &mut postgres::Transaction<'_>| {
@@ -862,9 +970,9 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                      END IF; \
                      RETURN true; \
                  END; $$; \
-                 GRANT EXECUTE ON FUNCTION public._test_sweep_barrier(bytea) TO maktab_drive_app; \
+                 GRANT EXECUTE ON FUNCTION public._test_sweep_barrier(bytea) TO maktab_drive_gc; \
                  CREATE POLICY _test_sweep_barrier_pol ON public.drive_published_objects \
-                     AS RESTRICTIVE FOR SELECT TO maktab_drive_app \
+                     AS RESTRICTIVE FOR SELECT TO maktab_drive_gc \
                      USING (public._test_sweep_barrier(storage_mac));",
             )
             .unwrap();
@@ -1017,7 +1125,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     let race_mac_b_bytes = race_mac_b.as_bytes().to_vec();
     {
         let mut s1 = Client::connect(&runtime_dsn, NoTls).unwrap();
-        {
+        let race_b_stamp = {
             let mut tx = s1.transaction().unwrap();
             bind_scope(&mut tx);
             tx.execute(
@@ -1032,18 +1140,23 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                 ],
             )
             .unwrap();
-            let marked: Vec<String> = tx
+            let marked: Vec<(String, i64)> = tx
                 .query(
-                    "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
+                    "SELECT storage_key, pending_delete_at_secs FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
                     &[],
                 )
                 .unwrap()
                 .into_iter()
-                .map(|r| r.get(0))
+                .map(|r| (r.get(0), r.get(1)))
                 .collect();
-            assert!(marked.contains(&race_key_b));
+            let race_b_stamp = marked
+                .iter()
+                .find(|(k, _)| k == &race_key_b)
+                .map(|(_, ts)| *ts)
+                .expect("race_key_b must be marked");
             tx.commit().unwrap();
-        }
+            race_b_stamp
+        };
 
         // Orchestrate the exact P2 race window:
         // 1. Session 2 runs `INSERT ... ON CONFLICT DO NOTHING` (takes no lock on existing row).
@@ -1110,10 +1223,11 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         let pid_b = inserted_rx.recv().unwrap();
         let mut tx1 = s1.transaction().unwrap();
         bind_scope(&mut tx1);
+        let stamp_f64 = race_b_stamp as f64;
         let deleted: bool = tx1
             .query_one(
-                "SELECT drive_confirm_published_object_deleted($1)",
-                &[&race_key_b],
+                "SELECT drive_confirm_published_object_deleted($1, to_timestamp($2::double precision))",
+                &[&race_key_b, &stamp_f64],
             )
             .unwrap()
             .get(0);
@@ -1284,7 +1398,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                 .unwrap();
             let cleared: bool = tx_adm
                 .query_one(
-                    "SELECT drive_admin_clear_pending_delete($1)",
+                    "SELECT drive_admin_clear_pending_delete($1, true)",
                     &[&race_key_c],
                 )
                 .unwrap()

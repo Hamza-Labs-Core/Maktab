@@ -6,6 +6,7 @@
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobGrantClaims, BlobProofClaims,
     CommitBlobRequest, CommitBlobResponse, ConfirmDeleteBlobRequest, ConfirmDeleteBlobResponse,
+    GcSweepRequest, GcSweepResponse,
 };
 use serde_json::Value;
 
@@ -45,6 +46,21 @@ fn rust_protocol_types_match_shared_worker_golden_contract_with_deny_unknown_fie
 
     for resp in fixture["commit_responses"].as_array().unwrap() {
         let parsed: CommitBlobResponse = serde_json::from_value(resp.clone()).unwrap();
+        let roundtrip = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(roundtrip, *resp);
+    }
+
+    for req in fixture["gc_sweep_requests"].as_array().unwrap() {
+        let parsed: GcSweepRequest = serde_json::from_value(req.clone()).unwrap();
+        let roundtrip = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(roundtrip, *req);
+        let mut with_extra = req.clone();
+        with_extra["extra"] = Value::from(1);
+        assert!(serde_json::from_value::<GcSweepRequest>(with_extra).is_err());
+    }
+
+    for resp in fixture["gc_sweep_responses"].as_array().unwrap() {
+        let parsed: GcSweepResponse = serde_json::from_value(resp.clone()).unwrap();
         let roundtrip = serde_json::to_value(&parsed).unwrap();
         assert_eq!(roundtrip, *resp);
     }

@@ -39,6 +39,7 @@ export const MAX_GRANT_CLOCK_SKEW_SECS = 5;
  */
 export const ORPHAN_SWEEP_MIN_GRACE_SECS =
   PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS;
+export const GC_TICKET_TTL_SECS = 300;
 export const MAX_COMPACT_JWS_BYTES = 16 * 1024;
 export const MAX_KID_BYTES = 256;
 export const BLOB_GRANT_TYP = "maktab-blob-grant+jwt";
@@ -313,6 +314,78 @@ export async function computePartsManifestSha256(parts: readonly StagedPartRef[]
     preimage += `${part.part_index}:${part.range.start}:${part.range.end_inclusive}:${part.sha256}\n`;
   }
   return sha256Hex(textEncoder.encode(preimage));
+}
+
+/**
+ * Canonical HMAC-SHA256 preimage for a server-minted orphan GC deletion ticket.
+ * Identical to Rust `maktab_protocol::drive_gateway::gc_ticket_mac_preimage`.
+ */
+export function gcTicketMacPreimage(
+  region: BlobRegion,
+  tenantId: string,
+  workspaceId: string,
+  storageKey: string,
+  pendingDeleteAt: number,
+  expiresAt: number,
+): string {
+  return `maktab.drive.gc_ticket.v1\n${region}\n${tenantId}\n${workspaceId}\n${storageKey}\n${pendingDeleteAt}\n${expiresAt}\n`;
+}
+
+export async function computeGcTicketMac(
+  secret: string,
+  region: BlobRegion,
+  tenantId: string,
+  workspaceId: string,
+  storageKey: string,
+  pendingDeleteAt: number,
+  expiresAt: number,
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const preimage = gcTicketMacPreimage(
+    region,
+    tenantId,
+    workspaceId,
+    storageKey,
+    pendingDeleteAt,
+    expiresAt,
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, textEncoder.encode(preimage)));
+  let hex = "";
+  for (let i = 0; i < sig.length; i++) {
+    hex += sig[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+export async function verifyGcTicketMac(
+  secret: string,
+  region: BlobRegion,
+  tenantId: string,
+  workspaceId: string,
+  storageKey: string,
+  pendingDeleteAt: number,
+  expiresAt: number,
+  providedMac: string,
+): Promise<boolean> {
+  if (!isValidSha256Hex(providedMac)) {
+    return false;
+  }
+  const expected = await computeGcTicketMac(
+    secret,
+    region,
+    tenantId,
+    workspaceId,
+    storageKey,
+    pendingDeleteAt,
+    expiresAt,
+  );
+  return constantTimeEqual(expected, providedMac);
 }
 
 /**

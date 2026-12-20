@@ -22,8 +22,8 @@
 use super::{
     compute_audit_hash, workspace_handle_for, AccessGrantRow, BlobDocumentRow, DriveStore,
     HashChainedAuditEntry, IssuedGrantBinding, LockedAuthorizeDecision, LockedAuthorizeParams,
-    LockedCommitDecision, LockedCommitParams, RevocationLedgerEntry, RevocationLedgerSink,
-    RlsScope, StagedPartRecord, GENESIS_AUDIT_HASH,
+    LockedCommitDecision, LockedCommitParams, MarkedPublishedObject, RevocationLedgerEntry,
+    RevocationLedgerSink, RlsScope, StagedPartRecord, GENESIS_AUDIT_HASH,
 };
 use crate::db::{
     RolePosture, RolePostureError, DRIVE_APP_SERVICE_ROLE, PIN_DRIVE_SEARCH_PATH_SQL,
@@ -1512,7 +1512,7 @@ impl DriveStore for PgDriveStore {
         older_than: UnixTime,
         _now: UnixTime,
         limit: usize,
-    ) -> Result<Vec<String>, BlobDenyReason> {
+    ) -> Result<Vec<MarkedPublishedObject>, BlobDenyReason> {
         if scope.region != self.region.home_region() {
             return Err(BlobDenyReason::ResidencyViolation);
         }
@@ -1522,20 +1522,57 @@ impl DriveStore for PgDriveStore {
         let limit_i32 = limit.clamp(1, 1000) as i32;
         let rows = tx
             .query(
-                "SELECT storage_key \
+                "SELECT storage_key, pending_delete_at_secs \
                  FROM drive_sweep_orphaned_published_objects(to_timestamp($1::double precision), $2)",
                 &[&cutoff_f64, &limit_i32],
             )
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
         tx.commit()
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
-        Ok(rows.into_iter().map(|r| r.get(0)).collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| MarkedPublishedObject {
+                scope: *scope,
+                storage_key: r.get(0),
+                pending_delete_at: UnixTime(r.get::<_, i64>(1) as u64),
+            })
+            .collect())
+    }
+
+    fn list_gc_candidate_scopes(
+        &self,
+        older_than: UnixTime,
+        _now: UnixTime,
+        limit: usize,
+    ) -> Result<Vec<RlsScope>, BlobDenyReason> {
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, None)?;
+        let cutoff_f64 = older_than.secs() as f64;
+        let limit_i32 = limit.clamp(1, 100) as i32;
+        let rows = tx
+            .query(
+                "SELECT tenant_id, workspace_id \
+                 FROM drive_list_gc_candidate_scopes(to_timestamp($1::double precision), $2)",
+                &[&cutoff_f64, &limit_i32],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RlsScope {
+                tenant_id: TenantId(r.get(0)),
+                workspace_id: WorkspaceId(r.get(1)),
+                region: self.region.home_region(),
+            })
+            .collect())
     }
 
     fn confirm_published_object_deleted(
         &self,
         scope: &RlsScope,
         storage_key: &str,
+        expected_pending_delete_at: UnixTime,
         _now: UnixTime,
     ) -> Result<bool, BlobDenyReason> {
         if scope.region != self.region.home_region() {
@@ -1543,10 +1580,11 @@ impl DriveStore for PgDriveStore {
         }
         let mut client = self.client();
         let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let expected_f64 = expected_pending_delete_at.secs() as f64;
         let deleted: bool = tx
             .query_one(
-                "SELECT drive_confirm_published_object_deleted($1)",
-                &[&storage_key],
+                "SELECT drive_confirm_published_object_deleted($1, to_timestamp($2::double precision))",
+                &[&storage_key, &expected_f64],
             )
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
             .get(0);

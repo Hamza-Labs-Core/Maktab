@@ -27,6 +27,9 @@ enabled = false
 [limits]
 cpu_ms = 60000
 
+[triggers]
+crons = ["*/15 * * * *"]
+
 [vars]
 REGION = "us"
 BLOB_HOST = "blobs.us.maktab.hamzalabs.dev"

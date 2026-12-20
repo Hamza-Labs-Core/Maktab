@@ -14,8 +14,8 @@ use crate::{CryptoError, SecureRandom};
 use core::fmt;
 use maktab_protocol::drive::StorageMac;
 use maktab_protocol::drive_gateway::{
-    parts_manifest_preimage, BlobGrantClaims, BlobProofClaims, BlobRegion, StagedPartRef,
-    BLOB_GRANT_TYP, BLOB_PROOF_TYP,
+    gc_ticket_mac_preimage, parts_manifest_preimage, BlobGrantClaims, BlobProofClaims, BlobRegion,
+    StagedPartRef, BLOB_GRANT_TYP, BLOB_PROOF_TYP,
 };
 use maktab_protocol::WorkspaceId;
 use p256::ecdsa::signature::Signer;
@@ -378,6 +378,65 @@ pub fn verify_blob_proof(token: &str, expected_jkt: &str) -> Result<BlobProofCla
     }
     public.verify_signing_input(signing_input.as_bytes(), &signature_bytes)?;
     serde_json::from_slice(&payload_bytes).map_err(|_| JoseError::Malformed)
+}
+
+/// Compute lowercase hex HMAC-SHA256 for a server-minted orphan GC deletion ticket.
+/// Identical to TypeScript `computeGcTicketMac`.
+pub fn sign_gc_ticket_mac(
+    secret: &[u8],
+    region: BlobRegion,
+    tenant_id: maktab_protocol::TenantId,
+    workspace_id: WorkspaceId,
+    storage_key: &str,
+    pending_delete_at: maktab_protocol::auth::UnixTime,
+    expires_at: maktab_protocol::auth::UnixTime,
+) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let mut mac = <Hmac<Sha256>>::new_from_slice(secret).expect("HMAC accepts any key length");
+    let preimage = gc_ticket_mac_preimage(
+        region,
+        tenant_id,
+        workspace_id,
+        storage_key,
+        pending_delete_at,
+        expires_at,
+    );
+    mac.update(preimage.as_bytes());
+    let tag = mac.finalize().into_bytes();
+    let mut out = String::with_capacity(64);
+    for byte in tag {
+        use core::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Constant-time verification of a server-minted orphan GC deletion ticket MAC.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_gc_ticket_mac(
+    secret: &[u8],
+    region: BlobRegion,
+    tenant_id: maktab_protocol::TenantId,
+    workspace_id: WorkspaceId,
+    storage_key: &str,
+    pending_delete_at: maktab_protocol::auth::UnixTime,
+    expires_at: maktab_protocol::auth::UnixTime,
+    provided_mac: &str,
+) -> bool {
+    if provided_mac.len() != 64 {
+        return false;
+    }
+    let expected = sign_gc_ticket_mac(
+        secret,
+        region,
+        tenant_id,
+        workspace_id,
+        storage_key,
+        pending_delete_at,
+        expires_at,
+    );
+    constant_time_eq(expected.as_bytes(), provided_mac.as_bytes())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

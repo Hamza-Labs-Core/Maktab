@@ -16,6 +16,8 @@ import {
   type CommitBlobResponse,
   type ConfirmDeleteBlobRequest,
   type ConfirmDeleteBlobResponse,
+  type GcSweepRequest,
+  type GcSweepResponse,
 } from "../src/blob.ts";
 import {
   isBlobRegion,
@@ -88,6 +90,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
     assert.match(euToml, /^bucket_name = "maktab-eu-private"$/m);
     assert.match(euToml, /^jurisdiction = "eu"$/m);
     assert.match(euToml, /\[limits\]\r?\ncpu_ms = 60000/m);
+    assert.match(euToml, /\[triggers\]\r?\ncrons = \["\*\/15 \* \* \* \*"\]/m);
     assert.doesNotMatch(euToml, /maktab-us-private|blobs\.us\.|us\.maktab\.hamzalabs\.dev/);
 
     // US binds ONLY US R2 bucket with US jurisdiction and US auth origin (independent from EU).
@@ -100,6 +103,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
     assert.match(usToml, /^bucket_name = "maktab-us-private"$/m);
     assert.match(usToml, /^jurisdiction = "us"$/m);
     assert.match(usToml, /\[limits\]\r?\ncpu_ms = 60000/m);
+    assert.match(usToml, /\[triggers\]\r?\ncrons = \["\*\/15 \* \* \* \*"\]/m);
     assert.doesNotMatch(usToml, /maktab-eu-private|blobs\.eu\.|eu\.maktab\.hamzalabs\.dev/);
   });
 
@@ -111,6 +115,8 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
       authorize_responses: AuthorizeBlobResponse[];
       commit_requests: CommitBlobRequest[];
       commit_responses: CommitBlobResponse[];
+      gc_sweep_requests: GcSweepRequest[];
+      gc_sweep_responses: GcSweepResponse[];
       confirm_delete_requests: ConfirmDeleteBlobRequest[];
       confirm_delete_responses: ConfirmDeleteBlobResponse[];
       grant_claims: BlobGrantClaims;
@@ -181,12 +187,44 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
       }
     }
 
+    const allowedGcSweepReqKeys = new Set([
+      "decision_id",
+      "region",
+      "tenant_id",
+      "workspace_id",
+      "limit",
+    ]);
+    for (const req of golden.gc_sweep_requests) {
+      assert.ok(isBlobRegion(req.region));
+      for (const k of Object.keys(req)) {
+        assert.ok(allowedGcSweepReqKeys.has(k), `unexpected GcSweepRequest key: ${k}`);
+      }
+    }
+    const allowedTicketKeys = new Set([
+      "region",
+      "tenant_id",
+      "workspace_id",
+      "storage_key",
+      "pending_delete_at",
+      "expires_at",
+      "mac",
+    ]);
+    for (const resp of golden.gc_sweep_responses) {
+      assert.deepEqual(Object.keys(resp).sort(), ["decision_id", "tickets"]);
+      for (const ticket of resp.tickets) {
+        assert.deepEqual(Object.keys(ticket).sort(), [...allowedTicketKeys].sort());
+      }
+    }
+
     const allowedConfirmDeleteReqKeys = new Set([
       "decision_id",
       "region",
       "tenant_id",
       "workspace_id",
       "storage_key",
+      "pending_delete_at",
+      "ticket_expires_at",
+      "ticket_mac",
     ]);
     for (const req of golden.confirm_delete_requests) {
       assert.ok(isBlobRegion(req.region));

@@ -103,13 +103,39 @@
       "reason": "revoked"
     }
   ],
+  "gc_sweep_requests": [
+    {
+      "decision_id": "66666666-6666-4666-8666-666666666660",
+      "region": "eu",
+      "limit": 64
+    }
+  ],
+  "gc_sweep_responses": [
+    {
+      "decision_id": "66666666-6666-4666-8666-666666666660",
+      "tickets": [
+        {
+          "region": "eu",
+          "tenant_id": "00000000-0000-0000-0000-000000001001",
+          "workspace_id": "00000000-0000-0000-0000-000000002001",
+          "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+          "pending_delete_at": 1900001000,
+          "expires_at": 1900001300,
+          "mac": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+      ]
+    }
+  ],
   "confirm_delete_requests": [
     {
       "decision_id": "66666666-6666-4666-8666-666666666666",
       "region": "eu",
       "tenant_id": "00000000-0000-0000-0000-000000001001",
       "workspace_id": "00000000-0000-0000-0000-000000002001",
-      "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "pending_delete_at": 1900001000,
+      "ticket_expires_at": 1900001300,
+      "ticket_mac": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     }
   ],
   "confirm_delete_responses": [
@@ -121,7 +147,7 @@
     {
       "decision_id": "66666666-6666-4666-8666-666666666667",
       "confirmed": false,
-      "reason": "access_denied"
+      "reason": "version_mismatch"
     }
   ],
   "grant_claims": {

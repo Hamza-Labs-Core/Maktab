@@ -8,18 +8,23 @@
 //!   hash-chained audit evidence, marks staged parts committed, and flips the live pointer.
 
 use super::{
-    DriveStore, GrantKeyRing, LockedAuthorizeParams, LockedCommitParams, RevocationLedgerEntry,
-    RlsScope,
+    DriveStore, GrantKeyRing, LockedAuthorizeParams, LockedCommitParams, MarkedPublishedObject,
+    RevocationLedgerEntry, RlsScope,
 };
 use crate::clock::Clock;
 use crate::http::{Method, RequestHead};
-use maktab_crypto::blob_grant::{grant_token_hash, verify_blob_grant, verify_blob_proof};
+use maktab_crypto::blob_grant::{
+    grant_token_hash, sign_gc_ticket_mac, verify_blob_grant, verify_blob_proof,
+    verify_gc_ticket_mac,
+};
 use maktab_crypto::{constant_time_eq, SecretBytes};
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobDenyReason, BlobMethod, BlobRegion,
     CommitBlobRequest, CommitBlobResponse, ConfirmDeleteBlobRequest, ConfirmDeleteBlobResponse,
-    CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH,
-    MAX_BLOB_CHUNK_BYTES, MAX_GRANT_CLOCK_SKEW_SECS,
+    GcDeleteTicket, GcSweepRequest, GcSweepResponse, CHANNEL_AUTH_HEADER, GC_TICKET_TTL_SECS,
+    INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH,
+    INTERNAL_GC_SWEEP_PATH, MAX_BLOB_CHUNK_BYTES, MAX_GRANT_CLOCK_SKEW_SECS,
+    ORPHAN_SWEEP_MIN_GRACE_SECS,
 };
 use maktab_protocol::{ActorId, DocumentId, HomeRegion, MaktabErrorCode};
 use std::sync::{Arc, RwLock};
@@ -380,17 +385,16 @@ impl BlobAuthorizer {
     /// Stage-1 background GC sweep hook: marks published R2 object keys in `scope` older than
     /// `max(grace_secs, ORPHAN_SWEEP_MIN_GRACE_SECS)` (`>= 905 s`) with `pending_delete_at`
     /// when referenced by neither a live authorization nor an unexpired pending finalize,
-    /// returning the keys for the Worker to delete from R2. Rows are only deleted once
+    /// returning the keys and exact `pending_delete_at` timestamps. Rows are only deleted once
     /// [`Self::confirm_published_object_deleted`] is called after R2 confirms deletion.
     pub fn sweep_orphaned_published_objects(
         &self,
         scope: &RlsScope,
         grace_secs: u64,
         limit: usize,
-    ) -> Result<Vec<String>, BlobDenyReason> {
+    ) -> Result<Vec<MarkedPublishedObject>, BlobDenyReason> {
         let now = self.clock.now();
-        let effective_grace =
-            grace_secs.max(maktab_protocol::drive_gateway::ORPHAN_SWEEP_MIN_GRACE_SECS);
+        let effective_grace = grace_secs.max(ORPHAN_SWEEP_MIN_GRACE_SECS);
         let older_than =
             maktab_protocol::auth::UnixTime(now.secs().saturating_sub(effective_grace));
         self.store
@@ -398,18 +402,91 @@ impl BlobAuthorizer {
     }
 
     /// Stage-2 background GC confirmation hook: deletes a `pending_delete_at`-marked
-    /// `drive_published_objects` row ONLY after the Worker confirms R2 `DELETE` succeeded.
+    /// `drive_published_objects` row ONLY after the Worker confirms R2 `DELETE` succeeded and
+    /// `pending_delete_at` equals `expected_pending_delete_at`.
     pub fn confirm_published_object_deleted(
         &self,
         scope: &RlsScope,
         storage_key: &str,
+        expected_pending_delete_at: maktab_protocol::auth::UnixTime,
     ) -> Result<bool, BlobDenyReason> {
-        self.store
-            .confirm_published_object_deleted(scope, storage_key, self.clock.now())
+        self.store.confirm_published_object_deleted(
+            scope,
+            storage_key,
+            expected_pending_delete_at,
+            self.clock.now(),
+        )
+    }
+
+    /// Channel-authenticated handler for `POST /internal/blob/gc/sweep` invoked by the regional
+    /// Worker's `scheduled()` cron. Marks eligible orphans under forced RLS and returns
+    /// server-HMAC'd [`GcDeleteTicket`] values bound to `(tenant, workspace, storage_key,
+    /// pending_delete_at, expires_at)`.
+    pub fn handle_gc_sweep(
+        &self,
+        head: &RequestHead,
+        request: &GcSweepRequest,
+    ) -> Result<GcSweepResponse, BlobDenyReason> {
+        self.verify_channel(head, INTERNAL_GC_SWEEP_PATH)?;
+        if request.region != self.region {
+            return Err(BlobDenyReason::WrongRegion);
+        }
+        let now = self.clock.now();
+        let older_than =
+            maktab_protocol::auth::UnixTime(now.secs().saturating_sub(ORPHAN_SWEEP_MIN_GRACE_SECS));
+        let cap = (request.limit as usize).clamp(1, 100);
+        let scopes = match (request.tenant_id, request.workspace_id) {
+            (Some(tenant_id), Some(workspace_id)) => vec![RlsScope {
+                tenant_id,
+                workspace_id,
+                region: self.region.home_region(),
+            }],
+            (None, None) => self.store.list_gc_candidate_scopes(older_than, now, cap)?,
+            _ => return Err(BlobDenyReason::AccessDenied),
+        };
+        let expires_at = now.plus(GC_TICKET_TTL_SECS);
+        let mut tickets = Vec::new();
+        for scope in scopes {
+            if tickets.len() >= cap {
+                break;
+            }
+            let remaining = cap - tickets.len();
+            let marked = self
+                .store
+                .sweep_orphaned_published_objects(&scope, older_than, now, remaining)?;
+            for item in marked {
+                let mac = sign_gc_ticket_mac(
+                    self.channel_secret.expose(),
+                    self.region,
+                    item.scope.tenant_id,
+                    item.scope.workspace_id,
+                    &item.storage_key,
+                    item.pending_delete_at,
+                    expires_at,
+                );
+                tickets.push(GcDeleteTicket {
+                    region: self.region,
+                    tenant_id: item.scope.tenant_id,
+                    workspace_id: item.scope.workspace_id,
+                    storage_key: item.storage_key,
+                    pending_delete_at: item.pending_delete_at,
+                    expires_at,
+                    mac,
+                });
+            }
+        }
+        Ok(GcSweepResponse {
+            decision_id: request.decision_id.clone(),
+            tickets,
+        })
     }
 
     /// Channel-authenticated handler for `POST /internal/blob/gc/confirm` invoked by the
-    /// regional Worker ONLY after `BLOBS.delete(storage_key)` succeeds.
+    /// regional Worker's `scheduled()` cron ONLY after `BLOBS.delete(storage_key)` succeeds.
+    ///
+    /// Verifies channel auth, ticket HMAC + expiry, and requires `pending_delete_at` to equal
+    /// the ticketed value. A refused confirm maps to HTTP `409 Conflict` (`VersionMismatch`),
+    /// whereas DB/transport failures map to retryable HTTP `503`.
     pub fn handle_confirm_delete(
         &self,
         head: &RequestHead,
@@ -429,12 +506,39 @@ impl BlobAuthorizer {
                 reason: BlobDenyReason::WrongRegion,
             };
         }
+        if self.clock.now().secs() > request.ticket_expires_at.secs() {
+            return ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: false,
+                reason: BlobDenyReason::ExpiredGrant,
+            };
+        }
+        if !verify_gc_ticket_mac(
+            self.channel_secret.expose(),
+            request.region,
+            request.tenant_id,
+            request.workspace_id,
+            &request.storage_key,
+            request.pending_delete_at,
+            request.ticket_expires_at,
+            &request.ticket_mac,
+        ) {
+            return ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: false,
+                reason: BlobDenyReason::InvalidGrant,
+            };
+        }
         let scope = RlsScope {
             tenant_id: request.tenant_id,
             workspace_id: request.workspace_id,
             region: self.region.home_region(),
         };
-        match self.confirm_published_object_deleted(&scope, &request.storage_key) {
+        match self.confirm_published_object_deleted(
+            &scope,
+            &request.storage_key,
+            request.pending_delete_at,
+        ) {
             Ok(true) => ConfirmDeleteBlobResponse {
                 decision_id: request.decision_id.clone(),
                 confirmed: true,
@@ -443,7 +547,7 @@ impl BlobAuthorizer {
             Ok(false) => ConfirmDeleteBlobResponse {
                 decision_id: request.decision_id.clone(),
                 confirmed: false,
-                reason: BlobDenyReason::AccessDenied,
+                reason: BlobDenyReason::VersionMismatch,
             },
             Err(reason) => ConfirmDeleteBlobResponse {
                 decision_id: request.decision_id.clone(),

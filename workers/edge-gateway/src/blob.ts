@@ -23,7 +23,6 @@ import {
   R2_MIN_MULTIPART_PART_BYTES,
   R2_STAGED_PARTS_PER_MULTIPART,
   computePartsManifestSha256,
-  constantTimeEqual,
   expectedBlobUrl,
   expectedHttpMethod,
   formatContentRange,
@@ -35,6 +34,7 @@ import {
   sha256Base64Url,
   sha256Hex,
   validateByteInterval,
+  verifyGcTicketMac,
   verifyGrantToken,
   verifyProofToken,
   type BlobDenyReason,
@@ -47,10 +47,10 @@ import {
 export const AUTHORIZE_DEADLINE_MS = 2_000;
 export const INTERNAL_AUTHORIZE_PATH = "/internal/blob/authorize";
 export const INTERNAL_COMMIT_PATH = "/internal/blob/commit";
+export const INTERNAL_GC_SWEEP_PATH = "/internal/blob/gc/sweep";
 export const INTERNAL_GC_CONFIRM_PATH = "/internal/blob/gc/confirm";
 export const BLOB_DATA_PATH = "/v1/blob";
 export const BLOB_FINALIZE_PATH = "/v1/blob/finalize";
-export const BLOB_GC_DELETE_PATH = "/internal/gc/delete";
 
 export const BLOB_GRANT_HEADER = "x-maktab-blob-grant";
 export const BLOB_PROOF_HEADER = "x-maktab-blob-proof";
@@ -152,18 +152,54 @@ export interface CommitBlobResponse {
   readonly total_bytes?: number | null;
 }
 
+export interface GcSweepRequest {
+  readonly decision_id: string;
+  readonly region: BlobRegion;
+  readonly tenant_id?: string | null;
+  readonly workspace_id?: string | null;
+  readonly limit: number;
+}
+
+export interface GcDeleteTicket {
+  readonly region: BlobRegion;
+  readonly tenant_id: string;
+  readonly workspace_id: string;
+  readonly storage_key: string;
+  readonly pending_delete_at: number;
+  readonly expires_at: number;
+  readonly mac: string;
+}
+
+export interface GcSweepResponse {
+  readonly decision_id: string;
+  readonly tickets: readonly GcDeleteTicket[];
+}
+
 export interface ConfirmDeleteBlobRequest {
   readonly decision_id: string;
   readonly region: BlobRegion;
   readonly tenant_id: string;
   readonly workspace_id: string;
   readonly storage_key: string;
+  readonly pending_delete_at: number;
+  readonly ticket_expires_at: number;
+  readonly ticket_mac: string;
 }
 
 export interface ConfirmDeleteBlobResponse {
   readonly decision_id: string;
   readonly confirmed: boolean;
   readonly reason: BlobDenyReason;
+}
+
+export type GcDeleteOutcome = "confirmed" | "conflict" | "rejected_ticket" | "retryable_error";
+
+export interface ScheduledGcSummary {
+  readonly swept: number;
+  readonly rejectedTickets: number;
+  readonly confirmed: number;
+  readonly conflicts: number;
+  readonly retryableErrors: number;
 }
 
 export interface GatewayMetrics {
@@ -413,14 +449,15 @@ function parseMinGrantEpoch(raw: string | undefined): { readonly ok: true; reado
  * end-to-end deadline covering both `fetch()` AND full response body read, requiring
  * exact HTTP `200 OK` and `application/json` content-type. Fails closed on any deviation.
  */
-async function postControlJson<T>(
+async function postControlJsonWithStatuses<T>(
   url: string,
   channelSecret: string,
   payload: unknown,
   fetcher: (input: string, init: RequestInit) => Promise<Response>,
   timeoutMs: number,
   metrics: GatewayMetrics | undefined,
-): Promise<{ readonly ok: true; readonly data: T } | { readonly ok: false }> {
+  allowedStatuses: readonly number[],
+): Promise<{ readonly ok: true; readonly status: number; readonly data: T } | { readonly ok: false }> {
   const controller = new AbortController();
   let rejectAbort!: (err: Error) => void;
   const abortPromise = new Promise<never>((_, reject) => {
@@ -447,7 +484,7 @@ async function postControlJson<T>(
       }),
       abortPromise,
     ]);
-    if (response.status !== 200) {
+    if (!allowedStatuses.includes(response.status)) {
       await response.body?.cancel?.().catch(() => {});
       return { ok: false };
     }
@@ -462,7 +499,7 @@ async function postControlJson<T>(
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false };
     }
-    return { ok: true, data: parsed };
+    return { ok: true, status: response.status, data: parsed };
   } catch {
     controller.abort();
     await response?.body?.cancel?.().catch(() => {});
@@ -471,6 +508,26 @@ async function postControlJson<T>(
     clearTimeout(timer);
     if (metrics) metrics.decisionLatencyMsTotal += Math.max(0, Date.now() - startedAt);
   }
+}
+
+async function postControlJson<T>(
+  url: string,
+  channelSecret: string,
+  payload: unknown,
+  fetcher: (input: string, init: RequestInit) => Promise<Response>,
+  timeoutMs: number,
+  metrics: GatewayMetrics | undefined,
+): Promise<{ readonly ok: true; readonly data: T } | { readonly ok: false }> {
+  const res = await postControlJsonWithStatuses<T>(
+    url,
+    channelSecret,
+    payload,
+    fetcher,
+    timeoutMs,
+    metrics,
+    [200],
+  );
+  return res.ok ? { ok: true, data: res.data } : { ok: false };
 }
 
 function parseFinalizeBody(raw: Uint8Array): StagedPartRef[] | null {
@@ -578,103 +635,6 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
   }
 
   const pathname = parsed.pathname;
-  if (pathname === BLOB_GC_DELETE_PATH) {
-    // Channel-authenticated server-to-Worker stage-2 orphan GC delete + confirm route.
-    // Never exposed to browser origins or cookies.
-    if (request.headers.has("origin") || request.headers.has("cookie")) {
-      recordDenial(metrics, "access_denied");
-      return genericError(method, 403, "Forbidden", decisionId, null);
-    }
-    if (method !== "POST") {
-      recordDenial(metrics, "method_mismatch");
-      return genericError(method, 405, "Method Not Allowed", decisionId, null, {
-        Allow: "POST",
-      });
-    }
-    if (!env.AUTHORIZER_CHANNEL_SECRET || env.AUTHORIZER_CHANNEL_SECRET.length < 32) {
-      recordDenial(metrics, "authority_unavailable");
-      return genericError(method, 503, "Service Unavailable", decisionId, null, {
-        "Retry-After": "1",
-      });
-    }
-    const providedAuth = request.headers.get(CHANNEL_AUTH_HEADER);
-    if (!providedAuth || !constantTimeEqual(providedAuth, env.AUTHORIZER_CHANNEL_SECRET)) {
-      recordDenial(metrics, "access_denied");
-      return genericError(method, 403, "Forbidden", decisionId, null);
-    }
-    const rawBody = await readBoundedBody(request, 4096);
-    if (rawBody === null) {
-      recordDenial(metrics, "oversized_body");
-      return genericError(method, 413, "Payload Too Large", decisionId, null);
-    }
-    let gcBody: Record<string, unknown>;
-    try {
-      const parsedBody = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBody));
-      if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-        recordDenial(metrics, "access_denied");
-        return genericError(method, 400, "Bad Request", decisionId, null);
-      }
-      gcBody = parsedBody as Record<string, unknown>;
-    } catch {
-      recordDenial(metrics, "access_denied");
-      return genericError(method, 400, "Bad Request", decisionId, null);
-    }
-    const gcKeys = Object.keys(gcBody);
-    const tenantId = gcBody.tenant_id;
-    const workspaceId = gcBody.workspace_id;
-    const storageKey = gcBody.storage_key;
-    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (
-      gcKeys.length !== 3 ||
-      typeof tenantId !== "string" ||
-      typeof workspaceId !== "string" ||
-      typeof storageKey !== "string" ||
-      !uuidRe.test(tenantId) ||
-      !uuidRe.test(workspaceId) ||
-      !storageKey.startsWith(`workspaces/${workspaceId}/blobs/`) ||
-      !/^workspaces\/[^/]+\/blobs\/[0-9a-f]{64}$/.test(storageKey)
-    ) {
-      recordDenial(metrics, "access_denied");
-      return genericError(method, 400, "Bad Request", decisionId, null);
-    }
-    const fetcher = env.AUTHORIZER_FETCH ?? fetch;
-    const timeoutMs = env.AUTHORIZE_TIMEOUT_MS ?? AUTHORIZE_DEADLINE_MS;
-    const confirmUrl = `${expected.authOrigin}${INTERNAL_GC_CONFIRM_PATH}`;
-    const confirmed = await deleteOrphanedPublishedObject(storageKey, env, async (deletedKey) => {
-      const confirmPayload: ConfirmDeleteBlobRequest = {
-        decision_id: decisionId,
-        region,
-        tenant_id: tenantId,
-        workspace_id: workspaceId,
-        storage_key: deletedKey,
-      };
-      const confirmResult = await postControlJson<ConfirmDeleteBlobResponse>(
-        confirmUrl,
-        env.AUTHORIZER_CHANNEL_SECRET!,
-        confirmPayload,
-        fetcher,
-        timeoutMs,
-        metrics,
-      );
-      return (
-        confirmResult.ok &&
-        confirmResult.data.decision_id === decisionId &&
-        confirmResult.data.confirmed === true
-      );
-    });
-    if (!confirmed) {
-      recordDenial(metrics, "storage_unavailable");
-      return genericError(method, 503, "Service Unavailable", decisionId, null, {
-        "Retry-After": "1",
-      });
-    }
-    const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
-    applyBlobSecurityHeaders(headers, decisionId, null);
-    return new Response(
-      JSON.stringify({ decision_id: decisionId, confirmed: true }),
-      { status: 200, headers },
-    );
-  }
   if (pathname !== BLOB_DATA_PATH && pathname !== BLOB_FINALIZE_PATH) {
     recordDenial(metrics, "access_denied");
     return genericError(method, 404, "Not Found", decisionId, null);
@@ -1206,37 +1166,196 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
- * Two-stage orphan GC executor on the regional R2 Worker:
- * deletes a `pending_delete_at`-marked published object from the regional R2 binding and invokes
- * `confirmDeleted(storageKey)` ONLY AFTER `BLOBS.delete(storageKey)` succeeds.
+ * Verify a server-HMAC'd GC deletion ticket, delete the marked object from the regional R2
+ * binding, and confirm deletion with `POST /internal/blob/gc/confirm` ONLY after `BLOBS.delete`
+ * succeeds.
+ *
+ * Distinct outcomes:
+ * - `"rejected_ticket"`: ticket MAC/expiry/region/key invalid -> zero R2 calls.
+ * - `"confirmed"`: R2 DELETE succeeded and server returned HTTP 200 (`confirmed: true`).
+ * - `"conflict"`: server returned HTTP 409 (row not marked, `pending_delete_at` mismatch, or re-referenced).
+ * - `"retryable_error"`: R2 DELETE or transport/503 failure (retryable on next cron tick).
  */
-export async function deleteOrphanedPublishedObject(
-  storageKey: string,
+export async function executeTicketedGcDelete(
+  ticket: GcDeleteTicket,
   env: BlobWorkerEnv,
-  confirmDeleted: (storageKey: string) => Promise<boolean>,
-): Promise<boolean> {
+): Promise<GcDeleteOutcome> {
   if (!isBlobRegion(env.REGION)) {
-    return false;
+    return "retryable_error";
   }
-  const expected = expectedRegionConfig(env.REGION);
+  const region: BlobRegion = env.REGION;
+  const expected = expectedRegionConfig(region);
   if (
+    env.AUTH_ORIGIN !== expected.authOrigin ||
     env.EXPECTED_JURISDICTION !== expected.jurisdiction ||
     (env.BLOBS.jurisdiction !== undefined && env.BLOBS.jurisdiction !== expected.jurisdiction) ||
-    typeof env.BLOBS.delete !== "function" ||
-    !/^workspaces\/[^/]+\/blobs\/[0-9a-f]{64}$/.test(storageKey)
+    !env.AUTHORIZER_CHANNEL_SECRET ||
+    env.AUTHORIZER_CHANNEL_SECRET.length < 32 ||
+    typeof env.BLOBS.delete !== "function"
   ) {
-    return false;
+    return "retryable_error";
   }
+
+  const nowSecs = env.NOW_SECS ? env.NOW_SECS() : Math.floor(Date.now() / 1000);
+  if (
+    ticket.region !== region ||
+    !UUID_RE.test(ticket.tenant_id) ||
+    !UUID_RE.test(ticket.workspace_id) ||
+    !Number.isSafeInteger(ticket.pending_delete_at) ||
+    !Number.isSafeInteger(ticket.expires_at) ||
+    nowSecs > ticket.expires_at ||
+    !ticket.storage_key.startsWith(`workspaces/${ticket.workspace_id}/blobs/`) ||
+    !/^workspaces\/[^/]+\/blobs\/[0-9a-f]{64}$/.test(ticket.storage_key)
+  ) {
+    return "rejected_ticket";
+  }
+
+  const validMac = await verifyGcTicketMac(
+    env.AUTHORIZER_CHANNEL_SECRET,
+    ticket.region,
+    ticket.tenant_id,
+    ticket.workspace_id,
+    ticket.storage_key,
+    ticket.pending_delete_at,
+    ticket.expires_at,
+    ticket.mac,
+  );
+  if (!validMac) {
+    return "rejected_ticket";
+  }
+
   try {
     if (env.METRICS) env.METRICS.r2ClassAOps += 1;
-    await env.BLOBS.delete(storageKey);
+    await env.BLOBS.delete(ticket.storage_key);
   } catch {
-    return false;
+    return "retryable_error";
   }
-  return confirmDeleted(storageKey);
+
+  const decisionId = crypto.randomUUID();
+  const fetcher = env.AUTHORIZER_FETCH ?? fetch;
+  const timeoutMs = env.AUTHORIZE_TIMEOUT_MS ?? AUTHORIZE_DEADLINE_MS;
+  const confirmUrl = `${expected.authOrigin}${INTERNAL_GC_CONFIRM_PATH}`;
+  const confirmPayload: ConfirmDeleteBlobRequest = {
+    decision_id: decisionId,
+    region,
+    tenant_id: ticket.tenant_id,
+    workspace_id: ticket.workspace_id,
+    storage_key: ticket.storage_key,
+    pending_delete_at: ticket.pending_delete_at,
+    ticket_expires_at: ticket.expires_at,
+    ticket_mac: ticket.mac,
+  };
+  const confirmResult = await postControlJsonWithStatuses<ConfirmDeleteBlobResponse>(
+    confirmUrl,
+    env.AUTHORIZER_CHANNEL_SECRET,
+    confirmPayload,
+    fetcher,
+    timeoutMs,
+    env.METRICS,
+    [200, 409],
+  );
+  if (!confirmResult.ok) {
+    return "retryable_error";
+  }
+  if (confirmResult.status === 409) {
+    return "conflict";
+  }
+  if (confirmResult.data.decision_id !== decisionId) {
+    return "retryable_error";
+  }
+  if (confirmResult.data.confirmed === true) {
+    return "confirmed";
+  }
+  return confirmResult.data.reason === "version_mismatch" ? "conflict" : "retryable_error";
+}
+
+/**
+ * Worker `scheduled()` cron handler for orphan published R2 object GC:
+ * 1. Calls `POST ${AUTH_ORIGIN}/internal/blob/gc/sweep` to obtain server-HMAC'd deletion tickets.
+ * 2. Verifies each ticket's HMAC, expiry, region, and key format before calling `BLOBS.delete`.
+ * 3. Calls `POST ${AUTH_ORIGIN}/internal/blob/gc/confirm` with the exact ticketed `pending_delete_at`.
+ *
+ * Runs strictly on Worker cron triggers — never exposed as an inbound public HTTP route.
+ */
+export async function handleScheduledGc(
+  _controller: { readonly cron?: string } | undefined,
+  env: BlobWorkerEnv,
+  limit = 64,
+): Promise<ScheduledGcSummary> {
+  if (!isBlobRegion(env.REGION)) {
+    return { swept: 0, rejectedTickets: 0, confirmed: 0, conflicts: 0, retryableErrors: 1 };
+  }
+  const region: BlobRegion = env.REGION;
+  const expected = expectedRegionConfig(region);
+  if (
+    env.AUTH_ORIGIN !== expected.authOrigin ||
+    env.EXPECTED_JURISDICTION !== expected.jurisdiction ||
+    (env.BLOBS.jurisdiction !== undefined && env.BLOBS.jurisdiction !== expected.jurisdiction) ||
+    !env.AUTHORIZER_CHANNEL_SECRET ||
+    env.AUTHORIZER_CHANNEL_SECRET.length < 32
+  ) {
+    return { swept: 0, rejectedTickets: 0, confirmed: 0, conflicts: 0, retryableErrors: 1 };
+  }
+
+  const decisionId = crypto.randomUUID();
+  const fetcher = env.AUTHORIZER_FETCH ?? fetch;
+  const timeoutMs = env.AUTHORIZE_TIMEOUT_MS ?? AUTHORIZE_DEADLINE_MS;
+  const sweepUrl = `${expected.authOrigin}${INTERNAL_GC_SWEEP_PATH}`;
+  const sweepPayload: GcSweepRequest = {
+    decision_id: decisionId,
+    region,
+    limit: Math.max(1, Math.min(100, Math.floor(limit))),
+  };
+  const sweepResult = await postControlJson<GcSweepResponse>(
+    sweepUrl,
+    env.AUTHORIZER_CHANNEL_SECRET,
+    sweepPayload,
+    fetcher,
+    timeoutMs,
+    env.METRICS,
+  );
+  if (
+    !sweepResult.ok ||
+    sweepResult.data.decision_id !== decisionId ||
+    !Array.isArray(sweepResult.data.tickets)
+  ) {
+    return { swept: 0, rejectedTickets: 0, confirmed: 0, conflicts: 0, retryableErrors: 1 };
+  }
+
+  let rejectedTickets = 0;
+  let confirmed = 0;
+  let conflicts = 0;
+  let retryableErrors = 0;
+  for (const ticket of sweepResult.data.tickets) {
+    const outcome = await executeTicketedGcDelete(ticket, env);
+    switch (outcome) {
+      case "confirmed":
+        confirmed += 1;
+        break;
+      case "conflict":
+        conflicts += 1;
+        break;
+      case "rejected_ticket":
+        rejectedTickets += 1;
+        break;
+      case "retryable_error":
+        retryableErrors += 1;
+        break;
+    }
+  }
+  return {
+    swept: sweepResult.data.tickets.length,
+    rejectedTickets,
+    confirmed,
+    conflicts,
+    retryableErrors,
+  };
 }
 
 export default {
   fetch: handleBlobRequest,
+  scheduled: handleScheduledGc,
 };

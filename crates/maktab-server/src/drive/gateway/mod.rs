@@ -400,6 +400,14 @@ pub struct LockedCommitDecision {
     pub epoch: u64,
 }
 
+/// A `drive_published_objects` row stamped `pending_delete_at` by Stage-1 orphan GC sweep.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MarkedPublishedObject {
+    pub scope: RlsScope,
+    pub storage_key: String,
+    pub pending_delete_at: UnixTime,
+}
+
 /// Storage backend for regional Drive blob grants, two-phase finalize, and per-share revocation.
 pub trait DriveStore: Send + Sync {
     fn grant_epoch(&self) -> Result<u64, BlobDenyReason>;
@@ -452,20 +460,31 @@ pub trait DriveStore: Send + Sync {
     /// Prune consumed nonces and bindings past `expires_at`.
     fn prune_expired_nonces(&self, now: UnixTime) -> usize;
     /// Stage-1 GC sweep: mark orphaned published R2 keys older than `older_than` (clamped by
-    /// `ORPHAN_SWEEP_MIN_GRACE_SECS`) with `pending_delete_at` and return them for R2 deletion.
+    /// `ORPHAN_SWEEP_MIN_GRACE_SECS`) with `pending_delete_at` and return them with their exact
+    /// timestamp for server-HMAC'd deletion ticket issuance.
     fn sweep_orphaned_published_objects(
         &self,
         scope: &RlsScope,
         older_than: UnixTime,
         now: UnixTime,
         limit: usize,
-    ) -> Result<Vec<String>, BlobDenyReason>;
+    ) -> Result<Vec<MarkedPublishedObject>, BlobDenyReason>;
+    /// List candidate `(tenant_id, workspace_id)` scopes with eligible orphan rows so a regional
+    /// cron sweep can run each scope inside its own forced-RLS transaction.
+    fn list_gc_candidate_scopes(
+        &self,
+        older_than: UnixTime,
+        now: UnixTime,
+        limit: usize,
+    ) -> Result<Vec<RlsScope>, BlobDenyReason>;
     /// Stage-2 GC confirmation: remove a `pending_delete_at`-marked published object row ONLY
-    /// after the Worker confirms the R2 DELETE succeeded.
+    /// after the Worker confirms the R2 DELETE succeeded AND `pending_delete_at` equals
+    /// `expected_pending_delete_at`.
     fn confirm_published_object_deleted(
         &self,
         scope: &RlsScope,
         storage_key: &str,
+        expected_pending_delete_at: UnixTime,
         now: UnixTime,
     ) -> Result<bool, BlobDenyReason>;
     fn record_grant_issued(&self);
@@ -1405,7 +1424,7 @@ impl DriveStore for InMemoryDriveStore {
         older_than: UnixTime,
         now: UnixTime,
         limit: usize,
-    ) -> Result<Vec<String>, BlobDenyReason> {
+    ) -> Result<Vec<MarkedPublishedObject>, BlobDenyReason> {
         if scope.region != self.region.home_region() {
             return Err(BlobDenyReason::ResidencyViolation);
         }
@@ -1448,16 +1467,51 @@ impl DriveStore for InMemoryDriveStore {
         for (key, _) in candidates {
             if let Some(rec) = state.published_objects.get_mut(&key) {
                 rec.pending_delete_at = Some(now);
-                marked.push(rec.storage_key.clone());
+                marked.push(MarkedPublishedObject {
+                    scope: *scope,
+                    storage_key: rec.storage_key.clone(),
+                    pending_delete_at: now,
+                });
             }
         }
         Ok(marked)
+    }
+
+    fn list_gc_candidate_scopes(
+        &self,
+        older_than: UnixTime,
+        now: UnixTime,
+        limit: usize,
+    ) -> Result<Vec<RlsScope>, BlobDenyReason> {
+        let min_cutoff = now.secs().saturating_sub(ORPHAN_SWEEP_MIN_GRACE_SECS);
+        let cutoff = older_than.secs().min(min_cutoff);
+        let cap = limit.clamp(1, 100);
+        let state = self.lock();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for ((t, w, _), rec) in &state.published_objects {
+            if rec.created_at.secs() < cutoff
+                && rec.pending_delete_at.is_none_or(|ts| ts.secs() < cutoff)
+                && seen.insert((*t, *w))
+            {
+                out.push(RlsScope {
+                    tenant_id: *t,
+                    workspace_id: *w,
+                    region: self.region.home_region(),
+                });
+                if out.len() >= cap {
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn confirm_published_object_deleted(
         &self,
         scope: &RlsScope,
         storage_key: &str,
+        expected_pending_delete_at: UnixTime,
         now: UnixTime,
     ) -> Result<bool, BlobDenyReason> {
         if scope.region != self.region.home_region() {
@@ -1488,7 +1542,7 @@ impl DriveStore for InMemoryDriveStore {
                 *t == scope.tenant_id
                     && *w == scope.workspace_id
                     && rec.storage_key == storage_key
-                    && rec.pending_delete_at.is_some()
+                    && rec.pending_delete_at == Some(expected_pending_delete_at)
                     && !live_macs.contains(mac)
             })
             .map(|(k, _)| *k);

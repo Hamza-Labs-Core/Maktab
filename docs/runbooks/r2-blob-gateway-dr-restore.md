@@ -30,3 +30,16 @@ To prevent revocation rollback:
    - Confirm pre-restore grants with the old epoch receive `403` with zero R2 calls.
    - Confirm non-revoked owners can read and write normally.
 7. **Restore normal traffic (`ROLLOUT_MODE = "enabled"`).**
+
+## Admin Recovery: Clearing `drive_published_objects.pending_delete_at`
+
+If a referenced published object row was marked `pending_delete_at` and requires recovery via `drive_admin_clear_pending_delete(p_storage_key, p_r2_head_verified)` (executable strictly by `maktab_drive_admin`):
+
+1. **Pause or confirm no regional Worker `scheduled()` GC cron is currently deleting `p_storage_key`** (wait for any in-flight `GC_TICKET_TTL_SECS = 300 s` ticket window to expire).
+2. **Issue a `HEAD` request directly against the regional private R2 bucket (`maktab-eu-private` or `maktab-us-private`) for `p_storage_key` and confirm the object still exists.**
+   - Clearing a mark while or after R2 deleted the object leaves a live DB row pointing to a missing object (every subsequent GET will `503`).
+3. **Only after the R2 `HEAD` confirms the object is present**, connect with the `NOINHERIT` admin login, run `SET LOCAL ROLE maktab_drive_admin`, pin `search_path = pg_catalog, public, pg_temp`, bind `maktab.tenant_id` / `maktab.workspace_id` / `maktab.region`, and invoke:
+   ```sql
+   SELECT drive_admin_clear_pending_delete('<storage_key>', true);
+   ```
+   The function refuses to clear any unreferenced row or any call where `p_r2_head_verified` is not `true`.

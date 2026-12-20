@@ -14,8 +14,9 @@ use maktab_protocol::drive::BlobPurpose;
 use maktab_protocol::drive_gateway::{
     pending_finalize_ttl_secs, AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims,
     BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, ConfirmDeleteBlobRequest,
-    RolloutMode, StagedPartRef, CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH,
-    INTERNAL_GC_CONFIRM_PATH, MAX_BLOB_CHUNK_BYTES, MAX_STAGED_PARTS,
+    GcSweepRequest, RolloutMode, StagedPartRef, CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH,
+    INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH, INTERNAL_GC_SWEEP_PATH, MAX_BLOB_CHUNK_BYTES,
+    MAX_STAGED_PARTS,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, MaktabErrorCode, RequestId, TenantId,
@@ -277,8 +278,10 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_audit_immutable"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_published_objects"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("pending_delete_at"));
-    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("GRANT UPDATE (pending_delete_at)"));
-    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("maktab.gc_stamp"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("maktab_drive_gc"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("BEFORE INSERT OR UPDATE"));
+    assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("maktab.gc_stamp"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_list_gc_candidate_scopes"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_sweep_orphaned_published_objects"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_confirm_published_object_deleted"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_admin_clear_pending_delete"));
@@ -932,20 +935,36 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
     assert_eq!(expired.len(), 2); // `up-abandoned` + uncommitted `up-orphan-pub`
                                   // Stage 1: after >= 905 s grace, GC marks ONLY the unreferenced `orphan_pub_key`
                                   // with `pending_delete_at` (never live `published_key`).
-    let swept = h
+                                  // Stage 1: after >= 905 s grace, `POST /internal/blob/gc/sweep` marks ONLY the unreferenced
+                                  // `orphan_pub_key` with `pending_delete_at` (never live `published_key`) and mints an
+                                  // HMAC-signed deletion ticket.
+    let sweep_resp = h
         .authorizer
-        .sweep_orphaned_published_objects(&h.scope, 60, 100)
+        .handle_gc_sweep(
+            &h.auth_head(INTERNAL_GC_SWEEP_PATH),
+            &GcSweepRequest {
+                decision_id: Uuid::from_u128(260).to_string(),
+                region: BlobRegion::Us,
+                tenant_id: None,
+                workspace_id: None,
+                limit: 64,
+            },
+        )
         .unwrap();
-    assert_eq!(swept, vec![orphan_pub_key.clone()]);
+    assert_eq!(sweep_resp.tickets.len(), 1);
+    let ticket = sweep_resp.tickets[0].clone();
+    assert_eq!(ticket.storage_key, orphan_pub_key);
+    assert_eq!(ticket.tenant_id, h.scope.tenant_id);
+    assert_eq!(ticket.workspace_id, h.scope.workspace_id);
     // Already marked `pending_delete_at`, so an immediate repeat sweep returns empty.
     assert!(h
         .authorizer
         .sweep_orphaned_published_objects(&h.scope, 60, 100)
         .unwrap()
         .is_empty());
-    // Stage 2: live unmarked key cannot be confirmed deleted; channel-authenticated
-    // `POST /internal/blob/gc/confirm` rejects bad auth and deletes the marked orphan key ONLY
-    // once confirmed after R2 DELETE succeeds, and a second confirm returns false.
+
+    // Stage 2: `POST /internal/blob/gc/confirm` verifies channel auth, ticket HMAC/expiry, and
+    // exact `pending_delete_at` equality; refused confirms return HTTP 409 Conflict (never 503).
     let bad_confirm_head = RequestHead::new(Method::Post, INTERNAL_GC_CONFIRM_PATH)
         .with_header("host", h.region.home_region().hostname())
         .with_header(CHANNEL_AUTH_HEADER, "wrong-channel-secret");
@@ -954,34 +973,82 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         &ConfirmDeleteBlobRequest {
             decision_id: Uuid::from_u128(27).to_string(),
             region: BlobRegion::Us,
-            tenant_id: h.scope.tenant_id,
-            workspace_id: h.scope.workspace_id,
-            storage_key: orphan_pub_key.clone(),
+            tenant_id: ticket.tenant_id,
+            workspace_id: ticket.workspace_id,
+            storage_key: ticket.storage_key.clone(),
+            pending_delete_at: ticket.pending_delete_at,
+            ticket_expires_at: ticket.expires_at,
+            ticket_mac: ticket.mac.clone(),
         },
     );
     assert!(!bad_confirm.confirmed);
-    assert_eq!(bad_confirm.reason, BlobDenyReason::AccessDenied);
+    assert_eq!(bad_confirm.http_status(), 403);
 
+    let forged_mac = h.authorizer.handle_confirm_delete(
+        &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
+        &ConfirmDeleteBlobRequest {
+            decision_id: Uuid::from_u128(271).to_string(),
+            region: BlobRegion::Us,
+            tenant_id: ticket.tenant_id,
+            workspace_id: ticket.workspace_id,
+            storage_key: ticket.storage_key.clone(),
+            pending_delete_at: ticket.pending_delete_at,
+            ticket_expires_at: ticket.expires_at,
+            ticket_mac: "0".repeat(64),
+        },
+    );
+    assert!(!forged_mac.confirmed);
+    assert_eq!(forged_mac.reason, BlobDenyReason::InvalidGrant);
+    assert_eq!(forged_mac.http_status(), 403);
+
+    // Mismatched `pending_delete_at` or unmarked live key cannot be confirmed deleted.
     assert!(!h
         .authorizer
-        .confirm_published_object_deleted(&h.scope, &published_key)
+        .confirm_published_object_deleted(
+            &h.scope,
+            &ticket.storage_key,
+            ticket.pending_delete_at.plus(1)
+        )
         .unwrap());
+    assert!(!h
+        .authorizer
+        .confirm_published_object_deleted(&h.scope, &published_key, ticket.pending_delete_at)
+        .unwrap());
+
+    // Valid ticket confirms cleanly (200), and re-confirming returns 409 Conflict (NOT 503).
     let ok_confirm = h.authorizer.handle_confirm_delete(
         &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
         &ConfirmDeleteBlobRequest {
             decision_id: Uuid::from_u128(28).to_string(),
             region: BlobRegion::Us,
-            tenant_id: h.scope.tenant_id,
-            workspace_id: h.scope.workspace_id,
-            storage_key: orphan_pub_key.clone(),
+            tenant_id: ticket.tenant_id,
+            workspace_id: ticket.workspace_id,
+            storage_key: ticket.storage_key.clone(),
+            pending_delete_at: ticket.pending_delete_at,
+            ticket_expires_at: ticket.expires_at,
+            ticket_mac: ticket.mac.clone(),
         },
     );
     assert!(ok_confirm.confirmed);
     assert_eq!(ok_confirm.reason, BlobDenyReason::Allowed);
-    assert!(!h
-        .authorizer
-        .confirm_published_object_deleted(&h.scope, &orphan_pub_key)
-        .unwrap());
+    assert_eq!(ok_confirm.http_status(), 200);
+
+    let replay_confirm = h.authorizer.handle_confirm_delete(
+        &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
+        &ConfirmDeleteBlobRequest {
+            decision_id: Uuid::from_u128(281).to_string(),
+            region: BlobRegion::Us,
+            tenant_id: ticket.tenant_id,
+            workspace_id: ticket.workspace_id,
+            storage_key: ticket.storage_key,
+            pending_delete_at: ticket.pending_delete_at,
+            ticket_expires_at: ticket.expires_at,
+            ticket_mac: ticket.mac,
+        },
+    );
+    assert!(!replay_confirm.confirmed);
+    assert_eq!(replay_confirm.reason, BlobDenyReason::VersionMismatch);
+    assert_eq!(replay_confirm.http_status(), 409);
 
     // 3. DR older DB restore: external WORM ledger survives restore -> reconcile + rotate epoch.
     let stale_grant = h

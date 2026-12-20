@@ -14,11 +14,13 @@
 import {
   BLOB_GRANT_TYP,
   BLOB_PROOF_TYP,
+  GC_TICKET_TTL_SECS,
   MAX_BLOB_CHUNK_BYTES,
   MAX_BLOB_OBJECT_BYTES,
   MAX_STAGED_PARTS,
   R2_MIN_MULTIPART_PART_BYTES,
   base64UrlEncode,
+  computeGcTicketMac,
   computeJwkThumbprint,
   computePartsManifestSha256,
   expectedBlobUrl,
@@ -26,6 +28,7 @@ import {
   pendingFinalizeTtlSecs,
   sha256Base64Url,
   sha256Hex,
+  verifyGcTicketMac,
   verifyGrantToken,
   verifyProofToken,
   type BlobGrantClaims,
@@ -41,6 +44,7 @@ import {
   CHANNEL_AUTH_HEADER,
   INTERNAL_COMMIT_PATH,
   INTERNAL_GC_CONFIRM_PATH,
+  INTERNAL_GC_SWEEP_PATH,
   createGatewayMetrics,
   type AuthorizeBlobRequest,
   type AuthorizeBlobResponse,
@@ -50,6 +54,9 @@ import {
   type ConfirmDeleteBlobRequest,
   type ConfirmDeleteBlobResponse,
   type GatewayMetrics,
+  type GcDeleteTicket,
+  type GcSweepRequest,
+  type GcSweepResponse,
   type R2BucketBinding,
   type R2HeadResult,
   type R2MultipartUpload,
@@ -406,7 +413,12 @@ export class FakePrimaryAuthorizer {
   >();
   readonly audit: ControlPlaneAuditRecord[] = [];
   readonly revocationLedger: Array<{ minGeneration: number; subjectId?: string }> = [];
-  readonly pendingDeleteKeys = new Set<string>();
+  /** Queued orphan objects for `POST /internal/blob/gc/sweep` + `pending_delete_at` confirm check. */
+  readonly pendingDeleteEntries = new Map<
+    string,
+    { tenantId: string; workspaceId: string; pendingDeleteAt: number }
+  >();
+  readonly extraSweepTickets: GcDeleteTicket[] = [];
   readonly confirmedDeleteKeys: string[] = [];
   outageMode:
     | "none"
@@ -535,32 +547,91 @@ export class FakePrimaryAuthorizer {
     const reqText = typeof init.body === "string" ? init.body : "";
     const authHeader = headers.get(CHANNEL_AUTH_HEADER);
 
+    if (input.endsWith(INTERNAL_GC_SWEEP_PATH)) {
+      const sweepReq = JSON.parse(reqText) as GcSweepRequest;
+      if (authHeader !== this.channelSecret || sweepReq.region !== this.region) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const tickets: GcDeleteTicket[] = [];
+      const expiresAt = this.clock.nowSecs + GC_TICKET_TTL_SECS;
+      for (const [storageKey, meta] of this.pendingDeleteEntries.entries()) {
+        if (tickets.length >= sweepReq.limit) break;
+        const mac = await computeGcTicketMac(
+          this.channelSecret,
+          this.region,
+          meta.tenantId,
+          meta.workspaceId,
+          storageKey,
+          meta.pendingDeleteAt,
+          expiresAt,
+        );
+        tickets.push({
+          region: this.region,
+          tenant_id: meta.tenantId,
+          workspace_id: meta.workspaceId,
+          storage_key: storageKey,
+          pending_delete_at: meta.pendingDeleteAt,
+          expires_at: expiresAt,
+          mac,
+        });
+      }
+      for (const extra of this.extraSweepTickets.splice(0)) {
+        tickets.push(extra);
+      }
+      const resp: GcSweepResponse = { decision_id: sweepReq.decision_id, tickets };
+      const respText = JSON.stringify(resp);
+      this.audit.push({ url: input, requestBody: reqText, responseBody: respText });
+      return new Response(respText, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     if (input.endsWith(INTERNAL_GC_CONFIRM_PATH)) {
       const confirmReq = JSON.parse(reqText) as ConfirmDeleteBlobRequest;
-      const respondConfirm = (resp: ConfirmDeleteBlobResponse): Response => {
+      const respondConfirm = (status: number, resp: ConfirmDeleteBlobResponse): Response => {
         const respText = JSON.stringify(resp);
         this.audit.push({ url: input, requestBody: reqText, responseBody: respText });
         return new Response(respText, {
-          status: 200,
+          status,
           headers: { "Content-Type": "application/json" },
         });
       };
       if (authHeader !== this.channelSecret) {
-        return respondConfirm({
+        return respondConfirm(403, {
           decision_id: confirmReq.decision_id,
           confirmed: false,
           reason: "access_denied",
         });
       }
-      if (!this.pendingDeleteKeys.delete(confirmReq.storage_key)) {
-        return respondConfirm({
+      const validMac = await verifyGcTicketMac(
+        this.channelSecret,
+        confirmReq.region,
+        confirmReq.tenant_id,
+        confirmReq.workspace_id,
+        confirmReq.storage_key,
+        confirmReq.pending_delete_at,
+        confirmReq.ticket_expires_at,
+        confirmReq.ticket_mac,
+      );
+      if (!validMac || this.clock.nowSecs > confirmReq.ticket_expires_at) {
+        return respondConfirm(403, {
           decision_id: confirmReq.decision_id,
           confirmed: false,
-          reason: "access_denied",
+          reason: "invalid_grant",
         });
       }
+      const existing = this.pendingDeleteEntries.get(confirmReq.storage_key);
+      if (!existing || existing.pendingDeleteAt !== confirmReq.pending_delete_at) {
+        return respondConfirm(409, {
+          decision_id: confirmReq.decision_id,
+          confirmed: false,
+          reason: "version_mismatch",
+        });
+      }
+      this.pendingDeleteEntries.delete(confirmReq.storage_key);
       this.confirmedDeleteKeys.push(confirmReq.storage_key);
-      return respondConfirm({
+      return respondConfirm(200, {
         decision_id: confirmReq.decision_id,
         confirmed: true,
         reason: "allowed",
