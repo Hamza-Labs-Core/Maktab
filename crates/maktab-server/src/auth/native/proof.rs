@@ -146,7 +146,7 @@ impl ProofVerifier {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use maktab_crypto::{OsRandom, SecretBytes};
+    use maktab_crypto::{OsRandom, SecretBytes, SecureRandom};
     use maktab_protocol::HomeRegion;
 
     #[test]
@@ -168,6 +168,9 @@ mod tests {
         let mut forged = base64url_decode(&nonce).unwrap();
         forged[10] ^= 1;
         assert!(!eu.verify(&base64url_encode(&forged), now));
-        assert!(!eu.verify("not-a-nonce", now));
+        // Wrong length and not base64url.
+        let short = base64url_encode(&OsRandom.generate(5).unwrap());
+        assert!(!eu.verify(&short, now));
+        assert!(!eu.verify(&format!("{nonce}*"), now));
     }
 }
