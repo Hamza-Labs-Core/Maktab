@@ -26,20 +26,29 @@ use crate::suite::{SuiteApp, SUITE_APPS};
 use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
-use crate::worker_host::{EngineHost, EngineView, CANVAS_ID, SEMANTICS_ID};
+use crate::wathaeq::organizer::{
+    delete_slot_count, handle_organizer_key_at, move_slot_earlier_at, move_slot_later_at,
+    move_slot_to, redo_edit, rotate_slot_cw, undo_edit, OrganizerIntent,
+};
+use crate::wathaeq::search::WathaeqSearchState;
+use crate::wathaeq::semantics::{format_page_position, format_partial_reason, PdfSemanticsStore};
+use crate::wathaeq::viewer::{LinkActivation, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
+use crate::worker_host::{EngineHost, EngineView, PdfHostEvent, CANVAS_ID, SEMANTICS_ID};
 use js_sys::Array;
 use leptos::ev;
 use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
-use maktab_protocol::web::frame::{CommandFamily, PixelMode};
+use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
+use maktab_protocol::web::pdf::{LinkKind, PageSlotId, PdfReadOnlyReason, UnlockInput};
 use maktab_protocol::web::{
-    RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
+    LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
 use maktab_protocol::HomeRegion;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
+use zeroize::Zeroize;
 
 /// Detect browser language tags from `window.navigator.languages`.
 fn browser_languages() -> Vec<String> {
@@ -166,6 +175,21 @@ pub fn AppShell() -> impl IntoView {
     let engine_view = RwSignal::new(EngineView::default());
     let engine_host = StoredValue::new_local(EngineHost::new(move |view| engine_view.set(view)));
     let engine_session = StoredValue::new_local(None::<[u8; 16]>);
+    let is_pdf_document = RwSignal::new(false);
+    let pdf_viewer = RwSignal::new(WathaeqViewerState::default());
+    let pdf_search = RwSignal::new(WathaeqSearchState::default());
+    let pdf_semantics = RwSignal::new(PdfSemanticsStore::default());
+    let pdf_page_input = RwSignal::new(String::new());
+    let pdf_page_live = RwSignal::new(String::new());
+    let pdf_unlock_value = RwSignal::new(String::new());
+    let scrub_pdf_unlock_value = move || {
+        pdf_unlock_value.update(|buf| {
+            buf.zeroize();
+            buf.clear();
+        });
+    };
+    let pdf_dragged_slot = StoredValue::new_local(None::<PageSlotId>);
+    let pdf_edit_pending = StoredValue::new_local(false);
     let initial_theme = initial_theme();
     apply_document_theme(initial_theme);
     let theme = RwSignal::new(initial_theme);
@@ -259,6 +283,211 @@ pub fn AppShell() -> impl IntoView {
         set_status_assertive.set(true);
         set_toast_message.set(Some(msg));
     };
+    let render_pdf_tiles = move || {
+        let mut tiles = Vec::new();
+        let mut cw = 640u32;
+        let mut ch = 480u32;
+        let mut announcement = None;
+        let loc = locale.get_untracked();
+        pdf_viewer.update(|viewer| {
+            viewer.dpr = web_sys::window()
+                .map_or(1.0, |w| w.device_pixel_ratio())
+                .clamp(1.0, 3.0);
+            if viewer.is_locked() || viewer.total_pages() == 0 {
+                return;
+            }
+            let (pw, ph) = viewer.active_page_device_size();
+            cw = viewer.viewport_w.min(pw).max(1);
+            ch = viewer.viewport_h.min(ph).max(1);
+            tiles = viewer.plan_active_tiles();
+            if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
+                announcement = Some(format_page_position(
+                    loc,
+                    (idx + 1) as u32,
+                    viewer.total_pages(),
+                    &page.label,
+                ));
+            }
+        });
+        if let Some(msg) = announcement {
+            pdf_page_live.set(msg);
+        }
+        if !tiles.is_empty() {
+            engine_host.get_value().pdf_render_tiles(tiles, cw, ch);
+        }
+    };
+    let handle_page_nav = move |outcome: PageNavOutcome| match outcome {
+        PageNavOutcome::Selected(idx) => {
+            pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
+            render_pdf_tiles();
+        }
+        PageNavOutcome::NeedPageMeta(idx) => {
+            engine_host.get_value().pdf_page_meta(idx as u32);
+        }
+        PageNavOutcome::Unchanged => {}
+    };
+    engine_host
+        .get_value()
+        .set_pdf_listener(move |event| match event {
+            PdfHostEvent::Document(summary) => {
+                let followup = pdf_viewer
+                    .try_update(|viewer| viewer.on_summary(summary))
+                    .unwrap_or(SummaryFollowup::None);
+                match followup {
+                    SummaryFollowup::NeedPageMetaBySlot(slot) => {
+                        // Keep `pdf_edit_pending` armed until the by-slot lookup resolves
+                        // the moved page's new index (or fails).
+                        engine_host.get_value().pdf_page_meta_by_slot(slot);
+                    }
+                    SummaryFollowup::None => {
+                        pdf_edit_pending.set_value(false);
+                        if let Some(idx) =
+                            pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
+                        {
+                            pdf_page_input
+                                .set(format_localized_count(locale.get_untracked(), idx + 1));
+                        }
+                        // Render tiles for every Wathaeq session, including blank launcher docs
+                        // (which keep `is_pdf_document == false` for `#editorSurface` while
+                        // presenting frames exclusively through bounded PDF tiles).
+                        render_pdf_tiles();
+                    }
+                }
+            }
+            PdfHostEvent::InspectFailed(_) => {
+                pdf_edit_pending.set_value(false);
+            }
+            PdfHostEvent::PageMeta { index, page } => {
+                let (selected, still_resolving) = pdf_viewer
+                    .try_update(|viewer| {
+                        let selected = viewer.on_page_meta(index as usize, page);
+                        (selected, viewer.pending_page_slot.is_some())
+                    })
+                    .unwrap_or((false, false));
+                if !still_resolving {
+                    pdf_edit_pending.set_value(false);
+                }
+                if selected {
+                    pdf_page_input.set(format_localized_count(
+                        locale.get_untracked(),
+                        index as usize + 1,
+                    ));
+                    render_pdf_tiles();
+                }
+            }
+            PdfHostEvent::PageMetaFailed(_) => {
+                pdf_edit_pending.set_value(false);
+                let outcome = pdf_viewer
+                    .try_update(WathaeqViewerState::on_page_meta_failed)
+                    .unwrap_or(PageNavOutcome::Unchanged);
+                handle_page_nav(outcome);
+            }
+            PdfHostEvent::Search(results) => {
+                let first_match = results
+                    .matches
+                    .first()
+                    .map(|m| (m.slot, m.page_index as usize));
+                pdf_search.update(|s| s.on_results(results));
+                if let Some((slot, page_idx)) = first_match {
+                    let changed = pdf_viewer.with_untracked(|v| v.active_slot != Some(slot));
+                    if changed {
+                        let outcome = pdf_viewer
+                            .try_update(|v| {
+                                if v.select_slot(slot) {
+                                    PageNavOutcome::Selected(
+                                        v.active_page_index().unwrap_or(page_idx),
+                                    )
+                                } else {
+                                    v.select_page_index(page_idx)
+                                }
+                            })
+                            .unwrap_or(PageNavOutcome::Unchanged);
+                        handle_page_nav(outcome);
+                    }
+                }
+            }
+            PdfHostEvent::Patch(patch) => {
+                if is_pdf_document.get_untracked() {
+                    pdf_semantics.update(|store| store.apply_patch(&patch));
+                }
+            }
+            PdfHostEvent::EditRejected(code) => {
+                pdf_edit_pending.set_value(false);
+                if code == WebErrorCode::Permission {
+                    announce_error(strings.get_untracked().pdf_save_refused);
+                }
+            }
+            PdfHostEvent::UnlockFailed(_) => {
+                pdf_viewer.update(|v| v.password_error = true);
+                announce_error(strings.get_untracked().pdf_password_wrong);
+            }
+            PdfHostEvent::TileCacheStats {
+                live_bytes,
+                peak_bytes,
+                hits,
+                tiles_drawn,
+            } => {
+                pdf_viewer
+                    .update(|v| v.record_cache_stats(live_bytes, peak_bytes, hits, tiles_drawn));
+            }
+            PdfHostEvent::TileDiscarded => {
+                pdf_viewer.update(WathaeqViewerState::record_stale_tile_discarded);
+            }
+            PdfHostEvent::Exported { format, bytes } => {
+                let name = supervisor
+                    .read_value()
+                    .active_source()
+                    .map(suggested_name)
+                    .unwrap_or_else(|| format!("maktab-copy.{}", format.extension()));
+                if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    let msg = strings.get_untracked().toast_download_offered;
+                    set_status_live.set(msg.clone());
+                    set_status_assertive.set(false);
+                    set_toast_message.set(Some(msg));
+                } else {
+                    announce_error(strings.get_untracked().save_failed);
+                }
+            }
+            PdfHostEvent::ExportFailed(code) => {
+                let s = strings.get_untracked();
+                if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
+                    pdf_viewer.update(|v| v.save_refused = true);
+                    announce_error(s.pdf_save_refused);
+                } else {
+                    announce_error(s.save_failed);
+                }
+            }
+            PdfHostEvent::WorkerRestarted => {
+                pdf_edit_pending.set_value(false);
+                pdf_viewer.update(WathaeqViewerState::on_worker_restarted);
+                scrub_pdf_unlock_value();
+            }
+        });
+    let apply_pdf_edit = move |edit: PdfEdit| {
+        if pdf_edit_pending.get_value()
+            || !pdf_viewer.with_untracked(WathaeqViewerState::can_organize)
+        {
+            return;
+        }
+        match engine_host.get_value().pdf_edit(edit) {
+            Ok(()) => pdf_edit_pending.set_value(true),
+            Err(WebErrorCode::Permission) => {
+                announce_error(strings.get_untracked().pdf_save_refused);
+            }
+            Err(_) => {}
+        }
+    };
+    let run_pdf_search = move |raw_query: String| {
+        pdf_search.update(|s| s.query = raw_query);
+        let query = pdf_search.with_untracked(WathaeqSearchState::build_query);
+        match query {
+            Some(q) => engine_host.get_value().pdf_search(q),
+            None => pdf_search.update(|s| {
+                s.results = Default::default();
+                s.active_index = 0;
+            }),
+        }
+    };
     let sync = move || {
         let sup = supervisor.read_value();
         let st = sup.state();
@@ -302,10 +531,22 @@ pub fn AppShell() -> impl IntoView {
         // committed change as one edit, so an IME preedit never reaches the worker.
         match sup.active_source() {
             Some(source) => {
+                let pdf_doc =
+                    source.engine == WebEngine::Wathaeq && !source.original_bytes.is_empty();
+                if is_pdf_document.get_untracked() != pdf_doc {
+                    is_pdf_document.set(pdf_doc);
+                }
                 let text = source.can_edit_text()
                     && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
                 if engine_session.get_value() != Some(st.session) {
                     engine_session.set_value(Some(st.session));
+                    pdf_edit_pending.set_value(false);
+                    pdf_viewer.update(WathaeqViewerState::reset);
+                    pdf_search.update(WathaeqSearchState::clear);
+                    pdf_semantics.update(PdfSemanticsStore::clear);
+                    pdf_page_input.set(String::new());
+                    pdf_page_live.set(String::new());
+                    scrub_pdf_unlock_value();
                     let document = if source.original_bytes.is_empty() {
                         DocSource::Blank {
                             rtl: st.locale == Locale::Ar,
@@ -328,8 +569,16 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             None => {
+                if is_pdf_document.get_untracked() {
+                    is_pdf_document.set(false);
+                }
                 if engine_session.get_value().is_some() {
                     engine_session.set_value(None);
+                    pdf_edit_pending.set_value(false);
+                    pdf_viewer.update(WathaeqViewerState::reset);
+                    pdf_search.update(WathaeqSearchState::clear);
+                    pdf_semantics.update(PdfSemanticsStore::clear);
+                    scrub_pdf_unlock_value();
                     engine_host.get_value().close();
                 }
             }
@@ -541,6 +790,17 @@ pub fn AppShell() -> impl IntoView {
             return;
         }
         remember_focus();
+        if is_pdf_document.get_untracked() {
+            if !pdf_viewer.with_untracked(WathaeqViewerState::can_export_copy) {
+                pdf_viewer.update(|v| v.save_refused = true);
+                announce_error(strings.get_untracked().pdf_save_refused);
+                return;
+            }
+            if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
+                announce_error(strings.get_untracked().save_failed);
+            }
+            return;
+        }
         let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
             return;
         };
@@ -999,12 +1259,22 @@ pub fn AppShell() -> impl IntoView {
             if palette_open.get_untracked() {
                 return;
             }
-            let composing = ev.is_composing() || is_composing.get_untracked();
+            let composing = ev.is_composing()
+                || is_composing.get_untracked()
+                || pdf_search.with_untracked(|s| s.is_composing);
             let in_editor = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
-                .map(|el| el.id() == "editorSurface")
-                .unwrap_or(false);
+                .is_some_and(|el| {
+                    matches!(
+                        el.id().as_str(),
+                        "editorSurface"
+                            | "pdfPageInput"
+                            | "pdfSearchInput"
+                            | "pdfPasswordInput"
+                            | "pdfOrganizer"
+                    )
+                });
             let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
             let input = KeyEventInput {
@@ -1541,6 +1811,7 @@ pub fn AppShell() -> impl IntoView {
                             class="editor-surface"
                             id="editorSurface"
                             node_ref=editor_ref
+                            hidden=move || is_pdf_document.get()
                             spellcheck="false"
                             aria-label=move || strings.get().editor_label
                             readonly=move || !editable.get() || has_dirty_prompt.get()
@@ -1551,6 +1822,656 @@ pub fn AppShell() -> impl IntoView {
                             on:input=on_editor_input
                             on:blur=on_editor_blur
                         />
+                        <Show when=move || is_pdf_document.get()>
+                            <section
+                                class="pdf-viewer"
+                                id="wathaeqViewer"
+                                aria-label=move || strings.get().pdf_viewer_label
+                                data-pdf-pages=move || pdf_viewer.with(|v| v.total_pages().to_string())
+                                data-pdf-page=move || pdf_viewer.with(|v| v.active_page_index().map_or(0, |i| i + 1).to_string())
+                                data-pdf-slot=move || pdf_viewer.with(|v| v.active_slot.map_or_else(String::new, PageSlotId::to_hex))
+                                data-pdf-label=move || pdf_viewer.with(|v| v.active_page().map_or_else(String::new, |p| p.label.clone()))
+                                data-pdf-rotation=move || pdf_viewer.with(|v| v.active_effective_rotation().to_string())
+                                data-pdf-zoom=move || pdf_viewer.with(|v| (v.zoom * 100.0).round().to_string())
+                                data-pdf-tiles=move || pdf_viewer.with(|v| v.tiles_rendered.to_string())
+                                data-pdf-stale-discarded=move || pdf_viewer.with(|v| v.stale_tiles_discarded.to_string())
+                                data-pdf-cache-bytes=move || pdf_viewer.with(|v| v.cache_live_bytes.to_string())
+                                data-pdf-peak-cache-bytes=move || pdf_viewer.with(|v| v.cache_peak_bytes.to_string())
+                                data-pdf-cache-hits=move || pdf_viewer.with(|v| v.cache_hits.to_string())
+                                data-pdf-partial=move || pdf_viewer.with(|v| v.has_partial_warning().to_string())
+                                data-pdf-signature=move || pdf_viewer.with(|v| if v.summary.as_ref().is_some_and(|s| s.security.has_signatures) { "unverified" } else { "none" })
+                                data-pdf-encrypted=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.security.encrypted).to_string())
+                                data-pdf-locked=move || pdf_viewer.with(|v| v.is_locked().to_string())
+                                data-pdf-restricted=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.security.restricted).to_string())
+                                data-pdf-image-only=move || pdf_viewer.with(|v| v.active_page().is_some_and(|p| p.image_only).to_string())
+                                data-pdf-dirty=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.dirty).to_string())
+                                data-pdf-can-export=move || pdf_viewer.with(|v| v.can_export_copy().to_string())
+                                data-pdf-rev=move || pdf_viewer.with(|v| v.summary.as_ref().map_or(0, |s| s.rev).to_string())
+                            >
+                                <div class="pdf-toolbar" id="pdfToolbar" role="toolbar" aria-label=move || strings.get().pdf_toolbar_label>
+                                    <div class="pdf-toolbar-group">
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfPrevPage"
+                                            disabled=move || pdf_viewer.with(|v| v.active_page_index().unwrap_or(0) == 0)
+                                            on:click=move |_| {
+                                                let outcome = pdf_viewer
+                                                    .try_update(WathaeqViewerState::prev_page)
+                                                    .unwrap_or(PageNavOutcome::Unchanged);
+                                                handle_page_nav(outcome);
+                                            }
+                                        >
+                                            {move || strings.get().pdf_prev_page}
+                                        </button>
+                                        <form
+                                            id="pdfPageJumpForm"
+                                            class="pdf-toolbar-group"
+                                            on:submit=move |ev: ev::SubmitEvent| {
+                                                ev.prevent_default();
+                                                let raw = pdf_page_input.get_untracked();
+                                                let outcome = pdf_viewer
+                                                    .try_update(|v| v.jump_to_input(&raw))
+                                                    .unwrap_or(PageNavOutcome::Unchanged);
+                                                handle_page_nav(outcome);
+                                            }
+                                        >
+                                            <input
+                                                type="text"
+                                                id="pdfPageInput"
+                                                class="pdf-page-input"
+                                                inputmode="numeric"
+                                                autocomplete="off"
+                                                aria-label=move || strings.get().pdf_page_jump_label
+                                                prop:value=move || pdf_page_input.get()
+                                                on:input=move |ev| pdf_page_input.set(event_target_value(&ev))
+                                            />
+                                        </form>
+                                        <span class="pdf-meta-chip" id="pdfPageCount">
+                                            {move || format_localized_count(locale.get(), pdf_viewer.with(|v| v.total_pages() as usize))}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfNextPage"
+                                            disabled=move || pdf_viewer.with(|v| {
+                                                let len = v.total_pages() as usize;
+                                                len == 0 || v.active_page_index().unwrap_or(0) + 1 >= len
+                                            })
+                                            on:click=move |_| {
+                                                let outcome = pdf_viewer
+                                                    .try_update(WathaeqViewerState::next_page)
+                                                    .unwrap_or(PageNavOutcome::Unchanged);
+                                                handle_page_nav(outcome);
+                                            }
+                                        >
+                                            {move || strings.get().pdf_next_page}
+                                        </button>
+                                    </div>
+                                    <div class="pdf-toolbar-group">
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfZoomOut"
+                                            on:click=move |_| {
+                                                pdf_viewer.update(WathaeqViewerState::zoom_out);
+                                                render_pdf_tiles();
+                                            }
+                                        >
+                                            {move || strings.get().pdf_zoom_out}
+                                        </button>
+                                        <span class="pdf-meta-chip" id="pdfZoomLevel">
+                                            {move || format!("{}%", pdf_viewer.with(|v| (v.zoom * 100.0).round() as u32))}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfZoomIn"
+                                            on:click=move |_| {
+                                                pdf_viewer.update(WathaeqViewerState::zoom_in);
+                                                render_pdf_tiles();
+                                            }
+                                        >
+                                            {move || strings.get().pdf_zoom_in}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfRotateView"
+                                            on:click=move |_| {
+                                                pdf_viewer.update(WathaeqViewerState::rotate_view_cw);
+                                                render_pdf_tiles();
+                                            }
+                                        >
+                                            {move || strings.get().pdf_rotate_view}
+                                        </button>
+                                    </div>
+                                    <div class="pdf-toolbar-group">
+                                        <input
+                                            type="search"
+                                            id="pdfSearchInput"
+                                            class="pdf-search-input"
+                                            autocomplete="off"
+                                            spellcheck="false"
+                                            aria-label=move || strings.get().pdf_search_label
+                                            placeholder=move || strings.get().pdf_search_placeholder
+                                            prop:value=move || pdf_search.with(|s| s.query.clone())
+                                            on:compositionstart=move |_| pdf_search.update(|s| s.is_composing = true)
+                                            on:compositionend=move |ev: ev::CompositionEvent| {
+                                                pdf_search.update(|s| s.is_composing = false);
+                                                run_pdf_search(event_target_value(&ev));
+                                            }
+                                            on:input=move |ev| {
+                                                let val = event_target_value(&ev);
+                                                if pdf_search.with_untracked(|s| s.is_composing) {
+                                                    pdf_search.update(|s| s.query = val);
+                                                } else {
+                                                    run_pdf_search(val);
+                                                }
+                                            }
+                                        />
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfSearchPrev"
+                                            disabled=move || pdf_search.with(|s| s.results.matches.is_empty())
+                                            on:click=move |_| {
+                                                let target = pdf_search
+                                                    .try_update(|s| s.prev_match().map(|m| (m.slot, m.page_index as usize)))
+                                                    .flatten();
+                                                if let Some((slot, page_idx)) = target {
+                                                    let outcome = pdf_viewer
+                                                        .try_update(|v| {
+                                                            if v.select_slot(slot) {
+                                                                PageNavOutcome::Selected(
+                                                                    v.active_page_index().unwrap_or(page_idx),
+                                                                )
+                                                            } else {
+                                                                v.select_page_index(page_idx)
+                                                            }
+                                                        })
+                                                        .unwrap_or(PageNavOutcome::Unchanged);
+                                                    handle_page_nav(outcome);
+                                                }
+                                            }
+                                        >
+                                            {move || strings.get().pdf_search_prev}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfSearchNext"
+                                            disabled=move || pdf_search.with(|s| s.results.matches.is_empty())
+                                            on:click=move |_| {
+                                                let target = pdf_search
+                                                    .try_update(|s| s.next_match().map(|m| (m.slot, m.page_index as usize)))
+                                                    .flatten();
+                                                if let Some((slot, page_idx)) = target {
+                                                    let outcome = pdf_viewer
+                                                        .try_update(|v| {
+                                                            if v.select_slot(slot) {
+                                                                PageNavOutcome::Selected(
+                                                                    v.active_page_index().unwrap_or(page_idx),
+                                                                )
+                                                            } else {
+                                                                v.select_page_index(page_idx)
+                                                            }
+                                                        })
+                                                        .unwrap_or(PageNavOutcome::Unchanged);
+                                                    handle_page_nav(outcome);
+                                                }
+                                            }
+                                        >
+                                            {move || strings.get().pdf_search_next}
+                                        </button>
+                                        <span class="pdf-meta-chip" id="pdfSearchStatus" role="status" aria-live="polite">
+                                            {move || {
+                                                let s = strings.get();
+                                                let loc = locale.get();
+                                                pdf_search.with(|st| {
+                                                    if st.query.trim().is_empty() {
+                                                        String::new()
+                                                    } else if st.results.matches.is_empty() {
+                                                        s.pdf_search_no_matches.clone()
+                                                    } else {
+                                                        let cur = format_localized_count(loc, st.active_index + 1);
+                                                        let tot = format_localized_count(loc, st.results.matches.len());
+                                                        if st.results.capped {
+                                                            format!("{cur}/{tot}+ · {}", s.pdf_search_capped)
+                                                        } else {
+                                                            format!("{cur}/{tot}")
+                                                        }
+                                                    }
+                                                })
+                                            }}
+                                        </span>
+                                    </div>
+                                    <div class="pdf-toolbar-group">
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfUndo"
+                                            disabled=move || pdf_viewer.with(|v| !v.can_organize() || !v.summary.as_ref().is_some_and(|s| s.can_undo))
+                                            on:click=move |_| {
+                                                let can = pdf_viewer.with_untracked(|v| v.summary.as_ref().is_some_and(|s| s.can_undo));
+                                                if let Some(edit) = undo_edit(can) {
+                                                    apply_pdf_edit(edit);
+                                                }
+                                            }
+                                        >
+                                            {move || strings.get().pdf_undo}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary btn-xs"
+                                            id="pdfRedo"
+                                            disabled=move || pdf_viewer.with(|v| !v.can_organize() || !v.summary.as_ref().is_some_and(|s| s.can_redo))
+                                            on:click=move |_| {
+                                                let can = pdf_viewer.with_untracked(|v| v.summary.as_ref().is_some_and(|s| s.can_redo));
+                                                if let Some(edit) = redo_edit(can) {
+                                                    apply_pdf_edit(edit);
+                                                }
+                                            }
+                                        >
+                                            {move || strings.get().pdf_redo}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-primary btn-xs"
+                                            id="pdfSaveCopy"
+                                            on:click=move |_| trigger_save_copy()
+                                        >
+                                            {move || strings.get().save_copy}
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="pdf-banners">
+                                    <Show when=move || pdf_viewer.with(WathaeqViewerState::has_partial_warning)>
+                                        <div class="pdf-banner" id="pdfPartialBanner" role="status">
+                                            <span>
+                                                <strong>{move || strings.get().pdf_partial_badge}</strong>
+                                                " · "
+                                                {move || {
+                                                    let loc = locale.get();
+                                                    pdf_viewer.with(|v| {
+                                                        v.all_partial_reasons()
+                                                            .into_iter()
+                                                            .map(|r| format_partial_reason(loc, r))
+                                                            .filter(|t| !t.is_empty())
+                                                            .collect::<Vec<_>>()
+                                                            .join(" · ")
+                                                    })
+                                                }}
+                                            </span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.security.has_signatures))>
+                                        <div class="pdf-banner" id="pdfSignatureBanner" role="status">
+                                            <span>
+                                                <strong>{move || strings.get().pdf_signature_unverified}</strong>
+                                                " · "
+                                                {move || strings.get().pdf_signature_note}
+                                            </span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || pdf_viewer.with(|v| matches!(v.read_only_reason(), PdfReadOnlyReason::Encrypted | PdfReadOnlyReason::Restricted))>
+                                        <div class="pdf-banner pdf-banner-error" id="pdfSecurityBanner" role="status">
+                                            <span>
+                                                {move || {
+                                                    let s = strings.get();
+                                                    if pdf_viewer.with(|v| v.read_only_reason() == PdfReadOnlyReason::Encrypted) {
+                                                        s.pdf_encrypted_read_only
+                                                    } else {
+                                                        s.pdf_restricted_read_only
+                                                    }
+                                                }}
+                                            </span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.has_deleted_pages))>
+                                        <div class="pdf-banner" id="pdfDeleteWarning" role="status">
+                                            <span>{move || strings.get().pdf_delete_warning}</span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || pdf_viewer.with(|v| v.active_page().is_some_and(|p| p.image_only))>
+                                        <div class="pdf-banner" id="pdfImageOnlyStatus" role="status">
+                                            <span>{move || strings.get().pdf_image_only}</span>
+                                        </div>
+                                    </Show>
+                                    <Show when=move || pdf_viewer.with(|v| v.is_locked() && v.password_cancelled)>
+                                        <div class="pdf-banner pdf-banner-error" id="pdfLockedNotice" role="status">
+                                            <span>{move || strings.get().pdf_locked_status}</span>
+                                        </div>
+                                    </Show>
+                                </div>
+
+                                <Show when=move || pdf_viewer.with(WathaeqViewerState::needs_password_prompt)>
+                                    <div class="confirm-dialog" id="pdfPasswordDialog" role="dialog" aria-modal="true" aria-labelledby="pdfPasswordTitle">
+                                        <div class="recovery-copy">
+                                            <span class="recovery-title" id="pdfPasswordTitle">{move || strings.get().pdf_password_title}</span>
+                                            <span class="recovery-hint">{move || strings.get().pdf_password_hint}</span>
+                                            <Show when=move || pdf_viewer.with(|v| v.password_error)>
+                                                <span class="recovery-hint" id="pdfPasswordError" role="alert">{move || strings.get().pdf_password_wrong}</span>
+                                            </Show>
+                                        </div>
+                                        <form
+                                            class="pdf-dialog-row"
+                                            on:submit=move |ev: ev::SubmitEvent| {
+                                                ev.prevent_default();
+                                                let raw = pdf_unlock_value.get_untracked();
+                                                scrub_pdf_unlock_value();
+                                                if let Ok(input) = UnlockInput::new(raw) {
+                                                    let _ = engine_host.get_value().pdf_unlock(input);
+                                                }
+                                            }
+                                        >
+                                            <input
+                                                type="password"
+                                                id="pdfPasswordInput"
+                                                class="pdf-password-input"
+                                                autocomplete="off"
+                                                aria-label=move || strings.get().pdf_password_placeholder
+                                                placeholder=move || strings.get().pdf_password_placeholder
+                                                prop:value=move || pdf_unlock_value.get()
+                                                on:input=move |ev| {
+                                                    let next = event_target_value(&ev);
+                                                    pdf_unlock_value.update(|buf| {
+                                                        buf.zeroize();
+                                                        *buf = next;
+                                                    });
+                                                }
+                                            />
+                                            <button type="submit" class="btn btn-primary btn-xs" id="pdfPasswordSubmit">
+                                                {move || strings.get().pdf_password_unlock}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn btn-secondary btn-xs"
+                                                id="pdfPasswordCancel"
+                                                on:click=move |_| {
+                                                    scrub_pdf_unlock_value();
+                                                    pdf_viewer.update(|v| v.password_cancelled = true);
+                                                }
+                                            >
+                                                {move || strings.get().pdf_password_cancel}
+                                            </button>
+                                        </form>
+                                    </div>
+                                </Show>
+
+                                <Show when=move || pdf_viewer.with(|v| v.pending_delete_slot.is_some())>
+                                    <div class="confirm-dialog" id="pdfDeleteConfirmDialog" role="alertdialog" aria-labelledby="pdfDeleteConfirmTitle">
+                                        <div class="recovery-copy">
+                                            <span class="recovery-title" id="pdfDeleteConfirmTitle">{move || strings.get().pdf_delete_confirm_title}</span>
+                                            <span class="recovery-hint">{move || strings.get().pdf_delete_confirm_body}</span>
+                                        </div>
+                                        <div class="pdf-dialog-row">
+                                            <button
+                                                type="button"
+                                                class="btn btn-secondary btn-xs"
+                                                id="pdfDeleteCancelBtn"
+                                                on:click=move |_| pdf_viewer.update(|v| v.pending_delete_slot = None)
+                                            >
+                                                {move || strings.get().pdf_password_cancel}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn btn-primary btn-xs"
+                                                id="pdfDeleteConfirmBtn"
+                                                on:click=move |_| {
+                                                    let edit = pdf_viewer.with_untracked(|v| {
+                                                        v.pending_delete_slot.and_then(|slot| {
+                                                            delete_slot_count(slot, v.total_pages() as usize)
+                                                        })
+                                                    });
+                                                    pdf_viewer.update(|v| v.pending_delete_slot = None);
+                                                    if let Some(edit) = edit {
+                                                        apply_pdf_edit(edit);
+                                                    }
+                                                }
+                                            >
+                                                {move || strings.get().pdf_delete_page}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </Show>
+
+                                <Show when=move || pdf_viewer.with(|v| v.pending_external_link.is_some())>
+                                    <div class="confirm-dialog" id="pdfLinkConfirmDialog" role="alertdialog" aria-labelledby="pdfLinkConfirmTitle">
+                                        <div class="recovery-copy">
+                                            <span class="recovery-title" id="pdfLinkConfirmTitle">{move || strings.get().pdf_link_confirm_title}</span>
+                                            <span class="recovery-hint">
+                                                {move || strings.get().pdf_link_confirm_body}
+                                                " "
+                                                <bdi id="pdfLinkConfirmTarget">{move || pdf_viewer.with(|v| v.pending_external_link.clone().unwrap_or_default())}</bdi>
+                                            </span>
+                                        </div>
+                                        <div class="pdf-dialog-row">
+                                            <button
+                                                type="button"
+                                                class="btn btn-secondary btn-xs"
+                                                id="pdfLinkConfirmCancel"
+                                                on:click=move |_| pdf_viewer.update(WathaeqViewerState::cancel_external_link)
+                                            >
+                                                {move || strings.get().pdf_password_cancel}
+                                            </button>
+                                            <a
+                                                class="btn btn-primary btn-xs"
+                                                id="pdfLinkConfirmOpen"
+                                                href=move || pdf_viewer.with(|v| v.pending_external_link.clone().unwrap_or_default())
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                referrerpolicy="no-referrer"
+                                                on:click=move |_| pdf_viewer.update(WathaeqViewerState::cancel_external_link)
+                                            >
+                                                {move || strings.get().pdf_link_confirm_open}
+                                            </a>
+                                        </div>
+                                    </div>
+                                </Show>
+
+                                <div class="pdf-workspace-grid">
+                                    <aside
+                                        class="pdf-organizer"
+                                        id="pdfOrganizer"
+                                        tabindex="0"
+                                        role="region"
+                                        aria-label=move || strings.get().pdf_organizer_label
+                                        on:keydown=move |ev: ev::KeyboardEvent| {
+                                            if !pdf_viewer.with_untracked(WathaeqViewerState::can_organize) {
+                                                return;
+                                            }
+                                            let intent = pdf_viewer.with_untracked(|v| {
+                                                let active = v.active_slot?;
+                                                let active_idx = v.active_page_index()?;
+                                                let can_undo = v.summary.as_ref().is_some_and(|s| s.can_undo);
+                                                let can_redo = v.summary.as_ref().is_some_and(|s| s.can_redo);
+                                                handle_organizer_key_at(
+                                                    &ev.key(),
+                                                    ev.alt_key(),
+                                                    ev.ctrl_key() || ev.meta_key(),
+                                                    ev.shift_key(),
+                                                    ev.is_composing(),
+                                                    active,
+                                                    active_idx,
+                                                    v.total_pages() as usize,
+                                                    can_undo,
+                                                    can_redo,
+                                                )
+                                            });
+                                            if let Some(intent) = intent {
+                                                ev.prevent_default();
+                                                match intent {
+                                                    OrganizerIntent::Edit(edit) => apply_pdf_edit(edit),
+                                                    OrganizerIntent::RequestDelete(slot) => {
+                                                        pdf_viewer.update(|v| v.pending_delete_slot = Some(slot));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    >
+                                        <div class="pdf-organizer-title">{move || strings.get().pdf_organizer_label}</div>
+                                        <ul class="pdf-organizer-list" id="pdfOrganizerList" role="list">
+                                            {move || {
+                                                let s = strings.get();
+                                                let loc = locale.get();
+                                                let can_org = pdf_viewer.with(WathaeqViewerState::can_organize);
+                                                let active_slot = pdf_viewer.with(|v| v.active_slot);
+                                                let pages = pdf_viewer.with(|v| v.pages().to_vec());
+                                                let total = pdf_viewer.with(|v| v.total_pages() as usize);
+                                                pages.into_iter().enumerate().map(|(index, page)| {
+                                                    let slot = page.slot;
+                                                    let slot_hex = slot.to_hex();
+                                                    let is_active = active_slot == Some(slot);
+                                                    let eff_rot = page.effective_rotation();
+                                                    let label = page.label.clone();
+                                                    let pos_text = format_localized_count(loc, index + 1);
+                                                    let move_up_label = s.pdf_move_earlier.clone();
+                                                    let move_down_label = s.pdf_move_later.clone();
+                                                    let rot_label = s.pdf_rotate_page.clone();
+                                                    let del_label = s.pdf_delete_page.clone();
+                                                    let disable_up = !can_org || index == 0;
+                                                    let disable_down = !can_org || index + 1 >= total;
+                                                    let disable_del = !can_org || total <= 1;
+                                                    view! {
+                                                        <li
+                                                            class="pdf-org-item"
+                                                            class:active=is_active
+                                                            role="listitem"
+                                                            data-slot-id=slot_hex
+                                                            data-page-index=index.to_string()
+                                                            data-rotation=eff_rot.to_string()
+                                                            data-label=label.clone()
+                                                            draggable=if can_org { "true" } else { "false" }
+                                                            on:dragstart=move |_| pdf_dragged_slot.set_value(Some(slot))
+                                                            on:dragover=move |ev: ev::DragEvent| {
+                                                                if can_org {
+                                                                    ev.prevent_default();
+                                                                }
+                                                            }
+                                                            on:drop=move |ev: ev::DragEvent| {
+                                                                ev.prevent_default();
+                                                                if let Some(dragged) = pdf_dragged_slot.write_value().take() {
+                                                                    let edit = pdf_viewer.with_untracked(|v| {
+                                                                        let from = v.pages().iter().position(|p| p.slot == dragged)?;
+                                                                        move_slot_to(dragged, from, index, v.total_pages() as usize)
+                                                                    });
+                                                                    if let Some(edit) = edit {
+                                                                        apply_pdf_edit(edit);
+                                                                    }
+                                                                }
+                                                            }
+                                                        >
+                                                            <div class="pdf-org-head">
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-ghost btn-xs pdf-page-select"
+                                                                    on:click=move |_| {
+                                                                        pdf_viewer.update(|v| { let _ = v.select_slot(slot); });
+                                                                        pdf_page_input.set(format_localized_count(locale.get_untracked(), index + 1));
+                                                                        render_pdf_tiles();
+                                                                    }
+                                                                >
+                                                                    <bdi>{format!("{pos_text} · {label}")}</bdi>
+                                                                </button>
+                                                                <span class="pdf-meta-chip">{format!("{eff_rot}°")}</span>
+                                                            </div>
+                                                            <div class="pdf-org-actions">
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-secondary btn-xs pdf-move-earlier"
+                                                                    disabled=disable_up
+                                                                    on:click=move |_| {
+                                                                        let edit = pdf_viewer.with_untracked(|v| {
+                                                                            move_slot_earlier_at(slot, index, v.total_pages() as usize)
+                                                                        });
+                                                                        if let Some(edit) = edit {
+                                                                            apply_pdf_edit(edit);
+                                                                        }
+                                                                    }
+                                                                >
+                                                                    {move_up_label}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-secondary btn-xs pdf-move-later"
+                                                                    disabled=disable_down
+                                                                    on:click=move |_| {
+                                                                        let edit = pdf_viewer.with_untracked(|v| {
+                                                                            move_slot_later_at(slot, index, v.total_pages() as usize)
+                                                                        });
+                                                                        if let Some(edit) = edit {
+                                                                            apply_pdf_edit(edit);
+                                                                        }
+                                                                    }
+                                                                >
+                                                                    {move_down_label}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-secondary btn-xs pdf-rotate-cw"
+                                                                    disabled=!can_org
+                                                                    on:click=move |_| apply_pdf_edit(rotate_slot_cw(slot))
+                                                                >
+                                                                    {rot_label}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-secondary btn-xs pdf-delete-page"
+                                                                    disabled=disable_del
+                                                                    on:click=move |_| pdf_viewer.update(|v| v.pending_delete_slot = Some(slot))
+                                                                >
+                                                                    {del_label}
+                                                                </button>
+                                                            </div>
+                                                        </li>
+                                                    }
+                                                }).collect_view()
+                                            }}
+                                        </ul>
+                                    </aside>
+
+                                    <div>
+                                        <div class="pdf-meta-chip" id="pdfPageLive" role="status" aria-live="polite">
+                                            {move || pdf_page_live.get()}
+                                        </div>
+                                        <div class="pdf-reading-sections" id="pdfReadingSections" role="region" aria-label=move || strings.get().pdf_reading_label>
+                                            {move || {
+                                                let s = strings.get();
+                                                let sections = pdf_viewer.with(|v| {
+                                                    v.summary.as_ref().map(|sum| {
+                                                        pdf_semantics.with(|store| store.sections(sum))
+                                                    }).unwrap_or_default()
+                                                });
+                                                sections.into_iter().map(|sec| {
+                                                    let dir = if sec.rtl { "rtl" } else { "ltr" };
+                                                    let img_msg = s.pdf_image_only.clone();
+                                                    let sec_label_attr = sec.label.clone();
+                                                    view! {
+                                                        <section
+                                                            class="pdf-page-section"
+                                                            data-slot-id=sec.slot_hex
+                                                            data-label=sec_label_attr
+                                                            dir=dir
+                                                        >
+                                                            <div class="pdf-page-section-label">
+                                                                <bdi>{sec.label}</bdi>
+                                                            </div>
+                                                            {if sec.image_only {
+                                                                view! { <p class="pdf-image-only-note">{img_msg}</p> }.into_any()
+                                                            } else {
+                                                                view! { <p class="pdf-page-text">{sec.text}</p> }.into_any()
+                                                            }}
+                                                        </section>
+                                                    }
+                                                }).collect_view()
+                                            }}
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
+                        </Show>
                         // Pixels come from the engine worker. The canvas belongs to the
                         // shell, so a stopped worker never strands it.
                         <section
@@ -1566,7 +2487,139 @@ pub fn AppShell() -> impl IntoView {
                             data-engine-drafts=move || engine_view.get().drafts.to_string()
                             data-engine-sync=move || engine_view.get().in_sync.to_string()
                         >
-                            <canvas class="engine-canvas" id=CANVAS_ID aria-hidden="true"></canvas>
+                            <div
+                                class="engine-canvas-stage"
+                                id="pdfViewport"
+                                dir="ltr"
+                                tabindex=move || if is_pdf_document.get() { "0" } else { "-1" }
+                                on:keydown=move |ev: ev::KeyboardEvent| {
+                                    if !is_pdf_document.get_untracked() || ev.is_composing() {
+                                        return;
+                                    }
+                                    let delta = match ev.key().as_str() {
+                                        "ArrowRight" => Some((256, 0)),
+                                        "ArrowLeft" => Some((-256, 0)),
+                                        "ArrowDown" => Some((0, 256)),
+                                        "ArrowUp" => Some((0, -256)),
+                                        _ => None,
+                                    };
+                                    if let Some((dx, dy)) = delta {
+                                        ev.prevent_default();
+                                        pdf_viewer.update(|v| v.pan_by(dx, dy));
+                                        render_pdf_tiles();
+                                    }
+                                }
+                            >
+                                <canvas class="engine-canvas" id=CANVAS_ID aria-hidden="true"></canvas>
+                                <Show when=move || is_pdf_document.get()>
+                                    <div class="pdf-overlay" id="pdfOverlay">
+                                        {move || {
+                                            let (slot, rot) = pdf_viewer.with(|v| (v.active_slot, v.active_effective_rotation()));
+                                            let boxes = slot
+                                                .map(|s| pdf_search.with(|st| st.highlights_for_slot(s, rot)))
+                                                .unwrap_or_default();
+                                            boxes.into_iter().map(|b| {
+                                                let left = format!("{:.3}%", b.left_pct);
+                                                let top = format!("{:.3}%", b.top_pct);
+                                                let width = format!("{:.3}%", b.width_pct);
+                                                let height = format!("{:.3}%", b.height_pct);
+                                                view! {
+                                                    <span
+                                                        class="pdf-highlight"
+                                                        class:active=b.active
+                                                        data-box-left=left.clone()
+                                                        data-box-top=top.clone()
+                                                        style:left=left
+                                                        style:top=top
+                                                        style:width=width
+                                                        style:height=height
+                                                    ></span>
+                                                }
+                                            }).collect_view()
+                                        }}
+                                        {move || {
+                                            let rot = pdf_viewer.with(WathaeqViewerState::active_effective_rotation);
+                                            let links = pdf_viewer.with(WathaeqViewerState::active_page_links);
+                                            let blocked_txt = strings.get().pdf_blocked_link;
+                                            links.into_iter().map(|link| {
+                                                let (x0, y0, x1, y1) = link.rect.rotated_unit(rot);
+                                                let left = format!("{:.3}%", (x0 * 100.0).clamp(0.0, 100.0));
+                                                let top = format!("{:.3}%", (y0 * 100.0).clamp(0.0, 100.0));
+                                                let width = format!("{:.3}%", ((x1 - x0) * 100.0).clamp(4.0, 100.0));
+                                                let height = format!("{:.3}%", ((y1 - y0) * 100.0).clamp(3.0, 100.0));
+                                                let link_id = link.id.to_string();
+                                                match link.kind {
+                                                    LinkKind::BlockedAction => view! {
+                                                        <span
+                                                            class="pdf-link pdf-link-blocked"
+                                                            aria-disabled="true"
+                                                            data-link-id=link_id
+                                                            style:left=left
+                                                            style:top=top
+                                                            style:width=width
+                                                            style:height=height
+                                                        >
+                                                            {blocked_txt.clone()}
+                                                        </span>
+                                                    }.into_any(),
+                                                    LinkKind::SafeExternal => {
+                                                        let link_clone = link.clone();
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                class="pdf-link pdf-link-safe"
+                                                                data-link-id=link_id
+                                                                style:left=left
+                                                                style:top=top
+                                                                style:width=width
+                                                                style:height=height
+                                                                on:click=move |_| {
+                                                                    pdf_viewer.update(|v| {
+                                                                        let _ = v.activate_link(&link_clone);
+                                                                    });
+                                                                }
+                                                            >
+                                                                <bdi>{link.target.clone()}</bdi>
+                                                            </button>
+                                                        }.into_any()
+                                                    }
+                                                    LinkKind::InternalPage(_) => {
+                                                        let link_clone = link.clone();
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                class="pdf-link pdf-link-internal"
+                                                                data-link-id=link_id
+                                                                style:left=left
+                                                                style:top=top
+                                                                style:width=width
+                                                                style:height=height
+                                                                on:click=move |_| {
+                                                                    let act = pdf_viewer
+                                                                        .try_update(|v| v.activate_link(&link_clone))
+                                                                        .unwrap_or(LinkActivation::Blocked);
+                                                                    match act {
+                                                                        LinkActivation::NavigatedPage(idx) => {
+                                                                            handle_page_nav(PageNavOutcome::Selected(idx));
+                                                                        }
+                                                                        LinkActivation::NeedPageMeta(idx) => {
+                                                                            handle_page_nav(PageNavOutcome::NeedPageMeta(idx));
+                                                                        }
+                                                                        LinkActivation::Blocked
+                                                                        | LinkActivation::ConfirmExternal(_) => {}
+                                                                    }
+                                                                }
+                                                            >
+                                                                "#"
+                                                            </button>
+                                                        }.into_any()
+                                                    }
+                                                }
+                                            }).collect_view()
+                                        }}
+                                    </div>
+                                </Show>
+                            </div>
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
                             <div class="engine-bar">
                                 <span class="engine-status" id="engineStatus" role="status">{engine_status_text}</span>

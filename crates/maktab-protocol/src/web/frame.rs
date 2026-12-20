@@ -10,6 +10,7 @@
 
 use super::pack::{PackId, PackRef};
 use super::patch::{Patch, Selection};
+pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
 use super::{LocalFormat, WebEngine, WebErrorCode};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -67,13 +68,6 @@ pub struct TextEdit {
     pub start: u32,
     pub end: u32,
     pub text: String,
-}
-
-/// Rotate one PDF page by quarter turns.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PdfEdit {
-    pub page: u32,
-    pub quarter_turns: u8,
 }
 
 /// Set the input of one cell.
@@ -245,6 +239,7 @@ pub enum Request {
     Cancel(u32),
     Release(u32),
     Close,
+    Pdf(PdfRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -269,6 +264,7 @@ pub enum Reply {
         retryable: bool,
     },
     Closed,
+    Pdf(PdfReply),
 }
 
 /// The typed transferable that accompanies one header.
@@ -306,6 +302,7 @@ impl Request {
             Self::Cancel(_) => "cancel",
             Self::Release(_) => "release",
             Self::Close => "close",
+            Self::Pdf(_) => "pdf",
         }
     }
 }
@@ -475,6 +472,9 @@ impl Writer {
     pub fn u16(&mut self, v: u16) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
+    pub fn i16(&mut self, v: i16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
     pub fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
@@ -528,6 +528,9 @@ impl<'a> Reader<'a> {
     }
     pub fn u16(&mut self) -> Result<u16, WebErrorCode> {
         Ok(u16::from_le_bytes(self.array()?))
+    }
+    pub fn i16(&mut self) -> Result<i16, WebErrorCode> {
+        Ok(i16::from_le_bytes(self.array()?))
     }
     pub fn u32(&mut self) -> Result<u32, WebErrorCode> {
         Ok(u32::from_le_bytes(self.array()?))
@@ -667,8 +670,7 @@ fn write_op(w: &mut Writer, op: &Op) {
         }
         Command::Pdf(edit) => {
             w.u8(2);
-            w.u32(edit.page);
-            w.u8(edit.quarter_turns);
+            edit.write(w);
         }
         Command::Sheet(edit) => {
             w.u8(3);
@@ -703,17 +705,7 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
                 text: r.string(MAX_COMMAND_TEXT_BYTES)?,
             })
         }
-        2 => {
-            let page = r.u32()?;
-            let quarter_turns = r.u8()?;
-            if quarter_turns > 3 {
-                return Err(WebErrorCode::BadFrame);
-            }
-            Command::Pdf(PdfEdit {
-                page,
-                quarter_turns,
-            })
-        }
+        2 => Command::Pdf(PdfEdit::read(r)?),
         3 => Command::Sheet(SheetEdit {
             sheet: r.u32()?,
             row: r.u32()?,
@@ -812,6 +804,10 @@ impl WireBody for Request {
                 w.u32(*lease);
             }
             Self::Close => w.u8(12),
+            Self::Pdf(pdf) => {
+                w.u8(13);
+                pdf.write(w);
+            }
         }
     }
 
@@ -842,6 +838,7 @@ impl WireBody for Request {
             10 => Self::Cancel(r.u32()?),
             11 => Self::Release(r.u32()?),
             12 => Self::Close,
+            13 => Self::Pdf(PdfRequest::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -909,6 +906,10 @@ impl WireBody for Reply {
                 w.bool(*retryable);
             }
             Self::Closed => w.u8(11),
+            Self::Pdf(pdf) => {
+                w.u8(12);
+                pdf.write(w);
+            }
         }
     }
 
@@ -968,6 +969,7 @@ impl WireBody for Reply {
                 retryable: r.bool()?,
             },
             11 => Self::Closed,
+            12 => Self::Pdf(PdfReply::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
