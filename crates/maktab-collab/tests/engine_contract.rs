@@ -1090,8 +1090,8 @@ fn commit_prepared_rejects_intervening_import_and_invalid_compound_leaves_zero_m
         let mut eng_a = make_engine(codec, doc, PeerId(10), 1);
         let mut eng_b = make_engine(codec, doc, PeerId(20), 1);
 
-        let origin_a = origin(doc, actor_id(1), PeerId(10), 1, DocumentRole::Owner);
-        let origin_b = origin(doc, actor_id(2), PeerId(20), 2, DocumentRole::Owner);
+        let origin_a = origin(doc, actor_id(1), PeerId(10), 1);
+        let origin_b = origin(doc, actor_id(2), PeerId(20), 2);
 
         // 1. Invalid Compound([valid_op, invalid_op]) must fail BEFORE mutating live state.
         let before_invalid = eng_a.project().unwrap().canonical_digest();

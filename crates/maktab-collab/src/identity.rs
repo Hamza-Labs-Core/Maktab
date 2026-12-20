@@ -12,6 +12,7 @@
 use maktab_protocol::collab::{CollabError, Digest, EntityId, PeerId};
 pub use maktab_protocol::collab::{GENESIS_PEER_ID, MAX_WRITER_PEER_ID};
 use maktab_protocol::{DocumentId, OperationId};
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -142,8 +143,8 @@ impl PeerRegistry {
         let writer = writer_id.into();
         for _ in 0..64 {
             let peer = mint_random_peer_id()?;
-            if !self.active.contains_key(&(doc_id.0, peer)) {
-                self.active.insert((doc_id.0, peer), writer.clone());
+            if let Entry::Vacant(entry) = self.active.entry((doc_id.0, peer)) {
+                entry.insert(writer.clone());
                 return PeerLease::new(doc_id, peer, 0, writer);
             }
         }
