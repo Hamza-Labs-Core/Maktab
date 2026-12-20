@@ -71,6 +71,8 @@ pub struct ProviderMetadata {
     pub jwks_uri: String,
     pub revocation_endpoint: Option<String>,
     pub introspection_endpoint: Option<String>,
+    /// RFC 8628 endpoint, pinned under the issuer like every other endpoint.
+    pub device_authorization_endpoint: Option<String>,
     pub authorization_response_iss_parameter_supported: bool,
 }
 
@@ -82,6 +84,7 @@ struct RawMetadata {
     jwks_uri: String,
     revocation_endpoint: Option<String>,
     introspection_endpoint: Option<String>,
+    device_authorization_endpoint: Option<String>,
     id_token_signing_alg_values_supported: Option<Vec<String>>,
     code_challenge_methods_supported: Option<Vec<String>>,
     authorization_response_iss_parameter_supported: Option<bool>,
@@ -137,6 +140,7 @@ fn parse_metadata(issuer: &Issuer, body: &[u8]) -> Result<ProviderMetadata, KeyL
         jwks_uri: expected_jwks,
         revocation_endpoint: optional(raw.revocation_endpoint.as_ref())?,
         introspection_endpoint: optional(raw.introspection_endpoint.as_ref())?,
+        device_authorization_endpoint: optional(raw.device_authorization_endpoint.as_ref())?,
         authorization_response_iss_parameter_supported: raw
             .authorization_response_iss_parameter_supported
             .unwrap_or(false),

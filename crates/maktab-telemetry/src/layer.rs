@@ -124,6 +124,7 @@ impl Visit for SafeFields {
                         | "cancelled"
                 )
         ) || sign_code(field.name(), value)
+            || native_code(field.name(), value)
         {
             self.0.insert(field.name().into(), value.into());
         }
@@ -147,6 +148,18 @@ fn sign_code(name: &str, value: &str) -> bool {
             VerificationStatus::from_code(value).is_some()
                 || SignOutcome::from_code(value).is_some()
         }
+        _ => false,
+    }
+}
+
+/// S04-02 native auth events (`native.start`, `native.exchange`, `native.device`,
+/// `native.poll`, `native.refresh`, `native.proof`, `native.revoke`, `native.callback`,
+/// `native.keyring`) carry fixed outcome and OAuth error codes only.
+fn native_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::native::{NativeError, NativeOutcome};
+    match name {
+        "outcome" => NativeOutcome::from_code(value).is_some(),
+        "reason" => value == "none" || NativeError::from_code(value).is_some(),
         _ => false,
     }
 }

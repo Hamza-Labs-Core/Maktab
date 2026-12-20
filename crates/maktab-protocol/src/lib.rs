@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod auth;
+pub mod native;
 mod region;
 pub mod sign;
 pub mod web;
@@ -27,7 +28,8 @@ ids!(
     WorkspaceId,
     DocumentId,
     ActorId,
-    OperationId
+    OperationId,
+    DeviceId
 );
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
