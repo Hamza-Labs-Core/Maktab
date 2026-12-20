@@ -49,17 +49,28 @@ jobs:
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
           cargo install wasm-bindgen-cli --locked --version "=$VERSION"
           wasm-bindgen --target web --out-dir target/web-bindgen --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
-      - name: Verify each engine worker links no engine crate and rejects feature unions
+      - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
           for engine in nosos wathaeq jadawel rosoom shara2e7; do
             TREE="$(cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e normal)"
-            for crate in nosos-text wathaeq-core jadawel-core rosoom-core shara2e7 slint loro yrs tokio rayon "rsa v0."; do
+            # The Nosos worker carries the Nosos engine. No other worker may, and no
+            # worker carries a sibling engine, a UI toolkit, a runtime or system fonts.
+            FORBIDDEN=(wathaeq-core jadawel-core rosoom-core shara2e7 slint loro yrs tokio rayon fontdb "rsa v0.")
+            if [ "$engine" != nosos ]; then
+              FORBIDDEN+=(nosos-text nosos-core nosos-render)
+            fi
+            for crate in "${FORBIDDEN[@]}"; do
               if grep -Fq "$crate" <<< "$TREE"; then
                 echo "Forbidden dependency found in the $engine worker: $crate" >&2
                 exit 1
               fi
             done
           done
+          # The engine is built without the fonts it can bundle.
+          if cargo tree -p maktab-wasm --features nosos --target wasm32-unknown-unknown -e features | grep -F "bundled-fonts"; then
+            echo "The Nosos worker must not bundle fonts" >&2
+            exit 1
+          fi
           if cargo check -p maktab-wasm --features nosos,jadawel --target wasm32-unknown-unknown 2> target/union-features.log; then
             echo "A worker build with two engines must be rejected" >&2
             exit 1
@@ -78,7 +89,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: 229abceffacce06389451bd773f9b46de0964c91
+          ref: 7c711e1824c8392f459d7e8879f23f80a1a4a063
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
@@ -97,4 +108,29 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
           npx playwright install --with-deps chromium firefox webkit
-          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts
+          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts
+
+  # The Nosos engine behind the worker session, natively, with the real Base pack
+  # fonts. The workspace jobs build without the engine feature, so it is linted and
+  # tested here.
+  nosos-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - name: Fetch the pinned public document fonts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Hamza-Labs-Core/Nosos
+          ref: 7c711e1824c8392f459d7e8879f23f80a1a4a063
+          path: target/nosos-fonts
+          sparse-checkout: nosos-text/fonts
+          persist-credentials: false
+      - run: cargo clippy -p maktab-wasm --features nosos --all-targets -- -D warnings
+      - name: Test the worker crate with the Nosos engine
+        run: cargo test -p maktab-wasm --features nosos
+        env:
+          # Absolute: a test binary runs from its crate directory.
+          MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts
