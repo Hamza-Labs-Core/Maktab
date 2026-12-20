@@ -115,6 +115,11 @@ fn validate_font_data(data: &[u8], index: u32) -> Result<(), WebErrorCode> {
 }
 
 impl Face {
+    /// The validated font file, for an engine that shapes with it.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     fn parse(&self) -> Option<Sfnt<'_>> {
         self.layout.view(&self.data)
     }

@@ -2210,8 +2210,9 @@ fn a_link_never_reaches_private_vault_content() {
         superuser
             .execute(
                 "INSERT INTO drive_items \
-                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, vault) \
-                 VALUES ($1, $2, $3, $4, 'folder', 'vault', $5, true)",
+                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, \
+                     encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 'folder', 'vault', $5, 'vault')",
                 &[
                     &w.sc.tenant_id.0,
                     &w.sc.workspace_id.0,

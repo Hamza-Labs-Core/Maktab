@@ -463,11 +463,46 @@ fn only_pinned_content_addressed_pack_paths_are_fetchable() {
 }
 
 /// The worker links no embedded font, system font source, native log writer, thread
-/// pool or shared memory, and no sibling engine.
+/// pool or shared memory, and no engine other than the pinned Nosos one.
 #[test]
 fn worker_sources_respect_the_platform_guardrails() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut sources = vec![std::fs::read_to_string(root.join("Cargo.toml")).unwrap()];
+    // The Nosos engine is the one engine a worker may link: an optional dependency
+    // behind the `nosos` feature, pinned to a full commit, without its bundled fonts.
+    // Those manifest lines are checked here and left out of the scan below.
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let mut rest = String::new();
+    let mut engine_crates = 0;
+    for line in manifest.lines() {
+        if line.starts_with("nosos-") {
+            engine_crates += 1;
+            for needle in [
+                "git = \"https://github.com/Hamza-Labs-Core/Nosos\"",
+                "default-features = false",
+                "optional = true",
+            ] {
+                assert!(line.contains(needle), "{line}");
+            }
+            let rev = line
+                .split("rev = \"")
+                .nth(1)
+                .and_then(|tail| tail.split('"').next());
+            assert!(
+                rev.is_some_and(|rev| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{line}"
+            );
+        } else if line.starts_with("nosos = [") {
+            assert_eq!(
+                line,
+                "nosos = [\"dep:nosos-core\", \"dep:nosos-render\", \"dep:nosos-text\"]"
+            );
+        } else {
+            rest.push_str(line);
+            rest.push('\n');
+        }
+    }
+    assert_eq!(engine_crates, 3);
+    let mut sources = vec![rest];
     for dir in ["src", "js"] {
         for entry in std::fs::read_dir(root.join(dir)).unwrap() {
             sources.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());

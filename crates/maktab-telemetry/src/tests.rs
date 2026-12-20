@@ -316,4 +316,73 @@ mod native {
             assert!(lines[1].get(absent).is_none(), "{absent} should be absent");
         }
     }
+
+    #[test]
+    fn drive_gateway_fields_are_gated_by_event_name_and_drop_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("drive-gw");
+        let subscriber = subscriber(TelemetryConfig {
+            log_dir: log_dir.clone(),
+        })
+        .unwrap();
+        let decision_id = Uuid::from_u128(0xdead_beef);
+        tracing::subscriber::with_default(subscriber, || {
+            // Allowed on `drive.blob_authorize`, dropping secret fields.
+            tracing::info!(
+                name: "drive.blob_authorize",
+                decision_id = decision_id.as_u128(),
+                region = "eu",
+                outcome = "allowed",
+                reason = "allowed",
+                method = "get",
+                representation = "ciphertext_chunk",
+                generation = 2u64,
+                epoch = 1u64,
+                chunks = 1u64,
+                bytes = 4096u64,
+                grant_token = "SECRET_GRANT",
+                storage_key = "SECRET_KEY",
+                "authorized"
+            );
+            // Non-gateway event must NOT record gateway-only fields.
+            tracing::info!(
+                name: "document.open",
+                decision_id = decision_id.as_u128(),
+                method = "get",
+                representation = "ciphertext_chunk",
+                generation = 2u64,
+                epoch = 1u64,
+                chunks = 1u64,
+                bytes = 4096u64,
+            );
+        });
+        let entry = fs::read_dir(log_dir).unwrap().next().unwrap().unwrap();
+        let output = fs::read_to_string(entry.path()).unwrap();
+        assert!(!output.contains("SECRET_GRANT"));
+        assert!(!output.contains("SECRET_KEY"));
+        let lines: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["event"], "drive.blob_authorize");
+        assert_eq!(lines[0]["decision_id"], decision_id.to_string());
+        assert_eq!(lines[0]["method"], "get");
+        assert_eq!(lines[0]["representation"], "ciphertext_chunk");
+        assert_eq!(lines[0]["generation"], 2);
+        assert_eq!(lines[0]["epoch"], 1);
+        assert_eq!(lines[0]["chunks"], 1);
+        assert_eq!(lines[0]["bytes"], 4096);
+        assert_eq!(lines[1]["event"], "document.open");
+        for absent in [
+            "decision_id",
+            "method",
+            "representation",
+            "epoch",
+            "chunks",
+            "bytes",
+        ] {
+            assert!(lines[1].get(absent).is_none(), "{absent} should be gated");
+        }
+    }
 }
