@@ -314,10 +314,13 @@ impl Limiter {
         if root.len() < maktab_crypto::secret::MIN_ROOT_SECRET_BYTES {
             return None;
         }
-        let mut info = Vec::from(region.as_str().as_bytes());
+        // The label, the region and the epoch separate this key from every other key
+        // derived from the same root. The root is uniformly random, so no salt is used.
+        let mut info = Vec::from(SOURCE_KEY_LABEL);
+        info.extend_from_slice(region.as_str().as_bytes());
         info.extend_from_slice(&key_epoch.to_be_bytes());
         let mut key = Zeroizing::new([0u8; 32]);
-        hkdf_sha256(root.expose(), SOURCE_KEY_LABEL, &info, &mut key[..]).ok()?;
+        hkdf_sha256(root.expose(), &[], &info, &mut key[..]).ok()?;
         Some(Self {
             region,
             store,
