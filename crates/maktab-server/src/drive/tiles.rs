@@ -8,7 +8,7 @@
 //! [`TileService::serve`] consumes a [`Permit`] for [`ShareAction::Tile`]. The caller gets
 //! that permit from a fresh primary check for this one tile, so a warm cache entry is never
 //! served to a revoked session. The cache is private to the region and keyed by session,
-//! link generation, version and tile.
+//! link generation, item, version and tile.
 
 use crate::clock::Clock;
 use crate::drive::acl::{Denied, Permit};
@@ -240,6 +240,7 @@ struct TileKey {
     session_mac: Mac32,
     link_id: Uuid,
     generation: u64,
+    item_id: Uuid,
     version: Uuid,
     coord: TileCoord,
 }
@@ -304,6 +305,7 @@ impl TileService {
             session_mac: viewer.session_mac,
             link_id: viewer.link_id.0,
             generation,
+            item_id: permit.item_id().0,
             version: version.0,
             coord,
         };

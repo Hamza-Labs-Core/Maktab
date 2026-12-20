@@ -25,6 +25,8 @@ const MAILBOX_CANARY: &str = "canary-mailbox-5521@example.com";
 const VISITOR_CANARY: &str = "canary-visitor-6632@example.com";
 const PASSCODE_CANARY: &str = "CANARY-PASSCODE-7741";
 const FIELD_CANARY: &str = "CANARY_FIELD_8852";
+/// A hostile field value shaped like an address. Its name is deliberately neutral.
+const FIELD_CANARY_AT: &str = "canary-field-9963@example.com";
 
 /// Drive the real services. Returns the secrets that must never be logged.
 fn real_flow(w: &World) -> Vec<String> {
@@ -160,8 +162,8 @@ fn share_telemetry_carries_only_decision_epoch_generation_and_channel() {
         generation = 7u64,
         channel = "api",
         token = FIELD_CANARY,
-        email = MAILBOX_CANARY,
-        passcode = PASSCODE_CANARY,
+        email = FIELD_CANARY_AT,
+        passcode = FIELD_CANARY,
         code = FIELD_CANARY,
         principal = FIELD_CANARY,
         cookie = FIELD_CANARY,
@@ -184,7 +186,7 @@ fn share_telemetry_carries_only_decision_epoch_generation_and_channel() {
         decision = "identity_mismatch",
         epoch = 0u64,
         channel = "api",
-        mailbox = MAILBOX_CANARY,
+        mailbox = FIELD_CANARY_AT,
     );
     // Sharing codes and the epoch are gated to the exact sharing event names.
     tracing::info!(
