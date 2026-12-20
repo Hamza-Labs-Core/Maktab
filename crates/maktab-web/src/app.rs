@@ -1882,10 +1882,14 @@ pub fn AppShell() -> impl IntoView {
                                     disabled=move || !save_enabled.get()
                                     on:click=move |_| {
                                         trigger_save_copy();
-                                        // Saving by pointer leaves the caret where it was,
-                                        // so the next key goes to the document.
+                                        // A button that acts on the document gives the
+                                        // keyboard back to it, so the next key, such as
+                                        // undo, goes to the text. Tab still reaches the
+                                        // button: only activating it moves focus.
                                         if engine_view.get_untracked().rich {
                                             rich.focus();
+                                        } else if let Some(surface) = editor_ref.get_untracked() {
+                                            let _ = surface.focus();
                                         }
                                     }
                                 >

@@ -223,6 +223,21 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await note.page.getByRole("textbox").getAttribute("id"), "editorSurface");
     assert.equal(await note.page.locator("#editorSurface").evaluate((el: HTMLTextAreaElement) => el.readOnly), false);
     assert.equal(await note.page.locator("#caretOverlay").isVisible(), false);
+    // Saving by pointer leaves the keyboard in the text: undo still reaches it.
+    await note.page.keyboard.type("Note");
+    await note.page.waitForFunction(
+      () => (document.querySelector("#editorSurface") as HTMLTextAreaElement).value === "Note");
+    await note.page.locator("#btnSaveDoc:not([disabled])").waitFor();
+    const [download] = await Promise.all([
+      note.page.waitForEvent("download"), note.page.locator("#btnSaveDoc").click(),
+    ]);
+    assert.equal(await download.failure(), null);
+    await note.page.locator("#editorSurface:focus").waitFor();
+    await note.page.keyboard.press("Control+z");
+    await note.page.waitForFunction(() => {
+      const value = (document.querySelector("#editorSurface") as HTMLTextAreaElement).value;
+      return value !== "Note" && "Note".startsWith(value);
+    });
 
     assert.doesNotMatch(log.concat(again.log, note.log).join("\n"), secrets);
   });
