@@ -807,6 +807,47 @@ fn a_ledger_entry_that_cannot_be_applied_does_not_stop_the_others() {
             .count(),
         1
     );
+
+    // The restored ACL still names the editor, but the revocation holds: asking for a
+    // grant projects the ACL again and is refused.
+    assert_eq!(
+        blob.issue(&blob.account(&editor), &native).err(),
+        Some(BlobDenyReason::Revoked)
+    );
+    // A retry applies nothing twice and writes no second record. An entry whose
+    // workspace this database never had (a restore older than the workspace) is
+    // nothing to undo, so it does not fail the reconcile.
+    let lost = RevocationLedgerEntry {
+        workspace_id: maktab_protocol::WorkspaceId(w.fresh()),
+        subject_id: link_subject(LinkId(w.fresh())),
+        ..entry(BlobRegion::Eu)
+    };
+    blob.authorizer
+        .reconcile_after_restore(&[entry(BlobRegion::Eu), lost], w.owner.actor_id)
+        .expect("a retry and an unknown workspace reconcile");
+    let reconciled = |blob: &BlobSide| {
+        blob.store
+            .tenant_audit_log(w.sc.tenant_id)
+            .expect("audit chain")
+            .iter()
+            .filter(|entry| entry.event == "drive.epoch_reconcile")
+            .count()
+    };
+    assert_eq!(reconciled(&blob), 1);
+    assert_eq!(
+        blob.issue(&blob.account(&editor), &native).err(),
+        Some(BlobDenyReason::Revoked)
+    );
+    // A change to the ACL after the restore decides again.
+    w.grant(
+        file,
+        AclSubject::User(editor.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+    // A viewer now: the tile, not the source.
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    assert!(blob.issue(&blob.account(&editor), &tile).is_ok());
 }
 
 #[test]
@@ -827,60 +868,82 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
     w.bootstrap(second, second_root, w.owner);
     let second_file = w.file_in(second, second_root, "ثان.docx");
     let request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
-    let (db, links, authorizer, owner) = (&w.db, &w.links, &blob.authorizer, w.owner);
-    for round in 0..6 {
-        let link_id = LinkId(w.fresh());
-        w.app_in(second, |tx| {
-            w.links
-                .create(tx, &w.owner, w.op(), second_file, link_id, &request)
-        })
-        .expect("link in the second workspace");
-        let entry = |scope: maktab_protocol::drive::DriveScope, doc: ItemId, subject: String| {
-            RevocationLedgerEntry {
-                region: BlobRegion::Eu,
-                tenant_id: scope.tenant_id,
-                workspace_id: scope.workspace_id,
-                doc_id: DocumentId(doc.0),
-                subject_id: subject,
-                min_generation: 1,
-                revoked_at: w.clock.now(),
-            }
-        };
-        let ledger = [
-            entry(w.sc, file, user_subject(w.owner.actor_id)),
-            entry(second, second_file, link_subject(link_id)),
-        ];
-        let op = w.op();
-        let barrier = Barrier::new(2);
-        // The owner revokes the link in the second workspace (workspace row, then the
-        // audit lock) while the reconcile writes the first workspace's audit record and
-        // then needs the second workspace's rows.
-        let (sharing, reconciled) = std::thread::scope(|threads| {
-            let sharing = threads.spawn(|| {
-                let (mut client, verified) = db.connect_app();
-                barrier.wait();
-                try_tx(&mut client, &verified, second, |tx| {
-                    links.revoke(tx, &owner, op, second_file, link_id)
-                })
-            });
-            let reconciled = threads.spawn(|| {
-                barrier.wait();
-                authorizer.reconcile_after_restore(&ledger, owner.actor_id)
-            });
-            (
-                sharing.join().expect("sharing thread"),
-                reconciled.join().expect("reconcile thread"),
-            )
+    let (first_link, second_link) = (LinkId(w.fresh()), LinkId(w.fresh()));
+    w.app_in(w.sc, |tx| {
+        w.links
+            .create(tx, &w.owner, w.op(), file, first_link, &request)
+    })
+    .expect("link in the first workspace");
+    w.app_in(second, |tx| {
+        w.links
+            .create(tx, &w.owner, w.op(), second_file, second_link, &request)
+    })
+    .expect("link in the second workspace");
+    let entry = |scope: maktab_protocol::drive::DriveScope, doc: ItemId, link: LinkId| {
+        RevocationLedgerEntry {
+            region: BlobRegion::Eu,
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            doc_id: DocumentId(doc.0),
+            subject_id: link_subject(link),
+            min_generation: 1,
+            revoked_at: w.clock.now(),
+        }
+    };
+    let ledger = [
+        entry(w.sc, file, first_link),
+        entry(second, second_file, second_link),
+    ];
+
+    // A sharing change in the second workspace holds its row, as every sharing change
+    // does first.
+    let mut holder = w.db.connect_superuser();
+    let mut held = holder.transaction().expect("holder transaction");
+    held.execute(
+        "SELECT 1 FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2 FOR UPDATE",
+        &[&second.tenant_id.0, &second.workspace_id.0],
+    )
+    .expect("hold the second workspace");
+    let mut watcher = w.db.connect_superuser();
+    let reconciled = std::thread::scope(|threads| {
+        let reconcile = threads.spawn(|| {
+            blob.authorizer
+                .reconcile_after_restore(&ledger, w.owner.actor_id)
         });
-        assert!(
-            sharing.as_ref().map_or_else(
-                |err| err.code == maktab_protocol::drive::DriveErrorCode::NotFound,
-                |_| true
-            ),
-            "round {round}: {sharing:?}"
+        // Wait until the reconcile has written the first workspace's record and waits
+        // for the second workspace's row.
+        let waiting = (0..2_000).any(|_| {
+            let blocked: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity \
+                      WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    &[],
+                )
+                .expect("lock waits")
+                .get(0);
+            blocked > 0 || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(waiting, "the reconcile never reached the second workspace");
+        // The sharing change now needs the tenant's audit lock, as its record comes
+        // last. The reconcile must not be holding it from the first workspace.
+        held.execute("SET LOCAL lock_timeout = '5s'", &[])
+            .expect("lock timeout");
+        let chain = format!("maktab.drive.audit:{}", second.tenant_id.0);
+        let audit_lock = held.execute(
+            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))",
+            &[&chain],
         );
-        assert!(reconciled.is_ok(), "round {round}: {reconciled:?}");
-    }
+        assert!(
+            audit_lock.is_ok(),
+            "the reconcile still held the audit lock: {audit_lock:?}"
+        );
+        held.commit().expect("release the second workspace");
+        reconcile.join().expect("reconcile thread")
+    });
+    assert!(reconciled.is_ok(), "{reconciled:?}");
     let chain = blob
         .store
         .tenant_audit_log(w.sc.tenant_id)
@@ -891,6 +954,6 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
             .iter()
             .filter(|entry| entry.event == "drive.epoch_reconcile")
             .count(),
-        12
+        2
     );
 }
