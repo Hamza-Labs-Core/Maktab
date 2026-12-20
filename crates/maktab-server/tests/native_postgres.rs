@@ -1,10 +1,14 @@
 //! S04-02 migration tests against a real PostgreSQL 16 (`DATABASE_URL`).
 //!
 //! Applies `0401_identity.sql` and `0402_devices.sql` to a fresh database, then exercises
-//! the restricted functions through a non-owner, non-superuser login role that is only a
-//! member of `maktab_app`: refresh rotation and reuse, device removal (including with an
-//! expired transaction present), tenant binding of removal, replay reservation, poll
-//! claims, upstream-sid revocation and retention, sequentially and concurrently.
+//! the restricted functions through a runtime login provisioned as the platform requires:
+//! `LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS`, owning nothing, granted only `maktab_app`
+//! `WITH INHERIT FALSE, SET TRUE`. Every connection passes the role posture check before
+//! use and every application transaction starts with `SET LOCAL ROLE maktab_app` and a
+//! pinned `search_path` ([`maktab_server::db`]). Covered: refresh rotation and reuse,
+//! sign-in racing removal, device removal (including with an expired transaction present),
+//! tenant binding, replay reservation, poll claims, upstream-sid revocation and retention,
+//! sequentially and concurrently.
 //!
 //! When `MAKTAB_REQUIRE_POSTGRES=1` (Linux CI) a missing `DATABASE_URL` fails the tests;
 //! elsewhere they are skipped.
@@ -12,13 +16,18 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use maktab_crypto::{OsRandom, SecureRandom};
+use maktab_server::db::{
+    RolePosture, RolePostureError, BEGIN_APP_TRANSACTION_SQL, RUNTIME_ROLE_POSTURE_SQL,
+};
 use maktab_server::NATIVE_MIGRATION_SQL;
-use postgres::{Client, NoTls};
+use postgres::{Client, NoTls, Transaction};
 use std::sync::{Arc, Barrier, Mutex, OnceLock};
 use uuid::Uuid;
 
 const IDENTITY_SQL: &str = include_str!("../migrations/0401_identity.sql");
 const LOGIN_ROLE: &str = "maktab_test_native_login";
+/// A misprovisioned login (inheriting membership) that the posture check must refuse.
+const INHERITING_LOGIN: &str = "maktab_test_native_inheriting";
 const ISSUER: &str = "https://auth.qa.hamzalabs.dev";
 
 /// Login password generated at runtime for this test process.
@@ -48,16 +57,17 @@ fn with_db_name(base_url: &str, db_name: &str) -> String {
 }
 
 fn login_url(base_url: &str, db_name: &str) -> String {
+    role_url(base_url, db_name, LOGIN_ROLE)
+}
+
+fn role_url(base_url: &str, db_name: &str, role: &str) -> String {
     let rest = base_url
         .strip_prefix("postgres://")
         .or_else(|| base_url.strip_prefix("postgresql://"))
         .expect("postgres:// URL");
     let (_, host_and_db) = rest.split_once('@').expect("URL has credentials");
     let (host_port, _) = host_and_db.rsplit_once('/').expect("URL has /dbname");
-    format!(
-        "postgres://{LOGIN_ROLE}:{}@{host_port}/{db_name}",
-        login_pass()
-    )
+    format!("postgres://{role}:{}@{host_port}/{db_name}", login_pass())
 }
 
 struct TestDb {
@@ -65,6 +75,7 @@ struct TestDb {
     db_name: String,
     db_url: String,
     app_url: String,
+    inheriting_url: String,
 }
 
 impl TestDb {
@@ -95,18 +106,24 @@ impl TestDb {
             .batch_execute(&format!(
                 "DO $$ BEGIN \
                      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{LOGIN_ROLE}') THEN \
-                         CREATE ROLE {LOGIN_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS; \
+                         CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
+                     END IF; \
+                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{INHERITING_LOGIN}') THEN \
+                         CREATE ROLE {INHERITING_LOGIN} LOGIN NOSUPERUSER NOBYPASSRLS; \
                      END IF; \
                  END $$; \
-                 ALTER ROLE {LOGIN_ROLE} PASSWORD '{password}'; \
-                 GRANT maktab_app TO {LOGIN_ROLE}; \
+                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{password}'; \
+                 GRANT maktab_app TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
-                 GRANT USAGE ON SCHEMA public TO {LOGIN_ROLE};",
+                 ALTER ROLE {INHERITING_LOGIN} PASSWORD '{password}'; \
+                 GRANT maktab_app TO {INHERITING_LOGIN} WITH INHERIT TRUE, SET TRUE; \
+                 GRANT CONNECT ON DATABASE {db_name} TO {INHERITING_LOGIN};",
                 password = login_pass()
             ))
-            .expect("non-owner login role");
+            .expect("runtime login roles");
         Some(Self {
             app_url: login_url(&base_url, &db_name),
+            inheriting_url: role_url(&base_url, &db_name, INHERITING_LOGIN),
             admin_url: base_url,
             db_name,
             db_url,
@@ -117,9 +134,39 @@ impl TestDb {
         Client::connect(&self.db_url, NoTls).expect("connect admin")
     }
 
+    /// A pooled runtime connection: refused unless the login passes the posture check.
     fn app(&self) -> Client {
-        Client::connect(&self.app_url, NoTls).expect("connect as non-owner app login")
+        connect_runtime(&self.app_url)
     }
+}
+
+fn posture(client: &mut Client) -> RolePosture {
+    let row = client.query_one(RUNTIME_ROLE_POSTURE_SQL, &[]).unwrap();
+    RolePosture {
+        superuser: row.get(0),
+        bypass_rls: row.get(1),
+        inherits: row.get(2),
+        member_of: row.get(3),
+        inheriting_grants: row.get(4),
+        service_role_memberships: row.get(5),
+        owns_objects: row.get(6),
+    }
+}
+
+/// What the pool does before handing out a connection.
+fn connect_runtime(url: &str) -> Client {
+    let mut client = Client::connect(url, NoTls).expect("connect as runtime login");
+    posture(&mut client)
+        .verify()
+        .expect("runtime login role posture");
+    client
+}
+
+/// One application transaction: `SET LOCAL ROLE maktab_app`, then the pinned search path.
+fn app_tx(client: &mut Client) -> Transaction<'_> {
+    let mut tx = client.transaction().unwrap();
+    tx.batch_execute(BEGIN_APP_TRANSACTION_SQL).unwrap();
+    tx
 }
 
 impl Drop for TestDb {
@@ -181,9 +228,10 @@ fn seed(db: &TestDb, tenant_seed: u128) -> Seed {
         )
         .unwrap();
 
-    // Tenant rows are written by the non-owner application role under RLS.
+    // Tenant rows are written by the non-owner application role under RLS; families only
+    // through auth_insert_family.
     let mut app = db.app();
-    let mut tx = app.transaction().unwrap();
+    let mut tx = app_tx(&mut app);
     bind(&mut tx, tenant);
     tx.execute(
         "INSERT INTO devices (tenant_id, actor_id, device_id, jkt, client, status) \
@@ -191,19 +239,9 @@ fn seed(db: &TestDb, tenant_seed: u128) -> Seed {
         &[&tenant, &actor, &device, &jkt],
     )
     .unwrap();
-    tx.execute(
-        "INSERT INTO grant_families (id, tenant_id, device_id, sid_mac, jkt, policy_ver, \
-             assurance, auth_time, absolute_until) \
-         VALUES ($1, $2, $3, $4, $5, 1, 4, now(), now() + interval '30 days')",
-        &[&family, &tenant, &device, &sid_mac, &jkt],
-    )
-    .unwrap();
-    tx.execute(
-        "INSERT INTO refreshes (handle_mac, family_id, generation, idle_until) \
-         VALUES ($1, $2, 0, now() + interval '1 day')",
-        &[&refresh, &family],
-    )
-    .unwrap();
+    assert!(insert_family(
+        &mut tx, tenant, family, device, &sid_mac, &jkt, &refresh
+    ));
     tx.commit().unwrap();
     Seed {
         tenant,
@@ -215,15 +253,37 @@ fn seed(db: &TestDb, tenant_seed: u128) -> Seed {
     }
 }
 
-fn bind(tx: &mut postgres::Transaction<'_>, tenant: Uuid) {
-    tx.batch_execute(&format!("SET LOCAL maktab.tenant_id = '{tenant}'"))
-        .unwrap();
+fn bind(tx: &mut Transaction<'_>, tenant: Uuid) {
+    tx.query_one(
+        "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true)",
+        &[&tenant.to_string()],
+    )
+    .unwrap();
+}
+
+/// `auth_insert_family` for a new family and its first refresh digest.
+fn insert_family(
+    tx: &mut Transaction<'_>,
+    tenant: Uuid,
+    family: Uuid,
+    device: Uuid,
+    sid_mac: &[u8],
+    jkt: &[u8],
+    refresh: &[u8],
+) -> bool {
+    tx.query_one(
+        "SELECT auth_insert_family($1, $2, $3, $4, $5, 1, 4::smallint, now(), \
+             now() + interval '30 days', NULL, $6, now() + interval '1 day')",
+        &[&tenant, &family, &device, &sid_mac, &jkt, &refresh],
+    )
+    .unwrap()
+    .get(0)
 }
 
 /// Insert a native transaction for `jkt` with the given age and lifetime (seconds).
 fn insert_tx(db: &TestDb, seed: &Seed, id: Uuid, age_secs: i32, lifetime_secs: i32) {
     let mut app = db.app();
-    let mut tx = app.transaction().unwrap();
+    let mut tx = app_tx(&mut app);
     bind(&mut tx, seed.tenant);
     tx.execute(
         "INSERT INTO native_tx (id, tenant_id, region, client, client_id, issuer, \
@@ -249,17 +309,20 @@ fn insert_tx(db: &TestDb, seed: &Seed, id: Uuid, age_secs: i32, lifetime_secs: i
 }
 
 fn rotate(client: &mut Client, presented: &[u8], jkt: &[u8], successor: &[u8]) -> String {
-    client
+    let mut tx = app_tx(client);
+    let outcome = tx
         .query_one(
             "SELECT auth_rotate_refresh($1, $2, $3)",
             &[&presented, &jkt, &successor],
         )
         .unwrap()
-        .get(0)
+        .get(0);
+    tx.commit().unwrap();
+    outcome
 }
 
 fn revoke(client: &mut Client, bound_tenant: Uuid, tenant: Uuid, device: Uuid) -> Vec<Uuid> {
-    let mut tx = client.transaction().unwrap();
+    let mut tx = app_tx(client);
     bind(&mut tx, bound_tenant);
     let rows = tx
         .query(
@@ -312,11 +375,13 @@ fn rotation_spends_once_and_reuse_revokes_the_family() {
         "invalid"
     );
     // The application role cannot read another tenant's rows or raw tables unscoped.
-    let unscoped: i64 = app
+    let mut tx = app_tx(&mut app);
+    let unscoped: i64 = tx
         .query_one("SELECT count(*) FROM grant_families", &[])
         .unwrap()
         .get(0);
     assert_eq!(unscoped, 0);
+    tx.commit().unwrap();
 }
 
 #[test]
@@ -333,7 +398,7 @@ fn concurrent_rotation_yields_exactly_one_successor() {
             let barrier = barrier.clone();
             let seed = seed.clone();
             std::thread::spawn(move || {
-                let mut client = Client::connect(&url, NoTls).unwrap();
+                let mut client = connect_runtime(&url);
                 barrier.wait();
                 rotate(
                     &mut client,
@@ -444,7 +509,7 @@ fn rotation_and_removal_race_without_deadlock() {
             let barrier = barrier.clone();
             let seed = seed.clone();
             std::thread::spawn(move || {
-                let mut client = Client::connect(&url, NoTls).unwrap();
+                let mut client = connect_runtime(&url);
                 barrier.wait();
                 rotate(&mut client, &seed.refresh, &seed.jkt, &bytes32(200))
             })
@@ -454,7 +519,7 @@ fn rotation_and_removal_race_without_deadlock() {
             let barrier = barrier.clone();
             let seed = seed.clone();
             std::thread::spawn(move || {
-                let mut client = Client::connect(&url, NoTls).unwrap();
+                let mut client = connect_runtime(&url);
                 barrier.wait();
                 revoke(&mut client, seed.tenant, seed.tenant, seed.device)
             })
@@ -487,15 +552,18 @@ fn replay_reservation_is_atomic_and_poll_claims_are_exclusive() {
             let barrier = barrier.clone();
             let seed = seed.clone();
             std::thread::spawn(move || {
-                let mut client = Client::connect(&url, NoTls).unwrap();
+                let mut client = connect_runtime(&url);
                 barrier.wait();
-                client
+                let mut tx = app_tx(&mut client);
+                let fresh = tx
                     .query_one(
                         "SELECT auth_reserve_dpop_jti($1, $2)",
                         &[&seed.jkt, &bytes32(77)],
                     )
                     .unwrap()
-                    .get::<_, bool>(0)
+                    .get::<_, bool>(0);
+                tx.commit().unwrap();
+                fresh
             })
         })
         .collect();
@@ -510,7 +578,7 @@ fn replay_reservation_is_atomic_and_poll_claims_are_exclusive() {
     let tx_id = Uuid::from_u128(0x5100);
     {
         let mut app = db.app();
-        let mut tx = app.transaction().unwrap();
+        let mut tx = app_tx(&mut app);
         bind(&mut tx, seed.tenant);
         tx.execute(
             "INSERT INTO native_tx (id, tenant_id, region, client, client_id, issuer, jkt, \
@@ -529,12 +597,15 @@ fn replay_reservation_is_atomic_and_poll_claims_are_exclusive() {
             let barrier = barrier.clone();
             let jkt = seed.jkt.clone();
             std::thread::spawn(move || {
-                let mut client = Client::connect(&url, NoTls).unwrap();
+                let mut client = connect_runtime(&url);
                 barrier.wait();
-                client
+                let mut tx = app_tx(&mut client);
+                let claimed = tx
                     .query_one("SELECT auth_claim_device_poll($1, $2)", &[&tx_id, &jkt])
                     .unwrap()
-                    .get::<_, bool>(0)
+                    .get::<_, bool>(0);
+                tx.commit().unwrap();
+                claimed
             })
         })
         .collect();
@@ -545,7 +616,8 @@ fn replay_reservation_is_atomic_and_poll_claims_are_exclusive() {
         .count();
     assert_eq!(claimed, 1);
     let mut app = db.app();
-    let other_key: bool = app
+    let mut tx = app_tx(&mut app);
+    let other_key: bool = tx
         .query_one(
             "SELECT auth_claim_device_poll($1, $2)",
             &[&tx_id, &bytes32(99)],
@@ -553,6 +625,7 @@ fn replay_reservation_is_atomic_and_poll_claims_are_exclusive() {
         .unwrap()
         .get(0);
     assert!(!other_key);
+    tx.commit().unwrap();
 }
 
 #[test]
@@ -562,7 +635,8 @@ fn upstream_sid_logout_and_retention() {
     };
     let seed = seed(&db, 0x6000);
     let mut app = db.app();
-    let revoked: Vec<Uuid> = app
+    let mut tx = app_tx(&mut app);
+    let revoked: Vec<Uuid> = tx
         .query(
             "SELECT * FROM auth_revoke_families_for_sid($1)",
             &[&seed.sid_mac],
@@ -571,6 +645,7 @@ fn upstream_sid_logout_and_retention() {
         .iter()
         .map(|row| row.get(0))
         .collect();
+    tx.commit().unwrap();
     assert_eq!(revoked, vec![seed.family]);
     assert!(family_revoked(&db, seed.family));
 
@@ -592,9 +667,12 @@ fn upstream_sid_logout_and_retention() {
         )
         .unwrap();
     // Executed as the non-owner app login: maktab_app cannot call it directly.
-    assert!(app
-        .execute("SELECT auth_purge_native_expired()", &[])
-        .is_err());
+    {
+        let mut tx = app_tx(&mut app);
+        assert!(tx
+            .execute("SELECT auth_purge_native_expired()", &[])
+            .is_err());
+    }
     admin
         .execute("SELECT auth_purge_native_expired()", &[])
         .unwrap();
@@ -604,4 +682,288 @@ fn upstream_sid_logout_and_retention() {
     assert_eq!(count(&mut admin, "SELECT count(*) FROM refreshes"), 0);
     assert_eq!(count(&mut admin, "SELECT count(*) FROM native_tx"), 1);
     assert_eq!(count(&mut admin, "SELECT count(*) FROM dpop_replay"), 0);
+}
+
+#[test]
+fn runtime_login_holds_nothing_outside_an_app_transaction() {
+    let Some(db) = TestDb::create("posture") else {
+        return;
+    };
+    let seed = seed(&db, 0x7000);
+    let mut app = db.app();
+    // NOINHERIT and granted WITH INHERIT FALSE: the bare login has no table or function
+    // privileges of maktab_app.
+    assert!(app
+        .query_one("SELECT count(*) FROM grant_families", &[])
+        .is_err());
+    assert!(app
+        .query_one(
+            "SELECT auth_rotate_refresh($1, $2, $3)",
+            &[&seed.refresh, &seed.jkt, &bytes32(40)],
+        )
+        .is_err());
+    // SET LOCAL ROLE ends with the transaction, and so does the pinned search path.
+    {
+        let mut tx = app_tx(&mut app);
+        let (role, path): (String, String) = {
+            let row = tx
+                .query_one(
+                    "SELECT current_user::text, current_setting('search_path')",
+                    &[],
+                )
+                .unwrap();
+            (row.get(0), row.get(1))
+        };
+        assert_eq!(role, "maktab_app");
+        assert_eq!(path, "pg_catalog, public");
+        tx.commit().unwrap();
+    }
+    let role: String = app
+        .query_one("SELECT current_user::text", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(role, LOGIN_ROLE);
+    // Direct writes of families or refresh digests are not granted; only the function.
+    let mut tx = app_tx(&mut app);
+    bind(&mut tx, seed.tenant);
+    assert!(tx
+        .execute(
+            "INSERT INTO refreshes (handle_mac, family_id, generation, idle_until) \
+             VALUES ($1, $2, 1, now() + interval '1 day')",
+            &[&bytes32(41), &seed.family],
+        )
+        .is_err());
+    drop(tx);
+
+    // The pool refuses a login whose membership inherits.
+    let mut inheriting = Client::connect(&db.inheriting_url, NoTls).unwrap();
+    assert_eq!(
+        posture(&mut inheriting).verify(),
+        Err(RolePostureError::Inherits)
+    );
+}
+
+/// Wait (bounded) until some backend in this database is blocked on a lock.
+fn wait_for_lock_waiter(db: &TestDb) {
+    let mut admin = db.admin();
+    for _ in 0..1000 {
+        let waiting: i64 = admin
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity \
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        if waiting > 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("no backend ever waited on the device row");
+}
+
+fn live_families_on_revoked_devices(db: &TestDb) -> i64 {
+    db.admin()
+        .query_one(
+            "SELECT count(*) FROM grant_families f \
+               JOIN devices d ON d.tenant_id = f.tenant_id AND d.device_id = f.device_id \
+              WHERE d.status = 'revoked' AND f.revoked_at IS NULL",
+            &[],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+fn sign_in_and_removal_serialize_on_the_device() {
+    let Some(db) = TestDb::create("signin") else {
+        return;
+    };
+    let seed = Arc::new(seed(&db, 0x8000));
+    let mut app = db.app();
+
+    // Tenant-bound and key-bound.
+    let other = seed_other_tenant(&db);
+    {
+        let mut tx = app_tx(&mut app);
+        bind(&mut tx, other);
+        assert!(!insert_family(
+            &mut tx,
+            seed.tenant,
+            Uuid::from_u128(0x8100),
+            seed.device,
+            &seed.sid_mac,
+            &seed.jkt,
+            &bytes32(30),
+        ));
+        tx.commit().unwrap();
+        let mut tx = app_tx(&mut app);
+        bind(&mut tx, seed.tenant);
+        assert!(!insert_family(
+            &mut tx,
+            seed.tenant,
+            Uuid::from_u128(0x8101),
+            seed.device,
+            &seed.sid_mac,
+            &bytes32(99),
+            &bytes32(31),
+        ));
+        tx.commit().unwrap();
+    }
+
+    // Sign-in first: it holds the device row, so removal waits and then ends the new
+    // family as well.
+    let signed_in = Uuid::from_u128(0x8102);
+    let mut tx = app_tx(&mut app);
+    bind(&mut tx, seed.tenant);
+    assert!(insert_family(
+        &mut tx,
+        seed.tenant,
+        signed_in,
+        seed.device,
+        &seed.sid_mac,
+        &seed.jkt,
+        &bytes32(32),
+    ));
+    let remover = {
+        let url = db.app_url.clone();
+        let seed = seed.clone();
+        std::thread::spawn(move || {
+            let mut client = connect_runtime(&url);
+            revoke(&mut client, seed.tenant, seed.tenant, seed.device)
+        })
+    };
+    wait_for_lock_waiter(&db);
+    tx.commit().unwrap();
+    let mut revoked = remover.join().unwrap();
+    revoked.sort();
+    let mut expected = vec![seed.family, signed_in];
+    expected.sort();
+    assert_eq!(revoked, expected);
+    assert!(family_revoked(&db, signed_in));
+
+    // Removal first: sign-in waits on the device row and then fails without writing.
+    let second = Arc::new(seed_device(&db, &seed, 0x8200, 33));
+    let mut tx = app_tx(&mut app);
+    bind(&mut tx, seed.tenant);
+    let removed: Vec<Uuid> = tx
+        .query(
+            "SELECT * FROM auth_revoke_device($1, $2)",
+            &[&seed.tenant, &second.0],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(removed.is_empty());
+    let late = Uuid::from_u128(0x8201);
+    let signer = {
+        let url = db.app_url.clone();
+        let seed = seed.clone();
+        let second = second.clone();
+        std::thread::spawn(move || {
+            let mut client = connect_runtime(&url);
+            let mut tx = app_tx(&mut client);
+            bind(&mut tx, seed.tenant);
+            let inserted = insert_family(
+                &mut tx,
+                seed.tenant,
+                late,
+                second.0,
+                &seed.sid_mac,
+                &second.1,
+                &bytes32(34),
+            );
+            tx.commit().unwrap();
+            inserted
+        })
+    };
+    wait_for_lock_waiter(&db);
+    tx.commit().unwrap();
+    assert!(!signer.join().unwrap());
+    let rows: i64 = db
+        .admin()
+        .query_one(
+            "SELECT count(*) FROM grant_families WHERE id = $1",
+            &[&late],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 0);
+
+    // Unordered races never leave a live family on a removed device.
+    for round in 0..10u8 {
+        let device = Arc::new(seed_device(
+            &db,
+            &seed,
+            0x8300 + u128::from(round),
+            40 + round,
+        ));
+        let barrier = Arc::new(Barrier::new(2));
+        let signer = {
+            let url = db.app_url.clone();
+            let barrier = barrier.clone();
+            let seed = seed.clone();
+            let device = device.clone();
+            std::thread::spawn(move || {
+                let mut client = connect_runtime(&url);
+                barrier.wait();
+                let mut tx = app_tx(&mut client);
+                bind(&mut tx, seed.tenant);
+                let inserted = insert_family(
+                    &mut tx,
+                    seed.tenant,
+                    Uuid::from_u128(0x8400 + u128::from(round)),
+                    device.0,
+                    &seed.sid_mac,
+                    &device.1,
+                    &bytes32(60 + round),
+                );
+                tx.commit().unwrap();
+                inserted
+            })
+        };
+        let remover = {
+            let url = db.app_url.clone();
+            let barrier = barrier.clone();
+            let seed = seed.clone();
+            let device = device.clone();
+            std::thread::spawn(move || {
+                let mut client = connect_runtime(&url);
+                barrier.wait();
+                revoke(&mut client, seed.tenant, seed.tenant, device.0)
+            })
+        };
+        let inserted = signer.join().expect("sign-in finished without deadlock");
+        let revoked = remover.join().expect("removal finished without deadlock");
+        let family = Uuid::from_u128(0x8400 + u128::from(round));
+        assert_eq!(inserted, revoked.contains(&family));
+        assert_eq!(live_families_on_revoked_devices(&db), 0);
+    }
+}
+
+/// Another active device of the seed's member; returns its id and key.
+fn seed_device(db: &TestDb, seed: &Seed, id: u128, tag: u8) -> (Uuid, Vec<u8>) {
+    let device = Uuid::from_u128(id);
+    let jkt = bytes32(tag);
+    let actor: Uuid = db
+        .admin()
+        .query_one(
+            "SELECT actor_id FROM devices WHERE tenant_id = $1 AND device_id = $2",
+            &[&seed.tenant, &seed.device],
+        )
+        .unwrap()
+        .get(0);
+    let mut app = db.app();
+    let mut tx = app_tx(&mut app);
+    bind(&mut tx, seed.tenant);
+    tx.execute(
+        "INSERT INTO devices (tenant_id, actor_id, device_id, jkt, client, status) \
+         VALUES ($1, $2, $3, $4, 1, 'active')",
+        &[&seed.tenant, &actor, &device, &jkt],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    (device, jkt)
 }

@@ -176,8 +176,9 @@ pub trait NativeStore: Send + Sync {
         actor: ActorId,
     ) -> Result<Vec<DeviceRecord>, StoreError>;
 
-    /// Insert a family and its first refresh digest atomically. Fails if the device is not
-    /// active.
+    /// `auth_insert_family`: insert a family and its first refresh digest atomically while
+    /// holding the device row, so it serializes with [`NativeStore::revoke_device`]. Fails
+    /// with [`StoreError::Conflict`] unless the device is active for the family's key.
     fn insert_family(
         &self,
         family: GrantFamilyRecord,
