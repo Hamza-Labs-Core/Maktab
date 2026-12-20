@@ -144,6 +144,12 @@ impl ShareKeys {
             .as_bytes()
     }
 
+    /// Keyed digest binding an idempotency key to the request it first carried. `parts`
+    /// are length-prefixed, so no two different requests share a digest.
+    pub fn request_mac(&self, parts: &[&[u8]]) -> Mac32 {
+        self.keys.mac(KeyPurpose::ShareRequest, parts)
+    }
+
     /// Encrypt the invited mailbox so only the regional mail worker can read it back.
     pub fn seal_mailbox(
         &self,

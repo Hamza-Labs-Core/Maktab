@@ -1,6 +1,6 @@
 //! S06-02 integration tests: the role matrix through real tables, invitations, the
-//! `/s/:token` gateway, revocation fences, tiles-only pixels, row-level isolation and the
-//! locator role.
+//! `/s/:token` gateway, revocation fences, tiles-only pixels, row-level isolation, the
+//! locator role, the Private Vault, idempotent retries, audit records and back-off.
 //!
 //! Runs against the PostgreSQL named by `DATABASE_URL`. With `MAKTAB_REQUIRE_POSTGRES=1`
 //! (Linux CI) a missing `DATABASE_URL` fails the tests instead of skipping them.
@@ -16,20 +16,22 @@ use maktab_protocol::drive::{
     AccessBoundary, DriveErrorCode, DriveScope, ItemId, ItemKind, Revision, VersionId,
 };
 use maktab_protocol::sharing::{
-    ChallengeId, CreateInviteRequest, GateErrorCode, GrantSource, InviteId, LinkAudience,
-    PatchLinkRequest, ShareAction, ShareChannel, ShareRole, LINK_SESSION_TTL_SECS,
-    OTP_MAX_ATTEMPTS, OTP_TTL_SECS,
+    ChallengeId, CreateInviteRequest, CreateLinkRequest, GateErrorCode, GrantSource, InviteId,
+    LinkAudience, LinkId, PatchLinkRequest, PutPermissionRequest, ShareAction, ShareChannel,
+    ShareRole, LINK_SESSION_TTL_SECS, OTP_MAX_ATTEMPTS, OTP_TTL_SECS,
 };
 use maktab_protocol::OperationId;
 use maktab_server::drive::acl::{
-    AclSubject, Actor, Authority, Authorizer, Denied, IdentityFence, MemberRow, Permit, Standing,
-    TransferOwnership,
+    AclSubject, Actor, Authority, Authorizer, Denied, IdentityFence, MemberRow, Permit,
+    ShareAuditEvent, ShareOutbox, Standing, TRANSFER_OFFER_TTL_SECS,
 };
-use maktab_server::drive::gateway::{
-    inert_shell_response, GateRequest, GatedRelease, LinkLocation, Redemption,
-};
-use maktab_server::drive::invites::InviteLocation;
+use maktab_server::drive::invites::{BasicMailboxCanonicalizer, InviteLocation};
 use maktab_server::drive::pg::{verify_locator_login, verify_runtime_login_role, PgDriveTx};
+use maktab_server::drive::share_gateway::{
+    inert_shell_response, ChallengeInput, FixedWindowLimiter, GateRequest, GatedRelease,
+    LinkLocation, PasscodeLanes, Redemption, ShareGateway, LINK_DAILY_FAILURE_CAP,
+    LINK_FREE_FAILURES,
+};
 use maktab_server::drive::tiles::{
     carries_mark, decode_tile, encode_tile, read_mark, RgbaTile, TileCoord, TileService,
     TileSource, TileViewer,
@@ -94,7 +96,10 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         .position(|id| *id == "0601_drive")
         .expect("0601_drive is listed");
     assert_eq!(ids.get(drive + 1), Some(&"0602_acl"));
-    assert_eq!(ids.iter().filter(|id| **id == "0602_acl").count(), 1);
+    assert_eq!(ids.get(drive + 2), Some(&"0603_share_hardening"));
+    for id in ["0602_acl", "0603_share_hardening"] {
+        assert_eq!(ids.iter().filter(|listed| **listed == id).count(), 1);
+    }
 }
 
 #[test]
@@ -129,7 +134,7 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
     );
     w.try_app(|tx| {
         w.perms
-            .set_boundary(tx, &w.owner, closed, AccessBoundary::Restricted)
+            .set_boundary(tx, &w.owner, w.op(), closed, AccessBoundary::Restricted)
     })
     .expect("restrict folder");
 
@@ -212,9 +217,10 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
             w.perms.put(
                 tx,
                 who,
+                w.op(),
                 file,
                 AclSubject::User(plain.actor_id),
-                maktab_protocol::sharing::PutPermissionRequest {
+                PutPermissionRequest {
                     role: ShareRole::Viewer,
                     signer: false,
                 },
@@ -252,35 +258,62 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
     );
     create(&editor, folder).expect("an inherited Editor may create in the folder");
 
-    // Transfer: only the item's owner, only to a confirmed active member.
-    let transfer = |who: &Actor, successor: &Actor, confirmed: bool| {
+    // Transfer takes two steps: the owner offers, and the named successor accepts in a
+    // request of their own.
+    let offer = |who: &Actor, successor: &Actor| {
         w.try_app(|tx| {
-            w.perms.transfer(
-                tx,
-                who,
-                file,
-                TransferOwnership {
-                    successor: successor.actor_id,
-                    successor_confirmed: confirmed,
-                },
-            )
+            w.perms
+                .offer_transfer(tx, who, w.op(), file, successor.actor_id)
         })
     };
+    let take = |who: &Actor| w.try_app(|tx| w.perms.accept_transfer(tx, who, w.op(), file));
     assert_eq!(
-        code_of(transfer(&editor, &plain, true)),
+        code_of(offer(&editor, &plain)),
         Some(DriveErrorCode::Forbidden)
     );
     assert_eq!(
-        code_of(transfer(&w.owner, &plain, false)),
+        code_of(offer(&w.owner, &guest)),
         Some(DriveErrorCode::InvalidInput)
     );
     assert_eq!(
-        code_of(transfer(&w.owner, &guest, true)),
+        code_of(offer(&w.owner, &w.owner)),
         Some(DriveErrorCode::InvalidInput)
     );
+    // Nothing was offered yet, so there is nothing to accept.
+    assert_eq!(code_of(take(&plain)), Some(DriveErrorCode::NotFound));
     let before = w.permissions(&w.owner, file).expect("epoch").epoch;
-    let after = transfer(&w.owner, &plain, true).expect("transfer").epoch;
+    let offered = offer(&w.owner, &plain).expect("offer");
+    assert_eq!(
+        (offered.item_id, offered.successor, offered.expires_at),
+        (file, plain.actor_id, w.now().plus(TRANSFER_OFFER_TTL_SECS))
+    );
+    // The offer alone moves nothing.
+    let seen = w.permissions(&w.owner, file).expect("still the owner");
+    assert_eq!(
+        (seen.role, seen.source, seen.epoch),
+        (ShareRole::Owner, GrantSource::Owner, before)
+    );
+    assert_eq!(w.role_of(&plain, file), None);
+    // Nobody but the named successor can accept it, and the owner cannot accept for them.
+    let unbound_successor = Actor {
+        tenant_bound: false,
+        ..plain
+    };
+    for other in [&editor, &guest, &w.owner, &unbound_successor] {
+        assert_eq!(code_of(take(other)), Some(DriveErrorCode::NotFound));
+    }
+    // An offer that was not accepted in time is dead.
+    w.clock.advance(TRANSFER_OFFER_TTL_SECS);
+    assert_eq!(code_of(take(&plain)), Some(DriveErrorCode::NotFound));
+    assert_eq!(w.role_of(&plain, file), None);
+    offer(&w.owner, &plain).expect("offer again");
+    let accept_op = w.op();
+    let accept = || w.try_app(|tx| w.perms.accept_transfer(tx, &plain, accept_op, file));
+    let after = accept().expect("the successor accepts").epoch;
     assert!(after.0 > before.0);
+    // A retried acceptance returns the stored result and changes nothing more.
+    assert_eq!(accept().expect("retried acceptance").epoch, after);
+    assert_eq!(w.permissions(&plain, file).expect("epoch").epoch, after);
     let seen = w.permissions(&plain, file).expect("successor");
     assert_eq!(
         (seen.role, seen.source),
@@ -290,9 +323,11 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
     let seen = w.permissions(&w.owner, file).expect("former owner");
     assert_eq!(seen.source, GrantSource::InheritedOwner);
     assert_eq!(
-        code_of(transfer(&w.owner, &editor, true)),
+        code_of(offer(&w.owner, &editor)),
         Some(DriveErrorCode::Forbidden)
     );
+    // The accepted offer is gone: it cannot be accepted a second time under a new key.
+    assert_eq!(code_of(take(&plain)), Some(DriveErrorCode::NotFound));
 
     // Group removal fences at once. The decision cache is warm and its invalidation
     // message is never delivered here: the epoch read from the primary is the fence.
@@ -310,9 +345,10 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
         w.perms.put(
             tx,
             &plain,
+            w.op(),
             file,
             AclSubject::Workspace,
-            maktab_protocol::sharing::PutPermissionRequest {
+            PutPermissionRequest {
                 role: ShareRole::Commenter,
                 signer: false,
             },
@@ -383,8 +419,11 @@ fn invite(
         signer: false,
         expires_at: w.now().plus(ttl),
     };
-    w.try_app(|tx| w.invites.create(tx, issuer, item, invite_id, &request))
-        .expect("create invite");
+    w.try_app(|tx| {
+        w.invites
+            .create(tx, issuer, w.op(), item, invite_id, &request)
+    })
+    .expect("create invite");
     // No secret exists until the mail worker delivers.
     assert_eq!(w.mailer.delivered_count(), 0);
     let token = deliver(w, invite_id);
@@ -418,6 +457,7 @@ fn accept(
     w.try_app(|tx| {
         w.invites.accept(
             tx,
+            w.op(),
             invited.location,
             &identity(who, mailbox),
             &invited.token,
@@ -596,8 +636,11 @@ fn invites_need_the_intended_verified_identity_and_a_scanner_get_changes_nothing
         ShareRole::Viewer,
         3600,
     );
-    w.try_app(|tx| w.invites.cancel(tx, &w.owner, file, cancelled.invite_id))
-        .expect("cancel");
+    w.try_app(|tx| {
+        w.invites
+            .cancel(tx, &w.owner, w.op(), file, cancelled.invite_id)
+    })
+    .expect("cancel");
     assert_eq!(
         accept(&w, &cancelled, &actor(0x60E), "gone@example.com"),
         Err(DriveErrorCode::NotFound)
@@ -636,20 +679,20 @@ fn invites_need_the_intended_verified_identity_and_a_scanner_get_changes_nothing
     assert_eq!(
         code_of(w.try_app(|tx| {
             w.invites
-                .create(tx, &editor, file, InviteId(w.fresh()), &request)
+                .create(tx, &editor, w.op(), file, InviteId(w.fresh()), &request)
         })),
         Some(DriveErrorCode::Forbidden)
     );
     assert_eq!(
         code_of(w.try_app(|tx| {
             w.invites
-                .create(tx, &other, file, InviteId(w.fresh()), &request)
+                .create(tx, &other, w.op(), file, InviteId(w.fresh()), &request)
         })),
         Some(DriveErrorCode::NotFound)
     );
 }
 
-fn refused(gate: maktab_server::drive::gateway::Gate<impl Sized>) -> Option<GateErrorCode> {
+fn refused(gate: maktab_server::drive::share_gateway::Gate<impl Sized>) -> Option<GateErrorCode> {
     gate.refusal().map(|refusal| refusal.code)
 }
 
@@ -738,6 +781,17 @@ fn passcode_and_one_time_code_compose_and_codes_lock_expire_and_redeem_once() {
             .expect("challenge row")
             .get(0);
     assert_eq!(i64::from(attempts), i64::from(OTP_MAX_ATTEMPTS));
+    // The lockout left one audit record: a code, the link and no visitor identity.
+    let lockouts: Vec<_> = w
+        .audit_events()
+        .into_iter()
+        .filter(|record| record.event == ShareAuditEvent::OtpLockout)
+        .collect();
+    assert_eq!(lockouts.len(), 1);
+    assert_eq!(
+        (lockouts[0].actor, lockouts[0].item_id, lockouts[0].object),
+        (None, Some(file), Some(link_id.0))
+    );
 
     // A resend invalidates the earlier code of the same browser.
     let (first, first_code, _) = w.challenge(location, gated, Some(&mailbox)).expect("first");
@@ -1025,8 +1079,13 @@ fn link_audiences_are_checked_at_redemption_and_again_on_every_release() {
     );
     // Losing the underlying access closes the session on its next release.
     w.try_app(|tx| {
-        w.perms
-            .delete(tx, &w.owner, file, AclSubject::User(viewer.actor_id))
+        w.perms.delete(
+            tx,
+            &w.owner,
+            w.op(),
+            file,
+            AclSubject::User(viewer.actor_id),
+        )
     })
     .expect("remove grant");
     assert_eq!(
@@ -1116,13 +1175,8 @@ fn link_audiences_are_checked_at_redemption_and_again_on_every_release() {
     // are owner only and never carry Owner.
     let create = |who: &Actor, request| {
         code_of(w.try_app(|tx| {
-            w.links.create(
-                tx,
-                who,
-                file,
-                maktab_protocol::sharing::LinkId(w.fresh()),
-                &request,
-            )
+            w.links
+                .create(tx, who, w.op(), file, LinkId(w.fresh()), &request)
         }))
     };
     assert_eq!(
@@ -1182,9 +1236,11 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     let closed = w.folder(folder, "مقيّد");
     let hidden = w.file(closed, "ج.docx");
     let outside = w.file(w.root, "خارج.docx");
+    let older = w.add_version(file);
+    let current = w.add_version(file);
     w.try_app(|tx| {
         w.perms
-            .set_boundary(tx, &w.owner, closed, AccessBoundary::Restricted)
+            .set_boundary(tx, &w.owner, w.op(), closed, AccessBoundary::Restricted)
     })
     .expect("restrict");
 
@@ -1255,7 +1311,6 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
         session_mac: w.keys.session_mac(cookie),
         link_id,
     };
-    let version = VersionId(Uuid::from_u128(0x7E));
     let coord = TileCoord {
         page: 0,
         level: 2,
@@ -1264,13 +1319,7 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     };
     let tile_permit = || check(&w, location, cookie, file, ShareAction::Tile);
     let served = tiles
-        .serve(
-            tile_permit().expect("permit"),
-            w.sc,
-            &viewer,
-            version,
-            coord,
-        )
+        .serve(tile_permit().expect("permit"), w.sc, &viewer, coord)
         .expect("tile");
     assert_ne!(served, encode_tile(&RgbaTile::filled(CLEAN)));
     let decoded = decode_tile(&served).expect("tile container");
@@ -1292,7 +1341,6 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
                 check(&w, location, cookie, file, ShareAction::List).expect("list permit"),
                 w.sc,
                 &viewer,
-                version,
                 coord
             )
             .err(),
@@ -1304,7 +1352,6 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
                 tile_permit().expect("permit"),
                 w.sc,
                 &viewer,
-                version,
                 TileCoord { x: 4, ..coord }
             )
             .err(),
@@ -1314,17 +1361,43 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     assert_eq!(tiles.cached(), 1);
     assert_eq!(
         tiles
-            .serve(
-                tile_permit().expect("permit"),
-                w.sc,
-                &viewer,
-                version,
-                coord
-            )
+            .serve(tile_permit().expect("permit"), w.sc, &viewer, coord)
             .expect("warm tile"),
         served
     );
     assert_eq!(tiles.cached(), 1);
+
+    // The version is the item's current one, read by the gateway check. A visitor who
+    // names an older version of the same item, or any other version, gets nothing.
+    assert_eq!(tile_permit().expect("permit").version(), Some(current));
+    for stale in [older, VersionId(Uuid::from_u128(0x7E))] {
+        assert_eq!(
+            tiles
+                .serve_version(tile_permit().expect("permit"), w.sc, &viewer, stale, coord)
+                .err(),
+            Some(Denied::Hidden)
+        );
+    }
+    assert_eq!(
+        tiles
+            .serve_version(
+                tile_permit().expect("permit"),
+                w.sc,
+                &viewer,
+                current,
+                coord
+            )
+            .expect("current version"),
+        served
+    );
+    assert_eq!(tiles.cached(), 1);
+    // An item without content has a permit and no tiles.
+    let empty = check(&w, location, cookie, nested, ShareAction::Tile).expect("permit");
+    assert_eq!(empty.version(), None);
+    assert_eq!(
+        tiles.serve(empty, w.sc, &viewer, coord).err(),
+        Some(Denied::Hidden)
+    );
 
     // Moving an item out of the linked folder takes it out of the link at once.
     w.try_app(|tx| {
@@ -1348,7 +1421,7 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     // Restricting a covered child hides it from the link too.
     w.try_app(|tx| {
         w.perms
-            .set_boundary(tx, &w.owner, sub, AccessBoundary::Restricted)
+            .set_boundary(tx, &w.owner, w.op(), sub, AccessBoundary::Restricted)
     })
     .expect("restrict sub");
     assert_eq!(
@@ -1364,6 +1437,7 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
             w.links.patch(
                 tx,
                 &w.owner,
+                w.op(),
                 folder,
                 link_id,
                 &PatchLinkRequest {
@@ -1390,6 +1464,7 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
             w.links.patch(
                 tx,
                 &w.owner,
+                w.op(),
                 folder,
                 link_id,
                 &PatchLinkRequest {
@@ -1534,7 +1609,7 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     assert_eq!(partitioned.release(b"chunk-3"), Err(Denied::Hidden));
     assert_eq!(partitioned.released(), 1);
 
-    w.try_app(|tx| w.links.revoke(tx, &w.owner, outside, stream_link))
+    w.try_app(|tx| w.links.revoke(tx, &w.owner, w.op(), outside, stream_link))
         .expect("revoke");
     assert_eq!(range.release(b"chunk-3"), Err(Denied::Hidden));
     assert_eq!(socket.release(b"frame-2"), Err(Denied::Hidden));
@@ -1554,7 +1629,7 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
         Some(GateErrorCode::NotFound)
     );
     assert_eq!(
-        code_of(w.try_app(|tx| w.links.revoke(tx, &w.owner, outside, stream_link))),
+        code_of(w.try_app(|tx| w.links.revoke(tx, &w.owner, w.op(), outside, stream_link))),
         Some(DriveErrorCode::NotFound)
     );
     assert_eq!(
@@ -1562,6 +1637,7 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
             w.links.patch(
                 tx,
                 &w.owner,
+                w.op(),
                 outside,
                 stream_link,
                 &PatchLinkRequest::default(),
@@ -1656,7 +1732,7 @@ fn as_locator(
         .map_err(|err| err.code().cloned())
 }
 
-const SHARE_TABLES: [&str; 8] = [
+const SHARE_TABLES: [&str; 11] = [
     "workspace_members",
     "workspace_groups",
     "group_members",
@@ -1665,6 +1741,9 @@ const SHARE_TABLES: [&str; 8] = [
     "share_links",
     "link_challenges",
     "link_sessions",
+    "share_receipts",
+    "ownership_transfers",
+    "link_failures",
 ];
 
 #[test]
@@ -1703,6 +1782,25 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
         passcode: Some(&passcode),
         ..w.gate(&token, &browser)
     };
+    // One counted failure and one pending transfer, so the hardening tables hold rows too.
+    let wrong_passcode = SecretString::new("not-the-passcode");
+    assert_eq!(
+        w.challenge(
+            location,
+            GateRequest {
+                passcode: Some(&wrong_passcode),
+                ..w.gate(&token, &browser)
+            },
+            Some(&mailbox),
+        )
+        .err(),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    w.try_app(|tx| {
+        w.perms
+            .offer_transfer(tx, &w.owner, w.op(), file, member.actor_id)
+    })
+    .expect("pending transfer");
     let (challenge, code, _) = w.challenge(location, gate, Some(&mailbox)).expect("code");
     let (_, unused_code, _) = w
         .challenge(
@@ -1791,6 +1889,7 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
         code_of(w.app_in(elsewhere, |tx| {
             w.invites.accept(
                 tx,
+                w.op(),
                 invited.location,
                 &identity(&actor(0x9E57), "canary-mailbox@example.com"),
                 &invited.token,
@@ -1827,6 +1926,13 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
         "UPDATE invites SET email_mac = email_mac",
         "UPDATE link_sessions SET generation = generation + 1",
         "UPDATE link_challenges SET code_mac = code_mac",
+        "UPDATE share_receipts SET result = result",
+        "DELETE FROM share_receipts",
+        "UPDATE ownership_transfers SET successor = successor",
+        "UPDATE ownership_transfers SET from_owner = from_owner",
+        "UPDATE ownership_transfers SET item_id = item_id",
+        "DELETE FROM link_failures",
+        "UPDATE link_failures SET link_id = link_id",
     ] {
         assert_eq!(app_refuses(&mut app, w.sc, sql), denied, "{sql}");
     }
@@ -1845,7 +1951,7 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
         ),
         None
     );
-    w.try_app(|tx| w.links.revoke(tx, &w.owner, file, link_id))
+    w.try_app(|tx| w.links.revoke(tx, &w.owner, w.op(), file, link_id))
         .expect("revoke");
     assert_eq!(
         app_refuses(
@@ -1928,7 +2034,17 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
         )
         .expect("rls flags")
         .get(0);
-    assert_eq!(forced, 8);
+    assert_eq!(forced, 11);
+    // The link trigger resolves names with `pg_temp` last.
+    let trigger_path: String = superuser
+        .query_one(
+            "SELECT pg_catalog.array_to_string(proconfig, ';') FROM pg_catalog.pg_proc \
+              WHERE proname = 'guard_share_link'",
+            &[],
+        )
+        .expect("trigger settings")
+        .get(0);
+    assert_eq!(trigger_path, "search_path=pg_catalog, public, pg_temp");
 
     // The locator role: unprivileged, owns nothing, reachable only by SET ROLE.
     let posture = superuser
@@ -2016,4 +2132,677 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
             "{sql}"
         );
     }
+}
+
+#[test]
+fn a_link_never_reaches_private_vault_content() {
+    let Some(w) = World::new("vault") else {
+        return;
+    };
+    // The workspace root is the one ordinary folder that may hold a Vault folder.
+    let vault = w.vault_folder(w.root, "الخزنة");
+    let secret = w.vault_file(vault, "سري.docx");
+    let inner = w.vault_folder(vault, "داخل الخزنة");
+    let plain = w.file(w.root, "عادي.docx");
+    let ordinary = w.folder(w.root, "مجلد عادي");
+
+    let (_, token) = w.link(
+        w.root,
+        &w.link_request(LinkAudience::Anyone, ShareRole::Viewer),
+    );
+    let (location, session) = w.open(&token);
+    let cookie = session.cookie();
+    let list = |folder_id| {
+        w.app(|tx| {
+            w.gateway
+                .list_children(tx, location, cookie, folder_id, None, 100)
+        })
+    };
+
+    // The listing of the linked folder leaves the Vault out, without a trace.
+    let mut seen: Vec<ItemId> = list(w.root)
+        .expect("listing")
+        .into_iter()
+        .map(|child| child.item_id)
+        .collect();
+    seen.sort_by_key(|id| id.0);
+    let mut expected = vec![plain, ordinary];
+    expected.sort_by_key(|id| id.0);
+    assert_eq!(seen, expected);
+    // Fetching or listing anything in the Vault fails like an absent item.
+    for hidden in [vault, secret, inner] {
+        for action in [ShareAction::View, ShareAction::List, ShareAction::Tile] {
+            assert_eq!(
+                check(&w, location, cookie, hidden, action).err(),
+                Some(Denied::Hidden)
+            );
+        }
+    }
+    assert_eq!(list(vault).err(), Some(Denied::Hidden));
+    assert_eq!(list(inner).err(), Some(Denied::Hidden));
+    assert!(check(&w, location, cookie, plain, ShareAction::View).is_ok());
+
+    // A Vault item cannot be linked itself.
+    for item in [vault, secret] {
+        assert_eq!(
+            code_of(w.try_app(|tx| {
+                w.links.create(
+                    tx,
+                    &w.owner,
+                    w.op(),
+                    item,
+                    LinkId(w.fresh()),
+                    &w.link_request(LinkAudience::Workspace, ShareRole::Viewer),
+                )
+            })),
+            Some(DriveErrorCode::VaultBoundaryViolation)
+        );
+    }
+
+    // A Vault item cannot be created under an ordinary folder that is not the root:
+    // refused by the tree service, and by the table itself for a direct INSERT.
+    assert_eq!(
+        code_of(w.try_create(&w.owner, ordinary, ItemKind::Folder, "خزنة", true)),
+        Some(DriveErrorCode::VaultBoundaryViolation)
+    );
+    let mut superuser = w.db.connect_superuser();
+    let mut raw_insert = |parent: ItemId| -> Option<String> {
+        superuser
+            .execute(
+                "INSERT INTO drive_items \
+                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, vault) \
+                 VALUES ($1, $2, $3, $4, 'folder', 'vault', $5, true)",
+                &[
+                    &w.sc.tenant_id.0,
+                    &w.sc.workspace_id.0,
+                    &w.fresh(),
+                    &parent.0,
+                    &w.owner.actor_id.0,
+                ],
+            )
+            .err()
+            .map(|err| {
+                err.as_db_error()
+                    .map(|db| db.message().to_owned())
+                    .unwrap_or_default()
+            })
+    };
+    assert_eq!(
+        raw_insert(ordinary).as_deref(),
+        Some("vault boundary violation")
+    );
+    // Under a Vault parent the same INSERT gets past the Vault rule. (It still lacks its
+    // closure rows, which the tree service writes, so the table refuses it for that.)
+    assert_ne!(
+        raw_insert(vault).as_deref(),
+        Some("vault boundary violation")
+    );
+}
+
+#[test]
+fn a_retried_mutation_replays_its_receipt_and_never_repeats_its_effect() {
+    let Some(w) = World::new("receipts") else {
+        return;
+    };
+    let file = w.file(w.root, "مكرر.docx");
+    let member = w.add_member(0xB0B);
+
+    // A retried link create returns the same link and makes no second secret.
+    let mut request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    request.passcode = Some(String::from("retry-passcode"));
+    let link_id = LinkId(w.fresh());
+    let op_id = w.op();
+    let create = |request: &CreateLinkRequest| {
+        w.try_app(|tx| w.links.create(tx, &w.owner, op_id, file, link_id, request))
+    };
+    let stored = || -> (i64, Vec<u8>, String, i64) {
+        let row =
+            w.db.connect_superuser()
+                .query_one(
+                    "SELECT (SELECT count(*) FROM share_links), token_mac, passcode_phc, \
+                            generation \
+                       FROM share_links WHERE link_id = $1",
+                    &[&link_id.0],
+                )
+                .expect("link row");
+        (row.get(0), row.get(1), row.get(2), row.get(3))
+    };
+    let first = create(&request).expect("create link");
+    let url = first.url.clone().expect("the URL is returned once");
+    let before = stored();
+    assert_eq!(before.0, 1);
+    let again = create(&request).expect("retried create");
+    assert_eq!(
+        (again.link_id, again.generation, again.epoch),
+        (first.link_id, first.generation, first.epoch)
+    );
+    // Only a keyed digest of the secret is stored, so a replay cannot return the URL.
+    assert!(again.url.is_none());
+    assert_eq!(stored(), before);
+    let token = share_db::token_of(&url);
+    assert_eq!(
+        w.locate_link(&token).map(|location| location.link_id),
+        Some(link_id)
+    );
+    // The same key with other input is refused, and nothing changes.
+    let mut other = request.clone();
+    other.otp_required = true;
+    assert_eq!(
+        code_of(create(&other)),
+        Some(DriveErrorCode::IdempotencyConflict)
+    );
+    let mut other = request.clone();
+    other.passcode = Some(String::from("another-passcode"));
+    assert_eq!(
+        code_of(create(&other)),
+        Some(DriveErrorCode::IdempotencyConflict)
+    );
+    assert_eq!(stored(), before);
+
+    // The same holds for a grant: one epoch, one row, one audit record.
+    let subject = AclSubject::User(member.actor_id);
+    let grant_op = w.op();
+    let put = |role: ShareRole| {
+        w.try_app(|tx| {
+            w.perms.put(
+                tx,
+                &w.owner,
+                grant_op,
+                file,
+                subject,
+                PutPermissionRequest {
+                    role,
+                    signer: false,
+                },
+            )
+        })
+    };
+    let granted = put(ShareRole::Viewer).expect("grant").epoch;
+    assert_eq!(
+        put(ShareRole::Viewer).expect("retried grant").epoch,
+        granted
+    );
+    assert_eq!(w.permissions(&w.owner, file).expect("epoch").epoch, granted);
+    assert_eq!(
+        code_of(put(ShareRole::Editor)),
+        Some(DriveErrorCode::IdempotencyConflict)
+    );
+    // A key belongs to one operation.
+    assert_eq!(
+        code_of(w.try_app(|tx| w.perms.delete(tx, &w.owner, grant_op, file, subject))),
+        Some(DriveErrorCode::IdempotencyConflict)
+    );
+    assert_eq!(w.role_of(&member, file), Some(ShareRole::Viewer));
+    let puts = w
+        .audit_events()
+        .into_iter()
+        .filter(|record| record.event == ShareAuditEvent::GrantPut)
+        .count();
+    assert_eq!(puts, 1);
+
+    // A retried acceptance returns the stored grant instead of "already used".
+    let invited = invite(
+        &w,
+        &w.owner,
+        file,
+        "retry@example.com",
+        ShareRole::Commenter,
+        3600,
+    );
+    let newcomer = actor(0x9E57);
+    let accept_op = w.op();
+    let accept_again = || {
+        w.try_app(|tx| {
+            w.invites.accept(
+                tx,
+                accept_op,
+                invited.location,
+                &identity(&newcomer, "retry@example.com"),
+                &invited.token,
+            )
+        })
+    };
+    let accepted = accept_again().expect("accept");
+    let replayed = accept_again().expect("retried accept");
+    assert_eq!(
+        (replayed.item_id, replayed.role, replayed.epoch),
+        (accepted.item_id, ShareRole::Commenter, accepted.epoch)
+    );
+    // Under a new key the invitation is simply used up.
+    assert_eq!(
+        accept(&w, &invited, &newcomer, "retry@example.com"),
+        Err(DriveErrorCode::NotFound)
+    );
+
+    // A replay is authorized again first: a stored result is not a way back in.
+    let co_owner = w.add_member(0xC0);
+    w.grant(
+        w.root,
+        AclSubject::User(co_owner.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    let theirs = w.folder_by(&co_owner, w.root, "مشترك");
+    let their_link = LinkId(w.fresh());
+    let their_op = w.op();
+    let their_request = w.link_request(LinkAudience::Workspace, ShareRole::Viewer);
+    let theirs_create = || {
+        w.try_app(|tx| {
+            w.links
+                .create(tx, &co_owner, their_op, theirs, their_link, &their_request)
+        })
+    };
+    theirs_create().expect("co-owner link");
+    assert!(theirs_create().expect("retried").url.is_none());
+    w.admin(|tx| IdentityFence::remove_member(tx, co_owner.actor_id));
+    assert_eq!(code_of(theirs_create()), Some(DriveErrorCode::NotFound));
+}
+
+#[test]
+fn sharing_changes_leave_audit_records_of_codes_and_opaque_ids() {
+    let Some(w) = World::new("audit") else {
+        return;
+    };
+    let file = w.folder(w.root, "سجل");
+    let member = w.add_member(0xB0B);
+    let subject = AclSubject::User(member.actor_id);
+
+    w.grant(file, subject, ShareRole::Viewer, false);
+    w.try_app(|tx| w.perms.delete(tx, &w.owner, w.op(), file, subject))
+        .expect("remove grant");
+    w.try_app(|tx| {
+        w.perms
+            .set_boundary(tx, &w.owner, w.op(), file, AccessBoundary::Restricted)
+    })
+    .expect("restrict");
+    let (link_id, _) = w.link(
+        file,
+        &w.link_request(LinkAudience::Workspace, ShareRole::Viewer),
+    );
+    w.try_app(|tx| {
+        w.links.patch(
+            tx,
+            &w.owner,
+            w.op(),
+            file,
+            link_id,
+            &PatchLinkRequest {
+                rotate_secret: true,
+                ..PatchLinkRequest::default()
+            },
+        )
+    })
+    .expect("patch");
+    w.try_app(|tx| w.links.revoke(tx, &w.owner, w.op(), file, link_id))
+        .expect("revoke");
+    let invited = invite(
+        &w,
+        &w.owner,
+        file,
+        "audit-canary@example.com",
+        ShareRole::Viewer,
+        3600,
+    );
+    let newcomer = actor(0x9E57);
+    assert_eq!(
+        accept(&w, &invited, &newcomer, "audit-canary@example.com"),
+        Ok(ShareRole::Viewer)
+    );
+    let cancelled = invite(
+        &w,
+        &w.owner,
+        file,
+        "audit-gone@example.com",
+        ShareRole::Viewer,
+        3600,
+    );
+    w.try_app(|tx| {
+        w.invites
+            .cancel(tx, &w.owner, w.op(), file, cancelled.invite_id)
+    })
+    .expect("cancel");
+    w.try_app(|tx| {
+        w.perms
+            .offer_transfer(tx, &w.owner, w.op(), file, member.actor_id)
+    })
+    .expect("offer");
+    w.try_app(|tx| w.perms.accept_transfer(tx, &member, w.op(), file))
+        .expect("accept transfer");
+
+    let records = w.audit_events();
+    for event in [
+        ShareAuditEvent::GrantPut,
+        ShareAuditEvent::GrantDelete,
+        ShareAuditEvent::BoundarySet,
+        ShareAuditEvent::LinkCreate,
+        ShareAuditEvent::LinkPatch,
+        ShareAuditEvent::LinkRevoke,
+        ShareAuditEvent::InviteAccept,
+        ShareAuditEvent::InviteCancel,
+        ShareAuditEvent::TransferOffer,
+        ShareAuditEvent::TransferAccept,
+    ] {
+        let matching: Vec<_> = records
+            .iter()
+            .filter(|record| record.event == event)
+            .collect();
+        assert!(!matching.is_empty(), "{}", event.as_str());
+        for record in matching {
+            assert_eq!(record.item_id, Some(file), "{}", event.as_str());
+            assert_eq!(record.at, w.now(), "{}", event.as_str());
+        }
+    }
+    let of = |event: ShareAuditEvent| {
+        *records
+            .iter()
+            .find(|record| record.event == event)
+            .expect("record")
+    };
+    let created = of(ShareAuditEvent::LinkCreate);
+    assert_eq!(
+        (created.actor, created.object),
+        (Some(w.owner.actor_id), Some(link_id.0))
+    );
+    let accepted = of(ShareAuditEvent::TransferAccept);
+    assert_eq!(
+        (accepted.actor, accepted.object),
+        (Some(member.actor_id), Some(w.owner.actor_id.0))
+    );
+    assert_eq!(
+        of(ShareAuditEvent::InviteAccept).actor,
+        Some(newcomer.actor_id)
+    );
+    // The records are written sealed, in the same outbox as the change they describe.
+    let stored: String =
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT coalesce(string_agg(o::text, ' '), '') FROM outbox o \
+                  WHERE topic = 'drive.audit.share'",
+                &[],
+            )
+            .expect("outbox")
+            .get(0);
+    for clear in ["audit-canary@example.com", "audit-gone@example.com"] {
+        assert!(!stored.contains(clear));
+        assert!(!stored.contains(&hex(clear.as_bytes())));
+    }
+    for record in &records {
+        assert!(!stored.contains(&hex(record.event.as_str().as_bytes())));
+    }
+}
+
+#[test]
+fn failed_attempts_back_off_per_link_in_the_shared_store_and_stop_at_a_daily_cap() {
+    let Some(w) = World::new("backoff") else {
+        return;
+    };
+    let file = w.file(w.root, "محاولات.docx");
+    let mut request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    request.passcode = Some(String::from("open sesame"));
+    request.expires_at = w.now().plus(3 * 24 * 3600);
+    let (link_id, token) = w.link(file, &request);
+    let location = w.locate_link(&token).expect("routable");
+    let right = SecretString::new("open sesame");
+    let wrong = SecretString::new("battery staple");
+    // Every attempt comes from a new browser: the count belongs to the link.
+    let attempt_on = |gateway: &ShareGateway, passcode: &SecretString| {
+        let nonce = share_db::browser_nonce();
+        let input = Redemption {
+            gate: GateRequest {
+                passcode: Some(passcode),
+                ..w.gate(&token, &nonce)
+            },
+            otp: None,
+        };
+        w.try_app(|tx| gateway.redeem(tx, location, &input))
+            .expect("redeem")
+    };
+    let attempt = |passcode: &SecretString| attempt_on(&w.gateway, passcode);
+    let counters = || -> (i32, i32) {
+        let row =
+            w.db.connect_superuser()
+                .query_one(
+                    "SELECT failures, day_failures FROM link_failures WHERE link_id = $1",
+                    &[&link_id.0],
+                )
+                .expect("failure row");
+        (row.get(0), row.get(1))
+    };
+    let free = i32::try_from(LINK_FREE_FAILURES).expect("small");
+    let cap = i32::try_from(LINK_DAILY_FAILURE_CAP).expect("small");
+    let lockouts = || {
+        w.audit_events()
+            .into_iter()
+            .filter(|record| record.event == ShareAuditEvent::PasscodeLockout)
+            .count()
+    };
+
+    // Within the free allowance a refusal is counted and committed, and nothing waits.
+    for _ in 1..free {
+        assert_eq!(
+            refused(attempt(&wrong)),
+            Some(GateErrorCode::PasscodeRequired)
+        );
+    }
+    assert_eq!(counters(), (free - 1, free - 1));
+    // A successful redemption ends the run. The day's total stays.
+    assert!(attempt(&right).granted().is_some());
+    assert_eq!(counters(), (0, free - 1));
+    for _ in 1..free {
+        assert_eq!(
+            refused(attempt(&wrong)),
+            Some(GateErrorCode::PasscodeRequired)
+        );
+    }
+    assert_eq!(lockouts(), 0);
+
+    // The next failure starts the back-off: even the right passcode has to wait.
+    assert_eq!(
+        refused(attempt(&wrong)),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    assert_eq!(lockouts(), 1);
+    let waiting = attempt(&right).refusal().expect("backed off");
+    assert_eq!(
+        (waiting.code, waiting.retry_after_secs),
+        (GateErrorCode::RateLimited, Some(1))
+    );
+    // Another gateway process, with its own empty in-memory limiter, sees the same.
+    let elsewhere = ShareGateway::new(
+        w.authority.clone(),
+        ShareOutbox::new(w.keys.clone(), Arc::new(OsRandom)),
+        w.mailer.clone(),
+        Arc::new(BasicMailboxCanonicalizer),
+        Arc::new(FixedWindowLimiter::new(60, 100_000, 100_000, 100_000)),
+        Arc::new(PasscodeLanes::new(8)),
+    );
+    assert_eq!(
+        refused(attempt_on(&elsewhere, &right)),
+        Some(GateErrorCode::RateLimited)
+    );
+    // A blocked attempt is not verified, so it is not counted either.
+    assert_eq!(counters().0, free);
+    // The wait doubles with each further failure.
+    w.clock.advance(1);
+    assert_eq!(
+        refused(attempt_on(&elsewhere, &wrong)),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    let waiting = attempt(&right).refusal().expect("backed off");
+    assert_eq!(
+        (waiting.code, waiting.retry_after_secs),
+        (GateErrorCode::RateLimited, Some(2))
+    );
+    w.clock.advance(1);
+    assert_eq!(
+        attempt(&right).refusal().and_then(|r| r.retry_after_secs),
+        Some(1)
+    );
+    w.clock.advance(1);
+    assert!(attempt(&right).granted().is_some());
+    let audit = w.audit_events();
+    let lockout = audit
+        .iter()
+        .find(|record| record.event == ShareAuditEvent::PasscodeLockout)
+        .expect("lockout record");
+    assert_eq!(
+        (lockout.actor, lockout.item_id, lockout.object),
+        (None, Some(file), Some(link_id.0))
+    );
+
+    // The daily cap: failures spread out under the back-off still add up.
+    loop {
+        let (_, today) = counters();
+        if today >= cap {
+            break;
+        }
+        for _ in 0..(free - 1).min(cap - today) {
+            assert_eq!(
+                refused(attempt(&wrong)),
+                Some(GateErrorCode::PasscodeRequired)
+            );
+        }
+        if counters().1 < cap {
+            assert!(attempt(&right).granted().is_some());
+        }
+    }
+    assert_eq!(counters().1, cap);
+    let now = w.now().secs();
+    let next_day = (now / 86_400 + 1) * 86_400;
+    let closed = attempt(&right).refusal().expect("closed for the day");
+    assert_eq!(
+        (closed.code, closed.retry_after_secs),
+        (GateErrorCode::RateLimited, Some(next_day - now))
+    );
+    w.clock.advance(next_day - now - 1);
+    assert_eq!(refused(attempt(&right)), Some(GateErrorCode::RateLimited));
+    w.clock.advance(1);
+    assert!(attempt(&right).granted().is_some());
+}
+
+#[test]
+fn mail_workers_check_again_before_sending() {
+    let Some(w) = World::new("workers") else {
+        return;
+    };
+    let file = w.file(w.root, "بريد.docx");
+    let request = |email: &str| CreateInviteRequest {
+        email: String::from(email),
+        role: ShareRole::Viewer,
+        signer: false,
+        expires_at: w.now().plus(3600),
+    };
+    let queue = |issuer: &Actor, item: ItemId, email: &str| {
+        let invite_id = InviteId(w.fresh());
+        w.try_app(|tx| {
+            w.invites
+                .create(tx, issuer, w.op(), item, invite_id, &request(email))
+        })
+        .expect("create invite");
+        invite_id
+    };
+    let deliver = |invite_id: InviteId| {
+        w.try_app(|tx| w.invites.deliver(tx, invite_id))
+            .expect("deliver")
+    };
+
+    // The issuer lost the right to share while the invitation waited in the outbox.
+    let co_owner = w.add_member(0xC0);
+    w.grant(
+        w.root,
+        AclSubject::User(co_owner.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    let theirs = w.folder_by(&co_owner, w.root, "مشترك");
+    let orphaned = queue(&co_owner, theirs, "friend@example.com");
+    w.admin(|tx| IdentityFence::remove_member(tx, co_owner.actor_id));
+    assert!(!deliver(orphaned));
+
+    // The item was trashed while the invitation waited.
+    let doomed = w.file(w.root, "محذوف.docx");
+    let late = queue(&w.owner, doomed, "late@example.com");
+    let kept = queue(&w.owner, file, "kept@example.com");
+    w.try_app(|tx| {
+        w.tree.trash(
+            tx,
+            Trash {
+                actor_id: w.owner.actor_id,
+                op_id: OperationId(w.fresh()),
+                item_id: doomed,
+            },
+        )
+    })
+    .expect("trash");
+    assert!(!deliver(late));
+    assert_eq!(w.mailer.delivered_count(), 0);
+    assert!(deliver(kept));
+    assert_eq!(w.mailer.take().len(), 1);
+
+    // A one-time code: the challenge only queues the mail. The worker mints and mails
+    // the code afterwards, once, and not for a link that changed in the meantime.
+    let mut link = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    link.otp_required = true;
+    let (link_id, token) = w.link(file, &link);
+    let location = w.locate_link(&token).expect("routable");
+    let browser = share_db::browser_nonce();
+    let mailbox = SecretString::new("visitor@example.com");
+    let ask = || {
+        let challenge_id = ChallengeId(w.fresh());
+        let input = ChallengeInput {
+            gate: w.gate(&token, &browser),
+            challenge_id,
+            mailbox: Some(&mailbox),
+        };
+        let issued = w
+            .try_app(|tx| w.gateway.challenge(tx, location, &input))
+            .expect("challenge")
+            .granted()
+            .expect("challenge queued");
+        assert_eq!(issued.challenge_id, challenge_id);
+        challenge_id
+    };
+    let challenge_rows = || -> i64 {
+        w.db.connect_superuser()
+            .query_one("SELECT count(*) FROM link_challenges", &[])
+            .expect("challenges")
+            .get(0)
+    };
+    let first = ask();
+    assert_eq!((challenge_rows(), w.mailer.delivered_count()), (0, 0));
+    // A failed delivery leaves no code behind and can be retried.
+    w.mailer.fail_next();
+    assert_eq!(
+        code_of(w.deliver_code(first)),
+        Some(DriveErrorCode::Unavailable)
+    );
+    assert_eq!((challenge_rows(), w.mailer.delivered_count()), (0, 0));
+    assert!(w.deliver_code(first).expect("deliver code"));
+    assert_eq!((challenge_rows(), w.mailer.delivered_count()), (1, 1));
+    // The outbox may hand the same message over twice: one code, one mail.
+    assert!(!w.deliver_code(first).expect("redelivery"));
+    assert_eq!((challenge_rows(), w.mailer.take().len()), (1, 1));
+    // The link's policy changed after the challenge: its mail is stale.
+    let stale = ask();
+    w.try_app(|tx| {
+        w.links.patch(
+            tx,
+            &w.owner,
+            w.op(),
+            file,
+            link_id,
+            &PatchLinkRequest {
+                expires_at: Some(w.now().plus(7200)),
+                ..PatchLinkRequest::default()
+            },
+        )
+    })
+    .expect("patch");
+    assert!(!w.deliver_code(stale).expect("stale delivery"));
+    // And so is the mail of a revoked link.
+    let doomed_challenge = ask();
+    w.try_app(|tx| w.links.revoke(tx, &w.owner, w.op(), file, link_id))
+        .expect("revoke");
+    assert!(!w.deliver_code(doomed_challenge).expect("revoked delivery"));
+    assert_eq!((challenge_rows(), w.mailer.delivered_count()), (1, 0));
 }

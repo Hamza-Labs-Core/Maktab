@@ -7,17 +7,26 @@
 //!   transaction on this region's primary.
 //! * [`ShareGateway::challenge`] and [`ShareGateway::redeem`] verify the optional Argon2id
 //!   passcode under bounded concurrency, the audience, and the optional one-time code.
-//!   They return [`Gate::Refused`] inside `Ok` so the caller commits failed attempts.
-//!   Invalid, expired and revoked secrets are one uniform refusal.
+//!   They return [`Gate::Refused`] inside `Ok` so the caller commits failed attempts
+//!   ([`Gate::settle`]). Invalid, expired and revoked secrets are one uniform refusal.
+//! * A challenge only queues the code mail in the outbox. The mail worker
+//!   ([`ShareGateway::deliver_code`]) mints the code and mails it after that commit, so no
+//!   mail is sent under a link row lock and no code exists before delivery.
+//! * Failed passcode and one-time-code attempts are counted per link in the shared
+//!   database store (`link_failures`), with exponential back-off and a daily cap. The
+//!   in-process [`RateLimiter`] is only a first filter in front of it.
 //! * [`ShareGateway::check`] authorizes one release: it loads the session and the current
 //!   link from the primary and requires an equal generation, a live session and link, the
-//!   current audience, the item inside the link's scope and an allowed action.
+//!   current audience, the item inside the link's scope and an allowed action. It also
+//!   reads the item's current version and puts it in the [`Permit`]. Private Vault items
+//!   are never inside a link's scope.
 //!   [`GatedRelease`] runs that check before every frame and chunk and stays closed after
 //!   the first denial.
 
 use crate::drive::acl::{
     decide, AclAuthority, Authority, Authorizer, ChallengeRow, Denied, LinkCap, LinkRow, PathNode,
-    Permit, RowLock, SessionRow, ShareOutbox, Standing,
+    Permit, RowLock, SessionRow, ShareAuditEvent, ShareOutbox, Standing, Unwire, Wire,
+    TOPIC_CODE_MAIL,
 };
 use crate::drive::invites::{InviteLocation, MailboxCanonicalizer, ShareMailer, VerifiedIdentity};
 use crate::drive::{DriveDbRole, DriveError, ScopedTx};
@@ -26,7 +35,8 @@ use maktab_crypto::share::{generate_otp, is_valid_otp, verify_passcode, OtpBindi
 use maktab_crypto::{Mac32, SecretString};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    AccessBoundary, DriveErrorCode, DriveScope, ItemId, ItemKind, Revision, MAX_LIST_PAGE_SIZE,
+    AccessBoundary, DriveErrorCode, DriveScope, ItemId, ItemKind, Revision, VersionId,
+    MAX_LIST_PAGE_SIZE,
 };
 use maktab_protocol::sharing::{
     ChallengeId, GateApiError, GateErrorCode, InviteId, LinkAudience, LinkId, ShareAction,
@@ -78,7 +88,30 @@ pub enum RateBucket {
     Recipient,
 }
 
-/// Rate limiter for gateway attempts.
+/// Consecutive failed passcode or one-time-code attempts a link tolerates before its
+/// back-off starts.
+pub const LINK_FREE_FAILURES: u32 = 10;
+/// Longest back-off after a failed attempt, in seconds.
+pub const LINK_MAX_BACKOFF_SECS: u64 = 3600;
+/// Failed attempts a link tolerates in one UTC day. After that it stays closed to new
+/// attempts until the next day.
+pub const LINK_DAILY_FAILURE_CAP: u32 = 200;
+
+const DAY_SECS: u64 = 86_400;
+
+/// Back-off after `failures` consecutive failed attempts on one link: none within the free
+/// allowance, then one second, doubling with every further failure up to the cap.
+pub fn link_backoff_secs(failures: u32) -> u64 {
+    if failures < LINK_FREE_FAILURES {
+        return 0;
+    }
+    let doublings = (failures - LINK_FREE_FAILURES).min(20);
+    (1u64 << doublings).min(LINK_MAX_BACKOFF_SECS)
+}
+
+/// In-process rate limiter for gateway attempts. It is a cheap first filter only: it
+/// cannot see other processes. The counts that hold across the fleet are the per-link
+/// failure rows on the primary.
 pub trait RateLimiter: Send + Sync {
     /// Count one attempt. `Err` carries the seconds to wait.
     fn attempt(&self, bucket: RateBucket, key: &[u8; 32], now: UnixTime) -> Result<(), u64>;
@@ -198,14 +231,28 @@ impl GateRefusal {
 }
 
 /// Outcome of a gateway step. Commit the transaction in both cases: a refusal may carry
-/// a counted failed attempt that must persist.
+/// a counted failed attempt, a back-off and an audit record that must persist.
 #[derive(Debug)]
+#[must_use = "commit the transaction for a refusal too: it may carry a counted failed attempt"]
 pub enum Gate<T> {
     Granted(T),
     Refused(GateRefusal),
 }
 
 impl<T> Gate<T> {
+    /// Finish a gateway step: run `commit` whatever the outcome, then hand the outcome
+    /// back. Rolling back on [`Gate::Refused`] would erase the failed attempt it counted.
+    ///
+    /// TODO(S06-02 HTTP): the `/v1/share/challenge` and `/v1/share/redeem` handlers must
+    /// end every gateway transaction through this method and never roll back a refusal.
+    pub fn settle(
+        self,
+        commit: impl FnOnce() -> Result<(), DriveError>,
+    ) -> Result<Self, DriveError> {
+        commit()?;
+        Ok(self)
+    }
+
     pub fn granted(self) -> Option<T> {
         match self {
             Self::Granted(value) => Some(value),
@@ -294,11 +341,12 @@ pub struct SharedChild {
 /// The linked root must be on the live path, with no restricted boundary between it and
 /// the requested item, including the requested item itself. A file link covers only the
 /// file. A sibling, a moved-out item or anything behind a restriction is not covered.
+/// Private Vault content is never covered: any Vault item on the path closes it.
 pub fn link_scope_allows(path: &[PathNode], linked: ItemId) -> bool {
     let Some(last) = path.last() else {
         return false;
     };
-    if !last.is_root || path.iter().any(|node| node.trashed) {
+    if !last.is_root || path.iter().any(|node| node.trashed || node.vault) {
         return false;
     }
     let Some(position) = path.iter().position(|node| node.item_id == linked) else {
@@ -312,6 +360,81 @@ pub fn link_scope_allows(path: &[PathNode], linked: ItemId) -> bool {
 struct Audience {
     actor_id: Option<ActorId>,
     mailbox: Option<String>,
+}
+
+/// Outcome of checking a link passcode.
+enum PasscodeCheck {
+    /// The link has no passcode, or the supplied one is right.
+    Passed,
+    /// None was supplied, or it cannot be a passcode.
+    Missing,
+    /// Every verification lane is busy.
+    Busy,
+    Wrong,
+}
+
+/// Which secret a failed attempt got wrong.
+#[derive(Clone, Copy)]
+enum FailedSecret {
+    Passcode,
+    Otp,
+}
+
+/// The one-time-code mail queued by a challenge and read back by the mail worker. It
+/// holds the mailbox and no code: the code is minted at delivery.
+#[derive(Clone)]
+pub struct CodeMail {
+    pub challenge_id: ChallengeId,
+    pub link_id: LinkId,
+    pub generation: u64,
+    pub browser_mac: Mac32,
+    pub expires_at: UnixTime,
+    mailbox: SecretString,
+}
+
+impl CodeMail {
+    fn encode(&self) -> Vec<u8> {
+        Wire::new()
+            .uuid(self.challenge_id.0)
+            .uuid(self.link_id.0)
+            .u64(self.generation)
+            .bytes(self.browser_mac.as_bytes())
+            .u64(self.expires_at.secs())
+            .bytes(self.mailbox.expose().as_bytes())
+            .done()
+    }
+
+    /// Read back an opened outbox payload.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut wire = Unwire::new(bytes);
+        let challenge_id = ChallengeId(wire.uuid().ok()?);
+        let link_id = LinkId(wire.uuid().ok()?);
+        let generation = wire.u64().ok()?;
+        let browser_mac = Mac32::from_bytes(<[u8; 32]>::try_from(wire.slice(32).ok()?).ok()?);
+        let expires_at = UnixTime(wire.u64().ok()?);
+        let mailbox = core::str::from_utf8(wire.rest()).ok()?;
+        if mailbox.is_empty() {
+            return None;
+        }
+        Some(Self {
+            challenge_id,
+            link_id,
+            generation,
+            browser_mac,
+            expires_at,
+            mailbox: SecretString::new(mailbox),
+        })
+    }
+}
+
+impl core::fmt::Debug for CodeMail {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CodeMail")
+            .field("challenge_id", &self.challenge_id)
+            .field("link_id", &self.link_id)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
 }
 
 fn link_key(link_id: LinkId) -> [u8; 32] {
@@ -479,22 +602,103 @@ impl ShareGateway {
         &self,
         link: &LinkRow,
         passcode: Option<&SecretString>,
-    ) -> Result<Option<GateRefusal>, DriveError> {
+    ) -> Result<PasscodeCheck, DriveError> {
         let Some(phc) = link.passcode_phc.as_deref() else {
-            return Ok(None);
+            return Ok(PasscodeCheck::Passed);
         };
         let Some(passcode) = passcode.filter(|p| !p.is_empty() && p.len() <= MAX_PASSCODE_BYTES)
         else {
-            return Ok(Some(GateRefusal::new(GateErrorCode::PasscodeRequired)));
+            return Ok(PasscodeCheck::Missing);
         };
         let Some(_lane) = self.lanes.try_acquire() else {
-            return Ok(Some(GateRefusal::rate_limited(1)));
+            return Ok(PasscodeCheck::Busy);
         };
         match verify_passcode(phc, passcode.expose().as_bytes()) {
-            Ok(true) => Ok(None),
-            Ok(false) => Ok(Some(GateRefusal::new(GateErrorCode::PasscodeRequired))),
+            Ok(true) => Ok(PasscodeCheck::Passed),
+            Ok(false) => Ok(PasscodeCheck::Wrong),
             Err(_) => Err(DriveError::new(DriveErrorCode::Unavailable)),
         }
+    }
+
+    /// The passcode step of a gateway request. A wrong passcode is counted against the
+    /// link in the shared store before the refusal is returned.
+    fn gate_passcode(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        link: &LinkRow,
+        gate: &GateRequest<'_>,
+    ) -> Result<Option<GateRefusal>, DriveError> {
+        match self.check_passcode(link, gate.passcode)? {
+            PasscodeCheck::Passed => Ok(None),
+            PasscodeCheck::Missing => Ok(Some(GateRefusal::new(GateErrorCode::PasscodeRequired))),
+            PasscodeCheck::Busy => Ok(Some(GateRefusal::rate_limited(1))),
+            PasscodeCheck::Wrong => {
+                let actor = gate.visitor.map(|visitor| visitor.actor.actor_id);
+                self.count_failure(tx, link, actor, FailedSecret::Passcode, false)?;
+                Ok(Some(GateRefusal::new(GateErrorCode::PasscodeRequired)))
+            }
+        }
+    }
+
+    /// The link's back-off or daily cap, read from the shared store. Every process sees
+    /// the same answer.
+    fn blocked(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        link_id: LinkId,
+    ) -> Result<Option<GateRefusal>, DriveError> {
+        let scope = tx.scope();
+        let now = self.authority.now();
+        Ok(tx
+            .backend()
+            .link_blocked_until(scope, link_id)?
+            .filter(|until| now.secs() < until.secs())
+            .map(|until| GateRefusal::rate_limited(until.secs() - now.secs())))
+    }
+
+    /// Count one failed attempt against the link in the shared store. Past the free
+    /// allowance the link backs off exponentially, and past the daily cap it closes until
+    /// the next UTC day. A lockout, of the link or (`challenge_locked`) of one challenge,
+    /// writes an audit record in the same transaction.
+    fn count_failure(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        link: &LinkRow,
+        actor: Option<ActorId>,
+        secret: FailedSecret,
+        challenge_locked: bool,
+    ) -> Result<(), DriveError> {
+        let scope = tx.scope();
+        let now = self.authority.now();
+        let day = now.secs() / DAY_SECS;
+        let (failures, today) = tx.backend().link_failure_count(scope, link.link_id, day)?;
+        let until = if today >= LINK_DAILY_FAILURE_CAP {
+            Some(UnixTime((day + 1).saturating_mul(DAY_SECS)))
+        } else {
+            match link_backoff_secs(failures) {
+                0 => None,
+                wait => Some(now.plus(wait)),
+            }
+        };
+        if let Some(until) = until {
+            tx.backend()
+                .link_failure_block(scope, link.link_id, until)?;
+        }
+        if until.is_some() || challenge_locked {
+            let event = match secret {
+                FailedSecret::Passcode => ShareAuditEvent::PasscodeLockout,
+                FailedSecret::Otp => ShareAuditEvent::OtpLockout,
+            };
+            self.outbox.audit(
+                tx,
+                event,
+                actor,
+                Some(link.item_id),
+                Some(link.link_id.0),
+                now,
+            )?;
+        }
+        Ok(())
     }
 
     /// The link's audience, evaluated now. Restricted needs a signed-in account with
@@ -555,10 +759,13 @@ impl ShareGateway {
         }
     }
 
-    /// `POST /v1/share/challenge`: after the passcode and audience checks, mail a random
-    /// eight-digit code bound to this challenge, mailbox, link generation, browser nonce
-    /// and link. It expires at `min(now + 10 minutes, link expiry)`, and any earlier
-    /// challenge of the same browser is invalidated.
+    /// `POST /v1/share/challenge`: after the passcode and audience checks, queue the mail
+    /// of a one-time code for this challenge, mailbox, link generation, browser nonce and
+    /// link. The code will expire at `min(now + 10 minutes, link expiry)`.
+    ///
+    /// The link row is read `FOR SHARE` and nothing is mailed here: the outbox message
+    /// commits with this transaction and [`Self::deliver_code`] mints and mails the code
+    /// afterwards. Commit the transaction whatever the outcome ([`Gate::settle`]).
     pub fn challenge(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -579,9 +786,18 @@ impl ShareGateway {
                 return Ok(Gate::Refused(refusal));
             }
         }
-        let Some(link) = self.live_link(tx, location, input.gate.token, RowLock::Exclusive)? else {
+        let Some(link) = self.live_link(tx, location, input.gate.token, RowLock::Shared)? else {
             return refuse(GateErrorCode::NotFound, ShareDecision::Invalid, 0);
         };
+        if let Some(refusal) = self.blocked(tx, link.link_id)? {
+            emit_redeem(
+                scope,
+                ShareDecision::RateLimited,
+                link.generation,
+                ShareChannel::Mail,
+            );
+            return Ok(Gate::Refused(refusal));
+        }
         if !link.otp_required {
             return refuse(
                 GateErrorCode::InvalidInput,
@@ -589,7 +805,7 @@ impl ShareGateway {
                 link.generation,
             );
         }
-        if let Some(refusal) = self.check_passcode(&link, input.gate.passcode)? {
+        if let Some(refusal) = self.gate_passcode(tx, &link, &input.gate)? {
             emit_redeem(
                 scope,
                 ShareDecision::PasscodeRejected,
@@ -635,38 +851,23 @@ impl ShareGateway {
         }
 
         let now = self.authority.now();
-        let browser_mac = keys.browser_mac(link.link_id.0, input.gate.browser_nonce);
-        tx.backend()
-            .challenges_invalidate(scope, link.link_id, Some(&browser_mac), now)?;
-        let code = generate_otp(self.outbox.rng())
-            .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))?;
         let expires_at = UnixTime(now.plus(OTP_TTL_SECS).secs().min(link.expires_at.secs()));
-        let code_mac = keys.otp_mac(
-            &OtpBinding {
-                challenge_id: input.challenge_id.0,
-                link_id: link.link_id.0,
-                generation: link.generation,
-                browser_mac: &browser_mac,
-                mailbox_mac: &mailbox_mac,
-            },
-            code.expose(),
-        );
-        tx.backend().challenge_insert(
-            scope,
-            &ChallengeRow {
-                challenge_id: input.challenge_id,
-                link_id: link.link_id,
-                generation: link.generation,
-                browser_mac,
-                email_mac: mailbox_mac,
-                code_mac,
-                attempts: 0,
-                expires_at,
-                consumed_at: None,
-            },
+        let mail = CodeMail {
+            challenge_id: input.challenge_id,
+            link_id: link.link_id,
+            generation: link.generation,
+            browser_mac: keys.browser_mac(link.link_id.0, input.gate.browser_nonce),
+            expires_at,
+            mailbox: SecretString::new(mailbox),
+        };
+        // One message per challenge ID: a retried request queues no second mail.
+        self.outbox.publish(
+            tx,
+            TOPIC_CODE_MAIL,
+            input.challenge_id.0.as_bytes().to_vec(),
+            &mail.encode(),
+            now,
         )?;
-        self.mailer
-            .send_code(scope.region, &SecretString::new(mailbox), &code)?;
         emit_redeem(
             scope,
             ShareDecision::Challenged,
@@ -679,8 +880,91 @@ impl ShareGateway {
         }))
     }
 
-    /// Verify a one-time code under the challenge row lock. A wrong code is counted and
-    /// the count stops at five. Success consumes the challenge exactly once.
+    /// Decrypt a [`TOPIC_CODE_MAIL`] outbox payload of `scope` for the mail worker.
+    pub fn open_code_mail(
+        &self,
+        scope: DriveScope,
+        payload_cipher: &[u8],
+    ) -> Result<CodeMail, DriveError> {
+        let plain = self.outbox.open(scope, TOPIC_CODE_MAIL, payload_cipher)?;
+        CodeMail::decode(&plain).ok_or_else(|| DriveError::new(DriveErrorCode::Unavailable))
+    }
+
+    /// Mail worker step, in its own transaction after the challenge committed: mint a
+    /// random eight-digit code bound to the challenge, mailbox, link generation, browser
+    /// nonce and link, store only its keyed digest and mail it. Any earlier challenge of
+    /// the same browser is invalidated.
+    ///
+    /// Only the new challenge row is locked. The link is read without a lock, so a slow
+    /// mail server never holds up a revocation: a link changed in the meantime has a
+    /// higher generation, and a code minted for the old one cannot be redeemed. A failed
+    /// delivery rolls the challenge back with the caller's transaction. Returns `false`,
+    /// and mails nothing, when the message is stale or was already delivered.
+    pub fn deliver_code(&self, tx: &mut ScopedTx<'_>, mail: &CodeMail) -> Result<bool, DriveError> {
+        if tx.role() != DriveDbRole::App {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+        let scope = tx.scope();
+        let now = self.authority.now();
+        let Some(link) = tx.backend().link_get(scope, mail.link_id, RowLock::None)? else {
+            return Ok(false);
+        };
+        if !link.is_live(now)
+            || !link.otp_required
+            || link.generation != mail.generation
+            || now.secs() >= mail.expires_at.secs()
+        {
+            return Ok(false);
+        }
+        let path = tx.backend().acl_path(scope, link.item_id)?;
+        if !link_scope_allows(&path, link.item_id) {
+            return Ok(false);
+        }
+        // `FOR UPDATE` on the challenge row only. An existing row is an earlier delivery.
+        if tx
+            .backend()
+            .challenge_lock(scope, mail.challenge_id)?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        let keys = self.outbox.keys();
+        let mailbox_mac = keys.mailbox_mac(scope.tenant_id.0, mail.mailbox.expose());
+        tx.backend()
+            .challenges_invalidate(scope, link.link_id, Some(&mail.browser_mac), now)?;
+        let code = generate_otp(self.outbox.rng())
+            .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))?;
+        let code_mac = keys.otp_mac(
+            &OtpBinding {
+                challenge_id: mail.challenge_id.0,
+                link_id: link.link_id.0,
+                generation: link.generation,
+                browser_mac: &mail.browser_mac,
+                mailbox_mac: &mailbox_mac,
+            },
+            code.expose(),
+        );
+        tx.backend().challenge_insert(
+            scope,
+            &ChallengeRow {
+                challenge_id: mail.challenge_id,
+                link_id: link.link_id,
+                generation: link.generation,
+                browser_mac: mail.browser_mac,
+                email_mac: mailbox_mac,
+                code_mac,
+                attempts: 0,
+                expires_at: mail.expires_at,
+                consumed_at: None,
+            },
+        )?;
+        self.mailer.send_code(scope.region, &mail.mailbox, &code)?;
+        Ok(true)
+    }
+
+    /// Verify a one-time code under the challenge row lock. A wrong code is counted on
+    /// the challenge, where the count stops at five, and against the link in the shared
+    /// store. Success consumes the challenge exactly once.
     fn verify_otp(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -733,7 +1017,14 @@ impl ShareGateway {
                 code.expose(),
             ) == challenge.code_mac;
         if !(mailbox_ok && code_ok) {
-            tx.backend().challenge_fail(scope, challenge_id)?;
+            let attempts = tx.backend().challenge_fail(scope, challenge_id)?;
+            self.count_failure(
+                tx,
+                link,
+                audience.actor_id,
+                FailedSecret::Otp,
+                attempts >= OTP_MAX_ATTEMPTS,
+            )?;
             return rejected(ShareDecision::OtpRejected);
         }
         tx.backend().challenge_consume(scope, challenge_id, now)?;
@@ -744,8 +1035,8 @@ impl ShareGateway {
     /// code when the link requires them, for an opaque session scoped to this one link.
     /// The session expires at `min(now + 15 minutes, link expiry)`.
     ///
-    /// Commit the transaction whatever the outcome: a refusal may have counted a failed
-    /// one-time-code attempt.
+    /// Commit the transaction whatever the outcome ([`Gate::settle`]): a refusal may have
+    /// counted a failed passcode or one-time-code attempt.
     pub fn redeem(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -771,6 +1062,15 @@ impl ShareGateway {
         let Some(link) = self.live_link(tx, location, input.gate.token, RowLock::Shared)? else {
             return refuse(GateErrorCode::NotFound, ShareDecision::Invalid, 0);
         };
+        if let Some(refusal) = self.blocked(tx, link.link_id)? {
+            emit_redeem(
+                scope,
+                ShareDecision::RateLimited,
+                link.generation,
+                ShareChannel::Api,
+            );
+            return Ok(Gate::Refused(refusal));
+        }
         let audience = match self.audience(tx, &link, input.gate.visitor) {
             Ok(audience) => audience,
             Err(GateErrorCode::Unavailable) => {
@@ -787,7 +1087,7 @@ impl ShareGateway {
                 Err((code, decision)) => return refuse(code, decision, link.generation),
             }
         } else {
-            if let Some(refusal) = self.check_passcode(&link, input.gate.passcode)? {
+            if let Some(refusal) = self.gate_passcode(tx, &link, &input.gate)? {
                 emit_redeem(
                     scope,
                     ShareDecision::PasscodeRejected,
@@ -819,6 +1119,8 @@ impl ShareGateway {
                 revoked_at: None,
             },
         )?;
+        // A successful redemption ends the run of consecutive failures.
+        tx.backend().link_failure_reset(scope, link.link_id)?;
         emit_redeem(
             scope,
             ShareDecision::Redeemed,
@@ -946,8 +1248,16 @@ impl ShareGateway {
         channel: ShareChannel,
     ) -> Result<Permit, Denied> {
         let scope = tx.scope();
-        match self.authorize(tx, location, cookie, Some(item_id), action) {
-            Ok((authority, link, _)) => {
+        let authorized = self
+            .authorize(tx, location, cookie, Some(item_id), action)
+            .and_then(|(authority, link, _)| {
+                let version = self
+                    .current_version(tx, item_id)
+                    .map_err(|denied| (denied, denied.decision()))?;
+                Ok((authority, link, version))
+            });
+        match authorized {
+            Ok((authority, link, version)) => {
                 emit_check(
                     scope,
                     item_id,
@@ -956,13 +1266,40 @@ impl ShareGateway {
                     link.generation,
                     channel,
                 );
-                Ok(Permit::new(&authority, action))
+                Ok(Permit::new(&authority, action).with_version(version))
             }
             Err((denied, decision)) => {
                 emit_check(scope, item_id, decision, 0, 0, channel);
                 Err(denied)
             }
         }
+    }
+
+    /// The item's current version on the primary, checked to be a version of this item.
+    /// `None` for a folder or a file without content.
+    fn current_version(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        item_id: ItemId,
+    ) -> Result<Option<VersionId>, Denied> {
+        let scope = tx.scope();
+        let item = tx
+            .backend()
+            .get_item(scope, item_id)
+            .map_err(|_| Denied::Unavailable)?
+            .ok_or(Denied::Hidden)?;
+        let Some(head) = item.head_id else {
+            return Ok(None);
+        };
+        let version = tx
+            .backend()
+            .get_version(scope, item_id, head)
+            .map_err(|_| Denied::Unavailable)?
+            .ok_or(Denied::Unavailable)?;
+        if version.item_id != item_id || version.version_id != head {
+            return Err(Denied::Unavailable);
+        }
+        Ok(Some(head))
     }
 
     /// `GET /v1/share/view`: what this session may see.
@@ -995,7 +1332,8 @@ impl ShareGateway {
     }
 
     /// Children of a folder inside a folder link. Closure is checked for the folder on
-    /// every listing. Restricted children are omitted without a trace or a count.
+    /// every listing. Restricted and Private Vault children are omitted without a trace
+    /// or a count.
     pub fn list_children(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -1020,7 +1358,7 @@ impl ShareGateway {
             .map_err(|_| Denied::Unavailable)?;
         Ok(rows
             .into_iter()
-            .filter(|row| row.boundary == AccessBoundary::Inherit)
+            .filter(|row| row.boundary == AccessBoundary::Inherit && !row.vault)
             .map(|row| SharedChild {
                 item_id: row.item_id,
                 kind: row.kind,
@@ -1103,6 +1441,7 @@ mod tests {
             trashed: false,
             is_root: false,
             depth,
+            vault: false,
         }
     }
 
@@ -1160,6 +1499,97 @@ mod tests {
         assert!(!link_scope_allows(&trashed, item(20)));
         assert!(!link_scope_allows(&inside[..3], item(20)));
         assert!(!link_scope_allows(&[], item(20)));
+    }
+
+    #[test]
+    fn a_vault_item_anywhere_on_the_path_is_outside_every_link() {
+        // file(40) -> vault(30) -> linked(20) -> root(10)
+        let mut path = [
+            node(40, 0, INHERIT),
+            node(30, 1, INHERIT),
+            node(20, 2, INHERIT),
+            root(3),
+        ];
+        assert!(link_scope_allows(&path, item(20)));
+        // The requested item itself is Vault content.
+        path[0].vault = true;
+        assert!(!link_scope_allows(&path, item(20)));
+        // A Vault folder sits between the link and the item.
+        path[0].vault = false;
+        path[1].vault = true;
+        assert!(!link_scope_allows(&path, item(20)));
+        // The linked item is in the Vault, or the link sits on the root above a Vault.
+        path[1].vault = false;
+        path[2].vault = true;
+        assert!(!link_scope_allows(&path, item(20)));
+        assert!(!link_scope_allows(&path, item(10)));
+    }
+
+    #[test]
+    fn link_back_off_is_exponential_after_the_free_allowance_and_capped() {
+        for failures in 0..LINK_FREE_FAILURES {
+            assert_eq!(link_backoff_secs(failures), 0, "{failures}");
+        }
+        assert_eq!(link_backoff_secs(LINK_FREE_FAILURES), 1);
+        assert_eq!(link_backoff_secs(LINK_FREE_FAILURES + 1), 2);
+        assert_eq!(link_backoff_secs(LINK_FREE_FAILURES + 5), 32);
+        assert_eq!(
+            link_backoff_secs(LINK_FREE_FAILURES + 12),
+            LINK_MAX_BACKOFF_SECS
+        );
+        assert_eq!(link_backoff_secs(u32::MAX), LINK_MAX_BACKOFF_SECS);
+    }
+
+    #[test]
+    fn a_refused_gate_step_is_still_committed() {
+        let mut commits = 0u32;
+        let refused: Gate<()> = Gate::Refused(GateRefusal::new(GateErrorCode::OtpRejected));
+        let settled = refused
+            .settle(|| {
+                commits += 1;
+                Ok(())
+            })
+            .expect("commit");
+        assert_eq!(
+            settled.refusal().map(|refusal| refusal.code),
+            Some(GateErrorCode::OtpRejected)
+        );
+        let granted = Gate::Granted(7u8)
+            .settle(|| {
+                commits += 1;
+                Ok(())
+            })
+            .expect("commit");
+        assert_eq!(granted.granted(), Some(7));
+        assert_eq!(commits, 2);
+        // A failed commit is an error, never a silent refusal.
+        let lost: Result<Gate<()>, DriveError> =
+            Gate::Refused(GateRefusal::new(GateErrorCode::OtpRejected))
+                .settle(|| Err(DriveError::new(DriveErrorCode::Unavailable)));
+        assert!(lost.is_err());
+    }
+
+    #[test]
+    fn code_mail_round_trips_and_never_formats_the_mailbox() {
+        let mail = CodeMail {
+            challenge_id: ChallengeId(Uuid::from_u128(1)),
+            link_id: LinkId(Uuid::from_u128(2)),
+            generation: 3,
+            browser_mac: Mac32::from_bytes([4; 32]),
+            expires_at: UnixTime(5),
+            mailbox: SecretString::new("reviewer@example.test"),
+        };
+        let decoded = CodeMail::decode(&mail.encode()).expect("payload");
+        assert_eq!(
+            (decoded.challenge_id, decoded.link_id, decoded.generation),
+            (mail.challenge_id, mail.link_id, mail.generation)
+        );
+        assert!(decoded.browser_mac == mail.browser_mac);
+        assert_eq!(decoded.expires_at, mail.expires_at);
+        assert!(decoded.mailbox.expose() == "reviewer@example.test");
+        assert!(!format!("{decoded:?}").contains("reviewer"));
+        assert!(CodeMail::decode(&mail.encode()[..80]).is_none());
+        assert!(CodeMail::decode(&[]).is_none());
     }
 
     #[test]

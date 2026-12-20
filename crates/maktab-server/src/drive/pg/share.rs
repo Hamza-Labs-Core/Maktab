@@ -13,9 +13,9 @@ use crate::db::{
 };
 use crate::drive::acl::{
     AclEntryRow, AclSubject, AclTxBackend, ChallengeRow, InviteRow, LinkRow, MemberRow, PathNode,
-    RowLock, SessionRow, Standing,
+    ReceiptRow, RowLock, SessionRow, Standing, TransferRow,
 };
-use crate::drive::gateway::ShareLocator;
+use crate::drive::share_gateway::ShareLocator;
 use crate::drive::DriveError;
 use maktab_crypto::Mac32;
 use maktab_protocol::auth::UnixTime;
@@ -23,13 +23,22 @@ use maktab_protocol::drive::{AccessBoundary, DriveErrorCode, DriveScope, ItemId,
 use maktab_protocol::sharing::{
     ChallengeId, GroupId, InviteId, LinkAudience, LinkId, ShareRole, SubjectKind,
 };
-use maktab_protocol::{ActorId, TenantId, WorkspaceId};
+use maktab_protocol::{ActorId, OperationId, TenantId, WorkspaceId};
 use postgres::{Client, Row};
 use uuid::Uuid;
 
 /// Apply the S06-02 migration DDL on a PostgreSQL connection (after `0601_drive`).
 pub fn apply_acl_migration(client: &mut Client) -> Result<(), postgres::Error> {
     if let Err(err) = client.batch_execute(crate::ACL_MIGRATION_SQL) {
+        let _ = client.batch_execute("ROLLBACK;");
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Apply the S06-02 hardening migration DDL (after `0602_acl`).
+pub fn apply_share_hardening_migration(client: &mut Client) -> Result<(), postgres::Error> {
+    if let Err(err) = client.batch_execute(crate::SHARE_HARDENING_MIGRATION_SQL) {
         let _ = client.batch_execute("ROLLBACK;");
         return Err(err);
     }
@@ -166,7 +175,7 @@ impl AclTxBackend for PgDriveTx<'_> {
             .tx
             .query(
                 "SELECT i.item_id, i.owner_id, i.boundary, i.trashed_at IS NOT NULL, \
-                        i.parent_id IS NULL, ia.depth \
+                        i.parent_id IS NULL, ia.depth, i.vault \
                    FROM item_ancestors ia \
                    JOIN drive_items i \
                      ON i.tenant_id = ia.tenant_id \
@@ -188,6 +197,7 @@ impl AclTxBackend for PgDriveTx<'_> {
                     trashed: row.get(3),
                     is_root: row.get(4),
                     depth: u32::try_from(depth).map_err(|_| corrupt())?,
+                    vault: row.get(6),
                 })
             })
             .collect()
@@ -924,6 +934,203 @@ impl AclTxBackend for PgDriveTx<'_> {
                 ],
             )
             .map_err(map_pg_err)
+    }
+
+    fn receipt_get(
+        &mut self,
+        scope: DriveScope,
+        op_id: OperationId,
+    ) -> Result<Option<ReceiptRow>, DriveError> {
+        let row = self
+            .tx
+            .query_opt(
+                "SELECT actor_id, operation, target_id, request_mac, result \
+                   FROM share_receipts \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND op_id = $3",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &op_id.0],
+            )
+            .map_err(map_pg_err)?;
+        row.map(|row| {
+            Ok(ReceiptRow {
+                op_id,
+                actor_id: ActorId(row.get(0)),
+                operation: row.get(1),
+                target: row.get(2),
+                request_mac: mac(&row, 3)?,
+                result: row.get(4),
+            })
+        })
+        .transpose()
+    }
+
+    fn receipt_insert(
+        &mut self,
+        scope: DriveScope,
+        receipt: &ReceiptRow,
+        now: UnixTime,
+    ) -> Result<(), DriveError> {
+        self.tx
+            .execute(
+                "INSERT INTO share_receipts \
+                    (tenant_id, workspace_id, op_id, actor_id, operation, target_id, \
+                     request_mac, result, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9::float8))",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &receipt.op_id.0,
+                    &receipt.actor_id.0,
+                    &receipt.operation,
+                    &receipt.target,
+                    &receipt.request_mac.as_bytes().as_slice(),
+                    &receipt.result,
+                    &secs(now),
+                ],
+            )
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    fn transfer_lock(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+    ) -> Result<Option<TransferRow>, DriveError> {
+        let row = self
+            .tx
+            .query_opt(
+                "SELECT from_owner, successor, EXTRACT(EPOCH FROM expires_at)::bigint \
+                   FROM ownership_transfers \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 FOR UPDATE",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &item_id.0],
+            )
+            .map_err(map_pg_err)?;
+        Ok(row.map(|row| TransferRow {
+            item_id,
+            from_owner: ActorId(row.get(0)),
+            successor: ActorId(row.get(1)),
+            expires_at: time(row.get(2)),
+        }))
+    }
+
+    fn transfer_put(
+        &mut self,
+        scope: DriveScope,
+        transfer: &TransferRow,
+        now: UnixTime,
+    ) -> Result<(), DriveError> {
+        self.transfer_delete(scope, transfer.item_id)?;
+        self.tx
+            .execute(
+                "INSERT INTO ownership_transfers \
+                    (tenant_id, workspace_id, item_id, from_owner, successor, created_at, \
+                     expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, to_timestamp($6::float8), \
+                         to_timestamp($7::float8))",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &transfer.item_id.0,
+                    &transfer.from_owner.0,
+                    &transfer.successor.0,
+                    &secs(now),
+                    &secs(transfer.expires_at),
+                ],
+            )
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    fn transfer_delete(&mut self, scope: DriveScope, item_id: ItemId) -> Result<bool, DriveError> {
+        let removed = self
+            .tx
+            .execute(
+                "DELETE FROM ownership_transfers \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &item_id.0],
+            )
+            .map_err(map_pg_err)?;
+        Ok(removed > 0)
+    }
+
+    fn link_failure_count(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        day: u64,
+    ) -> Result<(u32, u32), DriveError> {
+        let day = i64::try_from(day).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let row = self
+            .tx
+            .query_one(
+                "INSERT INTO link_failures \
+                    (tenant_id, workspace_id, link_id, failures, day, day_failures) \
+                 VALUES ($1, $2, $3, 1, $4, 1) \
+                 ON CONFLICT (tenant_id, workspace_id, link_id) DO UPDATE SET \
+                    failures = LEAST(link_failures.failures + 1, 1000000), \
+                    day_failures = CASE WHEN link_failures.day = EXCLUDED.day \
+                                        THEN LEAST(link_failures.day_failures + 1, 1000000) \
+                                        ELSE 1 END, \
+                    day = EXCLUDED.day \
+                 RETURNING failures, day_failures",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0, &day],
+            )
+            .map_err(map_pg_err)?;
+        let failures: i32 = row.get(0);
+        let day_failures: i32 = row.get(1);
+        Ok((
+            u32::try_from(failures).map_err(|_| corrupt())?,
+            u32::try_from(day_failures).map_err(|_| corrupt())?,
+        ))
+    }
+
+    fn link_blocked_until(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+    ) -> Result<Option<UnixTime>, DriveError> {
+        let row = self
+            .tx
+            .query_opt(
+                "SELECT EXTRACT(EPOCH FROM blocked_until)::bigint FROM link_failures \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0],
+            )
+            .map_err(map_pg_err)?;
+        Ok(row.and_then(|row| opt_time(row.get(0))))
+    }
+
+    fn link_failure_block(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        until: UnixTime,
+    ) -> Result<(), DriveError> {
+        self.tx
+            .execute(
+                "UPDATE link_failures SET blocked_until = to_timestamp($4::float8) \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &link_id.0,
+                    &secs(until),
+                ],
+            )
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    fn link_failure_reset(&mut self, scope: DriveScope, link_id: LinkId) -> Result<(), DriveError> {
+        self.tx
+            .execute(
+                "UPDATE link_failures SET failures = 0, blocked_until = NULL \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3 \
+                    AND (failures > 0 OR blocked_until IS NOT NULL)",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0],
+            )
+            .map_err(map_pg_err)?;
+        Ok(())
     }
 }
 

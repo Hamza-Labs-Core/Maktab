@@ -15,16 +15,16 @@ use crate::drive::{
     DriveAuthorizer, DriveDbRole, DriveError, DriveItemRow, DriveTxBackend, OutboxInsert, ScopedTx,
 };
 use maktab_crypto::share::ShareKeys;
-use maktab_crypto::{Mac32, SecureRandom};
+use maktab_crypto::{Mac32, SealedBox, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    AccessBoundary, AclEpoch, DriveErrorCode, DriveScope, EventId, ItemId, Revision,
+    AccessBoundary, AclEpoch, DriveErrorCode, DriveScope, EventId, ItemId, Revision, VersionId,
 };
 use maktab_protocol::sharing::{
     ChallengeId, EpochResponse, GrantSource, GroupId, InviteId, LinkAudience, LinkId,
     PermissionsResponse, PutPermissionRequest, ShareAction, ShareDecision, ShareRole, SubjectKind,
 };
-use maktab_protocol::ActorId;
+use maktab_protocol::{ActorId, OperationId};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -142,6 +142,8 @@ pub struct PathNode {
     pub trashed: bool,
     pub is_root: bool,
     pub depth: u32,
+    /// The item is Private Vault content. A share link never reaches it.
+    pub vault: bool,
 }
 
 /// Subject of an ACL entry.
@@ -498,6 +500,7 @@ pub struct Permit {
     role: ShareRole,
     epoch: AclEpoch,
     generation: Option<u64>,
+    version: Option<VersionId>,
 }
 
 impl Permit {
@@ -511,7 +514,14 @@ impl Permit {
                 Authority::Account { .. } => None,
                 Authority::Link { cap, .. } => Some(cap.generation),
             },
+            version: None,
         }
+    }
+
+    /// Attach the item's current version, read from the primary in the same check.
+    pub(crate) fn with_version(mut self, version: Option<VersionId>) -> Self {
+        self.version = version;
+        self
     }
 
     pub fn item_id(&self) -> ItemId {
@@ -533,6 +543,12 @@ impl Permit {
     /// Link generation for a link session, `None` for an account.
     pub fn generation(&self) -> Option<u64> {
         self.generation
+    }
+
+    /// The item's current version when the check ran, if the item has content. A
+    /// version-bound release serves this version and never one named by the caller.
+    pub fn version(&self) -> Option<VersionId> {
+        self.version
     }
 }
 
@@ -624,6 +640,27 @@ pub struct SessionRow {
     pub identity_mac: Option<Mac32>,
     pub expires_at: UnixTime,
     pub revoked_at: Option<UnixTime>,
+}
+
+/// Row of `share_receipts`: one idempotency key bound to its actor, operation, target and
+/// keyed request digest, with the result to replay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptRow {
+    pub op_id: OperationId,
+    pub actor_id: ActorId,
+    pub operation: String,
+    pub target: Uuid,
+    pub request_mac: Mac32,
+    pub result: Vec<u8>,
+}
+
+/// Row of `ownership_transfers`: the one pending transfer of an item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransferRow {
+    pub item_id: ItemId,
+    pub from_owner: ActorId,
+    pub successor: ActorId,
+    pub expires_at: UnixTime,
 }
 
 /// Database operations behind the single authority, invitations, links and the gateway.
@@ -786,6 +823,56 @@ pub trait AclTxBackend {
         link_id: LinkId,
         now: UnixTime,
     ) -> Result<u64, DriveError>;
+
+    fn receipt_get(
+        &mut self,
+        scope: DriveScope,
+        op_id: OperationId,
+    ) -> Result<Option<ReceiptRow>, DriveError>;
+    fn receipt_insert(
+        &mut self,
+        scope: DriveScope,
+        receipt: &ReceiptRow,
+        now: UnixTime,
+    ) -> Result<(), DriveError>;
+
+    /// Read the pending transfer of an item `FOR UPDATE`.
+    fn transfer_lock(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+    ) -> Result<Option<TransferRow>, DriveError>;
+    /// Replace the pending transfer of an item.
+    fn transfer_put(
+        &mut self,
+        scope: DriveScope,
+        transfer: &TransferRow,
+        now: UnixTime,
+    ) -> Result<(), DriveError>;
+    fn transfer_delete(&mut self, scope: DriveScope, item_id: ItemId) -> Result<bool, DriveError>;
+
+    /// Count one failed passcode or one-time-code attempt against a link on `day` (days
+    /// since the Unix epoch). Returns the consecutive failures and the failures that day.
+    fn link_failure_count(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        day: u64,
+    ) -> Result<(u32, u32), DriveError>;
+    /// When the link's back-off ends, if one was ever set.
+    fn link_blocked_until(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+    ) -> Result<Option<UnixTime>, DriveError>;
+    fn link_failure_block(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        until: UnixTime,
+    ) -> Result<(), DriveError>;
+    /// Clear the consecutive failures after a successful redemption. The daily count stays.
+    fn link_failure_reset(&mut self, scope: DriveScope, link_id: LinkId) -> Result<(), DriveError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -1150,6 +1237,238 @@ pub const TOPIC_ACL_INVALIDATE: &str = "acl.invalidate";
 pub const TOPIC_INVITE_MAIL: &str = "share.invite.mail";
 /// Outbox topic: disconnect and purge the sessions and tiles of a link.
 pub const TOPIC_LINK_DISCONNECT: &str = "share.link.disconnect";
+/// Outbox topic: mail a one-time code after the challenge has committed.
+pub const TOPIC_CODE_MAIL: &str = "share.code.mail";
+/// Outbox topic: the sharing audit trail. Records carry opaque IDs and codes only.
+pub const TOPIC_SHARE_AUDIT: &str = "drive.audit.share";
+
+/// What a sharing audit record reports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShareAuditEvent {
+    GrantPut,
+    GrantDelete,
+    BoundarySet,
+    TransferOffer,
+    TransferAccept,
+    LinkCreate,
+    LinkPatch,
+    LinkRevoke,
+    InviteAccept,
+    InviteCancel,
+    PasscodeLockout,
+    OtpLockout,
+}
+
+impl ShareAuditEvent {
+    pub const ALL: [Self; 12] = [
+        Self::GrantPut,
+        Self::GrantDelete,
+        Self::BoundarySet,
+        Self::TransferOffer,
+        Self::TransferAccept,
+        Self::LinkCreate,
+        Self::LinkPatch,
+        Self::LinkRevoke,
+        Self::InviteAccept,
+        Self::InviteCancel,
+        Self::PasscodeLockout,
+        Self::OtpLockout,
+    ];
+
+    /// Stable decision code.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GrantPut => "grant.put",
+            Self::GrantDelete => "grant.delete",
+            Self::BoundarySet => "boundary.set",
+            Self::TransferOffer => "transfer.offer",
+            Self::TransferAccept => "transfer.accept",
+            Self::LinkCreate => "link.create",
+            Self::LinkPatch => "link.patch",
+            Self::LinkRevoke => "link.revoke",
+            Self::InviteAccept => "invite.accept",
+            Self::InviteCancel => "invite.cancel",
+            Self::PasscodeLockout => "passcode.lockout",
+            Self::OtpLockout => "otp.lockout",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|event| event.as_str() == code)
+    }
+}
+
+/// One sharing audit record: a decision code, opaque IDs and a time. It never carries a
+/// name, a mailbox, a secret or a digest of one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShareAuditRecord {
+    pub event: ShareAuditEvent,
+    /// The signed-in account that acted. `None` for an anonymous link visitor.
+    pub actor: Option<ActorId>,
+    pub item_id: Option<ItemId>,
+    /// The link, invitation, grant subject or other account the event is about.
+    pub object: Option<Uuid>,
+    pub at: UnixTime,
+}
+
+fn put_optional(wire: Wire, id: Option<Uuid>) -> Wire {
+    match id {
+        Some(id) => wire.byte(1).uuid(id),
+        None => wire.byte(0),
+    }
+}
+
+fn take_optional(wire: &mut Unwire<'_>) -> Result<Option<Uuid>, DriveError> {
+    match wire.byte()? {
+        0 => Ok(None),
+        1 => wire.uuid().map(Some),
+        _ => Err(DriveError::new(DriveErrorCode::Unavailable)),
+    }
+}
+
+impl ShareAuditRecord {
+    /// Outbox payload, before sealing.
+    pub fn encode(&self) -> Vec<u8> {
+        let code = self.event.as_str().as_bytes();
+        let mut wire = Wire::new()
+            .byte(u8::try_from(code.len()).unwrap_or(u8::MAX))
+            .bytes(code);
+        wire = put_optional(wire, self.actor.map(|actor| actor.0));
+        wire = put_optional(wire, self.item_id.map(|item| item.0));
+        wire = put_optional(wire, self.object);
+        wire.u64(self.at.secs()).done()
+    }
+
+    /// Read back a payload produced by [`Self::encode`].
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut wire = Unwire::new(bytes);
+        let len = usize::from(wire.byte().ok()?);
+        let code = wire.slice(len).ok()?;
+        let event = ShareAuditEvent::from_code(core::str::from_utf8(code).ok()?)?;
+        let actor = take_optional(&mut wire).ok()?.map(ActorId);
+        let item_id = take_optional(&mut wire).ok()?.map(ItemId);
+        let object = take_optional(&mut wire).ok()?;
+        let at = UnixTime(wire.u64().ok()?);
+        wire.finish().ok()?;
+        Some(Self {
+            event,
+            actor,
+            item_id,
+            object,
+            at,
+        })
+    }
+}
+
+/// Builder for the small fixed-layout byte strings kept in receipts and outbox payloads.
+pub(crate) struct Wire(Vec<u8>);
+
+impl Wire {
+    pub(crate) fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn byte(mut self, value: u8) -> Self {
+        self.0.push(value);
+        self
+    }
+
+    pub(crate) fn uuid(mut self, value: Uuid) -> Self {
+        self.0.extend_from_slice(value.as_bytes());
+        self
+    }
+
+    pub(crate) fn u64(mut self, value: u64) -> Self {
+        self.0.extend_from_slice(&value.to_be_bytes());
+        self
+    }
+
+    pub(crate) fn i64(mut self, value: i64) -> Self {
+        self.0.extend_from_slice(&value.to_be_bytes());
+        self
+    }
+
+    pub(crate) fn bytes(mut self, value: &[u8]) -> Self {
+        self.0.extend_from_slice(value);
+        self
+    }
+
+    pub(crate) fn done(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// Reader for [`Wire`] byte strings. A short or over-long string is corrupt state.
+pub(crate) struct Unwire<'a>(&'a [u8]);
+
+impl<'a> Unwire<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+
+    pub(crate) fn slice(&mut self, len: usize) -> Result<&'a [u8], DriveError> {
+        if self.0.len() < len {
+            return Err(DriveError::new(DriveErrorCode::Unavailable));
+        }
+        let (head, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], DriveError> {
+        <[u8; N]>::try_from(self.slice(N)?)
+            .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))
+    }
+
+    pub(crate) fn byte(&mut self) -> Result<u8, DriveError> {
+        self.array::<1>().map(|bytes| bytes[0])
+    }
+
+    pub(crate) fn uuid(&mut self) -> Result<Uuid, DriveError> {
+        self.array::<16>().map(Uuid::from_bytes)
+    }
+
+    pub(crate) fn u64(&mut self) -> Result<u64, DriveError> {
+        self.array::<8>().map(u64::from_be_bytes)
+    }
+
+    pub(crate) fn i64(&mut self) -> Result<i64, DriveError> {
+        self.array::<8>().map(i64::from_be_bytes)
+    }
+
+    /// Everything not yet read.
+    pub(crate) fn rest(&mut self) -> &'a [u8] {
+        core::mem::take(&mut self.0)
+    }
+
+    pub(crate) fn finish(self) -> Result<(), DriveError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(DriveError::new(DriveErrorCode::Unavailable))
+        }
+    }
+}
+
+/// An `Idempotency-Key` bound to the request it first carried.
+pub(crate) struct Receipt {
+    op_id: OperationId,
+    actor: ActorId,
+    operation: &'static str,
+    target: Uuid,
+    request_mac: Mac32,
+}
+
+pub(crate) fn epoch_result(epoch: AclEpoch) -> Vec<u8> {
+    Wire::new().i64(epoch.0).done()
+}
+
+pub(crate) fn stored_epoch(stored: &[u8]) -> Result<EpochResponse, DriveError> {
+    let mut wire = Unwire::new(stored);
+    let epoch = AclEpoch(wire.i64()?);
+    wire.finish()?;
+    Ok(EpochResponse { epoch })
+}
 
 impl ShareOutbox {
     pub fn new(keys: ShareKeys, rng: Arc<dyn SecureRandom>) -> Self {
@@ -1200,6 +1519,131 @@ impl ShareOutbox {
         )
     }
 
+    /// Decrypt an outbox payload queued under `topic` in `scope`.
+    pub fn open(
+        &self,
+        scope: DriveScope,
+        topic: &str,
+        payload_cipher: &[u8],
+    ) -> Result<Vec<u8>, DriveError> {
+        self.keys
+            .open_outbox(
+                &[
+                    scope.tenant_id.0.as_bytes(),
+                    scope.workspace_id.0.as_bytes(),
+                    topic.as_bytes(),
+                ],
+                &SealedBox::from_bytes(payload_cipher.to_vec()),
+            )
+            .map(|plain| plain.expose().to_vec())
+            .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))
+    }
+
+    /// Queue one audit record in the caller's transaction, so it commits or rolls back
+    /// with the change it reports.
+    pub(crate) fn audit(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        event: ShareAuditEvent,
+        actor: Option<ActorId>,
+        item_id: Option<ItemId>,
+        object: Option<Uuid>,
+        now: UnixTime,
+    ) -> Result<(), DriveError> {
+        let record = ShareAuditRecord {
+            event,
+            actor,
+            item_id,
+            object,
+            at: now,
+        };
+        // Every record is its own event: the dedupe value is random, not derived.
+        let dedupe: [u8; 16] = maktab_crypto::random_array(self.rng.as_ref())
+            .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))?;
+        self.publish(
+            tx,
+            TOPIC_SHARE_AUDIT,
+            dedupe.to_vec(),
+            &record.encode(),
+            now,
+        )
+    }
+
+    /// Bind an idempotency key to its actor, operation, target and a keyed digest of the
+    /// request. `parts` must hold every input that changes what the request does.
+    pub(crate) fn receipt(
+        &self,
+        scope: DriveScope,
+        op_id: OperationId,
+        actor: ActorId,
+        operation: &'static str,
+        target: Uuid,
+        parts: &[&[u8]],
+    ) -> Receipt {
+        let mut bound: Vec<&[u8]> = vec![
+            scope.tenant_id.0.as_bytes(),
+            scope.workspace_id.0.as_bytes(),
+            operation.as_bytes(),
+            actor.0.as_bytes(),
+            target.as_bytes(),
+        ];
+        bound.extend_from_slice(parts);
+        Receipt {
+            op_id,
+            actor,
+            operation,
+            target,
+            request_mac: self.keys.request_mac(&bound),
+        }
+    }
+
+    /// The stored result of an earlier request under this key, if there was one. The
+    /// caller must already hold the workspace lock and have authorized the actor again.
+    /// A key first used by another actor, for another operation or target, or with other
+    /// input is a conflict (409).
+    pub(crate) fn replay(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        receipt: &Receipt,
+    ) -> Result<Option<Vec<u8>>, DriveError> {
+        let scope = tx.scope();
+        match tx.backend().receipt_get(scope, receipt.op_id)? {
+            None => Ok(None),
+            Some(row)
+                if row.actor_id == receipt.actor
+                    && row.operation == receipt.operation
+                    && row.target == receipt.target
+                    && row.request_mac == receipt.request_mac =>
+            {
+                Ok(Some(row.result))
+            }
+            Some(_) => Err(DriveError::new(DriveErrorCode::IdempotencyConflict)),
+        }
+    }
+
+    /// Store the result under the key, in the caller's transaction.
+    pub(crate) fn record(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        receipt: &Receipt,
+        result: &[u8],
+        now: UnixTime,
+    ) -> Result<(), DriveError> {
+        let scope = tx.scope();
+        tx.backend().receipt_insert(
+            scope,
+            &ReceiptRow {
+                op_id: receipt.op_id,
+                actor_id: receipt.actor,
+                operation: String::from(receipt.operation),
+                target: receipt.target,
+                request_mac: receipt.request_mac,
+                result: result.to_vec(),
+            },
+            now,
+        )
+    }
+
     /// Bump the workspace epoch and queue the invalidation for an item in one step.
     pub(crate) fn bump_epoch(
         &self,
@@ -1216,15 +1660,22 @@ impl ShareOutbox {
     }
 }
 
-/// Owner-only ownership transfer command.
+/// How long a pending ownership transfer waits for its successor.
+pub const TRANSFER_OFFER_TTL_SECS: u64 = 7 * 24 * 3600;
+
+/// A pending ownership transfer, as returned to the owner who offered it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TransferOwnership {
+pub struct TransferOffer {
+    pub item_id: ItemId,
     pub successor: ActorId,
-    /// The successor confirmed the transfer.
-    pub successor_confirmed: bool,
+    pub expires_at: UnixTime,
 }
 
 /// `GET I/permissions` and the owner-only grant, boundary and transfer mutations.
+///
+/// Every mutation takes the caller's `Idempotency-Key`. Its receipt, its audit record and
+/// the change itself commit in one transaction. A retry is authorized again under the
+/// workspace and item locks before it gets the stored result.
 pub struct PermissionsService {
     authority: Arc<AclAuthority>,
     outbox: ShareOutbox,
@@ -1266,6 +1717,7 @@ impl PermissionsService {
         &self,
         tx: &mut ScopedTx<'_>,
         actor: &Actor,
+        op_id: OperationId,
         item_id: ItemId,
         subject: AclSubject,
         request: PutPermissionRequest,
@@ -1276,11 +1728,29 @@ impl PermissionsService {
         self.authority
             .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
         let scope = tx.scope();
+        let subject_id = subject.id(scope);
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            actor.actor_id,
+            "share.grant.put.v1",
+            item_id.0,
+            &[
+                subject.kind().as_str().as_bytes(),
+                subject_id.as_bytes(),
+                &request.role.rank().to_be_bytes(),
+                &[u8::from(request.signer)],
+            ],
+        );
+        if let Some(stored) = self.outbox.replay(tx, &receipt)? {
+            return stored_epoch(&stored);
+        }
+        let now = self.authority.now();
         let in_scope = match subject {
             AclSubject::User(principal) => tx
                 .backend()
                 .acl_member(scope, principal)?
-                .is_some_and(|member| member.is_current(self.authority.now())),
+                .is_some_and(|member| member.is_current(now)),
             AclSubject::Group(group) => tx.backend().acl_group_exists(scope, group)?,
             AclSubject::Workspace => true,
         };
@@ -1297,7 +1767,17 @@ impl PermissionsService {
             },
             false,
         )?;
-        let epoch = self.outbox.bump_epoch(tx, item_id, self.authority.now())?;
+        let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
+        self.outbox.audit(
+            tx,
+            ShareAuditEvent::GrantPut,
+            Some(actor.actor_id),
+            Some(item_id),
+            Some(subject_id),
+            now,
+        )?;
+        self.outbox
+            .record(tx, &receipt, &epoch_result(epoch), now)?;
         Ok(EpochResponse { epoch })
     }
 
@@ -1306,16 +1786,40 @@ impl PermissionsService {
         &self,
         tx: &mut ScopedTx<'_>,
         actor: &Actor,
+        op_id: OperationId,
         item_id: ItemId,
         subject: AclSubject,
     ) -> Result<EpochResponse, DriveError> {
         self.authority
             .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
         let scope = tx.scope();
+        let subject_id = subject.id(scope);
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            actor.actor_id,
+            "share.grant.delete.v1",
+            item_id.0,
+            &[subject.kind().as_str().as_bytes(), subject_id.as_bytes()],
+        );
+        if let Some(stored) = self.outbox.replay(tx, &receipt)? {
+            return stored_epoch(&stored);
+        }
         if !tx.backend().acl_delete_entry(scope, item_id, subject)? {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
-        let epoch = self.outbox.bump_epoch(tx, item_id, self.authority.now())?;
+        let now = self.authority.now();
+        let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
+        self.outbox.audit(
+            tx,
+            ShareAuditEvent::GrantDelete,
+            Some(actor.actor_id),
+            Some(item_id),
+            Some(subject_id),
+            now,
+        )?;
+        self.outbox
+            .record(tx, &receipt, &epoch_result(epoch), now)?;
         Ok(EpochResponse { epoch })
     }
 
@@ -1324,31 +1828,56 @@ impl PermissionsService {
         &self,
         tx: &mut ScopedTx<'_>,
         actor: &Actor,
+        op_id: OperationId,
         item_id: ItemId,
         boundary: AccessBoundary,
     ) -> Result<EpochResponse, DriveError> {
         let (item, _) =
             self.authority
                 .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
+        let scope = tx.scope();
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            actor.actor_id,
+            "share.boundary.set.v1",
+            item_id.0,
+            &[boundary.as_str().as_bytes()],
+        );
+        if let Some(stored) = self.outbox.replay(tx, &receipt)? {
+            return stored_epoch(&stored);
+        }
         if item.parent_id.is_none() && boundary != AccessBoundary::Restricted {
             // The workspace root stays restricted.
             return Err(DriveError::new(DriveErrorCode::InvalidInput));
         }
-        let scope = tx.scope();
         tx.backend().acl_set_boundary(scope, item_id, boundary)?;
-        let epoch = self.outbox.bump_epoch(tx, item_id, self.authority.now())?;
+        let now = self.authority.now();
+        let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
+        self.outbox.audit(
+            tx,
+            ShareAuditEvent::BoundarySet,
+            Some(actor.actor_id),
+            Some(item_id),
+            None,
+            now,
+        )?;
+        self.outbox
+            .record(tx, &receipt, &epoch_result(epoch), now)?;
         Ok(EpochResponse { epoch })
     }
 
-    /// `POST I/transfer {successor}`: only the item's current owner, to a confirmed, active
-    /// member, replacing the owner atomically. No administrator gains read access by it.
-    pub fn transfer(
+    /// `POST I/transfer {successor}`, step one: the item's current owner records a pending
+    /// transfer to an active member. Nothing changes hands here, and an earlier pending
+    /// transfer of the item is replaced. No administrator gains read access by it.
+    pub fn offer_transfer(
         &self,
         tx: &mut ScopedTx<'_>,
         actor: &Actor,
+        op_id: OperationId,
         item_id: ItemId,
-        command: TransferOwnership,
-    ) -> Result<EpochResponse, DriveError> {
+        successor: ActorId,
+    ) -> Result<TransferOffer, DriveError> {
         let (item, _) =
             self.authority
                 .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
@@ -1356,20 +1885,139 @@ impl PermissionsService {
             return Err(DriveError::new(DriveErrorCode::Forbidden));
         }
         let scope = tx.scope();
-        let successor_ok = command.successor_confirmed
-            && command.successor != actor.actor_id
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            actor.actor_id,
+            "share.transfer.offer.v1",
+            item_id.0,
+            &[successor.0.as_bytes()],
+        );
+        if let Some(stored) = self.outbox.replay(tx, &receipt)? {
+            let mut wire = Unwire::new(&stored);
+            let expires_at = UnixTime(wire.u64()?);
+            wire.finish()?;
+            return Ok(TransferOffer {
+                item_id,
+                successor,
+                expires_at,
+            });
+        }
+        let now = self.authority.now();
+        let successor_ok = successor != actor.actor_id
             && tx
                 .backend()
-                .acl_member(scope, command.successor)?
+                .acl_member(scope, successor)?
                 .is_some_and(|member| {
-                    member.standing == Standing::Member && member.is_current(self.authority.now())
+                    member.standing == Standing::Member && member.is_current(now)
                 });
         if !successor_ok {
             return Err(DriveError::new(DriveErrorCode::InvalidInput));
         }
+        let expires_at = now.plus(TRANSFER_OFFER_TTL_SECS);
+        tx.backend().transfer_put(
+            scope,
+            &TransferRow {
+                item_id,
+                from_owner: actor.actor_id,
+                successor,
+                expires_at,
+            },
+            now,
+        )?;
+        self.outbox.audit(
+            tx,
+            ShareAuditEvent::TransferOffer,
+            Some(actor.actor_id),
+            Some(item_id),
+            Some(successor.0),
+            now,
+        )?;
+        self.outbox.record(
+            tx,
+            &receipt,
+            &Wire::new().u64(expires_at.secs()).done(),
+            now,
+        )?;
+        Ok(TransferOffer {
+            item_id,
+            successor,
+            expires_at,
+        })
+    }
+
+    /// `POST I/transfer/accept`, step two: the named successor accepts in a request
+    /// authenticated as the successor. Under the workspace and item locks the pending
+    /// transfer must name this caller, be unexpired and come from the item's current
+    /// owner, the item must be live and the caller an active member. Then the owner is
+    /// replaced atomically and the pending transfer is removed. Every refusal is the same
+    /// 404, so the item's existence is not revealed.
+    pub fn accept_transfer(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        successor: &Actor,
+        op_id: OperationId,
+        item_id: ItemId,
+    ) -> Result<EpochResponse, DriveError> {
+        let hidden = || DriveError::new(DriveErrorCode::NotFound);
+        if tx.role() != DriveDbRole::App {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+        if !successor.tenant_bound {
+            return Err(hidden());
+        }
+        let scope = tx.scope();
+        let now = self.authority.now();
+        tx.backend().lock_workspace(scope)?;
+        let item = tx
+            .backend()
+            .lock_items_sorted(scope, &[item_id])?
+            .into_iter()
+            .next()
+            .ok_or_else(hidden)?;
+        let is_member = tx
+            .backend()
+            .acl_member(scope, successor.actor_id)?
+            .is_some_and(|member| member.standing == Standing::Member && member.is_current(now));
+        if !is_member {
+            return Err(hidden());
+        }
+        let receipt = self.outbox.receipt(
+            scope,
+            op_id,
+            successor.actor_id,
+            "share.transfer.accept.v1",
+            item_id.0,
+            &[],
+        );
+        if let Some(stored) = self.outbox.replay(tx, &receipt)? {
+            return stored_epoch(&stored);
+        }
+        let pending = tx
+            .backend()
+            .transfer_lock(scope, item_id)?
+            .filter(|pending| pending.successor == successor.actor_id)
+            .ok_or_else(hidden)?;
+        if now.secs() >= pending.expires_at.secs()
+            || item.owner_id != pending.from_owner
+            || !tx.backend().is_item_live(scope, item_id)?
+        {
+            return Err(hidden());
+        }
         tx.backend()
-            .acl_set_owner(scope, item_id, command.successor)?;
-        let epoch = self.outbox.bump_epoch(tx, item_id, self.authority.now())?;
+            .acl_set_owner(scope, item_id, successor.actor_id)?;
+        tx.backend().transfer_delete(scope, item_id)?;
+        let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
+        self.outbox.audit(
+            tx,
+            ShareAuditEvent::TransferAccept,
+            Some(successor.actor_id),
+            Some(item_id),
+            Some(pending.from_owner.0),
+            now,
+        )?;
+        self.outbox
+            .record(tx, &receipt, &epoch_result(epoch), now)?;
         Ok(EpochResponse { epoch })
     }
 }
@@ -1487,6 +2135,7 @@ mod tests {
                 trashed: false,
                 is_root: false,
                 depth: 0,
+                vault: false,
             },
             PathNode {
                 item_id: item(20),
@@ -1495,6 +2144,7 @@ mod tests {
                 trashed: false,
                 is_root: false,
                 depth: 1,
+                vault: false,
             },
             PathNode {
                 item_id: item(10),
@@ -1503,6 +2153,7 @@ mod tests {
                 trashed: false,
                 is_root: true,
                 depth: 2,
+                vault: false,
             },
         ]
     }

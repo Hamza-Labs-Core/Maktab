@@ -1,5 +1,5 @@
 //! S04-04 storage on real PostgreSQL: [`PgStorageTx`] and the Drive blob path on the
-//! unified schema (`0601_drive.sql`, `0602_acl.sql` and `0603_storage.sql`).
+//! unified schema (`0601_drive.sql`, `0602_acl.sql` and `0604_storage.sql`).
 //!
 //! Runs only when `DATABASE_URL` names a throwaway PostgreSQL (CI provides one). Every
 //! statement goes through non-owner `NOINHERIT` logins that hold exactly one Drive

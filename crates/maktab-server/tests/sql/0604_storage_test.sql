@@ -1,4 +1,4 @@
--- Assertions for 0603_storage.sql, run by the `migrations-postgres` CI job against a
+-- Assertions for 0604_storage.sql, run by the `migrations-postgres` CI job against a
 -- throwaway PostgreSQL after every migration was applied in MIGRATIONS order.
 -- Everything runs in one transaction that is rolled back. All rows are synthetic.
 
@@ -183,14 +183,13 @@ SELECT t_assert((
       FROM pg_class c
      WHERE c.relnamespace = 'public'::regnamespace AND c.relname = 'group_members'
 ), 'one group membership table');
--- Every function of 0601_drive.sql and 0603_storage.sql pins a search_path that ends in
--- pg_temp, except the inlineable row-level scope predicate. `guard_share_link` belongs to
--- 0602_acl.sql and is checked by its own tests.
+-- Every function of 0601_drive.sql and 0604_storage.sql pins a search_path that ends in
+-- pg_temp, except the inlineable row-level scope predicate.
 SELECT t_assert((
     SELECT count(*) = 0
       FROM pg_proc p
      WHERE p.pronamespace = 'public'::regnamespace
-       AND p.proname NOT IN ('drive_scope', 'guard_share_link')
+       AND p.proname <> 'drive_scope'
        AND p.proname NOT LIKE 't\_%' AND p.proname NOT IN
            ('tid', 'b32', 'wrapped_key', 'storage_test_expect')
        AND (p.proname LIKE 'storage\_%' OR p.proname LIKE '%guard%' OR p.proname LIKE 'bind\_%'

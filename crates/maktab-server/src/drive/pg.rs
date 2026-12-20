@@ -26,7 +26,10 @@ use uuid::Uuid;
 
 mod share;
 
-pub use share::{apply_acl_migration, verify_locator_login, PgShareLocator, VerifiedLocator};
+pub use share::{
+    apply_acl_migration, apply_share_hardening_migration, verify_locator_login, PgShareLocator,
+    VerifiedLocator,
+};
 
 /// Apply the S06-01 Drive migration DDL on a PostgreSQL connection.
 pub fn apply_drive_migration(client: &mut Client) -> Result<(), postgres::Error> {
@@ -247,7 +250,7 @@ pub(crate) fn begin_scoped<'a>(
 pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
     if let Some(db_err) = err.as_db_error() {
         let state = db_err.code();
-        // Storage guards of 0603_storage.sql.
+        // Storage guards of 0604_storage.sql.
         match state.code() {
             "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
             "MK404" => return DriveError::new(DriveErrorCode::NotFound),
