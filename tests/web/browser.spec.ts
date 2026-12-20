@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { chromium, firefox, webkit, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
+import { watchLifecycle } from "./lifecycle.ts";
 import { evaluateLauncherBudget, stagedLauncher, type TransferAsset } from "./measure-transfer.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -130,6 +131,7 @@ for (const engine of [chromium, firefox, webkit]) {
     page.on("console", msg => log.push(msg.text()));
     page.on("pageerror", err => errors.push(err.message));
     traces.set(page, { errors, log });
+    watchLifecycle(page, engine.name() + " browser.spec");
     page.on("request", request => {
       if (new URL(request.url()).origin !== origin) external.push(request.url());
     });

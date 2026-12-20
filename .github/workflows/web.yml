@@ -102,9 +102,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           fail=0
+          free -m
+          # Sample runner memory every 5s so a lost page can be matched to memory pressure.
+          ( while true; do echo "[mem] $(date -u +%T) $(free -m | awk 'NR==2{print "used",$3,"avail",$7}')"; sleep 5; done ) &
+          sampler=$!
           for i in $(seq 1 12); do
             echo "::group::webkit run $i"
-            node --test --test-name-pattern=webkit --experimental-strip-types tests/web/browser.spec.ts || { fail=1; echo "::error::webkit run $i failed"; }
+            # pw:browser prints the WebKit process's own stderr and exit code.
+            DEBUG=pw:browser node --test --test-concurrency=1 --test-name-pattern=webkit --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts \
+              || { fail=1; echo "::error::webkit run $i failed"; }
             echo "::endgroup::"
           done
+          kill $sampler
+          sudo dmesg -T | grep -iE 'oom|killed process|segfault|webkit' | tail -40 || true
           exit $fail

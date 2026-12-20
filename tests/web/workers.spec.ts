@@ -17,6 +17,7 @@ import { gzipSync } from "node:zlib";
 import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
 import {
+import { watchLifecycle } from "./lifecycle.ts";
   COLD_DOCUMENT_BUDGET_BYTES, evaluateColdDocumentBudget, stagedDocument, stagedLauncher, WORKER_ENGINES,
 } from "./measure-transfer.ts";
 
@@ -80,6 +81,7 @@ async function open(browser: Browser, origin: string) {
     locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce", acceptDownloads: true,
   });
   const page = await context.newPage();
+  watchLifecycle(page, browser.browserType().name() + " workers.spec");
   const log: string[] = [];
   const external: string[] = [];
   page.on("console", msg => log.push(msg.text()));
