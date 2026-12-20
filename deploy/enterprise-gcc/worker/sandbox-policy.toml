@@ -1,0 +1,42 @@
+# Sandbox policy of one validation job. Everything not listed is denied.
+# Mirrors `maktab_server::worker::budgets::SandboxPolicy::for_engine`.
+
+home_region = "me-ksa"
+profile_ver = 1
+
+[isolation]
+network = false
+credentials = false
+inherited_sockets = false
+writable_persistent_mounts = false
+privilege_changes = false
+shell = false
+active_content = false
+read_only_runtime = true
+restricted_syscalls = true
+run_as = "unprivileged"
+kill_job_on_violation = true
+
+[budget]
+max_processes = 16
+scratch_bytes = 67108864
+rss_bytes = 536870912
+cpu_ms = 10000
+wall_ms = 20000
+output_bytes = 33554432
+
+[jobs]
+lease_secs = 60
+max_active_per_tenant = 2
+max_queued_per_tenant = 32
+max_infrastructure_retries = 2
+staging_ttl_secs = 86400
+
+[scanner]
+mode = "offline"
+region = "me-ksa"
+signature_updates = "mirrored into the region before use; the job itself has no network"
+
+[output]
+keep = "typed result and measured usage"
+drop = ["scanner text", "child stderr", "core dumps", "exception text"]

@@ -8,6 +8,8 @@
 
 #[path = "support/drive_keys.rs"]
 mod drive_keys;
+#[path = "support/intake.rs"]
+mod intake;
 
 use drive_keys::TestWorkspaceKeys;
 use maktab_crypto::blob::WorkspaceBlobKeys;
@@ -1028,13 +1030,9 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
             kind: VersionKind::Import,
             restored_from: None,
             frontier: vec![1, 2],
-            original: blob_svc
-                .stage_sync(
-                    &lease,
-                    BlobPurpose::Original,
-                    ByteStream::from_bytes(b"orig"),
-                )
-                .unwrap(),
+            original: intake::clear_original(
+                &blob_svc, &mut app, &app_v, sc_t1_w1, &lease, b"orig",
+            ),
             snapshot: blob_svc
                 .stage_sync(
                     &lease,
@@ -1123,13 +1121,9 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
             kind: VersionKind::Restore,
             restored_from: Some(ver_on_file1), // belongs to shared_file_id, NOT shared_file_2!
             frontier: vec![3],
-            original: blob_svc
-                .stage_sync(
-                    &lease,
-                    BlobPurpose::Original,
-                    ByteStream::from_bytes(b"orig"),
-                )
-                .unwrap(),
+            original: intake::clear_original(
+                &blob_svc, &mut app, &app_v, sc_t1_w1, &lease, b"orig",
+            ),
             snapshot: blob_svc
                 .stage_sync(
                     &lease,
@@ -2319,13 +2313,7 @@ fn trash_719_720_holds_nested_tombstones_and_restore_purge_race() {
             kind: VersionKind::Import,
             restored_from: None,
             frontier: vec![1],
-            original: blobs
-                .stage_sync(
-                    &lease,
-                    BlobPurpose::Original,
-                    ByteStream::from_bytes([b'A'; 100]),
-                )
-                .unwrap(),
+            original: intake::clear_original(&blobs, &mut app, &app_v, sc, &lease, &[b'A'; 100]),
             snapshot: blobs
                 .stage_sync(
                     &lease,
@@ -3042,6 +3030,10 @@ fn blobs_concurrent_dedup_cross_workspace_macs_corruption_replay_and_gc() {
 
     let (oa, sa, ma, pa) = stage_all(&svc1, &lease_a);
     let (ob, sb, mb, pb) = stage_all(&svc1, &lease_b);
+    // Both originals leave quarantine before Drive may commit them. The first publication
+    // stores the bytes; the second finds them already stored.
+    intake::clear_staged(&svc1, &mut app, &app_v, sc1, &lease_a, &orig_bytes, &oa);
+    intake::clear_staged(&svc1, &mut app, &app_v, sc1, &lease_b, &orig_bytes, &ob);
     // Same workspace+purpose+bytes => identical blob_id, DISTINCT randomized storage_mac!
     assert_eq!(oa.blob_id, ob.blob_id);
     assert_ne!(oa.storage_mac, ob.storage_mac);

@@ -32,6 +32,10 @@ fn input_events_carry_an_outcome_and_a_direction_and_no_text() {
             reconciler.end(&composed, SENTINEL, 2, true),
             Outcome::Conflict { .. }
         ));
+        // The two text fields belong to the text events only, with the values they
+        // emit. Anywhere else, and with any other value, they are dropped.
+        tracing::info!(name: "worker.start", direction = "rtl", op_kind = "replace", outcome = "ok");
+        tracing::info!(name: "ime.commit", direction = "up", op_kind = "undo", outcome = "ok");
     });
 
     let entry = std::fs::read_dir(dir.path())
@@ -47,6 +51,11 @@ fn input_events_carry_an_outcome_and_a_direction_and_no_text() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
+    assert_eq!(events.len(), 5);
+    for stray in &events[3..] {
+        assert!(stray.get("direction").is_none() && stray.get("op_kind").is_none());
+    }
+    let events = &events[..3];
     let seen: Vec<(&str, &str, &str)> = events
         .iter()
         .map(|event| {
@@ -66,7 +75,7 @@ fn input_events_carry_an_outcome_and_a_direction_and_no_text() {
         ]
     );
     assert_eq!(events[2]["code"], "conflict");
-    for event in &events {
+    for event in events {
         assert_eq!(event["op_kind"], "replace");
         let allowed = [
             "timestamp_ms",

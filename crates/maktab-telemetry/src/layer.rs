@@ -20,12 +20,15 @@ struct SafeFields {
     allow_native: bool,
     allow_drive: bool,
     allow_storage: bool,
+    allow_upload: bool,
     /// Set only while recording a `pack.verify` event, the one place the public
     /// release manifest digest is accepted.
     allow_manifest: bool,
     /// Set only while recording an S06-02 sharing event.
     allow_share: bool,
     allow_drive_gateway: bool,
+    /// Set only while recording one of the S01-03 text events.
+    allow_text: bool,
     /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
     /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
     allow_pdf: bool,
@@ -165,9 +168,11 @@ impl Visit for SafeFields {
                         | "cancelled"
                 )
         ) || worker_code(field.name(), value, self.allow_manifest)
+            || (self.allow_text && text_code(field.name(), value))
             || sign_code(field.name(), value)
             || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
             || (self.allow_storage && storage_code(field.name(), value))
+            || (self.allow_upload && upload_code(field.name(), value))
             || (self.allow_share && share_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
             || (self.allow_pdf && pdf_code(field.name(), value))
@@ -193,13 +198,6 @@ fn worker_code(name: &str, value: &str, pack_verify: bool) -> bool {
             "worker_error" | "message_error" | "bootstrap" | "decode" | "watchdog" | "transfer"
         ),
         "outcome" => matches!(value, "evicted" | "diverged" | "stopped"),
-        // S01-03 text events (`nosos.open`, `nosos.layout`, `nosos.export`, `ime.commit`
-        // and `ime.conflict`) name the paragraph direction and the kind of operation.
-        "direction" => matches!(value, "rtl" | "ltr"),
-        "op_kind" => matches!(
-            value,
-            "open" | "new" | "layout" | "export" | "replace" | "merge" | "undo" | "redo"
-        ),
         // Only the public release manifest digest, which is the same for every visitor,
         // and only on the event that reports a pack check. Anywhere else a 64-digit
         // value could be a document or key digest.
@@ -210,6 +208,17 @@ fn worker_code(name: &str, value: &str, pack_verify: bool) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         }
+        _ => false,
+    }
+}
+
+/// S01-03 text events (`nosos.open`, `nosos.layout`, `nosos.export`, `ime.commit` and
+/// `ime.conflict`) name the paragraph direction and the kind of operation, with the
+/// values those events emit today. On any other event the two fields are dropped.
+fn text_code(name: &str, value: &str) -> bool {
+    match name {
+        "direction" => matches!(value, "rtl" | "ltr"),
+        "op_kind" => matches!(value, "open" | "layout" | "export" | "replace"),
         _ => false,
     }
 }
@@ -273,6 +282,19 @@ fn storage_code(name: &str, value: &str) -> bool {
     match name {
         "outcome" => StorageOutcome::from_code(value).is_some(),
         "reason" => StorageReason::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// S04-05 upload, quota and audit events (`upload.reserve`, `upload.receive`,
+/// `upload.scan`, `upload.promote`, `quota.charge` and `audit.checkpoint`) may carry only
+/// typed protocol codes. File names, digests, source addresses and scanner output never
+/// match a code and are dropped.
+fn upload_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::upload::{UploadOutcome, UploadReason};
+    match name {
+        "outcome" => UploadOutcome::from_code(value).is_some(),
+        "reason" => UploadReason::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -456,12 +478,25 @@ impl Layer<Registry> for JsonLayer {
                     | "storage.blob"
                     | "rotation.commit"
             ),
+            allow_upload: matches!(
+                event_name,
+                "upload.reserve"
+                    | "upload.receive"
+                    | "upload.scan"
+                    | "upload.promote"
+                    | "quota.charge"
+                    | "audit.checkpoint"
+            ),
             allow_manifest: event_name == "pack.verify",
             allow_share: matches!(
                 event_name,
                 "acl.resolve" | "invite.accept" | "link.redeem" | "gateway.check"
             ),
             allow_drive_gateway,
+            allow_text: matches!(
+                event_name,
+                "nosos.open" | "nosos.layout" | "nosos.export" | "ime.commit" | "ime.conflict"
+            ),
             allow_pdf: matches!(
                 event_name,
                 "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"

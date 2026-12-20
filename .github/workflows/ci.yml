@@ -113,25 +113,31 @@ jobs:
       # Every migration, in the order of `MIGRATIONS` in crates/maktab-server/src/lib.rs
       # (never by file name). The list is read from that constant, so a migration added
       # there is applied here, and a file that is not listed fails the job.
-      - name: Apply every migration in MIGRATIONS order
+      #
+      # The SQL assertions of a migration (`tests/sql/<id>_test.sql`) run right after that
+      # migration and before the next one: they describe the schema as that migration
+      # leaves it. A later migration may add rules to the same tables (0606 lets a
+      # Standard version in only after upload quarantine), and its own assertions cover
+      # the combined schema.
+      - name: Apply every migration in MIGRATIONS order, with its SQL assertions
         working-directory: crates/maktab-server
         run: |
           set -euo pipefail
           ids="$(sed -n '/^pub const MIGRATIONS/,/^];/s/.*id: "\([^"]*\)".*/\1/p' src/lib.rs)"
           test -n "$ids"
+          ran=0
           for id in $ids; do
             echo "applying migrations/$id.sql"
             psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -q -f "migrations/$id.sql"
+            if [ -f "tests/sql/${id}_test.sql" ]; then
+              echo "running tests/sql/${id}_test.sql"
+              psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -q -f "tests/sql/${id}_test.sql"
+              ran=$((ran + 1))
+            fi
           done
           test "$(ls migrations/*.sql | wc -l)" -eq "$(echo "$ids" | wc -l)"
-      - name: Run the SQL assertions
-        working-directory: crates/maktab-server
-        run: |
-          set -euo pipefail
-          for file in tests/sql/*_test.sql; do
-            echo "running $file"
-            psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -q -f "$file"
-          done
+          # Every assertion file belongs to a listed migration and ran.
+          test "$(ls tests/sql/*_test.sql | wc -l)" -eq "$ran"
 
   # A short libFuzzer pass over the parsers that read untrusted bytes in the web
   # workers. It is a smoke run: it proves the targets build and survive a first sweep.

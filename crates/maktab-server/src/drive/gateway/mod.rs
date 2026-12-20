@@ -439,6 +439,14 @@ pub trait DriveStore: Send + Sync {
         doc_id: DocumentId,
         subject_id: &str,
     ) -> Result<Option<(BlobDocumentRow, AccessGrantRow)>, BlobDenyReason>;
+    /// Whether the document takes the gateway's direct upload (`PutPart`,
+    /// `FinalizeUpload`). A Standard item does not: its original reaches the document only
+    /// through quarantine and a committed Drive version.
+    fn accepts_direct_upload(
+        &self,
+        scope: &RlsScope,
+        doc_id: DocumentId,
+    ) -> Result<bool, BlobDenyReason>;
     fn register_issued_grant(
         &self,
         grant_jti: String,
@@ -780,6 +788,16 @@ impl DriveStore for InMemoryDriveStore {
 
     fn is_canary_workspace(&self, workspace_handle: &str) -> bool {
         self.lock().canary_workspaces.contains(workspace_handle)
+    }
+
+    fn accepts_direct_upload(
+        &self,
+        _scope: &RlsScope,
+        _doc_id: DocumentId,
+    ) -> Result<bool, BlobDenyReason> {
+        // The in-memory store keeps no Drive items and so no encryption modes: every
+        // document stands for a Vault item. The PostgreSQL store reads the item's mode.
+        Ok(true)
     }
 
     fn read_document_and_grant_rls(
