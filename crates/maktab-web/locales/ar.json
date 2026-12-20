@@ -83,5 +83,16 @@
   "themeToLight": "التبديل إلى المظهر الفاتح",
   "themeToDark": "التبديل إلى المظهر الداكن",
   "savedOnDevice": "محفوظ على جهازك",
-  "titlebarLabel": "شريط عنوان مكتب"
+  "titlebarLabel": "شريط عنوان مكتب",
+  "driveTitle": "الملفات",
+  "driveRoot": "مساحة العمل",
+  "driveNewFolder": "مجلد جديد",
+  "driveMoveItem": "نقل العنصر",
+  "driveTrashTitle": "سلة المحذوفات",
+  "driveTrashRecoveryHint": "تُحفظ العناصر المحذوفة لمدة ٣٠ يومًا قبل الحذف النهائي",
+  "driveRestore": "استعادة",
+  "driveQuotaLabel": "سعة التخزين",
+  "driveQuotaExceeded": "تم تجاوز حد التخزين المتاح لمساحة العمل",
+  "driveVaultBadge": "خزنة خاصة",
+  "driveLegalHoldBadge": "حفظ قانوني"
 }

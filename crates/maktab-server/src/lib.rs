@@ -13,6 +13,7 @@
 
 pub mod auth;
 pub mod clock;
+pub mod drive;
 pub mod http;
 pub mod sign;
 
@@ -22,5 +23,40 @@ pub const IDENTITY_MIGRATION_SQL: &str = include_str!("../migrations/0401_identi
 /// Regional native devices, grant families, refresh digests and DPoP replay (S04-02).
 pub const NATIVE_MIGRATION_SQL: &str = include_str!("../migrations/0402_devices.sql");
 
+/// Regional Drive schema, RLS, closure table and blob store (S06-01).
+pub const DRIVE_MIGRATION_SQL: &str = include_str!("../migrations/0601_drive.sql");
+
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
+
+/// One regional PostgreSQL schema migration in explicit application order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Migration {
+    pub id: &'static str,
+    pub sql: &'static str,
+}
+
+/// Explicit ordered list of regional PostgreSQL migrations.
+///
+/// Migrations MUST always be applied in this slice order (never by lexical filename sort);
+/// ordering is governed solely by this list: `0401_identity` -> `0402_devices` -> `0601_drive`
+/// -> `0301_*` gateway migration (#12) -> `0802_sign_report`.
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        id: "0401_identity",
+        sql: IDENTITY_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0402_devices",
+        sql: NATIVE_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0601_drive",
+        sql: DRIVE_MIGRATION_SQL,
+    },
+    // Future `0301_*` gateway migration (#12) inserts here (after `0601_drive`).
+    Migration {
+        id: "0802_sign_report",
+        sql: SIGN_REPORT_MIGRATION_SQL,
+    },
+];

@@ -35,10 +35,18 @@ impl Visit for SafeFields {
 
     fn record_u64(&mut self, field: &Field, value: u64) {
         // S08-02 sign diagnostics carry revision indexes and trust/policy versions only.
+        // S06-01 Drive diagnostics carry tree `depth` only.
         if matches!(
             field.name(),
-            "duration_ms" | "attempts" | "revision" | "policy_version" | "trust_version"
+            "duration_ms" | "attempts" | "revision" | "policy_version" | "trust_version" | "depth"
         ) {
+            self.0.insert(field.name().into(), value.into());
+        }
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        // S06-01 Drive diagnostics allow only the `dedup` flag.
+        if field.name() == "dedup" {
             self.0.insert(field.name().into(), value.into());
         }
     }
@@ -126,6 +134,7 @@ impl Visit for SafeFields {
                         | "cancelled"
                 )
         ) || sign_code(field.name(), value)
+            || drive_code(field.name(), value)
             || (self.1 && native_code(field.name(), value))
         {
             self.0.insert(field.name().into(), value.into());
@@ -150,6 +159,20 @@ fn sign_code(name: &str, value: &str) -> bool {
             VerificationStatus::from_code(value).is_some()
                 || SignOutcome::from_code(value).is_some()
         }
+        _ => false,
+    }
+}
+
+/// S06-01 Drive events (`tree.move`, `quota.reserve`, `blob.finalize`, `trash.purge`)
+/// allow only typed `byte_bucket`, `hold_result`, `outcome` and `reason` codes in
+/// addition to shared correlation fields, `depth` and `dedup`.
+fn drive_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::drive::{ByteBucket, DriveErrorCode, DriveOutcome, HoldResult};
+    match name {
+        "byte_bucket" => ByteBucket::from_code(value).is_some(),
+        "hold_result" => HoldResult::from_code(value).is_some(),
+        "outcome" => DriveOutcome::from_code(value).is_some(),
+        "reason" => DriveErrorCode::from_code(value).is_some(),
         _ => false,
     }
 }

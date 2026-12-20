@@ -83,5 +83,16 @@
   "themeToLight": "Switch to light theme",
   "themeToDark": "Switch to dark theme",
   "savedOnDevice": "Saved on this device",
-  "titlebarLabel": "Maktab title bar"
+  "titlebarLabel": "Maktab title bar",
+  "driveTitle": "Drive",
+  "driveRoot": "Workspace",
+  "driveNewFolder": "New folder",
+  "driveMoveItem": "Move item",
+  "driveTrashTitle": "Trash",
+  "driveTrashRecoveryHint": "Deleted items can be restored for 30 days before permanent removal",
+  "driveRestore": "Restore",
+  "driveQuotaLabel": "Storage quota",
+  "driveQuotaExceeded": "Workspace storage quota has been exceeded",
+  "driveVaultBadge": "Private Vault",
+  "driveLegalHoldBadge": "Legal hold"
 }
