@@ -225,6 +225,19 @@ impl ClientId {
         Self(String::from(environment.maktab_web_client_id()))
     }
 
+    /// Deployment-configured client identifier (for example the S00-04 `maktab-desktop`
+    /// and `maktab-mobile` public clients): 1-128 visible ASCII characters, no spaces.
+    pub fn configured(value: &str) -> Result<Self, LoginError> {
+        let valid = (1..=128).contains(&value.len())
+            && value.bytes().all(|byte| byte.is_ascii_graphic())
+            && !value.contains(['"', '\\']);
+        if valid {
+            Ok(Self(String::from(value)))
+        } else {
+            Err(LoginError::InvalidTransaction)
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

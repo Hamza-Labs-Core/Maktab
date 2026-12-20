@@ -220,20 +220,42 @@ impl Es256IdTokenVerifier {
         now: UnixTime,
         binding: TokenBinding<'_>,
     ) -> Result<VerifiedSubject, LoginError> {
+        self.verify_for_client(
+            token,
+            &expected.issuer,
+            &expected.client,
+            Some(nonce_hash),
+            now,
+            binding,
+        )
+    }
+
+    /// Same checks for any registered client of the pinned issuer (S04-02 native public
+    /// clients). `nonce_hash` is `None` only for the RFC 8628 device grant, which has no
+    /// browser nonce; every other check is unchanged.
+    pub fn verify_for_client(
+        &self,
+        token: &SecretString,
+        issuer: &Issuer,
+        client: &ClientId,
+        nonce_hash: Option<[u8; 32]>,
+        now: UnixTime,
+        binding: TokenBinding<'_>,
+    ) -> Result<VerifiedSubject, LoginError> {
         let jws = parse_compact(token.expose()).map_err(|_| LoginError::InvalidClaims)?;
         let key = self
             .discovery
-            .signing_key(self.environment, &expected.issuer, jws.kid())
+            .signing_key(self.environment, issuer, jws.kid())
             .map_err(LoginError::from)?;
         let payload = key.verify(&jws).map_err(|_| LoginError::InvalidClaims)?;
         let claims: RawClaims =
             serde_json::from_slice(&payload).map_err(|_| LoginError::InvalidClaims)?;
 
-        if claims.iss.as_deref() != Some(expected.issuer.as_str()) {
+        if claims.iss.as_deref() != Some(issuer.as_str()) {
             return Err(LoginError::InvalidIssuer);
         }
         let sub = Subject::new(claims.sub.as_deref().unwrap_or_default())?;
-        if !audience_ok(claims.aud.as_ref(), claims.azp.as_deref(), &expected.client) {
+        if !audience_ok(claims.aud.as_ref(), claims.azp.as_deref(), client) {
             return Err(LoginError::InvalidClaims);
         }
 
@@ -250,9 +272,11 @@ impl Es256IdTokenVerifier {
             return Err(LoginError::InvalidClaims);
         }
 
-        let nonce = claims.nonce.as_deref().ok_or(LoginError::InvalidClaims)?;
-        if !constant_time_eq(&sha256(nonce.as_bytes()), &nonce_hash) {
-            return Err(LoginError::InvalidClaims);
+        if let Some(nonce_hash) = nonce_hash {
+            let nonce = claims.nonce.as_deref().ok_or(LoginError::InvalidClaims)?;
+            if !constant_time_eq(&sha256(nonce.as_bytes()), &nonce_hash) {
+                return Err(LoginError::InvalidClaims);
+            }
         }
 
         let auth_time = claims.auth_time.ok_or(LoginError::InvalidClaims)?;
@@ -288,7 +312,7 @@ impl Es256IdTokenVerifier {
         }
 
         Ok(VerifiedSubject {
-            iss: expected.issuer.clone(),
+            iss: issuer.clone(),
             sub,
             sid,
             auth_time: UnixTime(auth_time),

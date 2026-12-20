@@ -14,7 +14,9 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 /// Never format arbitrary Debug/Display values, including the implicit message.
 /// Only typed correlation data and fixed diagnostic categories cross this boundary.
 #[derive(Default)]
-struct SafeFields(Map<String, Value>);
+/// Safe fields; the flag is set only while recording a `native.*` event, the one place
+/// native outcome and reason codes are accepted.
+struct SafeFields(Map<String, Value>, bool);
 
 impl Visit for SafeFields {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
@@ -124,6 +126,7 @@ impl Visit for SafeFields {
                         | "cancelled"
                 )
         ) || sign_code(field.name(), value)
+            || (self.1 && native_code(field.name(), value))
         {
             self.0.insert(field.name().into(), value.into());
         }
@@ -147,6 +150,18 @@ fn sign_code(name: &str, value: &str) -> bool {
             VerificationStatus::from_code(value).is_some()
                 || SignOutcome::from_code(value).is_some()
         }
+        _ => false,
+    }
+}
+
+/// S04-02 native auth events (`native.start`, `native.exchange`, `native.device`,
+/// `native.poll`, `native.refresh`, `native.proof`, `native.revoke`, `native.callback`,
+/// `native.keyring`) carry fixed outcome and OAuth error codes only.
+fn native_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::native::{NativeError, NativeOutcome};
+    match name {
+        "outcome" => NativeOutcome::from_code(value).is_some(),
+        "reason" => value == "none" || NativeError::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -223,7 +238,9 @@ impl Layer<Registry> for JsonLayer {
                 }
             }
         }
-        event.record(&mut fields);
+        let mut own = SafeFields(Map::new(), event.metadata().name().starts_with("native."));
+        event.record(&mut own);
+        fields.0.extend(own.0);
         // The nearest enclosing `maktab.request` span is authoritative over outer spans,
         // child spans, and event fields.
         if let Some(scope) = ctx.event_scope(event) {
