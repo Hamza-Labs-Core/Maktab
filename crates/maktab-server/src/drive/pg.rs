@@ -24,6 +24,10 @@ use postgres::{Client, Row, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+mod share;
+
+pub use share::{apply_acl_migration, verify_locator_login, PgShareLocator, VerifiedLocator};
+
 /// Apply the S06-01 Drive migration DDL on a PostgreSQL connection.
 pub fn apply_drive_migration(client: &mut Client) -> Result<(), postgres::Error> {
     if let Err(err) = client.batch_execute(crate::DRIVE_MIGRATION_SQL) {

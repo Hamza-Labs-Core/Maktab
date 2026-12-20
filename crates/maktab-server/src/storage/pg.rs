@@ -8,8 +8,9 @@
 //! `maktab.actor_id` through parameterized `pg_catalog.set_config(..., true)`. Nothing
 //! is bound with `SET LOCAL` and no value is interpolated into SQL.
 //!
-//! The request role (`maktab_drive_app`) creates items, reads keys, reserves writes and
-//! changes sharing through the restricted functions. The admin role
+//! The request role (`maktab_drive_app`) creates items, reads keys and reserves writes.
+//! Sharing is not written here: it has one model, `0602_acl.sql`, behind
+//! [`crate::drive::acl`]. The admin role
 //! (`maktab_drive_admin`) owns key generations, rotation, envelope swaps and workspace
 //! policy. The database enforces that split; this type only issues the statements.
 //!
@@ -18,7 +19,7 @@
 
 use crate::drive::pg::{begin_scoped, map_pg_err, VerifiedLogin};
 use crate::drive::DriveError;
-use maktab_protocol::acl::{AclEntry, Permissions, PrincipalType};
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     AclEpoch, BlobId, BlobPurpose, DekId, DriveErrorCode, DriveScope, ItemId, ItemKind, ObjectId,
@@ -40,11 +41,10 @@ pub struct WorkspacePolicy {
     pub legal_hold: bool,
 }
 
-/// The fixed mode and the link generation of one item.
+/// The fixed mode of one item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ItemMode {
     pub vault: bool,
-    pub link_generation: i64,
 }
 
 /// `workspace_keys` row. Only the wrapped key and the KMS key version are stored.
@@ -122,15 +122,6 @@ fn key_status(code: &str) -> Result<KeyStatus, DriveError> {
         "retiring" => Ok(KeyStatus::Retiring),
         "disabled" => Ok(KeyStatus::Disabled),
         "retired" => Ok(KeyStatus::Retired),
-        _ => Err(unavailable()),
-    }
-}
-
-fn principal_type(code: &str) -> Result<PrincipalType, DriveError> {
-    match code {
-        "actor" => Ok(PrincipalType::Actor),
-        "group" => Ok(PrincipalType::Group),
-        "link" => Ok(PrincipalType::Link),
         _ => Err(unavailable()),
     }
 }
@@ -271,12 +262,12 @@ impl<'a> PgStorageTx<'a> {
         Ok(row.get(0))
     }
 
-    /// The mode and link generation of an item, or `None` when it is not visible.
+    /// The fixed mode of an item, or `None` when it is not visible.
     pub fn item_mode(&mut self, item_id: ItemId) -> Result<Option<ItemMode>, DriveError> {
         let row = self
             .tx
             .query_opt(
-                "SELECT encryption_mode = 'vault'::encryption_mode, link_generation \
+                "SELECT encryption_mode = 'vault'::encryption_mode \
                    FROM drive_items \
                   WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
                 &[
@@ -286,140 +277,7 @@ impl<'a> PgStorageTx<'a> {
                 ],
             )
             .map_err(map_pg_err)?;
-        Ok(row.map(|row| ItemMode {
-            vault: row.get(0),
-            link_generation: row.get(1),
-        }))
-    }
-
-    /// Invalidate every link grant of an item. Returns the new link generation.
-    pub fn bump_link_generation(&mut self, item_id: ItemId) -> Result<i64, DriveError> {
-        let row = self
-            .tx
-            .query_opt(
-                "UPDATE drive_items SET link_generation = link_generation + 1 \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 \
-                 RETURNING link_generation",
-                &[
-                    &self.scope.tenant_id.0,
-                    &self.scope.workspace_id.0,
-                    &item_id.0,
-                ],
-            )
-            .map_err(map_pg_err)?
-            .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
-        Ok(row.get(0))
-    }
-
-    /// Grants on one item.
-    pub fn list_acl(&mut self, item_id: ItemId) -> Result<Vec<AclEntry>, DriveError> {
-        let rows = self
-            .tx
-            .query(
-                "SELECT principal_type, principal_id, allow_bits, deny_bits, \
-                        EXTRACT(EPOCH FROM expires_at)::bigint, link_generation, watermark_only \
-                   FROM doc_acl \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 \
-                  ORDER BY principal_type, principal_id",
-                &[
-                    &self.scope.tenant_id.0,
-                    &self.scope.workspace_id.0,
-                    &item_id.0,
-                ],
-            )
-            .map_err(map_pg_err)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let kind: String = row.get(0);
-            let link_generation: Option<i64> = row.get(5);
-            out.push(AclEntry {
-                principal_type: principal_type(&kind)?,
-                principal_id: row.get::<_, Uuid>(1),
-                allow: permissions(row.get(2))?,
-                deny: permissions(row.get(3))?,
-                expires_at: unix_time(row.get(4)),
-                link_generation: link_generation.map(|value| u64::try_from(value).unwrap_or(0)),
-                watermark_only: row.get(6),
-            });
-        }
-        Ok(out)
-    }
-
-    /// Add or replace one grant and invalidate outstanding grants. Returns the new
-    /// epoch. The caller has already authorized the change.
-    pub fn put_acl(&mut self, item_id: ItemId, entry: &AclEntry) -> Result<AclEpoch, DriveError> {
-        let kind = entry.principal_type.as_str();
-        let allow = permission_bits(entry.allow)?;
-        let deny = permission_bits(entry.deny)?;
-        let expires: Option<f64> = entry.expires_at.map(|at| at.secs() as f64);
-        let link_generation: Option<i64> = entry
-            .link_generation
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| invalid())?;
-        let row = self
-            .tx
-            .query_one(
-                "SELECT storage_put_acl($1, $2, $3, $4, $5, to_timestamp($6::float8), $7, $8)",
-                &[
-                    &item_id.0,
-                    &kind,
-                    &entry.principal_id,
-                    &allow,
-                    &deny,
-                    &expires,
-                    &link_generation,
-                    &entry.watermark_only,
-                ],
-            )
-            .map_err(map_pg_err)?;
-        Ok(AclEpoch(row.get(0)))
-    }
-
-    /// Remove one grant and invalidate outstanding grants. Returns the new epoch.
-    pub fn delete_acl(
-        &mut self,
-        item_id: ItemId,
-        principal: PrincipalType,
-        principal_id: Uuid,
-    ) -> Result<AclEpoch, DriveError> {
-        let kind = principal.as_str();
-        let row = self
-            .tx
-            .query_one(
-                "SELECT storage_delete_acl($1, $2, $3)",
-                &[&item_id.0, &kind, &principal_id],
-            )
-            .map_err(map_pg_err)?;
-        Ok(AclEpoch(row.get(0)))
-    }
-
-    /// Add an actor to a tenant group. Every workspace of the tenant gets a new epoch.
-    pub fn add_group_member(&mut self, group_id: Uuid, actor: ActorId) -> Result<(), DriveError> {
-        self.tx
-            .execute(
-                "INSERT INTO group_members (tenant_id, group_id, actor_id) VALUES ($1, $2, $3)",
-                &[&self.scope.tenant_id.0, &group_id, &actor.0],
-            )
-            .map_err(map_pg_err)?;
-        Ok(())
-    }
-
-    /// Remove an actor from a tenant group. Returns whether a membership was removed.
-    pub fn remove_group_member(
-        &mut self,
-        group_id: Uuid,
-        actor: ActorId,
-    ) -> Result<bool, DriveError> {
-        let removed = self
-            .tx
-            .execute(
-                "DELETE FROM group_members \
-                  WHERE tenant_id = $1 AND group_id = $2 AND actor_id = $3",
-                &[&self.scope.tenant_id.0, &group_id, &actor.0],
-            )
-            .map_err(map_pg_err)?;
-        Ok(removed == 1)
+        Ok(row.map(|row| ItemMode { vault: row.get(0) }))
     }
 
     /// One key generation of the bound workspace.

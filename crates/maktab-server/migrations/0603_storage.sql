@@ -1,8 +1,13 @@
 -- 0603_storage.sql - S04-04 Standard envelope storage and the immutable mode boundary,
--- on the Drive schema of 0601_drive.sql.
+-- on the Drive schema of 0601_drive.sql and the sharing model of 0602_acl.sql.
 --
--- Applied independently in every regional database after 0401_identity.sql and
--- 0601_drive.sql. Nothing here is replicated across regions.
+-- Applied independently in every regional database after 0401_identity.sql,
+-- 0601_drive.sql and 0602_acl.sql. Nothing here is replicated across regions.
+--
+-- * NOTE: this migration refuses to run when `blobs` holds any row. Every blob must
+--   carry its item and mode, and a Standard blob its write reservation; rows written
+--   before this migration have neither, and there is no safe default. A region that
+--   already stores Drive blobs needs a data migration first.
 --
 -- * NOTE: like 0601_drive.sql this MUST run as a superuser, never as a runtime login
 --   role. It verifies cluster service roles and creates SECURITY DEFINER functions.
@@ -24,7 +29,9 @@
 --   matches no rows.
 -- * Storage runs under the Drive service roles. `maktab_drive_app` serves requests and
 --   cannot change keys; `maktab_drive_admin` manages keys, rotation and workspace policy.
---   `doc_acl` is written only through restricted functions.
+-- * Sharing is not defined here. Grants, groups, invitations and share links are the
+--   tables of 0602_acl.sql, and `workspaces.acl_epoch` is the single counter that
+--   revokes access. Creating an item writes its creator grant into `acl_entries`.
 --
 -- Restricted functions raise SQLSTATE MK401 (no scope), MK404 (not found) and MK409
 -- (conflict or immutable).
@@ -228,8 +235,6 @@ ALTER TABLE drive_items
     -- Kept for Drive code that reads a boolean. The mode is the only stored fact.
     ADD COLUMN vault boolean
         GENERATED ALWAYS AS (encryption_mode = 'vault'::encryption_mode) STORED,
-    ADD COLUMN link_generation bigint NOT NULL DEFAULT 1
-        CONSTRAINT drive_items_link_generation_positive CHECK (link_generation >= 1),
     ADD CONSTRAINT drive_items_mode_key
         UNIQUE (tenant_id, workspace_id, item_id, encryption_mode),
     ADD CONSTRAINT drive_items_identity_fk
@@ -264,9 +269,6 @@ BEGIN
        IS DISTINCT FROM
        (OLD.tenant_id, OLD.workspace_id, OLD.item_id, OLD.kind, OLD.encryption_mode) THEN
         RAISE EXCEPTION 'immutable drive item binding';
-    END IF;
-    IF NEW.link_generation < OLD.link_generation THEN
-        RAISE EXCEPTION 'link_generation never decreases' USING ERRCODE = 'MK409';
     END IF;
     IF OLD.parent_id IS NULL AND NEW.parent_id IS NOT NULL THEN
         RAISE EXCEPTION 'root folder cannot be moved';
@@ -608,63 +610,7 @@ $$;
 CREATE TRIGGER bind_version_mode BEFORE INSERT ON versions
     FOR EACH ROW EXECUTE FUNCTION bind_version_mode();
 
--- Sharing.
-
-CREATE TABLE doc_acl (
-    tenant_id       uuid NOT NULL,
-    workspace_id    uuid NOT NULL,
-    item_id         uuid NOT NULL,
-    principal_type  text NOT NULL CHECK (principal_type IN ('actor', 'group', 'link')),
-    principal_id    uuid NOT NULL,
-    -- 1 read, 2 comment, 4 edit, 8 manage ACL, 16 export, 32 download, 64 share, 128 sign.
-    allow_bits      integer NOT NULL CHECK (allow_bits BETWEEN 0 AND 255),
-    deny_bits       integer NOT NULL DEFAULT 0 CHECK (deny_bits BETWEEN 0 AND 255),
-    expires_at      timestamptz,
-    link_generation bigint,
-    watermark_only  boolean NOT NULL DEFAULT false,
-    PRIMARY KEY (tenant_id, workspace_id, item_id, principal_type, principal_id),
-    CONSTRAINT doc_acl_item_fk FOREIGN KEY (tenant_id, workspace_id, item_id)
-        REFERENCES drive_items (tenant_id, workspace_id, item_id) ON DELETE CASCADE,
-    CONSTRAINT doc_acl_link_shape CHECK (
-        (principal_type = 'link') = (link_generation IS NOT NULL)
-        AND (principal_type = 'link' OR NOT watermark_only)
-    )
-);
-
-CREATE TABLE group_members (
-    tenant_id uuid NOT NULL,
-    group_id  uuid NOT NULL,
-    actor_id  uuid NOT NULL,
-    PRIMARY KEY (tenant_id, group_id, actor_id),
-    CONSTRAINT group_members_member_fk FOREIGN KEY (tenant_id, actor_id)
-        REFERENCES org_members (tenant_id, actor_id) ON DELETE CASCADE
-);
-
-CREATE INDEX group_members_actor_idx ON group_members (tenant_id, actor_id);
-
--- A membership change invalidates outstanding grants in every workspace of the tenant.
--- SECURITY DEFINER because the caller's row-level scope shows one workspace only.
-CREATE FUNCTION group_members_bump_epoch()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, public, pg_temp
-AS $$
-DECLARE
-    v_tenant uuid;
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        v_tenant := OLD.tenant_id;
-    ELSE
-        v_tenant := NEW.tenant_id;
-    END IF;
-    UPDATE public.workspaces SET acl_epoch = acl_epoch + 1 WHERE tenant_id = v_tenant;
-    RETURN NULL;
-END
-$$;
-
-CREATE TRIGGER group_members_epoch AFTER INSERT OR UPDATE OR DELETE ON group_members
-    FOR EACH ROW EXECUTE FUNCTION group_members_bump_epoch();
+-- Idempotent item creation.
 
 CREATE TABLE idempotency_keys (
     tenant_id       uuid NOT NULL,
@@ -707,7 +653,7 @@ DECLARE
     t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY[
-        'item_identities', 'workspace_keys', 'write_reservations', 'doc_acl',
+        'item_identities', 'workspace_keys', 'write_reservations',
         'idempotency_keys', 'standard_search_index'
     ] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
@@ -721,14 +667,6 @@ BEGIN
     END LOOP;
 END
 $$;
-
--- Groups belong to the tenant, not to one workspace.
-ALTER TABLE group_members ENABLE ROW LEVEL SECURITY;
-ALTER TABLE group_members FORCE ROW LEVEL SECURITY;
-CREATE POLICY tenant_only ON group_members
-    USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::pg_catalog.uuid)
-    WITH CHECK (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::pg_catalog.uuid);
-REVOKE ALL ON group_members FROM PUBLIC;
 
 -- Restricted functions.
 
@@ -758,9 +696,9 @@ $$;
 
 -- Create an item with its closure rows, creator grant and idempotency record. Returns
 -- true when created and false when the same key and body were already applied.
--- SECURITY DEFINER because no runtime role may write doc_acl directly. Every row it
--- touches is keyed by the bound scope, and the creator grant is the one ACL change that
--- does not bump the epoch: nothing could hold a grant on an item that did not exist.
+-- SECURITY DEFINER because no runtime role may write the idempotency records directly.
+-- Every row it touches is keyed by the bound scope. The creator grant does not bump the
+-- epoch: nothing could hold a grant on an item that did not exist.
 CREATE FUNCTION storage_create_object(
     p_item uuid,
     p_mode encryption_mode,
@@ -832,98 +770,12 @@ BEGIN
        AND a.descendant_id = p_parent
     UNION ALL
     SELECT v_tenant, v_workspace, p_item, p_item, 0;
-    -- Owner: read, comment, edit, manage ACL, export, download, share (127). Never sign.
-    INSERT INTO public.doc_acl (tenant_id, workspace_id, item_id, principal_type,
-                                principal_id, allow_bits)
-    VALUES (v_tenant, v_workspace, p_item, 'actor', v_actor, 127);
+    -- The creator's grant is `drive_items.owner_id`: 0602_acl.sql resolves the owner from
+    -- that column and never stores an Owner row in `acl_entries` (roles there are 0..3).
     INSERT INTO public.idempotency_keys (tenant_id, workspace_id, actor_id, idempotency_key,
                                          body_digest, item_id)
     VALUES (v_tenant, v_workspace, v_actor, p_idempotency_key, p_body_digest, p_item);
     RETURN true;
-END
-$$;
-
--- Add or replace one ACL row and invalidate outstanding grants. Returns the new epoch.
--- The caller has already authorized the change; this function is the only write path.
-CREATE FUNCTION storage_put_acl(
-    p_item uuid,
-    p_principal_type text,
-    p_principal_id uuid,
-    p_allow_bits integer,
-    p_deny_bits integer,
-    p_expires_at timestamptz,
-    p_link_generation bigint,
-    p_watermark_only boolean
-)
-RETURNS bigint
-LANGUAGE plpgsql VOLATILE
-SECURITY DEFINER
-SET search_path = pg_catalog, public, pg_temp
-AS $$
-DECLARE
-    v_tenant uuid;
-    v_workspace uuid;
-    v_epoch bigint;
-BEGIN
-    SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
-      FROM public.storage_require_scope() s;
-    PERFORM 1
-       FROM public.drive_items i
-      WHERE i.tenant_id = v_tenant AND i.workspace_id = v_workspace AND i.item_id = p_item;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'item not found' USING ERRCODE = 'MK404';
-    END IF;
-    INSERT INTO public.doc_acl (tenant_id, workspace_id, item_id, principal_type,
-                                principal_id, allow_bits, deny_bits, expires_at,
-                                link_generation, watermark_only)
-    VALUES (v_tenant, v_workspace, p_item, p_principal_type, p_principal_id, p_allow_bits,
-            p_deny_bits, p_expires_at, p_link_generation, p_watermark_only)
-    ON CONFLICT (tenant_id, workspace_id, item_id, principal_type, principal_id)
-    DO UPDATE SET allow_bits = EXCLUDED.allow_bits,
-                  deny_bits = EXCLUDED.deny_bits,
-                  expires_at = EXCLUDED.expires_at,
-                  link_generation = EXCLUDED.link_generation,
-                  watermark_only = EXCLUDED.watermark_only;
-    UPDATE public.workspaces
-       SET acl_epoch = acl_epoch + 1
-     WHERE tenant_id = v_tenant AND workspace_id = v_workspace
-    RETURNING acl_epoch INTO v_epoch;
-    RETURN v_epoch;
-END
-$$;
-
--- Remove one ACL row and invalidate outstanding grants. Returns the new epoch.
-CREATE FUNCTION storage_delete_acl(
-    p_item uuid,
-    p_principal_type text,
-    p_principal_id uuid
-)
-RETURNS bigint
-LANGUAGE plpgsql VOLATILE
-SECURITY DEFINER
-SET search_path = pg_catalog, public, pg_temp
-AS $$
-DECLARE
-    v_tenant uuid;
-    v_workspace uuid;
-    v_epoch bigint;
-BEGIN
-    SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
-      FROM public.storage_require_scope() s;
-    DELETE FROM public.doc_acl a
-     WHERE a.tenant_id = v_tenant
-       AND a.workspace_id = v_workspace
-       AND a.item_id = p_item
-       AND a.principal_type = p_principal_type
-       AND a.principal_id = p_principal_id;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'grant not found' USING ERRCODE = 'MK404';
-    END IF;
-    UPDATE public.workspaces
-       SET acl_epoch = acl_epoch + 1
-     WHERE tenant_id = v_tenant AND workspace_id = v_workspace
-    RETURNING acl_epoch INTO v_epoch;
-    RETURN v_epoch;
 END
 $$;
 
@@ -1019,11 +871,8 @@ REVOKE ALL ON FUNCTION
     workspace_keys_guard(),
     blobs_guard(),
     bind_version_mode(),
-    group_members_bump_epoch(),
     storage_require_scope(),
     storage_create_object(uuid, encryption_mode, uuid, text, text, text, bytea),
-    storage_put_acl(uuid, text, uuid, integer, integer, timestamptz, bigint, boolean),
-    storage_delete_acl(uuid, text, uuid),
     storage_swap_envelope(bytea, bytea, uuid, integer, bytea, bytea, bytea),
     storage_rotate_active_key(uuid, bigint, text, integer, bytea, timestamptz)
 FROM PUBLIC;
@@ -1031,18 +880,13 @@ FROM PUBLIC;
 GRANT USAGE ON TYPE encryption_mode, workspace_key_status
     TO maktab_drive_app, maktab_drive_purge, maktab_drive_admin, maktab_worker, maktab_indexer;
 
--- Request role: reads keys and policy, reserves writes, registers identities through the
--- item insert, and changes sharing only through the restricted functions. It cannot
--- write keys, the mode, doc_acl or the idempotency records directly.
-GRANT SELECT ON item_identities, workspace_keys, write_reservations, doc_acl, group_members,
+-- Request role: reads keys and policy, reserves writes and registers identities through
+-- the item insert. It cannot write keys, the mode or the idempotency records directly.
+GRANT SELECT ON item_identities, workspace_keys, write_reservations,
     idempotency_keys, standard_search_index TO maktab_drive_app;
 GRANT INSERT ON item_identities, write_reservations TO maktab_drive_app;
-GRANT INSERT, DELETE ON group_members TO maktab_drive_app;
-GRANT UPDATE (link_generation) ON drive_items TO maktab_drive_app;
 GRANT EXECUTE ON FUNCTION
-    storage_create_object(uuid, encryption_mode, uuid, text, text, text, bytea),
-    storage_put_acl(uuid, text, uuid, integer, integer, timestamptz, bigint, boolean),
-    storage_delete_acl(uuid, text, uuid)
+    storage_create_object(uuid, encryption_mode, uuid, text, text, text, bytea)
 TO maktab_drive_app;
 
 -- Admin role: workspace policy, key generations, rotation and envelope swaps.
