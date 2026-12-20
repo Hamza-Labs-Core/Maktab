@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod frame;
 pub mod pack;
 pub mod patch;
+pub mod pdf;
 pub mod text;
 
 /// Default tab memory allowance for local anonymous sessions (64 MiB).

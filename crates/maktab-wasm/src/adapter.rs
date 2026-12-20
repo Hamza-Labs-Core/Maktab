@@ -10,7 +10,7 @@ use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::Limits;
 use crate::pixels::{checked_len, Surface};
-use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::frame::{Command, Meta, Op, PdfEdit, Point, Viewport, Window};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
@@ -317,13 +317,33 @@ impl EngineSession for TestAdapter {
                 }
             }
             Command::Pdf(edit) => {
-                if doc.rotations.len() >= MAX_ENTRIES && !doc.rotations.contains_key(&edit.page) {
+                let (page, quarter_turns) = match edit {
+                    PdfEdit::Rotate(slots, delta) => {
+                        let page = slots
+                            .first()
+                            .map_or(0, |s| u32::from_le_bytes([s.0[0], s.0[1], s.0[2], s.0[3]]));
+                        let turns = (i32::from(*delta) / 90).rem_euclid(4) as u8;
+                        (page, turns)
+                    }
+                    PdfEdit::Move { slot, .. } => {
+                        let page = u32::from_le_bytes([slot.0[0], slot.0[1], slot.0[2], slot.0[3]]);
+                        (page, 1)
+                    }
+                    PdfEdit::Reorder(slots) | PdfEdit::Delete(slots) => {
+                        let page = slots
+                            .first()
+                            .map_or(0, |s| u32::from_le_bytes([s.0[0], s.0[1], s.0[2], s.0[3]]));
+                        (page, 1)
+                    }
+                    PdfEdit::Undo | PdfEdit::Redo => (0, 1),
+                };
+                if doc.rotations.len() >= MAX_ENTRIES && !doc.rotations.contains_key(&page) {
                     return Err(WebErrorCode::Limit);
                 }
-                let turns = doc.rotations.entry(edit.page).or_insert(0);
-                *turns = (*turns + edit.quarter_turns) % 4;
+                let turns = doc.rotations.entry(page).or_insert(0);
+                *turns = (*turns + quarter_turns) % 4;
                 Node {
-                    id: u64::from(edit.page),
+                    id: u64::from(page),
                     role: Role::Page,
                     rtl: false,
                     text: String::new(),

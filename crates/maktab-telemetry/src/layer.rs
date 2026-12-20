@@ -25,6 +25,9 @@ struct SafeFields {
     allow_drive_gateway: bool,
     /// Set only while recording one of the S01-03 text events.
     allow_text: bool,
+    /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
+    /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
+    allow_pdf: bool,
 }
 
 impl Visit for SafeFields {
@@ -60,6 +63,7 @@ impl Visit for SafeFields {
                 | "byte_len"
                 | "replay_count"
         ) || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
+            || (self.allow_pdf && matches!(field.name(), "tile_w" | "tile_h" | "page_count"))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -159,6 +163,7 @@ impl Visit for SafeFields {
             || sign_code(field.name(), value)
             || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
             || (self.allow_native && native_code(field.name(), value))
+            || (self.allow_pdf && pdf_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -269,6 +274,26 @@ fn is_drive_gateway_event(name: &str) -> bool {
     )
 }
 
+/// S01-04 Wathaeq PDF events (`pdf.open`, `pdf.preflight`, `pdf.tile`, `pdf.organize`
+/// and `pdf.save`) carry only fixed allowlisted enums. Page text, labels, queries,
+/// document coordinates, links, signature identities and passwords are dropped.
+fn pdf_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::web::pdf::{
+        PartialReason, PdfCacheOutcome, PdfOpKind, PdfReadOnlyReason, PdfSaveMode,
+    };
+    match name {
+        "cache_outcome" => PdfCacheOutcome::from_code(value).is_some(),
+        "partial_reason" => PartialReason::from_code(value).is_some(),
+        "op_kind" => PdfOpKind::from_code(value).is_some(),
+        "elapsed_bucket" => {
+            matches!(value, "lt_16ms" | "lt_100ms" | "lt_1s" | "lt_5s" | "ge_5s")
+        }
+        "save_mode" => PdfSaveMode::from_code(value).is_some(),
+        "read_only_reason" => PdfReadOnlyReason::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
 /// S04-02 native auth events (`native.start`, `native.exchange`, `native.device`,
 /// `native.poll`, `native.refresh`, `native.proof`, `native.revoke`, `native.callback`,
 /// `native.keyring`) carry fixed outcome and OAuth error codes only.
@@ -333,6 +358,24 @@ fn timestamp_ms() -> u64 {
     }
 }
 
+fn is_valid_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_'))
+}
+
+fn is_engine_internal_target(target: &str) -> bool {
+    target == "wathaeq_core"
+        || target.starts_with("wathaeq_core::")
+        || target == "wathaeq_render"
+        || target.starts_with("wathaeq_render::")
+        || target == "hayro"
+        || target.starts_with("hayro::")
+        || target.starts_with("hayro_")
+}
+
 impl Layer<Registry> for JsonLayer {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, Registry>) {
         let span_name = attrs.metadata().name();
@@ -347,6 +390,14 @@ impl Layer<Registry> for JsonLayer {
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, Registry>) {
+        let meta = event.metadata();
+        let event_name = meta.name();
+        // Drop unnamed tracing events (e.g. default `"event /path/to/file.rs:line"` names)
+        // and engine-internal diagnostics from upstream PDF/render crates so build paths
+        // and third-party tracing never enter Maktab's structured telemetry stream.
+        if !is_valid_event_name(event_name) || is_engine_internal_target(meta.target()) {
+            return;
+        }
         let mut fields = SafeFields::default();
         if let Some(scope) = ctx.event_scope(event) {
             for span in scope.from_root() {
@@ -357,7 +408,6 @@ impl Layer<Registry> for JsonLayer {
                 }
             }
         }
-        let event_name = event.metadata().name();
         let allow_drive_gateway = is_drive_gateway_event(event_name);
         let mut own = SafeFields {
             fields: Map::new(),
@@ -374,6 +424,10 @@ impl Layer<Registry> for JsonLayer {
                 event_name,
                 "nosos.open" | "nosos.layout" | "nosos.export" | "ime.commit" | "ime.conflict"
             ),
+            allow_pdf: matches!(
+                event_name,
+                "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"
+            ),
         };
         event.record(&mut own);
         fields.fields.extend(own.fields);
@@ -386,14 +440,13 @@ impl Layer<Registry> for JsonLayer {
                 }
             }
         }
-        let meta = event.metadata();
         fields
             .fields
             .insert("timestamp_ms".into(), timestamp_ms().into());
         fields
             .fields
             .insert("level".into(), meta.level().as_str().into());
-        fields.fields.insert("event".into(), meta.name().into());
+        fields.fields.insert("event".into(), event_name.into());
         self.write(&Value::Object(fields.fields).to_string());
     }
 }

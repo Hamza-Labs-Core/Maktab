@@ -1,6 +1,7 @@
 // Imports, the host rig and manifest fixtures shared by `worker.rs` and
 // `worker_telemetry.rs` through `include!` inside a `shared` module, so everything
 // here is visible to the including crate.
+pub(crate) use crate::support::{base_pack, BuiltPack};
 pub(crate) use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, FrameMeta, PixelMode, Reply, Request, TextEdit, Viewport,
     MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
@@ -16,14 +17,15 @@ pub(crate) use maktab_web::graphemes::diff_edit;
 pub(crate) use maktab_web::font_cache::{
     verify_pack, LoadAction, PackLoader, PackSource, ReleaseManifest, PACK_DATABASE, PACK_STORE,
 };
-pub(crate) use maktab_web::recovery::{recovery_bundle, DocSource, Entry, Journal, JOURNAL_CAP_BYTES};
+pub(crate) use maktab_web::recovery::{
+    recovery_bundle, DocSource, Entry, Journal, JOURNAL_CAP_BYTES,
+};
 pub(crate) use maktab_web::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
     WorkerSupervisor, EDIT_WATCHDOG_MS, MAX_AUTO_RESTARTS,
 };
 pub(crate) use std::collections::VecDeque;
 pub(crate) use std::rc::Rc;
-pub(crate) use crate::support::{base_pack, BuiltPack};
 
 pub(crate) const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 pub(crate) const SESSION: [u8; 16] = *b"SESSION-NONCE-16";
@@ -205,6 +207,14 @@ impl Rig {
                 HostAction::ExportFailed(code) => self.export_failed.push(code),
                 HostAction::EditRejected(code) => self.rejected.push(code),
                 HostAction::Status(status) => self.statuses.push(status),
+                HostAction::PdfDocument(_)
+                | HostAction::PdfInspectFailed(_)
+                | HostAction::PdfPageMeta { .. }
+                | HostAction::PdfPageMetaFailed(_)
+                | HostAction::PdfSearch(_)
+                | HostAction::PdfUnlockFailed(_)
+                | HostAction::DrawPdfTile { .. }
+                | HostAction::PdfTileDiscarded => {}
             }
         }
         assert!(
@@ -318,7 +328,8 @@ pub(crate) fn manifest_json(key: &PackRef, release: &str, path: &str) -> String 
     .to_string()
 }
 
-pub(crate) const MANIFEST_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(crate) const MANIFEST_SHA: &str =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 pub(crate) fn manifest(pack: &BuiltPack) -> ReleaseManifest {
     let json = manifest_json(&pack.key, WEB_RELEASE, &pack_path(&pack.key));

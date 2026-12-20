@@ -71,7 +71,9 @@ impl Journal {
         let heap = match &op.command {
             Command::Text(edit) => edit.text.capacity(),
             Command::Sheet(edit) => edit.input.capacity(),
-            Command::Pdf(_) | Command::Scene(_) | Command::Doc(_) => 0,
+            Command::Pdf(edit) => edit.heap_bytes(),
+            Command::Scene(_) => 0,
+            Command::Doc(_) => 0,
         };
         std::mem::size_of::<Entry>() + heap
     }

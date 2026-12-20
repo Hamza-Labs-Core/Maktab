@@ -6,7 +6,7 @@
 //! Exception text, stacks and message contents never reach telemetry: every browser
 //! failure is reduced to a fixed fault kind.
 
-use crate::compositor;
+use crate::compositor::{self, CachedTile};
 use crate::font_cache::{
     fetch_pack, IdbPackStore, LoadAction, PackLoader, PackSource, ReleaseManifest,
 };
@@ -16,12 +16,17 @@ use crate::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
     WorkerSupervisor,
 };
+use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    Caret, Command, PixelMode, Point, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
+    Caret, Command, PdfEdit, PixelMode, Point, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
+use maktab_protocol::web::pdf::{
+    PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
+    UnlockInput,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -32,6 +37,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{
     Event, HtmlCanvasElement, ImageBitmap, MessageEvent, Worker, WorkerOptions, WorkerType,
 };
+use zeroize::Zeroize;
 
 /// Element identifiers owned by the engine panel.
 pub const CANVAS_ID: &str = "engineCanvas";
@@ -61,6 +67,35 @@ pub enum EngineEvent {
     /// The document as a file, written by the engine.
     Exported(Vec<u8>),
     ExportFailed(WebErrorCode),
+}
+
+/// Events delivered from the engine host to Wathaeq viewer state.
+#[derive(Clone, Debug)]
+pub enum PdfHostEvent {
+    Document(PdfDocumentSummary),
+    InspectFailed(WebErrorCode),
+    PageMeta {
+        index: u32,
+        page: PageSummary,
+    },
+    PageMetaFailed(WebErrorCode),
+    Search(PdfSearchResults),
+    Patch(Patch),
+    EditRejected(WebErrorCode),
+    UnlockFailed(WebErrorCode),
+    TileCacheStats {
+        live_bytes: usize,
+        peak_bytes: usize,
+        hits: u64,
+        tiles_drawn: u64,
+    },
+    TileDiscarded,
+    Exported {
+        format: LocalFormat,
+        bytes: Vec<u8>,
+    },
+    ExportFailed(WebErrorCode),
+    WorkerRestarted,
 }
 
 /// What the shell renders about the engine surface. It holds no document content.
@@ -159,11 +194,14 @@ struct Inner {
     /// The engine edits the document in place.
     rich: bool,
     blocks: u32,
-    last_view: EngineView,
-    on_view: Rc<dyn Fn(EngineView)>,
     on_event: Option<Rc<dyn Fn(EngineEvent)>>,
     /// A ready worker acknowledged an edit, and the shell has not been told yet.
     acked: bool,
+    pdf_tile_cache: TileCache<CachedTile>,
+    pdf_cache_rev: Option<u32>,
+    last_view: EngineView,
+    on_view: Rc<dyn Fn(EngineView)>,
+    on_pdf: Option<Rc<dyn Fn(PdfHostEvent)>>,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -269,10 +307,13 @@ impl EngineHost {
             scroll: 0,
             rich: false,
             blocks: 0,
-            last_view: EngineView::default(),
-            on_view: Rc::new(on_view),
             on_event: None,
             acked: false,
+            pdf_tile_cache: TileCache::default(),
+            pdf_cache_rev: None,
+            last_view: EngineView::default(),
+            on_view: Rc::new(on_view),
+            on_pdf: None,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -459,14 +500,125 @@ impl EngineHost {
             inner.scroll = 0;
             inner.rich = false;
             inner.blocks = 0;
+            inner.pdf_tile_cache.clear();
+            inner.pdf_cache_rev = None;
         }
         self.run(actions, None);
-        let weak = self.weak();
-        request_animation_frame(move || {
-            if let Some(inner) = weak.upgrade() {
-                EngineHost(inner).measure();
+        if engine != WebEngine::Wathaeq {
+            let weak = self.weak();
+            request_animation_frame(move || {
+                if let Some(inner) = weak.upgrade() {
+                    EngineHost(inner).measure();
+                }
+            });
+        }
+    }
+
+    pub fn set_pdf_listener(&self, listener: impl Fn(PdfHostEvent) + 'static) {
+        self.0.borrow_mut().on_pdf = Some(Rc::new(listener));
+    }
+
+    fn emit_pdf(&self, event: PdfHostEvent) {
+        let cb = self.0.borrow().on_pdf.clone();
+        if let Some(cb) = cb {
+            cb(event);
+        }
+    }
+
+    /// Submit one slot-based PDF organizer edit to the active Wathaeq worker.
+    pub fn pdf_edit(&self, edit: PdfEdit) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.edit(Command::Pdf(edit))?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Send a transient password to unlock the active PDF. Never journaled.
+    pub fn pdf_unlock(&self, input: UnlockInput) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.pdf_unlock(input)?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Run a bounded in-memory search in the active Wathaeq worker.
+    pub fn pdf_search(&self, query: PdfSearchQuery) {
+        let actions = self.with_supervisor(|supervisor| supervisor.pdf_search(query));
+        self.run(actions, None);
+    }
+
+    /// Request on-demand metadata for any page index `0..page_count` (including past 512).
+    pub fn pdf_page_meta(&self, index: u32) {
+        let actions = self.with_supervisor(|supervisor| supervisor.pdf_page_meta(index));
+        self.run(actions, None);
+    }
+
+    /// Resolve a live page slot to its current index and metadata (used past 512 pages).
+    pub fn pdf_page_meta_by_slot(&self, slot: PageSlotId) {
+        let actions = self.with_supervisor(|supervisor| supervisor.pdf_page_meta_by_slot(slot));
+        self.run(actions, None);
+    }
+
+    /// Resize the viewport canvas (strictly viewport-bounded, never page-sized), draw
+    /// any cached tiles directly from the 32 MiB LRU pixel cache, and queue only misses.
+    pub fn pdf_render_tiles(&self, tiles: Vec<PdfTileRequest>, canvas_w: u32, canvas_h: u32) {
+        let canvas = canvas();
+        if let Some(canvas) = canvas.as_ref() {
+            let w = canvas_w.clamp(1, 2048);
+            let h = canvas_h.clamp(1, 2048);
+            canvas.set_width(w);
+            canvas.set_height(h);
+        }
+        let mut misses = Vec::new();
+        let mut hits_drawn = 0u64;
+        let cache_stats = {
+            let mut inner = self.0.borrow_mut();
+            for tile in tiles {
+                let key = TileCacheKey::new(tile.key, tile.region);
+                if let (Some(canvas), Some(cached)) =
+                    (canvas.as_ref(), inner.pdf_tile_cache.get_mut(&key))
+                {
+                    if compositor::draw_cached(canvas, cached, tile.canvas_x, tile.canvas_y).is_ok()
+                    {
+                        hits_drawn = hits_drawn.saturating_add(1);
+                        continue;
+                    }
+                }
+                misses.push(tile);
             }
-        });
+            (
+                inner.pdf_tile_cache.live_bytes(),
+                inner.pdf_tile_cache.peak_live_bytes(),
+                inner.pdf_tile_cache.hits(),
+            )
+        };
+        if hits_drawn > 0 {
+            self.emit_pdf(PdfHostEvent::TileCacheStats {
+                live_bytes: cache_stats.0,
+                peak_bytes: cache_stats.1,
+                hits: cache_stats.2,
+                tiles_drawn: hits_drawn,
+            });
+        }
+        let actions = self.with_supervisor(|supervisor| supervisor.set_pdf_tiles(misses));
+        self.run(actions, None);
+    }
+
+    /// Request export bytes from the active worker (byte-identical or incremental PDF).
+    pub fn export(&self, format: LocalFormat) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.export(format)?
+        };
+        self.run(actions, None);
+        Ok(())
     }
 
     /// End the session. The worker, the journal and every draft are dropped.
@@ -486,6 +638,8 @@ impl EngineHost {
             inner.rich = false;
             inner.blocks = 0;
             inner.scroll = 0;
+            inner.pdf_tile_cache.clear();
+            inner.pdf_cache_rev = None;
         }
         clear_surface();
         self.publish();
@@ -672,11 +826,18 @@ impl EngineHost {
     }
 
     /// Size the backing store to the laid out canvas and request that viewport.
+    /// Wathaeq manages its own bounded viewport canvas and tile grid, so `measure()` skips it.
     fn measure(&self) {
         let Some(canvas) = canvas() else {
             return;
         };
-        if self.0.borrow().supervisor.is_none() {
+        if self
+            .0
+            .borrow()
+            .supervisor
+            .as_ref()
+            .is_none_or(|sup| sup.engine() == WebEngine::Wathaeq)
+        {
             return;
         }
         let ratio = web_sys::window()
@@ -785,10 +946,12 @@ impl EngineHost {
                 }
                 HostAction::Post {
                     generation,
-                    header,
+                    mut header,
                     attachment,
                 } => {
-                    if !self.post(generation, &header, attachment.as_deref()) {
+                    let posted = self.post(generation, &header, attachment.as_deref());
+                    header.zeroize();
+                    if !posted {
                         queue.extend(self.with_supervisor(|supervisor| {
                             supervisor.fault(generation, Fault::Transfer)
                         }));
@@ -848,6 +1011,56 @@ impl EngineHost {
                         }
                     }
                 }
+                HostAction::DrawPdfTile {
+                    frame,
+                    dx,
+                    dy,
+                    key,
+                    region,
+                } => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        match canvas() {
+                            Some(canvas) => {
+                                match compositor::draw_and_retain(&canvas, &frame, payload, dx, dy)
+                                {
+                                    Ok(cached) => {
+                                        let bytes = (frame.stride as usize)
+                                            .saturating_mul(frame.h as usize);
+                                        let (live_bytes, peak_bytes, hits) = {
+                                            let mut inner = self.0.borrow_mut();
+                                            inner.partial = frame.partial;
+                                            let _ = inner.pdf_tile_cache.admit_value(
+                                                TileCacheKey::new(key, region),
+                                                bytes,
+                                                cached,
+                                            );
+                                            (
+                                                inner.pdf_tile_cache.live_bytes(),
+                                                inner.pdf_tile_cache.peak_live_bytes(),
+                                                inner.pdf_tile_cache.hits(),
+                                            )
+                                        };
+                                        self.emit_pdf(PdfHostEvent::TileCacheStats {
+                                            live_bytes,
+                                            peak_bytes,
+                                            hits,
+                                            tiles_drawn: 1,
+                                        });
+                                    }
+                                    Err(WebErrorCode::BadFrame) => {
+                                        queue.extend(self.with_supervisor(|supervisor| {
+                                            supervisor
+                                                .fault(supervisor.generation(), Fault::Transfer)
+                                        }));
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            None => compositor::dispose(payload),
+                        }
+                    }
+                }
                 HostAction::Discard => {
                     if let Some(payload) = payload.filter(|_| !consumed) {
                         consumed = true;
@@ -859,14 +1072,16 @@ impl EngineHost {
                         self.0.borrow_mut().substituted = true;
                     }
                     project(&patch);
+                    self.emit_pdf(PdfHostEvent::Patch(patch));
                 }
                 HostAction::EditRejected(code) => {
                     // The worker no longer matches the shell text. Stop sending edits
                     // instead of building on a state the user is not looking at.
                     self.0.borrow_mut().shadow = None;
                     events.push(EngineEvent::Rejected(code));
+                    self.emit_pdf(PdfHostEvent::EditRejected(code));
                 }
-                HostAction::Exported { .. } => {
+                HostAction::Exported { format, .. } => {
                     // The exported file is copied out of the transferred buffer. It
                     // goes to the session and from there only to a local save.
                     let bytes = payload
@@ -874,19 +1089,72 @@ impl EngineHost {
                         .and_then(|payload| payload.dyn_ref::<ArrayBuffer>())
                         .map(|buffer| Uint8Array::new(buffer).to_vec());
                     consumed = true;
-                    events.push(match bytes {
-                        Some(bytes) => EngineEvent::Exported(bytes),
-                        None => EngineEvent::ExportFailed(WebErrorCode::BadFrame),
-                    });
+                    // One copy, to the viewer that asked for it.
+                    let pdf = self
+                        .0
+                        .borrow()
+                        .supervisor
+                        .as_ref()
+                        .is_some_and(|sup| sup.engine() == WebEngine::Wathaeq);
+                    match (pdf, bytes) {
+                        (true, Some(bytes)) => {
+                            self.emit_pdf(PdfHostEvent::Exported { format, bytes });
+                        }
+                        (true, None) => {
+                            self.emit_pdf(PdfHostEvent::ExportFailed(WebErrorCode::BadFrame));
+                        }
+                        (false, Some(bytes)) => events.push(EngineEvent::Exported(bytes)),
+                        (false, None) => {
+                            events.push(EngineEvent::ExportFailed(WebErrorCode::BadFrame));
+                        }
+                    }
                 }
                 HostAction::ExportFailed(code) => {
                     consumed = true;
                     events.push(EngineEvent::ExportFailed(code));
+                    self.emit_pdf(PdfHostEvent::ExportFailed(code));
+                }
+                HostAction::PdfDocument(summary) => {
+                    {
+                        let mut inner = self.0.borrow_mut();
+                        if inner.pdf_cache_rev != Some(summary.rev) {
+                            inner.pdf_tile_cache.clear();
+                            inner.pdf_cache_rev = Some(summary.rev);
+                        }
+                    }
+                    self.emit_pdf(PdfHostEvent::Document(summary));
+                }
+                HostAction::PdfInspectFailed(code) => {
+                    self.emit_pdf(PdfHostEvent::InspectFailed(code));
+                }
+                HostAction::PdfPageMeta { index, page } => {
+                    self.emit_pdf(PdfHostEvent::PageMeta { index, page });
+                }
+                HostAction::PdfPageMetaFailed(code) => {
+                    self.emit_pdf(PdfHostEvent::PageMetaFailed(code));
+                }
+                HostAction::PdfSearch(results) => {
+                    self.emit_pdf(PdfHostEvent::Search(results));
+                }
+                HostAction::PdfUnlockFailed(code) => {
+                    self.emit_pdf(PdfHostEvent::UnlockFailed(code));
+                }
+                HostAction::PdfTileDiscarded => {
+                    self.emit_pdf(PdfHostEvent::TileDiscarded);
+                }
+                HostAction::Status(status) => {
+                    if status == EngineStatus::Recovering {
+                        {
+                            let mut inner = self.0.borrow_mut();
+                            inner.pdf_tile_cache.clear();
+                            inner.pdf_cache_rev = None;
+                        }
+                        self.emit_pdf(PdfHostEvent::WorkerRestarted);
+                    }
                 }
                 HostAction::Selection(selection) => events.push(EngineEvent::Selection(selection)),
                 HostAction::Caret(caret) => events.push(EngineEvent::Caret(caret)),
                 HostAction::CaretFailed(code) => events.push(EngineEvent::CaretFailed(code)),
-                HostAction::Status(_) => {}
             }
         }
         if let Some(payload) = payload.filter(|_| !consumed) {
