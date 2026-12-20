@@ -16,6 +16,7 @@ use crate::drive::{
 };
 use maktab_crypto::share::ShareKeys;
 use maktab_crypto::{Mac32, SealedBox, SecureRandom};
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     AccessBoundary, AclEpoch, DriveErrorCode, DriveScope, EventId, ItemId, Revision, VersionId,
@@ -302,6 +303,51 @@ pub fn resolve_path(
         return Err(Denied::Hidden);
     }
     Ok(grant)
+}
+
+/// The highest role at or below `role` whose defining right the organization ceiling
+/// still allows: Owner needs MANAGE_ACL, Editor EDIT, Commenter COMMENT and Viewer READ.
+/// A ceiling without READ leaves no role.
+pub fn cap_role(role: ShareRole, ceiling: Permissions) -> ShareRole {
+    let allowed = |role: ShareRole| match role {
+        ShareRole::None => true,
+        ShareRole::Viewer => ceiling.contains(Permissions::READ),
+        ShareRole::Commenter => ceiling.contains(Permissions::READ.union(Permissions::COMMENT)),
+        ShareRole::Editor => ceiling.contains(
+            Permissions::READ
+                .union(Permissions::COMMENT)
+                .union(Permissions::EDIT),
+        ),
+        ShareRole::Owner => ceiling.contains(
+            Permissions::READ
+                .union(Permissions::COMMENT)
+                .union(Permissions::EDIT)
+                .union(Permissions::MANAGE_ACL),
+        ),
+    };
+    [
+        ShareRole::Owner,
+        ShareRole::Editor,
+        ShareRole::Commenter,
+        ShareRole::Viewer,
+    ]
+    .into_iter()
+    .find(|&candidate| candidate <= role && allowed(candidate))
+    .unwrap_or(ShareRole::None)
+}
+
+/// A resolved grant within the organization ceiling. Signing survives only while the
+/// ceiling allows SIGN; a grant left with neither role nor signing hides the item.
+fn cap_grant(grant: Grant, ceiling: Permissions) -> Result<Grant, Denied> {
+    let capped = Grant {
+        role: cap_role(grant.role, ceiling),
+        signer: grant.signer && ceiling.contains(Permissions::SIGN),
+        ..grant
+    };
+    if capped.role == ShareRole::None && !capped.signer {
+        return Err(Denied::Hidden);
+    }
+    Ok(capped)
 }
 
 /// Organization sharing policy. History and export are separate checks from the role.
@@ -1129,8 +1175,18 @@ impl AclAuthority {
         backend: &mut dyn DriveTxBackend,
         scope: DriveScope,
     ) -> Result<AclEpoch, Denied> {
+        Self::primary_policy(backend, scope).map(|(epoch, _)| epoch)
+    }
+
+    /// The workspace epoch and the organization ceiling, read together from the primary.
+    /// A ceiling change moves the epoch in the same statement (`storage::pg`), so a
+    /// decision cached under an epoch was made under that epoch's ceiling.
+    pub(crate) fn primary_policy(
+        backend: &mut dyn DriveTxBackend,
+        scope: DriveScope,
+    ) -> Result<(AclEpoch, Permissions), Denied> {
         match backend.get_workspace(scope) {
-            Ok(workspace) => Ok(workspace.acl_epoch),
+            Ok(workspace) => Ok((workspace.acl_epoch, workspace.ceiling)),
             Err(err) if err.code == DriveErrorCode::NotFound => Err(Denied::Hidden),
             Err(_) => Err(Denied::Unavailable),
         }
@@ -1176,7 +1232,7 @@ impl AclAuthority {
         include_trashed: bool,
     ) -> Result<Effective, Denied> {
         // The epoch always comes from the primary first, even when the cache could answer.
-        let epoch = Self::primary_epoch(backend, scope)?;
+        let (epoch, ceiling) = Self::primary_policy(backend, scope)?;
         let key = CacheKey {
             scope,
             principal: actor_id,
@@ -1185,6 +1241,7 @@ impl AclAuthority {
         };
         let cache = self.cache.as_ref().filter(|_| !include_trashed);
         if let Some(grant) = cache.and_then(|cache| cache.get(&key, self.now())) {
+            let grant = cap_grant(grant, ceiling)?;
             return Ok(Effective {
                 role: grant.role,
                 signer: grant.signer,
@@ -1204,6 +1261,7 @@ impl AclAuthority {
         if let Some(cache) = cache {
             cache.put(key, CacheEntry { grant, valid_until });
         }
+        let grant = cap_grant(grant, ceiling)?;
         Ok(Effective {
             role: grant.role,
             signer: grant.signer,

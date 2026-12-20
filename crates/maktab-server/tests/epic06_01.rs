@@ -6,14 +6,16 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_crypto::blob::{
-    DekContext, InMemoryKmsBroker, KmsKeyBroker, WorkspaceBlobKeys, DEK_LEN,
-};
+#[path = "support/drive_keys.rs"]
+mod drive_keys;
+
+use drive_keys::TestWorkspaceKeys;
+use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::{OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    BlobPurpose, BlobState, DekId, DriveErrorCode, DriveScope, HoldResult, ItemId, ItemKind,
-    Revision, VersionId, VersionKind, TRASH_RETENTION_SECS,
+    BlobPurpose, BlobState, DriveErrorCode, DriveScope, HoldResult, ItemId, ItemKind, Revision,
+    VersionId, VersionKind, TRASH_RETENTION_SECS,
 };
 use maktab_protocol::{ActorId, HomeRegion, OperationId, TenantId, WorkspaceId};
 use maktab_server::clock::{Clock, ManualClock};
@@ -142,7 +144,8 @@ struct TestDb {
 
 impl TestDb {
     fn create(suffix: &str) -> Option<Self> {
-        Self::create_with(suffix, false)
+        // Drive runs on the unified schema: 0601_drive.sql plus 0605_storage.sql.
+        Self::create_with(suffix, true)
     }
 
     fn create_with(suffix: &str, all_migrations: bool) -> Option<Self> {
@@ -235,6 +238,7 @@ fn scope(tenant: u128, ws: u128, region: HomeRegion) -> DriveScope {
 }
 
 fn new_blob_service(
+    db: &TestDb,
     scope: DriveScope,
     auth: Arc<TestAuthorizer>,
     holds: Arc<InMemoryRetentionHolds>,
@@ -249,31 +253,22 @@ fn new_blob_service(
         root_secret,
     )
     .unwrap();
-    let kek = SecretBytes::from_slice(&[0x42; DEK_LEN]);
-    let kms = Arc::new(InMemoryKmsBroker::new(scope.region, kek, Box::new(OsRandom)).unwrap());
-    let dek = SecretBytes::random(&OsRandom, DEK_LEN).unwrap();
-    let dek_id = DekId(Uuid::from_u128(scope.workspace_id.0.as_u128() + 9_000));
-    let wrapped = kms
-        .wrap_dek(
-            &DekContext {
-                region: scope.region,
-                tenant_id: scope.tenant_id,
-                workspace_id: scope.workspace_id,
-                dek_id,
-                key_version: 1,
-            },
-            &dek,
-        )
-        .unwrap();
+    // Real key rows and the real key broker: the first generation of a workspace is
+    // installed through the admin role when that workspace first seals a blob.
+    let workspace_keys = Arc::new(TestWorkspaceKeys::new(
+        scope.region,
+        db.connect_app(),
+        db.connect_admin_role(),
+        clock.clone(),
+    ));
     DriveBlobService::new(
         auth,
         holds,
-        kms,
+        workspace_keys,
         storage,
         clock,
         Arc::new(OsRandom),
         keys,
-        wrapped,
         64 * 1024 * 1024,
     )
     .with_chunk_size(64)
@@ -676,8 +671,8 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
         // Attempt cross-workspace insert -> RLS WITH CHECK violation.
         assert!(raw
             .execute(
-                "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-                 VALUES ($1, $2, $3, $4, 'file', 'escape.txt', $5)",
+                "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 'file', 'escape.txt', $5, 'standard')",
                 &[
                     &sc_t1_w2.tenant_id.0,
                     &sc_t1_w2.workspace_id.0,
@@ -805,8 +800,8 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
         let insert_err = raw
             .execute(
                 "INSERT INTO drive_items \
-                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, trashed_at, purge_after) \
-                 VALUES ($1, $2, $3, $4, 'file', 'pre-trashed.txt', $5, now(), now() + interval '720 hours')",
+                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, trashed_at, purge_after, encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 'file', 'pre-trashed.txt', $5, now(), now() + interval '720 hours', 'standard')",
                 &[
                     &sc_t1_w1.tenant_id.0,
                     &sc_t1_w1.workspace_id.0,
@@ -989,6 +984,7 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
         64 * 1024 * 1024,
     );
     let blob_svc = new_blob_service(
+        &db,
         sc_t1_w1,
         auth.clone(),
         holds.clone(),
@@ -1304,8 +1300,8 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
         .unwrap();
         raw.execute(
             "INSERT INTO drive_items \
-                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-             VALUES ($1, $2, $3, $4, 'file', 'missing-root-depth3.txt', $5)",
+                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+             VALUES ($1, $2, $3, $4, 'file', 'missing-root-depth3.txt', $5, 'standard')",
             &[
                 &sc_t1_w1.tenant_id.0,
                 &sc_t1_w1.workspace_id.0,
@@ -2236,6 +2232,7 @@ fn trash_719_720_holds_nested_tombstones_and_restore_purge_race() {
     );
     let quota = DriveQuotaService::new(auth.clone(), clock.clone(), keys, 64 * 1024 * 1024);
     let blobs = new_blob_service(
+        &db,
         sc,
         auth.clone(),
         holds.clone(),
@@ -2922,6 +2919,7 @@ fn blobs_concurrent_dedup_cross_workspace_macs_corruption_replay_and_gc() {
     }
 
     let svc1 = Arc::new(new_blob_service(
+        &db,
         sc1,
         auth.clone(),
         holds.clone(),
@@ -2930,6 +2928,7 @@ fn blobs_concurrent_dedup_cross_workspace_macs_corruption_replay_and_gc() {
         &secret,
     ));
     let svc2 = new_blob_service(
+        &db,
         sc2,
         auth.clone(),
         holds.clone(),
@@ -2938,6 +2937,7 @@ fn blobs_concurrent_dedup_cross_workspace_macs_corruption_replay_and_gc() {
         &secret,
     );
     let svc3 = new_blob_service(
+        &db,
         sc3,
         auth.clone(),
         holds.clone(),
