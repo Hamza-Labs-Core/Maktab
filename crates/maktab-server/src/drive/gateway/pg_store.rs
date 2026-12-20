@@ -26,8 +26,9 @@ use super::{
     RevocationLedgerSink, RlsScope, StagedPartRecord, GENESIS_AUDIT_HASH,
 };
 use crate::db::{
-    RolePosture, RolePostureError, DRIVE_APP_SERVICE_ROLE, PIN_DRIVE_SEARCH_PATH_SQL,
-    RESET_ON_RETURN_SQL, RUNTIME_ROLE_POSTURE_SQL, SET_DRIVE_APP_ROLE_SQL,
+    RolePosture, RolePostureError, DRIVE_APP_SERVICE_ROLE, DRIVE_PURGE_SERVICE_ROLE,
+    PIN_DRIVE_SEARCH_PATH_SQL, RESET_ON_RETURN_SQL, RUNTIME_ROLE_POSTURE_SQL,
+    SET_DRIVE_APP_ROLE_SQL, SET_DRIVE_PURGE_ROLE_SQL,
 };
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{
@@ -67,8 +68,15 @@ pub enum PgGatewayConnectError {
 /// Verify that `client`'s session login satisfies the platform runtime posture for
 /// `maktab_drive_app` using [`RUNTIME_ROLE_POSTURE_SQL`] and [`RolePosture::verify`].
 pub fn verify_gateway_role_posture(client: &mut Client) -> Result<(), PgGatewayConnectError> {
+    verify_service_role_posture(client, DRIVE_APP_SERVICE_ROLE)
+}
+
+fn verify_service_role_posture(
+    client: &mut Client,
+    service_role: &str,
+) -> Result<(), PgGatewayConnectError> {
     let row = client
-        .query_one(RUNTIME_ROLE_POSTURE_SQL, &[&DRIVE_APP_SERVICE_ROLE])
+        .query_one(RUNTIME_ROLE_POSTURE_SQL, &[&service_role])
         .map_err(PgGatewayConnectError::Postgres)?;
     let posture = RolePosture {
         login_privileged: row.get(0),
@@ -82,7 +90,7 @@ pub fn verify_gateway_role_posture(client: &mut Client) -> Result<(), PgGatewayC
         service_owns: row.get(8),
     };
     posture
-        .verify(DRIVE_APP_SERVICE_ROLE)
+        .verify(service_role)
         .map_err(PgGatewayConnectError::Posture)
 }
 
@@ -91,6 +99,8 @@ pub struct PgDriveStore {
     region: BlobRegion,
     regional_root: SecretBytes,
     client: Mutex<Client>,
+    /// Separate single-role `NOINHERIT` connection pool for `maktab_drive_purge` (orphan GC).
+    gc_client: Option<Mutex<Client>>,
     ledger: Arc<dyn RevocationLedgerSink>,
     canary_workspaces: Mutex<HashSet<String>>,
     known_scopes: Mutex<HashSet<(TenantId, WorkspaceId)>>,
@@ -111,11 +121,12 @@ impl PgDriveStore {
             return Err(PgGatewayConnectError::InvalidRootSecret);
         }
         let mut client = Client::connect(dsn, NoTls).map_err(PgGatewayConnectError::Postgres)?;
-        verify_gateway_role_posture(&mut client)?;
+        verify_service_role_posture(&mut client, DRIVE_APP_SERVICE_ROLE)?;
         Ok(Self {
             region,
             regional_root,
             client: Mutex::new(client),
+            gc_client: None,
             ledger,
             canary_workspaces: Mutex::new(HashSet::new()),
             known_scopes: Mutex::new(HashSet::new()),
@@ -124,10 +135,28 @@ impl PgDriveStore {
         })
     }
 
+    /// Attach a separate `NOINHERIT` single-role connection pool bound exclusively to
+    /// `maktab_drive_purge` (`WITH INHERIT FALSE, SET TRUE`) for orphan GC scope discovery,
+    /// sweeping, and confirmation.
+    pub fn with_gc_connection(mut self, gc_dsn: &str) -> Result<Self, PgGatewayConnectError> {
+        let mut gc = Client::connect(gc_dsn, NoTls).map_err(PgGatewayConnectError::Postgres)?;
+        verify_service_role_posture(&mut gc, DRIVE_PURGE_SERVICE_ROLE)?;
+        self.gc_client = Some(Mutex::new(gc));
+        Ok(self)
+    }
+
     fn client(&self) -> MutexGuard<'_, Client> {
         self.client
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn gc_client(&self) -> Result<MutexGuard<'_, Client>, BlobDenyReason> {
+        let pool = self
+            .gc_client
+            .as_ref()
+            .ok_or(BlobDenyReason::AuthorityUnavailable)?;
+        Ok(pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
     /// Execute [`RESET_ON_RETURN_SQL`] (`DISCARD ALL`) outside any transaction when returning
@@ -1516,8 +1545,8 @@ impl DriveStore for PgDriveStore {
         if scope.region != self.region.home_region() {
             return Err(BlobDenyReason::ResidencyViolation);
         }
-        let mut client = self.client();
-        let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let mut client = self.gc_client()?;
+        let mut tx = begin_gc_tx(&mut client, Some(scope))?;
         let cutoff_f64 = older_than.secs() as f64;
         let limit_i32 = limit.clamp(1, 1000) as i32;
         let rows = tx
@@ -1545,8 +1574,8 @@ impl DriveStore for PgDriveStore {
         _now: UnixTime,
         limit: usize,
     ) -> Result<Vec<RlsScope>, BlobDenyReason> {
-        let mut client = self.client();
-        let mut tx = begin_drive_tx(&mut client, None)?;
+        let mut client = self.gc_client()?;
+        let mut tx = begin_gc_tx(&mut client, None)?;
         let cutoff_f64 = older_than.secs() as f64;
         let limit_i32 = limit.clamp(1, 100) as i32;
         let rows = tx
@@ -1578,8 +1607,8 @@ impl DriveStore for PgDriveStore {
         if scope.region != self.region.home_region() {
             return Err(BlobDenyReason::ResidencyViolation);
         }
-        let mut client = self.client();
-        let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let mut client = self.gc_client()?;
+        let mut tx = begin_gc_tx(&mut client, Some(scope))?;
         let expected_f64 = expected_pending_delete_at.secs() as f64;
         let deleted: bool = tx
             .query_one(
@@ -1652,6 +1681,23 @@ fn begin_drive_tx<'a>(
         .transaction()
         .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
     tx.batch_execute(SET_DRIVE_APP_ROLE_SQL)
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[])
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    if let Some(s) = scope {
+        set_rls_scope(&mut tx, s)?;
+    }
+    Ok(tx)
+}
+
+fn begin_gc_tx<'a>(
+    client: &'a mut Client,
+    scope: Option<&RlsScope>,
+) -> Result<Transaction<'a>, BlobDenyReason> {
+    let mut tx = client
+        .transaction()
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    tx.batch_execute(SET_DRIVE_PURGE_ROLE_SQL)
         .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
     tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[])
         .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;

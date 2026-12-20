@@ -14,8 +14,8 @@ use crate::{CryptoError, SecureRandom};
 use core::fmt;
 use maktab_protocol::drive::StorageMac;
 use maktab_protocol::drive_gateway::{
-    gc_ticket_mac_preimage, parts_manifest_preimage, BlobGrantClaims, BlobProofClaims, BlobRegion,
-    StagedPartRef, BLOB_GRANT_TYP, BLOB_PROOF_TYP,
+    parts_manifest_preimage, BlobGrantClaims, BlobProofClaims, BlobRegion, GcTicketClaims,
+    StagedPartRef, BLOB_GC_TICKET_TYP, BLOB_GRANT_TYP, BLOB_PROOF_TYP,
 };
 use maktab_protocol::WorkspaceId;
 use p256::ecdsa::signature::Signer;
@@ -105,6 +105,18 @@ impl Es256KeyPair {
                 "x": base64url_encode(&bytes[1..33]),
                 "y": base64url_encode(&bytes[33..65]),
             },
+        });
+        let payload = serde_json::to_vec(claims).map_err(|_| JoseError::Malformed)?;
+        self.sign_raw(&header, &payload)
+    }
+
+    /// Sign a short-lived server-only ES256 orphan GC deletion ticket (`maktab-gc-ticket+jwt`).
+    /// Verified by the Worker using only the server's public JWK (`GRANT_VERIFY_KEYS_JSON`).
+    pub fn sign_gc_ticket(&self, claims: &GcTicketClaims) -> Result<String, JoseError> {
+        let header = json!({
+            "alg": ES256,
+            "typ": BLOB_GC_TICKET_TYP,
+            "kid": self.kid,
         });
         let payload = serde_json::to_vec(claims).map_err(|_| JoseError::Malformed)?;
         self.sign_raw(&header, &payload)
@@ -380,63 +392,61 @@ pub fn verify_blob_proof(token: &str, expected_jkt: &str) -> Result<BlobProofCla
     serde_json::from_slice(&payload_bytes).map_err(|_| JoseError::Malformed)
 }
 
-/// Compute lowercase hex HMAC-SHA256 for a server-minted orphan GC deletion ticket.
-/// Identical to TypeScript `computeGcTicketMac`.
-pub fn sign_gc_ticket_mac(
-    secret: &[u8],
-    region: BlobRegion,
-    tenant_id: maktab_protocol::TenantId,
-    workspace_id: WorkspaceId,
-    storage_key: &str,
-    pending_delete_at: maktab_protocol::auth::UnixTime,
-    expires_at: maktab_protocol::auth::UnixTime,
-) -> String {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    let mut mac = <Hmac<Sha256>>::new_from_slice(secret).expect("HMAC accepts any key length");
-    let preimage = gc_ticket_mac_preimage(
-        region,
-        tenant_id,
-        workspace_id,
-        storage_key,
-        pending_delete_at,
-        expires_at,
-    );
-    mac.update(preimage.as_bytes());
-    let tag = mac.finalize().into_bytes();
-    let mut out = String::with_capacity(64);
-    for byte in tag {
-        use core::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
+/// Verify a server-signed ES256 orphan GC deletion ticket (`maktab-gc-ticket+jwt`) against
+/// the regional server's public verification keys (`GrantKeyRing` / `GRANT_VERIFY_KEYS_JSON`).
+/// Enforces `alg=ES256`, exact `typ`, no embedded/remote key headers, exact `kid` lookup, and
+/// cryptographic signature verification BEFORE trusting any claims.
+pub fn verify_gc_ticket(
+    token: &str,
+    verify_keys: &[Es256PublicKey],
+) -> Result<(String, GcTicketClaims), JoseError> {
+    let SplitCompact {
+        signing_input,
+        header_bytes,
+        payload_bytes,
+        signature_bytes,
+    } = split_compact(token)?;
+    if header_bytes.first() != Some(&b'{') || payload_bytes.first() != Some(&b'{') {
+        return Err(JoseError::Malformed);
     }
-    out
-}
+    let raw: GrantHeaderRaw =
+        serde_json::from_slice(&header_bytes).map_err(|_| JoseError::Malformed)?;
+    if raw.alg.as_deref() != Some(ES256) {
+        return Err(JoseError::UnsupportedAlgorithm);
+    }
+    if raw.typ.as_deref() != Some(BLOB_GC_TICKET_TYP) {
+        return Err(JoseError::UnsupportedType);
+    }
+    if raw.jwk.is_some()
+        || raw.jku.is_some()
+        || raw.x5u.is_some()
+        || raw.x5c.is_some()
+        || raw.x5t.is_some()
+        || raw.x5t_s256.is_some()
+        || raw.enc.is_some()
+        || raw.zip.is_some()
+    {
+        return Err(JoseError::ForbiddenHeader);
+    }
+    if raw.crit.is_some() || raw.b64.is_some() {
+        return Err(JoseError::UnsupportedCritical);
+    }
+    let kid = raw
+        .kid
+        .filter(|value| !value.is_empty() && value.len() <= MAX_KID_BYTES)
+        .ok_or(JoseError::MissingKid)?;
 
-/// Constant-time verification of a server-minted orphan GC deletion ticket MAC.
-#[allow(clippy::too_many_arguments)]
-pub fn verify_gc_ticket_mac(
-    secret: &[u8],
-    region: BlobRegion,
-    tenant_id: maktab_protocol::TenantId,
-    workspace_id: WorkspaceId,
-    storage_key: &str,
-    pending_delete_at: maktab_protocol::auth::UnixTime,
-    expires_at: maktab_protocol::auth::UnixTime,
-    provided_mac: &str,
-) -> bool {
-    if provided_mac.len() != 64 {
-        return false;
+    let matching: Vec<&Es256PublicKey> = verify_keys
+        .iter()
+        .filter(|key| constant_time_eq(key.kid().as_bytes(), kid.as_bytes()))
+        .collect();
+    if matching.len() != 1 {
+        return Err(JoseError::InvalidKey);
     }
-    let expected = sign_gc_ticket_mac(
-        secret,
-        region,
-        tenant_id,
-        workspace_id,
-        storage_key,
-        pending_delete_at,
-        expires_at,
-    );
-    constant_time_eq(expected.as_bytes(), provided_mac.as_bytes())
+    matching[0].verify_signing_input(signing_input.as_bytes(), &signature_bytes)?;
+    let claims: GcTicketClaims =
+        serde_json::from_slice(&payload_bytes).map_err(|_| JoseError::Malformed)?;
+    Ok((kid, claims))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -500,6 +510,32 @@ mod tests {
         assert_eq!(
             verify_blob_proof(&proof_token, &other.jwk_thumbprint()).unwrap_err(),
             JoseError::InvalidKey
+        );
+
+        let ws = WorkspaceId(uuid::Uuid::from_u128(2));
+        let gc_claims = GcTicketClaims {
+            iss: String::from(BlobRegion::Eu.auth_origin()),
+            aud: String::from(BlobRegion::Eu.gateway_audience()),
+            region: BlobRegion::Eu,
+            tenant_id: TenantId(uuid::Uuid::from_u128(1)),
+            workspace_id: ws,
+            storage_key: format!("workspaces/{}/blobs/{}", ws.0, "a".repeat(64)),
+            pending_delete_at: UnixTime(1_900_000_000),
+            iat: UnixTime(1_900_000_000),
+            exp: UnixTime(1_900_000_300),
+        };
+        let gc_token = issuer.sign_gc_ticket(&gc_claims).unwrap();
+        let (gc_kid, verified_gc) = verify_gc_ticket(&gc_token, &[issuer.public_key()]).unwrap();
+        assert_eq!(gc_kid, "eu-grant-k1");
+        assert_eq!(verified_gc, gc_claims);
+        assert_eq!(
+            verify_gc_ticket(&gc_token, &[other.public_key()]).unwrap_err(),
+            JoseError::BadSignature
+        );
+        // Grant token MUST NOT verify as a GC ticket (`typ` separation).
+        assert_eq!(
+            verify_gc_ticket(&grant_token, &[issuer.public_key()]).unwrap_err(),
+            JoseError::UnsupportedType
         );
     }
 

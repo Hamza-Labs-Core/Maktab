@@ -21,7 +21,7 @@
 
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{
-    compute_parts_manifest_sha256, grant_token_hash, sha256_hex, Es256KeyPair,
+    compute_parts_manifest_sha256, grant_token_hash, sha256_hex, verify_gc_ticket, Es256KeyPair,
 };
 use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
@@ -31,6 +31,7 @@ use maktab_protocol::drive_gateway::{
     BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, ConfirmDeleteBlobRequest,
     GcSweepRequest, RolloutMode, StagedPartRef, CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH,
     INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH, INTERNAL_GC_SWEEP_PATH,
+    ORPHAN_SWEEP_MIN_GRACE_SECS,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, RequestId, TenantId, WorkspaceId,
@@ -38,6 +39,7 @@ use maktab_protocol::{
 use maktab_server::clock::{Clock, ManualClock};
 use maktab_server::db::{
     RolePostureError, PIN_DRIVE_SEARCH_PATH_SQL, SET_DRIVE_ADMIN_ROLE_SQL, SET_DRIVE_APP_ROLE_SQL,
+    SET_DRIVE_PURGE_ROLE_SQL,
 };
 use maktab_server::drive::gateway::authorize_blob::BlobAuthorizer;
 use maktab_server::drive::gateway::grants::{
@@ -63,6 +65,7 @@ fn now_unix_secs() -> u64 {
 }
 
 const GATEWAY_LOGIN: &str = "maktab_test_gateway_login";
+const GATEWAY_PURGE_LOGIN: &str = "maktab_test_gateway_purge_login";
 const GATEWAY_ADMIN_LOGIN: &str = "maktab_test_gateway_admin_login";
 
 fn base_database_url() -> Option<String> {
@@ -163,6 +166,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     let db_url = with_db_name(&base_url, db_name);
     let pass = test_login_pass();
     let runtime_dsn = role_url(&base_url, GATEWAY_LOGIN, pass, db_name);
+    let purge_runtime_dsn = role_url(&base_url, GATEWAY_PURGE_LOGIN, pass, db_name);
     let admin_runtime_dsn = role_url(&base_url, GATEWAY_ADMIN_LOGIN, pass, db_name);
 
     {
@@ -188,7 +192,8 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         // Apply ALL regional migrations via the single ordered `apply_all_migrations` runner.
         apply_all_migrations(&mut migrator).expect("apply_all_migrations");
 
-        // Provision NOINHERIT single-role runtime login (`WITH INHERIT FALSE, SET TRUE`).
+        // Provision NOINHERIT single-role runtime logins (`WITH INHERIT FALSE, SET TRUE`)
+        // for `maktab_drive_app`, `maktab_drive_purge`, and `maktab_drive_admin`.
         migrator
             .batch_execute(&format!(
                 "DO $$ BEGIN \
@@ -200,6 +205,15 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                        NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
                  GRANT maktab_drive_app TO {GATEWAY_LOGIN} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {db_name} TO {GATEWAY_LOGIN}; \
+                 DO $$ BEGIN \
+                    BEGIN CREATE ROLE {GATEWAY_PURGE_LOGIN} LOGIN NOINHERIT PASSWORD '{pass}' \
+                          NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
+                    EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
+                 END $$; \
+                 ALTER ROLE {GATEWAY_PURGE_LOGIN} NOINHERIT PASSWORD '{pass}' \
+                       NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
+                 GRANT maktab_drive_purge TO {GATEWAY_PURGE_LOGIN} WITH INHERIT FALSE, SET TRUE; \
+                 GRANT CONNECT ON DATABASE {db_name} TO {GATEWAY_PURGE_LOGIN}; \
                  DO $$ BEGIN \
                     BEGIN CREATE ROLE {GATEWAY_ADMIN_LOGIN} LOGIN NOINHERIT PASSWORD '{pass}' \
                           NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
@@ -218,7 +232,8 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     let regional_root = SecretBytes::random(&OsRandom, 32).unwrap();
     let ledger = Arc::new(ObjectLockedLedgerSink::new(BlobRegion::Eu));
 
-    // 0. Posture guard: superuser login MUST be refused by `RolePosture::verify(DRIVE_APP_SERVICE_ROLE)`.
+    // 0. Posture guard: superuser login MUST be refused by `RolePosture::verify(DRIVE_APP_SERVICE_ROLE)`
+    //    AND `with_gc_connection` MUST refuse superuser / non-purge logins (`DRIVE_PURGE_SERVICE_ROLE`).
     assert!(matches!(
         PgDriveStore::connect(
             BlobRegion::Eu,
@@ -228,8 +243,30 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         ),
         Err(PgGatewayConnectError::Posture(RolePostureError::Privileged))
     ));
+    assert!(matches!(
+        PgDriveStore::connect(
+            BlobRegion::Eu,
+            &runtime_dsn,
+            regional_root.clone(),
+            ledger.clone(),
+        )
+        .unwrap()
+        .with_gc_connection(&db_url),
+        Err(PgGatewayConnectError::Posture(RolePostureError::Privileged))
+    ));
+    assert!(matches!(
+        PgDriveStore::connect(
+            BlobRegion::Eu,
+            &runtime_dsn,
+            regional_root.clone(),
+            ledger.clone(),
+        )
+        .unwrap()
+        .with_gc_connection(&runtime_dsn),
+        Err(PgGatewayConnectError::Posture(_))
+    ));
 
-    // Connect as the verified NOINHERIT single-role runtime login!
+    // Connect as the verified NOINHERIT single-role app + purge runtime logins!
     let pg_store = Arc::new(
         PgDriveStore::connect(
             BlobRegion::Eu,
@@ -237,6 +274,8 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             regional_root.clone(),
             ledger.clone(),
         )
+        .unwrap()
+        .with_gc_connection(&purge_runtime_dsn)
         .unwrap(),
     );
     // Before the region row exists, `grant_epoch()` MUST fail closed (`AuthorityUnavailable`),
@@ -270,7 +309,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     let authorizer = BlobAuthorizer::new(
         HomeRegion::Eu,
         SecretBytes::from_slice(channel_secret.as_bytes()),
-        keys,
+        keys.clone(),
         pg_store.clone(),
         clock.clone(),
     )
@@ -680,9 +719,9 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     assert_eq!(expired.len(), 2);
 
     // Stage 1: regional cron `POST /internal/blob/gc/sweep` discovers candidate scopes via
-    // `drive_list_gc_candidate_scopes`, runs `drive_sweep_orphaned_published_objects` (SECURITY
-    // DEFINER owned by `maktab_drive_gc` under FORCE RLS), marks ONLY `orphan_pub_key` with
-    // `pending_delete_at`, and mints an HMAC-signed deletion ticket.
+    // `drive_list_gc_candidate_scopes` (run under `maktab_drive_purge` -> SECURITY DEFINER
+    // owned by `maktab_drive_gc`), marks ONLY `orphan_pub_key` with `pending_delete_at`, and
+    // mints an asymmetric ES256-signed deletion ticket using `GrantKeyRing`.
     let sweep_resp = authorizer
         .handle_gc_sweep(
             &head(INTERNAL_GC_SWEEP_PATH),
@@ -697,13 +736,34 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         .unwrap();
     assert_eq!(sweep_resp.tickets.len(), 1);
     let orphan_ticket = sweep_resp.tickets[0].clone();
-    assert_eq!(orphan_ticket.storage_key, orphan_pub_key);
-    assert_eq!(orphan_ticket.tenant_id, tenant_a);
-    assert_eq!(orphan_ticket.workspace_id, ws_a);
+    let (_kid, orphan_claims) = verify_gc_ticket(
+        &orphan_ticket.ticket_token,
+        &keys.read().unwrap().public_keys(),
+    )
+    .expect("PG sweep ticket must verify under GrantKeyRing ES256 key");
+    assert_eq!(orphan_claims.storage_key, orphan_pub_key);
+    assert_eq!(orphan_claims.tenant_id, tenant_a);
+    assert_eq!(orphan_claims.workspace_id, ws_a);
     assert!(authorizer
         .sweep_orphaned_published_objects(&scope_a, 0, 100)
         .unwrap()
         .is_empty());
+
+    // Verify `maktab_drive_app` holds ZERO EXECUTE privilege on any GC function (no cross-tenant oracle).
+    for gc_call in [
+        "SELECT * FROM drive_list_gc_candidate_scopes(now() - interval '905 seconds', 10)",
+        "SELECT * FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 10)",
+        "SELECT drive_confirm_published_object_deleted('k', now())",
+    ] {
+        let mut chk = Client::connect(&runtime_dsn, NoTls).unwrap();
+        let mut tx = chk.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        assert!(
+            tx.query(gc_call, &[]).is_err(),
+            "maktab_drive_app must not execute `{gc_call}`"
+        );
+    }
 
     // Verify role-bound `maktab_drive_gc` protections on `drive_published_objects`:
     // 1. Row still exists with `pending_delete_at IS NOT NULL`.
@@ -821,7 +881,8 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     }
     // Under `maktab_drive_admin`:
     // - Calling without `p_r2_head_verified = true` MUST fail (operator must HEAD R2 first).
-    // - Calling with `p_r2_head_verified = true` on an UNREFERENCED marked orphan MUST return false.
+    // - Calling with `p_r2_head_verified = true` while a GC ticket could still be live
+    //   (`pending_delete_at > now() - interval '307 seconds'`) MUST ALSO fail!
     {
         let mut adm = Client::connect(&admin_runtime_dsn, NoTls).unwrap();
         let mut tx = adm.transaction().unwrap();
@@ -848,41 +909,33 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             &[&t_s, &w_s],
         )
         .unwrap();
-        let cleared: bool = tx
+        assert!(tx
             .query_one(
                 "SELECT drive_admin_clear_pending_delete($1, true)",
                 &[&orphan_pub_key],
             )
-            .unwrap()
-            .get(0);
-        assert!(!cleared);
-        tx.commit().unwrap();
+            .is_err());
     }
 
     // Stage 2: confirm requires exact `pending_delete_at` equality; wrong timestamp or unmarked
-    // live key returns false (HTTP 409 Conflict via `handle_confirm_delete`), valid ticket
+    // live key returns false (HTTP 409 Conflict via `handle_confirm_delete`), valid ES256 ticket
     // deletes the row (HTTP 200), and replay confirm returns HTTP 409 Conflict!
     assert!(!authorizer
         .confirm_published_object_deleted(
             &scope_a,
             &orphan_pub_key,
-            orphan_ticket.pending_delete_at.plus(1)
+            orphan_claims.pending_delete_at.plus(1)
         )
         .unwrap());
     assert!(!authorizer
-        .confirm_published_object_deleted(&scope_a, &published_key, orphan_ticket.pending_delete_at)
+        .confirm_published_object_deleted(&scope_a, &published_key, orphan_claims.pending_delete_at)
         .unwrap());
     let ok_confirm = authorizer.handle_confirm_delete(
         &head(INTERNAL_GC_CONFIRM_PATH),
         &ConfirmDeleteBlobRequest {
             decision_id: Uuid::from_u128(1911).to_string(),
             region: BlobRegion::Eu,
-            tenant_id: orphan_ticket.tenant_id,
-            workspace_id: orphan_ticket.workspace_id,
-            storage_key: orphan_ticket.storage_key.clone(),
-            pending_delete_at: orphan_ticket.pending_delete_at,
-            ticket_expires_at: orphan_ticket.expires_at,
-            ticket_mac: orphan_ticket.mac.clone(),
+            ticket_token: orphan_ticket.ticket_token.clone(),
         },
     );
     assert!(ok_confirm.confirmed);
@@ -892,20 +945,147 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         &ConfirmDeleteBlobRequest {
             decision_id: Uuid::from_u128(1912).to_string(),
             region: BlobRegion::Eu,
-            tenant_id: orphan_ticket.tenant_id,
-            workspace_id: orphan_ticket.workspace_id,
-            storage_key: orphan_ticket.storage_key,
-            pending_delete_at: orphan_ticket.pending_delete_at,
-            ticket_expires_at: orphan_ticket.expires_at,
-            ticket_mac: orphan_ticket.mac,
+            ticket_token: orphan_ticket.ticket_token,
         },
     );
     assert!(!conflict_confirm.confirmed);
     assert_eq!(conflict_confirm.http_status(), 409);
 
+    // 2a-bis. Verify `drive_list_gc_candidate_scopes` excludes workspaces with ONLY live
+    // referenced objects and orders true orphan workspaces strictly by `min(o.created_at) ASC`.
+    {
+        let ws_older_orphan = WorkspaceId(Uuid::from_u128(0xc200_0001));
+        let ws_newer_orphan = WorkspaceId(Uuid::from_u128(0xc200_0002));
+        let doc_older = DocumentId(Uuid::from_u128(0xc300_0001));
+        let doc_newer = DocumentId(Uuid::from_u128(0xc300_0002));
+        let mut migrator = Client::connect(&db_url, NoTls).unwrap();
+        seed_drive_item(&mut migrator, tenant_b, ws_older_orphan, doc_older, owner_a);
+        seed_drive_item(&mut migrator, tenant_b, ws_newer_orphan, doc_newer, owner_a);
+
+        let keys_older = WorkspaceBlobKeys::derive_from_regional_root(
+            HomeRegion::Eu,
+            tenant_b,
+            ws_older_orphan,
+            &regional_root,
+        )
+        .unwrap();
+        let keys_newer = WorkspaceBlobKeys::derive_from_regional_root(
+            HomeRegion::Eu,
+            tenant_b,
+            ws_newer_orphan,
+            &regional_root,
+        )
+        .unwrap();
+        let older_mac = keys_older.compute_storage_mac(b"pg-cand-older");
+        let older_key = keys_older.storage_object_key(&older_mac);
+        let newer_mac = keys_newer.compute_storage_mac(b"pg-cand-newer");
+        let newer_key = keys_newer.storage_object_key(&newer_mac);
+
+        // Insert `ws_newer_orphan` first with a NEWER `created_at` (-2h), then `ws_older_orphan`
+        // with an OLDER `created_at` (-3h). `scope_a` still has live `published_key` only.
+        for (ws_id, mac_bytes, key, age_sql) in [
+            (
+                ws_newer_orphan,
+                newer_mac.as_bytes().as_slice(),
+                &newer_key,
+                "now() - interval '2 hours'",
+            ),
+            (
+                ws_older_orphan,
+                older_mac.as_bytes().as_slice(),
+                &older_key,
+                "now() - interval '3 hours'",
+            ),
+        ] {
+            let mut app_conn = Client::connect(&runtime_dsn, NoTls).unwrap();
+            let mut tx = app_conn.transaction().unwrap();
+            tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+            tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+            let t_s = tenant_b.0.to_string();
+            let w_s = ws_id.0.to_string();
+            tx.query_one(
+                "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                        pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                        pg_catalog.set_config('maktab.region', 'eu', true)",
+                &[&t_s, &w_s],
+            )
+            .unwrap();
+            tx.execute(
+                &format!(
+                    "INSERT INTO drive_published_objects \
+                     (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
+                     VALUES ($1, $2, $3, $4, {age_sql})"
+                ),
+                &[&tenant_b.0, &ws_id.0, &mac_bytes, key],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        let cutoff = UnixTime(now_unix_secs().saturating_sub(ORPHAN_SWEEP_MIN_GRACE_SECS));
+        let candidate_scopes = pg_store
+            .list_gc_candidate_scopes(cutoff, clock.now(), 100)
+            .unwrap();
+        assert_eq!(
+            candidate_scopes,
+            vec![
+                RlsScope {
+                    tenant_id: tenant_b,
+                    workspace_id: ws_older_orphan,
+                    region: HomeRegion::Eu,
+                },
+                RlsScope {
+                    tenant_id: tenant_b,
+                    workspace_id: ws_newer_orphan,
+                    region: HomeRegion::Eu,
+                },
+            ],
+            "candidate scopes must exclude live-only `scope_a` and order by min(created_at) ASC"
+        );
+
+        // Clean up both synthetic orphan rows via full sweep + confirm.
+        let clean_sweep = authorizer
+            .handle_gc_sweep(
+                &head(INTERNAL_GC_SWEEP_PATH),
+                &GcSweepRequest {
+                    decision_id: Uuid::from_u128(1913).to_string(),
+                    region: BlobRegion::Eu,
+                    tenant_id: None,
+                    workspace_id: None,
+                    limit: 64,
+                },
+            )
+            .unwrap();
+        assert_eq!(clean_sweep.tickets.len(), 2);
+        for t in clean_sweep.tickets {
+            let res = authorizer.handle_confirm_delete(
+                &head(INTERNAL_GC_CONFIRM_PATH),
+                &ConfirmDeleteBlobRequest {
+                    decision_id: Uuid::new_v4().to_string(),
+                    region: BlobRegion::Eu,
+                    ticket_token: t.ticket_token,
+                },
+            );
+            assert!(res.confirmed);
+        }
+    }
+
     // 2b. Two-session PostgreSQL concurrency tests for sweep vs concurrent finalize of same content.
     let bind_scope = |tx: &mut postgres::Transaction<'_>| {
         tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        let t_s = tenant_a.0.to_string();
+        let w_s = ws_a.0.to_string();
+        tx.query_one(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                    pg_catalog.set_config('maktab.region', 'eu', true)",
+            &[&t_s, &w_s],
+        )
+        .unwrap();
+    };
+    let bind_purge_scope = |tx: &mut postgres::Transaction<'_>| {
+        tx.batch_execute(SET_DRIVE_PURGE_ROLE_SQL).unwrap();
         tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
         let t_s = tenant_a.0.to_string();
         let w_s = ws_a.0.to_string();
@@ -1005,9 +1185,9 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             .get(0);
         assert!(!pending_del);
         {
-            let mut s_skip = Client::connect(&runtime_dsn, NoTls).unwrap();
+            let mut s_skip = Client::connect(&purge_runtime_dsn, NoTls).unwrap();
             let mut tx_skip = s_skip.transaction().unwrap();
-            bind_scope(&mut tx_skip);
+            bind_purge_scope(&mut tx_skip);
             let skipped: Vec<String> = tx_skip
                 .query(
                     "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
@@ -1051,7 +1231,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         .unwrap();
 
         let (pid_tx, pid_rx) = mpsc::channel::<i32>();
-        let dsn_a = runtime_dsn.clone();
+        let dsn_a = purge_runtime_dsn.clone();
         let barrier_hex = race_mac_a_hex.clone();
         let t_a = tenant_a.0;
         let w_a = ws_a.0;
@@ -1059,7 +1239,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             let mut s2 = Client::connect(&dsn_a, NoTls).unwrap();
             let pid: i32 = s2.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
             let mut tx2 = s2.transaction().unwrap();
-            tx2.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+            tx2.batch_execute(SET_DRIVE_PURGE_ROLE_SQL).unwrap();
             tx2.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
             let t_s = t_a.to_string();
             let w_s = w_a.to_string();
@@ -1125,7 +1305,8 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     let race_mac_b_bytes = race_mac_b.as_bytes().to_vec();
     {
         let mut s1 = Client::connect(&runtime_dsn, NoTls).unwrap();
-        let race_b_stamp = {
+        let mut s1_purge = Client::connect(&purge_runtime_dsn, NoTls).unwrap();
+        {
             let mut tx = s1.transaction().unwrap();
             bind_scope(&mut tx);
             tx.execute(
@@ -1140,6 +1321,11 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                 ],
             )
             .unwrap();
+            tx.commit().unwrap();
+        }
+        let race_b_stamp = {
+            let mut tx = s1_purge.transaction().unwrap();
+            bind_purge_scope(&mut tx);
             let marked: Vec<(String, i64)> = tx
                 .query(
                     "SELECT storage_key, pending_delete_at_secs FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
@@ -1221,8 +1407,8 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         });
 
         let pid_b = inserted_rx.recv().unwrap();
-        let mut tx1 = s1.transaction().unwrap();
-        bind_scope(&mut tx1);
+        let mut tx1 = s1_purge.transaction().unwrap();
+        bind_purge_scope(&mut tx1);
         let stamp_f64 = race_b_stamp as f64;
         let deleted: bool = tx1
             .query_one(
@@ -1267,6 +1453,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     let race_blob_c_bytes = race_blob_c.as_bytes().to_vec();
     {
         let mut s1 = Client::connect(&runtime_dsn, NoTls).unwrap();
+        let mut s1_purge = Client::connect(&purge_runtime_dsn, NoTls).unwrap();
         {
             let mut tx = s1.transaction().unwrap();
             bind_scope(&mut tx);
@@ -1284,8 +1471,8 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             .unwrap();
             tx.commit().unwrap();
         }
-        let mut tx1 = s1.transaction().unwrap();
-        bind_scope(&mut tx1);
+        let mut tx1 = s1_purge.transaction().unwrap();
+        bind_purge_scope(&mut tx1);
         let marked: Vec<String> = tx1
             .query(
                 "SELECT storage_key FROM drive_sweep_orphaned_published_objects(now() - interval '905 seconds', 100)",
@@ -1352,6 +1539,81 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             Err(BlobDenyReason::StorageUnavailable)
         );
 
+        // Verify ALL `drive_admin_clear_pending_delete` guards on `race_key_c`:
+        // 1. Immediately after marking (`pending_delete_at = now()`), clearing MUST fail while a
+        //    GC ticket could still be live (`pending_delete_at > now() - interval '307 seconds'`).
+        // 2. Once `pending_delete_at` ages past 307 s (test-only superuser time-travel), an
+        //    UNREFERENCED row still returns `false`.
+        // 3. Once a live reference (`drive_pending_finalizes`) is attached AND > 307 s has elapsed,
+        //    `maktab_drive_admin` clears `pending_delete_at` back to NULL (`true`).
+        {
+            let mut adm = Client::connect(&admin_runtime_dsn, NoTls).unwrap();
+            let mut tx_adm = adm.transaction().unwrap();
+            tx_adm.batch_execute(SET_DRIVE_ADMIN_ROLE_SQL).unwrap();
+            tx_adm.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+            let t_s = tenant_a.0.to_string();
+            let w_s = ws_a.0.to_string();
+            tx_adm
+                .query_one(
+                    "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                            pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                            pg_catalog.set_config('maktab.region', 'eu', true)",
+                    &[&t_s, &w_s],
+                )
+                .unwrap();
+            assert!(
+                tx_adm
+                    .query_one(
+                        "SELECT drive_admin_clear_pending_delete($1, true)",
+                        &[&race_key_c],
+                    )
+                    .is_err(),
+                "must refuse clearing while a GC ticket could still be live (< 307 s)"
+            );
+        }
+        {
+            // Test-only superuser time-travel: age `pending_delete_at` past 307 s.
+            let mut super_conn = Client::connect(&db_url, NoTls).unwrap();
+            let mut tx_age = super_conn.transaction().unwrap();
+            tx_age
+                .batch_execute("SET LOCAL session_replication_role = 'replica'")
+                .unwrap();
+            tx_age
+                .execute(
+                    "UPDATE public.drive_published_objects \
+                        SET pending_delete_at = pg_catalog.now() - interval '400 seconds' \
+                      WHERE storage_key = $1",
+                    &[&race_key_c],
+                )
+                .unwrap();
+            tx_age.commit().unwrap();
+        }
+        {
+            // Still unreferenced after 400 s -> returns `false` (does NOT clear).
+            let mut adm = Client::connect(&admin_runtime_dsn, NoTls).unwrap();
+            let mut tx_adm = adm.transaction().unwrap();
+            tx_adm.batch_execute(SET_DRIVE_ADMIN_ROLE_SQL).unwrap();
+            tx_adm.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+            let t_s = tenant_a.0.to_string();
+            let w_s = ws_a.0.to_string();
+            tx_adm
+                .query_one(
+                    "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                            pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                            pg_catalog.set_config('maktab.region', 'eu', true)",
+                    &[&t_s, &w_s],
+                )
+                .unwrap();
+            let cleared_unref: bool = tx_adm
+                .query_one(
+                    "SELECT drive_admin_clear_pending_delete($1, true)",
+                    &[&race_key_c],
+                )
+                .unwrap()
+                .get(0);
+            assert!(!cleared_unref);
+            tx_adm.commit().unwrap();
+        }
         // Now attach an active reference (`drive_pending_finalizes`) to `race_mac_c` and prove
         // `maktab_drive_admin` can recover it via `drive_admin_clear_pending_delete`.
         {

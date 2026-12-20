@@ -6,7 +6,7 @@
 
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{
-    compute_parts_manifest_sha256, grant_token_hash, sha256_hex, Es256KeyPair,
+    compute_parts_manifest_sha256, grant_token_hash, sha256_hex, verify_gc_ticket, Es256KeyPair,
 };
 use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
@@ -14,9 +14,10 @@ use maktab_protocol::drive::BlobPurpose;
 use maktab_protocol::drive_gateway::{
     pending_finalize_ttl_secs, AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims,
     BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, ConfirmDeleteBlobRequest,
-    GcSweepRequest, RolloutMode, StagedPartRef, CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH,
-    INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH, INTERNAL_GC_SWEEP_PATH, MAX_BLOB_CHUNK_BYTES,
-    MAX_STAGED_PARTS,
+    GcSweepRequest, GcTicketClaims, RolloutMode, StagedPartRef, CHANNEL_AUTH_HEADER,
+    GC_TICKET_TTL_SECS, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH,
+    INTERNAL_GC_SWEEP_PATH, MAX_BLOB_CHUNK_BYTES, MAX_GRANT_CLOCK_SKEW_SECS, MAX_STAGED_PARTS,
+    ORPHAN_SWEEP_MIN_GRACE_SECS,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, MaktabErrorCode, RequestId, TenantId,
@@ -279,6 +280,12 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_published_objects"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("pending_delete_at"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("maktab_drive_gc"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL
+        .contains("GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid) TO maktab_drive_gc"));
+    assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_published_objects_preauth_sel"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("ORDER BY min(o.created_at) ASC"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("TO maktab_drive_purge"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("interval '307 seconds'"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("BEFORE INSERT OR UPDATE"));
     assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("maktab.gc_stamp"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_list_gc_candidate_scopes"));
@@ -933,11 +940,9 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
     h.clock.advance(16 * 60);
     let expired = h.store.expire_abandoned_parts(h.clock.now());
     assert_eq!(expired.len(), 2); // `up-abandoned` + uncommitted `up-orphan-pub`
-                                  // Stage 1: after >= 905 s grace, GC marks ONLY the unreferenced `orphan_pub_key`
-                                  // with `pending_delete_at` (never live `published_key`).
                                   // Stage 1: after >= 905 s grace, `POST /internal/blob/gc/sweep` marks ONLY the unreferenced
                                   // `orphan_pub_key` with `pending_delete_at` (never live `published_key`) and mints an
-                                  // HMAC-signed deletion ticket.
+                                  // asymmetric ES256-signed deletion ticket using `GrantKeyRing` (never channel secret).
     let sweep_resp = h
         .authorizer
         .handle_gc_sweep(
@@ -953,9 +958,17 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         .unwrap();
     assert_eq!(sweep_resp.tickets.len(), 1);
     let ticket = sweep_resp.tickets[0].clone();
-    assert_eq!(ticket.storage_key, orphan_pub_key);
-    assert_eq!(ticket.tenant_id, h.scope.tenant_id);
-    assert_eq!(ticket.workspace_id, h.scope.workspace_id);
+    let (_kid, ticket_claims) =
+        verify_gc_ticket(&ticket.ticket_token, &h.keys.read().unwrap().public_keys())
+            .expect("sweep ticket must verify under GrantKeyRing public ES256 key");
+    assert_eq!(ticket_claims.storage_key, orphan_pub_key);
+    assert_eq!(ticket_claims.tenant_id, h.scope.tenant_id);
+    assert_eq!(ticket_claims.workspace_id, h.scope.workspace_id);
+    assert_eq!(ticket_claims.region, BlobRegion::Us);
+    assert_eq!(
+        ticket_claims.exp,
+        ticket_claims.iat.plus(GC_TICKET_TTL_SECS)
+    );
     // Already marked `pending_delete_at`, so an immediate repeat sweep returns empty.
     assert!(h
         .authorizer
@@ -963,8 +976,9 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         .unwrap()
         .is_empty());
 
-    // Stage 2: `POST /internal/blob/gc/confirm` verifies channel auth, ticket HMAC/expiry, and
-    // exact `pending_delete_at` equality; refused confirms return HTTP 409 Conflict (never 503).
+    // Stage 2: `POST /internal/blob/gc/confirm` verifies channel auth, ES256 ticket signature
+    // against `GrantKeyRing` (allowing `MAX_GRANT_CLOCK_SKEW_SECS` at confirm), and exact
+    // `pending_delete_at` equality; refused confirms return HTTP 409 Conflict (never 503).
     let bad_confirm_head = RequestHead::new(Method::Post, INTERNAL_GC_CONFIRM_PATH)
         .with_header("host", h.region.home_region().hostname())
         .with_header(CHANNEL_AUTH_HEADER, "wrong-channel-secret");
@@ -973,60 +987,66 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         &ConfirmDeleteBlobRequest {
             decision_id: Uuid::from_u128(27).to_string(),
             region: BlobRegion::Us,
-            tenant_id: ticket.tenant_id,
-            workspace_id: ticket.workspace_id,
-            storage_key: ticket.storage_key.clone(),
-            pending_delete_at: ticket.pending_delete_at,
-            ticket_expires_at: ticket.expires_at,
-            ticket_mac: ticket.mac.clone(),
+            ticket_token: ticket.ticket_token.clone(),
         },
     );
     assert!(!bad_confirm.confirmed);
     assert_eq!(bad_confirm.http_status(), 403);
 
-    let forged_mac = h.authorizer.handle_confirm_delete(
+    // Forged ES256 ticket signed with a rogue private key is rejected with 403 InvalidGrant.
+    let rogue_key = Es256KeyPair::generate(&OsRandom, "rogue-k1").unwrap();
+    let forged_token = rogue_key.sign_gc_ticket(&ticket_claims).unwrap();
+    let forged_confirm = h.authorizer.handle_confirm_delete(
         &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
         &ConfirmDeleteBlobRequest {
             decision_id: Uuid::from_u128(271).to_string(),
             region: BlobRegion::Us,
-            tenant_id: ticket.tenant_id,
-            workspace_id: ticket.workspace_id,
-            storage_key: ticket.storage_key.clone(),
-            pending_delete_at: ticket.pending_delete_at,
-            ticket_expires_at: ticket.expires_at,
-            ticket_mac: "0".repeat(64),
+            ticket_token: forged_token,
         },
     );
-    assert!(!forged_mac.confirmed);
-    assert_eq!(forged_mac.reason, BlobDenyReason::InvalidGrant);
-    assert_eq!(forged_mac.http_status(), 403);
+    assert!(!forged_confirm.confirmed);
+    assert_eq!(forged_confirm.reason, BlobDenyReason::InvalidGrant);
+    assert_eq!(forged_confirm.http_status(), 403);
 
     // Mismatched `pending_delete_at` or unmarked live key cannot be confirmed deleted.
     assert!(!h
         .authorizer
         .confirm_published_object_deleted(
             &h.scope,
-            &ticket.storage_key,
-            ticket.pending_delete_at.plus(1)
+            &ticket_claims.storage_key,
+            ticket_claims.pending_delete_at.plus(1)
         )
         .unwrap());
     assert!(!h
         .authorizer
-        .confirm_published_object_deleted(&h.scope, &published_key, ticket.pending_delete_at)
+        .confirm_published_object_deleted(&h.scope, &published_key, ticket_claims.pending_delete_at)
         .unwrap());
 
-    // Valid ticket confirms cleanly (200), and re-confirming returns 409 Conflict (NOT 503).
+    // Confirm beyond `exp + MAX_GRANT_CLOCK_SKEW_SECS` fails with 403 ExpiredGrant;
+    // confirm at `exp + MAX_GRANT_CLOCK_SKEW_SECS` succeeds under server skew grace (200).
+    let pre_confirm_now = h.clock.now();
+    h.clock
+        .set(ticket_claims.exp.plus(MAX_GRANT_CLOCK_SKEW_SECS + 1));
+    let expired_confirm = h.authorizer.handle_confirm_delete(
+        &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
+        &ConfirmDeleteBlobRequest {
+            decision_id: Uuid::from_u128(272).to_string(),
+            region: BlobRegion::Us,
+            ticket_token: ticket.ticket_token.clone(),
+        },
+    );
+    assert!(!expired_confirm.confirmed);
+    assert_eq!(expired_confirm.reason, BlobDenyReason::ExpiredGrant);
+    assert_eq!(expired_confirm.http_status(), 403);
+
+    h.clock
+        .set(ticket_claims.exp.plus(MAX_GRANT_CLOCK_SKEW_SECS));
     let ok_confirm = h.authorizer.handle_confirm_delete(
         &h.auth_head(INTERNAL_GC_CONFIRM_PATH),
         &ConfirmDeleteBlobRequest {
             decision_id: Uuid::from_u128(28).to_string(),
             region: BlobRegion::Us,
-            tenant_id: ticket.tenant_id,
-            workspace_id: ticket.workspace_id,
-            storage_key: ticket.storage_key.clone(),
-            pending_delete_at: ticket.pending_delete_at,
-            ticket_expires_at: ticket.expires_at,
-            ticket_mac: ticket.mac.clone(),
+            ticket_token: ticket.ticket_token.clone(),
         },
     );
     assert!(ok_confirm.confirmed);
@@ -1038,17 +1058,13 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         &ConfirmDeleteBlobRequest {
             decision_id: Uuid::from_u128(281).to_string(),
             region: BlobRegion::Us,
-            tenant_id: ticket.tenant_id,
-            workspace_id: ticket.workspace_id,
-            storage_key: ticket.storage_key,
-            pending_delete_at: ticket.pending_delete_at,
-            ticket_expires_at: ticket.expires_at,
-            ticket_mac: ticket.mac,
+            ticket_token: ticket.ticket_token,
         },
     );
     assert!(!replay_confirm.confirmed);
     assert_eq!(replay_confirm.reason, BlobDenyReason::VersionMismatch);
     assert_eq!(replay_confirm.http_status(), 409);
+    h.clock.set(pre_confirm_now);
 
     // 3. DR older DB restore: external WORM ledger survives restore -> reconcile + rotate epoch.
     let stale_grant = h
@@ -1196,4 +1212,267 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
             .unwrap_err(),
         BlobDenyReason::RolloutClosed
     );
+}
+
+#[test]
+fn gc_sweep_orders_scopes_by_oldest_orphan_and_returns_partial_batch_on_budget() {
+    let h = DriveHarness::new(BlobRegion::Eu, 4096);
+    let range = ByteInterval::new(0, 1023).unwrap();
+    let regional_root = SecretBytes::random(&OsRandom, 32).unwrap();
+
+    // Seed two additional workspaces (`scope_older`, `scope_newer`) while leaving `h.scope`
+    // with ONLY a live committed object (no orphan).
+    let scope_older = RlsScope {
+        tenant_id: TenantId(Uuid::from_u128(0x2001)),
+        workspace_id: WorkspaceId(Uuid::from_u128(0x2002)),
+        region: HomeRegion::Eu,
+    };
+    let scope_newer = RlsScope {
+        tenant_id: TenantId(Uuid::from_u128(0x3001)),
+        workspace_id: WorkspaceId(Uuid::from_u128(0x3002)),
+        region: HomeRegion::Eu,
+    };
+    let doc_older = DocumentId(Uuid::from_u128(0x2003));
+    let doc_newer = DocumentId(Uuid::from_u128(0x3003));
+    let actor_older = ActorId(Uuid::from_u128(0x2004));
+    let actor_newer = ActorId(Uuid::from_u128(0x3004));
+
+    for (scope, doc_id, actor_id, subj, tag) in [
+        (
+            scope_older,
+            doc_older,
+            actor_older,
+            "owner:older",
+            b"older".as_slice(),
+        ),
+        (
+            scope_newer,
+            doc_newer,
+            actor_newer,
+            "owner:newer",
+            b"newer".as_slice(),
+        ),
+    ] {
+        let ws_keys = WorkspaceBlobKeys::derive_from_regional_root(
+            HomeRegion::Eu,
+            scope.tenant_id,
+            scope.workspace_id,
+            &regional_root,
+        )
+        .unwrap();
+        h.store.upsert_document(BlobDocumentRow {
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            doc_id,
+            object_version: String::from("ver-1"),
+            home_region: HomeRegion::Eu,
+            blob_id: ws_keys.compute_blob_id(BlobPurpose::Original, tag),
+            storage_mac: ws_keys.compute_storage_mac(tag),
+            total_bytes: 1024,
+            watermarked_tile_blob_id: None,
+            watermarked_tile_storage_mac: None,
+            watermarked_tile_bytes: None,
+        });
+        h.store.upsert_access_grant(AccessGrantRow {
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            doc_id,
+            subject_id: String::from(subj),
+            actor_id,
+            role: DocumentRole::Owner,
+            view_only: false,
+            generation: 1,
+            revoked: false,
+            share_expires_at: None,
+        });
+    }
+
+    let stage_orphan = |scope: RlsScope,
+                        doc_id: DocumentId,
+                        actor_id: ActorId,
+                        subj: &str,
+                        upload_id: &str,
+                        payload: &[u8],
+                        id_base: u128|
+     -> String {
+        let sha = sha256_hex(payload);
+        let caller = AuthenticatedCaller {
+            request_id: RequestId(Uuid::from_u128(id_base)),
+            scope,
+            actor_id,
+            subject_id: subj.to_owned(),
+        };
+        let put_grant = h
+            .issuer
+            .issue(
+                &caller,
+                &IssueGrantRequest {
+                    doc_id,
+                    method: BlobMethod::PutPart,
+                    representation: BlobRepresentation::StagedPart,
+                    range,
+                    cnf_jkt: h.client_key.jwk_thumbprint(),
+                    expected_sha256: Some(sha.clone()),
+                    upload_id: Some(upload_id.to_owned()),
+                    target_version: Some(String::from("ver-orphan")),
+                },
+            )
+            .unwrap();
+        let put_proof = h.proof_for(
+            BlobMethod::PutPart,
+            &put_grant.grant_token,
+            &format!("p-put-{id_base}"),
+        );
+        assert!(
+            h.authorizer
+                .handle_authorize(
+                    &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                    &AuthorizeBlobRequest {
+                        decision_id: Uuid::from_u128(id_base + 1).to_string(),
+                        region: BlobRegion::Eu,
+                        grant_token: put_grant.grant_token,
+                        proof_token: put_proof,
+                        http_method: String::from("PUT"),
+                        range: Some(range),
+                        content_length: Some(1024),
+                        content_sha256: Some(sha.clone()),
+                        staged_parts: None,
+                    },
+                )
+                .allowed
+        );
+        let parts = vec![StagedPartRef {
+            part_index: 0,
+            range,
+            sha256: sha,
+        }];
+        let manifest = compute_parts_manifest_sha256(&parts);
+        let fin_grant = h
+            .issuer
+            .issue(
+                &caller,
+                &IssueGrantRequest {
+                    doc_id,
+                    method: BlobMethod::FinalizeUpload,
+                    representation: BlobRepresentation::StagedPart,
+                    range,
+                    cnf_jkt: h.client_key.jwk_thumbprint(),
+                    expected_sha256: Some(manifest),
+                    upload_id: Some(upload_id.to_owned()),
+                    target_version: Some(String::from("ver-orphan")),
+                },
+            )
+            .unwrap();
+        let fin_proof = h.proof_for(
+            BlobMethod::FinalizeUpload,
+            &fin_grant.grant_token,
+            &format!("p-fin-{id_base}"),
+        );
+        let prep = h.authorizer.handle_authorize(
+            &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+            &AuthorizeBlobRequest {
+                decision_id: Uuid::from_u128(id_base + 2).to_string(),
+                region: BlobRegion::Eu,
+                grant_token: fin_grant.grant_token,
+                proof_token: fin_proof,
+                http_method: String::from("POST"),
+                range: None,
+                content_length: None,
+                content_sha256: None,
+                staged_parts: Some(parts),
+            },
+        );
+        assert!(prep.allowed);
+        prep.storage_key.unwrap()
+    };
+
+    // Stage `scope_older` FIRST, then advance 60 s and stage `scope_newer`.
+    let key_older = stage_orphan(
+        scope_older,
+        doc_older,
+        actor_older,
+        "owner:older",
+        "up-older",
+        b"older-orphan-bytes",
+        0x7000,
+    );
+    h.clock.advance(60);
+    let key_newer = stage_orphan(
+        scope_newer,
+        doc_newer,
+        actor_newer,
+        "owner:newer",
+        "up-newer",
+        b"newer-orphan-bytes",
+        0x8000,
+    );
+
+    // Advance past ORPHAN_SWEEP_MIN_GRACE_SECS so both orphans are eligible.
+    h.clock.advance(ORPHAN_SWEEP_MIN_GRACE_SECS + 120);
+    let older_than = UnixTime(h.clock.now().secs() - ORPHAN_SWEEP_MIN_GRACE_SECS);
+    let candidates = h
+        .store
+        .list_gc_candidate_scopes(older_than, h.clock.now(), 100)
+        .unwrap();
+    // Candidate list excludes live-only `h.scope` and orders strictly oldest-first.
+    assert_eq!(candidates, vec![scope_older, scope_newer]);
+
+    // With a zero server time budget, `handle_gc_sweep` processes the first scope (`scope_older`),
+    // hits the budget before starting `scope_newer`, and returns the already-minted ticket
+    // cleanly instead of failing the whole batch and stranding marked rows without tickets.
+    let budgeted_authorizer = BlobAuthorizer::new(
+        HomeRegion::Eu,
+        SecretBytes::from_slice(h.channel_secret.as_bytes()),
+        h.keys.clone(),
+        h.store.clone(),
+        h.clock.clone(),
+    )
+    .unwrap()
+    .with_gc_sweep_budget(std::time::Duration::ZERO);
+
+    let partial = budgeted_authorizer
+        .handle_gc_sweep(
+            &h.auth_head(INTERNAL_GC_SWEEP_PATH),
+            &GcSweepRequest {
+                decision_id: Uuid::from_u128(0x9001).to_string(),
+                region: BlobRegion::Eu,
+                tenant_id: None,
+                workspace_id: None,
+                limit: 64,
+            },
+        )
+        .unwrap();
+    assert_eq!(partial.tickets.len(), 1);
+    let (_, claims_1) = verify_gc_ticket(
+        &partial.tickets[0].ticket_token,
+        &h.keys.read().unwrap().public_keys(),
+    )
+    .unwrap();
+    assert_eq!(claims_1.storage_key, key_older);
+    assert_eq!(claims_1.workspace_id, scope_older.workspace_id);
+
+    // Next sweep picks up `scope_newer` cleanly.
+    let remainder = h
+        .authorizer
+        .handle_gc_sweep(
+            &h.auth_head(INTERNAL_GC_SWEEP_PATH),
+            &GcSweepRequest {
+                decision_id: Uuid::from_u128(0x9002).to_string(),
+                region: BlobRegion::Eu,
+                tenant_id: None,
+                workspace_id: None,
+                limit: 64,
+            },
+        )
+        .unwrap();
+    assert_eq!(remainder.tickets.len(), 1);
+    let (_, claims_2) = verify_gc_ticket(
+        &remainder.tickets[0].ticket_token,
+        &h.keys.read().unwrap().public_keys(),
+    )
+    .unwrap();
+    assert_eq!(claims_2.storage_key, key_newer);
+    assert_eq!(claims_2.workspace_id, scope_newer.workspace_id);
+    // Sanity check `GcTicketClaims` fields are fully bound.
+    let _: GcTicketClaims = claims_2;
 }

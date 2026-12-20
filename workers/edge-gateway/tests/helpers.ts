@@ -12,15 +12,16 @@
  */
 
 import {
+  BLOB_GC_TICKET_TYP,
   BLOB_GRANT_TYP,
   BLOB_PROOF_TYP,
   GC_TICKET_TTL_SECS,
   MAX_BLOB_CHUNK_BYTES,
   MAX_BLOB_OBJECT_BYTES,
+  MAX_GRANT_CLOCK_SKEW_SECS,
   MAX_STAGED_PARTS,
   R2_MIN_MULTIPART_PART_BYTES,
   base64UrlEncode,
-  computeGcTicketMac,
   computeJwkThumbprint,
   computePartsManifestSha256,
   expectedBlobUrl,
@@ -28,7 +29,7 @@ import {
   pendingFinalizeTtlSecs,
   sha256Base64Url,
   sha256Hex,
-  verifyGcTicketMac,
+  verifyGcTicketToken,
   verifyGrantToken,
   verifyProofToken,
   type BlobGrantClaims,
@@ -37,6 +38,7 @@ import {
   type BlobRegion,
   type BlobRepresentation,
   type ByteInterval,
+  type GcTicketClaims,
   type PublicEs256Jwk,
   type StagedPartRef,
 } from "../src/grant.ts";
@@ -144,6 +146,20 @@ export async function signProof(
     ...headerOverrides,
   };
   return signCompactEs256(clientKey.privateKey, header, claims as unknown as Record<string, unknown>);
+}
+
+export async function signGcTicket(
+  issuerKey: TestKeyPair,
+  claims: GcTicketClaims,
+  headerOverrides?: Record<string, unknown>,
+): Promise<string> {
+  const header: Record<string, unknown> = {
+    alg: "ES256",
+    typ: BLOB_GC_TICKET_TYP,
+    kid: issuerKey.kid,
+    ...headerOverrides,
+  };
+  return signCompactEs256(issuerKey.privateKey, header, claims as unknown as Record<string, unknown>);
 }
 
 export class FakeClock {
@@ -388,6 +404,7 @@ export class FakePrimaryAuthorizer {
   readonly region: BlobRegion;
   readonly channelSecret: string;
   readonly clock: FakeClock;
+  readonly issuerKey: TestKeyPair;
   verifyKeys: PublicEs256Jwk[];
   epoch = 1;
   row: PrimaryObjectRow;
@@ -420,6 +437,7 @@ export class FakePrimaryAuthorizer {
   >();
   readonly extraSweepTickets: GcDeleteTicket[] = [];
   readonly confirmedDeleteKeys: string[] = [];
+  sweepDelayMs = 0;
   outageMode:
     | "none"
     | "timeout"
@@ -437,12 +455,14 @@ export class FakePrimaryAuthorizer {
     region: BlobRegion,
     channelSecret: string,
     clock: FakeClock,
+    issuerKey: TestKeyPair,
     verifyKeys: PublicEs256Jwk[],
     row: PrimaryObjectRow,
   ) {
     this.region = region;
     this.channelSecret = channelSecret;
     this.clock = clock;
+    this.issuerKey = issuerKey;
     this.verifyKeys = verifyKeys;
     this.row = row;
   }
@@ -547,33 +567,61 @@ export class FakePrimaryAuthorizer {
     const reqText = typeof init.body === "string" ? init.body : "";
     const authHeader = headers.get(CHANNEL_AUTH_HEADER);
 
+    const gcAuthOrigin =
+      this.region === "eu" ? "https://eu.maktab.hamzalabs.dev" : "https://us.maktab.hamzalabs.dev";
+    const gcBlobAud =
+      this.region === "eu"
+        ? "https://blobs.eu.maktab.hamzalabs.dev"
+        : "https://blobs.us.maktab.hamzalabs.dev";
+
     if (input.endsWith(INTERNAL_GC_SWEEP_PATH)) {
+      if (this.sweepDelayMs > 0) {
+        await new Promise<void>((resolve, reject) => {
+          const signal = init.signal;
+          if (signal?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+          }
+          const timer = setTimeout(resolve, this.sweepDelayMs);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+      }
       const sweepReq = JSON.parse(reqText) as GcSweepRequest;
       if (authHeader !== this.channelSecret || sweepReq.region !== this.region) {
         return new Response("Forbidden", { status: 403 });
       }
+      if (
+        typeof sweepReq.limit !== "number" ||
+        !Number.isSafeInteger(sweepReq.limit) ||
+        sweepReq.limit < 1 ||
+        sweepReq.limit > 100
+      ) {
+        return new Response("Bad Request: invalid sweep limit", { status: 400 });
+      }
       const tickets: GcDeleteTicket[] = [];
-      const expiresAt = this.clock.nowSecs + GC_TICKET_TTL_SECS;
+      const iat = this.clock.nowSecs;
+      const exp = iat + GC_TICKET_TTL_SECS;
       for (const [storageKey, meta] of this.pendingDeleteEntries.entries()) {
         if (tickets.length >= sweepReq.limit) break;
-        const mac = await computeGcTicketMac(
-          this.channelSecret,
-          this.region,
-          meta.tenantId,
-          meta.workspaceId,
-          storageKey,
-          meta.pendingDeleteAt,
-          expiresAt,
-        );
-        tickets.push({
+        const ticketToken = await signGcTicket(this.issuerKey, {
+          iss: gcAuthOrigin,
+          aud: gcBlobAud,
           region: this.region,
           tenant_id: meta.tenantId,
           workspace_id: meta.workspaceId,
           storage_key: storageKey,
           pending_delete_at: meta.pendingDeleteAt,
-          expires_at: expiresAt,
-          mac,
+          iat,
+          exp,
         });
+        tickets.push({ ticket_token: ticketToken });
       }
       for (const extra of this.extraSweepTickets.splice(0)) {
         tickets.push(extra);
@@ -597,40 +645,40 @@ export class FakePrimaryAuthorizer {
           headers: { "Content-Type": "application/json" },
         });
       };
-      if (authHeader !== this.channelSecret) {
+      if (authHeader !== this.channelSecret || confirmReq.region !== this.region) {
         return respondConfirm(403, {
           decision_id: confirmReq.decision_id,
           confirmed: false,
           reason: "access_denied",
         });
       }
-      const validMac = await verifyGcTicketMac(
-        this.channelSecret,
-        confirmReq.region,
-        confirmReq.tenant_id,
-        confirmReq.workspace_id,
-        confirmReq.storage_key,
-        confirmReq.pending_delete_at,
-        confirmReq.ticket_expires_at,
-        confirmReq.ticket_mac,
-      );
-      if (!validMac || this.clock.nowSecs > confirmReq.ticket_expires_at) {
+      const verified = await verifyGcTicketToken(confirmReq.ticket_token, {
+        expectedRegion: this.region,
+        expectedIssuer: gcAuthOrigin,
+        expectedAudience: gcBlobAud,
+        nowSecs: this.clock.nowSecs,
+        // Server allows MAX_GRANT_CLOCK_SKEW_SECS grace at confirm.
+        minRemainingSecs: -MAX_GRANT_CLOCK_SKEW_SECS,
+        verifyKeys: this.verifyKeys,
+      });
+      if (!verified.ok) {
         return respondConfirm(403, {
           decision_id: confirmReq.decision_id,
           confirmed: false,
-          reason: "invalid_grant",
+          reason: verified.reason,
         });
       }
-      const existing = this.pendingDeleteEntries.get(confirmReq.storage_key);
-      if (!existing || existing.pendingDeleteAt !== confirmReq.pending_delete_at) {
+      const claims = verified.claims;
+      const existing = this.pendingDeleteEntries.get(claims.storage_key);
+      if (!existing || existing.pendingDeleteAt !== claims.pending_delete_at) {
         return respondConfirm(409, {
           decision_id: confirmReq.decision_id,
           confirmed: false,
           reason: "version_mismatch",
         });
       }
-      this.pendingDeleteEntries.delete(confirmReq.storage_key);
-      this.confirmedDeleteKeys.push(confirmReq.storage_key);
+      this.pendingDeleteEntries.delete(claims.storage_key);
+      this.confirmedDeleteKeys.push(claims.storage_key);
       return respondConfirm(200, {
         decision_id: confirmReq.decision_id,
         confirmed: true,
@@ -940,6 +988,7 @@ export async function createTestGateway(
     region,
     channelSecret,
     clock,
+    issuerKey,
     [issuerKey.publicJwk],
     row,
   );

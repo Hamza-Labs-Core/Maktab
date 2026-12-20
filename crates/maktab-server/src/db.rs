@@ -20,6 +20,9 @@ pub const APP_SERVICE_ROLE: &str = "maktab_app";
 /// The Drive and R2 blob gateway service role (`0601_drive.sql`, `0301_drive_blob_grants.sql`).
 pub const DRIVE_APP_SERVICE_ROLE: &str = "maktab_drive_app";
 
+/// The Drive background purge/GC service role (`0601_drive.sql`, `0301_drive_blob_grants.sql`).
+pub const DRIVE_PURGE_SERVICE_ROLE: &str = "maktab_drive_purge";
+
 /// The Drive admin service role (`0601_drive.sql`, `0301_drive_blob_grants.sql`).
 pub const DRIVE_ADMIN_SERVICE_ROLE: &str = "maktab_drive_admin";
 
@@ -30,6 +33,10 @@ pub const SET_APP_ROLE_SQL: &str = "SET LOCAL ROLE maktab_app";
 /// First statement of every Drive / R2 blob gateway transaction: become `maktab_drive_app`
 /// until the transaction ends.
 pub const SET_DRIVE_APP_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_app";
+
+/// First statement of every Drive purge/GC transaction: become `maktab_drive_purge` until the
+/// transaction ends.
+pub const SET_DRIVE_PURGE_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_purge";
 
 /// First statement of every Drive admin transaction: become `maktab_drive_admin` until the
 /// transaction ends.

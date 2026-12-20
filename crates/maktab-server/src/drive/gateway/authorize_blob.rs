@@ -14,20 +14,20 @@ use super::{
 use crate::clock::Clock;
 use crate::http::{Method, RequestHead};
 use maktab_crypto::blob_grant::{
-    grant_token_hash, sign_gc_ticket_mac, verify_blob_grant, verify_blob_proof,
-    verify_gc_ticket_mac,
+    grant_token_hash, verify_blob_grant, verify_blob_proof, verify_gc_ticket,
 };
 use maktab_crypto::{constant_time_eq, SecretBytes};
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobDenyReason, BlobMethod, BlobRegion,
     CommitBlobRequest, CommitBlobResponse, ConfirmDeleteBlobRequest, ConfirmDeleteBlobResponse,
-    GcDeleteTicket, GcSweepRequest, GcSweepResponse, CHANNEL_AUTH_HEADER, GC_TICKET_TTL_SECS,
-    INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, INTERNAL_GC_CONFIRM_PATH,
-    INTERNAL_GC_SWEEP_PATH, MAX_BLOB_CHUNK_BYTES, MAX_GRANT_CLOCK_SKEW_SECS,
-    ORPHAN_SWEEP_MIN_GRACE_SECS,
+    GcDeleteTicket, GcSweepRequest, GcSweepResponse, GcTicketClaims, CHANNEL_AUTH_HEADER,
+    GC_SWEEP_SERVER_BUDGET_MS, GC_TICKET_TTL_SECS, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH,
+    INTERNAL_GC_CONFIRM_PATH, INTERNAL_GC_SWEEP_PATH, MAX_BLOB_CHUNK_BYTES,
+    MAX_GRANT_CLOCK_SKEW_SECS, ORPHAN_SWEEP_MIN_GRACE_SECS,
 };
 use maktab_protocol::{ActorId, DocumentId, HomeRegion, MaktabErrorCode};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Authoritative regional primary gate for EU/US Cloudflare R2 Workers.
@@ -38,6 +38,7 @@ pub struct BlobAuthorizer {
     keys: Arc<RwLock<GrantKeyRing>>,
     store: Arc<dyn DriveStore>,
     clock: Arc<dyn Clock>,
+    gc_sweep_budget: Duration,
 }
 
 impl BlobAuthorizer {
@@ -60,7 +61,14 @@ impl BlobAuthorizer {
             keys,
             store,
             clock,
+            gc_sweep_budget: Duration::from_millis(GC_SWEEP_SERVER_BUDGET_MS),
         })
+    }
+
+    /// Override server-side wall-clock budget for `POST /internal/blob/gc/sweep` (tests).
+    pub fn with_gc_sweep_budget(mut self, budget: Duration) -> Self {
+        self.gc_sweep_budget = budget;
+        self
     }
 
     pub fn region(&self) -> BlobRegion {
@@ -419,9 +427,13 @@ impl BlobAuthorizer {
     }
 
     /// Channel-authenticated handler for `POST /internal/blob/gc/sweep` invoked by the regional
-    /// Worker's `scheduled()` cron. Marks eligible orphans under forced RLS and returns
-    /// server-HMAC'd [`GcDeleteTicket`] values bound to `(tenant, workspace, storage_key,
-    /// pending_delete_at, expires_at)`.
+    /// Worker's `scheduled()` cron. Marks eligible orphans under forced RLS and signs short-lived
+    /// asymmetric ES256 [`GcDeleteTicket`] tokens using the server-only private key in
+    /// [`GrantKeyRing`] (never using `AUTHORIZER_CHANNEL_SECRET`).
+    ///
+    /// Bounded by `self.gc_sweep_budget`: once elapsed time reaches the budget — or if a later
+    /// scope fails after tickets have already been minted — returns all tickets already minted
+    /// instead of failing the whole batch and stranding marked rows without tickets.
     pub fn handle_gc_sweep(
         &self,
         head: &RequestHead,
@@ -431,6 +443,7 @@ impl BlobAuthorizer {
         if request.region != self.region {
             return Err(BlobDenyReason::WrongRegion);
         }
+        let started = Instant::now();
         let now = self.clock.now();
         let older_than =
             maktab_protocol::auth::UnixTime(now.secs().saturating_sub(ORPHAN_SWEEP_MIN_GRACE_SECS));
@@ -445,34 +458,52 @@ impl BlobAuthorizer {
             _ => return Err(BlobDenyReason::AccessDenied),
         };
         let expires_at = now.plus(GC_TICKET_TTL_SECS);
+        let active_key = self
+            .keys
+            .read()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+            .active()
+            .clone();
         let mut tickets = Vec::new();
-        for scope in scopes {
+        for (scope_idx, scope) in scopes.into_iter().enumerate() {
             if tickets.len() >= cap {
                 break;
             }
+            if scope_idx > 0 && started.elapsed() >= self.gc_sweep_budget {
+                break;
+            }
             let remaining = cap - tickets.len();
-            let marked = self
+            let marked = match self
                 .store
-                .sweep_orphaned_published_objects(&scope, older_than, now, remaining)?;
+                .sweep_orphaned_published_objects(&scope, older_than, now, remaining)
+            {
+                Ok(m) => m,
+                Err(_) if !tickets.is_empty() => break,
+                Err(err) => return Err(err),
+            };
             for item in marked {
-                let mac = sign_gc_ticket_mac(
-                    self.channel_secret.expose(),
-                    self.region,
-                    item.scope.tenant_id,
-                    item.scope.workspace_id,
-                    &item.storage_key,
-                    item.pending_delete_at,
-                    expires_at,
-                );
-                tickets.push(GcDeleteTicket {
+                let claims = GcTicketClaims {
+                    iss: String::from(self.region.auth_origin()),
+                    aud: String::from(self.region.gateway_audience()),
                     region: self.region,
                     tenant_id: item.scope.tenant_id,
                     workspace_id: item.scope.workspace_id,
                     storage_key: item.storage_key,
                     pending_delete_at: item.pending_delete_at,
-                    expires_at,
-                    mac,
-                });
+                    iat: now,
+                    exp: expires_at,
+                };
+                let ticket_token = match active_key.sign_gc_ticket(&claims) {
+                    Ok(tok) => tok,
+                    Err(_) if !tickets.is_empty() => {
+                        return Ok(GcSweepResponse {
+                            decision_id: request.decision_id.clone(),
+                            tickets,
+                        });
+                    }
+                    Err(_) => return Err(BlobDenyReason::AuthorityUnavailable),
+                };
+                tickets.push(GcDeleteTicket { ticket_token });
             }
         }
         Ok(GcSweepResponse {
@@ -484,9 +515,10 @@ impl BlobAuthorizer {
     /// Channel-authenticated handler for `POST /internal/blob/gc/confirm` invoked by the
     /// regional Worker's `scheduled()` cron ONLY after `BLOBS.delete(storage_key)` succeeds.
     ///
-    /// Verifies channel auth, ticket HMAC + expiry, and requires `pending_delete_at` to equal
-    /// the ticketed value. A refused confirm maps to HTTP `409 Conflict` (`VersionMismatch`),
-    /// whereas DB/transport failures map to retryable HTTP `503`.
+    /// Verifies channel auth, ES256 ticket signature against [`GrantKeyRing`], expiry allowing
+    /// [`MAX_GRANT_CLOCK_SKEW_SECS`] at confirm, and exact `pending_delete_at` equality in SQL.
+    /// A refused confirm maps to HTTP `409 Conflict` (`VersionMismatch`), whereas DB/transport
+    /// failures map to retryable HTTP `503`.
     pub fn handle_confirm_delete(
         &self,
         head: &RequestHead,
@@ -506,38 +538,61 @@ impl BlobAuthorizer {
                 reason: BlobDenyReason::WrongRegion,
             };
         }
-        if self.clock.now().secs() > request.ticket_expires_at.secs() {
+        let verify_keys = match self.keys.read() {
+            Ok(ring) => ring.public_keys(),
+            Err(_) => {
+                return ConfirmDeleteBlobResponse {
+                    decision_id: request.decision_id.clone(),
+                    confirmed: false,
+                    reason: BlobDenyReason::AuthorityUnavailable,
+                };
+            }
+        };
+        let Ok((_kid, claims)) = verify_gc_ticket(&request.ticket_token, &verify_keys) else {
             return ConfirmDeleteBlobResponse {
                 decision_id: request.decision_id.clone(),
                 confirmed: false,
-                reason: BlobDenyReason::ExpiredGrant,
+                reason: BlobDenyReason::InvalidGrant,
+            };
+        };
+        if claims.region != self.region
+            || claims.iss != self.region.auth_origin()
+            || claims.aud != self.region.gateway_audience()
+        {
+            return ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: false,
+                reason: BlobDenyReason::WrongRegion,
             };
         }
-        if !verify_gc_ticket_mac(
-            self.channel_secret.expose(),
-            request.region,
-            request.tenant_id,
-            request.workspace_id,
-            &request.storage_key,
-            request.pending_delete_at,
-            request.ticket_expires_at,
-            &request.ticket_mac,
-        ) {
+        let now_secs = self.clock.now().secs();
+        if claims.exp.secs() <= claims.iat.secs()
+            || claims.exp.secs() - claims.iat.secs() > GC_TICKET_TTL_SECS
+            || claims.iat.secs() > now_secs.saturating_add(MAX_GRANT_CLOCK_SKEW_SECS)
+        {
             return ConfirmDeleteBlobResponse {
                 decision_id: request.decision_id.clone(),
                 confirmed: false,
                 reason: BlobDenyReason::InvalidGrant,
             };
         }
+        // Allow `MAX_GRANT_CLOCK_SKEW_SECS` grace at confirm (Worker enforces strict safety margin before delete).
+        if now_secs > claims.exp.secs().saturating_add(MAX_GRANT_CLOCK_SKEW_SECS) {
+            return ConfirmDeleteBlobResponse {
+                decision_id: request.decision_id.clone(),
+                confirmed: false,
+                reason: BlobDenyReason::ExpiredGrant,
+            };
+        }
         let scope = RlsScope {
-            tenant_id: request.tenant_id,
-            workspace_id: request.workspace_id,
+            tenant_id: claims.tenant_id,
+            workspace_id: claims.workspace_id,
             region: self.region.home_region(),
         };
         match self.confirm_published_object_deleted(
             &scope,
-            &request.storage_key,
-            request.pending_delete_at,
+            &claims.storage_key,
+            claims.pending_delete_at,
         ) {
             Ok(true) => ConfirmDeleteBlobResponse {
                 decision_id: request.decision_id.clone(),

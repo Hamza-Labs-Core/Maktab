@@ -24,6 +24,7 @@ import {
   validateByteInterval,
   type BlobGrantClaims,
   type BlobProofClaims,
+  type GcTicketClaims,
 } from "../src/grant.ts";
 import { createTestGateway } from "./helpers.ts";
 
@@ -117,6 +118,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
       commit_responses: CommitBlobResponse[];
       gc_sweep_requests: GcSweepRequest[];
       gc_sweep_responses: GcSweepResponse[];
+      gc_ticket_claims: GcTicketClaims;
       confirm_delete_requests: ConfirmDeleteBlobRequest[];
       confirm_delete_responses: ConfirmDeleteBlobResponse[];
       grant_claims: BlobGrantClaims;
@@ -200,32 +202,35 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
         assert.ok(allowedGcSweepReqKeys.has(k), `unexpected GcSweepRequest key: ${k}`);
       }
     }
-    const allowedTicketKeys = new Set([
-      "region",
-      "tenant_id",
-      "workspace_id",
-      "storage_key",
-      "pending_delete_at",
-      "expires_at",
-      "mac",
-    ]);
+    const allowedTicketKeys = new Set(["ticket_token"]);
     for (const resp of golden.gc_sweep_responses) {
       assert.deepEqual(Object.keys(resp).sort(), ["decision_id", "tickets"]);
       for (const ticket of resp.tickets) {
         assert.deepEqual(Object.keys(ticket).sort(), [...allowedTicketKeys].sort());
+        assert.equal(typeof ticket.ticket_token, "string");
+        assert.ok(ticket.ticket_token.length > 0);
       }
     }
 
-    const allowedConfirmDeleteReqKeys = new Set([
-      "decision_id",
+    const allowedGcTicketClaimKeys = new Set([
+      "iss",
+      "aud",
       "region",
       "tenant_id",
       "workspace_id",
       "storage_key",
       "pending_delete_at",
-      "ticket_expires_at",
-      "ticket_mac",
+      "iat",
+      "exp",
     ]);
+    assert.ok(isBlobRegion(golden.gc_ticket_claims.region));
+    assert.deepEqual(
+      Object.keys(golden.gc_ticket_claims).sort(),
+      [...allowedGcTicketClaimKeys].sort(),
+    );
+    assert.ok(golden.gc_ticket_claims.exp > golden.gc_ticket_claims.iat);
+
+    const allowedConfirmDeleteReqKeys = new Set(["decision_id", "region", "ticket_token"]);
     for (const req of golden.confirm_delete_requests) {
       assert.ok(isBlobRegion(req.region));
       assert.deepEqual(Object.keys(req).sort(), [...allowedConfirmDeleteReqKeys].sort());

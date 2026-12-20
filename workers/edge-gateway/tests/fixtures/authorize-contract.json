@@ -115,27 +115,27 @@
       "decision_id": "66666666-6666-4666-8666-666666666660",
       "tickets": [
         {
-          "region": "eu",
-          "tenant_id": "00000000-0000-0000-0000-000000001001",
-          "workspace_id": "00000000-0000-0000-0000-000000002001",
-          "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-          "pending_delete_at": 1900001000,
-          "expires_at": 1900001300,
-          "mac": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          "ticket_token": "eyJhbGciOiJFUzI1NiIsInR5cCI6Im1ha3RhYi1nYy10aWNrZXQrand0Iiwia2lkIjoiZXUtazEifQ.eyJyZWdpb24iOiJldSJ9.sig-gc"
         }
       ]
     }
   ],
+  "gc_ticket_claims": {
+    "iss": "https://eu.maktab.hamzalabs.dev",
+    "aud": "https://blobs.eu.maktab.hamzalabs.dev",
+    "region": "eu",
+    "tenant_id": "00000000-0000-0000-0000-000000001001",
+    "workspace_id": "00000000-0000-0000-0000-000000002001",
+    "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    "pending_delete_at": 1900001000,
+    "iat": 1900001000,
+    "exp": 1900001300
+  },
   "confirm_delete_requests": [
     {
       "decision_id": "66666666-6666-4666-8666-666666666666",
       "region": "eu",
-      "tenant_id": "00000000-0000-0000-0000-000000001001",
-      "workspace_id": "00000000-0000-0000-0000-000000002001",
-      "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-      "pending_delete_at": 1900001000,
-      "ticket_expires_at": 1900001300,
-      "ticket_mac": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      "ticket_token": "eyJhbGciOiJFUzI1NiIsInR5cCI6Im1ha3RhYi1nYy10aWNrZXQrand0Iiwia2lkIjoiZXUtazEifQ.eyJyZWdpb24iOiJldSJ9.sig-gc"
     }
   ],
   "confirm_delete_responses": [

@@ -1487,24 +1487,47 @@ impl DriveStore for InMemoryDriveStore {
         let cutoff = older_than.secs().min(min_cutoff);
         let cap = limit.clamp(1, 100);
         let state = self.lock();
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for ((t, w, _), rec) in &state.published_objects {
-            if rec.created_at.secs() < cutoff
-                && rec.pending_delete_at.is_none_or(|ts| ts.secs() < cutoff)
-                && seen.insert((*t, *w))
-            {
-                out.push(RlsScope {
-                    tenant_id: *t,
-                    workspace_id: *w,
-                    region: self.region.home_region(),
-                });
-                if out.len() >= cap {
-                    break;
-                }
+        let mut live_keys: HashSet<(TenantId, WorkspaceId, StorageMac)> = HashSet::new();
+        for doc in state.docs.values() {
+            live_keys.insert((doc.tenant_id, doc.workspace_id, doc.storage_mac));
+            if let Some(tile_mac) = doc.watermarked_tile_storage_mac {
+                live_keys.insert((doc.tenant_id, doc.workspace_id, tile_mac));
             }
         }
-        Ok(out)
+        for pending in state.pending_finalizes.values() {
+            if pending.expires_at.secs() >= now.secs() {
+                live_keys.insert((
+                    pending.scope.tenant_id,
+                    pending.scope.workspace_id,
+                    pending.storage_mac,
+                ));
+            }
+        }
+        // Apply identical NOT EXISTS checks as the sweep and order by `min(created_at) ASC`.
+        let mut min_created_by_scope: HashMap<(TenantId, WorkspaceId), u64> = HashMap::new();
+        for ((t, w, mac), rec) in &state.published_objects {
+            if rec.created_at.secs() < cutoff
+                && rec.pending_delete_at.is_none_or(|ts| ts.secs() < cutoff)
+                && !live_keys.contains(&(*t, *w, *mac))
+            {
+                min_created_by_scope
+                    .entry((*t, *w))
+                    .and_modify(|cur| *cur = (*cur).min(rec.created_at.secs()))
+                    .or_insert(rec.created_at.secs());
+            }
+        }
+        let mut ordered: Vec<((TenantId, WorkspaceId), u64)> =
+            min_created_by_scope.into_iter().collect();
+        ordered.sort_by_key(|((t, w), ts)| (*ts, t.0, w.0));
+        ordered.truncate(cap);
+        Ok(ordered
+            .into_iter()
+            .map(|((t, w), _)| RlsScope {
+                tenant_id: t,
+                workspace_id: w,
+                region: self.region.home_region(),
+            })
+            .collect())
     }
 
     fn confirm_published_object_deleted(

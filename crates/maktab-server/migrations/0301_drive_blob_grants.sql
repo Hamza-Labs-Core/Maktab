@@ -448,6 +448,28 @@ CREATE POLICY drive_published_objects_gc_rls ON drive_published_objects TO makta
     USING (drive_scope(tenant_id, workspace_id))
     WITH CHECK (drive_scope(tenant_id, workspace_id));
 
+-- Narrow cross-tenant SELECT-only policies for `drive_list_gc_candidate_scopes` (owned by
+-- `maktab_drive_gc`): active ONLY when tenant/workspace scope GUCs are unset and
+-- `maktab.gc_scope_scan = 'on'`. Never grants UPDATE or DELETE across tenants.
+CREATE POLICY drive_blob_auth_gc_scan_sel ON drive_blob_authorizations FOR SELECT TO maktab_drive_gc
+    USING (
+        nullif(pg_catalog.current_setting('maktab.tenant_id', true), '') IS NULL
+        AND nullif(pg_catalog.current_setting('maktab.workspace_id', true), '') IS NULL
+        AND pg_catalog.current_setting('maktab.gc_scope_scan', true) = 'on'
+    );
+CREATE POLICY drive_pending_finalizes_gc_scan_sel ON drive_pending_finalizes FOR SELECT TO maktab_drive_gc
+    USING (
+        nullif(pg_catalog.current_setting('maktab.tenant_id', true), '') IS NULL
+        AND nullif(pg_catalog.current_setting('maktab.workspace_id', true), '') IS NULL
+        AND pg_catalog.current_setting('maktab.gc_scope_scan', true) = 'on'
+    );
+CREATE POLICY drive_published_objects_gc_scan_sel ON drive_published_objects FOR SELECT TO maktab_drive_gc
+    USING (
+        nullif(pg_catalog.current_setting('maktab.tenant_id', true), '') IS NULL
+        AND nullif(pg_catalog.current_setting('maktab.workspace_id', true), '') IS NULL
+        AND pg_catalog.current_setting('maktab.gc_scope_scan', true) = 'on'
+    );
+
 -- Scoped admin RLS policies for `drive_admin_clear_pending_delete` (`maktab_drive_admin` ONLY).
 CREATE POLICY drive_blob_auth_admin_sel ON drive_blob_authorizations FOR SELECT TO maktab_drive_admin
     USING (drive_scope(tenant_id, workspace_id));
@@ -466,8 +488,6 @@ CREATE POLICY drive_issued_grants_preauth ON drive_issued_grants TO maktab_preau
     USING (true) WITH CHECK (true);
 CREATE POLICY drive_pending_finalizes_preauth ON drive_pending_finalizes TO maktab_preauth
     USING (true) WITH CHECK (true);
-CREATE POLICY drive_published_objects_preauth_sel ON drive_published_objects FOR SELECT TO maktab_preauth
-    USING (true);
 
 REVOKE ALL ON drive_grant_epochs, drive_blob_authorizations, drive_access_grants,
     drive_issued_grants, drive_blob_nonces, drive_staged_parts, drive_pending_finalizes,
@@ -500,7 +520,6 @@ GRANT UPDATE (pending_delete_at) ON drive_published_objects TO maktab_drive_admi
 GRANT SELECT, DELETE ON drive_issued_grants TO maktab_preauth;
 GRANT SELECT, DELETE ON drive_pending_finalizes TO maktab_preauth;
 GRANT SELECT, DELETE ON drive_blob_nonces TO maktab_preauth;
-GRANT SELECT ON drive_published_objects TO maktab_preauth;
 
 -- Narrow pre-auth lookup: resolve `grant_jti` -> RLS scope so caller binds `SET LOCAL`.
 CREATE FUNCTION drive_lookup_issued_grant(p_region text, p_grant_jti text)
@@ -551,23 +570,56 @@ BEGIN
 END;
 $$;
 
--- Narrow pre-auth scope listing for regional Worker cron sweeps: returns only
--- `(tenant_id, workspace_id)` pairs that have eligible candidate rows so the caller opens a
--- dedicated `SET LOCAL maktab.tenant_id/workspace_id` transaction per scope under FORCE RLS.
+-- Narrow scope discovery for regional Worker cron sweeps (owned by `maktab_drive_gc`,
+-- executable strictly by `maktab_drive_purge` — NEVER `maktab_drive_app` or `maktab_preauth`):
+-- applies the exact same unreferenced `NOT EXISTS` filters as the sweep and orders by
+-- `min(o.created_at) ASC` so workspaces with the oldest true orphans are never starved.
 CREATE FUNCTION drive_list_gc_candidate_scopes(
     p_older_than timestamptz,
     p_limit      integer DEFAULT 32
 )
 RETURNS TABLE (tenant_id uuid, workspace_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
-    SELECT DISTINCT o.tenant_id, o.workspace_id
-      FROM public.drive_published_objects o
-     WHERE o.created_at < LEAST(p_older_than, pg_catalog.now() - interval '905 seconds')
-       AND (o.pending_delete_at IS NULL
-            OR o.pending_delete_at < LEAST(p_older_than, pg_catalog.now() - interval '905 seconds'))
-     LIMIT LEAST(GREATEST(COALESCE(p_limit, 32), 1), 100);
+DECLARE
+    v_cutoff timestamptz := LEAST(p_older_than, pg_catalog.now() - interval '905 seconds');
+    v_limit  integer     := LEAST(GREATEST(COALESCE(p_limit, 32), 1), 100);
+BEGIN
+    BEGIN
+        PERFORM pg_catalog.set_config('maktab.tenant_id', '', true);
+        PERFORM pg_catalog.set_config('maktab.workspace_id', '', true);
+        PERFORM pg_catalog.set_config('maktab.gc_scope_scan', 'on', true);
+        RETURN QUERY
+        SELECT o.tenant_id, o.workspace_id
+          FROM public.drive_published_objects o
+         WHERE o.created_at < v_cutoff
+           AND (o.pending_delete_at IS NULL OR o.pending_delete_at < v_cutoff)
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM public.drive_blob_authorizations a
+                WHERE a.tenant_id = o.tenant_id
+                  AND a.workspace_id = o.workspace_id
+                  AND (a.storage_mac = o.storage_mac
+                       OR a.watermarked_tile_storage_mac = o.storage_mac)
+           )
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM public.drive_pending_finalizes p
+                WHERE p.tenant_id = o.tenant_id
+                  AND p.workspace_id = o.workspace_id
+                  AND p.storage_mac = o.storage_mac
+                  AND p.expires_at >= pg_catalog.now()
+           )
+         GROUP BY o.tenant_id, o.workspace_id
+         ORDER BY min(o.created_at) ASC, o.tenant_id ASC, o.workspace_id ASC
+         LIMIT v_limit;
+        PERFORM pg_catalog.set_config('maktab.gc_scope_scan', '', true);
+    EXCEPTION WHEN OTHERS THEN
+        PERFORM pg_catalog.set_config('maktab.gc_scope_scan', '', true);
+        RAISE;
+    END;
+END;
 $$;
 
 -- Stage-1 scoped GC sweep for orphaned published R2 keys (e.g. multipart completed before a
@@ -590,6 +642,7 @@ DECLARE
     v_stamp  timestamptz := pg_catalog.date_trunc('second', pg_catalog.now());
     v_macs   bytea[];
 BEGIN
+    PERFORM pg_catalog.set_config('maktab.gc_scope_scan', '', true);
     -- Statement 1: acquire `FOR UPDATE OF o SKIP LOCKED` on candidate rows first.
     SELECT pg_catalog.array_agg(c.storage_mac)
       INTO v_macs
@@ -667,6 +720,7 @@ DECLARE
     v_mac     bytea;
     v_deleted integer := 0;
 BEGIN
+    PERFORM pg_catalog.set_config('maktab.gc_scope_scan', '', true);
     SELECT o.storage_mac
       INTO v_mac
       FROM public.drive_published_objects o
@@ -705,10 +759,12 @@ END;
 $$;
 
 -- Admin-only recovery helper (`maktab_drive_admin`): clears `pending_delete_at` on a row ONLY
--- when that row is still referenced by a live authorization or unexpired pending finalize AND
--- the operator confirms (`p_r2_head_verified = true`) that they performed an R2 HEAD check and
--- verified the object still exists (and no cron delete is in flight) — see
--- `docs/runbooks/r2-blob-gateway-dr-restore.md`.
+-- when:
+--   1. The operator passes `p_r2_head_verified = true` after confirming R2 HEAD still exists
+--      (see `docs/runbooks/r2-blob-gateway-dr-restore.md`),
+--   2. No GC deletion ticket can still be live (`pending_delete_at <= now() - interval '307 seconds'`,
+--      where 307s = GC_TICKET_TTL_SECS (300) + MAX_GRANT_CLOCK_SKEW_SECS (5) + confirm deadline (2)),
+--   3. The row is still referenced by a live authorization or unexpired pending finalize.
 CREATE FUNCTION drive_admin_clear_pending_delete(
     p_storage_key      text,
     p_r2_head_verified boolean DEFAULT false
@@ -718,8 +774,9 @@ LANGUAGE plpgsql VOLATILE
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
-    v_mac     bytea;
-    v_updated integer := 0;
+    v_mac       bytea;
+    v_marked_at timestamptz;
+    v_updated   integer := 0;
 BEGIN
     IF current_user <> 'maktab_drive_admin' THEN
         RAISE EXCEPTION 'drive_admin_clear_pending_delete requires maktab_drive_admin';
@@ -728,8 +785,8 @@ BEGIN
         RAISE EXCEPTION 'operator must HEAD the R2 object first and pass p_r2_head_verified = true';
     END IF;
 
-    SELECT o.storage_mac
-      INTO v_mac
+    SELECT o.storage_mac, o.pending_delete_at
+      INTO v_mac, v_marked_at
       FROM public.drive_published_objects o
      WHERE o.storage_key = p_storage_key COLLATE "C"
        AND o.pending_delete_at IS NOT NULL
@@ -739,12 +796,18 @@ BEGIN
         RETURN false;
     END IF;
 
+    -- Refuse clearing while a GC ticket issued at `v_marked_at` could still be live.
+    IF v_marked_at > pg_catalog.now() - interval '307 seconds' THEN
+        RAISE EXCEPTION 'cannot clear pending_delete_at while a GC ticket may still be live (wait >= 307 seconds)';
+    END IF;
+
     UPDATE public.drive_published_objects o
        SET pending_delete_at = NULL
      WHERE o.tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::pg_catalog.uuid
        AND o.workspace_id = nullif(pg_catalog.current_setting('maktab.workspace_id', true), '')::pg_catalog.uuid
        AND o.storage_mac = v_mac
        AND o.pending_delete_at IS NOT NULL
+       AND o.pending_delete_at <= pg_catalog.now() - interval '307 seconds'
        AND (
            EXISTS (
                SELECT 1
@@ -771,7 +834,7 @@ $$;
 ALTER FUNCTION drive_lookup_issued_grant(text, text) OWNER TO maktab_preauth;
 ALTER FUNCTION drive_lookup_pending_finalize(text, text) OWNER TO maktab_preauth;
 ALTER FUNCTION drive_prune_expired_nonces(timestamptz) OWNER TO maktab_preauth;
-ALTER FUNCTION drive_list_gc_candidate_scopes(timestamptz, integer) OWNER TO maktab_preauth;
+ALTER FUNCTION drive_list_gc_candidate_scopes(timestamptz, integer) OWNER TO maktab_drive_gc;
 ALTER FUNCTION drive_sweep_orphaned_published_objects(timestamptz, integer) OWNER TO maktab_drive_gc;
 ALTER FUNCTION drive_confirm_published_object_deleted(text, timestamptz) OWNER TO maktab_drive_gc;
 
@@ -792,11 +855,16 @@ FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
     drive_lookup_issued_grant(text, text),
     drive_lookup_pending_finalize(text, text),
-    drive_prune_expired_nonces(timestamptz),
+    drive_prune_expired_nonces(timestamptz)
+TO maktab_drive_app;
+
+-- Restrict GC scope discovery, sweep, and confirm exclusively to `maktab_drive_purge`
+-- (never exposed to `maktab_drive_app` so user-facing connections have zero cross-tenant oracle).
+GRANT EXECUTE ON FUNCTION
     drive_list_gc_candidate_scopes(timestamptz, integer),
     drive_sweep_orphaned_published_objects(timestamptz, integer),
     drive_confirm_published_object_deleted(text, timestamptz)
-TO maktab_drive_app;
+TO maktab_drive_purge;
 
 GRANT EXECUTE ON FUNCTION
     drive_admin_clear_pending_delete(text, boolean)

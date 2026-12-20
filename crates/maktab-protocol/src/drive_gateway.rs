@@ -53,14 +53,29 @@ pub const MAX_GRANT_CLOCK_SKEW_SECS: u64 = 5;
 /// (`PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS` = 905 s).
 pub const ORPHAN_SWEEP_MIN_GRACE_SECS: u64 =
     PENDING_FINALIZE_MAX_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS;
-/// Short-lived HMAC ticket validity window (seconds) for Worker cron orphan GC deletions.
+/// Short-lived asymmetric ES256 ticket validity window (seconds) for Worker cron orphan GC deletions.
 pub const GC_TICKET_TTL_SECS: u64 = 300;
-/// Hard deadline for Worker -> Regional API `POST /internal/blob/authorize`.
+/// Hard deadline for Worker -> Regional API `POST /internal/blob/authorize` and `commit`/`confirm`.
 pub const AUTHORIZE_DEADLINE_MS: u64 = 2_000;
+/// Longer dedicated deadline (ms) for Worker `scheduled()` cron -> Regional API `POST /internal/blob/gc/sweep`.
+pub const GC_SWEEP_DEADLINE_MS: u64 = 10_000;
+/// Server-side time budget (ms) for `POST /internal/blob/gc/sweep` so partial minted tickets
+/// return well before [`GC_SWEEP_DEADLINE_MS`].
+pub const GC_SWEEP_SERVER_BUDGET_MS: u64 = 6_000;
+/// Minimum remaining ticket lifetime (seconds) required by the Worker before issuing `BLOBS.delete`
+/// (`ceil(AUTHORIZE_DEADLINE_MS / 1000) + MAX_GRANT_CLOCK_SKEW_SECS` = 7 s).
+pub const GC_DELETE_MIN_REMAINING_SECS: u64 =
+    AUTHORIZE_DEADLINE_MS.div_ceil(1_000) + MAX_GRANT_CLOCK_SKEW_SECS;
+/// Minimum age (seconds) of `pending_delete_at` before an admin may clear a mark
+/// (`GC_TICKET_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS + ceil(AUTHORIZE_DEADLINE_MS / 1000)` = 307 s).
+pub const ADMIN_CLEAR_MIN_AGE_SECS: u64 =
+    GC_TICKET_TTL_SECS + MAX_GRANT_CLOCK_SKEW_SECS + AUTHORIZE_DEADLINE_MS.div_ceil(1_000);
 /// Exact JOSE `typ` for signed blob grants.
 pub const BLOB_GRANT_TYP: &str = "maktab-blob-grant+jwt";
 /// Exact JOSE `typ` for client proof-of-possession tokens.
 pub const BLOB_PROOF_TYP: &str = "maktab-blob-proof+jwt";
+/// Exact JOSE `typ` for server-signed ES256 orphan GC deletion tickets.
+pub const BLOB_GC_TICKET_TYP: &str = "maktab-gc-ticket+jwt";
 /// Request header carrying the signed short-lived blob grant (never cookies).
 pub const BLOB_GRANT_HEADER: &str = "x-maktab-blob-grant";
 /// Request header carrying the single-use ES256 proof-of-possession JWS.
@@ -697,25 +712,21 @@ impl fmt::Debug for CommitBlobResponse {
     }
 }
 
-/// Build the canonical HMAC-SHA256 preimage for a server-minted orphan GC deletion ticket.
-/// Identical to TypeScript `gcTicketMacPreimage`.
-pub fn gc_ticket_mac_preimage(
-    region: BlobRegion,
-    tenant_id: crate::TenantId,
-    workspace_id: crate::WorkspaceId,
-    storage_key: &str,
-    pending_delete_at: UnixTime,
-    expires_at: UnixTime,
-) -> String {
-    format!(
-        "maktab.drive.gc_ticket.v1\n{}\n{}\n{}\n{}\n{}\n{}\n",
-        region.as_str(),
-        tenant_id.0,
-        workspace_id.0,
-        storage_key,
-        pending_delete_at.secs(),
-        expires_at.secs()
-    )
+/// Claims signed inside a server-only ES256 (`maktab-gc-ticket+jwt`) orphan GC deletion ticket.
+/// Signed by the server's private P-256 key (`GrantKeyRing`) and verified by the Worker against
+/// its pinned public JWK (`GRANT_VERIFY_KEYS_JSON`) — never using `AUTHORIZER_CHANNEL_SECRET`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GcTicketClaims {
+    pub iss: String,
+    pub aud: String,
+    pub region: BlobRegion,
+    pub tenant_id: crate::TenantId,
+    pub workspace_id: crate::WorkspaceId,
+    pub storage_key: String,
+    pub pending_delete_at: UnixTime,
+    pub iat: UnixTime,
+    pub exp: UnixTime,
 }
 
 /// Stage-1 orphan GC sweep request sent by the Worker's `scheduled()` cron handler to
@@ -732,27 +743,16 @@ pub struct GcSweepRequest {
     pub limit: u32,
 }
 
-/// Server-HMAC'd deletion ticket authorizing the regional Worker `scheduled()` cron to delete
-/// ONE `pending_delete_at`-marked orphan object from R2 and confirm its exact `pending_delete_at`.
+/// Server-signed ES256 deletion ticket wrapper returned by `POST /internal/blob/gc/sweep`.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GcDeleteTicket {
-    pub region: BlobRegion,
-    pub tenant_id: crate::TenantId,
-    pub workspace_id: crate::WorkspaceId,
-    pub storage_key: String,
-    pub pending_delete_at: UnixTime,
-    pub expires_at: UnixTime,
-    pub mac: String,
+    pub ticket_token: String,
 }
 
 impl fmt::Debug for GcDeleteTicket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GcDeleteTicket")
-            .field("region", &self.region)
-            .field("pending_delete_at", &self.pending_delete_at)
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
+        f.debug_struct("GcDeleteTicket").finish_non_exhaustive()
     }
 }
 
@@ -771,12 +771,7 @@ pub struct GcSweepResponse {
 pub struct ConfirmDeleteBlobRequest {
     pub decision_id: String,
     pub region: BlobRegion,
-    pub tenant_id: crate::TenantId,
-    pub workspace_id: crate::WorkspaceId,
-    pub storage_key: String,
-    pub pending_delete_at: UnixTime,
-    pub ticket_expires_at: UnixTime,
-    pub ticket_mac: String,
+    pub ticket_token: String,
 }
 
 impl fmt::Debug for ConfirmDeleteBlobRequest {
@@ -784,7 +779,6 @@ impl fmt::Debug for ConfirmDeleteBlobRequest {
         f.debug_struct("ConfirmDeleteBlobRequest")
             .field("decision_id", &self.decision_id)
             .field("region", &self.region)
-            .field("pending_delete_at", &self.pending_delete_at)
             .finish_non_exhaustive()
     }
 }

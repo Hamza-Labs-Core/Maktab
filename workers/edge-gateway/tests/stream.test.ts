@@ -6,29 +6,35 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
-import {
+import blobWorker, {
+  AUTHORIZE_DEADLINE_MS,
   BLOB_DIGEST_HEADER,
   BLOB_GRANT_HEADER,
   BLOB_PROOF_HEADER,
   CHANNEL_AUTH_HEADER,
+  GC_DELETE_MIN_REMAINING_SECS,
+  GC_SWEEP_BATCH_LIMIT,
+  GC_SWEEP_DEADLINE_MS,
+  INTERNAL_GC_SWEEP_PATH,
   executeTicketedGcDelete,
   handleBlobRequest,
   handleScheduledGc,
+  type ScheduledGcSummary,
 } from "../src/blob.ts";
 import {
+  GC_TICKET_TTL_SECS,
   MAX_BLOB_CHUNK_BYTES,
   MAX_GRANT_CLOCK_SKEW_SECS,
   MAX_STAGED_PARTS,
   ORPHAN_SWEEP_MIN_GRACE_SECS,
   R2_MIN_MULTIPART_PART_BYTES,
   R2_STAGED_PARTS_PER_MULTIPART,
-  computeGcTicketMac,
   computePartsManifestSha256,
   pendingFinalizeTtlSecs,
   sha256Hex,
   type StagedPartRef,
 } from "../src/grant.ts";
-import { MockR2Bucket, createTestGateway } from "./helpers.ts";
+import { MockR2Bucket, createTestGateway, generateTestEs256Key, signGcTicket } from "./helpers.ts";
 
 describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cost counters", () => {
   it("streams 64 MiB as 16 x 4 MiB aligned chunks with digest verification, retry on 503, and zero object bytes in API auth calls", async () => {
@@ -751,22 +757,31 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     assert.equal(ctx.metrics.denialsByReason.expired_grant, expiredDenialsBefore + 1);
     assert.equal(ctx.authorizer.row.objectVersion, "ver-9mib");
 
-    // 4. Verify minimum GC grace constant >= 900 s + clock skew, NO inbound public `/internal/gc/delete`
-    //    route on `handleBlobRequest` (404), and full `scheduled()` cron GC with HMAC-verified tickets:
-    //    - Tampered/expired tickets are rejected with ZERO R2 deletes.
+    // 4. Verify minimum GC grace constant >= 900 s + clock skew, dedicated sweep deadline,
+    //    NO inbound public `/internal/gc/delete` route on `handleBlobRequest` (404),
+    //    3-argument Cloudflare `scheduled(controller, env, ctx)` handler with internal constant limit,
+    //    asymmetric ES256-verified tickets (zero shared channel secret in ticket crypto), and
+    //    expiry safety margin before `BLOBS.delete`:
+    //    - Rogue-key / tampered / near-expiry tickets are rejected with ZERO R2 deletes.
     //    - R2 DELETE failure returns retryable error (503 class) and NEVER calls confirm.
     //    - Valid ticket deletes from R2 and confirms via `/internal/blob/gc/confirm` (200).
     //    - Refused confirm (HTTP 409 when `pending_delete_at` mismatches or row already cleared)
     //      returns `"conflict"` (NOT retryable 503).
     assert.ok(ORPHAN_SWEEP_MIN_GRACE_SECS >= 900 + MAX_GRANT_CLOCK_SKEW_SECS);
+    assert.ok(GC_SWEEP_DEADLINE_MS > AUTHORIZE_DEADLINE_MS);
+    assert.ok(
+      GC_DELETE_MIN_REMAINING_SECS >= Math.ceil(AUTHORIZE_DEADLINE_MS / 1000) + MAX_GRANT_CLOCK_SKEW_SECS,
+    );
     const gcTenantId = "00000000-0000-0000-0000-000000001001";
     const gcWorkspaceId = "00000000-0000-0000-0000-000000002001";
     const orphanKey = `workspaces/${gcWorkspaceId}/blobs/${"a".repeat(64)}`;
     const conflictKey = `workspaces/${gcWorkspaceId}/blobs/${"b".repeat(64)}`;
     const forgedKey = `workspaces/${gcWorkspaceId}/blobs/${"c".repeat(64)}`;
+    const nearExpiryKey = `workspaces/${gcWorkspaceId}/blobs/${"d".repeat(64)}`;
     ctx.bucket.setObject(orphanKey, new Uint8Array([1, 2, 3, 4]));
     ctx.bucket.setObject(conflictKey, new Uint8Array([5, 6, 7, 8]));
     ctx.bucket.setObject(forgedKey, new Uint8Array([9, 10, 11, 12]));
+    ctx.bucket.setObject(nearExpiryKey, new Uint8Array([13, 14, 15, 16]));
 
     // Public blobs host MUST NOT expose `/internal/gc/delete` (returns 404 before authorizer/R2).
     const inboundGcRes = await handleBlobRequest(
@@ -787,38 +802,71 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     assert.equal(inboundGcRes.status, 404);
     assert.ok(ctx.bucket.objects.has(orphanKey));
 
-    // Queue one marked orphan and one tampered/forged ticket on the sweep endpoint.
+    // Queue one marked orphan, one rogue-key forged ES256 ticket, and one valid ES256 ticket
+    // whose remaining lifetime is below `GC_DELETE_MIN_REMAINING_SECS` (must reject BEFORE delete).
     const stampedAt = ctx.clock.nowSecs;
-    ctx.authorizer.pendingDeleteEntries.set(orphanKey, {
-      tenantId: gcTenantId,
-      workspaceId: gcWorkspaceId,
-      pendingDeleteAt: stampedAt,
-    });
-    ctx.authorizer.extraSweepTickets.push({
+    const rogueKey = await generateTestEs256Key("rogue-gc-k1");
+    const forgedTicketToken = await signGcTicket(rogueKey, {
+      iss: ctx.env.AUTH_ORIGIN,
+      aud: `https://${ctx.env.BLOB_HOST}`,
       region: "eu",
       tenant_id: gcTenantId,
       workspace_id: gcWorkspaceId,
       storage_key: forgedKey,
       pending_delete_at: stampedAt,
-      expires_at: stampedAt + 300,
-      mac: "0".repeat(64), // invalid HMAC!
+      iat: stampedAt,
+      exp: stampedAt + GC_TICKET_TTL_SECS,
+    });
+    const nearExpiryTicketToken = await signGcTicket(ctx.issuerKey, {
+      iss: ctx.env.AUTH_ORIGIN,
+      aud: `https://${ctx.env.BLOB_HOST}`,
+      region: "eu",
+      tenant_id: gcTenantId,
+      workspace_id: gcWorkspaceId,
+      storage_key: nearExpiryKey,
+      pending_delete_at: stampedAt,
+      iat: stampedAt - (GC_TICKET_TTL_SECS - (GC_DELETE_MIN_REMAINING_SECS - 1)),
+      exp: stampedAt + (GC_DELETE_MIN_REMAINING_SECS - 1),
     });
 
-    // When R2 DELETE fails, scheduled() records retryableError (503 class) and NEVER confirms.
+    ctx.authorizer.pendingDeleteEntries.set(orphanKey, {
+      tenantId: gcTenantId,
+      workspaceId: gcWorkspaceId,
+      pendingDeleteAt: stampedAt,
+    });
+    ctx.authorizer.extraSweepTickets.push(
+      { ticket_token: forgedTicketToken },
+      { ticket_token: nearExpiryTicketToken },
+    );
+
+    // When R2 DELETE fails, scheduled() records retryableError (503 class) and NEVER confirms;
+    // rogue-key and near-expiry tickets are rejected before touching R2.
     ctx.bucket.failAll = true;
     const failedCron = await handleScheduledGc({ cron: "*/15 * * * *" }, ctx.env);
     ctx.bucket.failAll = false;
-    assert.equal(failedCron.swept, 2);
-    assert.equal(failedCron.rejectedTickets, 1);
+    assert.equal(failedCron.swept, 3);
+    assert.equal(failedCron.rejectedTickets, 2);
     assert.equal(failedCron.retryableErrors, 1);
     assert.equal(failedCron.confirmed, 0);
     assert.equal(failedCron.conflicts, 0);
     assert.deepEqual(ctx.authorizer.confirmedDeleteKeys, []);
     assert.ok(ctx.bucket.objects.has(orphanKey));
     assert.ok(ctx.bucket.objects.has(forgedKey));
+    assert.ok(ctx.bucket.objects.has(nearExpiryKey));
 
-    // When R2 DELETE succeeds, valid ticket deletes + confirms (200); forged ticket still rejected.
-    const okCron = await handleScheduledGc({ cron: "*/15 * * * *" }, ctx.env);
+    // Invoke the real Cloudflare 3-argument default export `scheduled(controller, env, ctx)`
+    // with a `ctx` stub (`waitUntil`), proving `ctx` is NEVER misbound as `limit` (`"limit": null`)
+    // and the outgoing sweep request carries the exact internal constant `GC_SWEEP_BATCH_LIMIT`.
+    const auditBeforeScheduled = ctx.authorizer.audit.length;
+    const waitedPromises: Promise<unknown>[] = [];
+    const ctxStub = {
+      waitUntil(promise: Promise<unknown>): void {
+        waitedPromises.push(promise);
+      },
+    };
+    blobWorker.scheduled({ cron: "*/15 * * * *" }, ctx.env, ctxStub);
+    assert.equal(waitedPromises.length, 1);
+    const okCron = (await waitedPromises[0]) as ScheduledGcSummary;
     assert.equal(okCron.swept, 1);
     assert.equal(okCron.confirmed, 1);
     assert.equal(okCron.rejectedTickets, 0);
@@ -827,6 +875,28 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     assert.deepEqual(ctx.authorizer.confirmedDeleteKeys, [orphanKey]);
     assert.equal(ctx.bucket.objects.has(orphanKey), false);
     assert.ok(ctx.bucket.objects.has(forgedKey));
+    assert.ok(ctx.bucket.objects.has(nearExpiryKey));
+
+    const sweepAudit = ctx.authorizer.audit
+      .slice(auditBeforeScheduled)
+      .find((entry) => entry.url.endsWith(INTERNAL_GC_SWEEP_PATH));
+    assert.ok(sweepAudit !== undefined, "scheduled() must call POST /internal/blob/gc/sweep");
+    const sweepReqJson = JSON.parse(sweepAudit.requestBody) as { limit: unknown };
+    assert.equal(sweepReqJson.limit, GC_SWEEP_BATCH_LIMIT);
+    assert.equal(typeof sweepReqJson.limit, "number");
+
+    // Dedicated sweep timeout (`GC_SWEEP_TIMEOUT_MS` / `GC_SWEEP_DEADLINE_MS`) allows sweeps
+    // slower than `AUTHORIZE_TIMEOUT_MS` to succeed cleanly instead of timing out at 2 s.
+    ctx.authorizer.sweepDelayMs = 80;
+    try {
+      const slowSweep = await handleScheduledGc(
+        { cron: "*/15 * * * *" },
+        { ...ctx.env, AUTHORIZE_TIMEOUT_MS: 30, GC_SWEEP_TIMEOUT_MS: 500 },
+      );
+      assert.equal(slowSweep.retryableErrors, 0);
+    } finally {
+      ctx.authorizer.sweepDelayMs = 0;
+    }
 
     // Refused confirm (HTTP 409 when pending_delete_at mismatches the marked row) returns `"conflict"`,
     // NOT `"retryable_error"` (503)!
@@ -835,28 +905,33 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
       workspaceId: gcWorkspaceId,
       pendingDeleteAt: stampedAt + 10, // different timestamp than ticket!
     });
-    const staleMac = await computeGcTicketMac(
-      ctx.authorizer.channelSecret,
-      "eu",
-      gcTenantId,
-      gcWorkspaceId,
-      conflictKey,
-      stampedAt,
-      stampedAt + 300,
-    );
+    const staleTicketToken = await signGcTicket(ctx.issuerKey, {
+      iss: ctx.env.AUTH_ORIGIN,
+      aud: `https://${ctx.env.BLOB_HOST}`,
+      region: "eu",
+      tenant_id: gcTenantId,
+      workspace_id: gcWorkspaceId,
+      storage_key: conflictKey,
+      pending_delete_at: stampedAt,
+      iat: stampedAt,
+      exp: stampedAt + GC_TICKET_TTL_SECS,
+    });
     const conflictOutcome = await executeTicketedGcDelete(
-      {
-        region: "eu",
-        tenant_id: gcTenantId,
-        workspace_id: gcWorkspaceId,
-        storage_key: conflictKey,
-        pending_delete_at: stampedAt,
-        expires_at: stampedAt + 300,
-        mac: staleMac,
-      },
+      { ticket_token: staleTicketToken },
       ctx.env,
     );
     assert.equal(conflictOutcome, "conflict");
     assert.ok(!ctx.authorizer.confirmedDeleteKeys.includes(conflictKey));
+
+    // Near-expiry ticket with exp - now < GC_DELETE_MIN_REMAINING_SECS is rejected directly by
+    // `executeTicketedGcDelete` with ZERO R2 delete calls.
+    const callsBeforeMarginCheck = ctx.bucket.calls.length;
+    const marginOutcome = await executeTicketedGcDelete(
+      { ticket_token: nearExpiryTicketToken },
+      ctx.env,
+    );
+    assert.equal(marginOutcome, "rejected_ticket");
+    assert.equal(ctx.bucket.calls.length, callsBeforeMarginCheck);
+    assert.ok(ctx.bucket.objects.has(nearExpiryKey));
   });
 });

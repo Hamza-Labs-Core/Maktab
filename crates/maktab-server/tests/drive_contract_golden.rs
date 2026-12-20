@@ -6,7 +6,7 @@
 use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, AuthorizeBlobResponse, BlobGrantClaims, BlobProofClaims,
     CommitBlobRequest, CommitBlobResponse, ConfirmDeleteBlobRequest, ConfirmDeleteBlobResponse,
-    GcSweepRequest, GcSweepResponse,
+    GcSweepRequest, GcSweepResponse, GcTicketClaims,
 };
 use serde_json::Value;
 
@@ -64,6 +64,13 @@ fn rust_protocol_types_match_shared_worker_golden_contract_with_deny_unknown_fie
         let roundtrip = serde_json::to_value(&parsed).unwrap();
         assert_eq!(roundtrip, *resp);
     }
+
+    let gc_claims: GcTicketClaims =
+        serde_json::from_value(fixture["gc_ticket_claims"].clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&gc_claims).unwrap(),
+        fixture["gc_ticket_claims"]
+    );
 
     for req in fixture["confirm_delete_requests"].as_array().unwrap() {
         let parsed: ConfirmDeleteBlobRequest = serde_json::from_value(req.clone()).unwrap();

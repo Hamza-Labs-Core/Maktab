@@ -44,6 +44,7 @@ export const MAX_COMPACT_JWS_BYTES = 16 * 1024;
 export const MAX_KID_BYTES = 256;
 export const BLOB_GRANT_TYP = "maktab-blob-grant+jwt";
 export const BLOB_PROOF_TYP = "maktab-blob-proof+jwt";
+export const BLOB_GC_TICKET_TYP = "maktab-gc-ticket+jwt";
 
 export function pendingFinalizeTtlSecs(partCount: number): number {
   const count = Math.max(0, Math.floor(partCount));
@@ -149,6 +150,22 @@ export interface BlobProofClaims {
   readonly grant_hash: string;
 }
 
+export interface GcTicketClaims {
+  readonly iss: string;
+  readonly aud: string;
+  readonly region: BlobRegion;
+  readonly tenant_id: string;
+  readonly workspace_id: string;
+  readonly storage_key: string;
+  readonly pending_delete_at: number;
+  readonly iat: number;
+  readonly exp: number;
+}
+
+export type GcTicketVerifyResult =
+  | { readonly ok: true; readonly kid: string; readonly claims: GcTicketClaims }
+  | { readonly ok: false; readonly reason: BlobDenyReason };
+
 export interface PublicEs256Jwk {
   readonly kty: "EC";
   readonly crv: "P-256";
@@ -216,6 +233,18 @@ const ALLOWED_GRANT_CLAIM_KEYS = new Set([
 ]);
 
 const ALLOWED_PROOF_CLAIM_KEYS = new Set(["jti", "htm", "htu", "iat", "grant_hash"]);
+const ALLOWED_GC_TICKET_CLAIM_KEYS = new Set([
+  "iss",
+  "aud",
+  "region",
+  "tenant_id",
+  "workspace_id",
+  "storage_key",
+  "pending_delete_at",
+  "iat",
+  "exp",
+]);
+const GC_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isBlobRegion(value: unknown): value is BlobRegion {
   return value === "eu" || value === "us";
@@ -314,78 +343,6 @@ export async function computePartsManifestSha256(parts: readonly StagedPartRef[]
     preimage += `${part.part_index}:${part.range.start}:${part.range.end_inclusive}:${part.sha256}\n`;
   }
   return sha256Hex(textEncoder.encode(preimage));
-}
-
-/**
- * Canonical HMAC-SHA256 preimage for a server-minted orphan GC deletion ticket.
- * Identical to Rust `maktab_protocol::drive_gateway::gc_ticket_mac_preimage`.
- */
-export function gcTicketMacPreimage(
-  region: BlobRegion,
-  tenantId: string,
-  workspaceId: string,
-  storageKey: string,
-  pendingDeleteAt: number,
-  expiresAt: number,
-): string {
-  return `maktab.drive.gc_ticket.v1\n${region}\n${tenantId}\n${workspaceId}\n${storageKey}\n${pendingDeleteAt}\n${expiresAt}\n`;
-}
-
-export async function computeGcTicketMac(
-  secret: string,
-  region: BlobRegion,
-  tenantId: string,
-  workspaceId: string,
-  storageKey: string,
-  pendingDeleteAt: number,
-  expiresAt: number,
-): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    textEncoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const preimage = gcTicketMacPreimage(
-    region,
-    tenantId,
-    workspaceId,
-    storageKey,
-    pendingDeleteAt,
-    expiresAt,
-  );
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, textEncoder.encode(preimage)));
-  let hex = "";
-  for (let i = 0; i < sig.length; i++) {
-    hex += sig[i].toString(16).padStart(2, "0");
-  }
-  return hex;
-}
-
-export async function verifyGcTicketMac(
-  secret: string,
-  region: BlobRegion,
-  tenantId: string,
-  workspaceId: string,
-  storageKey: string,
-  pendingDeleteAt: number,
-  expiresAt: number,
-  providedMac: string,
-): Promise<boolean> {
-  if (!isValidSha256Hex(providedMac)) {
-    return false;
-  }
-  const expected = await computeGcTicketMac(
-    secret,
-    region,
-    tenantId,
-    workspaceId,
-    storageKey,
-    pendingDeleteAt,
-    expiresAt,
-  );
-  return constantTimeEqual(expected, providedMac);
 }
 
 /**
@@ -834,5 +791,124 @@ export async function verifyProofToken(
   return {
     ok: true,
     claims: { jti, htm, htu, iat, grant_hash: grantHash },
+  };
+}
+
+export interface VerifyGcTicketOptions {
+  readonly expectedRegion: BlobRegion;
+  readonly expectedIssuer: string;
+  readonly expectedAudience: string;
+  readonly nowSecs: number;
+  /** Minimum remaining lifetime (`exp - nowSecs`) required before issuing `BLOBS.delete`. */
+  readonly minRemainingSecs: number;
+  readonly verifyKeys: readonly PublicEs256Jwk[];
+}
+
+/**
+ * Verify a server-signed asymmetric ES256 orphan GC deletion ticket (`maktab-gc-ticket+jwt`)
+ * against the Worker's pinned public JWKs (`GRANT_VERIFY_KEYS_JSON`). Never uses any shared
+ * channel secret. Enforces signature verification BEFORE trusting any claims and requires
+ * `exp - nowSecs >= minRemainingSecs` (`AUTHORIZE_DEADLINE + MAX_GRANT_CLOCK_SKEW_SECS`).
+ */
+export async function verifyGcTicketToken(
+  token: string,
+  options: VerifyGcTicketOptions,
+): Promise<GcTicketVerifyResult> {
+  const split = splitCompactJws(token);
+  if (!split) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+  const { signingInput, headerJson, payloadJson, signatureBytes } = split;
+  if (headerJson.alg !== "ES256" || headerJson.typ !== BLOB_GC_TICKET_TYP) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+  for (const forbidden of FORBIDDEN_GRANT_HEADERS) {
+    if (forbidden in headerJson) {
+      return { ok: false, reason: "invalid_grant" };
+    }
+  }
+  const kid = headerJson.kid;
+  if (typeof kid !== "string" || kid.length === 0 || kid.length > MAX_KID_BYTES) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+  const matches = options.verifyKeys.filter(
+    (candidate) => candidate.kid !== undefined && constantTimeEqual(candidate.kid, kid),
+  );
+  if (matches.length !== 1) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+  const validSig = await verifyEs256Signature(matches[0], signingInput, signatureBytes);
+  if (!validSig) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+
+  for (const key of Object.keys(payloadJson)) {
+    if (!ALLOWED_GC_TICKET_CLAIM_KEYS.has(key)) {
+      return { ok: false, reason: "invalid_grant" };
+    }
+  }
+
+  const region = payloadJson.region;
+  if (!isBlobRegion(region)) {
+    return { ok: false, reason: "residency_violation" };
+  }
+  if (region !== options.expectedRegion) {
+    return { ok: false, reason: "wrong_region" };
+  }
+  if (payloadJson.iss !== options.expectedIssuer) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+  if (payloadJson.aud !== options.expectedAudience) {
+    return { ok: false, reason: "wrong_audience" };
+  }
+
+  const tenantId = payloadJson.tenant_id;
+  const workspaceId = payloadJson.workspace_id;
+  const storageKey = payloadJson.storage_key;
+  const pendingDeleteAt = payloadJson.pending_delete_at;
+  const iat = payloadJson.iat;
+  const exp = payloadJson.exp;
+  if (
+    typeof tenantId !== "string" ||
+    !GC_UUID_RE.test(tenantId) ||
+    typeof workspaceId !== "string" ||
+    !GC_UUID_RE.test(workspaceId) ||
+    typeof storageKey !== "string" ||
+    !storageKey.startsWith(`workspaces/${workspaceId}/blobs/`) ||
+    !/^workspaces\/[^/]+\/blobs\/[0-9a-f]{64}$/.test(storageKey) ||
+    typeof pendingDeleteAt !== "number" ||
+    !Number.isSafeInteger(pendingDeleteAt) ||
+    pendingDeleteAt <= 0 ||
+    typeof iat !== "number" ||
+    !Number.isSafeInteger(iat) ||
+    typeof exp !== "number" ||
+    !Number.isSafeInteger(exp)
+  ) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+  if (exp <= iat || exp - iat > GC_TICKET_TTL_SECS) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+  if (iat > options.nowSecs + MAX_GRANT_CLOCK_SKEW_SECS) {
+    return { ok: false, reason: "invalid_grant" };
+  }
+  if (exp - options.nowSecs < options.minRemainingSecs) {
+    return { ok: false, reason: "expired_grant" };
+  }
+
+  return {
+    ok: true,
+    kid,
+    claims: {
+      iss: payloadJson.iss as string,
+      aud: payloadJson.aud as string,
+      region,
+      tenant_id: tenantId,
+      workspace_id: workspaceId,
+      storage_key: storageKey,
+      pending_delete_at: pendingDeleteAt,
+      iat,
+      exp,
+    },
   };
 }

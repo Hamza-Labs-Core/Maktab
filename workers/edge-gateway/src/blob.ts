@@ -34,7 +34,7 @@ import {
   sha256Base64Url,
   sha256Hex,
   validateByteInterval,
-  verifyGcTicketMac,
+  verifyGcTicketToken,
   verifyGrantToken,
   verifyProofToken,
   type BlobDenyReason,
@@ -45,6 +45,10 @@ import {
 } from "./grant.ts";
 
 export const AUTHORIZE_DEADLINE_MS = 2_000;
+export const GC_SWEEP_DEADLINE_MS = 10_000;
+export const GC_SWEEP_BATCH_LIMIT = 64;
+export const GC_DELETE_MIN_REMAINING_SECS =
+  Math.ceil(AUTHORIZE_DEADLINE_MS / 1_000) + MAX_GRANT_CLOCK_SKEW_SECS;
 export const INTERNAL_AUTHORIZE_PATH = "/internal/blob/authorize";
 export const INTERNAL_COMMIT_PATH = "/internal/blob/commit";
 export const INTERNAL_GC_SWEEP_PATH = "/internal/blob/gc/sweep";
@@ -161,13 +165,7 @@ export interface GcSweepRequest {
 }
 
 export interface GcDeleteTicket {
-  readonly region: BlobRegion;
-  readonly tenant_id: string;
-  readonly workspace_id: string;
-  readonly storage_key: string;
-  readonly pending_delete_at: number;
-  readonly expires_at: number;
-  readonly mac: string;
+  readonly ticket_token: string;
 }
 
 export interface GcSweepResponse {
@@ -178,12 +176,7 @@ export interface GcSweepResponse {
 export interface ConfirmDeleteBlobRequest {
   readonly decision_id: string;
   readonly region: BlobRegion;
-  readonly tenant_id: string;
-  readonly workspace_id: string;
-  readonly storage_key: string;
-  readonly pending_delete_at: number;
-  readonly ticket_expires_at: number;
-  readonly ticket_mac: string;
+  readonly ticket_token: string;
 }
 
 export interface ConfirmDeleteBlobResponse {
@@ -250,6 +243,7 @@ export interface BlobWorkerEnv {
   readonly NOW_SECS?: () => number;
   readonly AUTHORIZER_FETCH?: (input: string, init: RequestInit) => Promise<Response>;
   readonly AUTHORIZE_TIMEOUT_MS?: number;
+  readonly GC_SWEEP_TIMEOUT_MS?: number;
   readonly METRICS?: GatewayMetrics;
 }
 
@@ -1166,15 +1160,14 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
   }
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
- * Verify a server-HMAC'd GC deletion ticket, delete the marked object from the regional R2
- * binding, and confirm deletion with `POST /internal/blob/gc/confirm` ONLY after `BLOBS.delete`
- * succeeds.
+ * Verify an asymmetric ES256 server-signed GC deletion ticket against `GRANT_VERIFY_KEYS_JSON`
+ * (never using `AUTHORIZER_CHANNEL_SECRET`), delete the marked object from the regional R2
+ * binding ONLY if `exp - nowSecs >= GC_DELETE_MIN_REMAINING_SECS`, and confirm deletion with
+ * `POST /internal/blob/gc/confirm` ONLY after `BLOBS.delete` succeeds.
  *
  * Distinct outcomes:
- * - `"rejected_ticket"`: ticket MAC/expiry/region/key invalid -> zero R2 calls.
+ * - `"rejected_ticket"`: ES256 signature/expiry margin/region/key invalid -> zero R2 calls.
  * - `"confirmed"`: R2 DELETE succeeded and server returned HTTP 200 (`confirmed: true`).
  * - `"conflict"`: server returned HTTP 409 (row not marked, `pending_delete_at` mismatch, or re-referenced).
  * - `"retryable_error"`: R2 DELETE or transport/503 failure (retryable on next cron tick).
@@ -1188,7 +1181,9 @@ export async function executeTicketedGcDelete(
   }
   const region: BlobRegion = env.REGION;
   const expected = expectedRegionConfig(region);
+  const verifyKeys = parseVerifyKeys(env.GRANT_VERIFY_KEYS_JSON);
   if (
+    !verifyKeys ||
     env.AUTH_ORIGIN !== expected.authOrigin ||
     env.EXPECTED_JURISDICTION !== expected.jurisdiction ||
     (env.BLOBS.jurisdiction !== undefined && env.BLOBS.jurisdiction !== expected.jurisdiction) ||
@@ -1199,37 +1194,26 @@ export async function executeTicketedGcDelete(
     return "retryable_error";
   }
 
+  if (typeof ticket.ticket_token !== "string" || ticket.ticket_token.length === 0) {
+    return "rejected_ticket";
+  }
   const nowSecs = env.NOW_SECS ? env.NOW_SECS() : Math.floor(Date.now() / 1000);
-  if (
-    ticket.region !== region ||
-    !UUID_RE.test(ticket.tenant_id) ||
-    !UUID_RE.test(ticket.workspace_id) ||
-    !Number.isSafeInteger(ticket.pending_delete_at) ||
-    !Number.isSafeInteger(ticket.expires_at) ||
-    nowSecs > ticket.expires_at ||
-    !ticket.storage_key.startsWith(`workspaces/${ticket.workspace_id}/blobs/`) ||
-    !/^workspaces\/[^/]+\/blobs\/[0-9a-f]{64}$/.test(ticket.storage_key)
-  ) {
+  const verified = await verifyGcTicketToken(ticket.ticket_token, {
+    expectedRegion: region,
+    expectedIssuer: expected.authOrigin,
+    expectedAudience: `https://${expected.host}`,
+    nowSecs,
+    minRemainingSecs: GC_DELETE_MIN_REMAINING_SECS,
+    verifyKeys,
+  });
+  if (!verified.ok) {
     return "rejected_ticket";
   }
-
-  const validMac = await verifyGcTicketMac(
-    env.AUTHORIZER_CHANNEL_SECRET,
-    ticket.region,
-    ticket.tenant_id,
-    ticket.workspace_id,
-    ticket.storage_key,
-    ticket.pending_delete_at,
-    ticket.expires_at,
-    ticket.mac,
-  );
-  if (!validMac) {
-    return "rejected_ticket";
-  }
+  const claims = verified.claims;
 
   try {
     if (env.METRICS) env.METRICS.r2ClassAOps += 1;
-    await env.BLOBS.delete(ticket.storage_key);
+    await env.BLOBS.delete(claims.storage_key);
   } catch {
     return "retryable_error";
   }
@@ -1241,12 +1225,7 @@ export async function executeTicketedGcDelete(
   const confirmPayload: ConfirmDeleteBlobRequest = {
     decision_id: decisionId,
     region,
-    tenant_id: ticket.tenant_id,
-    workspace_id: ticket.workspace_id,
-    storage_key: ticket.storage_key,
-    pending_delete_at: ticket.pending_delete_at,
-    ticket_expires_at: ticket.expires_at,
-    ticket_mac: ticket.mac,
+    ticket_token: ticket.ticket_token,
   };
   const confirmResult = await postControlJsonWithStatuses<ConfirmDeleteBlobResponse>(
     confirmUrl,
@@ -1274,23 +1253,26 @@ export async function executeTicketedGcDelete(
 
 /**
  * Worker `scheduled()` cron handler for orphan published R2 object GC:
- * 1. Calls `POST ${AUTH_ORIGIN}/internal/blob/gc/sweep` to obtain server-HMAC'd deletion tickets.
- * 2. Verifies each ticket's HMAC, expiry, region, and key format before calling `BLOBS.delete`.
- * 3. Calls `POST ${AUTH_ORIGIN}/internal/blob/gc/confirm` with the exact ticketed `pending_delete_at`.
+ * 1. Calls `POST ${AUTH_ORIGIN}/internal/blob/gc/sweep` under dedicated `GC_SWEEP_DEADLINE_MS`
+ *    with internal constant `GC_SWEEP_BATCH_LIMIT` to obtain ES256-signed deletion tickets.
+ * 2. Verifies each ticket's ES256 signature against `GRANT_VERIFY_KEYS_JSON` and remaining
+ *    lifetime >= `AUTHORIZE_DEADLINE + MAX_GRANT_CLOCK_SKEW_SECS` before calling `BLOBS.delete`.
+ * 3. Calls `POST ${AUTH_ORIGIN}/internal/blob/gc/confirm` with the signed ticket.
  *
  * Runs strictly on Worker cron triggers — never exposed as an inbound public HTTP route.
  */
 export async function handleScheduledGc(
   _controller: { readonly cron?: string } | undefined,
   env: BlobWorkerEnv,
-  limit = 64,
 ): Promise<ScheduledGcSummary> {
   if (!isBlobRegion(env.REGION)) {
     return { swept: 0, rejectedTickets: 0, confirmed: 0, conflicts: 0, retryableErrors: 1 };
   }
   const region: BlobRegion = env.REGION;
   const expected = expectedRegionConfig(region);
+  const verifyKeys = parseVerifyKeys(env.GRANT_VERIFY_KEYS_JSON);
   if (
+    !verifyKeys ||
     env.AUTH_ORIGIN !== expected.authOrigin ||
     env.EXPECTED_JURISDICTION !== expected.jurisdiction ||
     (env.BLOBS.jurisdiction !== undefined && env.BLOBS.jurisdiction !== expected.jurisdiction) ||
@@ -1302,19 +1284,19 @@ export async function handleScheduledGc(
 
   const decisionId = crypto.randomUUID();
   const fetcher = env.AUTHORIZER_FETCH ?? fetch;
-  const timeoutMs = env.AUTHORIZE_TIMEOUT_MS ?? AUTHORIZE_DEADLINE_MS;
+  const sweepTimeoutMs = env.GC_SWEEP_TIMEOUT_MS ?? GC_SWEEP_DEADLINE_MS;
   const sweepUrl = `${expected.authOrigin}${INTERNAL_GC_SWEEP_PATH}`;
   const sweepPayload: GcSweepRequest = {
     decision_id: decisionId,
     region,
-    limit: Math.max(1, Math.min(100, Math.floor(limit))),
+    limit: GC_SWEEP_BATCH_LIMIT,
   };
   const sweepResult = await postControlJson<GcSweepResponse>(
     sweepUrl,
     env.AUTHORIZER_CHANNEL_SECRET,
     sweepPayload,
     fetcher,
-    timeoutMs,
+    sweepTimeoutMs,
     env.METRICS,
   );
   if (
@@ -1357,5 +1339,11 @@ export async function handleScheduledGc(
 
 export default {
   fetch: handleBlobRequest,
-  scheduled: handleScheduledGc,
+  scheduled(
+    controller: { readonly cron?: string },
+    env: BlobWorkerEnv,
+    ctx: { waitUntil(promise: Promise<unknown>): void },
+  ): void {
+    ctx.waitUntil(handleScheduledGc(controller, env));
+  },
 };
