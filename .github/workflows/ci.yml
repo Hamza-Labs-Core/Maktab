@@ -77,10 +77,10 @@ jobs:
           --health-retries 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Apply migrations and run storage assertions
+      - name: Apply migrations and run storage, quarantine and audit assertions
         working-directory: crates/maktab-server
         run: |
           set -euo pipefail
-          for file in migrations/0401_identity.sql migrations/0404_storage.sql tests/sql/0404_storage_test.sql; do
+          for file in migrations/0401_identity.sql migrations/0404_storage.sql tests/sql/0404_storage_test.sql migrations/0405_quarantine_audit.sql tests/sql/0405_quarantine_audit_test.sql; do
             psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -q -f "$file"
           done

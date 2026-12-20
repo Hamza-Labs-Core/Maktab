@@ -198,7 +198,40 @@ impl StandardRead {
     }
 }
 
+/// Stored identity of one quarantined upload (`uploads` row). It carries no authority:
+/// a worker redeems it against the current membership, ACL, mode and head.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QuarantineTicket {
+    pub region: HomeRegion,
+    pub tenant: TenantId,
+    pub workspace: WorkspaceId,
+    pub object: ObjectId,
+    /// The version this upload becomes: the head at reservation plus one.
+    pub version: u64,
+    pub actor: ActorId,
+    pub key: KeyGeneration,
+    pub acl_generation: u64,
+    pub request_id: RequestId,
+    pub op_id: OperationId,
+}
+
 impl QuarantineWrite {
+    /// The identity to persist with the upload.
+    pub fn ticket(&self) -> QuarantineTicket {
+        QuarantineTicket {
+            region: self.holder.region,
+            tenant: self.holder.tenant,
+            workspace: self.scope.workspace_id,
+            object: self.scope.object_id,
+            version: self.scope.version,
+            actor: self.holder.actor,
+            key: self.key,
+            acl_generation: self.acl_generation,
+            request_id: self.holder.request_id,
+            op_id: self.holder.op_id,
+        }
+    }
+
     pub fn dek_id(&self) -> KeyId {
         self.key.dek_id
     }
@@ -757,6 +790,74 @@ impl Authorizer {
             },
             acl_generation: resolved.acl_generation,
             key,
+            holder,
+        })
+    }
+
+    /// Worker recheck of a stored upload. The uploader must still be an active member
+    /// holding edit rights under the current ACL, the object must still be Standard and
+    /// the reserved version must still be the next one.
+    pub fn redeem_quarantine(
+        &self,
+        ticket: &QuarantineTicket,
+    ) -> Result<QuarantineWrite, AuthzError> {
+        let _span = tracing::info_span!("storage.authorize").entered();
+        let holder = Holder {
+            region: ticket.region,
+            tenant: ticket.tenant,
+            actor: ticket.actor,
+            request_id: ticket.request_id,
+            op_id: ticket.op_id,
+        };
+        let trace = holder.trace(Some(ticket.workspace), Some(ticket.object));
+        let resolved = self.require(
+            &holder,
+            ticket.workspace,
+            ticket.object,
+            None,
+            Permissions::EDIT,
+        )?;
+        if resolved.mode != EncryptionMode::Standard {
+            return Err(self.deny(&trace, StorageReason::Mode, AuthzError::ModeMismatch));
+        }
+        if resolved.head_version.checked_add(1) != Some(ticket.version) {
+            return Err(self.deny(&trace, StorageReason::StaleHead, AuthzError::StaleHead));
+        }
+        telemetry::authorize(&trace, StorageOutcome::Authorized, StorageReason::None);
+        Ok(QuarantineWrite {
+            scope: ObjectScope {
+                tenant_id: ticket.tenant,
+                workspace_id: ticket.workspace,
+                object_id: ticket.object,
+                version: ticket.version,
+                purpose: Purpose::Quarantine,
+                schema_ver: STANDARD_SCHEMA_VER,
+            },
+            acl_generation: resolved.acl_generation,
+            key: ticket.key,
+            holder,
+        })
+    }
+
+    /// Authorize publishing a validated upload as the next original version. Every
+    /// check of [`Self::redeem_quarantine`] runs again, and the bytes are sealed under
+    /// the active key generation.
+    pub fn authorize_promotion(
+        &self,
+        grant: &QuarantineWrite,
+    ) -> Result<StandardPublish, AuthzError> {
+        let current = self.redeem_quarantine(&grant.ticket())?;
+        let holder = current.holder;
+        let trace = current.trace();
+        let key = self.active_key(&holder, &trace, current.scope.workspace_id)?;
+        Ok(StandardPublish {
+            scope: ObjectScope {
+                purpose: Purpose::Original,
+                ..current.scope
+            },
+            acl_generation: current.acl_generation,
+            key,
+            expected_head: current.scope.version - 1,
             holder,
         })
     }

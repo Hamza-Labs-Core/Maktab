@@ -8,6 +8,7 @@ use core::fmt;
 pub enum Method {
     Get,
     Post,
+    Put,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -39,7 +39,7 @@ pub struct ApiResponse {
     pub body: Vec<u8>,
 }
 
-fn json_response(status: u16, body: &serde_json::Value) -> ApiResponse {
+pub(crate) fn json_response(status: u16, body: &serde_json::Value) -> ApiResponse {
     ApiResponse {
         head: ResponseHead::new(status)
             .with_header("content-type", "application/json; charset=utf-8")
@@ -82,7 +82,7 @@ fn head_response(status: u16, head: &ObjectHead) -> ApiResponse {
 }
 
 /// Canonical lowercase hyphenated UUID only.
-fn parse_id(segment: &str) -> Option<Uuid> {
+pub(crate) fn parse_id(segment: &str) -> Option<Uuid> {
     let canonical = segment.len() == 36
         && segment
             .bytes()

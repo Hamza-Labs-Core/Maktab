@@ -52,6 +52,18 @@ pub fn workspace_address_key(
     Ok(key)
 }
 
+/// Keyed digest of a rate-limit source identifier (an address, a subject or a device):
+/// `HMAC-SHA256(key, len(label) || label || identifier)`. Raw identifiers are never
+/// stored or logged, and rotating the key unlinks old digests.
+pub fn source_digest(key: &[u8; 32], label: &str, identifier: &[u8]) -> [u8; 32] {
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC-SHA256 accepts keys of any length");
+    mac.update(&(label.len() as u64).to_be_bytes());
+    mac.update(label.as_bytes());
+    mac.update(identifier);
+    mac.finalize().into_bytes().into()
+}
+
 /// Opaque storage name: `HMAC-SHA256(workspace_address_key, SHA-256(sealed_bytes))`.
 /// Names are not comparable across workspaces, so there is no global equality oracle.
 pub fn blob_name(address_key: &[u8; 32], sealed: &[u8]) -> [u8; 32] {

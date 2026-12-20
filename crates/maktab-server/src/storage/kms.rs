@@ -395,6 +395,18 @@ impl StandardKeyBroker {
         )
     }
 
+    /// Key for a worker to authenticate and open bytes already staged in quarantine. The
+    /// generation may have been rotated since, so decrypt rights are enough.
+    pub fn unwrap_staged(&self, grant: &QuarantineWrite) -> Result<DataKey, KeyError> {
+        self.scoped(
+            &grant.tx(),
+            &grant.trace(),
+            grant.scope().workspace_id,
+            grant.dek_id(),
+            false,
+        )
+    }
+
     /// Key for rotation work. `encrypt` selects the active generation requirement.
     pub fn unwrap_for_admin(
         &self,

@@ -125,6 +125,7 @@ impl Visit for SafeFields {
                 )
         ) || sign_code(field.name(), value)
             || storage_code(field.name(), value)
+            || upload_code(field.name(), value)
         {
             self.0.insert(field.name().into(), value.into());
         }
@@ -160,6 +161,19 @@ fn storage_code(name: &str, value: &str) -> bool {
     match name {
         "outcome" => StorageOutcome::from_code(value).is_some(),
         "reason" => StorageReason::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// S04-05 upload, quota and audit events (`upload.reserve`, `upload.receive`,
+/// `upload.scan`, `upload.promote`, `quota.charge` and `audit.checkpoint`) may carry only
+/// typed protocol codes. File names, digests, source addresses and scanner output never
+/// match a code and are dropped.
+fn upload_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::upload::{UploadOutcome, UploadReason};
+    match name {
+        "outcome" => UploadOutcome::from_code(value).is_some(),
+        "reason" => UploadReason::from_code(value).is_some(),
         _ => false,
     }
 }

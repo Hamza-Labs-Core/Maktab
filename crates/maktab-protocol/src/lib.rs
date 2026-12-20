@@ -8,10 +8,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod acl;
+pub mod audit;
 pub mod auth;
 pub mod objects;
 mod region;
 pub mod sign;
+pub mod upload;
 pub mod web;
 pub use region::{HomeRegion, RegionConfig};
 

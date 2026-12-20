@@ -18,13 +18,15 @@
 //! Standard content reach it only through quarantine (S04-05).
 
 use crate::authz::policy::{
-    Authorizer, AuthzError, JobAuthorization, KeyAdmin, LinkToken, RequestScope, StandardPublish,
-    StandardRead, VaultPublish, VaultRead, WriteGrant,
+    Authorizer, AuthzError, JobAuthorization, KeyAdmin, LinkToken, QuarantineTicket,
+    QuarantineWrite, RequestScope, StandardPublish, StandardRead, VaultPublish, VaultRead,
+    WriteGrant,
 };
 use crate::storage::blobs::{BlobError, BlobNamespace, VaultCiphertext};
 use crate::storage::kms::{KeyBroker, KeyError, StandardKeyBroker};
 use crate::storage::store::{
-    BlobName, EnvelopePointer, Inserted, ObjectRow, StoreError, VersionRow, WriteReservation,
+    BlobName, EnvelopePointer, Inserted, ObjectRow, StoreError, TxScope, VersionRow,
+    WriteReservation,
 };
 use crate::storage::telemetry::{self, Trace};
 use crate::storage::{StorageConfigError, StorageRuntime};
@@ -33,8 +35,8 @@ use maktab_crypto::kdf::{blob_name, workspace_address_key, DataKey};
 use maktab_crypto::{constant_time_eq, random_array, sha256};
 use maktab_protocol::acl::AclEntry;
 use maktab_protocol::objects::{
-    CreateObjectRequest, ObjectHead, Purpose, StorageErrorCode, StorageOutcome, StorageReason,
-    MAX_CHUNKS, MAX_CHUNK_BYTES,
+    CreateObjectRequest, ObjectHead, ObjectScope, Purpose, StorageErrorCode, StorageOutcome,
+    StorageReason, MAX_CHUNKS, MAX_CHUNK_BYTES, STANDARD_SCHEMA_VER,
 };
 use maktab_protocol::{DocumentRole, EncryptionMode, ObjectId, TenantId, WorkspaceId};
 use std::sync::Arc;
@@ -130,6 +132,15 @@ impl DriveService {
             mode,
             tenant,
             workspace,
+            staging: false,
+        }
+    }
+
+    /// Restricted quarantine staging of one Standard workspace.
+    fn staging_namespace(&self, tenant: TenantId, workspace: WorkspaceId) -> BlobNamespace {
+        BlobNamespace {
+            staging: true,
+            ..self.namespace(EncryptionMode::Standard, tenant, workspace)
         }
     }
 
@@ -261,6 +272,17 @@ impl DriveService {
         grant: &StandardPublish,
         plaintext: &[u8],
     ) -> Result<ObjectHead, DriveError> {
+        self.publish_with(grant, plaintext, |_| Ok(()))
+    }
+
+    /// [`Self::publish`], with `before_commit` shown the pointer that is about to be
+    /// published. An error there aborts the publication and drops the sealed bytes.
+    fn publish_with(
+        &self,
+        grant: &StandardPublish,
+        plaintext: &[u8],
+        before_commit: impl FnOnce(&EnvelopePointer) -> Result<(), DriveError>,
+    ) -> Result<ObjectHead, DriveError> {
         let _span = tracing::info_span!("envelope.seal").entered();
         let started = self.rt.clock.now_ms();
         let trace = grant.trace();
@@ -340,9 +362,8 @@ impl DriveService {
             },
         };
         // Recheck authorization at publication, then publish the pointer atomically.
-        let published = grant
-            .recheck(&self.authz)
-            .map_err(DriveError::from)
+        let published = before_commit(&row.pointer)
+            .and_then(|()| grant.recheck(&self.authz).map_err(DriveError::from))
             .and_then(|()| {
                 self.rt
                     .store
@@ -378,6 +399,193 @@ impl DriveService {
                 Err(error)
             }
         }
+    }
+
+    /// Seal untrusted upload bytes into restricted quarantine staging. Nothing is
+    /// published: no reader, index or preview can reach a staged blob.
+    pub fn stage(
+        &self,
+        grant: &QuarantineWrite,
+        plaintext: &[u8],
+    ) -> Result<EnvelopePointer, DriveError> {
+        let _span = tracing::info_span!("envelope.seal").entered();
+        let started = self.rt.clock.now_ms();
+        let trace = grant.trace();
+        let scope = *grant.scope();
+        let total_len = plaintext.len() as u64;
+        if total_len > MAX_CHUNKS * MAX_CHUNK_BYTES as u64 {
+            return Err(DriveError(StorageErrorCode::TooLarge));
+        }
+        let key = self.broker.unwrap_for_quarantine(grant)?;
+        let context = StandardContext {
+            region: self.rt.region,
+            dek_id: grant.dek_id(),
+            scope,
+        };
+        // The complete declared dimensions are reserved before any byte is encrypted.
+        let chunks = plaintext.len().div_ceil(MAX_CHUNK_BYTES).max(1) as u64;
+        let mut reserved = None;
+        for _ in 0..SALT_ATTEMPTS {
+            let salt: [u8; 32] = random_array(self.rt.rng.as_ref())
+                .map_err(|_| self.seal_failure(&trace, started, StorageReason::Kms))?;
+            let reservation = WriteReservation {
+                scope,
+                dek_id: grant.dek_id(),
+                salt,
+                chunks,
+                total_len,
+            };
+            match self.rt.store.reserve_write(&grant.tx(), reservation) {
+                Ok(()) => {
+                    reserved = Some(salt);
+                    break;
+                }
+                Err(StoreError::Conflict) => {}
+                Err(_) => return Err(self.seal_failure(&trace, started, StorageReason::Store)),
+            }
+        }
+        let Some(salt) = reserved else {
+            return Err(self.seal_failure(&trace, started, StorageReason::SaltReuse));
+        };
+        let sealed = envelope::seal(&context, &key, &salt, plaintext)
+            .map_err(|_| self.seal_failure(&trace, started, StorageReason::Tampered))?;
+        let blob_ref = self.name_for(scope.tenant_id, scope.workspace_id, &sealed)?;
+        let namespace = self.staging_namespace(scope.tenant_id, scope.workspace_id);
+        self.rt
+            .blobs
+            .put(&namespace, &blob_ref, &sealed)
+            .map_err(|_| self.seal_failure(&trace, started, StorageReason::Blob))?;
+        telemetry::envelope_seal(
+            &trace,
+            StorageOutcome::Sealed,
+            StorageReason::None,
+            total_len,
+            self.elapsed(started),
+        );
+        Ok(EnvelopePointer {
+            dek_id: Some(grant.dek_id()),
+            salt: Some(salt),
+            blob_ref,
+            sealed_digest: sha256(&sealed),
+        })
+    }
+
+    /// Authenticate and open staged bytes for the validation supervisor. The sealed
+    /// digest and every chunk tag are checked before anything reaches a sandbox.
+    pub fn open_staged(
+        &self,
+        grant: &QuarantineWrite,
+        pointer: &EnvelopePointer,
+    ) -> Result<Zeroizing<Vec<u8>>, DriveError> {
+        let _span = tracing::info_span!("envelope.open").entered();
+        let started = self.rt.clock.now_ms();
+        let trace = grant.trace();
+        let unavailable = StorageOutcome::Unavailable;
+        let rejected = StorageOutcome::Rejected;
+        // Any failure other than `unavailable` means the staged bytes are not the ones
+        // that were quarantined.
+        let changed = DriveError(StorageErrorCode::IdempotencyConflict);
+        let (Some(dek_id), Some(salt)) = (pointer.dek_id, pointer.salt) else {
+            return Err(changed);
+        };
+        if dek_id != grant.dek_id() {
+            return Err(changed);
+        }
+        let key = self.broker.unwrap_staged(grant)?;
+        let scope = *grant.scope();
+        let namespace = self.staging_namespace(scope.tenant_id, scope.workspace_id);
+        let sealed =
+            self.rt
+                .blobs
+                .get(&namespace, &pointer.blob_ref)
+                .map_err(|error| match error {
+                    BlobError::NotFound => {
+                        telemetry::envelope_open(
+                            &trace,
+                            rejected,
+                            StorageReason::Blob,
+                            0,
+                            self.elapsed(started),
+                        );
+                        changed
+                    }
+                    _ => self.open_failure(&trace, started, unavailable, StorageReason::Blob),
+                })?;
+        let context = StandardContext {
+            region: self.rt.region,
+            dek_id,
+            scope,
+        };
+        let plaintext = if constant_time_eq(&sha256(&sealed), &pointer.sealed_digest) {
+            envelope::inspect(&context, &sealed)
+                .ok()
+                .filter(|layout| layout.salt == salt)
+                .and_then(|_| envelope::open(&context, &key, &sealed).ok())
+        } else {
+            None
+        };
+        let Some(plaintext) = plaintext else {
+            telemetry::envelope_open(
+                &trace,
+                rejected,
+                StorageReason::Tampered,
+                0,
+                self.elapsed(started),
+            );
+            return Err(changed);
+        };
+        telemetry::envelope_open(
+            &trace,
+            StorageOutcome::Opened,
+            StorageReason::None,
+            plaintext.len() as u64,
+            self.elapsed(started),
+        );
+        Ok(plaintext)
+    }
+
+    /// Delete one staged blob (rejection, expiry or completed promotion).
+    pub fn drop_staged(
+        &self,
+        tenant: TenantId,
+        workspace: WorkspaceId,
+        pointer: &EnvelopePointer,
+    ) -> Result<(), DriveError> {
+        let namespace = self.staging_namespace(tenant, workspace);
+        match self.rt.blobs.delete(&namespace, &pointer.blob_ref) {
+            Ok(()) | Err(BlobError::NotFound) => Ok(()),
+            Err(_) => Err(DriveError::unavailable()),
+        }
+    }
+
+    /// Publish validated upload bytes as the next original version. Authorization, mode
+    /// and head are rechecked, and the unchanged bytes are sealed again under the final
+    /// context. `before_commit` records the final pointer with the upload first.
+    pub fn promote(
+        &self,
+        grant: &QuarantineWrite,
+        plaintext: &[u8],
+        before_commit: impl FnOnce(&EnvelopePointer) -> Result<(), DriveError>,
+    ) -> Result<ObjectHead, DriveError> {
+        let publish = self.authz.authorize_promotion(grant)?;
+        self.publish_with(&publish, plaintext, before_commit)
+    }
+
+    /// Blob reference of the published original a ticket names, if that version exists.
+    pub fn published_ref(&self, ticket: &QuarantineTicket) -> Result<Option<BlobName>, DriveError> {
+        let scope = ObjectScope {
+            tenant_id: ticket.tenant,
+            workspace_id: ticket.workspace,
+            object_id: ticket.object,
+            version: ticket.version,
+            purpose: Purpose::Original,
+            schema_ver: STANDARD_SCHEMA_VER,
+        };
+        self.rt
+            .store
+            .version(&TxScope::bound(ticket.tenant, ticket.actor), &scope)
+            .map(|row| row.map(|row| row.pointer.blob_ref))
+            .map_err(|_| DriveError::unavailable())
     }
 
     fn publish_vault(

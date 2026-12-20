@@ -55,6 +55,8 @@ macro_rules! coded {
     };
 }
 
+pub(crate) use coded;
+
 /// Fixed v1 purpose codes. A code is never reused for another representation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

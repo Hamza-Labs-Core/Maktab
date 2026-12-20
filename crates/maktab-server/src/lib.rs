@@ -11,16 +11,25 @@
 //! KMS boundary, key broker and rotation ([`storage`]) and immutable-mode object versions
 //! ([`drive`]). Their in-memory stores mirror `migrations/0404_storage.sql`.
 //!
+//! S04-05 adds upload quarantine ([`upload`]), the validation supervisor and sandbox
+//! budgets ([`worker`]), regional rate limits ([`middleware`]) and the hash-chained audit
+//! log with signed checkpoints ([`audit`]). Their in-memory stores mirror
+//! `migrations/0405_quarantine_audit.sql`.
+//!
 //! Diagnostics use static event names (`auth.start`, `oidc.keys`, `auth.callback`,
 //! `session.end`, `archive.renew`) with allowlisted outcome and reason codes only.
 
+pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod clock;
 pub mod drive;
 pub mod http;
+pub mod middleware;
 pub mod sign;
 pub mod storage;
+pub mod upload;
+pub mod worker;
 
 /// Regional identity schema applied by the deployment migration runner.
 pub const IDENTITY_MIGRATION_SQL: &str = include_str!("../migrations/0401_identity.sql");
@@ -30,3 +39,7 @@ pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sig
 
 /// Regional Standard storage schema: workspaces, keys, objects, versions and ACLs (S04-04).
 pub const STORAGE_MIGRATION_SQL: &str = include_str!("../migrations/0404_storage.sql");
+
+/// Regional upload quarantine, parse job, outbox and audit chain schema (S04-05).
+pub const QUARANTINE_AUDIT_MIGRATION_SQL: &str =
+    include_str!("../migrations/0405_quarantine_audit.sql");
