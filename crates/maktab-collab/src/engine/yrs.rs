@@ -513,8 +513,6 @@ pub struct YrsEngine {
     cache_delta: SharedCacheDelta,
     resolved_cache: YrsResolvedCache,
     import_collector: SharedImportCollector,
-    // Declared BEFORE `doc` so `undo_mgr` drops while `doc` is still alive.
-    undo_mgr: UndoManager<()>,
     doc: Doc,
     tx_shadow: YrsTxShadow,
     undo_shadow: YrsUndoShadow,
@@ -533,10 +531,9 @@ impl YrsEngine {
         let client_id = peer_to_client_id(config.peer)?;
         let cache_delta: SharedCacheDelta = Arc::new(Mutex::new(YrsCacheDelta::default()));
         let import_collector: SharedImportCollector = Arc::new(Mutex::new(None));
-        let (doc, undo_mgr) =
-            init_yrs_doc_and_undo(client_id, Some((&cache_delta, &import_collector)));
+        let doc = init_yrs_doc_observed(client_id, &cache_delta, &import_collector);
         let tx_shadow_doc = init_yrs_doc_only(client_id);
-        let (undo_shadow_doc, undo_shadow_mgr) = init_yrs_doc_and_undo(client_id, None);
+        let (undo_shadow_doc, undo_shadow_mgr) = init_yrs_doc_and_undo(client_id);
         Ok(Self {
             doc_id: config.doc_id,
             schema: config.schema,
@@ -552,7 +549,6 @@ impl YrsEngine {
             cache_delta,
             resolved_cache: YrsResolvedCache::default(),
             import_collector,
-            undo_mgr,
             doc,
             tx_shadow: YrsTxShadow {
                 claim_counter: 0,
@@ -615,7 +611,6 @@ impl YrsEngine {
     fn ensure_text_scoped(&mut self, entity: EntityId) {
         if self.scoped_texts.insert(entity) {
             let text_ref = self.doc.get_or_insert_text(format!("text:{}", entity.0));
-            self.undo_mgr.expand_scope(&self.doc, &text_ref);
             attach_text_import_observer(&text_ref, entity, &self.import_collector);
         }
     }
@@ -659,13 +654,13 @@ impl YrsEngine {
     }
 
     /// Rebuild `undo_shadow` from `self.doc` when an earlier aborted undo/redo was abandoned,
-    /// resetting live `undo_mgr` and `undo_tracker` together so all three never disagree.
+    /// resetting `undo_shadow.undo_mgr` and `undo_tracker` together so they never disagree.
     fn resync_undo_shadow_and_reset_history(&mut self) -> Result<()> {
         if !self.undo_shadow.dirty {
             return Ok(());
         }
         let client_id = peer_to_client_id(self.peer)?;
-        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id, None);
+        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id);
         let snap = self
             .doc
             .transact()
@@ -691,7 +686,6 @@ impl YrsEngine {
         self.undo_shadow.claim_counter = self.claim_counter;
         self.undo_shadow.dirty = false;
         self.undo_shadow.staged = None;
-        self.undo_mgr.clear_all();
         self.undo_tracker.reset_for_epoch(self.epoch);
         Ok(())
     }
@@ -879,10 +873,35 @@ fn attach_root_import_observers(
     });
 }
 
-fn init_yrs_doc_and_undo(
+fn init_yrs_doc_observed(
     client_id: ClientID,
-    observers: Option<(&SharedCacheDelta, &SharedImportCollector)>,
-) -> (Doc, UndoManager<()>) {
+    cache_delta: &SharedCacheDelta,
+    collector: &SharedImportCollector,
+) -> Doc {
+    let doc = Doc::with_options(DocOptions {
+        client_id,
+        offset_kind: OffsetKind::Bytes,
+        skip_gc: true,
+        ..DocOptions::default()
+    });
+    let nodes_meta = doc.get_or_insert_map("nodes_meta");
+    let tree_placements = doc.get_or_insert_map("tree_placements");
+    let list_claims = doc.get_or_insert_map("list_claims");
+    let texts_reg = doc.get_or_insert_map("texts_registry");
+    let _ = doc.get_or_insert_map("doc_meta");
+
+    attach_root_import_observers(
+        &nodes_meta,
+        &tree_placements,
+        &list_claims,
+        &texts_reg,
+        cache_delta,
+        collector,
+    );
+    doc
+}
+
+fn init_yrs_doc_and_undo(client_id: ClientID) -> (Doc, UndoManager<()>) {
     let doc = Doc::with_options(DocOptions {
         client_id,
         offset_kind: OffsetKind::Bytes,
@@ -894,17 +913,6 @@ fn init_yrs_doc_and_undo(
     let list_claims = doc.get_or_insert_map("list_claims");
     let texts_reg = doc.get_or_insert_map("texts_registry");
     let doc_meta = doc.get_or_insert_map("doc_meta");
-
-    if let Some((cache_delta, collector)) = observers {
-        attach_root_import_observers(
-            &nodes_meta,
-            &tree_placements,
-            &list_claims,
-            &texts_reg,
-            cache_delta,
-            collector,
-        );
-    }
 
     let mut tracked_origins = std::collections::HashSet::new();
     tracked_origins.insert(Origin::from(LOCAL_ORIGIN));
@@ -1249,43 +1257,27 @@ impl CollabEngine for YrsEngine {
 
                 let (account_reset, new_group, txn_origin) = if origin.source.is_undoable() {
                     let (ar, ng) = self.undo_tracker.preview_local_edit(origin);
-                    if ar {
-                        self.undo_mgr.clear_all();
-                    }
-                    if ng {
-                        self.undo_mgr.reset();
-                    }
                     (ar, ng, LOCAL_ORIGIN)
                 } else {
-                    self.undo_mgr.reset();
                     (false, false, EXCLUDED_ORIGIN)
                 };
 
-                apply_yrs_intent_atomic(
-                    &self.doc,
-                    self.peer,
-                    &mut self.claim_counter,
-                    txn_origin,
-                    &intent,
-                )?;
+                // Apply the ALREADY VERIFIED `prepared_upd` directly to live `self.doc`
+                // so live clocks, blocks, and delete set match the journaled update bit-for-bit.
+                self.doc
+                    .transact_mut_with(txn_origin)
+                    .apply_update(prepared_upd)
+                    .map_err(|_| self.poison_on_commit_divergence())?;
                 self.flush_local_cache_delta();
+                self.claim_counter = self.claim_counter.max(self.tx_shadow.claim_counter);
 
-                let (actual_raw, actual_clock) = {
-                    let txn = self.doc.transact();
-                    let raw = txn.encode_diff_v1(&expected_sv);
-                    let clock = u64::from(txn.state_vector().get(&client_id));
-                    (raw, clock)
-                };
-                let actual_upd =
-                    Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    })?;
-                // Compare full decoded blocks AND delete_set (`Update: PartialEq`).
-                if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
+                let actual_clock = u64::from(self.doc.transact().state_vector().get(&client_id));
+                if actual_clock != prepared.post_engine_clock {
                     return Err(self.poison_on_commit_divergence());
                 }
 
-                // Mirror the committed edit onto `undo_shadow` in O(edit) lockstep.
+                // Mirror the committed edit onto `undo_shadow` (the single authoritative
+                // UndoManager) in O(edit) lockstep.
                 for &target in &text_targets {
                     self.ensure_undo_shadow_text_scoped(target);
                 }
@@ -1299,7 +1291,7 @@ impl CollabEngine for YrsEngine {
                 } else {
                     self.undo_shadow.undo_mgr.reset();
                 }
-                self.undo_shadow.dirty = apply_yrs_intent_atomic(
+                let undo_shadow_err = apply_yrs_intent_atomic(
                     &self.undo_shadow.doc,
                     self.peer,
                     &mut self.undo_shadow.claim_counter,
@@ -1307,6 +1299,9 @@ impl CollabEngine for YrsEngine {
                     &intent,
                 )
                 .is_err();
+                self.undo_shadow.dirty = undo_shadow_err
+                    || self.undo_shadow.doc.transact().state_vector()
+                        != self.doc.transact().state_vector();
                 self.undo_shadow.staged = None;
 
                 if origin.source.is_undoable() {
@@ -1337,23 +1332,16 @@ impl CollabEngine for YrsEngine {
                 let current_doc = self.project()?;
                 self.undo_tracker
                     .validate_undo(origin, self.epoch, &current_doc)?;
-                if !self.undo_mgr.undo_blocking() {
-                    return Err(CollabError::BlockedUndo {
-                        reason: UndoBlockReason::EmptyStack,
-                    });
-                }
+                // Apply the ALREADY VERIFIED `prepared_upd` produced by `undo_shadow.undo_mgr`
+                // directly so live state matches the journaled update bit-for-bit without
+                // re-running Yrs `UndoManager` (whose internal HashMap iteration order is random).
+                self.doc
+                    .transact_mut_with(LOCAL_ORIGIN)
+                    .apply_update(prepared_upd)
+                    .map_err(|_| self.poison_on_commit_divergence())?;
                 self.flush_local_cache_delta();
-                let (actual_raw, actual_clock) = {
-                    let txn = self.doc.transact();
-                    let raw = txn.encode_diff_v1(&expected_sv);
-                    let clock = u64::from(txn.state_vector().get(&client_id));
-                    (raw, clock)
-                };
-                let actual_upd =
-                    Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    })?;
-                if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
+                let actual_clock = u64::from(self.doc.transact().state_vector().get(&client_id));
+                if actual_clock != prepared.post_engine_clock {
                     return Err(self.poison_on_commit_divergence());
                 }
                 let _ = self.undo_tracker.on_undo_committed();
@@ -1393,23 +1381,16 @@ impl CollabEngine for YrsEngine {
                     return Err(CollabError::MissingBase);
                 }
                 self.undo_tracker.validate_redo(origin, self.epoch)?;
-                if !self.undo_mgr.redo_blocking() {
-                    return Err(CollabError::BlockedUndo {
-                        reason: UndoBlockReason::EmptyStack,
-                    });
-                }
+                // Apply the ALREADY VERIFIED `prepared_upd` produced by `undo_shadow.undo_mgr`
+                // directly so live state matches the journaled update bit-for-bit without
+                // re-running Yrs `UndoManager::redo_blocking` (random HashMap iteration order).
+                self.doc
+                    .transact_mut_with(LOCAL_ORIGIN)
+                    .apply_update(prepared_upd)
+                    .map_err(|_| self.poison_on_commit_divergence())?;
                 self.flush_local_cache_delta();
-                let (actual_raw, actual_clock) = {
-                    let txn = self.doc.transact();
-                    let raw = txn.encode_diff_v1(&expected_sv);
-                    let clock = u64::from(txn.state_vector().get(&client_id));
-                    (raw, clock)
-                };
-                let actual_upd =
-                    Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
-                        code: CorruptInputCode::InvalidUpdateBytes,
-                    })?;
-                if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
+                let actual_clock = u64::from(self.doc.transact().state_vector().get(&client_id));
+                if actual_clock != prepared.post_engine_clock {
                     return Err(self.poison_on_commit_divergence());
                 }
                 let _ = self.undo_tracker.on_redo_committed();
@@ -1559,7 +1540,6 @@ impl CollabEngine for YrsEngine {
         }
 
         self.undo_tracker.break_capture();
-        self.undo_mgr.reset();
         self.last_prepared = None;
         self.tx_shadow.staged = None;
         self.undo_shadow.staged = None;
@@ -1698,8 +1678,7 @@ impl CollabEngine for YrsEngine {
         let client_id = peer_to_client_id(self.peer)?;
         let fresh_cache_delta: SharedCacheDelta = Arc::new(Mutex::new(YrsCacheDelta::default()));
         let fresh_collector: SharedImportCollector = Arc::new(Mutex::new(None));
-        let (fresh_doc, mut fresh_undo) =
-            init_yrs_doc_and_undo(client_id, Some((&fresh_cache_delta, &fresh_collector)));
+        let fresh_doc = init_yrs_doc_observed(client_id, &fresh_cache_delta, &fresh_collector);
         let snap_update = decode_yrs_update_v1_bounded(&cp.snapshot)?;
         fresh_doc
             .transact_mut_with(REMOTE_ORIGIN)
@@ -1760,7 +1739,6 @@ impl CollabEngine for YrsEngine {
         };
         for id in existing_texts {
             let text_ref = fresh_doc.get_or_insert_text(format!("text:{}", id.0));
-            fresh_undo.expand_scope(&fresh_doc, &text_ref);
             attach_text_import_observer(&text_ref, id, &fresh_collector);
             scoped_texts.insert(id);
         }
@@ -1798,7 +1776,7 @@ impl CollabEngine for YrsEngine {
             .map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-        let (undo_shadow_doc, mut undo_shadow_mgr) = init_yrs_doc_and_undo(client_id, None);
+        let (undo_shadow_doc, mut undo_shadow_mgr) = init_yrs_doc_and_undo(client_id);
         let undo_shadow_upd =
             Update::decode_v1(&shadow_snap).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
@@ -1818,7 +1796,6 @@ impl CollabEngine for YrsEngine {
         let _ = core::mem::take(&mut *fresh_cache_delta.lock().unwrap_or_else(|e| e.into_inner()));
         let restored_cache = YrsResolvedCache::from_doc(&fresh_doc);
 
-        self.undo_mgr = fresh_undo;
         self.doc = fresh_doc;
         self.cache_delta = fresh_cache_delta;
         self.resolved_cache = restored_cache;

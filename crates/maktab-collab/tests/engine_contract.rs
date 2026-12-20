@@ -2085,3 +2085,97 @@ fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle()
         }
     }
 }
+
+#[test]
+fn undo_redo_across_permission_loss_and_multi_container_text_converges_without_divergence() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        for iter in 0..8u128 {
+            let doc = doc_id(300 + iter);
+            let n1 = entity(3000 + iter);
+            let mut a = make_engine(codec, doc, PeerId(10), 1);
+            let mut b = make_engine(codec, doc, PeerId(20), 1);
+            let o1 = origin(doc, actor_id(1), PeerId(10), 1);
+
+            let b_create = a
+                .transact(
+                    o1,
+                    Intent::CreateNode {
+                        id: n1,
+                        parent: None,
+                        index: Some(0),
+                        node_kind: String::from("paragraph"),
+                        attrs: BTreeMap::new(),
+                    },
+                )
+                .expect("create node");
+            b.import(&b_create.raw).expect("replica import create");
+
+            let b_text = a
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), 2),
+                    Intent::TextInsert {
+                        target: n1,
+                        pos: 0,
+                        text: String::from("مرحبا hello"),
+                    },
+                )
+                .expect("insert text");
+            b.import(&b_text.raw).expect("replica import text");
+
+            let b_undo = a
+                .undo(LocalOrigin {
+                    source: ActionSource::Undo,
+                    action_group: Uuid::from_u128(3),
+                    ..o1
+                })
+                .expect("undo text");
+            b.import(&b_undo.raw).expect("replica import undo");
+            assert_eq!(
+                a.project().unwrap().canonical_digest(),
+                b.project().unwrap().canonical_digest(),
+                "replica must match after undo on {codec:?} iter {iter}"
+            );
+
+            // Redo while downgraded to Viewer must fail with PermissionDenied without
+            // disturbing undo_shadow or poisoning live state.
+            let viewer_err = a
+                .redo(LocalOrigin {
+                    source: ActionSource::Redo,
+                    action_group: Uuid::from_u128(4),
+                    role: DocumentRole::Viewer,
+                    ..o1
+                })
+                .expect_err("viewer redo must be rejected");
+            assert_eq!(viewer_err, CollabError::PermissionDenied);
+
+            // Redo once Editor again must apply the exact verified prepared update cleanly
+            // (no MissingBase/DigestMismatch from multi-container HashMap order divergence).
+            let b_redo = a
+                .redo(LocalOrigin {
+                    source: ActionSource::Redo,
+                    action_group: Uuid::from_u128(5),
+                    role: DocumentRole::Editor,
+                    ..o1
+                })
+                .expect("redo once editor again");
+            b.import(&b_redo.raw).expect("replica import redo");
+
+            let proj_a = a.project().unwrap();
+            let proj_b = b.project().unwrap();
+            assert_eq!(
+                proj_a.canonical_digest(),
+                proj_b.canonical_digest(),
+                "replica must match after redo on {codec:?} iter {iter}"
+            );
+            let text_a: String = proj_a
+                .texts
+                .get(&n1)
+                .map(|runs| runs.iter().map(|r| r.text.as_str()).collect())
+                .unwrap_or_default();
+            assert_eq!(
+                text_a, "مرحبا hello",
+                "text restored after redo on {codec:?} iter {iter}"
+            );
+        }
+    }
+}

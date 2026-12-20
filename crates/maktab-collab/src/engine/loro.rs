@@ -66,7 +66,6 @@ pub struct LoroEngine {
     pending_bytes: usize,
     tid_to_entity: BTreeMap<TreeID, EntityId>,
     undo_tracker: ScopedUndoTracker,
-    undo_mgr: UndoManager,
     doc: LoroDoc,
     tx_shadow: LoroTxShadow,
     undo_shadow: LoroUndoShadow,
@@ -86,7 +85,6 @@ impl LoroEngine {
             return Err(CollabError::ReusedPeer { peer: config.peer });
         }
         let doc = init_loro_doc(config.peer)?;
-        let undo_mgr = init_undo_manager(&doc);
         let tx_shadow_doc = init_loro_doc(config.peer)?;
         let undo_shadow_doc = init_loro_doc(config.peer)?;
         let undo_shadow_mgr = init_undo_manager(&undo_shadow_doc);
@@ -101,7 +99,6 @@ impl LoroEngine {
             pending_bytes: 0,
             tid_to_entity: BTreeMap::new(),
             undo_tracker: ScopedUndoTracker::new(config.epoch),
-            undo_mgr,
             doc,
             tx_shadow: LoroTxShadow {
                 doc: tx_shadow_doc,
@@ -169,7 +166,7 @@ impl LoroEngine {
     }
 
     /// Rebuild `undo_shadow` from `self.doc` when an earlier aborted undo/redo was abandoned,
-    /// resetting live `undo_mgr` and `undo_tracker` together so all three never disagree.
+    /// resetting `undo_shadow.undo_mgr` and `undo_tracker` together so they never disagree.
     fn resync_undo_shadow_and_reset_history(&mut self) -> Result<()> {
         if !self.undo_shadow.dirty {
             return Ok(());
@@ -180,8 +177,6 @@ impl LoroEngine {
         self.undo_shadow.undo_mgr = fresh_undo;
         self.undo_shadow.dirty = false;
         self.undo_shadow.staged = None;
-        self.undo_mgr.group_end();
-        self.undo_mgr.clear();
         self.undo_tracker.reset_for_epoch(self.epoch);
         Ok(())
     }
@@ -645,21 +640,12 @@ impl CollabEngine for LoroEngine {
 
                 let (account_reset, new_group, origin_tag) = if origin.source.is_undoable() {
                     let (ar, ng) = self.undo_tracker.preview_local_edit(origin);
-                    if ar {
-                        self.undo_mgr.group_end();
-                        self.undo_mgr.clear();
-                    }
-                    if ng {
-                        self.undo_mgr.group_end();
-                        let _ = self.undo_mgr.group_start();
-                    }
                     (
                         ar,
                         ng,
                         format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group),
                     )
                 } else {
-                    self.undo_mgr.group_end();
                     (
                         false,
                         false,
@@ -667,22 +653,19 @@ impl CollabEngine for LoroEngine {
                     )
                 };
 
-                apply_intent(&self.doc, &intent)?;
+                // Apply the ALREADY VERIFIED `prepared.batch.raw` directly to live `self.doc`
+                // so live state is bit-for-bit identical to the journaled update.
                 self.doc
-                    .commit_with(CommitOptions::new().origin(&origin_tag));
+                    .import_with(&prepared.batch.raw, &origin_tag)
+                    .map_err(|_| self.poison_on_commit_divergence())?;
 
                 let actual_clock = peer_clock_from_vv(&self.doc.oplog_vv(), self.peer);
-                let actual_raw =
-                    self.doc
-                        .export(ExportMode::updates(&expected_vv))
-                        .map_err(|_| CollabError::CorruptInput {
-                            code: CorruptInputCode::InvalidUpdateBytes,
-                        })?;
-                if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
+                if actual_clock != prepared.post_engine_clock {
                     return Err(self.poison_on_commit_divergence());
                 }
 
-                // Mirror the committed edit onto `undo_shadow` in O(edit) lockstep.
+                // Mirror the committed edit onto `undo_shadow` (the single authoritative
+                // UndoManager) in O(edit) lockstep.
                 if origin.source.is_undoable() {
                     if account_reset {
                         self.undo_shadow.undo_mgr.group_end();
@@ -699,13 +682,13 @@ impl CollabEngine for LoroEngine {
                     self.undo_shadow
                         .doc
                         .commit_with(CommitOptions::new().origin(&origin_tag));
-                    self.undo_shadow.dirty = false;
+                    self.undo_shadow.dirty = self.undo_shadow.doc.oplog_vv() != self.doc.oplog_vv();
                 } else {
                     self.undo_shadow.dirty = true;
                 }
                 self.undo_shadow.staged = None;
 
-                // Update undo tracker ONLY AFTER live apply + delta verification succeed.
+                // Update undo tracker ONLY AFTER live apply + clock verification succeed.
                 if origin.source.is_undoable() {
                     let _ = self.undo_tracker.record_local_edit(origin, &intent);
                 } else {
@@ -734,23 +717,13 @@ impl CollabEngine for LoroEngine {
                 let current_doc = self.project()?;
                 self.undo_tracker
                     .validate_undo(origin, self.epoch, &current_doc)?;
-                self.undo_mgr.group_end();
-                let undone = self.undo_mgr.undo().map_err(|_| CollabError::BlockedUndo {
-                    reason: UndoBlockReason::EmptyStack,
-                })?;
-                if !undone {
-                    return Err(CollabError::BlockedUndo {
-                        reason: UndoBlockReason::EmptyStack,
-                    });
-                }
+                // Apply the ALREADY VERIFIED `prepared.batch.raw` from `undo_shadow` directly
+                // instead of re-running `undo()` on a second UndoManager.
+                self.doc
+                    .import_with(&prepared.batch.raw, "maktab:excluded:undo_commit")
+                    .map_err(|_| self.poison_on_commit_divergence())?;
                 let actual_clock = peer_clock_from_vv(&self.doc.oplog_vv(), self.peer);
-                let actual_raw =
-                    self.doc
-                        .export(ExportMode::updates(&expected_vv))
-                        .map_err(|_| CollabError::CorruptInput {
-                            code: CorruptInputCode::InvalidUpdateBytes,
-                        })?;
-                if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
+                if actual_clock != prepared.post_engine_clock {
                     return Err(self.poison_on_commit_divergence());
                 }
                 let _ = self.undo_tracker.on_undo_committed();
@@ -785,23 +758,13 @@ impl CollabEngine for LoroEngine {
                     return Err(CollabError::MissingBase);
                 }
                 self.undo_tracker.validate_redo(origin, self.epoch)?;
-                self.undo_mgr.group_end();
-                let redone = self.undo_mgr.redo().map_err(|_| CollabError::BlockedUndo {
-                    reason: UndoBlockReason::EmptyStack,
-                })?;
-                if !redone {
-                    return Err(CollabError::BlockedUndo {
-                        reason: UndoBlockReason::EmptyStack,
-                    });
-                }
+                // Apply the ALREADY VERIFIED `prepared.batch.raw` from `undo_shadow` directly
+                // instead of re-running `redo()` on a second UndoManager.
+                self.doc
+                    .import_with(&prepared.batch.raw, "maktab:excluded:redo_commit")
+                    .map_err(|_| self.poison_on_commit_divergence())?;
                 let actual_clock = peer_clock_from_vv(&self.doc.oplog_vv(), self.peer);
-                let actual_raw =
-                    self.doc
-                        .export(ExportMode::updates(&expected_vv))
-                        .map_err(|_| CollabError::CorruptInput {
-                            code: CorruptInputCode::InvalidUpdateBytes,
-                        })?;
-                if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
+                if actual_clock != prepared.post_engine_clock {
                     return Err(self.poison_on_commit_divergence());
                 }
                 let _ = self.undo_tracker.on_redo_committed();
@@ -940,7 +903,6 @@ impl CollabEngine for LoroEngine {
 
         // Remote changes always break local undo capture.
         self.undo_tracker.break_capture();
-        self.undo_mgr.group_end();
         self.last_prepared = None;
         self.tx_shadow.staged = None;
         self.undo_shadow.staged = None;
@@ -1110,7 +1072,6 @@ impl CollabEngine for LoroEngine {
                 });
             }
         }
-        let fresh_undo = init_undo_manager(&fresh);
         let tx_shadow_doc = fork_loro_doc(&fresh, self.peer)?;
         let undo_shadow_doc = fork_loro_doc(&fresh, self.peer)?;
         let undo_shadow_mgr = init_undo_manager(&undo_shadow_doc);
@@ -1127,7 +1088,6 @@ impl CollabEngine for LoroEngine {
             }
         }
         self.doc = fresh;
-        self.undo_mgr = fresh_undo;
         self.pending_frames = restored_pending_frames;
         self.pending_bytes = restored_pending_bytes;
         self.tid_to_entity = restored_tids;
