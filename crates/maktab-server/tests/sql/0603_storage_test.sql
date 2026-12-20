@@ -183,13 +183,14 @@ SELECT t_assert((
       FROM pg_class c
      WHERE c.relnamespace = 'public'::regnamespace AND c.relname = 'group_members'
 ), 'one group membership table');
--- Every function of this schema pins a search_path that ends in pg_temp, except the
--- inlineable row-level scope predicate.
+-- Every function of 0601_drive.sql and 0603_storage.sql pins a search_path that ends in
+-- pg_temp, except the inlineable row-level scope predicate. `guard_share_link` belongs to
+-- 0602_acl.sql and is checked by its own tests.
 SELECT t_assert((
     SELECT count(*) = 0
       FROM pg_proc p
      WHERE p.pronamespace = 'public'::regnamespace
-       AND p.proname <> 'drive_scope'
+       AND p.proname NOT IN ('drive_scope', 'guard_share_link')
        AND p.proname NOT LIKE 't\_%' AND p.proname NOT IN
            ('tid', 'b32', 'wrapped_key', 'storage_test_expect')
        AND (p.proname LIKE 'storage\_%' OR p.proname LIKE '%guard%' OR p.proname LIKE 'bind\_%'
