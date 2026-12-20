@@ -3699,8 +3699,13 @@ impl CollabEngine for YrsEngine {
                 return Err(err);
             }
         };
-        let post_engine_clock =
-            u64::from(self.undo_shadow.doc.transact().state_vector().get(&client_id));
+        let post_engine_clock = u64::from(
+            self.undo_shadow
+                .doc
+                .transact()
+                .state_vector()
+                .get(&client_id),
+        );
         let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
         let group = self
             .undo_tracker
@@ -3773,8 +3778,13 @@ impl CollabEngine for YrsEngine {
                 return Err(err);
             }
         };
-        let post_engine_clock =
-            u64::from(self.undo_shadow.doc.transact().state_vector().get(&client_id));
+        let post_engine_clock = u64::from(
+            self.undo_shadow
+                .doc
+                .transact()
+                .state_vector()
+                .get(&client_id),
+        );
         let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
         let group = self
             .undo_tracker
@@ -9155,22 +9165,43 @@ mod tests {
 
     mod review_r14 {
         use super::*;
-        fn rec_frame_with(client: u64, rank: u64, counter: u64, clock: u32, ent: u128) -> (String, String) {
+        fn rec_frame_with(
+            client: u64,
+            rank: u64,
+            counter: u64,
+            clock: u32,
+            ent: u128,
+        ) -> (String, String) {
             let r = record(EntityId(Uuid::from_u128(ent)), client, rank, counter);
             let _ = clock;
             (canonical_placement_key(&r), json(&r))
         }
         fn rec_item<'a>(k: &'a str, j: &str) -> RawItem<'a> {
-            RawItem { origin: None, right: None, parent: Some(("tree_placements", Some(k))),
-                content: ItemContent::Any(vec![Any::String(j.into())]) }
+            RawItem {
+                origin: None,
+                right: None,
+                parent: Some(("tree_placements", Some(k))),
+                content: ItemContent::Any(vec![Any::String(j.into())]),
+            }
         }
         fn cyc(o: (u64, u32)) -> RawItem<'static> {
-            RawItem { origin: Some(o), right: None, parent: None, content: ItemContent::String("x".into()) }
+            RawItem {
+                origin: Some(o),
+                right: None,
+                parent: None,
+                content: ItemContent::String("x".into()),
+            }
         }
         fn grow(a: &mut YrsEngine, doc: u128, n: u64) {
             for i in 0..n {
-                a.transact(test_origin(doc, 20, u128::from(i) + 1),
-                    create_node(EntityId(Uuid::from_u128(doc * 0x1000 + u128::from(i))), None)).expect("local create");
+                a.transact(
+                    test_origin(doc, 20, u128::from(i) + 1),
+                    create_node(
+                        EntityId(Uuid::from_u128(doc * 0x1000 + u128::from(i))),
+                        None,
+                    ),
+                )
+                .expect("local create");
             }
         }
         fn reopen(doc: u128, a: &mut YrsEngine, peer: u64) -> Result<YrsEngine> {
@@ -9184,32 +9215,55 @@ mod tests {
         fn r14_control_over_budget_frame_reopens() {
             let mut a = make_test_yrs_engine(0xA100, PeerId(20));
             let (k, j) = rec_frame_with(30, 5, 1, 0, 0xA1FF);
-            assert!(a.import(&encode_raw_items(30, 0, vec![rec_item(&k, &j)])).unwrap().pending);
+            assert!(
+                a.import(&encode_raw_items(30, 0, vec![rec_item(&k, &j)]))
+                    .unwrap()
+                    .pending
+            );
             grow(&mut a, 0xA100, 8);
-            reopen(0xA100, &mut a, 20).map(|_| ()).expect("control reopens");
+            reopen(0xA100, &mut a, 20)
+                .map(|_| ())
+                .expect("control reopens");
         }
         #[test]
         fn r14_cyclic_over_budget_frame_then_local_edits_reopens() {
             let mut a = make_test_yrs_engine(0xA200, PeerId(20));
             let (k, j) = rec_frame_with(30, 5, 1, 0, 0xA2FF);
-            let raw = encode_raw_sections(vec![(30, 0, vec![rec_item(&k, &j)]),
-                (85, 0, vec![cyc((86, 0))]), (86, 0, vec![cyc((85, 0))])]);
+            let raw = encode_raw_sections(vec![
+                (30, 0, vec![rec_item(&k, &j)]),
+                (85, 0, vec![cyc((86, 0))]),
+                (86, 0, vec![cyc((85, 0))]),
+            ]);
             let r = a.import(&raw);
             println!("IMPORT {r:?} pending={}", a.pending_frame_count());
             grow(&mut a, 0xA200, 8);
-            println!("backlog={} pending={}", a.has_pending_replay(), a.pending_frame_count());
-            reopen(0xA200, &mut a, 20).map(|_| ()).expect("document with local edits reopens");
+            println!(
+                "backlog={} pending={}",
+                a.has_pending_replay(),
+                a.pending_frame_count()
+            );
+            reopen(0xA200, &mut a, 20)
+                .map(|_| ())
+                .expect("document with local edits reopens");
         }
         #[test]
         fn r14_conflicting_rank_frames_then_local_edits_reopens() {
             let mut a = make_test_yrs_engine(0xA300, PeerId(20));
             let (k1, j1) = rec_frame_with(30, 6, 1, 0, 0xA3F1);
             let (k2, j2) = rec_frame_with(30, 4, 2, 1, 0xA3F2);
-            println!("F1 {:?}", a.import(&encode_raw_items(30, 0, vec![rec_item(&k1, &j1)])));
-            println!("F2 {:?}", a.import(&encode_raw_items(30, 1, vec![rec_item(&k2, &j2)])));
+            println!(
+                "F1 {:?}",
+                a.import(&encode_raw_items(30, 0, vec![rec_item(&k1, &j1)]))
+            );
+            println!(
+                "F2 {:?}",
+                a.import(&encode_raw_items(30, 1, vec![rec_item(&k2, &j2)]))
+            );
             println!("pending={}", a.pending_frame_count());
             grow(&mut a, 0xA300, 10);
-            reopen(0xA300, &mut a, 20).map(|_| ()).expect("document with local edits reopens");
+            reopen(0xA300, &mut a, 20)
+                .map(|_| ())
+                .expect("document with local edits reopens");
         }
         /// giant GC / high clock under the local client id, dependencies present
         #[test]
@@ -9218,23 +9272,32 @@ mod tests {
             grow(&mut a, 0xA400, 2);
             let next = a.doc.transact().state_vector().get(&ClientID::new(20));
             let mut enc = EncoderV1::new();
-            enc.write_var(1u32); enc.write_var(1u32);
-            enc.write_client(ClientID::new(20)); enc.write_var(next);
-            enc.write_info(0); enc.write_len(u32::MAX - next - 4);
+            enc.write_var(1u32);
+            enc.write_var(1u32);
+            enc.write_client(ClientID::new(20));
+            enc.write_var(next);
+            enc.write_info(0);
+            enc.write_len(u32::MAX - next - 4);
             enc.write_var(0u32);
             println!("GC import {:?}", a.import(&enc.to_vec()).map(|x| x.pending));
             let ent = EntityId(Uuid::from_u128(0xA4FF));
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                a.transact(test_origin(0xA400, 20, 50), create_node(ent, None)).map(|_| ())
+                a.transact(test_origin(0xA400, 20, 50), create_node(ent, None))
+                    .map(|_| ())
             }));
             println!("local edit after: {:?}", r.as_ref().map_err(|_| "PANIC"));
             let p = a.project().map(|d| d.nodes.len());
             println!("nodes {p:?}");
             let o = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                reopen(0xA400, &mut a, 20).and_then(|e| e.project()).map(|d| d.nodes.len())
+                reopen(0xA400, &mut a, 20)
+                    .and_then(|e| e.project())
+                    .map(|d| d.nodes.len())
             }));
             println!("reopen {:?}", o.as_ref().map_err(|_| "PANIC"));
-            assert!(matches!(o, Ok(Ok(n)) if n >= 2), "the two earlier nodes survive reopening");
+            assert!(
+                matches!(o, Ok(Ok(n)) if n >= 2),
+                "the two earlier nodes survive reopening"
+            );
         }
     }
 

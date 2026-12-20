@@ -331,9 +331,13 @@ impl<S: JournalStore> DocumentActor<S> {
                 Some(cp) => cp,
                 None => engine.checkpoint(Cut::Full)?,
             };
-            while let Some(bad) =
-                replay_journal(engine.as_mut(), &log, config.epoch, lease.peer(), &mut skipped)?
-            {
+            while let Some(bad) = replay_journal(
+                engine.as_mut(),
+                &log,
+                config.epoch,
+                lease.peer(),
+                &mut skipped,
+            )? {
                 // Integrating this remote change broke the engine: start over without it.
                 skipped.insert(bad);
                 engine.restore(&start)?;
@@ -780,8 +784,7 @@ fn replay_journal(
                 // Some codecs (Yrs) do not count deletions, so an edit that only deletes ends at
                 // the clock it started from: the clock cannot tell whether it is applied, and
                 // importing it again is harmless.
-                let only_deletes =
-                    engine.peer_clock_in_stamp(&entry.batch.base, peer)? == post;
+                let only_deletes = engine.peer_clock_in_stamp(&entry.batch.base, peer)? == post;
                 if current < post || (current == post && only_deletes) {
                     let mut result = engine.import(&entry.batch.raw);
                     if matches!(result, Err(CollabError::MissingBase)) {

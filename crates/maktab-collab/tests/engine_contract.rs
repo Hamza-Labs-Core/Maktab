@@ -3434,9 +3434,17 @@ fn round15_released_waiting_change_is_editable_and_keeps_undo_history() {
             .transact(origin(doc, actor_id(1), alice, 2), insert(11, "!"))
             .unwrap_or_else(|err| panic!("{codec:?}: edit of released text: {err:?}"));
         let text = |e: &dyn CollabEngine| e.project().expect("project").plain_text(node);
-        assert_eq!(text(a.as_ref()).as_deref(), Some("hello world!"), "{codec:?}");
+        assert_eq!(
+            text(a.as_ref()).as_deref(),
+            Some("hello world!"),
+            "{codec:?}"
+        );
         b.import(&batch.raw).expect("bob gets the edit");
-        assert_eq!(text(b.as_ref()).as_deref(), Some("hello world!"), "{codec:?}");
+        assert_eq!(
+            text(b.as_ref()).as_deref(),
+            Some("hello world!"),
+            "{codec:?}"
+        );
 
         for group in [3, 4] {
             let mut undo = origin(doc, actor_id(1), alice, group);
@@ -3450,18 +3458,27 @@ fn round15_released_waiting_change_is_editable_and_keeps_undo_history() {
     }
 }
 
-/// A hostile change that claims to build on edits its victim never made waits forever, but
-/// must not stop the victim from typing, undoing, saving or reopening.
+/// A hostile change that claims to build on edits its victim has not made must not stop the
+/// victim from typing, undoing, saving or reopening, whether the victim ever gets that far
+/// (20 edits ahead) or its next edit releases the change (1 ahead).
 #[test]
 fn round15_change_built_on_unmade_edits_does_not_block_its_victim() {
-    for codec in [Codec::LoroV1, Codec::YrsV1] {
+    for (codec, ahead_by) in [
+        (Codec::LoroV1, 1),
+        (Codec::LoroV1, 20),
+        (Codec::YrsV1, 1),
+        (Codec::YrsV1, 20),
+    ] {
         let doc = doc_id(1502);
         let (victim, mallory) = (PeerId(31), PeerId(32));
         let mut ahead = make_engine(codec, doc, victim, 1);
         let mut m = make_engine(codec, doc, mallory, 1);
-        for n in 0..20 {
+        for n in 0..ahead_by {
             let batch = ahead
-                .transact(origin(doc, actor_id(1), victim, n), set_meta("n", "x"))
+                .transact(
+                    origin(doc, actor_id(1), victim, n),
+                    set_meta("n", &n.to_string()),
+                )
                 .expect("invented edit");
             m.import(&batch.raw).expect("mallory");
         }

@@ -1125,32 +1125,91 @@ fn r14_text_scene(seed: u128, remote_typo: bool) -> Result<bool, CollabError> {
     let mut reg = PeerRegistry::new();
     let doc_id = DocumentId(Uuid::from_u128(seed));
     let peer = PeerId(50);
-    let caps = EngineCapabilities { loro_enabled: false, yrs_enabled: true };
-    let cfg = |peer| EngineConfig { doc_id, codec: Codec::YrsV1, schema: COLLAB_SCHEMA_VERSION,
-        epoch: 1, peer, manifest: Digest([0x67; 32]) };
-    let org = |peer, g| LocalOrigin { doc_id, account_id: ActorId(Uuid::from_u128(9)), peer,
-        action_group: Uuid::from_u128(g), source: ActionSource::UserEdit, role: DocumentRole::Owner };
+    let caps = EngineCapabilities {
+        loro_enabled: false,
+        yrs_enabled: true,
+    };
+    let cfg = |peer| EngineConfig {
+        doc_id,
+        codec: Codec::YrsV1,
+        schema: COLLAB_SCHEMA_VERSION,
+        epoch: 1,
+        peer,
+        manifest: Digest([0x67; 32]),
+    };
+    let org = |peer, g| LocalOrigin {
+        doc_id,
+        account_id: ActorId(Uuid::from_u128(9)),
+        peer,
+        action_group: Uuid::from_u128(g),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Owner,
+    };
     let _ = peer;
     let lease = reg.allocate_exclusive(doc_id, "r14").unwrap();
     let me = lease.peer();
     let mut a = DocumentActor::open(cfg(me), caps, lease, InMemoryJournalStore::new()).unwrap();
     let n = EntityId(Uuid::from_u128(1));
-    a.transact(org(me, 1), Intent::CreateNode { id: n, parent: None, index: Some(0),
-        node_kind: "paragraph".into(), attrs: BTreeMap::new() }).unwrap();
-    a.transact(org(me, 2), Intent::TextInsert { target: n, pos: 0, text: "hello".into() }).unwrap();
+    a.transact(
+        org(me, 1),
+        Intent::CreateNode {
+            id: n,
+            parent: None,
+            index: Some(0),
+            node_kind: "paragraph".into(),
+            attrs: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    a.transact(
+        org(me, 2),
+        Intent::TextInsert {
+            target: n,
+            pos: 0,
+            text: "hello".into(),
+        },
+    )
+    .unwrap();
     let cp = a.checkpoint(Cut::Full).unwrap();
     let mut b = open_engine(cfg(PeerId(77)), caps).unwrap();
     b.restore(&cp).unwrap();
-    let f1 = b.transact(org(PeerId(77), 1), Intent::TextInsert { target: n, pos: 5, text: "zz".into() }).unwrap();
+    let f1 = b
+        .transact(
+            org(PeerId(77), 1),
+            Intent::TextInsert {
+                target: n,
+                pos: 5,
+                text: "zz".into(),
+            },
+        )
+        .unwrap();
     a.import(&f1.raw).unwrap();
     if remote_typo {
-        let f2 = b.transact(org(PeerId(77), 2), Intent::TextDelete { target: n, pos: 5, len: 2 }).unwrap();
+        let f2 = b
+            .transact(
+                org(PeerId(77), 2),
+                Intent::TextDelete {
+                    target: n,
+                    pos: 5,
+                    len: 2,
+                },
+            )
+            .unwrap();
         a.import(&f2.raw).unwrap();
     }
-    a.transact(org(me, 3), Intent::SetMetadata { key: "mine".into(), value: Some("v".into()) }).unwrap();
+    a.transact(
+        org(me, 3),
+        Intent::SetMetadata {
+            key: "mine".into(),
+            value: Some("v".into()),
+        },
+    )
+    .unwrap();
     let store = a.close(&mut reg);
     let p = store.load_peer_state(doc_id).unwrap();
-    let lease = reg.claim_existing(doc_id, p.peer, p.counter, "r14").unwrap();
+    let lease = reg
+        .claim_existing(doc_id, p.peer, p.counter, "r14")
+        .unwrap();
     let re = DocumentActor::open(cfg(me), caps, lease, store)?;
     Ok(re.project()?.metadata.contains_key("mine"))
 }
@@ -1171,23 +1230,46 @@ fn r14_honest(seed: u128, local_edits: u128) -> Result<(usize, bool), CollabErro
     let lease = reg.allocate_exclusive(doc_id, "a").unwrap();
     let me = lease.peer();
     let (cfg, caps, org) = yrs_fixture(seed, me);
-    let mk = |n: u128| Intent::CreateNode { id: EntityId(Uuid::from_u128(n)), parent: None,
-        index: None, node_kind: "paragraph".into(), attrs: BTreeMap::new() };
+    let mk = |n: u128| Intent::CreateNode {
+        id: EntityId(Uuid::from_u128(n)),
+        parent: None,
+        index: None,
+        node_kind: "paragraph".into(),
+        attrs: BTreeMap::new(),
+    };
     let (dc, _, d_org) = yrs_fixture(seed, PeerId(71));
     let (cc, _, c_org) = yrs_fixture(seed, PeerId(72));
     let mut d = open_engine(dc, caps).unwrap();
     let mut c = open_engine(cc, caps).unwrap();
     let mut d_frames = Vec::new();
     for i in 0..4u128 {
-        let f = d.transact(LocalOrigin { action_group: Uuid::from_u128(i + 1), ..d_org }, mk(100 + i)).unwrap();
+        let f = d
+            .transact(
+                LocalOrigin {
+                    action_group: Uuid::from_u128(i + 1),
+                    ..d_org
+                },
+                mk(100 + i),
+            )
+            .unwrap();
         c.import(&f.raw).unwrap();
         d_frames.push(f.raw);
     }
     let c_frame = c.transact(c_org, mk(200)).unwrap();
     let mut a = DocumentActor::open(cfg, caps, lease, InMemoryJournalStore::new()).unwrap();
-    println!("C's change pending: {}", a.import(&c_frame.raw).unwrap().pending);
+    println!(
+        "C's change pending: {}",
+        a.import(&c_frame.raw).unwrap().pending
+    );
     for i in 0..local_edits {
-        a.transact(LocalOrigin { action_group: Uuid::from_u128(50 + i), ..org }, mk(300 + i)).unwrap();
+        a.transact(
+            LocalOrigin {
+                action_group: Uuid::from_u128(50 + i),
+                ..org
+            },
+            mk(300 + i),
+        )
+        .unwrap();
     }
     println!("more work queued: {}", a.has_pending_replay());
     a.checkpoint(Cut::Full).unwrap();
@@ -1195,14 +1277,23 @@ fn r14_honest(seed: u128, local_edits: u128) -> Result<(usize, bool), CollabErro
     let p = store.load_peer_state(doc_id).unwrap();
     let lease = reg.claim_existing(doc_id, p.peer, p.counter, "a").unwrap();
     let mut re = DocumentActor::open(cfg, caps, lease, store)?;
-    for f in &d_frames { re.import(f).unwrap(); }
+    for f in &d_frames {
+        re.import(f).unwrap();
+    }
     let nodes = re.project()?.nodes;
-    Ok((nodes.len(), nodes.contains_key(&EntityId(Uuid::from_u128(200)))))
+    Ok((
+        nodes.len(),
+        nodes.contains_key(&EntityId(Uuid::from_u128(200))),
+    ))
 }
 #[test]
-fn r14_honest_out_of_order_no_local_edits() { assert_eq!(r14_honest(0x5D14_0010, 0), Ok((5, true))); }
+fn r14_honest_out_of_order_no_local_edits() {
+    assert_eq!(r14_honest(0x5D14_0010, 0), Ok((5, true)));
+}
 #[test]
-fn r14_honest_out_of_order_then_local_edits_reopens() { assert_eq!(r14_honest(0x5D14_0011, 6), Ok((11, true))); }
+fn r14_honest_out_of_order_then_local_edits_reopens() {
+    assert_eq!(r14_honest(0x5D14_0011, 6), Ok((11, true)));
+}
 
 /// Opens an actor on `store` as `peer`, with a registry of its own.
 fn open_saved(

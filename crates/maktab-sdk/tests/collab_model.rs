@@ -287,8 +287,7 @@ impl Model {
             },
             (28..=39, _) => Intent::SetMetadata {
                 key,
-                value: (only_add || self.rng.chance(70))
-                    .then(|| format!("v{}", self.rng.below(9))),
+                value: (only_add || self.rng.chance(70)).then(|| format!("v{}", self.rng.below(9))),
             },
             (40..=55, Some(target)) if text_len(target) > 0 => {
                 let pos = self.rng.below(text_len(target) as usize) as u32;
@@ -424,8 +423,7 @@ impl Model {
         }
         let at = self.rng.below(self.writers[w].inbox.len());
         let frame = self.writers[w].inbox.swap_remove(at);
-        self.log
-            .push(format!("{w} import {}", frame.label));
+        self.log.push(format!("{w} import {}", frame.label));
         let forged = frame.forged;
         match self.actor(w).import(&frame.raw) {
             Ok(applied) => {
@@ -557,7 +555,11 @@ impl Model {
             let actor = self.actor(w);
             // A writer that reopened and fetched what it missed may still count the drop.
             if !resynced {
-                assert_eq!(actor.dropped_remote_changes(), 0, "writer {w} dropped changes");
+                assert_eq!(
+                    actor.dropped_remote_changes(),
+                    0,
+                    "writer {w} dropped changes"
+                );
             }
             let cp = actor.checkpoint(Cut::Full).expect("final checkpoint");
             assert_eq!(cp.pending, None, "writer {w} still has waiting changes");
@@ -696,7 +698,10 @@ impl Forger {
             1 => {
                 let raw = Lib0::default().var(1).section(1, c, 0);
                 let raw = raw.string_in("content", "x");
-                ("block and future delete", vec![raw.deletes(&[(victim, 0, far)])])
+                (
+                    "block and future delete",
+                    vec![raw.deletes(&[(victim, 0, far)])],
+                )
             }
             2 => {
                 let d = self.client();
@@ -730,10 +735,7 @@ impl Forger {
                         .map_value("tree_placements", &k, &v)
                         .deletes(&[])
                 };
-                let frames = vec![
-                    one(0, node, rank + 2, 1),
-                    one(1, node + (1 << 64), rank, 2),
-                ];
+                let frames = vec![one(0, node, rank + 2, 1), one(1, node + (1 << 64), rank, 2)];
                 ("conflicting ranks", frames)
             }
             6 => {
@@ -795,12 +797,18 @@ impl Forger {
                 let meta = tree.get_meta(node).expect("meta");
                 meta.insert("entity_id", 7).expect("insert");
                 meta.insert("node_kind", true).expect("insert");
-                doc.get_map("doc_meta").insert("forged", 1.5).expect("insert");
+                doc.get_map("doc_meta")
+                    .insert("forged", 1.5)
+                    .expect("insert");
                 "wrong value types"
             }
             2 => {
-                doc.get_map("texts_registry").insert("nope", 3).expect("insert");
-                doc.get_map("lists_registry").insert("nope", 3).expect("insert");
+                doc.get_map("texts_registry")
+                    .insert("nope", 3)
+                    .expect("insert");
+                doc.get_map("lists_registry")
+                    .insert("nope", 3)
+                    .expect("insert");
                 let list = doc.get_movable_list(format!("list:{}", entity(0xF0 << 64).0));
                 list.push("not a list item").expect("push");
                 "junk registries"
@@ -831,13 +839,17 @@ impl Forger {
                 let seen = ahead.oplog_vv();
                 doc.import(&ahead.export(ExportMode::all_updates()).expect("export"))
                     .expect("import");
-                doc.get_map("doc_meta").insert("forged", "v").expect("insert");
+                doc.get_map("doc_meta")
+                    .insert("forged", "v")
+                    .expect("insert");
                 doc.commit();
                 let raw = doc.export(ExportMode::updates(&seen)).expect("export");
                 return ("change built on edits nobody made", vec![raw]);
             }
             _ => {
-                doc.get_map("doc_meta").insert("forged", "v").expect("insert");
+                doc.get_map("doc_meta")
+                    .insert("forged", "v")
+                    .expect("insert");
                 doc.commit();
                 let mut raw = doc.export(ExportMode::all_updates()).expect("export");
                 if rng.chance(50) {

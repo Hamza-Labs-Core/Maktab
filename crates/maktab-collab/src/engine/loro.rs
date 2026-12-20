@@ -736,7 +736,8 @@ impl CollabEngine for LoroEngine {
                     self.undo_shadow
                         .doc
                         .commit_with(CommitOptions::new().origin(&origin_tag));
-                    self.undo_shadow.dirty = self.undo_shadow.doc.oplog_vv() != self.doc.oplog_vv();
+                    // The edit may have released a waiting change in the live document.
+                    self.undo_shadow.dirty = !catch_up(&self.undo_shadow.doc, &self.doc);
                 } else {
                     self.undo_shadow.dirty = true;
                 }
@@ -750,7 +751,8 @@ impl CollabEngine for LoroEngine {
                 }
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.tx_shadow.staged = None;
-                self.tx_shadow.dirty = !matches_tx_staged;
+                self.tx_shadow.dirty =
+                    !matches_tx_staged || !catch_up(&self.tx_shadow.doc, &self.doc);
                 self.last_prepared = None;
 
                 tracing::info!(
@@ -783,7 +785,7 @@ impl CollabEngine for LoroEngine {
                 let _ = self.undo_tracker.on_undo_committed();
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.undo_shadow.staged = None;
-                self.undo_shadow.dirty = false;
+                self.undo_shadow.dirty = !catch_up(&self.undo_shadow.doc, &self.doc);
                 if !self.tx_shadow.dirty && !catch_up(&self.tx_shadow.doc, &self.doc) {
                     self.tx_shadow.dirty = true;
                 }
@@ -818,7 +820,7 @@ impl CollabEngine for LoroEngine {
                 let _ = self.undo_tracker.on_redo_committed();
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.undo_shadow.staged = None;
-                self.undo_shadow.dirty = false;
+                self.undo_shadow.dirty = !catch_up(&self.undo_shadow.doc, &self.doc);
                 if !self.tx_shadow.dirty && !catch_up(&self.tx_shadow.doc, &self.doc) {
                     self.tx_shadow.dirty = true;
                 }
