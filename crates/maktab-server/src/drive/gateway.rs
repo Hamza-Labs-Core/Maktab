@@ -84,13 +84,18 @@ pub trait RateLimiter: Send + Sync {
     fn attempt(&self, bucket: RateBucket, key: &[u8; 32], now: UnixTime) -> Result<(), u64>;
 }
 
+/// One limiter lane: the bucket and its keyed subject.
+type RateKey = (RateBucket, [u8; 32]);
+/// Window index and the attempts seen in it.
+type RateWindow = (u64, u32);
+
 /// Fixed-window in-process limiter.
 pub struct FixedWindowLimiter {
     window_secs: u64,
     network_max: u32,
     link_max: u32,
     recipient_max: u32,
-    windows: Mutex<HashMap<(RateBucket, [u8; 32]), (u64, u32)>>,
+    windows: Mutex<HashMap<RateKey, RateWindow>>,
 }
 
 impl FixedWindowLimiter {
@@ -151,7 +156,7 @@ impl PasscodeLanes {
     /// Take a lane, or `None` when every lane is busy.
     pub fn try_acquire(&self) -> Option<LaneGuard<'_>> {
         self.busy
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |busy| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |busy| {
                 (busy < self.max).then_some(busy + 1)
             })
             .ok()
@@ -305,7 +310,6 @@ pub fn link_scope_allows(path: &[PathNode], linked: ItemId) -> bool {
 }
 
 struct Audience {
-    role: ShareRole,
     actor_id: Option<ActorId>,
     mailbox: Option<String>,
 }
@@ -514,7 +518,6 @@ impl ShareGateway {
         };
         match link.audience {
             LinkAudience::Anyone => Ok(Audience {
-                role: ShareRole::Viewer,
                 actor_id: None,
                 mailbox: None,
             }),
@@ -528,7 +531,6 @@ impl ShareGateway {
                     return Err(GateErrorCode::NotFound);
                 }
                 Ok(Audience {
-                    role: effective.role.min(link.role),
                     actor_id: Some(identity.actor.actor_id),
                     mailbox: Some(verified_mailbox(identity)?),
                 })
@@ -546,7 +548,6 @@ impl ShareGateway {
                     return Err(GateErrorCode::NotFound);
                 }
                 Ok(Audience {
-                    role: link.role,
                     actor_id: Some(identity.actor.actor_id),
                     mailbox: Some(verified_mailbox(identity)?),
                 })
@@ -1232,7 +1233,6 @@ mod tests {
         assert!(gate.is_closed());
         assert_eq!(gate.release(b"retry"), Err(Denied::Hidden));
         assert_eq!(gate.released(), 2);
-        drop(gate);
         assert_eq!(checks, 3, "a closed gate never asks again");
     }
 
