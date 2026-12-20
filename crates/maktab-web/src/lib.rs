@@ -11,13 +11,19 @@ pub mod auth;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 pub mod commands;
+pub mod compositor;
 pub mod drive;
 pub mod files;
+pub mod font_cache;
 pub mod icons;
 pub mod locale;
+pub mod recovery;
 pub mod regions;
 pub mod session;
 pub mod suite;
+pub mod supervisor;
 pub mod theme;
 #[cfg(target_arch = "wasm32")]
 mod tooltip;
+#[cfg(target_arch = "wasm32")]
+pub mod worker_host;

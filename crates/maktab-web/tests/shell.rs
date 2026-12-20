@@ -1,8 +1,8 @@
 //! Unit and integration tests for the Maktab bilingual web shell (`S01-01`).
 //!
 //! Covers locale precedence, JSON key parity, bidi filename isolation, regional allowlist,
-//! command enablement, IME composition suppression, focus restoration, and telemetry
-//! sentinel redaction.
+//! command enablement, IME composition suppression and focus restoration. Telemetry
+//! sentinel redaction is in `shell_telemetry.rs`.
 
 use maktab_protocol::web::{RegionalCloudStatus, WebEngine};
 use maktab_protocol::HomeRegion;

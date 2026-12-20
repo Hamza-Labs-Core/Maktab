@@ -19,6 +19,9 @@ struct SafeFields {
     fields: Map<String, Value>,
     allow_native: bool,
     allow_drive: bool,
+    /// Set only while recording a `pack.verify` event, the one place the public
+    /// release manifest digest is accepted.
+    allow_manifest: bool,
 }
 
 impl Visit for SafeFields {
@@ -41,7 +44,16 @@ impl Visit for SafeFields {
         // S06-01 Drive diagnostics carry tree `depth` only.
         if matches!(
             field.name(),
-            "duration_ms" | "attempts" | "revision" | "policy_version" | "trust_version" | "depth"
+            "duration_ms"
+                | "attempts"
+                | "revision"
+                | "policy_version"
+                | "trust_version"
+                | "depth"
+                // S01-02 worker events carry bounded counters and public pack sizes only.
+                | "generation"
+                | "byte_len"
+                | "replay_count"
         ) {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -136,12 +148,43 @@ impl Visit for SafeFields {
                         | "timed_out"
                         | "cancelled"
                 )
-        ) || sign_code(field.name(), value)
+        ) || worker_code(field.name(), value, self.allow_manifest)
+            || sign_code(field.name(), value)
             || (self.allow_drive && drive_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
         }
+    }
+}
+
+/// S01-02 worker events (`worker.start`, `pack.verify`, `render.frame`, `worker.trap`
+/// and `worker.replay`) may carry only fixed public identifiers. Document fingerprints,
+/// font names from a document and JS stack text never match and are dropped.
+fn worker_code(name: &str, value: &str, pack_verify: bool) -> bool {
+    match name {
+        "pack_id" => maktab_protocol::web::pack::PackId::parse(value).is_some(),
+        "source" => matches!(value, "cache" | "network" | "memory"),
+        "mode" => matches!(value, "bitmap" | "straight_rgba8"),
+        "duration_bucket" => {
+            matches!(value, "lt_16ms" | "lt_100ms" | "lt_1s" | "lt_5s" | "ge_5s")
+        }
+        "fault" => matches!(
+            value,
+            "worker_error" | "message_error" | "bootstrap" | "decode" | "watchdog" | "transfer"
+        ),
+        "outcome" => matches!(value, "evicted" | "diverged" | "stopped"),
+        // Only the public release manifest digest, which is the same for every visitor,
+        // and only on the event that reports a pack check. Anywhere else a 64-digit
+        // value could be a document or key digest.
+        "manifest_sha256" => {
+            pack_verify
+                && value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+        _ => false,
     }
 }
 
@@ -273,6 +316,7 @@ impl Layer<Registry> for JsonLayer {
                     event_name,
                     "tree.move" | "quota.reserve" | "blob.finalize" | "trash.purge"
                 ),
+            allow_manifest: event_name == "pack.verify",
         };
         event.record(&mut own);
         fields.fields.extend(own.fields);

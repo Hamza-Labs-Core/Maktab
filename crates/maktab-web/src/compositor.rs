@@ -1,0 +1,223 @@
+//! Frame credits, leases and tiling on the shell side, and the main-thread canvas draw.
+//!
+//! The DOM canvas belongs to the shell, so a dead worker cannot strand it. Every frame
+//! that arrives is either drawn or discarded, its bitmap is always closed, and its
+//! lease is returned exactly once.
+
+use maktab_protocol::web::frame::{FrameMeta, Viewport};
+use maktab_protocol::web::WebErrorCode;
+
+/// Frames a session may hold at once.
+pub const FRAME_CREDITS: u8 = 2;
+
+/// Largest single surface, in pixels (4 MP).
+pub const MAX_SURFACE_PX: u32 = 4 * 1024 * 1024;
+
+/// Bytes of frames a session may hold at once (32 MiB).
+pub const MAX_FRAME_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Accounting for frames the worker has handed over and not yet got back.
+#[derive(Clone, Debug)]
+pub struct FrameLedger {
+    credits: u8,
+    max_bytes: usize,
+    live: Vec<(u32, usize)>,
+    presented: u64,
+    discarded: u64,
+}
+
+impl Default for FrameLedger {
+    fn default() -> Self {
+        Self::new(FRAME_CREDITS, MAX_FRAME_CACHE_BYTES)
+    }
+}
+
+impl FrameLedger {
+    pub fn new(credits: u8, max_bytes: usize) -> Self {
+        Self {
+            credits: credits.clamp(1, FRAME_CREDITS),
+            max_bytes,
+            live: Vec::new(),
+            presented: 0,
+            discarded: 0,
+        }
+    }
+
+    pub fn credits(&self) -> u8 {
+        self.credits
+    }
+
+    /// Frames currently held by the shell.
+    pub fn live(&self) -> usize {
+        self.live.len()
+    }
+
+    pub fn live_bytes(&self) -> usize {
+        self.live.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// Frames drawn to the canvas.
+    pub fn presented(&self) -> u64 {
+        self.presented
+    }
+
+    /// Frames closed without being drawn: stale, invalid or orphaned by a restart.
+    pub fn discarded(&self) -> u64 {
+        self.discarded
+    }
+
+    /// Accept an arriving frame. A reused lease, a frame beyond the credit limit or
+    /// one that would exceed the live cache means the worker broke the contract.
+    pub fn admit(&mut self, frame: &FrameMeta) -> Result<(), WebErrorCode> {
+        let bytes = frame
+            .w
+            .checked_mul(frame.h)
+            .and_then(|px| px.checked_mul(4))
+            .filter(|_| frame.w > 0 && frame.h > 0)
+            .ok_or(WebErrorCode::Limit)? as usize;
+        if bytes / 4 > MAX_SURFACE_PX as usize {
+            return Err(WebErrorCode::Limit);
+        }
+        if self.live.iter().any(|(lease, _)| *lease == frame.lease) {
+            return Err(WebErrorCode::BadFrame);
+        }
+        if self.live.len() >= usize::from(self.credits)
+            || self.live_bytes() + bytes > self.max_bytes
+        {
+            return Err(WebErrorCode::Limit);
+        }
+        self.live.push((frame.lease, bytes));
+        Ok(())
+    }
+
+    /// Mark a held frame as drawn or discarded. Returns true exactly once per lease,
+    /// which is when its `Release` must be sent.
+    pub fn settle(&mut self, lease: u32, presented: bool) -> bool {
+        let Some(index) = self.live.iter().position(|(id, _)| *id == lease) else {
+            return false;
+        };
+        self.live.swap_remove(index);
+        if presented {
+            self.presented += 1;
+        } else {
+            self.discarded += 1;
+        }
+        true
+    }
+
+    /// Forget every lease of a generation that was invalidated. The worker that
+    /// issued them is gone, so no `Release` is sent.
+    pub fn abandon(&mut self) -> usize {
+        let orphaned = self.live.len();
+        self.discarded += orphaned as u64;
+        self.live.clear();
+        orphaned
+    }
+}
+
+/// Split a viewport into horizontal bands of at most `max_px` pixels with integer
+/// device edges, so adjacent tiles neither overlap nor leave a seam.
+pub fn plan_tiles(view: Viewport, max_px: u32) -> Vec<Viewport> {
+    if view.w == 0 || view.h == 0 || max_px == 0 || view.w > max_px {
+        return Vec::new();
+    }
+    let rows = (max_px / view.w).max(1);
+    let mut tiles = Vec::new();
+    let mut top = 0u32;
+    while top < view.h {
+        let h = rows.min(view.h - top);
+        let Some(y) = i32::try_from(top)
+            .ok()
+            .and_then(|dy| view.y.checked_add(dy))
+        else {
+            break;
+        };
+        tiles.push(Viewport { y, h, ..view });
+        top += h;
+    }
+    tiles
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use dom::{dispose, draw, supports_bitmap};
+
+#[cfg(target_arch = "wasm32")]
+mod dom {
+    use js_sys::{ArrayBuffer, Reflect, Uint8Array};
+    use maktab_protocol::web::frame::{FrameMeta, PixelMode};
+    use maktab_protocol::web::WebErrorCode;
+    use wasm_bindgen::{Clamped, JsCast, JsValue};
+    use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, ImageData};
+
+    /// Whether this realm can receive and draw a transferred bitmap.
+    pub fn supports_bitmap() -> bool {
+        let Some(window) = web_sys::window() else {
+            return false;
+        };
+        ["OffscreenCanvas", "ImageBitmap"]
+            .iter()
+            .all(|name| Reflect::get(&window, &(*name).into()).is_ok_and(|v| v.is_function()))
+    }
+
+    /// Close a transferred bitmap that will not be drawn.
+    pub fn dispose(payload: &JsValue) {
+        if let Some(bitmap) = payload.dyn_ref::<ImageBitmap>() {
+            bitmap.close();
+        }
+    }
+
+    /// Draw one frame at its offset inside the visible viewport, in backing-store
+    /// pixels. The bitmap is closed whether or not the draw succeeds.
+    pub fn draw(
+        canvas: &HtmlCanvasElement,
+        frame: &FrameMeta,
+        payload: &JsValue,
+        dx: i32,
+        dy: i32,
+    ) -> Result<(), WebErrorCode> {
+        let context = canvas
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|context| context.dyn_into::<CanvasRenderingContext2d>().ok())
+            .ok_or(WebErrorCode::Unsupported);
+        match frame.mode {
+            PixelMode::Bitmap => {
+                let bitmap = payload
+                    .dyn_ref::<ImageBitmap>()
+                    .ok_or(WebErrorCode::BadFrame);
+                let drawn = match (&context, &bitmap) {
+                    (Ok(context), Ok(bitmap))
+                        if bitmap.width() == frame.w && bitmap.height() == frame.h =>
+                    {
+                        context
+                            .draw_image_with_image_bitmap(bitmap, f64::from(dx), f64::from(dy))
+                            .map_err(|_| WebErrorCode::Unsupported)
+                    }
+                    (Err(code), _) | (_, Err(code)) => Err(*code),
+                    _ => Err(WebErrorCode::BadFrame),
+                };
+                dispose(payload);
+                drawn
+            }
+            PixelMode::StraightRgba8 => {
+                let buffer = payload
+                    .dyn_ref::<ArrayBuffer>()
+                    .ok_or(WebErrorCode::BadFrame)?;
+                let bytes = Uint8Array::new(buffer).to_vec();
+                if bytes.len() as u64 != u64::from(frame.stride) * u64::from(frame.h) {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                let image = ImageData::new_with_u8_clamped_array_and_sh(
+                    Clamped(bytes.as_slice()),
+                    frame.w,
+                    frame.h,
+                )
+                .map_err(|_| WebErrorCode::BadFrame)?;
+                context?
+                    .put_image_data(&image, f64::from(dx), f64::from(dy))
+                    .map_err(|_| WebErrorCode::Unsupported)
+            }
+        }
+    }
+}

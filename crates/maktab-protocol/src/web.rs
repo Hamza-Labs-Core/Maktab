@@ -8,6 +8,10 @@ use crate::{AppType, HomeRegion, MaktabErrorCode};
 use alloc::format;
 use serde::{Deserialize, Serialize};
 
+pub mod frame;
+pub mod pack;
+pub mod patch;
+
 /// Default tab memory allowance for local anonymous sessions (64 MiB).
 pub const DEFAULT_SESSION_MEMORY_ALLOWANCE: u64 = 64 * 1024 * 1024;
 

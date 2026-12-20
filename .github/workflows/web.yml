@@ -49,12 +49,52 @@ jobs:
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
           cargo install wasm-bindgen-cli --locked --version "=$VERSION"
           wasm-bindgen --target web --out-dir target/web-bindgen --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
-      - name: Stage the release and enforce the 750 KiB launcher limit
+      - name: Verify each engine worker links no engine crate and rejects feature unions
         run: |
-          node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/web-bindgen
+          for engine in nosos wathaeq jadawel rosoom shara2e7; do
+            TREE="$(cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e normal)"
+            for crate in nosos-text wathaeq-core jadawel-core rosoom-core shara2e7 slint loro yrs tokio rayon "rsa v0."; do
+              if grep -Fq "$crate" <<< "$TREE"; then
+                echo "Forbidden dependency found in the $engine worker: $crate" >&2
+                exit 1
+              fi
+            done
+          done
+          if cargo check -p maktab-wasm --features nosos,jadawel --target wasm32-unknown-unknown 2> target/union-features.log; then
+            echo "A worker build with two engines must be rejected" >&2
+            exit 1
+          fi
+          # It must fail for the intended reason, not for an unrelated build error.
+          if ! grep -Fq "builds exactly one engine per worker" target/union-features.log; then
+            cat target/union-features.log >&2
+            echo "The two-engine build failed without the single-engine error" >&2
+            exit 1
+          fi
+      - name: Build the five independent engine workers
+        run: node scripts/web/build-workers.mjs target/worker-bindgen
+      # The public Base pack is built from the fonts nosos-text ships, pinned by commit
+      # here and by SHA-256 in build-pack.ts, so web and native lay out with one set.
+      - name: Fetch the pinned public document fonts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Hamza-Labs-Core/Nosos
+          ref: 229abceffacce06389451bd773f9b46de0964c91
+          path: target/nosos-fonts
+          sparse-checkout: nosos-text/fonts
+          persist-credentials: false
+      # The same seeded mutation loops the workspace tests run on synthetic fonts,
+      # here over the real Base pack TrueType files.
+      - name: Mutate the real Base pack fonts against the font reader and pack parser
+        run: cargo test -p maktab-wasm --test mutation
+        env:
+          # Absolute: a test binary runs from its crate directory.
+          MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts
+      - name: Stage the release and enforce the 750 KiB launcher and 4 MiB cold document limits
+        run: |
+          node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/web-bindgen workers/edge-gateway/public target/worker-bindgen target/nosos-fonts/nosos-text/fonts
           node --experimental-strip-types tests/web/measure-transfer.ts workers/edge-gateway/public
-      - name: Exercise the staged gateway and launcher in all three browser engines
+      - name: Exercise the staged gateway, launcher and engine workers in all three browser engines
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
           npx playwright install --with-deps chromium firefox webkit
-          node --test --experimental-strip-types tests/web/browser.spec.ts
+          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts

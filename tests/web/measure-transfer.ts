@@ -119,9 +119,71 @@ export function stagedLauncher(dir: string): TransferAsset[] {
   return results;
 }
 
+export const WORKER_ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"] as const;
+
+/**
+ * The lazy assets one engine needs for a cold first document: its pinned module graph
+ * and the Base font pack. Throws when a worker reaches outside its own graph, when a
+ * digest does not match or when a lazy asset is listed as part of the launcher.
+ */
+export function stagedDocument(dir: string, engine: string): TransferAsset[] {
+  const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  const entry: string | undefined = manifest.workers?.[engine];
+  if (!entry) throw Error("No staged worker for " + engine);
+  const digestOf = (path: string) => createHash("sha256").update(readFileSync(join(dir, path))).digest("hex");
+  const pinned = (path: string) => {
+    const match = /^\/assets\/[a-z0-9_-]+\.([a-f0-9]{12})\.[a-z0-9]+$/.exec(path);
+    const sha = digestOf(path);
+    if (!match || manifest.assets[path]?.sha256 !== sha || !sha.startsWith(match[1])) throw Error("Digest mismatch: " + path);
+    if (manifest.launcher.includes(path)) throw Error("Lazy asset in the launcher: " + path);
+    return path;
+  };
+  // Follow every pinned asset reference from the entry module.
+  const graph = new Set<string>();
+  const pending = [entry];
+  while (pending.length) {
+    const path = pinned(pending.pop()!);
+    if (graph.has(path)) continue;
+    graph.add(path);
+    if (!path.endsWith(".js")) continue;
+    const text = readFileSync(join(dir, path), "utf8");
+    for (const [found] of text.matchAll(/\/assets\/[A-Za-z0-9_.-]+/g)) pending.push(found);
+  }
+  for (const path of graph) {
+    for (const other of WORKER_ENGINES) {
+      if (other !== engine && path.includes(other)) throw Error(engine + " worker reaches " + path);
+    }
+  }
+  if (![...graph].some(path => path.endsWith(".wasm"))) throw Error("Worker has no WASM: " + engine);
+  const code = [...graph].reduce((total, path) => total + gzipSizeOfFile(join(dir, path)), 0);
+  const assets: TransferAsset[] = [{ path: entry, encodedBytes: code, kind: "engine" }];
+  for (const pack of manifest.packs ?? []) {
+    if (pack.id !== "base") continue;
+    const bytes = readFileSync(join(dir, pinned(pack.path)));
+    if (bytes.length !== pack.brLen || digestOf(pack.path) !== pack.brSha256 ||
+        !pack.path.startsWith("/assets/pack-base." + pack.brSha256.slice(0, 12))) {
+      throw Error("Pack does not match its manifest entry: " + pack.path);
+    }
+    // Already Brotli-9 inside the container, so the transfer is the file itself.
+    assets.push({ path: pack.path, encodedBytes: bytes.length, kind: "doc-font-pack" });
+  }
+  if (assets.length !== 2) throw Error("Expected exactly one Base pack");
+  return assets;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const assets = stagedLauncher(process.argv[2] ?? "workers/edge-gateway/public");
+  const dir = process.argv[2] ?? "workers/edge-gateway/public";
+  const assets = stagedLauncher(dir);
   const report = evaluateLauncherBudget(assets);
   console.log(JSON.stringify({ report, assets }, null, 2));
   if (!report.ok) process.exitCode = 1;
+  const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  if (Object.keys(manifest.workers ?? {}).length) {
+    for (const engine of WORKER_ENGINES) {
+      const document = stagedDocument(dir, engine);
+      const cold = evaluateColdDocumentBudget([...assets, ...document]);
+      console.log(JSON.stringify({ engine, cold, document }, null, 2));
+      if (!cold.ok) process.exitCode = 1;
+    }
+  }
 }
