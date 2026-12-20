@@ -11,11 +11,15 @@
 //! longer looking at and is dropped. The logical position is kept instead and asked
 //! for again once the engine has caught up, also after a worker restart.
 
+use crate::commands::shortcut_key;
 use crate::graphemes::{GraphemeIndex, Snap};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
-use maktab_protocol::web::frame::{Caret, Command, DocEdit, FormatPatch, TextEdit};
+use maktab_protocol::web::frame::{
+    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit, MAX_LIST_LEVEL,
+};
 use maktab_protocol::web::patch::{Affinity, TextPoint};
 use maktab_protocol::web::WebErrorCode;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// What the shell asks of the engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -36,6 +40,48 @@ pub enum Key {
     Underline,
     Undo,
     Redo,
+    /// Tab: one list level deeper.
+    Indent,
+    /// Shift+Tab: one list level up.
+    Outdent,
+}
+
+/// The key a key press is for the document, if any. Shortcut letters are read
+/// through [`shortcut_key`], so they work under an Arabic layout too.
+pub fn key_of(key: &str, code: &str, command: bool, shift: bool) -> Option<Key> {
+    if command {
+        return match (shortcut_key(key, code).to_ascii_lowercase().as_str(), shift) {
+            ("b", false) => Some(Key::Bold),
+            ("i", false) => Some(Key::Italic),
+            ("u", false) => Some(Key::Underline),
+            ("z", false) => Some(Key::Undo),
+            ("z", true) | ("y", false) => Some(Key::Redo),
+            _ => None,
+        };
+    }
+    match (key, shift) {
+        ("Enter", _) => Some(Key::Enter),
+        ("Backspace", false) => Some(Key::Backspace),
+        ("ArrowUp", false) => Some(Key::Up),
+        ("ArrowDown", false) => Some(Key::Down),
+        ("Tab", false) => Some(Key::Indent),
+        ("Tab", true) => Some(Key::Outdent),
+        _ => None,
+    }
+}
+
+/// A pause longer than this ends a typing run: the next character is a new undo step.
+pub const RUN_PAUSE_MS: u64 = 1_000;
+
+/// Characters typed one after the other, which undo takes back together.
+#[derive(Clone, Copy, Debug)]
+struct TypingRun {
+    block: u32,
+    /// Byte after the last character typed.
+    end: u32,
+    at: u64,
+    /// The last character typed was a space: the next word starts a new step.
+    space: bool,
 }
 
 /// Something the user is told.
@@ -47,6 +93,12 @@ pub enum Notice {
     TooLong,
     /// The engine refused an edit and left the document as it was.
     Rejected,
+    /// A character format, one of [`marks`], was switched on or off.
+    Format { mark: u8, on: bool },
+    /// Bold, italic and underline were all taken off.
+    Cleared,
+    /// The paragraph is at this list level now, or out of its list.
+    List(Option<u8>),
 }
 
 /// The outcome of one event.
@@ -124,6 +176,14 @@ pub struct RichDocument {
     draft: Option<String>,
     /// Blocks in the document, as of the last caret and the edits since.
     blocks: u32,
+    /// Formatting of the paragraph, as of the last caret and the edits since.
+    runs: Vec<MarkRun>,
+    /// List level of the paragraph, when it is a list item.
+    list: Option<u8>,
+    /// The typing run the next character may join.
+    run: Option<TypingRun>,
+    /// Milliseconds of the clock the shell last passed in.
+    now: u64,
 }
 
 fn downstream(block: u32, byte: u32) -> TextPoint {
@@ -167,6 +227,166 @@ impl RichDocument {
 
     pub fn wanted(&self) -> Option<TextPoint> {
         self.wanted
+    }
+
+    /// The list level of the paragraph, when it is a list item.
+    pub fn list(&self) -> Option<u8> {
+        self.list
+    }
+
+    /// The time now, in milliseconds. A pause ends a typing run.
+    pub fn tick(&mut self, now_ms: u64) {
+        self.now = now_ms;
+    }
+
+    /// The caret moved without an edit, by arrow key or pointer: typing after it
+    /// starts a new undo step.
+    pub fn moved(&mut self) {
+        self.run = None;
+    }
+
+    /// Bytes of the list marker the reader drew at the start of the paragraph.
+    fn marker_end(&self) -> u32 {
+        self.runs
+            .iter()
+            .take_while(|run| run.marks & marks::MARKER != 0)
+            .last()
+            .map_or(0, |run| run.end)
+    }
+
+    /// The marks bold, italic and underline have over a byte range. A collapsed range
+    /// takes them from the character before it, as typing would, or the first
+    /// character of the paragraph. A list marker is not text and does not count.
+    fn marks_in(&self, start: u32, end: u32) -> u8 {
+        let shown = marks::BOLD | marks::ITALIC | marks::UNDERLINE;
+        let marker = self.marker_end();
+        let (start, end) = if start == end {
+            let at = if start > marker { start - 1 } else { marker };
+            (at, at.saturating_add(1))
+        } else {
+            (start.max(marker), end)
+        };
+        let mut from = 0;
+        let mut all: Option<u8> = None;
+        for run in &self.runs {
+            let (low, high) = (from, run.end);
+            from = run.end;
+            if run.marks & marks::MARKER != 0 || high <= start || low >= end {
+                continue;
+            }
+            all = Some(all.map_or(run.marks, |all| all & run.marks));
+        }
+        all.unwrap_or(0) & shown
+    }
+
+    /// The marks of the selection, in UTF-16 units: what the toolbar shows as pressed.
+    pub fn marks(&self, select: (u32, u32)) -> u8 {
+        let (start, end) = self.bytes(select.0, select.1);
+        self.marks_in(start, end)
+    }
+
+    /// The word the caret is inside of, not at an edge of, as Word formats it.
+    fn word_at(&self, at: u32) -> Option<(u32, u32)> {
+        let at = at as usize;
+        let marker = self.marker_end() as usize;
+        self.text
+            .split_word_bound_indices()
+            .find(|(start, word)| *start < at && at < start + word.len())
+            .filter(|(_, word)| word.chars().any(char::is_alphanumeric))
+            .map(|(start, word)| (start.max(marker) as u32, (start + word.len()) as u32))
+            .filter(|(start, _)| (*start as usize) < at)
+    }
+
+    /// Set or clear marks over a byte range of the known formatting, before the
+    /// engine says so.
+    fn paint(&mut self, start: u32, end: u32, patch: FormatPatch) {
+        if self.runs.is_empty() {
+            let end = u32::try_from(self.text.len()).unwrap_or(u32::MAX);
+            self.runs.push(MarkRun { end, marks: 0 });
+        }
+        for cut in [start, end] {
+            let mut from = 0;
+            if let Some(index) = self.runs.iter().position(|run| {
+                let inside = from < cut && cut < run.end;
+                from = run.end;
+                inside
+            }) {
+                let marks = self.runs[index].marks;
+                self.runs.insert(index, MarkRun { end: cut, marks });
+            }
+        }
+        let mut from = 0;
+        for run in &mut self.runs {
+            if from >= start && run.end <= end && run.marks & marks::MARKER == 0 {
+                for (bit, value) in [
+                    (marks::BOLD, patch.bold),
+                    (marks::ITALIC, patch.italic),
+                    (marks::UNDERLINE, patch.underline),
+                ] {
+                    match value {
+                        Some(true) => run.marks |= bit,
+                        Some(false) => run.marks &= !bit,
+                        None => {}
+                    }
+                }
+            }
+            from = run.end;
+        }
+    }
+
+    /// Bytes `start..end` were replaced with `inserted` bytes. Inserted text takes the
+    /// formatting of the character before it.
+    fn shift_marks(&mut self, start: u32, end: u32, inserted: u32) {
+        let removed = end.saturating_sub(start);
+        for run in &mut self.runs {
+            run.end = if run.end < start || (run.end == start && start != end) {
+                run.end
+            } else if run.end >= end {
+                (run.end - removed).saturating_add(inserted)
+            } else {
+                start.saturating_add(inserted)
+            };
+        }
+        // Stretches left empty go.
+        let mut last = 0;
+        self.runs.retain(|run| {
+            let keep = run.end > last;
+            if keep {
+                last = run.end;
+            }
+            keep
+        });
+    }
+
+    /// Text input as an edit. A character typed right after the one before it, soon
+    /// enough and in the same word, joins its undo step, as in Word.
+    fn typed(&mut self, edit: TextEdit) -> Command {
+        let one = edit.start == edit.end
+            && edit.text.graphemes(true).count() == 1
+            && !edit.text.contains(['\n', '\r']);
+        if !one {
+            self.run = None;
+            return Command::Text(edit);
+        }
+        let space = edit.text.chars().all(char::is_whitespace);
+        let joins = self.run.is_some_and(|run| {
+            run.block == edit.block
+                && run.end == edit.start
+                && self.now.saturating_sub(run.at) <= RUN_PAUSE_MS
+                && (space || !run.space)
+        });
+        let length = u32::try_from(edit.text.len()).unwrap_or(u32::MAX);
+        self.run = Some(TypingRun {
+            block: edit.block,
+            end: edit.start.saturating_add(length),
+            at: self.now,
+            space,
+        });
+        if joins {
+            Command::Type(edit)
+        } else {
+            Command::Text(edit)
+        }
     }
 
     pub fn surface(&self) -> Option<Surface> {
@@ -216,6 +436,7 @@ impl RichDocument {
         self.wanted = Some(point);
         self.seek = 0;
         self.join_tail = None;
+        self.run = None;
         Step {
             intents: self.locate(),
             ..Step::default()
@@ -244,9 +465,14 @@ impl RichDocument {
         }
         let index = GraphemeIndex::new(&caret.text);
         let at = index.snap_utf8(caret.point.byte, Snap::Back).utf16;
+        if self.block != caret.point.block {
+            self.run = None;
+        }
         self.text.clone_from(&caret.text);
         self.block = caret.point.block;
         self.blocks = caret.blocks;
+        self.runs.clone_from(&caret.runs);
+        self.list = caret.list;
         self.select = (at, at);
         self.wanted = Some(caret.point);
         self.stable = Some(caret.point);
@@ -337,6 +563,8 @@ impl RichDocument {
                         ..Step::default()
                     };
                 }
+                let inserted = u32::try_from(edit.text.len()).unwrap_or(u32::MAX);
+                self.shift_marks(edit.start, edit.end, inserted);
                 value.clone_into(&mut self.text);
                 self.select = select;
                 let (_, byte) = self.bytes(select.1, select.1);
@@ -347,11 +575,15 @@ impl RichDocument {
                 // one holds afterwards is read back from it.
                 let breaks = edit.text.contains(['\n', '\r']);
                 self.settling |= breaks;
+                if breaks {
+                    self.run = None;
+                }
+                let command = self.typed(TextEdit {
+                    block: self.block,
+                    ..edit
+                });
                 Step {
-                    intents: vec![Intent::Edit(Command::Text(TextEdit {
-                        block: self.block,
-                        ..edit
-                    }))],
+                    intents: vec![Intent::Edit(command)],
                     render: breaks,
                     ..Step::default()
                 }
@@ -414,7 +646,26 @@ impl RichDocument {
         if start == end {
             return Step::handled();
         }
+        let cleared = patch.bold == Some(false)
+            && patch.italic == Some(false)
+            && patch.underline == Some(false);
+        let mut step = self.format_bytes(start, end, patch, select);
+        if cleared {
+            step.notice = Some(Notice::Cleared);
+        }
+        step
+    }
+
+    fn format_bytes(
+        &mut self,
+        start: u32,
+        end: u32,
+        patch: FormatPatch,
+        select: (u32, u32),
+    ) -> Step {
         self.select = select;
+        self.run = None;
+        self.paint(start, end, patch);
         let intents = self.send(vec![Command::Doc(DocEdit::Format {
             block: self.block,
             start,
@@ -428,9 +679,61 @@ impl RichDocument {
         }
     }
 
+    /// Switch one of bold, italic or underline: off when the whole selection has it,
+    /// on otherwise. A caret inside a word formats the word, as in Word. A caret
+    /// anywhere else has nothing to format.
+    pub fn toggle(&mut self, mark: u8, select: (u32, u32)) -> Step {
+        if self.is_composing() || !self.can_edit() {
+            return Step::default();
+        }
+        let (start, end) = self.bytes(select.0, select.1);
+        let Some((start, end)) = (if start == end {
+            self.word_at(start)
+        } else {
+            Some((start, end))
+        }) else {
+            return Step::handled();
+        };
+        let on = self.marks_in(start, end) & mark == 0;
+        let patch = FormatPatch {
+            bold: (mark == marks::BOLD).then_some(on),
+            italic: (mark == marks::ITALIC).then_some(on),
+            underline: (mark == marks::UNDERLINE).then_some(on),
+        };
+        if patch.is_empty() {
+            return Step::default();
+        }
+        let mut step = self.format_bytes(start, end, patch, select);
+        step.notice = Some(Notice::Format { mark, on });
+        step
+    }
+
+    /// Put the paragraph at a list level, or take it out of its list.
+    fn list_edit(&mut self, level: Option<u8>) -> Step {
+        self.list = level;
+        let leaving = level.is_none();
+        if leaving {
+            // The marker goes with the list, so the paragraph is read again.
+            self.settling = true;
+            self.wanted = Some(downstream(self.block, 0));
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+        let intents = self.send(vec![Command::Doc(DocEdit::List {
+            block: self.block,
+            level,
+        })]);
+        Step {
+            intents,
+            handled: true,
+            render: leaving,
+            notice: Some(Notice::List(level)),
+        }
+    }
+
     fn history(&mut self, edit: DocEdit) -> Step {
         // The whole document may change, so the paragraph is looked up again.
         self.settling = true;
+        self.run = None;
         self.epoch = self.epoch.wrapping_add(1);
         let intents = self.send(vec![Command::Doc(edit)]);
         Step {
@@ -461,23 +764,41 @@ impl RichDocument {
         if self.is_composing() || self.window.is_none() {
             return Step::default();
         }
+        // Outside a list, Tab is the page's: it moves focus, even while settling.
+        if matches!(key, Key::Indent | Key::Outdent) && self.list.is_none() {
+            return Step::default();
+        }
         if !self.can_edit() {
             return Step::handled();
         }
         let (start, end) = self.bytes(select.0, select.1);
         let collapsed = start == end;
         let length = u32::try_from(self.text.len()).unwrap_or(u32::MAX);
-        let on = |bold, italic, underline| FormatPatch {
-            bold,
-            italic,
-            underline,
-        };
-        match key {
-            Key::Bold => self.format(on(Some(true), None, None), select),
-            Key::Italic => self.format(on(None, Some(true), None), select),
-            Key::Underline => self.format(on(None, None, Some(true)), select),
+        let step = match key {
+            Key::Bold => self.toggle(marks::BOLD, select),
+            Key::Italic => self.toggle(marks::ITALIC, select),
+            Key::Underline => self.toggle(marks::UNDERLINE, select),
             Key::Undo => self.undo(),
             Key::Redo => self.redo(),
+            // Enter in an empty list item, or Backspace at the start of one, ends the
+            // list there instead, as in Word.
+            Key::Enter if collapsed && self.list.is_some() && length == self.marker_end() => {
+                self.list_edit(None)
+            }
+            Key::Backspace if collapsed && self.list.is_some() && start <= self.marker_end() => {
+                self.list_edit(None)
+            }
+            Key::Indent => match self.list {
+                Some(level) if level < MAX_LIST_LEVEL => self.list_edit(Some(level + 1)),
+                // As deep as a list goes: Tab stays in the item.
+                Some(_) => Step::handled(),
+                // Outside a list Tab moves focus, as it does in any page.
+                None => Step::default(),
+            },
+            Key::Outdent => match self.list {
+                Some(level) if level > 0 => self.list_edit(Some(level - 1)),
+                _ => Step::default(),
+            },
             Key::Enter => {
                 let block = self.block;
                 let mut commands = Vec::new();
@@ -489,6 +810,7 @@ impl RichDocument {
                         text: String::new(),
                     }));
                     self.text.replace_range(start as usize..end as usize, "");
+                    self.shift_marks(start, end, 0);
                 }
                 commands.push(Command::Doc(DocEdit::Split {
                     block,
@@ -496,6 +818,7 @@ impl RichDocument {
                 }));
                 // The rest of the paragraph is the new one, and the caret leads it.
                 self.text.drain(..start as usize);
+                self.shift_marks(0, start, 0);
                 self.block = block.saturating_add(1);
                 self.blocks = self.blocks.saturating_add(1);
                 self.select = (0, 0);
@@ -545,7 +868,12 @@ impl RichDocument {
                 }
             }
             Key::Backspace | Key::Up | Key::Down => Step::default(),
+        };
+        if step.handled {
+            // Anything a key does ends the typing run.
+            self.run = None;
         }
+        step
     }
 
     /// The engine acknowledged edits. Once none is left the caret is looked up again,
@@ -565,6 +893,7 @@ impl RichDocument {
     /// surface assumed is thrown away and read again.
     pub fn rejected(&mut self, code: WebErrorCode) -> Step {
         self.unacked = 0;
+        self.run = None;
         self.join_tail = None;
         self.seek = 0;
         self.epoch = self.epoch.wrapping_add(1);
@@ -587,6 +916,7 @@ impl RichDocument {
         }
         self.suspended = true;
         self.unacked = 0;
+        self.run = None;
         self.join_tail = None;
         self.seek = 0;
         self.epoch = self.epoch.wrapping_add(1);
@@ -622,9 +952,12 @@ impl RichDocument {
         let Some(draft) = self.draft.take() else {
             return Step::default();
         };
+        self.run = None;
         let (start, end) = self.bytes(select.0, select.1);
         self.text
             .replace_range(start as usize..end as usize, &draft);
+        let inserted = u32::try_from(draft.len()).unwrap_or(u32::MAX);
+        self.shift_marks(start, end, inserted);
         let byte = start.saturating_add(u32::try_from(draft.len()).unwrap_or(u32::MAX));
         let at = GraphemeIndex::new(&self.text)
             .snap_utf8(byte, Snap::Forward)

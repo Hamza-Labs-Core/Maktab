@@ -126,6 +126,33 @@ pub enum DocEdit {
     },
     Undo,
     Redo,
+    /// Put a paragraph in a list at a level from 0 to [`MAX_LIST_LEVEL`], or take it
+    /// out of its list with `None`. Only a paragraph already in a list changes level.
+    List {
+        block: u32,
+        level: Option<u8>,
+    },
+}
+
+/// Deepest list level a paragraph can be indented to, as in Word.
+pub const MAX_LIST_LEVEL: u8 = 8;
+
+/// Character formatting of a stretch of a paragraph, as bits.
+pub mod marks {
+    pub const BOLD: u8 = 1;
+    pub const ITALIC: u8 = 2;
+    pub const UNDERLINE: u8 = 4;
+    /// A list marker the reader drew, such as a bullet: not text the user wrote.
+    pub const MARKER: u8 = 8;
+    pub const ALL: u8 = BOLD | ITALIC | UNDERLINE | MARKER;
+}
+
+/// A stretch of a paragraph with one set of [`marks`], ending at byte `end`. The
+/// stretches of a caret follow each other from the start of its text to its end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarkRun {
+    pub end: u32,
+    pub marks: u8,
 }
 
 /// Commands are grouped under the family of the active engine.
@@ -134,6 +161,9 @@ pub enum Command {
     Text(TextEdit),
     /// Paragraph structure, formatting and history of a text engine.
     Doc(DocEdit),
+    /// Typing: a text edit that may join the undo step of the one before it, when
+    /// both insert one character right after the other. Otherwise it is `Text`.
+    Type(TextEdit),
     Pdf(PdfEdit),
     Sheet(SheetEdit),
     Scene(SceneEdit),
@@ -162,7 +192,7 @@ impl CommandFamily {
 impl Command {
     pub const fn family(&self) -> CommandFamily {
         match self {
-            Self::Text(_) | Self::Doc(_) => CommandFamily::Text,
+            Self::Text(_) | Self::Doc(_) | Self::Type(_) => CommandFamily::Text,
             Self::Pdf(_) => CommandFamily::Pdf,
             Self::Sheet(_) => CommandFamily::Sheet,
             Self::Scene(_) => CommandFamily::Scene,
@@ -238,6 +268,11 @@ pub struct Caret {
     pub caret: [i32; 4],
     /// Blocks in the document now. Edits change it, so it travels with the caret.
     pub blocks: u32,
+    /// Character formatting of the paragraph, stretch by stretch. Empty when the
+    /// engine does not say.
+    pub runs: Vec<MarkRun>,
+    /// The list level of the paragraph, when it is a list item.
+    pub list: Option<u8>,
 }
 
 /// Bounded page of semantic nodes.
@@ -735,8 +770,12 @@ fn pixel_from(tag: u8) -> Result<PixelMode, WebErrorCode> {
 fn write_op(w: &mut Writer, op: &Op) {
     w.raw(&op.id);
     match &op.command {
-        Command::Text(edit) => {
-            w.u8(1);
+        Command::Text(edit) | Command::Type(edit) => {
+            w.u8(if matches!(op.command, Command::Type(_)) {
+                6
+            } else {
+                1
+            });
             w.u32(edit.block);
             w.u32(edit.start);
             w.u32(edit.end);
@@ -791,9 +830,46 @@ fn write_op(w: &mut Writer, op: &Op) {
                 }
                 DocEdit::Undo => w.u8(4),
                 DocEdit::Redo => w.u8(5),
+                DocEdit::List { block, level } => {
+                    w.u8(6);
+                    w.u32(*block);
+                    w.u8(level.unwrap_or(0xFF));
+                }
             }
         }
     }
+}
+
+/// Stretches that follow each other to the end of `text`, each ending on a
+/// character, with known marks only.
+fn read_mark_runs(r: &mut Reader<'_>, text: &str) -> Result<Vec<MarkRun>, WebErrorCode> {
+    let count = r.u32()? as usize;
+    // At most one stretch per byte, and one for an empty paragraph.
+    if count > text.len().max(1) {
+        return Err(WebErrorCode::BadFrame);
+    }
+    let mut runs = Vec::with_capacity(count);
+    let mut last: Option<u32> = None;
+    for _ in 0..count {
+        let run = MarkRun {
+            end: r.u32()?,
+            marks: r.u8()?,
+        };
+        let end = run.end as usize;
+        if last.is_some_and(|last| run.end <= last)
+            || end > text.len()
+            || !text.is_char_boundary(end)
+            || run.marks & !marks::ALL != 0
+        {
+            return Err(WebErrorCode::BadFrame);
+        }
+        last = Some(run.end);
+        runs.push(run);
+    }
+    if last.is_some_and(|last| last as usize != text.len()) {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(runs)
 }
 
 fn read_toggle(r: &mut Reader<'_>) -> Result<Toggle, WebErrorCode> {
@@ -834,6 +910,15 @@ fn read_doc_edit(r: &mut Reader<'_>) -> Result<DocEdit, WebErrorCode> {
         }
         4 => DocEdit::Undo,
         5 => DocEdit::Redo,
+        6 => {
+            let block = r.u32()?;
+            let level = match r.u8()? {
+                0xFF => None,
+                level if level <= MAX_LIST_LEVEL => Some(level),
+                _ => return Err(WebErrorCode::BadFrame),
+            };
+            DocEdit::List { block, level }
+        }
         _ => return Err(WebErrorCode::BadFrame),
     })
 }
@@ -856,19 +941,24 @@ fn read_rect(r: &mut Reader<'_>) -> Result<[i32; 4], WebErrorCode> {
 fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
     let id = r.array()?;
     let command = match r.u8()? {
-        1 => {
+        tag @ (1 | 6) => {
             let block = r.u32()?;
             let start = r.u32()?;
             let end = r.u32()?;
             if end < start {
                 return Err(WebErrorCode::BadFrame);
             }
-            Command::Text(TextEdit {
+            let edit = TextEdit {
                 block,
                 start,
                 end,
                 text: r.string(MAX_COMMAND_TEXT_BYTES)?,
-            })
+            };
+            if tag == 6 {
+                Command::Type(edit)
+            } else {
+                Command::Text(edit)
+            }
         }
         2 => Command::Pdf(PdfEdit::read(r)?),
         3 => Command::Sheet(SheetEdit {
@@ -1098,6 +1188,12 @@ impl WireBody for Reply {
                 write_rect(w, &caret.bounds);
                 write_rect(w, &caret.caret);
                 w.u32(caret.blocks);
+                w.u8(caret.list.unwrap_or(0xFF));
+                w.u32(u32::try_from(caret.runs.len()).unwrap_or(u32::MAX));
+                for run in &caret.runs {
+                    w.u32(run.end);
+                    w.u8(run.marks);
+                }
             }
         }
     }
@@ -1167,13 +1263,24 @@ impl WireBody for Reply {
                 if !text.is_char_boundary(point.byte as usize) {
                     return Err(WebErrorCode::BadFrame);
                 }
+                let bounds = read_rect(r)?;
+                let caret = read_rect(r)?;
+                let blocks = r.u32()?;
+                let list = match r.u8()? {
+                    0xFF => None,
+                    level if level <= MAX_LIST_LEVEL => Some(level),
+                    _ => return Err(WebErrorCode::BadFrame),
+                };
+                let runs = read_mark_runs(r, &text)?;
                 Self::Caret(Caret {
                     point,
                     rtl,
                     text,
-                    bounds: read_rect(r)?,
-                    caret: read_rect(r)?,
-                    blocks: r.u32()?,
+                    bounds,
+                    caret,
+                    blocks,
+                    runs,
+                    list,
                 })
             }
             _ => return Err(WebErrorCode::BadFrame),

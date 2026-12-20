@@ -252,7 +252,7 @@ pub fn apply_text_ops<'a>(
     ops: impl IntoIterator<Item = &'a Op>,
 ) -> Option<String> {
     for op in ops {
-        if let Command::Text(edit) = &op.command {
+        if let Command::Text(edit) | Command::Type(edit) = &op.command {
             let (start, end) = (edit.start as usize, edit.end as usize);
             if start > end
                 || end > text.len()
@@ -951,7 +951,7 @@ impl WorkerSupervisor {
             return Err(WebErrorCode::Conflict);
         }
         let oversized = |command: &Command| match command {
-            Command::Text(edit) => edit.text.len() > MAX_COMMAND_TEXT_BYTES,
+            Command::Text(edit) | Command::Type(edit) => edit.text.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Pdf(edit) => !edit.is_within_limits(),
             Command::Scene(_) => false,

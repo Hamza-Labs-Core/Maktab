@@ -234,6 +234,15 @@ pub fn window(
 /// differs only by the mark. This edit is widened until both of its ends are caret
 /// stops of the old and of the new text, so it replaces the affected cluster with its
 /// base kept.
+/// The change from `old` to `new` as a range of `old` in UTF-16 units and the text
+/// that replaces it, on whole clusters: what a text field selects and types over, so
+/// its own undo can take the change back.
+pub fn surface_change(old: &str, new: &str) -> Option<(u32, u32, String)> {
+    let edit = diff_edit(old, new, 0)?;
+    let units = |end: u32| old[..end as usize].encode_utf16().count() as u32;
+    Some((units(edit.start), units(edit.end), edit.text))
+}
+
 pub fn diff_edit(old: &str, new: &str, block: u32) -> Option<TextEdit> {
     if old == new {
         return None;

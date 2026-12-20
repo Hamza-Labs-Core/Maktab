@@ -7,24 +7,9 @@ use super::RichEditor;
 use crate::locale::LocaleStrings;
 use leptos::ev;
 use leptos::prelude::*;
-use maktab_protocol::web::frame::FormatPatch;
+use maktab_protocol::web::frame::{marks, FormatPatch};
 use wasm_bindgen::JsCast;
 
-const BOLD: FormatPatch = FormatPatch {
-    bold: Some(true),
-    italic: None,
-    underline: None,
-};
-const ITALIC: FormatPatch = FormatPatch {
-    bold: None,
-    italic: Some(true),
-    underline: None,
-};
-const UNDERLINE: FormatPatch = FormatPatch {
-    bold: None,
-    italic: None,
-    underline: Some(true),
-};
 const PLAIN: FormatPatch = FormatPatch {
     bold: Some(false),
     italic: Some(false),
@@ -82,6 +67,8 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
     let idle = move || editor.surface.get().is_none() || editor.busy.get();
     // A pointer press must not take the selection away from the overlay.
     let keep = |ev: ev::MouseEvent| ev.prevent_default();
+    // A switch says whether the selection has its format, as Word's buttons do.
+    let pressed = move |mark: u8| move || (editor.pressed.get() & mark != 0).to_string();
     view! {
         <div
             class="rich-toolbar"
@@ -92,18 +79,18 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             on:keydown=move |ev: ev::KeyboardEvent| rove(&ev)
         >
             <button type="button" class="btn rich-btn rich-bold" id="richBold" tabindex="0"
-                aria-keyshortcuts="Control+B Meta+B" disabled=idle
-                on:mousedown=keep on:click=move |_| editor.format(BOLD)>
+                aria-keyshortcuts="Control+B Meta+B" disabled=idle aria-pressed=pressed(marks::BOLD)
+                on:mousedown=keep on:click=move |_| editor.toggle(marks::BOLD)>
                 {move || strings.get().rich_bold}
             </button>
             <button type="button" class="btn rich-btn rich-italic" id="richItalic" tabindex="-1"
-                aria-keyshortcuts="Control+I Meta+I" disabled=idle
-                on:mousedown=keep on:click=move |_| editor.format(ITALIC)>
+                aria-keyshortcuts="Control+I Meta+I" disabled=idle aria-pressed=pressed(marks::ITALIC)
+                on:mousedown=keep on:click=move |_| editor.toggle(marks::ITALIC)>
                 {move || strings.get().rich_italic}
             </button>
             <button type="button" class="btn rich-btn rich-underline" id="richUnderline" tabindex="-1"
-                aria-keyshortcuts="Control+U Meta+U" disabled=idle
-                on:mousedown=keep on:click=move |_| editor.format(UNDERLINE)>
+                aria-keyshortcuts="Control+U Meta+U" disabled=idle aria-pressed=pressed(marks::UNDERLINE)
+                on:mousedown=keep on:click=move |_| editor.toggle(marks::UNDERLINE)>
                 {move || strings.get().rich_underline}
             </button>
             <button type="button" class="btn rich-btn" id="richClear" tabindex="-1" disabled=idle
@@ -121,5 +108,9 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
                 {move || strings.get().rich_redo}
             </button>
         </div>
+        // Outside the toolbar, which holds controls only.
+        <span class="visually-hidden" id="richAnnounce" role="status" aria-live="polite">
+            {move || editor.said.get()}
+        </span>
     }
 }

@@ -284,7 +284,7 @@ impl EngineSession for TestAdapter {
         let doc = self.document.as_mut().ok_or(WebErrorCode::Conflict)?;
         // Validate everything first, then commit in one step.
         let node = match &op.command {
-            Command::Text(edit) => {
+            Command::Text(edit) | Command::Type(edit) => {
                 let block = doc
                     .blocks
                     .get_mut(edit.block as usize)

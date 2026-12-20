@@ -69,7 +69,7 @@ impl Journal {
     /// not counted.
     pub fn cost(op: &Op) -> usize {
         let heap = match &op.command {
-            Command::Text(edit) => edit.text.capacity(),
+            Command::Text(edit) | Command::Type(edit) => edit.text.capacity(),
             Command::Sheet(edit) => edit.input.capacity(),
             Command::Pdf(edit) => edit.heap_bytes(),
             Command::Scene(_) => 0,

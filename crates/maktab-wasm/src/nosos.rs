@@ -20,7 +20,8 @@ use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use maktab_protocol::web::frame::{
-    Caret, Command, DocEdit, Meta, Op, Point, TextEdit, Viewport, Window,
+    marks, Caret, Command, DocEdit, MarkRun, Meta, Op, Point, TextEdit, Viewport, Window,
+    MAX_LIST_LEVEL,
 };
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -28,7 +29,9 @@ use maktab_protocol::web::patch::{
 };
 use maktab_protocol::web::text::MAX_WINDOW_TEXT_BYTES;
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use nosos_core::edit::{DocPos, DocRange, EditSession, RunFormatPatch, MAX_INSERT_BYTES};
+use nosos_core::edit::{
+    DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
+};
 use nosos_core::{Block, BodyLine, Document, Page, Paragraph};
 use std::cell::{Ref, RefCell};
 use std::sync::atomic::AtomicBool;
@@ -103,6 +106,59 @@ fn direction(rtl: bool) -> &'static str {
 
 fn paragraph_text(paragraph: &Paragraph) -> String {
     paragraph.runs.iter().map(|run| run.text.as_str()).collect()
+}
+
+/// The list level of a paragraph that is a list item. `0` is a DOCX list id that
+/// switches a list off.
+fn list_level(paragraph: &Paragraph) -> Option<u8> {
+    let list = paragraph.format.list.as_ref();
+    (!list.is_empty() && !list.bytes().all(|b| b == b'0'))
+        .then_some(paragraph.format.level.min(usize::from(MAX_LIST_LEVEL)) as u8)
+}
+
+/// The paragraph's character formatting, stretch by stretch, with neighbours that
+/// look the same joined. A list marker the reader drew is marked as one.
+fn mark_runs(paragraph: &Paragraph) -> Vec<MarkRun> {
+    let mut runs: Vec<MarkRun> = Vec::new();
+    let mut end = 0usize;
+    for run in &paragraph.runs {
+        if run.text.is_empty() {
+            continue;
+        }
+        end += run.text.len();
+        let f = &run.format;
+        // Complex script text, such as Arabic, has its own bold and italic.
+        let complex = run.text.chars().any(is_rtl);
+        let bold = if complex {
+            f.cs_bold.unwrap_or(f.bold)
+        } else {
+            f.bold
+        };
+        let italic = if complex {
+            f.cs_italic.unwrap_or(f.italic)
+        } else {
+            f.italic
+        };
+        let mut bits = 0;
+        if bold {
+            bits |= marks::BOLD;
+        }
+        if italic {
+            bits |= marks::ITALIC;
+        }
+        if f.underline {
+            bits |= marks::UNDERLINE;
+        }
+        if f.generated_marker {
+            bits |= marks::MARKER;
+        }
+        let end = end.min(u32::MAX as usize) as u32;
+        match runs.last_mut() {
+            Some(last) if last.marks == bits => last.end = end,
+            _ => runs.push(MarkRun { end, marks: bits }),
+        }
+    }
+    runs
 }
 
 fn paragraph_rtl(paragraph: &Paragraph, text: &str) -> bool {
@@ -292,7 +348,9 @@ impl Open {
 
     /// Replace a byte range of one body paragraph. Everything is validated first: a
     /// refused edit leaves the document untouched.
-    fn replace(&mut self, edit: &TextEdit) -> Result<Patch, WebErrorCode> {
+    /// `typing` lets one inserted character join the undo step of the character
+    /// typed right before it. Anything else is an undo step of its own.
+    fn replace(&mut self, edit: &TextEdit, typing: bool) -> Result<Patch, WebErrorCode> {
         let block = edit.block as usize;
         let text = self.paragraph(block)?;
         let (start, end) = (edit.start as usize, edit.end as usize);
@@ -306,14 +364,28 @@ impl Open {
             return Err(WebErrorCode::Conflict);
         }
         let before = self.session.block_count();
-        // Each operation is one undo step: typing never merges across operations.
-        self.session.break_typing_coalesce();
-        let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
-        let caret = self
-            .session
-            .replace_selection(range, &edit.text, None)
-            .map_err(error_code)?;
-        self.session.break_typing_coalesce();
+        // One character typed at the caret starts a typing run, or continues the run
+        // when the shell says so. Anything else stands alone.
+        let typed = start == end
+            && nosos_text::is_single_grapheme(&edit.text)
+            && !edit.text.contains(['\n', '\r']);
+        if !typing {
+            self.session.break_typing_coalesce();
+        }
+        let caret = if typed {
+            self.session
+                .insert_text(DocPos::new(block, start), &edit.text, None, true)
+                .map_err(error_code)?
+        } else {
+            self.session.break_typing_coalesce();
+            let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
+            let caret = self
+                .session
+                .replace_selection(range, &edit.text, None)
+                .map_err(error_code)?;
+            self.session.break_typing_coalesce();
+            caret
+        };
 
         let doc = self.doc();
         let added = doc.blocks.len().saturating_sub(before);
@@ -419,6 +491,31 @@ impl Open {
                     return Err(WebErrorCode::Conflict);
                 }
                 (0, 0, None)
+            }
+            DocEdit::List { block, level } => {
+                let index = block as usize;
+                self.paragraph(index)?;
+                let current = match self.doc().blocks.get(index) {
+                    Some(Block::Paragraph(paragraph)) => list_level(paragraph),
+                    _ => None,
+                };
+                // Only a list item changes: to another level, or out of its list.
+                let patch = match (current, level) {
+                    (Some(_), None) => ParaFormatPatch {
+                        list: Some("".into()),
+                        level: Some(0),
+                        ..ParaFormatPatch::default()
+                    },
+                    (Some(now), Some(level)) if now != level => ParaFormatPatch {
+                        level: Some(usize::from(level)),
+                        ..ParaFormatPatch::default()
+                    },
+                    _ => return Err(WebErrorCode::Conflict),
+                };
+                self.session
+                    .apply_paragraph_format(index, index, &patch)
+                    .map_err(error_code)?;
+                (index, 1, Some(index))
             }
         };
         self.session.break_typing_coalesce();
@@ -676,7 +773,10 @@ impl EngineSession for NososAdapter {
         let Some(open) = self.rich.as_mut() else {
             return self.plain.apply(op, fonts);
         };
-        if !matches!(op.command, Command::Text(_) | Command::Doc(_)) {
+        if !matches!(
+            op.command,
+            Command::Text(_) | Command::Type(_) | Command::Doc(_)
+        ) {
             return Err(WebErrorCode::Unsupported);
         }
         if !open.editable {
@@ -684,7 +784,8 @@ impl EngineSession for NososAdapter {
             return Err(WebErrorCode::Unsupported);
         }
         match &op.command {
-            Command::Text(edit) => open.replace(edit),
+            Command::Text(edit) => open.replace(edit, false),
+            Command::Type(edit) => open.replace(edit, true),
             Command::Doc(edit) => open.restructure(*edit),
             _ => Err(WebErrorCode::Unsupported),
         }
@@ -703,9 +804,13 @@ impl EngineSession for NososAdapter {
         }
         let byte =
             nosos_text::clamp_grapheme_boundary(&text, (point.byte as usize).min(text.len()));
-        let rtl = match open.doc().blocks.get(block) {
-            Some(Block::Paragraph(paragraph)) => paragraph_rtl(paragraph, &text),
-            _ => false,
+        let (rtl, runs, list) = match open.doc().blocks.get(block) {
+            Some(Block::Paragraph(paragraph)) => (
+                paragraph_rtl(paragraph, &text),
+                mark_runs(paragraph),
+                list_level(paragraph),
+            ),
+            _ => (false, Vec::new(), None),
         };
         let laid = open.laid(fonts, self.clock)?;
         // Pages are stacked from the top, in document pixels at scale one.
@@ -779,6 +884,8 @@ impl EngineSession for NososAdapter {
             bounds: narrow(bounds),
             caret: narrow(caret),
             blocks: open.doc().blocks.len().min(u32::MAX as usize) as u32,
+            runs,
+            list,
         })
     }
 

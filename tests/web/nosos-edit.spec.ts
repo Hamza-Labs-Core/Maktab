@@ -238,6 +238,11 @@ for (const engine of [chromium, firefox, webkit]) {
       const value = (document.querySelector("#editorSurface") as HTMLTextAreaElement).value;
       return value !== "Note" && "Note".startsWith(value);
     });
+    // The shell never writes over what was typed, so the browser's history is whole:
+    // redo brings the text back.
+    await note.page.keyboard.press("Control+Shift+z");
+    await note.page.waitForFunction(
+      () => (document.querySelector("#editorSurface") as HTMLTextAreaElement).value === "Note");
 
     assert.doesNotMatch(log.concat(again.log, note.log).join("\n"), secrets);
   });
@@ -396,6 +401,142 @@ for (const engine of [chromium, firefox, webkit]) {
     await at(page, 0, text);
 
     assert.match(log.join("\n"), /worker\.trap/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+  });
+
+  test(name + " toggles formats under any layout, undoes typing a word at a time and edits lists as Word does", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    const numbered = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>';
+    const body = paragraph("Alpha beta")
+      + "<w:p>" + numbered + '<w:r><w:t xml:space="preserve">Item</w:t></w:r></w:p>'
+      + "<w:p>" + numbered + "</w:p>"
+      + paragraph("After");
+    await openFile(page, "lists.docx", docx(body));
+    await rich(page, { rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, "Alpha beta");
+    const bold = page.locator("#richBold");
+    const said = () => page.locator("#richAnnounce").innerText().then(text => text.replace(/​/g, "").trim());
+    assert.equal(await page.locator("#richAnnounce").getAttribute("aria-live"), "polite");
+
+    // Bold switches on and off, the button says which, and so does the reader.
+    let count = await rev(page);
+    await select(page, 0, 5);
+    await page.keyboard.press("Control+b");
+    await revIs(page, ++count);
+    await page.locator('#richBold[aria-pressed="true"]').waitFor();
+    await page.waitForFunction(() => document.querySelector("#richAnnounce")?.textContent?.includes("Bold on"));
+    assert.equal(await said(), "Bold on");
+    await at(page, 0, "Alpha beta");
+    // Under an Arabic layout Ctrl and the key marked B give "لا": still bold.
+    await select(page, 0, 5);
+    await overlay(page).dispatchEvent("keydown", { key: "لا", code: "KeyB", ctrlKey: true, bubbles: true, cancelable: true });
+    await revIs(page, ++count);
+    await page.locator('#richBold[aria-pressed="false"]').waitFor();
+    assert.equal(await said(), "Bold off");
+    await at(page, 0, "Alpha beta");
+    // The toolbar button toggles the same way, and gives the keyboard back.
+    await select(page, 6, 10);
+    await bold.click();
+    await revIs(page, ++count);
+    await page.locator('#richBold[aria-pressed="true"]').waitFor();
+    await page.locator("#caretOverlay:focus").waitFor();
+    await at(page, 0, "Alpha beta");
+    // The button follows the caret.
+    await select(page, 2);
+    await page.keyboard.press("ArrowRight");
+    await page.locator('#richBold[aria-pressed="false"]').waitFor();
+    await select(page, 8);
+    await page.keyboard.press("ArrowRight");
+    await page.locator('#richBold[aria-pressed="true"]').waitFor();
+
+    // Typing is undone a word at a time, as in Word, not a key at a time.
+    await selectEnd(page);
+    await page.keyboard.type(" gamma delta");
+    await nodeIs(page, 0, "Alpha beta gamma delta");
+    await at(page, 0, "Alpha beta gamma delta");
+    await page.keyboard.press("Control+z");
+    await nodeIs(page, 0, "Alpha beta gamma ");
+    await at(page, 0, "Alpha beta gamma ");
+    // A pause ends a run too.
+    await selectEnd(page);
+    await page.keyboard.type("ab");
+    await page.waitForTimeout(1300);
+    await page.keyboard.type("cd");
+    await nodeIs(page, 0, "Alpha beta gamma abcd");
+    await at(page, 0, "Alpha beta gamma abcd");
+    await page.keyboard.press("Control+z");
+    await nodeIs(page, 0, "Alpha beta gamma ab");
+    await at(page, 0, "Alpha beta gamma ab");
+    // The browser's own undo, from its menu, is the document's too.
+    count = await rev(page);
+    await overlay(page).evaluate(el => el.dispatchEvent(
+      new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true })));
+    await revIs(page, ++count);
+    await nodeIs(page, 0, "Alpha beta gamma ");
+
+    // Shortcuts of the shell work under an Arabic layout: Ctrl and the key marked S.
+    await at(page, 0, "Alpha beta gamma ");
+    await page.locator("#enginePanel[data-engine-saved=\"true\"]").waitFor();
+    await page.locator("#btnSaveDoc:not([disabled])").waitFor();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      overlay(page).dispatchEvent("keydown", { key: "س", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }),
+    ]);
+    assert.equal(await download.failure(), null);
+    // Saving is said politely.
+    await page.waitForFunction(
+      wanted => document.querySelector("#statusFile")?.textContent?.includes(wanted), locales.en.toastSaved);
+    assert.equal(await page.locator("footer.statusbar").getAttribute("aria-live"), "polite");
+
+    // Lists: Tab goes a level deeper, Shift+Tab back, and the keyboard stays.
+    await overlay(page).focus();
+    await selectEnd(page);
+    await page.keyboard.press("ArrowDown");
+    await page.locator('#caretOverlay[data-block="1"][aria-busy="false"]').waitFor();
+    const item = await overlay(page).inputValue();
+    assert.ok(item.endsWith("Item"), item);
+    count = await rev(page);
+    await selectEnd(page);
+    await page.keyboard.press("Tab");
+    await revIs(page, ++count);
+    await page.locator("#caretOverlay:focus").waitFor();
+    assert.equal(await said(), "List level 2");
+    await at(page, 1);
+    await selectEnd(page);
+    await page.keyboard.press("Shift+Tab");
+    await revIs(page, ++count);
+    assert.equal(await said(), "List level 1");
+    await at(page, 1);
+    // At the first level Shift+Tab leaves the text, as anywhere on a page.
+    await page.keyboard.press("Shift+Tab");
+    await page.waitForFunction(() => document.activeElement?.id !== "caretOverlay");
+    assert.equal(await rev(page), count);
+
+    // Enter in the empty item ends the list there.
+    await overlay(page).focus();
+    await at(page, 1);
+    await selectEnd(page);
+    await page.keyboard.press("ArrowDown");
+    await page.locator('#caretOverlay[data-block="2"][aria-busy="false"]').waitFor();
+    await selectEnd(page);
+    await page.keyboard.press("Enter");
+    await revIs(page, ++count);
+    await at(page, 2, "");
+    assert.equal(await said(), "Not in a list");
+    assert.equal(await page.locator("#engineSemantics > p").count(), 4, "no paragraph was added");
+    // Backspace right after a marker takes the item out of its list.
+    await page.keyboard.press("ArrowUp");
+    await at(page, 1, item);
+    await select(page, item.length - "Item".length);
+    await page.keyboard.press("Backspace");
+    await revIs(page, ++count);
+    await at(page, 1, "Item");
+    assert.equal(await page.locator("#engineSemantics > p").count(), 4, "nothing was joined");
+
     assert.doesNotMatch(log.join("\n"), secrets);
   });
 

@@ -216,6 +216,19 @@ pub fn verify_no_duplicate_shortcuts() -> Result<(), String> {
     Ok(())
 }
 
+/// The key a Ctrl or Cmd shortcut is matched on. A Latin layout gives its own letter,
+/// so a French Ctrl+Z is still undo. Any other layout, such as Arabic, gives letters
+/// no shortcut uses, so the physical key decides: Ctrl+B is bold under every layout.
+pub fn shortcut_key<'a>(key: &'a str, code: &'a str) -> &'a str {
+    if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
+        return key;
+    }
+    code.strip_prefix("Key")
+        .or_else(|| code.strip_prefix("Digit"))
+        .filter(|rest| rest.len() == 1)
+        .unwrap_or(key)
+}
+
 /// Display label of a command's keyboard shortcut, if it has one.
 pub fn shortcut_label(cmd: CommandId) -> Option<&'static str> {
     SHORTCUT_BINDINGS

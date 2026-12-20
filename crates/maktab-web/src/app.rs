@@ -11,12 +11,12 @@ use crate::browser::{
     MAX_QUEUE,
 };
 use crate::commands::{
-    dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_label, CommandId,
-    KeyEventInput,
+    dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_key, shortcut_label,
+    CommandId, KeyEventInput,
 };
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
-use crate::graphemes::{GraphemeIndex, Snap};
+use crate::graphemes::{surface_change, GraphemeIndex, Snap};
 use crate::icons;
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::nosos::document::Notice;
@@ -137,6 +137,34 @@ fn default_app_filename(engine: WebEngine) -> &'static str {
     }
 }
 
+/// Put `text` into a plain text surface. Typed text is there already, so nothing is
+/// written and the browser's undo history stays. A change the user asked for goes in
+/// as typing over the changed range, so undo can take it back. Anything else, such as
+/// another document, replaces the value and with it the history.
+fn write_surface(area: &web_sys::HtmlTextAreaElement, text: &str, undoable: bool) {
+    let old = area.value();
+    if old == text {
+        return;
+    }
+    if undoable {
+        if let Some((start, end, insert)) = surface_change(&old, text) {
+            let _ = area.set_selection_range(start, end);
+            let typed = document()
+                .dyn_into::<web_sys::HtmlDocument>()
+                .ok()
+                .and_then(|doc| {
+                    doc.exec_command_with_show_ui_and_value("insertText", false, &insert)
+                        .ok()
+                })
+                .unwrap_or(false);
+            if typed && area.value() == text {
+                return;
+            }
+        }
+    }
+    area.set_value(text);
+}
+
 fn count_words(text: &str) -> usize {
     text.split_whitespace().count()
 }
@@ -172,6 +200,12 @@ pub fn AppShell() -> impl IntoView {
     // cancelled one. `text_rev` counts replacements of the committed editor text.
     let reconciler = StoredValue::new_local(Reconciler::new());
     let text_rev = StoredValue::new_local(0u32);
+    // A text the plain surface is about to show because the user asked for it, so the
+    // browser's undo keeps the change. Any other text is another document, with a new
+    // history.
+    let surface_undoable = StoredValue::new(None::<String>);
+    // The shell is writing into the plain surface: its input events are its own.
+    let surface_writing = StoredValue::new(false);
     let (is_dragover, set_is_dragover) = signal(false);
     let (has_dirty_prompt, set_has_dirty_prompt) = signal(false);
     let (toast_message, set_toast_message) = signal(Option::<String>::None);
@@ -748,14 +782,20 @@ pub fn AppShell() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        let Some((notice, _)) = rich.notice.get() else {
+        let Some((notice, count)) = rich.notice.get() else {
             return;
         };
         let s = strings.get_untracked();
+        if let Some(text) = semantics::notice_text(notice, &s, locale.get_untracked()) {
+            // Said, not shown. A repeat differs by an invisible mark, so it is said again.
+            let mark = if count % 2 == 0 { "" } else { "\u{200B}" };
+            rich.said.set(format!("{text}{mark}"));
+            return;
+        }
         announce_error(match notice {
             Notice::Conflict => s.ime_conflict,
             Notice::TooLong => s.rich_too_long,
-            Notice::Rejected => s.rich_rejected,
+            _ => s.rich_rejected,
         });
     });
     let engine_mode = move || {
@@ -1071,6 +1111,7 @@ pub fn AppShell() -> impl IntoView {
     // shell and the preview agree again.
     let engine_discard = move |_: ev::MouseEvent| {
         if let Some(text) = engine_host.get_value().discard_edits() {
+            surface_undoable.set_value(Some(text.clone()));
             commit_text(text);
         }
     };
@@ -1086,7 +1127,9 @@ pub fn AppShell() -> impl IntoView {
             // committed text, and the user is told.
             ime_draft.set(Some(draft));
             if let Some(area) = editor_ref.get_untracked() {
-                area.set_value(&editor_text.get_untracked());
+                surface_writing.set_value(true);
+                write_surface(&area, &editor_text.get_untracked(), true);
+                surface_writing.set_value(false);
             }
             set_is_composing.set(reconciler.read_value().is_composing());
             announce_error(strings.get_untracked().ime_conflict);
@@ -1134,6 +1177,7 @@ pub fn AppShell() -> impl IntoView {
         value.push_str(&draft);
         value.push_str(&text[to.max(from)..]);
         ime_draft.set(None);
+        surface_undoable.set_value(Some(value.clone()));
         commit_text(value);
         let _ = area.focus();
     };
@@ -1153,7 +1197,23 @@ pub fn AppShell() -> impl IntoView {
         });
         set_is_composing.set(true);
     };
+    // The surface shows the committed text. Never through the value property while
+    // the user types: that would drop the browser's undo history at each keystroke.
+    Effect::new(move |_| {
+        let text = editor_text.get();
+        let Some(area) = editor_ref.get() else {
+            return;
+        };
+        let undoable = surface_undoable.get_value().as_deref() == Some(text.as_str());
+        surface_undoable.set_value(None);
+        surface_writing.set_value(true);
+        write_surface(&area, &text, undoable);
+        surface_writing.set_value(false);
+    });
     let on_editor_input = move |ev: ev::Event| {
+        if surface_writing.get_value() {
+            return;
+        }
         let value = event_target_value(&ev);
         let outcome =
             editor_text.with_untracked(|text| reconciler.write_value().input(&value, text));
@@ -1479,8 +1539,15 @@ pub fn AppShell() -> impl IntoView {
                 });
             let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
+            let code = ev.code();
+            // A shortcut letter is the same under an Arabic layout.
+            let key = if ev.ctrl_key() || ev.meta_key() {
+                shortcut_key(&key_str, &code)
+            } else {
+                key_str.as_str()
+            };
             let input = KeyEventInput {
-                key: &key_str,
+                key,
                 ctrl: ev.ctrl_key(),
                 meta: ev.meta_key(),
                 alt: ev.alt_key(),
@@ -2020,7 +2087,6 @@ pub fn AppShell() -> impl IntoView {
                             aria-label=move || strings.get().editor_label
                             readonly=move || !editable.get() || has_dirty_prompt.get()
                             placeholder=move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only }
-                            prop:value=move || editor_text.get()
                             on:compositionstart=on_composition_start
                             on:compositionend=on_composition_end
                             on:input=on_editor_input

@@ -510,7 +510,7 @@ impl<E: EngineSession> Dispatcher<E> {
         if op.command.family() != CommandFamily::of_engine(self.engine) {
             return Err(WebErrorCode::Unsupported);
         }
-        if let Command::Text(edit) = &op.command {
+        if let Command::Text(edit) | Command::Type(edit) = &op.command {
             if edit.end < edit.start {
                 return Err(WebErrorCode::BadFrame);
             }

@@ -5,13 +5,15 @@
 //! Every fixture is synthetic.
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_protocol::web::frame::{Caret, Command, DocEdit, FormatPatch, TextEdit};
+use maktab_protocol::web::frame::{marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit};
 use maktab_protocol::web::patch::{Affinity, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use maktab_web::commands::shortcut_key;
 use maktab_web::commands::{is_command_enabled, CommandId};
 use maktab_web::files::{LocalSource, SaveDestination, SaveOutcome};
+use maktab_web::graphemes::surface_change;
 use maktab_web::locale::{Locale, LocaleStrings};
-use maktab_web::nosos::document::{Intent, Key, Notice, RichDocument, Step};
+use maktab_web::nosos::document::{key_of, Intent, Key, Notice, RichDocument, Step, RUN_PAUSE_MS};
 use maktab_web::nosos::semantics::{self, Mode};
 use maktab_web::session::{InMemorySessionPort, PreparedSave, SessionSupervisor};
 
@@ -39,6 +41,8 @@ fn caret(block: u32, byte: u32, text: &str) -> Caret {
         text: text.to_owned(),
         bounds: [96, 96 + 20 * block as i32, 624, 19],
         caret: [100, 96 + 20 * block as i32, 1, 19],
+        runs: Vec::new(),
+        list: None,
     }
 }
 
@@ -338,9 +342,21 @@ fn formatting_covers_whole_clusters_and_needs_a_selection() {
         underline: None,
     };
     let mut doc = placed(1, 0, 0, ARABIC);
-    // A collapsed selection formats nothing, and the key is still not typed.
-    let step = doc.key(Key::Bold, (2, 2));
+    // A caret after a word, not inside it, formats nothing, and the key is still not
+    // typed. Inside a word it formats the word, as Word does.
+    let step = doc.key(Key::Bold, (9, 9));
     assert!(step.handled && step.intents.is_empty());
+    let step = doc.key(Key::Bold, (2, 2));
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::Format {
+            block: 0,
+            start: 0,
+            end: 18,
+            patch: bold
+        })]
+    );
+    let mut doc = placed(1, 0, 0, ARABIC);
     // UTF-16 units 1..3 start and end inside clusters. The range grows to cover them.
     let step = doc.key(Key::Bold, (1, 3));
     assert!(step.handled);
@@ -721,4 +737,330 @@ fn an_opened_docx_saves_its_original_until_edited_and_then_the_engines_file() {
     assert_eq!(download(&mut sup).unwrap(), b"PK edited");
     // The original is still what a recovery copy starts from.
     assert_eq!(sup.active_source().unwrap().original_bytes, original);
+}
+
+fn typed(block: u32, at: u32, text: &str) -> Command {
+    Command::Type(TextEdit {
+        block,
+        start: at,
+        end: at,
+        text: text.to_owned(),
+    })
+}
+
+#[test]
+fn a_typing_run_is_one_undo_step_until_a_pause_a_move_or_a_new_word() {
+    let mut doc = placed(1, 0, 0, "");
+    doc.tick(10_000);
+    // The first character starts the run, the next ones join it.
+    assert_eq!(edits(&doc.input("a", (1, 1))), [text(0, 0, 0, "a")]);
+    assert_eq!(edits(&doc.input("ab", (2, 2))), [typed(0, 1, "b")]);
+    // A space ends the word and stays in its step.
+    assert_eq!(edits(&doc.input("ab ", (3, 3))), [typed(0, 2, " ")]);
+    // The next word is a new step.
+    assert_eq!(edits(&doc.input("ab c", (4, 4))), [text(0, 3, 3, "c")]);
+    // A pause ends the run.
+    doc.tick(10_000 + RUN_PAUSE_MS + 1);
+    assert_eq!(edits(&doc.input("ab cd", (5, 5))), [text(0, 4, 4, "d")]);
+    assert_eq!(edits(&doc.input("ab cde", (6, 6))), [typed(0, 5, "e")]);
+    // So does moving the caret, even back to where it was.
+    doc.moved();
+    assert_eq!(edits(&doc.input("ab cdef", (7, 7))), [text(0, 6, 6, "f")]);
+    // Typing somewhere else in the paragraph is not part of the run.
+    assert_eq!(edits(&doc.input("xab cdef", (1, 1))), [text(0, 0, 0, "x")]);
+    // A deletion, or a paste of several characters, is a step of its own and ends it.
+    assert_eq!(edits(&doc.input("ab cdef", (0, 0))), [text(0, 0, 1, "")]);
+    assert_eq!(edits(&doc.input("yab cdef", (1, 1))), [text(0, 0, 0, "y")]);
+    assert_eq!(
+        edits(&doc.input("yzzab cdef", (3, 3))),
+        [text(0, 1, 1, "zz")]
+    );
+    assert_eq!(
+        edits(&doc.input("yzzwab cdef", (4, 4))),
+        [text(0, 3, 3, "w")]
+    );
+    // A key the document handles ends it too.
+    settle(&mut doc, "yzzwab cdef");
+    doc.key(Key::Undo, (4, 4));
+    settle(&mut doc, "yzzwab cdef");
+    assert_eq!(
+        edits(&doc.input("yzzwqab cdef", (5, 5))),
+        [text(0, 4, 4, "q")]
+    );
+    // An Arabic letter with its marks is one character.
+    let mut doc = placed(1, 0, 0, "");
+    doc.input("\u{628}", (1, 1));
+    assert_eq!(
+        edits(&doc.input("\u{628}\u{645}\u{64F}", (3, 3))),
+        [typed(0, 2, "\u{645}\u{64F}")]
+    );
+}
+
+fn formatted(block: u32, text: &str, runs: &[(u32, u8)], list: Option<u8>) -> Caret {
+    Caret {
+        runs: runs
+            .iter()
+            .map(|&(end, marks)| MarkRun { end, marks })
+            .collect(),
+        list,
+        ..caret(block, 0, text)
+    }
+}
+
+#[test]
+fn bold_italic_and_underline_toggle_and_say_what_the_selection_has() {
+    let mut doc = RichDocument::new();
+    doc.place(point(0, 0));
+    // "Bold plain": the first word is bold and underlined.
+    doc.located(formatted(
+        0,
+        "Bold plain",
+        &[(4, marks::BOLD | marks::UNDERLINE), (10, 0)],
+        None,
+    ));
+    // The toolbar follows the caret: the character before it decides.
+    assert_eq!(doc.marks((2, 2)), marks::BOLD | marks::UNDERLINE);
+    assert_eq!(doc.marks((4, 4)), marks::BOLD | marks::UNDERLINE);
+    assert_eq!(doc.marks((5, 5)), 0);
+    assert_eq!(doc.marks((0, 0)), marks::BOLD | marks::UNDERLINE);
+    // A selection has what all of it has.
+    assert_eq!(doc.marks((0, 4)), marks::BOLD | marks::UNDERLINE);
+    assert_eq!(doc.marks((2, 7)), 0);
+
+    // Bold over a bold selection takes it off, and says so.
+    let step = doc.key(Key::Bold, (0, 4));
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::Format {
+            block: 0,
+            start: 0,
+            end: 4,
+            patch: FormatPatch {
+                bold: Some(false),
+                italic: None,
+                underline: None,
+            },
+        })]
+    );
+    assert_eq!(
+        step.notice,
+        Some(Notice::Format {
+            mark: marks::BOLD,
+            on: false
+        })
+    );
+    // The toolbar shows it at once, before the engine answers.
+    assert_eq!(doc.marks((0, 4)), marks::UNDERLINE);
+    // Over a selection only partly bold it puts bold on everywhere.
+    let step = doc.key(Key::Bold, (2, 7));
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::Format {
+            block: 0,
+            start: 2,
+            end: 7,
+            patch: FormatPatch {
+                bold: Some(true),
+                italic: None,
+                underline: None,
+            },
+        })]
+    );
+    assert_eq!(doc.marks((2, 7)), marks::BOLD);
+    assert_eq!(doc.marks((0, 2)), marks::UNDERLINE);
+    // Clear formatting is said too.
+    let plain = FormatPatch {
+        bold: Some(false),
+        italic: Some(false),
+        underline: Some(false),
+    };
+    assert_eq!(doc.format(plain, (0, 10)).notice, Some(Notice::Cleared));
+    assert_eq!(doc.marks((0, 10)), 0);
+
+    // Typed text takes the formatting of the character before it.
+    let mut doc = RichDocument::new();
+    doc.place(point(0, 0));
+    doc.located(formatted(0, "ab", &[(1, marks::ITALIC), (2, 0)], None));
+    doc.input("aXb", (2, 2));
+    assert_eq!(doc.marks((1, 2)), marks::ITALIC);
+    assert_eq!(doc.marks((2, 3)), 0);
+}
+
+#[test]
+fn list_items_indent_with_tab_and_end_with_enter_or_backspace_as_in_word() {
+    // "1.  Item": a marker the reader drew, then the text.
+    let item = formatted(0, "1.  Item", &[(4, marks::MARKER), (8, 0)], Some(0));
+    let mut doc = RichDocument::new();
+    doc.place(point(0, 0));
+    doc.located(item.clone());
+    assert_eq!(doc.list(), Some(0));
+    // The marker is not text: it never counts as formatted.
+    assert_eq!(doc.marks((0, 8)), 0);
+
+    // Tab goes one level deeper, Shift+Tab one back. Each is said.
+    let step = doc.key(Key::Indent, (8, 8));
+    assert!(step.handled);
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::List {
+            block: 0,
+            level: Some(1)
+        })]
+    );
+    assert_eq!(step.notice, Some(Notice::List(Some(1))));
+    settle(&mut doc, "1.  Item");
+    doc.located(Caret {
+        list: Some(1),
+        ..item.clone()
+    });
+    let step = doc.key(Key::Outdent, (8, 8));
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::List {
+            block: 0,
+            level: Some(0)
+        })]
+    );
+    settle(&mut doc, "1.  Item");
+    doc.located(item.clone());
+    // At the first level Shift+Tab, like Tab outside a list, moves focus.
+    assert_eq!(doc.key(Key::Outdent, (8, 8)), Step::default());
+
+    // Enter in an item with text splits it, as anywhere.
+    let step = doc.key(Key::Enter, (8, 8));
+    assert!(matches!(
+        edits(&step)[..],
+        [Command::Doc(DocEdit::Split { .. })]
+    ));
+    // Backspace right after the marker takes the item out of its list, not into
+    // the paragraph before.
+    let mut doc = RichDocument::new();
+    doc.place(point(3, 0));
+    doc.located(formatted(
+        3,
+        "1.  Item",
+        &[(4, marks::MARKER), (8, 0)],
+        Some(0),
+    ));
+    let step = doc.key(Key::Backspace, (4, 4));
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::List {
+            block: 3,
+            level: None
+        })]
+    );
+    assert_eq!(step.notice, Some(Notice::List(None)));
+    assert!(
+        doc.surface().unwrap().read_only,
+        "the marker goes: read again"
+    );
+    assert_eq!(doc.wanted(), Some(point(3, 0)));
+
+    // Enter in an empty item ends the list there.
+    let mut doc = RichDocument::new();
+    doc.place(point(2, 0));
+    doc.located(formatted(2, "2.  ", &[(4, marks::MARKER)], Some(0)));
+    let step = doc.key(Key::Enter, (4, 4));
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::List {
+            block: 2,
+            level: None
+        })]
+    );
+
+    // Outside a list Tab is the page's, even while the paragraph is read again.
+    let mut doc = placed(2, 1, 0, "plain");
+    assert_eq!(doc.key(Key::Indent, (0, 0)), Step::default());
+    doc.key(Key::Undo, (0, 0));
+    assert_eq!(doc.key(Key::Indent, (0, 0)), Step::default());
+}
+
+#[test]
+fn shortcuts_follow_the_key_under_a_latin_layout_and_its_place_under_any_other() {
+    // Arabic: Ctrl and the key marked B gives "لا", Z gives "ئ".
+    assert_eq!(
+        key_of("\u{644}\u{627}", "KeyB", true, false),
+        Some(Key::Bold)
+    );
+    assert_eq!(key_of("\u{626}", "KeyZ", true, false), Some(Key::Undo));
+    assert_eq!(key_of("\u{626}", "KeyZ", true, true), Some(Key::Redo));
+    assert_eq!(key_of("\u{63A}", "KeyU", true, false), Some(Key::Underline));
+    assert_eq!(key_of("\u{647}", "KeyI", true, false), Some(Key::Italic));
+    // French: the key marked Z sits where QWERTY has W. It is still undo.
+    assert_eq!(key_of("z", "KeyW", true, false), Some(Key::Undo));
+    assert_eq!(key_of("w", "KeyZ", true, false), None);
+    assert_eq!(key_of("B", "KeyB", true, false), Some(Key::Bold));
+    // Without Ctrl a letter is text.
+    assert_eq!(key_of("b", "KeyB", false, false), None);
+    assert_eq!(key_of("Tab", "Tab", false, false), Some(Key::Indent));
+    assert_eq!(key_of("Tab", "Tab", false, true), Some(Key::Outdent));
+    assert_eq!(key_of("Enter", "Enter", false, true), Some(Key::Enter));
+    // The shell's own shortcuts read keys the same way.
+    assert_eq!(shortcut_key("\u{633}", "KeyS"), "S");
+    assert_eq!(shortcut_key("s", "KeyD"), "s");
+    assert_eq!(shortcut_key("/", "Slash"), "/");
+    assert_eq!(shortcut_key("\u{661}", "Digit1"), "1");
+}
+
+#[test]
+fn format_and_list_changes_are_said_in_the_readers_language() {
+    let en = LocaleStrings::load(Locale::En);
+    let ar = LocaleStrings::load(Locale::Ar);
+    let bold_on = Notice::Format {
+        mark: marks::BOLD,
+        on: true,
+    };
+    assert_eq!(
+        semantics::notice_text(bold_on, &en, Locale::En).as_deref(),
+        Some("Bold on")
+    );
+    assert_eq!(
+        semantics::notice_text(
+            Notice::Format {
+                mark: marks::ITALIC,
+                on: false
+            },
+            &en,
+            Locale::En
+        )
+        .as_deref(),
+        Some("Italic off")
+    );
+    assert_eq!(
+        semantics::notice_text(bold_on, &ar, Locale::Ar).as_deref(),
+        Some(ar.rich_format_on.replace("{name}", &ar.rich_bold).as_str())
+    );
+    assert_eq!(
+        semantics::notice_text(Notice::List(Some(1)), &en, Locale::En).as_deref(),
+        Some("List level 2")
+    );
+    let level = semantics::notice_text(Notice::List(Some(1)), &ar, Locale::Ar).unwrap();
+    assert!(level.ends_with('\u{662}'), "{level}");
+    assert_eq!(
+        semantics::notice_text(Notice::Cleared, &en, Locale::En).as_deref(),
+        Some("Formatting cleared")
+    );
+    // Errors are shown and said by the shell, not here.
+    assert_eq!(
+        semantics::notice_text(Notice::Rejected, &en, Locale::En),
+        None
+    );
+}
+
+#[test]
+fn a_change_put_into_the_plain_surface_types_over_only_what_changed() {
+    assert_eq!(surface_change("abc", "abc"), None);
+    assert_eq!(
+        surface_change("hello world", "hello brave world"),
+        Some((6, 6, "brave ".to_owned()))
+    );
+    // UTF-16 units, as a text field counts them, and whole clusters.
+    assert_eq!(
+        surface_change("\u{1F600}x", "\u{1F600}yx"),
+        Some((2, 2, "y".to_owned()))
+    );
+    let (start, end, text) = surface_change(BASE, COMPOSED).unwrap();
+    assert_eq!((start, end, text.as_str()), (2, 2, "\u{62A}"));
 }

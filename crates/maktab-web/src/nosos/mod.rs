@@ -15,7 +15,7 @@ pub use wired::{DraftReview, RichEditor, RichOverlay};
 
 #[cfg(target_arch = "wasm32")]
 mod wired {
-    use super::document::{Key, Notice, RichDocument, Step, Surface};
+    use super::document::{key_of, Notice, RichDocument, Step, Surface};
     use super::semantics;
     use crate::locale::{Locale, LocaleStrings};
     use crate::supervisor::EngineStatus;
@@ -42,6 +42,11 @@ mod wired {
         pub busy: RwSignal<bool>,
         /// Last thing to tell the user, with a counter so a repeat is told again.
         pub notice: RwSignal<Option<(Notice, u32)>>,
+        /// Bold, italic and underline of the selection, as marks: what the toolbar
+        /// shows pressed.
+        pub pressed: RwSignal<u8>,
+        /// A change said politely to a screen reader, such as "Bold on".
+        pub said: RwSignal<String>,
     }
 
     impl RichEditor {
@@ -60,6 +65,16 @@ mod wired {
                 composing: RwSignal::new(false),
                 busy: RwSignal::new(false),
                 notice: RwSignal::new(None),
+                pressed: RwSignal::new(0),
+                said: RwSignal::new(String::new()),
+            }
+        }
+
+        /// What the toolbar shows follows the selection.
+        fn refresh_pressed(&self) {
+            let marks = self.doc.read_value().marks(self.selection());
+            if self.pressed.get_untracked() != marks {
+                self.pressed.set(marks);
             }
         }
 
@@ -102,6 +117,7 @@ mod wired {
             }
             self.composing.set(self.doc.read_value().is_composing());
             self.busy.set(self.doc.read_value().is_busy());
+            self.refresh_pressed();
             step.handled
         }
 
@@ -183,6 +199,8 @@ mod wired {
             self.composing.set(false);
             self.busy.set(false);
             self.notice.set(None);
+            self.pressed.set(0);
+            self.said.set(String::new());
         }
 
         /// Follow the engine: geometry is void while its worker restarts.
@@ -228,6 +246,14 @@ mod wired {
             if let Some(area) = self.area.get_untracked() {
                 let _ = area.focus();
             }
+        }
+
+        /// Switch bold, italic or underline, one of the marks, from the toolbar.
+        pub fn toggle(&self, mark: u8) {
+            let select = self.selection();
+            let step = self.doc.write_value().toggle(mark, select);
+            self.apply(step);
+            self.focus();
         }
 
         pub fn format(&self, patch: FormatPatch) {
@@ -277,17 +303,15 @@ mod wired {
                 return;
             }
             let command = ev.ctrl_key() || ev.meta_key();
-            let key = match (ev.key().to_lowercase().as_str(), command, ev.shift_key()) {
-                ("enter", false, _) => Key::Enter,
-                ("backspace", false, false) => Key::Backspace,
-                ("arrowup", false, false) => Key::Up,
-                ("arrowdown", false, false) => Key::Down,
-                ("b", true, false) => Key::Bold,
-                ("i", true, false) => Key::Italic,
-                ("u", true, false) => Key::Underline,
-                ("z", true, false) => Key::Undo,
-                ("z", true, true) | ("y", true, false) => Key::Redo,
-                _ => return,
+            let (name, code) = (ev.key(), ev.code());
+            if name.starts_with("Arrow")
+                || matches!(name.as_str(), "Home" | "End" | "PageUp" | "PageDown")
+            {
+                // The caret moves: what is typed next is a new undo step.
+                self.doc.write_value().moved();
+            }
+            let Some(key) = key_of(&name, &code, command, ev.shift_key()) else {
+                return;
             };
             let select = self.selection();
             let step = self.doc.write_value().key(key, select);
@@ -296,7 +320,23 @@ mod wired {
             }
         }
 
+        /// The browser's own undo and redo, from its menu, are the document's.
+        fn on_before_input(&self, ev: &ev::InputEvent) {
+            let undo = match ev.input_type().as_str() {
+                "historyUndo" => true,
+                "historyRedo" => false,
+                _ => return,
+            };
+            ev.prevent_default();
+            if undo {
+                self.undo();
+            } else {
+                self.redo();
+            }
+        }
+
         fn on_input(&self) {
+            self.doc.write_value().tick(js_sys::Date::now() as u64);
             let (value, select) = (self.value(), self.selection());
             let step = self.doc.write_value().input(&value, select);
             self.apply(step);
@@ -308,6 +348,7 @@ mod wired {
         }
 
         fn on_composition_end(&self) {
+            self.doc.write_value().tick(js_sys::Date::now() as u64);
             let (value, select) = (self.value(), self.selection());
             let step = self.doc.write_value().composition_end(&value, select);
             self.apply(step);
@@ -374,6 +415,11 @@ mod wired {
                 data-block=move || editor.surface.get().map(|surface| surface.block.to_string())
                 on:focus=move |_| editor.on_focus()
                 on:keydown=move |ev: ev::KeyboardEvent| editor.on_key(&ev)
+                on:keyup=move |_| editor.refresh_pressed()
+                on:select=move |_| editor.refresh_pressed()
+                on:pointerdown=move |_| editor.doc.write_value().moved()
+                on:pointerup=move |_| editor.refresh_pressed()
+                on:beforeinput=move |ev: ev::InputEvent| editor.on_before_input(&ev)
                 on:compositionstart=move |_| editor.on_composition_start()
                 on:compositionend=move |_| editor.on_composition_end()
                 on:input=move |_| editor.on_input()

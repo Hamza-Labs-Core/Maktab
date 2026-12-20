@@ -8,7 +8,7 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    Caret, Command, DocEdit, FormatPatch, Op, Point, TextEdit, Viewport, Window,
+    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, Op, Point, TextEdit, Viewport, Window,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId};
 use maktab_protocol::web::patch::{Affinity, PatchStatus, Role, TextPoint};
@@ -1194,4 +1194,222 @@ fn the_mixed_line_matches_its_golden_clusters_at_both_pixel_ratios() {
         (GOLDEN_CARETS, GOLDEN_INK),
         "caret stops and ink"
     );
+}
+
+fn typed(id: u8, block: u32, at: u32, text: &str) -> Op {
+    Op {
+        id: [id; 16],
+        command: Command::Type(TextEdit {
+            block,
+            start: at,
+            end: at,
+            text: text.to_owned(),
+        }),
+    }
+}
+
+#[test]
+fn a_typing_run_is_one_undo_step_and_anything_else_breaks_it() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let english = adapter.paragraph_text(1).unwrap();
+
+    // The first character starts the run; the shell says the next ones continue it.
+    adapter.apply(&replace(1, 1, 0, 0, "a"), &fonts).unwrap();
+    adapter.apply(&typed(2, 1, 1, "b"), &fonts).unwrap();
+    adapter.apply(&typed(3, 1, 2, "c"), &fonts).unwrap();
+    assert_eq!(adapter.paragraph_text(1).unwrap(), format!("abc{english}"));
+    adapter.apply(&doc(4, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(adapter.paragraph_text(1).unwrap(), english);
+    adapter.apply(&doc(5, DocEdit::Redo), &fonts).unwrap();
+    assert_eq!(adapter.paragraph_text(1).unwrap(), format!("abc{english}"));
+
+    // A plain text edit always starts a new step, even right after the run.
+    adapter.apply(&replace(6, 1, 3, 3, "d"), &fonts).unwrap();
+    adapter.apply(&doc(7, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(adapter.paragraph_text(1).unwrap(), format!("abc{english}"));
+
+    // Typing somewhere else does not join the run, whatever the shell says.
+    adapter.apply(&replace(8, 1, 0, 0, "x"), &fonts).unwrap();
+    adapter.apply(&typed(9, 1, 5, "y"), &fonts).unwrap();
+    adapter.apply(&doc(10, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(adapter.paragraph_text(1).unwrap(), format!("xabc{english}"));
+
+    // Neither does a format in between.
+    adapter.apply(&replace(11, 1, 0, 0, "p"), &fonts).unwrap();
+    adapter
+        .apply(
+            &doc(
+                12,
+                DocEdit::Format {
+                    block: 1,
+                    start: 0,
+                    end: 1,
+                    patch: BOLD,
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    adapter.apply(&typed(13, 1, 1, "q"), &fonts).unwrap();
+    adapter.apply(&doc(14, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(
+        adapter.paragraph_text(1).unwrap(),
+        format!("pxabc{english}")
+    );
+
+    // A typed line ending is a new paragraph, never part of a run.
+    let blocks = adapter.block_count();
+    adapter.apply(&typed(15, 1, 1, "\n"), &fonts).unwrap();
+    assert_eq!(adapter.block_count(), blocks + 1);
+}
+
+#[test]
+fn a_caret_says_how_its_paragraph_is_formatted() {
+    let (mut adapter, fonts) = opened(&two_pages());
+    let english = adapter.paragraph_text(1).unwrap();
+    let plain = caret_at(&adapter, &fonts, 1, 0);
+    assert_eq!(plain.list, None);
+    assert_eq!(
+        plain.runs,
+        [MarkRun {
+            end: english.len() as u32,
+            marks: 0,
+        }]
+    );
+    adapter
+        .apply(
+            &doc(
+                1,
+                DocEdit::Format {
+                    block: 1,
+                    start: 0,
+                    end: 6,
+                    patch: FormatPatch {
+                        bold: Some(true),
+                        italic: None,
+                        underline: Some(true),
+                    },
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(
+        caret_at(&adapter, &fonts, 1, 0).runs,
+        [
+            MarkRun {
+                end: 6,
+                marks: marks::BOLD | marks::UNDERLINE,
+            },
+            MarkRun {
+                end: english.len() as u32,
+                marks: 0,
+            },
+        ]
+    );
+    // Arabic keeps its own bold.
+    adapter
+        .apply(
+            &doc(
+                2,
+                DocEdit::Format {
+                    block: 0,
+                    start: 0,
+                    end: MIXED.len() as u32,
+                    patch: BOLD,
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    let arabic = caret_at(&adapter, &fonts, 0, 0);
+    assert!(arabic.runs.iter().all(|run| run.marks & marks::BOLD != 0));
+}
+
+fn list_item(text: &str, level: u8) -> String {
+    format!(
+        "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>\
+         <w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>"
+    )
+}
+
+#[test]
+fn a_list_item_changes_level_and_leaves_its_list_as_one_undo_step_each() {
+    let mut body = list_item("Item", 0);
+    body.push_str(
+        "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:p>",
+    );
+    body.push_str(&paragraph("After", false));
+    let (mut adapter, fonts) = opened(&docx(&body));
+
+    let item = caret_at(&adapter, &fonts, 0, 0);
+    assert_eq!(item.list, Some(0));
+    assert!(item.text.ends_with("Item"), "{:?}", item.text);
+    // The last stretch is the text the user wrote, not the marker.
+    assert_eq!(item.runs.last().unwrap().marks & marks::MARKER, 0);
+    // An empty item holds nothing but its marker.
+    let empty = caret_at(&adapter, &fonts, 1, 0);
+    assert_eq!(empty.list, Some(0));
+    assert!(empty.runs.iter().all(|run| run.marks & marks::MARKER != 0));
+    assert_eq!(caret_at(&adapter, &fonts, 2, 0).list, None);
+
+    // Tab: one level deeper.
+    adapter
+        .apply(
+            &doc(
+                1,
+                DocEdit::List {
+                    block: 0,
+                    level: Some(1),
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(caret_at(&adapter, &fonts, 0, 0).list, Some(1));
+    // Enter on the empty item: out of the list, with no marker left.
+    adapter
+        .apply(
+            &doc(
+                2,
+                DocEdit::List {
+                    block: 1,
+                    level: None,
+                },
+            ),
+            &fonts,
+        )
+        .unwrap();
+    let left = caret_at(&adapter, &fonts, 1, 0);
+    assert_eq!(left.list, None);
+    assert_eq!(left.text, "");
+    // One undo each.
+    adapter.apply(&doc(3, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(caret_at(&adapter, &fonts, 1, 0).list, Some(0));
+    adapter.apply(&doc(4, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(caret_at(&adapter, &fonts, 0, 0).list, Some(0));
+
+    // A paragraph outside a list, the same level, or no paragraph: refused.
+    let before = adapter.fingerprint();
+    for edit in [
+        DocEdit::List {
+            block: 2,
+            level: Some(1),
+        },
+        DocEdit::List {
+            block: 2,
+            level: None,
+        },
+        DocEdit::List {
+            block: 0,
+            level: Some(0),
+        },
+        DocEdit::List {
+            block: 9,
+            level: Some(1),
+        },
+    ] {
+        assert!(adapter.apply(&doc(5, edit), &fonts).is_err(), "{edit:?}");
+        assert_eq!(adapter.fingerprint(), before, "{edit:?}");
+    }
 }

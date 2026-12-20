@@ -4,9 +4,10 @@
 //! textbox: the plain surface for text files, the caret overlay for a document the
 //! engine edits. Never both. Everything here is a pure function of state.
 
-use super::document::Surface;
-use crate::locale::{format_localized_count, Locale};
+use super::document::{Notice, Surface};
+use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::overlay::is_rtl_text;
+use maktab_protocol::web::frame::marks;
 
 /// How the open document can be used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,4 +137,33 @@ pub fn scroll_into_view(caret: [i32; 4], scroll: i32, height: i32) -> Option<i32
     } else {
         None
     }
+}
+
+/// What a screen reader says after a change the user cannot see from the text:
+/// a format switched, or a list level. Levels are counted from one, in the reader's
+/// digits. Other notices are errors, shown and said by the shell.
+pub fn notice_text(notice: Notice, strings: &LocaleStrings, locale: Locale) -> Option<String> {
+    Some(match notice {
+        Notice::Format { mark, on } => {
+            let name = match mark {
+                marks::BOLD => &strings.rich_bold,
+                marks::ITALIC => &strings.rich_italic,
+                marks::UNDERLINE => &strings.rich_underline,
+                _ => return None,
+            };
+            let template = if on {
+                &strings.rich_format_on
+            } else {
+                &strings.rich_format_off
+            };
+            template.replace("{name}", name)
+        }
+        Notice::Cleared => strings.rich_format_cleared.clone(),
+        Notice::List(Some(level)) => strings.rich_list_level.replace(
+            "{n}",
+            &format_localized_count(locale, usize::from(level) + 1),
+        ),
+        Notice::List(None) => strings.rich_list_left.clone(),
+        Notice::Conflict | Notice::TooLong | Notice::Rejected => return None,
+    })
 }

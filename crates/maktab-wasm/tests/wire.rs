@@ -4,9 +4,9 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    check_attachment, release_tag, Attachment, Caps, Caret, Command, DocEdit, Envelope,
-    EnvelopeHead, FormatPatch, FrameMeta, Meta, Op, PdfEdit, PixelMode, Point, Reply, Request,
-    SceneEdit, SheetEdit, TextEdit, Viewport, Window, ENVELOPE_LEN, MAX_HEADER_BYTES,
+    check_attachment, marks, release_tag, Attachment, Caps, Caret, Command, DocEdit, Envelope,
+    EnvelopeHead, FormatPatch, FrameMeta, MarkRun, Meta, Op, PdfEdit, PixelMode, Point, Reply,
+    Request, SceneEdit, SheetEdit, TextEdit, Viewport, Window, ENVELOPE_LEN, MAX_HEADER_BYTES,
     PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
@@ -120,6 +120,14 @@ fn caret() -> Caret {
         bounds: [96, -40, 624, 19],
         caret: [700, -40, 1, 19],
         blocks: 72,
+        runs: vec![
+            MarkRun {
+                end: 2,
+                marks: marks::BOLD,
+            },
+            MarkRun { end: 6, marks: 0 },
+        ],
+        list: Some(2),
     }
 }
 
@@ -233,6 +241,29 @@ fn every_request() -> Vec<Request> {
         ),
         doc_op(0xD4, DocEdit::Undo),
         doc_op(0xD5, DocEdit::Redo),
+        doc_op(
+            0xD6,
+            DocEdit::List {
+                block: 2,
+                level: Some(1),
+            },
+        ),
+        doc_op(
+            0xD7,
+            DocEdit::List {
+                block: 2,
+                level: None,
+            },
+        ),
+        Request::Apply(Op {
+            id: [0xD8; 16],
+            command: Command::Type(TextEdit {
+                block: 1,
+                start: 6,
+                end: 6,
+                text: "\u{639}".into(),
+            }),
+        }),
         Request::Pdf(PdfRequest::Inspect),
         Request::Pdf(PdfRequest::Unlock(
             UnlockInput::new("demo-pass".into()).unwrap(),
@@ -440,7 +471,7 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
         .iter()
         .position(|request| matches!(request, Request::Create { .. }))
         .unwrap();
-    let encoded: Vec<Vec<u8>> = requests[from..from + 7]
+    let encoded: Vec<Vec<u8>> = requests[from..from + 10]
         .iter()
         .map(|request| envelope(request.clone()).encode().unwrap())
         .collect();
@@ -455,6 +486,15 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
     );
     assert_eq!(encoded[5], op(0xD4, &[4]));
     assert_eq!(encoded[6], op(0xD5, &[5]));
+    assert_eq!(encoded[7], op(0xD6, &[6, 2, 0, 0, 0, 1]));
+    assert_eq!(encoded[8], op(0xD7, &[6, 2, 0, 0, 0, 0xFF]));
+    // Typing is a text edit under its own tag, after the five main ships.
+    let mut typing = vec![0x05];
+    typing.extend_from_slice(&[0xD8; 16]);
+    typing.extend_from_slice(&[
+        6, 1, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0, 2, 0, 0, 0, 0xD8, 0xB9,
+    ]);
+    assert_eq!(encoded[9], golden(&typing));
 
     // A format that changes nothing, a backwards range and an unknown switch or
     // edit are refused before they reach an engine.
@@ -462,7 +502,9 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
         &[3u8, 1, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0][..],
         &[3, 1, 0, 0, 0, 7, 0, 0, 0, 6, 0, 0, 0, 2, 0, 0],
         &[3, 1, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0],
-        &[6],
+        // A list level past the deepest one.
+        &[6, 2, 0, 0, 0, 9],
+        &[7],
     ] {
         assert_eq!(
             Envelope::<Request>::decode(&op(1, tail)).err(),
@@ -494,6 +536,28 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
         },
         Caret {
             caret: [0, 0, 1, -4],
+            ..caret()
+        },
+        // Formatting stretches must follow each other to the end of the text, on
+        // characters, with known marks, and a list level must exist.
+        Caret {
+            runs: vec![MarkRun { end: 4, marks: 0 }],
+            ..caret()
+        },
+        Caret {
+            runs: vec![MarkRun { end: 1, marks: 0 }, MarkRun { end: 6, marks: 0 }],
+            ..caret()
+        },
+        Caret {
+            runs: vec![MarkRun { end: 4, marks: 0 }, MarkRun { end: 2, marks: 0 }],
+            ..caret()
+        },
+        Caret {
+            runs: vec![MarkRun { end: 6, marks: 16 }],
+            ..caret()
+        },
+        Caret {
+            list: Some(9),
             ..caret()
         },
     ] {
