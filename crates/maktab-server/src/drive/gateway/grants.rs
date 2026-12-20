@@ -11,6 +11,7 @@ use super::{
     workspace_handle_for, DriveStore, GrantKeyRing, IssuedGrantBinding, RlsScope, StagedPartRecord,
 };
 use crate::clock::Clock;
+use crate::drive::share_blob::{link_subject_of, LINK_SUBJECT_PREFIX};
 use core::fmt;
 use maktab_crypto::{base64url_decode, base64url_encode, random_array, SecureRandom};
 use maktab_protocol::auth::UnixTime;
@@ -21,6 +22,7 @@ use maktab_protocol::drive_gateway::{
 };
 use maktab_protocol::{ActorId, DocumentId, HomeRegion, MaktabErrorCode, RequestId};
 use std::sync::{Arc, RwLock};
+use uuid::Uuid;
 
 /// Default expiry window for abandoned staged upload parts (15 minutes).
 pub const STAGED_PART_TTL_SECS: u64 = 15 * 60;
@@ -33,6 +35,64 @@ pub struct AuthenticatedCaller {
     pub actor_id: ActorId,
     /// Opaque principal/share-link subject ID (e.g. `"owner:<uuid>"` or `"share:<link_id>"`).
     pub subject_id: String,
+}
+
+/// A share-link session that `ShareGateway::check` admitted for one document and one
+/// representation. Only [`crate::drive::share_blob::admit_link_blob`] builds it, so a
+/// link never gets a blob grant without that check. It carries the link, the link
+/// generation and the ACL epoch the check ran at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkBlobCaller {
+    caller: AuthenticatedCaller,
+    doc_id: DocumentId,
+    representation: BlobRepresentation,
+    link_id: Uuid,
+    generation: u64,
+    acl_epoch: u64,
+}
+
+impl LinkBlobCaller {
+    pub(crate) fn new(
+        request_id: RequestId,
+        scope: RlsScope,
+        doc_id: DocumentId,
+        representation: BlobRepresentation,
+        link_id: Uuid,
+        generation: u64,
+        acl_epoch: u64,
+    ) -> Self {
+        Self {
+            caller: AuthenticatedCaller {
+                request_id,
+                scope,
+                actor_id: ActorId(link_id),
+                subject_id: link_subject_of(link_id),
+            },
+            doc_id,
+            representation,
+            link_id,
+            generation,
+            acl_epoch,
+        }
+    }
+
+    pub fn link_id(&self) -> Uuid {
+        self.link_id
+    }
+
+    /// The link generation the check ran at.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The workspace ACL epoch the check ran at. The grant carries it as its generation.
+    pub fn acl_epoch(&self) -> u64 {
+        self.acl_epoch
+    }
+
+    pub fn subject_id(&self) -> &str {
+        &self.caller.subject_id
+    }
 }
 
 /// Client request for a single-chunk or finalize blob grant.
@@ -112,10 +172,43 @@ impl BlobGrantIssuer {
     }
 
     /// Issue one 30 s ES256 signed blob grant under forced RLS.
+    ///
+    /// When the store derives access from the Drive ACL, a share-link subject is refused
+    /// here: a link session gets its grant from [`Self::issue_for_link`] only.
     pub fn issue(
         &self,
         caller: &AuthenticatedCaller,
         request: &IssueGrantRequest,
+    ) -> Result<IssuedBlobGrant, BlobDenyReason> {
+        if self.store.acl_authoritative() && caller.subject_id.starts_with(LINK_SUBJECT_PREFIX) {
+            return self.deny(request, BlobDenyReason::AccessDenied);
+        }
+        self.issue_checked(caller, request, None)
+    }
+
+    /// Issue a read grant to a link session that `ShareGateway::check` admitted for this
+    /// document and representation. The grant's subject is the link, and its generation
+    /// is the ACL epoch of that check: any later change to the link or to the workspace's
+    /// access raises the epoch, and the grant stops working.
+    pub fn issue_for_link(
+        &self,
+        link: &LinkBlobCaller,
+        request: &IssueGrantRequest,
+    ) -> Result<IssuedBlobGrant, BlobDenyReason> {
+        if request.doc_id != link.doc_id
+            || request.representation != link.representation
+            || !matches!(request.method, BlobMethod::Get | BlobMethod::Head)
+        {
+            return self.deny(request, BlobDenyReason::AccessDenied);
+        }
+        self.issue_checked(&link.caller, request, Some(link.acl_epoch))
+    }
+
+    fn issue_checked(
+        &self,
+        caller: &AuthenticatedCaller,
+        request: &IssueGrantRequest,
+        link_epoch: Option<u64>,
     ) -> Result<IssuedBlobGrant, BlobDenyReason> {
         let _span = tracing::info_span!(
             "drive.blob_grant",
@@ -155,6 +248,10 @@ impl BlobGrantIssuer {
 
         if access.actor_id != caller.actor_id {
             return self.deny(request, BlobDenyReason::AccessDenied);
+        }
+        // A link session's grant is tied to the ACL epoch its check ran at.
+        if link_epoch.is_some_and(|epoch| epoch != access.generation) {
+            return self.deny(request, BlobDenyReason::Revoked);
         }
 
         let workspace_handle = workspace_handle_for(doc.workspace_id);

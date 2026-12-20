@@ -13,15 +13,19 @@
 //!   ([`ShareGateway::deliver_code`]) mints the code and mails it after that commit, so no
 //!   mail is sent under a link row lock and no code exists before delivery.
 //! * Failed passcode and one-time-code attempts are counted in the shared database store
-//!   (`link_failures`) per link and source: a signed-in account, or a keyed digest of the
-//!   network prefix and browser. Each source backs off exponentially and has a daily cap
-//!   of its own, so one visitor cannot lock another out. An attempt is reserved in one
-//!   atomic statement before any Argon2id work and given back when it succeeds. A
-//!   signed-in visitor with a direct grant on the linked item is not slowed at all.
+//!   (`link_failures`) per link and source. A signed-in visitor is their account. Anyone
+//!   else is their network prefix, and within it their browser: the browser value comes
+//!   from the client, so it can only narrow the network's allowance, never open a new
+//!   one. Each source backs off exponentially and has a daily cap of its own, so one
+//!   visitor cannot lock another out. An attempt is reserved in one atomic statement
+//!   before any Argon2id work and given back when it succeeds. A signed-in visitor whose
+//!   direct grant is at least the link's role gains nothing by guessing and is not slowed.
 //! * The link itself has only a high daily ceiling ([`LINK_DAILY_CEILING`]). Reaching it
-//!   writes an audit record, alerts the owner and makes the link ask for a one-time code
-//!   for the rest of the day. It never closes the link. The in-process [`RateLimiter`]
-//!   is only a first filter in front of all this.
+//!   writes an audit record and alerts the owner once that day. For the rest of the day
+//!   the link asks every visitor for a one-time code before it looks at a passcode, and
+//!   runs at most [`LINK_SLOW_LANE_PER_MINUTE`] passcode checks a minute across all
+//!   sources and gateway processes. It never closes the link. The in-process
+//!   [`RateLimiter`] is only a first filter in front of all this.
 //! * [`ShareGateway::check`] authorizes one release: it loads the session and the current
 //!   link from the primary and requires an equal generation, a live session and link, the
 //!   current audience, the item inside the link's scope and an allowed action. It also
@@ -108,16 +112,27 @@ pub const LINK_DAILY_FAILURE_CAP: u32 = 200;
 /// Failed attempts from all sources together that a link absorbs in one UTC day before
 /// it asks every visitor for a one-time code and alerts its owner. The link stays open.
 pub const LINK_DAILY_CEILING: u32 = 2000;
+/// How many times the per-browser allowance (free failures and daily cap) a whole network
+/// prefix gets, so several people behind one address are not slowed by one of them.
+pub const LINK_NETWORK_ALLOWANCE: u32 = 4;
+/// Passcode checks a link at its daily ceiling runs in one minute, counted in the
+/// database across every source and every gateway process.
+pub const LINK_SLOW_LANE_PER_MINUTE: u32 = 6;
 
 const DAY_SECS: u64 = 86_400;
 
 /// Back-off after `failures` consecutive failed attempts of one source on one link: none within the free
 /// allowance, then one second, doubling with every further failure up to the cap.
 pub fn link_backoff_secs(failures: u32) -> u64 {
-    if failures < LINK_FREE_FAILURES {
+    backoff_secs(failures, LINK_FREE_FAILURES)
+}
+
+/// Back-off after `failures` consecutive failed attempts with `free` of them allowed.
+fn backoff_secs(failures: u32, free: u32) -> u64 {
+    if failures < free {
         return 0;
     }
-    let doublings = (failures - LINK_FREE_FAILURES).min(20);
+    let doublings = (failures - free).min(20);
     (1u64 << doublings).min(LINK_MAX_BACKOFF_SECS)
 }
 
@@ -282,7 +297,14 @@ impl<T> Gate<T> {
     }
 }
 
-/// Opaque digest of the client network, computed at ingress.
+/// Opaque digest of the client's network prefix, computed at ingress.
+///
+/// Derive it only from the client address the edge itself verified on the connection it
+/// terminated. Never derive it from `X-Forwarded-For` or any other header a client can
+/// set. Hash the prefix, not the full address: the whole `/32` for IPv4, and the `/56`
+/// (or the `/64` where the operator delegates only that) for IPv6, so that a client
+/// cannot get a fresh key by moving inside its own allocation. The back-off trusts this
+/// value: a key a client can vary is a back-off a client can reset.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NetworkKey(pub [u8; 32]);
 
@@ -378,11 +400,20 @@ struct Audience {
 
 /// Where a gateway attempt comes from, as far as the back-off is concerned.
 struct Source {
-    /// Key of the source's counters. `None` for a signed-in visitor with a direct grant
-    /// on the linked item, who is not slowed.
-    mac: Option<Mac32>,
+    /// The counters this source is held to, widest first. Empty for a signed-in visitor
+    /// whose direct grant already covers the link's role, who is not slowed.
+    keys: Vec<SourceKey>,
     /// The signed-in account, for the audit record.
     actor: Option<ActorId>,
+}
+
+/// One set of counters and its allowance.
+struct SourceKey {
+    mac: Mac32,
+    /// Consecutive failures before the back-off starts.
+    free: u32,
+    /// Failures in one UTC day before the key waits until the next day.
+    cap: u32,
 }
 
 /// One attempt, counted before the secret is checked.
@@ -637,12 +668,14 @@ impl ShareGateway {
 
     /// The passcode step of a gateway request. The attempt is reserved for its source
     /// before the Argon2id work, which runs in a bounded lane, and is given back when the
-    /// passcode is right.
+    /// passcode is right. With `slow`, the link is at its daily ceiling and the check
+    /// first takes one of the few slots the whole fleet shares each minute.
     fn gate_passcode(
         &self,
         tx: &mut ScopedTx<'_>,
         link: &LinkRow,
         gate: &GateRequest<'_>,
+        slow: bool,
     ) -> Result<Option<GateRefusal>, DriveError> {
         let Some(phc) = link.passcode_phc.as_deref() else {
             return Ok(None);
@@ -658,8 +691,22 @@ impl ShareGateway {
             Attempt::Blocked(refusal) => return Ok(Some(refusal)),
             attempt => attempt,
         };
+        if slow {
+            let scope = tx.scope();
+            let now = self.authority.now().secs();
+            let taken = tx.backend().link_lane_take(
+                scope,
+                link.link_id,
+                now / 60,
+                LINK_SLOW_LANE_PER_MINUTE,
+            )?;
+            if !taken {
+                // Nothing was checked, so the reservation is undone, not cleared.
+                self.release(tx, link, &source, &attempt, false)?;
+                return Ok(Some(GateRefusal::rate_limited(60 - now % 60)));
+            }
+        }
         let Some(lane) = self.lanes.try_acquire() else {
-            // Nothing was checked, so the reservation is undone, not cleared.
             self.release(tx, link, &source, &attempt, false)?;
             return Ok(Some(GateRefusal::rate_limited(1)));
         };
@@ -679,82 +726,112 @@ impl ShareGateway {
     }
 
     /// Who is attempting, for the back-off. A signed-in visitor is their account whatever
-    /// network or browser they use. Anyone else is a keyed digest of the network prefix
-    /// and the browser, so a stranger hammering the link slows only themselves.
+    /// network or browser they use. Anyone else is their network prefix, held to
+    /// [`LINK_NETWORK_ALLOWANCE`] times the allowance, and within it their browser. The
+    /// browser value is supplied by the client, so it is only ever an extra, narrower
+    /// counter: changing it on every request gives no fresh allowance.
     fn source(&self, tx: &mut ScopedTx<'_>, link: &LinkRow, gate: &GateRequest<'_>) -> Source {
         let keys = self.outbox.keys();
+        let narrow = |mac| SourceKey {
+            mac,
+            free: LINK_FREE_FAILURES,
+            cap: LINK_DAILY_FAILURE_CAP,
+        };
         if let Some(visitor) = gate.visitor.filter(|visitor| visitor.actor.tenant_bound) {
             let actor = visitor.actor.actor_id;
-            // Someone the owner shared the item with directly gains nothing by guessing.
-            let direct = self
+            // Someone the owner already gave at least the link's role gains nothing by
+            // guessing. A lesser grant would gain the difference, so it is not exempt.
+            let covered = self
                 .authority
                 .resolve(tx, &visitor.actor, link.item_id)
                 .is_ok_and(|held| {
                     held.role >= ShareRole::Viewer
+                        && held.role >= link.role
                         && matches!(held.source, GrantSource::Direct | GrantSource::Owner)
                 });
             let account: [&[u8]; 2] = [b"actor", actor.0.as_bytes()];
             return Source {
-                mac: (!direct).then(|| keys.source_mac(link.link_id.0, &account)),
+                keys: if covered {
+                    Vec::new()
+                } else {
+                    vec![narrow(keys.source_mac(link.link_id.0, &account))]
+                },
                 actor: Some(actor),
             };
         }
         let browser = keys.browser_mac(link.link_id.0, gate.browser_nonce);
-        let network: [&[u8]; 3] = [b"net", &gate.network.0, browser.as_bytes()];
+        let network: [&[u8]; 2] = [b"net", &gate.network.0];
+        let within: [&[u8]; 3] = [b"net", &gate.network.0, browser.as_bytes()];
         Source {
-            mac: Some(keys.source_mac(link.link_id.0, &network)),
+            keys: vec![
+                SourceKey {
+                    mac: keys.source_mac(link.link_id.0, &network),
+                    free: LINK_FREE_FAILURES.saturating_mul(LINK_NETWORK_ALLOWANCE),
+                    cap: LINK_DAILY_FAILURE_CAP.saturating_mul(LINK_NETWORK_ALLOWANCE),
+                },
+                narrow(keys.source_mac(link.link_id.0, &within)),
+            ],
             actor: None,
         }
     }
 
-    /// Count one attempt for its source before the secret is checked. One atomic upsert
-    /// counts it only while the source is not waiting, so concurrent requests cannot run
-    /// more checks than the back-off allows. Past the free allowance the next wait is set
-    /// here, and past the source's daily cap the wait lasts until the next UTC day.
+    /// Count one attempt on every counter of its source before the secret is checked. One
+    /// atomic upsert per counter counts it only while that counter is not waiting, so
+    /// concurrent requests cannot run more checks than the back-off allows. Past a
+    /// counter's free allowance the next wait is set here, and past its daily cap the
+    /// wait lasts until the next UTC day. If any counter is waiting, nothing stays counted.
     fn reserve(
         &self,
         tx: &mut ScopedTx<'_>,
         link: &LinkRow,
         source: &Source,
     ) -> Result<Attempt, DriveError> {
-        let Some(mac) = source.mac else {
+        if source.keys.is_empty() {
             return Ok(Attempt::Exempt);
-        };
+        }
         let scope = tx.scope();
         let now = self.authority.now();
         let day = now.secs() / DAY_SECS;
-        match tx
-            .backend()
-            .attempt_reserve(scope, link.link_id, &mac, day, now)?
-        {
-            AttemptSlot::Blocked { until } => Ok(Attempt::Blocked(GateRefusal::rate_limited(
-                until.secs().saturating_sub(now.secs()).max(1),
-            ))),
-            AttemptSlot::Reserved {
-                failures,
-                day_failures,
-            } => {
-                let until = if day_failures >= LINK_DAILY_FAILURE_CAP {
-                    Some(UnixTime((day + 1).saturating_mul(DAY_SECS)))
-                } else {
-                    match link_backoff_secs(failures) {
-                        0 => None,
-                        wait => Some(now.plus(wait)),
+        let mut locked_out = false;
+        for (index, key) in source.keys.iter().enumerate() {
+            match tx
+                .backend()
+                .attempt_reserve(scope, link.link_id, &key.mac, day, now)?
+            {
+                AttemptSlot::Blocked { until } => {
+                    for earlier in &source.keys[..index] {
+                        tx.backend()
+                            .attempt_refund(scope, link.link_id, &earlier.mac, false)?;
                     }
-                };
-                if let Some(until) = until {
-                    tx.backend()
-                        .attempt_block(scope, link.link_id, &mac, until)?;
+                    return Ok(Attempt::Blocked(GateRefusal::rate_limited(
+                        until.secs().saturating_sub(now.secs()).max(1),
+                    )));
                 }
-                Ok(Attempt::Reserved {
-                    locked_out: until.is_some(),
-                })
+                AttemptSlot::Reserved {
+                    failures,
+                    day_failures,
+                } => {
+                    let until = if day_failures >= key.cap {
+                        Some(UnixTime((day + 1).saturating_mul(DAY_SECS)))
+                    } else {
+                        match backoff_secs(failures, key.free) {
+                            0 => None,
+                            wait => Some(now.plus(wait)),
+                        }
+                    };
+                    if let Some(until) = until {
+                        tx.backend()
+                            .attempt_block(scope, link.link_id, &key.mac, until)?;
+                        locked_out = true;
+                    }
+                }
             }
         }
+        Ok(Attempt::Reserved { locked_out })
     }
 
-    /// Give a reserved attempt back. `passed` ends the source's run of failures; without
-    /// it only this reservation is undone.
+    /// Give a reserved attempt back on every counter. `passed` ends the source's run of
+    /// failures; without it only this reservation is undone.
     fn release(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -763,18 +840,22 @@ impl ShareGateway {
         attempt: &Attempt,
         passed: bool,
     ) -> Result<(), DriveError> {
-        let (Attempt::Reserved { .. }, Some(mac)) = (attempt, source.mac) else {
+        if !matches!(attempt, Attempt::Reserved { .. }) {
             return Ok(());
-        };
+        }
         let scope = tx.scope();
-        tx.backend()
-            .attempt_refund(scope, link.link_id, &mac, passed)
+        for key in &source.keys {
+            tx.backend()
+                .attempt_refund(scope, link.link_id, &key.mac, passed)?;
+        }
+        Ok(())
     }
 
-    /// A reserved attempt got its secret wrong: the reservation stands. A wait of the
-    /// source, or (`challenge_locked`) the lockout of one challenge, writes an audit
-    /// record in the same transaction. The failure also counts toward the link's daily
-    /// ceiling, and reaching the ceiling writes an audit record and alerts the owner.
+    /// An attempt got its secret wrong: its reservation, if it has one, stands. A wait of
+    /// the source, or (`challenge_locked`) the lockout of one challenge, writes an audit
+    /// record in the same transaction. Every failure counts toward the link's daily
+    /// ceiling, also from a source that is not slowed. At or past the ceiling the owner
+    /// is alerted and an audit record is written, once per link and day.
     fn failed(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -787,6 +868,12 @@ impl ShareGateway {
         let scope = tx.scope();
         let now = self.authority.now();
         let locked_out = matches!(attempt, Attempt::Reserved { locked_out: true });
+        // Counters first, audit records last: the audit chain has one writer per tenant,
+        // and nothing here takes a row lock while it holds that place.
+        let day = now.secs() / DAY_SECS;
+        let total = tx.backend().link_pressure_add(scope, link.link_id, day)?;
+        let alert = total >= self.link_ceiling
+            && tx.backend().link_alert_claim(scope, link.link_id, day)?;
         if locked_out || challenge_locked {
             let event = match secret {
                 FailedSecret::Passcode => ShareAuditEvent::PasscodeLockout,
@@ -801,12 +888,7 @@ impl ShareGateway {
                 now,
             )?;
         }
-        if !matches!(attempt, Attempt::Reserved { .. }) {
-            return Ok(());
-        }
-        let day = now.secs() / DAY_SECS;
-        let total = tx.backend().link_pressure_add(scope, link.link_id, day)?;
-        if total == self.link_ceiling {
+        if alert {
             self.outbox.audit(
                 tx,
                 ShareAuditEvent::LinkCeiling,
@@ -815,7 +897,6 @@ impl ShareGateway {
                 Some(link.link_id.0),
                 now,
             )?;
-            // One alert per link and day.
             let mut reference = link.link_id.0.as_bytes().to_vec();
             reference.extend_from_slice(&day.to_be_bytes());
             self.outbox
@@ -824,15 +905,17 @@ impl ShareGateway {
         Ok(())
     }
 
-    /// Whether the link asks for a one-time code now: by its own policy, or because it
-    /// reached its daily ceiling of failed attempts.
-    fn otp_needed(&self, tx: &mut ScopedTx<'_>, link: &LinkRow) -> Result<bool, DriveError> {
-        if link.otp_required {
-            return Ok(true);
-        }
+    /// Whether the link reached its daily ceiling of failed attempts.
+    fn under_pressure(&self, tx: &mut ScopedTx<'_>, link: &LinkRow) -> Result<bool, DriveError> {
         let scope = tx.scope();
         let day = self.authority.now().secs() / DAY_SECS;
         Ok(tx.backend().link_pressure(scope, link.link_id, day)? >= self.link_ceiling)
+    }
+
+    /// Whether the link asks for a one-time code now: by its own policy, or because it
+    /// reached its daily ceiling of failed attempts.
+    fn otp_needed(&self, tx: &mut ScopedTx<'_>, link: &LinkRow) -> Result<bool, DriveError> {
+        Ok(link.otp_required || self.under_pressure(tx, link)?)
     }
 
     /// The link's audience, evaluated now. Restricted needs a signed-in account with
@@ -923,21 +1006,26 @@ impl ShareGateway {
         let Some(link) = self.live_link(tx, location, input.gate.token, RowLock::Shared)? else {
             return refuse(GateErrorCode::NotFound, ShareDecision::Invalid, 0);
         };
-        if !self.otp_needed(tx, &link)? {
+        let pressed = self.under_pressure(tx, &link)?;
+        if !(link.otp_required || pressed) {
             return refuse(
                 GateErrorCode::InvalidInput,
                 ShareDecision::Invalid,
                 link.generation,
             );
         }
-        if let Some(refusal) = self.gate_passcode(tx, &link, &input.gate)? {
-            emit_redeem(
-                scope,
-                passcode_decision(&refusal),
-                link.generation,
-                ShareChannel::Mail,
-            );
-            return Ok(Gate::Refused(refusal));
+        // A link at its ceiling evaluates no passcode until a one-time code was redeemed,
+        // so this step cannot be used to tell a right passcode from a wrong one.
+        if !pressed {
+            if let Some(refusal) = self.gate_passcode(tx, &link, &input.gate, false)? {
+                emit_redeem(
+                    scope,
+                    passcode_decision(&refusal),
+                    link.generation,
+                    ShareChannel::Mail,
+                );
+                return Ok(Gate::Refused(refusal));
+            }
         }
         let audience = match self.audience(tx, &link, input.gate.visitor) {
             Ok(audience) => audience,
@@ -1211,19 +1299,34 @@ impl ShareGateway {
             Err(code) => return refuse(code, ShareDecision::AudienceDenied, link.generation),
         };
 
-        // With a one-time code required, the challenge was issued only after the passcode
-        // check for this generation, so the two requirements compose. A link at its daily
-        // ceiling asks for a code too.
-        let identity_mac = if self.otp_needed(tx, &link)? {
-            match self.verify_otp(tx, &link, &audience, input)? {
-                Ok(mailbox_mac) => Some(mailbox_mac),
+        // With a one-time code required by the link, the challenge was issued only after
+        // the passcode check for this generation, so the two requirements compose. A link
+        // at its daily ceiling asks for a code too, and checks the passcode after it.
+        let pressed = self.under_pressure(tx, &link)?;
+        let identity_mac = if link.otp_required || pressed {
+            let mailbox_mac = match self.verify_otp(tx, &link, &audience, input)? {
+                Ok(mailbox_mac) => mailbox_mac,
                 Err((refusal, decision)) => {
                     emit_redeem(scope, decision, link.generation, ShareChannel::Api);
                     return Ok(Gate::Refused(refusal));
                 }
+            };
+            // At the ceiling the code was mailed without a passcode check, so the passcode
+            // is checked here, after the code, in the fleet-wide slow lane.
+            if pressed {
+                if let Some(refusal) = self.gate_passcode(tx, &link, &input.gate, true)? {
+                    emit_redeem(
+                        scope,
+                        passcode_decision(&refusal),
+                        link.generation,
+                        ShareChannel::Api,
+                    );
+                    return Ok(Gate::Refused(refusal));
+                }
             }
+            Some(mailbox_mac)
         } else {
-            if let Some(refusal) = self.gate_passcode(tx, &link, &input.gate)? {
+            if let Some(refusal) = self.gate_passcode(tx, &link, &input.gate, false)? {
                 emit_redeem(
                     scope,
                     passcode_decision(&refusal),

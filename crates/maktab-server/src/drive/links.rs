@@ -1,5 +1,5 @@
 //! Share-link management (S06-02): `POST I/links`, `GET I/links/{id}`,
-//! `PATCH I/links/{id}` and `DELETE I/links/{id}`. Owner only.
+//! `PATCH I/links/{id}` and `DELETE I/links/{id}`. For holders of `ManageLinks` on the item.
 //!
 //! A link secret is 32 CSPRNG bytes in canonical unpadded base64url. The gateway looks a
 //! link up by the secret's keyed digest. The secret itself is kept only as an AES-256-GCM
@@ -159,7 +159,8 @@ impl LinkService {
         }
     }
 
-    /// `GET I/links/{id}`: the link's policy and its URL, for "Copy link". Owner only.
+    /// `GET I/links/{id}`: the link's policy and its URL, for "Copy link". For holders of
+    /// `ManageLinks` on the item.
     /// A revoked link is gone.
     pub fn get(
         &self,
