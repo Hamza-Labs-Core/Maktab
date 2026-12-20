@@ -70,7 +70,14 @@ impl PostgresGenesisStore {
                 db.table(),
                 db.constraint()
             ),
-            None => format!("{stage}: client_error={err}"),
+            None => format!(
+                "{stage}: client_error={}",
+                if err.is_closed() {
+                    "connection_closed"
+                } else {
+                    "driver_error"
+                }
+            ),
         };
         *self.last_pg_diag.lock().unwrap_or_else(|e| e.into_inner()) = Some(diag);
         map_pg_error(err, genesis_epoch)
@@ -356,6 +363,13 @@ impl GenesisStore for PostgresGenesisStore {
             serde_json::from_str(&manifest_json).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidManifest,
             })?;
+        let recomputed_manifest_digest =
+            maktab_collab::preservation::manifest::manifest_digest(&manifest);
+        if recomputed_manifest_digest != manifest_digest {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::DigestMismatch,
+            });
+        }
 
         Ok(Some(GenesisCommit {
             scope,

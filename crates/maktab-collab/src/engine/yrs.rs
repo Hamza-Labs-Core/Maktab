@@ -8,36 +8,36 @@
 //! one single Yrs transaction, and returns `CollabError::UnsupportedCut` for shallow cuts.
 
 use crate::engine::{
-    build_visible_effects, scalar_to_utf8_offset, validate_intent_read_only, validate_local_origin,
-    validate_stamp_compat, CollabEngine, EngineConfig, IntentQuery, PreparedKind,
-    PreparedTransaction, Result,
+    scalar_to_utf8_offset, validate_intent_read_only, validate_local_origin, validate_stamp_compat,
+    CollabEngine, EngineConfig, IntentQuery, PreparedKind, PreparedTransaction, Result,
 };
 use crate::identity::{mint_op_id, MAX_WRITER_PEER_ID};
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
 use crate::undo::ScopedUndoTracker;
 use maktab_protocol::collab::{
     Applied, Batch, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest, Effect,
-    EffectKind, EntityId, Intent, IntentErrorCode, LocalOrigin, PeerId, Stamp, UndoBlockReason,
-    MAX_UPDATE_FRAME_BYTES,
+    EffectKind, EffectSet, EntityId, Intent, IntentErrorCode, LocalOrigin, PeerId, Stamp,
+    UndoBlockReason, MAX_UPDATE_FRAME_BYTES,
 };
 use maktab_protocol::DocumentId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 use yrs::types::text::YChange;
-use yrs::types::Attrs;
+use yrs::types::{Attrs, EntryChange};
 use yrs::undo::{Options as UndoOptions, UndoManager};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Any, ClientID, Doc, GetString, Map, MapRef, OffsetKind, Options as DocOptions, Origin, Out,
-    ReadTxn, StateVector, Text, Transact, TransactionMut, Update,
+    Any, ClientID, Doc, GetString, Map, MapRef, Observable, OffsetKind, Options as DocOptions,
+    Origin, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update,
 };
 
 const LOCAL_ORIGIN: &[u8] = b"maktab:local";
 const EXCLUDED_ORIGIN: &[u8] = b"maktab:excluded";
 const REMOTE_ORIGIN: &[u8] = b"maktab:remote";
+const IMPORT_OBSERVER_KEY: &[u8] = b"maktab:import_obs";
 
 /// Hard upper bound on buffered unresolved pending updates in `YrsEngine`.
 pub const MAX_YRS_PENDING_UPDATES: usize = 256;
@@ -67,7 +67,30 @@ struct ListClaim {
     deleted: bool,
 }
 
-struct YrsShadow {
+#[derive(Default)]
+struct YrsImportCollector {
+    created_nodes: BTreeSet<EntityId>,
+    attr_entities: BTreeSet<EntityId>,
+    placements: Vec<PlacementRecord>,
+    list_claims: Vec<ListClaim>,
+    new_texts: BTreeSet<EntityId>,
+    text_edits: BTreeSet<EntityId>,
+}
+
+type SharedImportCollector = Arc<Mutex<Option<YrsImportCollector>>>;
+
+/// Disposable staging shadow for `prepare_transact` (no undo manager; aborting a failed
+/// transact write marks ONLY this shadow dirty without disturbing committed undo history).
+struct YrsTxShadow {
+    claim_counter: u64,
+    doc: Doc,
+    dirty: bool,
+    staged: Option<PreparedTransaction>,
+}
+
+/// Committed-history shadow for `prepare_undo` / `prepare_redo`. Never mutated by
+/// `prepare_transact`, so an aborted transact write leaves committed undo stacks intact.
+struct YrsUndoShadow {
     claim_counter: u64,
     scoped_texts: BTreeSet<EntityId>,
     // Declared BEFORE `doc` so `undo_mgr` drops while `doc` is still alive.
@@ -90,10 +113,13 @@ pub struct YrsEngine {
     pending_raw: Vec<Vec<u8>>,
     pending_bytes: usize,
     scoped_texts: BTreeSet<EntityId>,
+    import_collector: SharedImportCollector,
     // Declared BEFORE `doc` so `undo_mgr` drops while `doc` is still alive.
     undo_mgr: UndoManager<()>,
     doc: Doc,
-    shadow: YrsShadow,
+    tx_shadow: YrsTxShadow,
+    undo_shadow: YrsUndoShadow,
+    last_prepared: Option<PreparedKind>,
 }
 
 impl YrsEngine {
@@ -105,8 +131,10 @@ impl YrsEngine {
             });
         }
         let client_id = peer_to_client_id(config.peer)?;
-        let (doc, undo_mgr) = init_yrs_doc_and_undo(client_id);
-        let (shadow_doc, shadow_undo) = init_yrs_doc_and_undo(client_id);
+        let import_collector: SharedImportCollector = Arc::new(Mutex::new(None));
+        let (doc, undo_mgr) = init_yrs_doc_and_undo(client_id, Some(&import_collector));
+        let tx_shadow_doc = init_yrs_doc_only(client_id);
+        let (undo_shadow_doc, undo_shadow_mgr) = init_yrs_doc_and_undo(client_id, None);
         Ok(Self {
             doc_id: config.doc_id,
             schema: config.schema,
@@ -119,16 +147,24 @@ impl YrsEngine {
             pending_raw: Vec::new(),
             pending_bytes: 0,
             scoped_texts: BTreeSet::new(),
+            import_collector,
             undo_mgr,
             doc,
-            shadow: YrsShadow {
+            tx_shadow: YrsTxShadow {
                 claim_counter: 0,
-                scoped_texts: BTreeSet::new(),
-                undo_mgr: shadow_undo,
-                doc: shadow_doc,
+                doc: tx_shadow_doc,
                 dirty: false,
                 staged: None,
             },
+            undo_shadow: YrsUndoShadow {
+                claim_counter: 0,
+                scoped_texts: BTreeSet::new(),
+                undo_mgr: undo_shadow_mgr,
+                doc: undo_shadow_doc,
+                dirty: false,
+                staged: None,
+            },
+            last_prepared: None,
         })
     }
 
@@ -144,27 +180,56 @@ impl YrsEngine {
         if self.scoped_texts.insert(entity) {
             let text_ref = self.doc.get_or_insert_text(format!("text:{}", entity.0));
             self.undo_mgr.expand_scope(&self.doc, &text_ref);
+            attach_text_import_observer(&text_ref, entity, &self.import_collector);
         }
     }
 
-    fn ensure_shadow_text_scoped(&mut self, entity: EntityId) {
-        if self.shadow.scoped_texts.insert(entity) {
+    fn ensure_undo_shadow_text_scoped(&mut self, entity: EntityId) {
+        if self.undo_shadow.scoped_texts.insert(entity) {
             let text_ref = self
-                .shadow
+                .undo_shadow
                 .doc
                 .get_or_insert_text(format!("text:{}", entity.0));
-            self.shadow
+            self.undo_shadow
                 .undo_mgr
-                .expand_scope(&self.shadow.doc, &text_ref);
+                .expand_scope(&self.undo_shadow.doc, &text_ref);
         }
     }
 
-    fn ensure_shadow_synced(&mut self) -> Result<()> {
-        if !self.shadow.dirty {
+    fn ensure_tx_shadow_synced(&mut self) -> Result<()> {
+        if !self.tx_shadow.dirty {
             return Ok(());
         }
         let client_id = peer_to_client_id(self.peer)?;
-        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id);
+        let fresh_doc = init_yrs_doc_only(client_id);
+        let snap = self
+            .doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let upd = Update::decode_v1(&snap).map_err(|_| CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        fresh_doc
+            .transact_mut_with(REMOTE_ORIGIN)
+            .apply_update(upd)
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        self.tx_shadow.doc = fresh_doc;
+        self.tx_shadow.claim_counter = self.claim_counter;
+        self.tx_shadow.dirty = false;
+        self.tx_shadow.staged = None;
+        Ok(())
+    }
+
+    /// Rebuild `undo_shadow` from `self.doc` when an earlier aborted undo/redo was abandoned,
+    /// resetting live `undo_mgr` and `undo_tracker` together so all three never disagree.
+    fn resync_undo_shadow_and_reset_history(&mut self) -> Result<()> {
+        if !self.undo_shadow.dirty {
+            return Ok(());
+        }
+        let client_id = peer_to_client_id(self.peer)?;
+        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id, None);
         let snap = self
             .doc
             .transact()
@@ -184,12 +249,14 @@ impl YrsEngine {
             fresh_undo.expand_scope(&fresh_doc, &text_ref);
             scoped_texts.insert(id);
         }
-        self.shadow.undo_mgr = fresh_undo;
-        self.shadow.doc = fresh_doc;
-        self.shadow.scoped_texts = scoped_texts;
-        self.shadow.claim_counter = self.claim_counter;
-        self.shadow.dirty = false;
-        self.shadow.staged = None;
+        self.undo_shadow.undo_mgr = fresh_undo;
+        self.undo_shadow.doc = fresh_doc;
+        self.undo_shadow.scoped_texts = scoped_texts;
+        self.undo_shadow.claim_counter = self.claim_counter;
+        self.undo_shadow.dirty = false;
+        self.undo_shadow.staged = None;
+        self.undo_mgr.clear_all();
+        self.undo_tracker.reset_for_epoch(self.epoch);
         Ok(())
     }
 
@@ -246,7 +313,119 @@ fn peer_to_client_id(peer: PeerId) -> Result<ClientID> {
     Ok(ClientID::new(peer.0))
 }
 
-fn init_yrs_doc_and_undo(client_id: ClientID) -> (Doc, UndoManager<()>) {
+fn init_yrs_doc_only(client_id: ClientID) -> Doc {
+    let doc = Doc::with_options(DocOptions {
+        client_id,
+        offset_kind: OffsetKind::Bytes,
+        skip_gc: true,
+        ..DocOptions::default()
+    });
+    let _ = doc.get_or_insert_map("nodes_meta");
+    let _ = doc.get_or_insert_map("tree_placements");
+    let _ = doc.get_or_insert_map("list_claims");
+    let _ = doc.get_or_insert_map("texts_registry");
+    let _ = doc.get_or_insert_map("doc_meta");
+    doc
+}
+
+fn attach_text_import_observer(
+    text_ref: &yrs::TextRef,
+    entity: EntityId,
+    collector: &SharedImportCollector,
+) {
+    let col_cb = Arc::clone(collector);
+    text_ref.observe(IMPORT_OBSERVER_KEY, move |_txn, _ev| {
+        if let Some(ref mut col) = *col_cb.lock().unwrap_or_else(|e| e.into_inner()) {
+            col.text_edits.insert(entity);
+        }
+    });
+}
+
+fn attach_root_import_observers(
+    nodes_meta: &MapRef,
+    tree_placements: &MapRef,
+    list_claims: &MapRef,
+    texts_reg: &MapRef,
+    collector: &SharedImportCollector,
+) {
+    let c_meta = Arc::clone(collector);
+    nodes_meta.observe(IMPORT_OBSERVER_KEY, move |txn, ev| {
+        let mut guard = c_meta.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref mut col) = *guard else {
+            return;
+        };
+        for (k, change) in ev.keys(txn) {
+            let visible = match change {
+                EntryChange::Inserted(_) | EntryChange::Removed(_) => true,
+                EntryChange::Updated(old, new) => old != new,
+            };
+            if !visible {
+                continue;
+            }
+            if let Some(rest) = k.strip_prefix("kind:") {
+                if let Ok(uuid) = Uuid::parse_str(rest) {
+                    col.created_nodes.insert(EntityId(uuid));
+                }
+            } else if let Some(rest) = k.strip_prefix("attr:") {
+                if let Some((uuid_str, _)) = rest.split_once(':') {
+                    if let Ok(uuid) = Uuid::parse_str(uuid_str) {
+                        col.attr_entities.insert(EntityId(uuid));
+                    }
+                }
+            }
+        }
+    });
+
+    let c_tree = Arc::clone(collector);
+    tree_placements.observe(IMPORT_OBSERVER_KEY, move |txn, ev| {
+        let mut guard = c_tree.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref mut col) = *guard else {
+            return;
+        };
+        for (_, change) in ev.keys(txn) {
+            if let EntryChange::Inserted(Out::Any(Any::String(s))) = change {
+                if let Ok(rec) = serde_json::from_str::<PlacementRecord>(s.as_ref()) {
+                    col.placements.push(rec);
+                }
+            }
+        }
+    });
+
+    let c_list = Arc::clone(collector);
+    list_claims.observe(IMPORT_OBSERVER_KEY, move |txn, ev| {
+        let mut guard = c_list.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref mut col) = *guard else {
+            return;
+        };
+        for (_, change) in ev.keys(txn) {
+            if let EntryChange::Inserted(Out::Any(Any::String(s))) = change {
+                if let Ok(claim) = serde_json::from_str::<ListClaim>(s.as_ref()) {
+                    col.list_claims.push(claim);
+                }
+            }
+        }
+    });
+
+    let c_texts = Arc::clone(collector);
+    texts_reg.observe(IMPORT_OBSERVER_KEY, move |txn, ev| {
+        let mut guard = c_texts.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref mut col) = *guard else {
+            return;
+        };
+        for (k, change) in ev.keys(txn) {
+            if matches!(change, EntryChange::Inserted(_)) {
+                if let Ok(uuid) = Uuid::parse_str(k.as_ref()) {
+                    col.new_texts.insert(EntityId(uuid));
+                }
+            }
+        }
+    });
+}
+
+fn init_yrs_doc_and_undo(
+    client_id: ClientID,
+    import_collector: Option<&SharedImportCollector>,
+) -> (Doc, UndoManager<()>) {
     let doc = Doc::with_options(DocOptions {
         client_id,
         offset_kind: OffsetKind::Bytes,
@@ -258,6 +437,16 @@ fn init_yrs_doc_and_undo(client_id: ClientID) -> (Doc, UndoManager<()>) {
     let list_claims = doc.get_or_insert_map("list_claims");
     let texts_reg = doc.get_or_insert_map("texts_registry");
     let doc_meta = doc.get_or_insert_map("doc_meta");
+
+    if let Some(collector) = import_collector {
+        attach_root_import_observers(
+            &nodes_meta,
+            &tree_placements,
+            &list_claims,
+            &texts_reg,
+            collector,
+        );
+    }
 
     let mut tracked_origins = std::collections::HashSet::new();
     tracked_origins.insert(Origin::from(LOCAL_ORIGIN));
@@ -309,44 +498,32 @@ impl CollabEngine for YrsEngine {
     ) -> Result<PreparedTransaction> {
         validate_local_origin(self.doc_id, self.peer, origin)?;
         validate_intent_read_only(&YrsIntentQuery { doc: &self.doc }, &intent)?;
-        self.ensure_shadow_synced()?;
+        self.ensure_tx_shadow_synced()?;
 
         let base_stamp = self.stamp();
         let base_sv = self.doc.transact().state_vector();
         let client_id = peer_to_client_id(self.peer)?;
 
-        for target in collect_text_targets(&intent) {
-            self.ensure_shadow_text_scoped(target);
-        }
-
         let txn_origin = if origin.source.is_undoable() {
-            let (account_reset, new_group) = self.undo_tracker.preview_local_edit(origin);
-            if account_reset {
-                self.shadow.undo_mgr.clear_all();
-            }
-            if new_group {
-                self.shadow.undo_mgr.reset();
-            }
             LOCAL_ORIGIN
         } else {
-            self.shadow.undo_mgr.reset();
             EXCLUDED_ORIGIN
         };
 
         if let Err(err) = apply_yrs_intent_atomic(
-            &self.shadow.doc,
+            &self.tx_shadow.doc,
             self.peer,
-            &mut self.shadow.claim_counter,
+            &mut self.tx_shadow.claim_counter,
             txn_origin,
             &intent,
         ) {
-            self.shadow.dirty = true;
-            self.shadow.staged = None;
+            self.tx_shadow.dirty = true;
+            self.tx_shadow.staged = None;
             return Err(err);
         }
 
         let (raw, post_engine_clock) = {
-            let shadow_txn = self.shadow.doc.transact();
+            let shadow_txn = self.tx_shadow.doc.transact();
             let raw = shadow_txn.encode_diff_v1(&base_sv);
             let post_clock = u64::from(shadow_txn.state_vector().get(&client_id));
             (raw, post_clock)
@@ -365,8 +542,9 @@ impl CollabEngine for YrsEngine {
             },
             post_engine_clock,
         };
-        self.shadow.dirty = true;
-        self.shadow.staged = Some(prepared.clone());
+        self.tx_shadow.dirty = true;
+        self.tx_shadow.staged = Some(prepared.clone());
+        self.last_prepared = Some(PreparedKind::Transact);
         Ok(prepared)
     }
 
@@ -390,26 +568,32 @@ impl CollabEngine for YrsEngine {
             return Err(err);
         }
 
-        if let Some(ref staged) = self.shadow.staged {
+        if let Some(ref staged) = self.undo_shadow.staged {
             if staged.kind == PreparedKind::Undo && self.matches_live_base(&staged.batch.base)? {
                 let mut reused = staged.clone();
                 reused.origin = origin;
+                self.last_prepared = Some(PreparedKind::Undo);
                 return Ok(reused);
             }
         }
 
-        self.ensure_shadow_synced()?;
+        if self.undo_shadow.dirty {
+            self.resync_undo_shadow_and_reset_history()?;
+            return Err(CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            });
+        }
         let base_stamp = self.stamp();
         let base_sv = self.doc.transact().state_vector();
         let client_id = peer_to_client_id(self.peer)?;
 
-        if !self.shadow.undo_mgr.undo_blocking() {
+        if !self.undo_shadow.undo_mgr.undo_blocking() {
             return Err(CollabError::BlockedUndo {
                 reason: UndoBlockReason::EmptyStack,
             });
         }
         let (raw, post_engine_clock) = {
-            let shadow_txn = self.shadow.doc.transact();
+            let shadow_txn = self.undo_shadow.doc.transact();
             let raw = shadow_txn.encode_diff_v1(&base_sv);
             let post_clock = u64::from(shadow_txn.state_vector().get(&client_id));
             (raw, post_clock)
@@ -432,8 +616,9 @@ impl CollabEngine for YrsEngine {
             },
             post_engine_clock,
         };
-        self.shadow.dirty = true;
-        self.shadow.staged = Some(prepared.clone());
+        self.undo_shadow.dirty = true;
+        self.undo_shadow.staged = Some(prepared.clone());
+        self.last_prepared = Some(PreparedKind::Undo);
         Ok(prepared)
     }
 
@@ -453,26 +638,32 @@ impl CollabEngine for YrsEngine {
             return Err(err);
         }
 
-        if let Some(ref staged) = self.shadow.staged {
+        if let Some(ref staged) = self.undo_shadow.staged {
             if staged.kind == PreparedKind::Redo && self.matches_live_base(&staged.batch.base)? {
                 let mut reused = staged.clone();
                 reused.origin = origin;
+                self.last_prepared = Some(PreparedKind::Redo);
                 return Ok(reused);
             }
         }
 
-        self.ensure_shadow_synced()?;
+        if self.undo_shadow.dirty {
+            self.resync_undo_shadow_and_reset_history()?;
+            return Err(CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            });
+        }
         let base_stamp = self.stamp();
         let base_sv = self.doc.transact().state_vector();
         let client_id = peer_to_client_id(self.peer)?;
 
-        if !self.shadow.undo_mgr.redo_blocking() {
+        if !self.undo_shadow.undo_mgr.redo_blocking() {
             return Err(CollabError::BlockedUndo {
                 reason: UndoBlockReason::EmptyStack,
             });
         }
         let (raw, post_engine_clock) = {
-            let shadow_txn = self.shadow.doc.transact();
+            let shadow_txn = self.undo_shadow.doc.transact();
             let raw = shadow_txn.encode_diff_v1(&base_sv);
             let post_clock = u64::from(shadow_txn.state_vector().get(&client_id));
             (raw, post_clock)
@@ -495,13 +686,24 @@ impl CollabEngine for YrsEngine {
             },
             post_engine_clock,
         };
-        self.shadow.dirty = true;
-        self.shadow.staged = Some(prepared.clone());
+        self.undo_shadow.dirty = true;
+        self.undo_shadow.staged = Some(prepared.clone());
+        self.last_prepared = Some(PreparedKind::Redo);
         Ok(prepared)
     }
 
     fn abort_prepared(&mut self) {
-        self.shadow.dirty = true;
+        match self.last_prepared.take() {
+            Some(PreparedKind::Transact) | None => {
+                // Only `tx_shadow` was touched; committed `undo_shadow` history remains intact.
+                self.tx_shadow.dirty = true;
+                self.tx_shadow.staged = None;
+            }
+            Some(PreparedKind::Undo | PreparedKind::Redo) => {
+                // Keep `undo_shadow.staged` so an immediate retry reuses the prepared step.
+                self.undo_shadow.dirty = true;
+            }
+        }
     }
 
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
@@ -516,7 +718,13 @@ impl CollabEngine for YrsEngine {
         let client_id = peer_to_client_id(self.peer)?;
 
         let origin = prepared.origin;
-        let matches_staged = self.shadow.staged.as_ref().is_some_and(|s| {
+        let matches_tx_staged = self.tx_shadow.staged.as_ref().is_some_and(|s| {
+            s.kind == prepared.kind
+                && s.post_engine_clock == prepared.post_engine_clock
+                && s.batch.base == prepared.batch.base
+                && s.batch.raw == prepared.batch.raw
+        });
+        let matches_undo_staged = self.undo_shadow.staged.as_ref().is_some_and(|s| {
             s.kind == prepared.kind
                 && s.post_engine_clock == prepared.post_engine_clock
                 && s.batch.base == prepared.batch.base
@@ -529,22 +737,29 @@ impl CollabEngine for YrsEngine {
                 // Validate completely BEFORE opening any Yrs TransactionMut or touching undo state.
                 validate_intent_read_only(&YrsIntentQuery { doc: &self.doc }, &intent)?;
 
-                for target in collect_text_targets(&intent) {
+                // If an earlier aborted undo/redo was abandoned, resync & reset histories together
+                // before recording this newly committed edit.
+                if self.undo_shadow.dirty {
+                    self.resync_undo_shadow_and_reset_history()?;
+                }
+
+                let text_targets = collect_text_targets(&intent);
+                for &target in &text_targets {
                     self.ensure_text_scoped(target);
                 }
 
-                let txn_origin = if origin.source.is_undoable() {
-                    let (account_reset, new_group) = self.undo_tracker.preview_local_edit(origin);
-                    if account_reset {
+                let (account_reset, new_group, txn_origin) = if origin.source.is_undoable() {
+                    let (ar, ng) = self.undo_tracker.preview_local_edit(origin);
+                    if ar {
                         self.undo_mgr.clear_all();
                     }
-                    if new_group {
+                    if ng {
                         self.undo_mgr.reset();
                     }
-                    LOCAL_ORIGIN
+                    (ar, ng, LOCAL_ORIGIN)
                 } else {
                     self.undo_mgr.reset();
-                    EXCLUDED_ORIGIN
+                    (false, false, EXCLUDED_ORIGIN)
                 };
 
                 apply_yrs_intent_atomic(
@@ -565,12 +780,39 @@ impl CollabEngine for YrsEngine {
                     Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
                         code: CorruptInputCode::InvalidUpdateBytes,
                     })?;
-                if actual_clock != prepared.post_engine_clock
-                    || actual_upd.state_vector() != prepared_upd.state_vector()
-                    || actual_raw.len() != prepared.batch.raw.len()
-                {
+                // Compare full decoded blocks AND delete_set (`Update: PartialEq`).
+                if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
                     return Err(CollabError::MissingBase);
                 }
+
+                // Mirror the committed edit onto `undo_shadow` in O(edit) lockstep.
+                for &target in &text_targets {
+                    self.ensure_undo_shadow_text_scoped(target);
+                }
+                if origin.source.is_undoable() {
+                    if account_reset {
+                        self.undo_shadow.undo_mgr.clear_all();
+                    }
+                    if new_group {
+                        self.undo_shadow.undo_mgr.reset();
+                    }
+                } else {
+                    self.undo_shadow.undo_mgr.reset();
+                }
+                if apply_yrs_intent_atomic(
+                    &self.undo_shadow.doc,
+                    self.peer,
+                    &mut self.undo_shadow.claim_counter,
+                    txn_origin,
+                    &intent,
+                )
+                .is_ok()
+                {
+                    self.undo_shadow.dirty = false;
+                } else {
+                    self.undo_shadow.dirty = true;
+                }
+                self.undo_shadow.staged = None;
 
                 if origin.source.is_undoable() {
                     let _ = self.undo_tracker.record_local_edit(origin, &intent);
@@ -578,8 +820,9 @@ impl CollabEngine for YrsEngine {
                     self.undo_tracker.break_capture();
                 }
                 self.min_op_seq = self.next_op_seq(actual_clock);
-                self.shadow.staged = None;
-                self.shadow.dirty = !matches_staged;
+                self.tx_shadow.staged = None;
+                self.tx_shadow.dirty = !matches_tx_staged;
+                self.last_prepared = None;
 
                 tracing::info!(
                     name: "engine.commit",
@@ -611,16 +854,29 @@ impl CollabEngine for YrsEngine {
                     Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
                         code: CorruptInputCode::InvalidUpdateBytes,
                     })?;
-                if actual_clock != prepared.post_engine_clock
-                    || actual_upd.state_vector() != prepared_upd.state_vector()
-                    || actual_raw.len() != prepared.batch.raw.len()
-                {
+                if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
                     return Err(CollabError::MissingBase);
                 }
                 let _ = self.undo_tracker.on_undo_committed();
                 self.min_op_seq = self.next_op_seq(actual_clock);
-                self.shadow.staged = None;
-                self.shadow.dirty = !matches_staged;
+                self.undo_shadow.staged = None;
+                self.undo_shadow.dirty = !matches_undo_staged;
+                if !self.tx_shadow.dirty {
+                    let synced = Update::decode_v1(&prepared.batch.raw)
+                        .ok()
+                        .is_some_and(|u| {
+                            self.tx_shadow
+                                .doc
+                                .transact_mut_with(REMOTE_ORIGIN)
+                                .apply_update(u)
+                                .is_ok()
+                        });
+                    if !synced {
+                        self.tx_shadow.dirty = true;
+                    }
+                }
+                self.tx_shadow.staged = None;
+                self.last_prepared = None;
 
                 tracing::info!(
                     name: "engine.undo",
@@ -650,16 +906,29 @@ impl CollabEngine for YrsEngine {
                     Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
                         code: CorruptInputCode::InvalidUpdateBytes,
                     })?;
-                if actual_clock != prepared.post_engine_clock
-                    || actual_upd.state_vector() != prepared_upd.state_vector()
-                    || actual_raw.len() != prepared.batch.raw.len()
-                {
+                if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
                     return Err(CollabError::MissingBase);
                 }
                 let _ = self.undo_tracker.on_redo_committed();
                 self.min_op_seq = self.next_op_seq(actual_clock);
-                self.shadow.staged = None;
-                self.shadow.dirty = !matches_staged;
+                self.undo_shadow.staged = None;
+                self.undo_shadow.dirty = !matches_undo_staged;
+                if !self.tx_shadow.dirty {
+                    let synced = Update::decode_v1(&prepared.batch.raw)
+                        .ok()
+                        .is_some_and(|u| {
+                            self.tx_shadow
+                                .doc
+                                .transact_mut_with(REMOTE_ORIGIN)
+                                .apply_update(u)
+                                .is_ok()
+                        });
+                    if !synced {
+                        self.tx_shadow.dirty = true;
+                    }
+                }
+                self.tx_shadow.staged = None;
+                self.last_prepared = None;
 
                 tracing::info!(
                     name: "engine.undo",
@@ -723,21 +992,34 @@ impl CollabEngine for YrsEngine {
             }
         }
 
-        let before_doc = self.project()?;
-        if missing_dep {
+        let collected = if missing_dep {
             // Buffer out-of-order updates without calling `apply_update` so Yrs never
             // creates `Block::Skip` holes or prematurely advances `state_vector()`.
             if !already_buffered {
                 self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
                 self.pending_raw.push(raw.to_vec());
             }
+            YrsImportCollector::default()
         } else {
-            self.doc
+            // Arm O(edit) container observers around apply + pending replay.
+            *self
+                .import_collector
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(YrsImportCollector::default());
+
+            let apply_res = self
+                .doc
                 .transact_mut_with(REMOTE_ORIGIN)
-                .apply_update(update)
-                .map_err(|_| CollabError::CorruptInput {
+                .apply_update(update);
+            if apply_res.is_err() {
+                *self
+                    .import_collector
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(CollabError::CorruptInput {
                     code: CorruptInputCode::InvalidUpdateBytes,
-                })?;
+                });
+            }
 
             let sv_mid = self.doc.transact().state_vector();
             if !sv_covers(&sv_mid, &upper) && !already_buffered {
@@ -745,64 +1027,92 @@ impl CollabEngine for YrsEngine {
                 self.pending_raw.push(raw.to_vec());
             }
             self.replay_pending();
-        }
 
-        // Scope any newly discovered remote text containers so future local edits are undoable.
-        let texts_reg = self.doc.get_or_insert_map("texts_registry");
-        let text_ids: Vec<EntityId> = {
-            let txn = self.doc.transact();
-            texts_reg
-                .iter(&txn)
-                .filter_map(|(k, _)| Uuid::parse_str(k).ok().map(EntityId))
-                .collect()
+            self.import_collector
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .unwrap_or_default()
         };
-        for id in &text_ids {
-            self.ensure_text_scoped(*id);
+
+        // Scope ONLY newly discovered remote text containers (O(edit) instead of scanning all).
+        let newly_registered_texts: Vec<EntityId> = collected.new_texts.iter().copied().collect();
+        for &id in &newly_registered_texts {
+            self.ensure_text_scoped(id);
         }
 
         self.undo_tracker.break_capture();
         self.undo_mgr.reset();
+        self.last_prepared = None;
+        self.tx_shadow.staged = None;
+        self.undo_shadow.staged = None;
 
-        // Keep lockstep shadow synced on import without cloning the whole doc.
-        self.shadow.staged = None;
-        if !missing_dep && !self.shadow.dirty {
-            let shadow_applied = decode_yrs_update_v1_bounded(raw).ok().is_some_and(|upd| {
-                self.shadow
-                    .doc
-                    .transact_mut_with(REMOTE_ORIGIN)
-                    .apply_update(upd)
-                    .is_ok()
-            });
-            if shadow_applied {
-                // If pending replay resolved earlier updates, replay them on shadow too.
-                if self.shadow.doc.transact().state_vector() != self.doc.transact().state_vector() {
-                    let shadow_sv = self.shadow.doc.transact().state_vector();
-                    let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
-                    if let Ok(upd) = Update::decode_v1(&diff) {
-                        let _ = self
-                            .shadow
-                            .doc
-                            .transact_mut_with(REMOTE_ORIGIN)
-                            .apply_update(upd);
+        // Keep lockstep shadows synced on import without cloning the whole doc.
+        if !missing_dep {
+            if !self.tx_shadow.dirty {
+                let applied = decode_yrs_update_v1_bounded(raw).ok().is_some_and(|upd| {
+                    self.tx_shadow
+                        .doc
+                        .transact_mut_with(REMOTE_ORIGIN)
+                        .apply_update(upd)
+                        .is_ok()
+                });
+                if applied {
+                    if self.tx_shadow.doc.transact().state_vector()
+                        != self.doc.transact().state_vector()
+                    {
+                        let shadow_sv = self.tx_shadow.doc.transact().state_vector();
+                        let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
+                        if let Ok(upd) = Update::decode_v1(&diff) {
+                            let _ = self
+                                .tx_shadow
+                                .doc
+                                .transact_mut_with(REMOTE_ORIGIN)
+                                .apply_update(upd);
+                        }
                     }
+                } else {
+                    self.tx_shadow.dirty = true;
                 }
-                for id in &text_ids {
-                    self.ensure_shadow_text_scoped(*id);
+            }
+            if !self.undo_shadow.dirty {
+                let applied = decode_yrs_update_v1_bounded(raw).ok().is_some_and(|upd| {
+                    self.undo_shadow
+                        .doc
+                        .transact_mut_with(REMOTE_ORIGIN)
+                        .apply_update(upd)
+                        .is_ok()
+                });
+                if applied {
+                    if self.undo_shadow.doc.transact().state_vector()
+                        != self.doc.transact().state_vector()
+                    {
+                        let shadow_sv = self.undo_shadow.doc.transact().state_vector();
+                        let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
+                        if let Ok(upd) = Update::decode_v1(&diff) {
+                            let _ = self
+                                .undo_shadow
+                                .doc
+                                .transact_mut_with(REMOTE_ORIGIN)
+                                .apply_update(upd);
+                        }
+                    }
+                    for &id in &newly_registered_texts {
+                        self.ensure_undo_shadow_text_scoped(id);
+                    }
+                    self.undo_shadow.undo_mgr.reset();
+                } else {
+                    self.undo_shadow.dirty = true;
                 }
-                self.shadow.undo_mgr.reset();
-            } else {
-                self.shadow.dirty = true;
             }
         }
 
         let sv_after = self.doc.transact().state_vector();
-        let after_doc = self.project()?;
-        let changed = after_doc.dirty_entities(&before_doc);
-        let mut effects = build_visible_effects(&before_doc, &after_doc, &changed);
+        let (changed, mut effects) = build_yrs_import_effects(collected);
 
-        // Resolve shadowed writes directly from the decoded update's touched containers (no fallback).
+        // Resolve shadowed writes directly from the decoded update's touched containers in O(edit).
         if sv_after != sv_before {
-            for shadowed in probe_yrs_shadowed_writes(raw, &after_doc, &changed) {
+            for shadowed in probe_yrs_shadowed_writes(raw, &self.doc, &changed) {
                 effects.push(shadowed);
             }
         }
@@ -867,7 +1177,8 @@ impl CollabEngine for YrsEngine {
         }
 
         let client_id = peer_to_client_id(self.peer)?;
-        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id);
+        let fresh_collector: SharedImportCollector = Arc::new(Mutex::new(None));
+        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id, Some(&fresh_collector));
         let snap_update = decode_yrs_update_v1_bounded(&cp.snapshot)?;
         fresh_doc
             .transact_mut_with(REMOTE_ORIGIN)
@@ -929,6 +1240,7 @@ impl CollabEngine for YrsEngine {
         for id in existing_texts {
             let text_ref = fresh_doc.get_or_insert_text(format!("text:{}", id.0));
             fresh_undo.expand_scope(&fresh_doc, &text_ref);
+            attach_text_import_observer(&text_ref, id, &fresh_collector);
             scoped_texts.insert(id);
         }
 
@@ -951,40 +1263,59 @@ impl CollabEngine for YrsEngine {
                 .unwrap_or(0);
             max_tree.max(max_list)
         };
-        let (shadow_doc, mut shadow_undo) = init_yrs_doc_and_undo(client_id);
         let shadow_snap = fresh_doc
             .transact()
             .encode_state_as_update_v1(&StateVector::default());
-        let shadow_upd =
+        let tx_shadow_doc = init_yrs_doc_only(client_id);
+        let tx_shadow_upd =
             Update::decode_v1(&shadow_snap).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-        shadow_doc
+        tx_shadow_doc
             .transact_mut_with(REMOTE_ORIGIN)
-            .apply_update(shadow_upd)
+            .apply_update(tx_shadow_upd)
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        let (undo_shadow_doc, mut undo_shadow_mgr) = init_yrs_doc_and_undo(client_id, None);
+        let undo_shadow_upd =
+            Update::decode_v1(&shadow_snap).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        undo_shadow_doc
+            .transact_mut_with(REMOTE_ORIGIN)
+            .apply_update(undo_shadow_upd)
             .map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
         for &id in &scoped_texts {
-            let text_ref = shadow_doc.get_or_insert_text(format!("text:{}", id.0));
-            shadow_undo.expand_scope(&shadow_doc, &text_ref);
+            let text_ref = undo_shadow_doc.get_or_insert_text(format!("text:{}", id.0));
+            undo_shadow_mgr.expand_scope(&undo_shadow_doc, &text_ref);
         }
 
         self.undo_mgr = fresh_undo;
         self.doc = fresh_doc;
+        self.import_collector = fresh_collector;
         self.scoped_texts = scoped_texts.clone();
         self.pending_raw = restored_pending;
         self.pending_bytes = restored_bytes;
         self.claim_counter = self.claim_counter.max(restored_claim_counter);
         self.min_op_seq = self.min_op_seq.max(restored_clock);
-        self.shadow = YrsShadow {
+        self.tx_shadow = YrsTxShadow {
             claim_counter: self.claim_counter,
-            scoped_texts,
-            undo_mgr: shadow_undo,
-            doc: shadow_doc,
+            doc: tx_shadow_doc,
             dirty: false,
             staged: None,
         };
+        self.undo_shadow = YrsUndoShadow {
+            claim_counter: self.claim_counter,
+            scoped_texts,
+            undo_mgr: undo_shadow_mgr,
+            doc: undo_shadow_doc,
+            dirty: false,
+            staged: None,
+        };
+        self.last_prepared = None;
         self.undo_tracker.reset_for_epoch(self.epoch);
         self.manifest = cp.manifest;
         Ok(())
@@ -1262,17 +1593,24 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                             let _len = cur.read_varuint()?;
                         }
                         2 => {
-                            let n = usize::try_from(cur.read_varuint()?).map_err(|_| {
-                                CollabError::CorruptInput {
-                                    code: CorruptInputCode::InvalidUpdateBytes,
-                                }
-                            })?;
-                            if n > cur.remaining() {
+                            // Quirk in yrs 0.28.2 (`block.rs`, `BLOCK_ITEM_JSON_REF_NUMBER`):
+                            // `ItemContent::decode` casts `read_len()` to `i32` and loops
+                            // `while remaining >= 0`, reading `len + 1` strings (and
+                            // rejecting `len > i32::MAX`, which wraps negative in
+                            // `try_reserve(remaining as usize)`).
+                            let raw_len = cur.read_varuint()?;
+                            if raw_len > i32::MAX as u64 {
                                 return Err(CollabError::CorruptInput {
                                     code: CorruptInputCode::InvalidUpdateBytes,
                                 });
                             }
-                            for _ in 0..n {
+                            let count = (raw_len as usize).saturating_add(1);
+                            if count > cur.remaining() {
+                                return Err(CollabError::CorruptInput {
+                                    code: CorruptInputCode::InvalidUpdateBytes,
+                                });
+                            }
+                            for _ in 0..count {
                                 cur.skip_var_bytes()?;
                             }
                         }
@@ -1282,9 +1620,18 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                             cur.skip_var_bytes()?;
                         }
                         7 => {
-                            let type_ref = cur.read_varuint()?;
-                            if type_ref == 3 || type_ref == 5 {
-                                cur.skip_var_bytes()?;
+                            // In yrs 0.28.2 (`types/mod.rs`), `DecoderV1::read_type_ref` reads
+                            // 1 byte, and ONLY `TYPE_REFS_XML_ELEMENT` (3) writes a key string;
+                            // `TYPE_REFS_XML_HOOK` (5) writes no key.
+                            let type_ref = cur.read_u8()?;
+                            match type_ref {
+                                0 | 1 | 2 | 4 | 5 | 6 | 9 | 15 => {}
+                                3 => cur.skip_var_bytes()?,
+                                _ => {
+                                    return Err(CollabError::CorruptInput {
+                                        code: CorruptInputCode::InvalidUpdateBytes,
+                                    });
+                                }
                             }
                         }
                         8 => {
@@ -1303,8 +1650,13 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
                             }
                         }
                         9 => {
-                            cur.skip_var_bytes()?;
-                            cur.skip_any(0)?;
+                            // Reject `ItemContent::Doc` (SubDoc) blocks: each tag-9 block
+                            // instantiates a full `yrs::Doc` during `Update::decode_v1`,
+                            // enabling unbounded Doc allocation from a small frame. Maktab's
+                            // collaboration schema does not use subdocuments.
+                            return Err(CollabError::CorruptInput {
+                                code: CorruptInputCode::InvalidUpdateBytes,
+                            });
                         }
                         _ => unreachable!(),
                     }
@@ -2269,13 +2621,78 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
     Ok(sem)
 }
 
+fn build_yrs_import_effects(col: YrsImportCollector) -> (Vec<EntityId>, EffectSet) {
+    let mut changed = BTreeSet::new();
+    let mut effects = EffectSet::default();
+    let mut seen: BTreeSet<(EntityId, EffectKind)> = BTreeSet::new();
+    let mut created_or_deleted = BTreeSet::new();
+
+    for rec in col.placements {
+        let kind = if col.created_nodes.contains(&rec.entity) && !rec.deleted {
+            created_or_deleted.insert(rec.entity);
+            EffectKind::NodeCreate
+        } else if rec.deleted {
+            created_or_deleted.insert(rec.entity);
+            EffectKind::NodeDelete
+        } else {
+            EffectKind::NodeMove
+        };
+        changed.insert(rec.entity);
+        if seen.insert((rec.entity, kind)) {
+            effects.push(Effect {
+                entity: rec.entity,
+                kind,
+                field: None,
+                shadowed: false,
+            });
+        }
+    }
+
+    for entity in col.attr_entities {
+        if created_or_deleted.contains(&entity) {
+            continue;
+        }
+        changed.insert(entity);
+        if seen.insert((entity, EffectKind::AttrWrite)) {
+            effects.push(Effect {
+                entity,
+                kind: EffectKind::AttrWrite,
+                field: None,
+                shadowed: false,
+            });
+        }
+    }
+
+    for entity in col.text_edits.into_iter().chain(col.new_texts) {
+        changed.insert(entity);
+        if seen.insert((entity, EffectKind::TextEdit)) {
+            effects.push(Effect {
+                entity,
+                kind: EffectKind::TextEdit,
+                field: None,
+                shadowed: false,
+            });
+        }
+    }
+
+    for claim in col.list_claims {
+        changed.insert(claim.list_id);
+        if seen.insert((claim.list_id, EffectKind::ListEdit)) {
+            effects.push(Effect {
+                entity: claim.list_id,
+                kind: EffectKind::ListEdit,
+                field: None,
+                shadowed: false,
+            });
+        }
+    }
+
+    (changed.into_iter().collect(), effects)
+}
+
 /// Resolve shadowed writes directly by applying `raw` into a disposable empty probe doc and
-/// inspecting the exact entities/keys touched by that update (no arbitrary fallback).
-fn probe_yrs_shadowed_writes(
-    raw: &[u8],
-    after_doc: &SemanticDoc,
-    changed: &[EntityId],
-) -> Vec<Effect> {
+/// checking ONLY the touched keys against `live_doc` in O(edit) (no full projection or fallback).
+fn probe_yrs_shadowed_writes(raw: &[u8], live_doc: &Doc, changed: &[EntityId]) -> Vec<Effect> {
     let mut out = Vec::new();
     let Ok(upd) = decode_yrs_update_v1_bounded(raw) else {
         return out;
@@ -2293,10 +2710,12 @@ fn probe_yrs_shadowed_writes(
         return out;
     }
 
+    let live_nodes_meta = live_doc.get_or_insert_map("nodes_meta");
+    let live_txn = live_doc.transact();
     let txn = probe.transact();
     let mut seen: BTreeSet<(EntityId, EffectKind, Option<String>)> = BTreeSet::new();
 
-    // 1. Exact node attribute writes (`attr:<uuid>:<key>`).
+    // 1. Exact node attribute writes (`attr:<uuid>:<key>`) checked in O(1) against live `nodes_meta`.
     for (k, v) in nodes_meta.iter(&txn) {
         let Some(rest) = k.strip_prefix("attr:") else {
             continue;
@@ -2312,11 +2731,10 @@ fn probe_yrs_shadowed_writes(
             Out::Any(Any::String(s)) => Some(s.to_string()),
             _ => None,
         };
-        let current = after_doc
-            .nodes
-            .get(&entity)
-            .and_then(|n| n.attrs.get(attr_key))
-            .cloned();
+        let current = match live_nodes_meta.get(&live_txn, k) {
+            Some(Out::Any(Any::String(s))) => Some(s.to_string()),
+            _ => None,
+        };
         if !changed.contains(&entity) || written != current {
             let field = Some(attr_key.to_string());
             if seen.insert((entity, EffectKind::AttrWrite, field.clone())) {
@@ -2369,5 +2787,145 @@ fn yrs_any_to_string(v: &Any) -> Option<String> {
         }),
         Any::Number(n) => Some(n.to_string()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yrs::block::ItemContent;
+    use yrs::branch::Branch;
+    use yrs::encoding::write::Write;
+    use yrs::types::TypeRef;
+    use yrs::updates::encoder::{Encoder, EncoderV1};
+
+    fn encode_single_item_update(content: &ItemContent) -> Vec<u8> {
+        let mut enc = EncoderV1::new();
+        enc.write_var(1u32); // 1 client
+        enc.write_var(1u32); // 1 block
+        enc.write_client(ClientID::new(10));
+        enc.write_var(0u32); // clock = 0
+        enc.write_info(content.get_ref_number());
+        enc.write_parent_info(true);
+        enc.write_string("root");
+        content.encode(&mut enc);
+        enc.write_var(0u32); // empty delete set
+        enc.to_vec()
+    }
+
+    #[test]
+    fn validate_yrs_update_v1_covers_all_content_types_type_refs_and_rejects_subdoc_blocks() {
+        // 1. Every allowed non-subdoc ItemContent variant must pass BOTH our validator and yrs.
+        let allowed_contents: Vec<(&str, ItemContent)> = vec![
+            ("Deleted", ItemContent::Deleted(3)),
+            ("Binary", ItemContent::Binary(vec![0xde, 0xad, 0xbe, 0xef])),
+            ("String", ItemContent::String("hello world".into())),
+            ("Embed", ItemContent::Embed(Any::String("img".into()))),
+            (
+                "Format",
+                ItemContent::Format(Arc::from("bold"), Box::new(Any::Bool(true))),
+            ),
+            (
+                "Any",
+                ItemContent::Any(vec![
+                    Any::Null,
+                    Any::Bool(true),
+                    Any::Number(42.0),
+                    Any::String("x".into()),
+                ]),
+            ),
+        ];
+        for (label, content) in allowed_contents {
+            let raw = encode_single_item_update(&content);
+            assert!(
+                validate_yrs_update_v1(&raw).is_ok(),
+                "validator must accept {label}"
+            );
+            assert!(
+                Update::decode_v1(&raw).is_ok(),
+                "Update::decode_v1 must accept {label}"
+            );
+        }
+
+        // 2. Every TypeRef (including XmlHook which writes NO key, XmlElement which writes a key,
+        //    and TypeRef::SubDoc = 9) must pass BOTH our validator and yrs.
+        let type_refs: Vec<(&str, TypeRef)> = vec![
+            ("Array", TypeRef::Array),
+            ("Map", TypeRef::Map),
+            ("Text", TypeRef::Text),
+            ("XmlElement", TypeRef::XmlElement(Arc::from("p"))),
+            ("XmlFragment", TypeRef::XmlFragment),
+            ("XmlHook", TypeRef::XmlHook),
+            ("XmlText", TypeRef::XmlText),
+            ("SubDoc", TypeRef::SubDoc),
+        ];
+        for (label, type_ref) in type_refs {
+            let content = ItemContent::Type(Branch::new(type_ref));
+            let raw = encode_single_item_update(&content);
+            assert!(
+                validate_yrs_update_v1(&raw).is_ok(),
+                "validator must accept TypeRef::{label}"
+            );
+            assert!(
+                Update::decode_v1(&raw).is_ok(),
+                "Update::decode_v1 must accept TypeRef::{label}"
+            );
+        }
+
+        // 3. JSON tag-2 quirk: yrs 0.28.2 reads `len + 1` strings (`while remaining >= 0`).
+        let mut json_enc = EncoderV1::new();
+        json_enc.write_var(1u32);
+        json_enc.write_var(1u32);
+        json_enc.write_client(ClientID::new(10));
+        json_enc.write_var(0u32);
+        json_enc.write_info(2); // BLOCK_ITEM_JSON_REF_NUMBER
+        json_enc.write_parent_info(true);
+        json_enc.write_string("root");
+        json_enc.write_len(1); // len = 1 -> yrs reads 1 + 1 = 2 strings
+        json_enc.write_string("{\"a\":1}");
+        json_enc.write_string("{\"b\":2}");
+        json_enc.write_var(0u32);
+        let json_raw = json_enc.to_vec();
+        assert!(validate_yrs_update_v1(&json_raw).is_ok());
+        assert!(Update::decode_v1(&json_raw).is_ok());
+
+        // 4. Content tag 9 (`ItemContent::Doc` / SubDoc) is decodable by yrs (allocating a Doc)
+        //    and MUST be rejected by `validate_yrs_update_v1` to prevent Doc-allocation bombs.
+        let subdoc_raw = encode_single_item_update(&ItemContent::Doc(None, Doc::new()));
+        assert!(Update::decode_v1(&subdoc_raw).is_ok());
+        assert_eq!(
+            validate_yrs_update_v1(&subdoc_raw),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        );
+    }
+
+    #[test]
+    fn validate_yrs_update_v1_rejects_multi_subdoc_allocation_bomb_and_fuzz_entry_is_bounded() {
+        let mut enc = EncoderV1::new();
+        let subdoc_count = 512u32;
+        enc.write_var(1u32); // 1 client
+        enc.write_var(subdoc_count);
+        enc.write_client(ClientID::new(10));
+        enc.write_var(0u32); // clock = 0
+        let sample = ItemContent::Doc(None, Doc::new());
+        for _ in 0..subdoc_count {
+            enc.write_info(sample.get_ref_number());
+            enc.write_parent_info(true);
+            enc.write_string("r");
+            sample.encode(&mut enc);
+        }
+        enc.write_var(0u32);
+        let bomb = enc.to_vec();
+
+        assert_eq!(
+            validate_yrs_update_v1(&bomb),
+            Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes
+            })
+        );
+        // Must execute cleanly through the fuzz entry point without allocating 512 Docs.
+        crate::preservation::fuzz_entry(&bomb);
     }
 }

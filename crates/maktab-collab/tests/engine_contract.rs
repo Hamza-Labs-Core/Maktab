@@ -1,5 +1,6 @@
 //! S05-01 TDD contract, property, convergence, and cross-codec tests for `CollabEngine`.
 
+use maktab_collab::engine::loro::MAX_LORO_PENDING_UPDATES;
 use maktab_collab::engine::yrs::MAX_YRS_PENDING_UPDATES;
 use maktab_collab::engine::{
     utf16_to_scalar_offset, CollabEngine, EngineCapabilities, EngineConfig, S00_03_VERDICT,
@@ -535,6 +536,87 @@ fn yrs_pending_buffer_enforces_count_cap() {
     assert_eq!(
         replica.import(&overflow.raw),
         Err(CollabError::BudgetExceeded)
+    );
+}
+
+#[test]
+fn loro_pending_buffer_enforces_count_cap_and_allows_missing_prerequisite() {
+    let doc = doc_id(32);
+    let a = actor_id(1);
+    let n1 = entity(320);
+
+    let mut writer = make_engine(Codec::LoroV1, doc, PeerId(10), 1);
+    let genesis = writer
+        .transact(
+            origin(doc, a, PeerId(10), 1),
+            Intent::CreateNode {
+                id: n1,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    // Withhold `gap` so every subsequent update from `writer` is buffered as pending on `replica`.
+    let gap = writer
+        .transact(
+            origin(doc, a, PeerId(10), 2),
+            Intent::TextInsert {
+                target: n1,
+                pos: 0,
+                text: String::from("g"),
+            },
+        )
+        .unwrap();
+
+    let mut replica = make_engine(Codec::LoroV1, doc, PeerId(20), 1);
+    replica.import(&genesis.raw).unwrap();
+
+    for i in 0..MAX_LORO_PENDING_UPDATES {
+        let b = writer
+            .transact(
+                origin(doc, a, PeerId(10), 10 + i as u128),
+                Intent::SetMetadata {
+                    key: format!("k{i}"),
+                    value: Some(String::from("v")),
+                },
+            )
+            .unwrap();
+        assert!(replica.import(&b.raw).unwrap().pending);
+    }
+    let overflow = writer
+        .transact(
+            origin(doc, a, PeerId(10), 99_999),
+            Intent::SetMetadata {
+                key: String::from("overflow"),
+                value: Some(String::from("v")),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        replica.import(&overflow.raw),
+        Err(CollabError::BudgetExceeded)
+    );
+
+    // Delivering the missing prerequisite `gap` while at cap MUST still succeed and flush all
+    // 256 buffered pending updates without deadlocking!
+    let flushed = replica
+        .import(&gap.raw)
+        .expect("gap unlocks pending buffer");
+    assert!(!flushed.pending);
+    assert_eq!(
+        replica.project().unwrap().plain_text(n1).as_deref(),
+        Some("g")
+    );
+    assert_eq!(
+        replica
+            .project()
+            .unwrap()
+            .metadata
+            .get("k0")
+            .map(String::as_str),
+        Some("v")
     );
 }
 

@@ -424,4 +424,28 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
             .is_err());
         tx.rollback().unwrap();
     }
+
+    // 8. Tampered `manifest_json` in Postgres (simulating storage corruption via superuser)
+    //    MUST fail closed on `load_genesis` with `DigestMismatch` after recomputing the digest.
+    {
+        let mut admin = Client::connect(
+            &with_db_name(&base_database_url().unwrap(), &db.db_name),
+            NoTls,
+        )
+        .expect("connect admin to test db");
+        admin
+            .execute(
+                "UPDATE collab_manifests \
+                    SET manifest_json = jsonb_set(manifest_json, '{fonts}', '\"tampered-fonts\"'::jsonb) \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+                &[&tenant_a, &ws_a, &doc_a],
+            )
+            .expect("admin tamper manifest_json");
+    }
+    assert_eq!(
+        svc.store().load_genesis(scope_a, 1),
+        Err(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
 }

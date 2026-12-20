@@ -7,8 +7,8 @@ pub mod yrs;
 
 use crate::semantic::SemanticDoc;
 use maktab_protocol::collab::{
-    Applied, Batch, Checkpoint, Codec, CollabError, Cut, Digest, Effect, EffectKind, EffectSet,
-    EntityId, Intent, IntentErrorCode, LocalOrigin, PeerId, Stamp,
+    Applied, Batch, Checkpoint, Codec, CollabError, Cut, Digest, EntityId, Intent, IntentErrorCode,
+    LocalOrigin, PeerId, Stamp,
 };
 use maktab_protocol::DocumentId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -464,65 +464,4 @@ fn validate_intent_inner(
             code: IntentErrorCode::InvalidOrigin,
         }),
     }
-}
-
-/// Normalize visible structural, attribute, text, and list differences into an `EffectSet`.
-pub(crate) fn build_visible_effects(
-    before: &SemanticDoc,
-    after: &SemanticDoc,
-    changed: &[EntityId],
-) -> EffectSet {
-    let mut set = EffectSet::default();
-    for &id in changed {
-        match (before.nodes.get(&id), after.nodes.get(&id)) {
-            (None, Some(_)) => set.push(Effect {
-                entity: id,
-                kind: EffectKind::NodeCreate,
-                field: None,
-                shadowed: false,
-            }),
-            (Some(_), None) => set.push(Effect {
-                entity: id,
-                kind: EffectKind::NodeDelete,
-                field: None,
-                shadowed: false,
-            }),
-            (Some(b), Some(a)) => {
-                if b.parent != a.parent || b.order != a.order {
-                    set.push(Effect {
-                        entity: id,
-                        kind: EffectKind::NodeMove,
-                        field: None,
-                        shadowed: false,
-                    });
-                }
-                if b.attrs != a.attrs {
-                    set.push(Effect {
-                        entity: id,
-                        kind: EffectKind::AttrWrite,
-                        field: None,
-                        shadowed: false,
-                    });
-                }
-            }
-            (None, None) => {}
-        }
-        if before.texts.get(&id) != after.texts.get(&id) {
-            set.push(Effect {
-                entity: id,
-                kind: EffectKind::TextEdit,
-                field: None,
-                shadowed: false,
-            });
-        }
-        if before.lists.get(&id) != after.lists.get(&id) {
-            set.push(Effect {
-                entity: id,
-                kind: EffectKind::ListEdit,
-                field: None,
-                shadowed: false,
-            });
-        }
-    }
-    set
 }

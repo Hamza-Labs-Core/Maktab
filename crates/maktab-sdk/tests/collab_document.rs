@@ -505,6 +505,176 @@ fn sdk_undo_and_redo_preserve_stacks_and_original_error_on_failed_journal_append
     }
 }
 
+#[test]
+fn failed_transact_write_preserves_undo_history_for_previous_edit() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc_id = DocumentId(Uuid::from_u128(0x5D00_0030 + u128::from(codec.wire_id())));
+        let actor_id = ActorId(Uuid::from_u128(0xAD00_0030));
+        let n1 = EntityId(Uuid::from_u128(0xED00_0030));
+        let caps = EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: true,
+        };
+        let mut reg = PeerRegistry::new();
+        let lease = reg.allocate_exclusive(doc_id, "abort-undo-writer").unwrap();
+        let peer = lease.peer();
+        let mut actor = DocumentActor::open(
+            EngineConfig {
+                doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer,
+                manifest: Digest([0x77; 32]),
+            },
+            caps,
+            lease,
+            InMemoryJournalStore::new(),
+        )
+        .unwrap();
+
+        let base_origin = LocalOrigin {
+            doc_id,
+            account_id: actor_id,
+            peer,
+            action_group: Uuid::from_u128(1),
+            source: ActionSource::Import,
+            role: DocumentRole::Owner,
+        };
+        actor
+            .transact(
+                base_origin,
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        actor
+            .transact(
+                LocalOrigin {
+                    source: ActionSource::UserEdit,
+                    action_group: Uuid::from_u128(10),
+                    ..base_origin
+                },
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 0,
+                    text: String::from("hello"),
+                },
+            )
+            .unwrap();
+        actor
+            .transact(
+                LocalOrigin {
+                    source: ActionSource::UserEdit,
+                    action_group: Uuid::from_u128(11),
+                    ..base_origin
+                },
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 5,
+                    text: String::from(" world"),
+                },
+            )
+            .unwrap();
+
+        // Fail journal append on the next transact write -> live doc and committed undo history
+        // MUST remain intact so undoing the previous edit succeeds immediately!
+        actor.store_mut().fail_next_append = true;
+        assert_eq!(
+            actor.transact(
+                LocalOrigin {
+                    source: ActionSource::UserEdit,
+                    action_group: Uuid::from_u128(12),
+                    ..base_origin
+                },
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 11,
+                    text: String::from(" aborted"),
+                },
+            ),
+            Err(CollabError::StorageFailed)
+        );
+        assert!(!actor.is_poisoned());
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("hello world")
+        );
+
+        let undo_origin = LocalOrigin {
+            source: ActionSource::Undo,
+            action_group: Uuid::from_u128(20),
+            ..base_origin
+        };
+        actor.undo(undo_origin).unwrap_or_else(|e| {
+            panic!("undo previous edit after failed transact on {codec:?}: {e:?}")
+        });
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("hello")
+        );
+
+        actor
+            .undo(LocalOrigin {
+                action_group: Uuid::from_u128(21),
+                ..undo_origin
+            })
+            .unwrap_or_else(|e| panic!("second undo after failed transact on {codec:?}: {e:?}"));
+        assert_eq!(actor.project().unwrap().plain_text(n1).as_deref(), Some(""));
+
+        // Redo also remains consistent across both engines.
+        actor
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(22),
+                ..base_origin
+            })
+            .expect("redo after undo");
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("hello")
+        );
+
+        // If an undo append fails and is abandoned for a new transact, live undo_mgr, shadow,
+        // and tracker reset together cleanly so the new edit can still be undone.
+        actor.store_mut().fail_next_append = true;
+        assert_eq!(actor.undo(undo_origin), Err(CollabError::StorageFailed));
+        actor
+            .transact(
+                LocalOrigin {
+                    source: ActionSource::UserEdit,
+                    action_group: Uuid::from_u128(30),
+                    ..base_origin
+                },
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 5,
+                    text: String::from("!"),
+                },
+            )
+            .expect("new transact after abandoned undo");
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("hello!")
+        );
+        actor
+            .undo(LocalOrigin {
+                action_group: Uuid::from_u128(31),
+                ..undo_origin
+            })
+            .expect("undo newly committed edit after resync");
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("hello")
+        );
+    }
+}
+
 struct FailCommitEngine {
     inner: Box<dyn CollabEngine>,
     fail_next_commit: bool,

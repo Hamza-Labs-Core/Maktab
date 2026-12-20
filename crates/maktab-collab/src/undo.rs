@@ -14,6 +14,9 @@ use maktab_protocol::collab::{CollabError, EntityId, Intent, LocalOrigin, UndoBl
 use maktab_protocol::ActorId;
 use uuid::Uuid;
 
+/// Maximum undo/redo steps retained per peer session (matches Loro `UndoManager` default).
+pub const MAX_UNDO_STEPS: usize = 100;
+
 /// Metadata tracked per local undoable group.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UndoStepMeta {
@@ -94,6 +97,9 @@ impl ScopedUndoTracker {
             group: origin.action_group,
             created_nodes: created,
         });
+        while self.undo_stack.len() > MAX_UNDO_STEPS {
+            self.undo_stack.remove(0);
+        }
         self.last_group = Some(origin.action_group);
         (account_reset, true)
     }
@@ -188,6 +194,9 @@ impl ScopedUndoTracker {
         if let Some(step) = self.undo_stack.pop() {
             let group = step.group;
             self.redo_stack.push(step);
+            while self.redo_stack.len() > MAX_UNDO_STEPS {
+                self.redo_stack.remove(0);
+            }
             group
         } else {
             Uuid::nil()
@@ -200,10 +209,18 @@ impl ScopedUndoTracker {
         if let Some(step) = self.redo_stack.pop() {
             let group = step.group;
             self.undo_stack.push(step);
+            while self.undo_stack.len() > MAX_UNDO_STEPS {
+                self.undo_stack.remove(0);
+            }
             group
         } else {
             Uuid::nil()
         }
+    }
+
+    /// Number of undo steps currently tracked.
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
     }
 }
 
@@ -226,5 +243,58 @@ fn collect_created_nodes_inner(intent: &Intent, out: &mut Vec<EntityId>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maktab_protocol::collab::{ActionSource, PeerId};
+    use maktab_protocol::{DocumentId, DocumentRole};
+
+    #[test]
+    fn undo_tracker_caps_stack_at_max_undo_steps() {
+        let mut tracker = ScopedUndoTracker::new(1);
+        let doc_id = DocumentId(Uuid::from_u128(1));
+        let account_id = ActorId(Uuid::from_u128(2));
+        let intent = Intent::SetMetadata {
+            key: String::from("k"),
+            value: Some(String::from("v")),
+        };
+        for step in 1..=(MAX_UNDO_STEPS as u128 + 15) {
+            let origin = LocalOrigin {
+                doc_id,
+                account_id,
+                peer: PeerId(10),
+                action_group: Uuid::from_u128(step),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Owner,
+            };
+            tracker.record_local_edit(origin, &intent);
+        }
+        assert_eq!(tracker.undo_len(), MAX_UNDO_STEPS);
+        assert_eq!(
+            tracker.peek_undo_group(),
+            Some(Uuid::from_u128(MAX_UNDO_STEPS as u128 + 15))
+        );
+        let doc = SemanticDoc::default();
+        let undo_origin = LocalOrigin {
+            doc_id,
+            account_id,
+            peer: PeerId(10),
+            action_group: Uuid::from_u128(999),
+            source: ActionSource::Undo,
+            role: DocumentRole::Owner,
+        };
+        for _ in 0..MAX_UNDO_STEPS {
+            tracker.validate_undo(undo_origin, 1, &doc).unwrap();
+            tracker.on_undo_committed();
+        }
+        assert_eq!(
+            tracker.validate_undo(undo_origin, 1, &doc),
+            Err(CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack
+            })
+        );
     }
 }
