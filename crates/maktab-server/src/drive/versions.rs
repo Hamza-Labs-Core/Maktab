@@ -18,14 +18,14 @@
 //! Standard content reach it only through quarantine (S04-05).
 
 use crate::authz::policy::{
-    Authorizer, AuthzError, JobAuthorization, KeyAdmin, LinkToken, QuarantineTicket,
-    QuarantineWrite, RequestScope, StandardPublish, StandardRead, VaultPublish, VaultRead,
-    WriteGrant,
+    Authorizer, AuthzError, JobAuthorization, KeyAdmin, QuarantineTicket, QuarantineWrite,
+    RequestScope, StandardPublish, StandardRead, VaultPublish, VaultRead, WriteGrant,
 };
+use crate::drive::acl::{AclEntryRow, AclSubject};
 use crate::storage::blobs::{BlobError, BlobNamespace, VaultCiphertext};
 use crate::storage::kms::{KeyBroker, KeyError, StandardKeyBroker};
 use crate::storage::store::{
-    BlobName, EnvelopePointer, Inserted, ObjectRow, StoreError, TxScope, VersionRow,
+    BlobName, EnvelopePointer, Inserted, ObjectRow, StoreError, StoreKeys, TxScope, VersionRow,
     WriteReservation,
 };
 use crate::storage::telemetry::{self, Trace};
@@ -33,12 +33,13 @@ use crate::storage::{StorageConfigError, StorageRuntime};
 use maktab_crypto::envelope::{self, StandardContext};
 use maktab_crypto::kdf::{blob_name, workspace_address_key, DataKey};
 use maktab_crypto::{constant_time_eq, random_array, sha256};
-use maktab_protocol::acl::AclEntry;
+use maktab_protocol::drive::{AccessBoundary, ItemId};
 use maktab_protocol::objects::{
     CreateObjectRequest, ObjectHead, ObjectScope, Purpose, StorageErrorCode, StorageOutcome,
     StorageReason, MAX_CHUNKS, MAX_CHUNK_BYTES, STANDARD_SCHEMA_VER,
 };
-use maktab_protocol::{DocumentRole, EncryptionMode, ObjectId, TenantId, WorkspaceId};
+use maktab_protocol::sharing::ShareRole;
+use maktab_protocol::{EncryptionMode, ObjectId, TenantId, WorkspaceId};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -98,7 +99,7 @@ impl DriveService {
         let authz = Authorizer::new(rt.region, rt.store.clone(), rt.clock.clone());
         let broker = Arc::new(StandardKeyBroker::new(
             rt.region,
-            rt.store.clone(),
+            Arc::new(StoreKeys(rt.store.clone())),
             rt.kms.clone(),
             rt.clock.clone(),
         ));
@@ -182,14 +183,14 @@ impl DriveService {
             mode: request.mode,
             head_version: 0,
             parent_id: request.parent_id,
-            restricted: false,
-            link_generation: 1,
+            // The creator grant: ownership, as in `drive_items.owner_id`.
+            owner_id: grant.actor(),
+            boundary: AccessBoundary::Inherit,
         };
-        let creator = AclEntry::actor(grant.actor().0, DocumentRole::Owner.permissions());
         match self
             .rt
             .store
-            .insert_object(&grant.tx(), row, creator, idempotency_key, sha256(&body))
+            .insert_object(&grant.tx(), row, idempotency_key, sha256(&body))
         {
             Ok(Inserted::Created(head) | Inserted::Replayed(head)) => Ok(head),
             Err(StoreError::IdempotencyMismatch | StoreError::Conflict) => {
@@ -203,20 +204,46 @@ impl DriveService {
         }
     }
 
-    /// Replace one ACL row. Requires the manage-ACL right and bumps the ACL generation,
-    /// which invalidates every outstanding grant and job of the workspace.
+    /// Replace the grant of one subject. Only the owner may, and the change bumps the ACL
+    /// generation, which invalidates every outstanding grant and job of the workspace.
     pub fn share(
         &self,
         scope: &RequestScope,
         workspace: WorkspaceId,
         object: ObjectId,
-        entry: AclEntry,
+        subject: AclSubject,
+        role: ShareRole,
+        signer: bool,
+    ) -> Result<u64, DriveError> {
+        let grant = self.authz.authorize_acl_change(scope, workspace, object)?;
+        let entry = AclEntryRow {
+            item_id: ItemId(grant.object().0),
+            subject,
+            role,
+            signer,
+        };
+        let generation = self
+            .rt
+            .store
+            .put_acl(&grant.tx(), grant.workspace(), grant.object(), entry)
+            .map_err(store_failure)?;
+        self.broker.evict_workspace(scope.tenant, workspace);
+        Ok(generation)
+    }
+
+    /// Remove the grant of one subject. Same authority and the same generation bump.
+    pub fn unshare(
+        &self,
+        scope: &RequestScope,
+        workspace: WorkspaceId,
+        object: ObjectId,
+        subject: AclSubject,
     ) -> Result<u64, DriveError> {
         let grant = self.authz.authorize_acl_change(scope, workspace, object)?;
         let generation = self
             .rt
             .store
-            .put_acl(&grant.tx(), grant.workspace(), grant.object(), entry)
+            .delete_acl(&grant.tx(), grant.workspace(), grant.object(), subject)
             .map_err(store_failure)?;
         self.broker.evict_workspace(scope.tenant, workspace);
         Ok(generation)
@@ -669,11 +696,10 @@ impl DriveService {
         object: ObjectId,
         version: u64,
         purpose: Purpose,
-        link: Option<&LinkToken>,
     ) -> Result<Zeroizing<Vec<u8>>, DriveError> {
         let grant = self
             .authz
-            .authorize_read(scope, workspace, object, version, purpose, link)?;
+            .authorize_read(scope, workspace, object, version, purpose)?;
         self.open(&grant)
     }
 

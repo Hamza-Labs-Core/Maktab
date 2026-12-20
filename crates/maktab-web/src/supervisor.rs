@@ -222,11 +222,26 @@ pub fn diff_text_edit(old: &str, new: &str, block: u32) -> Option<TextEdit> {
 /// applied to `base`, which is what the worker holds. `None` if an edit does not fit
 /// the text it is applied to.
 pub fn replay_text(base: &str, journal: &Journal) -> Option<String> {
-    let mut text = base.to_owned();
-    for entry in journal.entries() {
-        if let Command::Text(edit) = &entry.op.command {
+    apply_text_ops(
+        base.to_owned(),
+        journal.entries().iter().map(|entry| &entry.op),
+    )
+}
+
+/// Apply the text edits of `ops` to `text`, in order. `None` if an edit does not fit
+/// the text it is applied to.
+pub fn apply_text_ops<'a>(
+    mut text: String,
+    ops: impl IntoIterator<Item = &'a Op>,
+) -> Option<String> {
+    for op in ops {
+        if let Command::Text(edit) = &op.command {
             let (start, end) = (edit.start as usize, edit.end as usize);
-            if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            if start > end
+                || end > text.len()
+                || !text.is_char_boundary(start)
+                || !text.is_char_boundary(end)
+            {
                 return None;
             }
             text.replace_range(start..end, &edit.text);
@@ -828,20 +843,39 @@ impl WorkerSupervisor {
     /// Local recovery copy: the original plus acknowledged and pending operations.
     /// It contains document content and is only ever offered as a local download.
     pub fn recovery_copy(&self) -> Option<Vec<u8>> {
-        self.source
-            .as_ref()
-            .map(|source| recovery_bundle(source, &self.journal, &self.drafts))
+        self.recovery_copy_with(None)
     }
 
-    fn next_op_id(&mut self) -> [u8; 16] {
-        self.next_op += 1;
+    /// Recovery copy that also holds `unsent`: text the shell has but could not hand
+    /// to the worker, as one last pending operation after the drafts. Without it a
+    /// copy taken while edits are not syncing would silently miss what the user sees.
+    pub fn recovery_copy_with(&self, unsent: Option<TextEdit>) -> Option<Vec<u8>> {
+        let source = self.source.as_ref()?;
+        let Some(edit) = unsent else {
+            return Some(recovery_bundle(source, &self.journal, &self.drafts));
+        };
+        let mut pending = self.drafts.clone();
+        pending.push(Op {
+            // The identifier the edit would get if it were sent next.
+            id: self.op_id(self.next_op + 1),
+            command: Command::Text(edit),
+        });
+        Some(recovery_bundle(source, &self.journal, &pending))
+    }
+
+    fn op_id(&self, sequence: u64) -> [u8; 16] {
         let mut id = self.session;
-        for (slot, byte) in id[..8].iter_mut().zip(self.next_op.to_be_bytes()) {
+        for (slot, byte) in id[..8].iter_mut().zip(sequence.to_be_bytes()) {
             *slot ^= byte;
         }
         // Keep generated identifiers apart from the session nonce itself.
         id[15] ^= 0xA5;
         id
+    }
+
+    fn next_op_id(&mut self) -> [u8; 16] {
+        self.next_op += 1;
+        self.op_id(self.next_op)
     }
 
     /// Queue one edit. Only one edit is outstanding at a time, and room in the journal
@@ -948,18 +982,6 @@ impl WorkerSupervisor {
     /// No edit is in flight, queued or waiting as a draft.
     pub fn is_settled(&self) -> bool {
         self.is_idle() && self.drafts.is_empty()
-    }
-
-    /// A verified lossless checkpoint made the journal redundant: `source` opens to
-    /// exactly the acknowledged state. Returns false, and changes nothing, while an
-    /// edit is outstanding. A save and reopen goes through [`Self::start`] instead.
-    pub fn checkpoint(&mut self, source: DocSource) -> bool {
-        let settled = self.is_settled() && self.stage == Stage::Ready;
-        if settled {
-            self.source = Some(source);
-            self.journal.clear();
-        }
-        settled
     }
 
     /// The visible viewport changed. Requests for older views are collapsed.

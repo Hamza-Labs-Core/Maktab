@@ -7,9 +7,9 @@ mod storage_support;
 mod upload_support;
 
 use maktab_crypto::sha256;
-use maktab_protocol::acl::Permissions;
 use maktab_protocol::audit::{AuditEventCode, AuditOutcome};
 use maktab_protocol::auth::UnixTime;
+use maktab_protocol::sharing::ShareRole;
 use maktab_protocol::upload::{
     CreateUploadRequest, Engine, Intake, UploadErrorCode, UploadId, UploadPublicStatus,
     UploadReason, Usage, Verdict, JOB_LEASE_SECS, MAX_QUEUED_JOBS_PER_TENANT, STAGING_TTL_SECS,
@@ -530,8 +530,8 @@ fn rights_mode_and_head_are_rechecked_before_scan_and_before_publication() {
     let object = p.new_object(&owner, ws);
     let content = body(Engine::Nosos, 700);
     let editor = p.world.member(owner.tenant, WorkspaceRole::Member);
-    let rights = Permissions::READ.union(Permissions::EDIT);
-    p.world.grant(&owner, ws, object, editor.actor, rights);
+    p.world
+        .grant(&owner, ws, object, editor.actor, ShareRole::Editor);
     let remove = |world: &World| {
         world.set_member(
             owner.tenant,
@@ -587,7 +587,7 @@ fn rights_mode_and_head_are_rechecked_before_scan_and_before_publication() {
     // A revoked grant alone is enough: the member stays, the edit right goes.
     let upload = p.upload(&editor, ws, object, Engine::Nosos, &content, 1);
     p.world
-        .grant(&owner, ws, object, editor.actor, Permissions::READ);
+        .grant(&owner, ws, object, editor.actor, ShareRole::Viewer);
     assert_eq!(
         p.supervisor.run_one(&World::tx(&editor), upload),
         Ok(Intake::Rejected)
@@ -907,8 +907,8 @@ fn reservations_are_idempotent_and_bounded_per_tenant() {
     assert_eq!(conflict.code, UploadErrorCode::Conflict);
     // Keys are scoped to the actor.
     let editor = p.world.member(owner.tenant, WorkspaceRole::Member);
-    let rights = Permissions::READ.union(Permissions::EDIT);
-    p.world.grant(&owner, ws, object, editor.actor, rights);
+    p.world
+        .grant(&owner, ws, object, editor.actor, ShareRole::Editor);
     let other = p.service.reserve(&editor, ws, "key-1", &request).unwrap();
     assert_ne!(other.upload_id, first.upload_id);
     let long = "k".repeat(129);

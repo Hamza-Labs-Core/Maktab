@@ -10,8 +10,9 @@
 //! aad(index)   = CBOR([H, index])
 //! ```
 //!
-//! `A` is carried as a byte string, IDs are 16-byte strings and every integer uses the
-//! shortest head. A write has between one chunk (empty data) and 16,384 chunks of at most
+//! `A` is carried inline as the nested array, IDs are 16-byte strings and every integer
+//! uses the shortest head. This module is the only `MKS1` codec: the Drive blob API in
+//! [`crate::blob`] converts its context and calls it, so both produce the same bytes. A write has between one chunk (empty data) and 16,384 chunks of at most
 //! 4 MiB. Each write must use a fresh salt reserved as unique per `(dek_id, salt)` before
 //! encryption, so a key and nonce pair is never reused for different plaintext.
 //!
@@ -34,7 +35,6 @@ use zeroize::Zeroizing;
 const KEY_LABEL: &str = "maktab.standard.key.v1";
 const WRAP_LABEL: &str = "standard";
 const NONCE_BYTES: usize = 12;
-const MAX_SCOPE_BYTES: usize = 96;
 /// `nonce(12) || wrapped key(32) || tag(16)`.
 pub const LOCAL_WRAPPED_KEY_BYTES: usize = NONCE_BYTES + 32 + TAG_BYTES;
 
@@ -154,7 +154,7 @@ fn key_info(context: &StandardContext, scope: &[u8]) -> Vec<u8> {
         .text(KEY_LABEL)
         .text(context.region.as_str())
         .bytes(context.dek_id.0.as_bytes())
-        .bytes(scope);
+        .raw(scope);
     encoder.finish()
 }
 
@@ -172,7 +172,7 @@ fn header(
         .text(context.region.as_str())
         .bytes(context.dek_id.0.as_bytes())
         .bytes(salt)
-        .bytes(scope)
+        .raw(scope)
         .uint(count)
         .uint(total_len);
     encoder.finish()
@@ -280,12 +280,16 @@ fn parse<'a>(context: &StandardContext, sealed: &'a [u8]) -> Result<Parsed<'a>, 
         .bytes(SALT_BYTES)?
         .try_into()
         .map_err(|_| EnvelopeError::Header)?;
-    if decoder.bytes(MAX_SCOPE_BYTES)? != expected_scope.as_slice() {
+    if !decoder.expect_raw(&expected_scope)? {
         return Err(EnvelopeError::Context);
     }
     let chunks = decoder.uint()?;
     let total_len = decoder.uint()?;
     if chunks == 0 || chunks > MAX_CHUNKS || total_len > chunks * MAX_CHUNK_BYTES as u64 {
+        return Err(EnvelopeError::Bounds);
+    }
+    // Empty data is exactly one chunk.
+    if total_len == 0 && chunks != 1 {
         return Err(EnvelopeError::Bounds);
     }
     let mut records = Vec::new();
@@ -429,8 +433,8 @@ mod tests {
     // Golden values below were produced by an independent implementation (Python
     // `cryptography` AES-GCM and HKDF plus a separate CBOR encoder), not by this crate.
     const GOLDEN_SCOPE: &str = "8650101112131415161718191a1b1c1d1e1f50202122232425262728292a2b2c2d2e2f50303132333435363738393a3b3c3d3e3f030101";
-    const GOLDEN_TWO_CHUNKS: &str = "87644d4b5331666d652d6b736150404142434445464748494a4b4c4d4e4f5820a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf58378650101112131415161718191a1b1c1d1e1f50202122232425262728292a2b2c2d2e2f50303132333435363738393a3b3c3d3e3f03010102181883005046cccfe0bbd78b617a2174a130240d7d5078662d9260492ca472eef31e7484ff31830148b7ac65bd07a5c97d508503b1a2074b5cf92744900e43c5b67a";
-    const GOLDEN_EMPTY: &str = "87644d4b5331666d652d6b736150404142434445464748494a4b4c4d4e4f5820a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf58378650101112131415161718191a1b1c1d1e1f50202122232425262728292a2b2c2d2e2f50303132333435363738393a3b3c3d3e3f030101010083004050d05788a21d188f2c7e71e21cfec868b1";
+    const GOLDEN_TWO_CHUNKS: &str = "87644d4b5331666d652d6b736150404142434445464748494a4b4c4d4e4f5820a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf8650101112131415161718191a1b1c1d1e1f50202122232425262728292a2b2c2d2e2f50303132333435363738393a3b3c3d3e3f03010102181883005025be4cf7e4a07b53e745d8f669c1a77950ea11f87a695678a17c6a9a301e78be5f83014815fed11c836a5f71507e4d58a8e848c39d800fe9c461635231";
+    const GOLDEN_EMPTY: &str = "87644d4b5331666d652d6b736150404142434445464748494a4b4c4d4e4f5820a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf8650101112131415161718191a1b1c1d1e1f50202122232425262728292a2b2c2d2e2f50303132333435363738393a3b3c3d3e3f03010101008300405007ee774e06d8cdb7745d93f0551859f0";
     const GOLDEN_WRAP_CONTEXT: &str = "86666d652d6b736150101112131415161718191a1b1c1d1e1f50202122232425262728292a2b2c2d2e2f50404142434445464748494a4b4c4d4e4f07687374616e64617264";
     const GOLDEN_PLAINTEXT: &[u8] = b"maktab standard envelope";
 
@@ -489,7 +493,9 @@ mod tests {
         decoder.text(16).unwrap();
         decoder.bytes(16).unwrap();
         decoder.bytes(32).unwrap();
-        decoder.bytes(MAX_SCOPE_BYTES).unwrap();
+        assert!(decoder
+            .expect_raw(&scope_context(&context().scope))
+            .unwrap());
         let count = decoder.uint().unwrap();
         decoder.uint().unwrap();
         let header_end = decoder.position();
@@ -894,5 +900,69 @@ mod tests {
         let mut tampered = wrapped.clone();
         tampered[20] ^= 1;
         assert!(unwrap_key_local(&kek, &aad, &tampered).is_err());
+    }
+
+    /// The Drive blob API and this module are one codec: the same context, key and salt
+    /// give the same bytes as the independent vectors, and each opens what the other seals.
+    #[test]
+    fn the_drive_blob_api_produces_and_opens_the_same_envelopes() {
+        use crate::blob::{
+            inspect_standard_envelope_header, open_standard_envelope, seal_standard_envelope,
+            BlobEnvelopeContext,
+        };
+        use crate::SecretBytes;
+        use maktab_protocol::drive::{BlobPurpose, DekId, ObjectId as DriveObjectId};
+
+        let blob_context = BlobEnvelopeContext {
+            region: HomeRegion::MeKsa,
+            tenant_id: TenantId(id(0x10)),
+            workspace_id: WorkspaceId(id(0x20)),
+            object_id: DriveObjectId(id(0x30)),
+            object_version: 3,
+            purpose: BlobPurpose::Original,
+            schema_ver: u64::from(STANDARD_SCHEMA_VER),
+            dek_id: DekId(id(0x40)),
+        };
+        let key = SecretBytes::from_slice(&dek());
+        let two =
+            seal_standard_envelope(&key, salt(), &blob_context, GOLDEN_PLAINTEXT, 16).unwrap();
+        assert_eq!(two, unhex(GOLDEN_TWO_CHUNKS));
+        let empty = seal_standard_envelope(&key, salt(), &blob_context, b"", 16).unwrap();
+        assert_eq!(empty, unhex(GOLDEN_EMPTY));
+        // Sealed by the blob API, opened here.
+        assert_eq!(
+            open(&context(), &dek(), &two).unwrap().as_slice(),
+            GOLDEN_PLAINTEXT
+        );
+        // Sealed here, opened by the blob API.
+        let sealed = seal_chunked(&context(), &dek(), &salt(), GOLDEN_PLAINTEXT, 7).unwrap();
+        assert_eq!(
+            open_standard_envelope(&key, &blob_context, Some(salt()), &sealed)
+                .unwrap()
+                .expose(),
+            GOLDEN_PLAINTEXT
+        );
+        let summary =
+            inspect_standard_envelope_header(&blob_context, Some(salt()), &sealed).unwrap();
+        assert_eq!((summary.chunk_count, summary.total_len), (4, 24));
+        // Every purpose code means the same in both APIs.
+        for purpose in Purpose::ALL {
+            let blob_purpose = BlobPurpose::from_u16(u16::from(purpose.code())).unwrap();
+            let mut ours = context();
+            ours.scope.purpose = purpose;
+            let theirs = BlobEnvelopeContext {
+                purpose: blob_purpose,
+                ..blob_context
+            };
+            let sealed = seal(&ours, &dek(), &salt(), b"x").unwrap();
+            assert_eq!(
+                seal_standard_envelope(&key, salt(), &theirs, b"x", MAX_CHUNK_BYTES).unwrap(),
+                sealed
+            );
+        }
+        // The blob API also pins the reserved salt.
+        let mut wrong_salt = salt();
+        wrong_salt[0] ^= 1;
+        assert!(open_standard_envelope(&key, &blob_context, Some(wrong_salt), &sealed).is_err());
     }
 }

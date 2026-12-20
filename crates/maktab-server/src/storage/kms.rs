@@ -13,9 +13,9 @@
 //!   disabled key stops working immediately. A KMS failure is a retryable `503`; there is
 //!   no plaintext or remote fallback.
 
-use super::store::{StorageStore, StoreError, TxScope, WorkspaceKeyRow};
+use super::store::{KeyDirectory, StoreError, TxScope, WorkspaceKeyRow};
 use super::telemetry::{self, Trace};
-use crate::authz::policy::{KeyAdmin, QuarantineWrite, StandardPublish, StandardRead};
+use crate::authz::policy::{BlobKeyUse, KeyAdmin, QuarantineWrite, StandardPublish, StandardRead};
 use crate::clock::Clock;
 use maktab_crypto::envelope::{unwrap_key_local, wrap_context, wrap_key_local};
 use maktab_crypto::kdf::DataKey;
@@ -333,7 +333,7 @@ type CacheKey = (TenantId, WorkspaceId, KeyId);
 /// The Standard key broker. See the module documentation for its guarantees.
 pub struct StandardKeyBroker {
     region: HomeRegion,
-    store: Arc<dyn StorageStore>,
+    store: Arc<dyn KeyDirectory>,
     kms: Arc<dyn Kms>,
     clock: Arc<dyn Clock>,
     cache: Mutex<HashMap<CacheKey, Cached>>,
@@ -342,7 +342,7 @@ pub struct StandardKeyBroker {
 impl StandardKeyBroker {
     pub fn new(
         region: HomeRegion,
-        store: Arc<dyn StorageStore>,
+        store: Arc<dyn KeyDirectory>,
         kms: Arc<dyn Kms>,
         clock: Arc<dyn Clock>,
     ) -> Self {
@@ -406,6 +406,19 @@ impl StandardKeyBroker {
             grant.scope().workspace_id,
             grant.dek_id(),
             false,
+        )
+    }
+
+    /// Key of the generation one Drive blob names, for the Drive blob path. A write needs
+    /// the active generation; a read accepts a retiring one, so blobs sealed before a
+    /// rotation stay readable. The key row is rechecked on every call.
+    pub fn unwrap_for_blob(&self, access: &BlobKeyUse) -> Result<DataKey, KeyError> {
+        self.scoped(
+            &access.tx(),
+            &access.trace(),
+            access.workspace(),
+            access.dek_id(),
+            access.encrypts(),
         )
     }
 

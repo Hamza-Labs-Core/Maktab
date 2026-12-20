@@ -1,20 +1,23 @@
 //! Tenant isolation and authorization suite: transaction-local scope, ACL evaluation,
-//! restricted folders, share links, signing, worker jobs, key administration, the
+//! restricted folders, signing, worker jobs, key administration, the
 //! immutable protection mode and the storage API contract.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 mod storage_support;
 
-use maktab_protocol::acl::{AclEntry, Permissions};
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::{Assurance, STEP_UP_MAX_AGE_SECS};
+use maktab_protocol::drive::ItemId;
 use maktab_protocol::objects::{CreateObjectRequest, Purpose, StorageErrorCode};
+use maktab_protocol::sharing::{GroupId, ShareRole};
 use maktab_protocol::{
     DocumentRole, EncryptionMode, HomeRegion, ObjectId, TenantId, WorkspaceId, WorkspaceRole,
 };
 use maktab_server::auth::MemberStatus;
 use maktab_server::authz::policy::{KEY_ADMIN_TTL_SECS, MAX_JOB_TTL_SECS};
-use maktab_server::authz::{AuthzError, LinkToken, RequestScope, WriteGrant};
+use maktab_server::authz::{AuthzError, RequestScope, WriteGrant};
+use maktab_server::drive::acl::{AclEntryRow, AclSubject};
 use maktab_server::drive::version_api::{self as drive, ApiResponse};
 use maktab_server::http::{Method, RequestHead};
 use maktab_server::storage::rotation::RotationError;
@@ -23,7 +26,7 @@ use maktab_server::storage::store::{
     WriteReservation,
 };
 use serde_json::{json, Value};
-use storage_support::{code, contains, id, link_entry, World};
+use storage_support::{code, contains, id, World};
 
 const KSA: HomeRegion = HomeRegion::MeKsa;
 const CONTENT: &[u8] = b"CANARY contract text";
@@ -77,9 +80,17 @@ fn two_tenants_reuse_local_ids_without_sharing_anything() {
         code(world.write(&a, workspace, private, 1, b"x")),
         NOT_FOUND
     );
-    let entry = AclEntry::actor(a.actor.0, Permissions::ALL);
+    let himself = AclSubject::User(a.actor);
     assert_eq!(
-        code(world.drive.share(&a, workspace, private, entry)),
+        code(
+            world
+                .drive
+                .share(&a, workspace, private, himself, ShareRole::Editor, false)
+        ),
+        NOT_FOUND
+    );
+    assert_eq!(
+        code(world.drive.unshare(&a, workspace, private, himself)),
         NOT_FOUND
     );
     // An actor of tenant A claiming tenant B has no membership there.
@@ -120,7 +131,12 @@ fn a_missing_transaction_scope_matches_no_rows_and_rejects_writes() {
         chunks: 1,
         total_len: 0,
     };
-    let entry = AclEntry::actor(owner.actor.0, Permissions::ALL);
+    let entry = AclEntryRow {
+        item_id: ItemId(object.0),
+        subject: AclSubject::User(owner.actor),
+        role: ShareRole::Editor,
+        signer: false,
+    };
 
     // A pooled connection with no bound scope sees nothing.
     let unbound = TxScope::unbound();
@@ -152,10 +168,14 @@ fn a_missing_transaction_scope_matches_no_rows_and_rejects_writes() {
     );
     assert_eq!(store.bump_acl_generation(&unbound, ws), Err(no_scope));
     assert_eq!(
-        store.insert_object(&unbound, object_row, entry, "key", [0; 32]),
+        store.insert_object(&unbound, object_row, "key", [0; 32]),
         Err(no_scope)
     );
     assert_eq!(store.put_acl(&unbound, ws, object, entry), Err(no_scope));
+    assert_eq!(
+        store.delete_acl(&unbound, ws, object, entry.subject),
+        Err(no_scope)
+    );
     assert_eq!(store.move_object(&unbound, ws, object, None), Err(no_scope));
     assert_eq!(
         store.rotate_active_key(&unbound, key_row.clone(), world.now()),
@@ -181,7 +201,7 @@ fn a_missing_transaction_scope_matches_no_rows_and_rejects_writes() {
         Err(constraint)
     );
     assert_eq!(
-        store.insert_object(&foreign, object_row, entry, "key", [0; 32]),
+        store.insert_object(&foreign, object_row, "key", [0; 32]),
         Err(constraint)
     );
     assert_eq!(
@@ -195,6 +215,10 @@ fn a_missing_transaction_scope_matches_no_rows_and_rejects_writes() {
         Err(constraint)
     );
     assert_eq!(store.put_acl(&foreign, ws, object, entry), Err(constraint));
+    assert_eq!(
+        store.delete_acl(&foreign, ws, object, entry.subject),
+        Err(constraint)
+    );
     // Nothing changed.
     assert_eq!(world.read(&owner, ws, object, 1).unwrap(), CONTENT);
     assert_eq!(store.version_count(), 1);
@@ -202,40 +226,62 @@ fn a_missing_transaction_scope_matches_no_rows_and_rejects_writes() {
 }
 
 #[test]
-fn rights_are_the_union_of_allows_minus_denies_within_the_ceiling() {
+fn rights_are_the_highest_matching_grant_within_the_ceiling() {
     let world = World::new(KSA);
     let (owner, ws, _) = world.provision();
     let tenant = owner.tenant;
     let object = world.create(&owner, ws, EncryptionMode::Standard, None);
     world.write(&owner, ws, object, 0, CONTENT).unwrap();
-    let share = |entry: AclEntry| world.drive.share(&owner, ws, object, entry).unwrap();
+    let share = |subject: AclSubject, role: ShareRole| {
+        world
+            .drive
+            .share(&owner, ws, object, subject, role, false)
+            .unwrap()
+    };
 
-    // Nothing is granted by default: the object is hidden, not forbidden.
+    // Nothing is granted by default: the object is hidden, not forbidden. The creator
+    // grant is ownership, not an ACL row.
     let member = world.member(tenant, WorkspaceRole::Member);
     assert_eq!(code(world.read(&member, ws, object, 1)), NOT_FOUND);
     assert_eq!(code(world.write(&member, ws, object, 1, b"x")), NOT_FOUND);
+    let tx = World::tx(&owner);
+    assert_eq!(world.store.acl(&tx, ws, object), Ok(Vec::new()));
+    let row = world.store.object(&tx, ws, object).unwrap().unwrap();
+    assert_eq!(row.owner_id, owner.actor);
 
     // A group grant makes it visible.
-    let group = id();
+    let group = GroupId(id());
     world.store.put_group_member(tenant, group, member.actor);
-    let viewer = DocumentRole::Viewer.permissions();
-    let generation = share(AclEntry::group(group, viewer));
+    let generation = share(AclSubject::Group(group), ShareRole::Viewer);
     assert_eq!(world.read(&member, ws, object, 1).unwrap(), CONTENT);
     assert_eq!(code(world.write(&member, ws, object, 1, b"x")), FORBIDDEN);
-    let entry = AclEntry::actor(member.actor.0, Permissions::ALL);
+    // Only the owner changes sharing, and Owner is never a grant.
+    let himself = AclSubject::User(member.actor);
     assert_eq!(
-        code(world.drive.share(&member, ws, object, entry)),
+        code(
+            world
+                .drive
+                .share(&member, ws, object, himself, ShareRole::Editor, false)
+        ),
         FORBIDDEN
     );
-
-    // Direct and group allows are a union.
-    world.grant(
-        &owner,
-        ws,
-        object,
-        member.actor,
-        DocumentRole::Editor.permissions(),
+    assert_eq!(
+        code(world.drive.unshare(&member, ws, object, himself)),
+        FORBIDDEN
     );
+    for refused in [ShareRole::Owner, ShareRole::None] {
+        assert_eq!(
+            code(
+                world
+                    .drive
+                    .share(&owner, ws, object, himself, refused, false)
+            ),
+            Some(StorageErrorCode::InvalidRequest)
+        );
+    }
+
+    // The role is the highest matching grant.
+    world.grant(&owner, ws, object, member.actor, ShareRole::Editor);
     assert_eq!(
         world
             .write(&member, ws, object, 1, b"edit")
@@ -243,16 +289,15 @@ fn rights_are_the_union_of_allows_minus_denies_within_the_ceiling() {
             .head_version,
         2
     );
-    // An explicit group denial beats the direct allow.
-    share(AclEntry::group(group, viewer).denying(Permissions::EDIT));
+    // Removing the direct grant leaves the group grant.
+    let generation_after = world.drive.unshare(&owner, ws, object, himself).unwrap();
     assert_eq!(code(world.write(&member, ws, object, 2, b"x")), FORBIDDEN);
     assert_eq!(world.read(&member, ws, object, 2).unwrap(), b"edit");
-    let generation_after = share(AclEntry::group(group, viewer).denying(Permissions::READ));
-    assert_eq!(code(world.read(&member, ws, object, 2)), NOT_FOUND);
     // Every ACL change moved the generation.
     assert!(generation_after > generation);
     world.store.remove_group_member(tenant, group, member.actor);
-    assert_eq!(world.read(&member, ws, object, 2).unwrap(), b"edit");
+    assert_eq!(code(world.read(&member, ws, object, 2)), NOT_FOUND);
+    world.grant(&owner, ws, object, member.actor, ShareRole::Editor);
 
     // The organization ceiling caps every grant, including the owner's.
     world.store.set_ceiling(tenant, ws, Permissions::READ);
@@ -261,19 +306,14 @@ fn rights_are_the_union_of_allows_minus_denies_within_the_ceiling() {
     assert_eq!(world.read(&owner, ws, object, 2).unwrap(), b"edit");
     world.store.set_ceiling(tenant, ws, Permissions::ALL);
 
-    // Grants expire.
-    let temporary = world.member(tenant, WorkspaceRole::Member);
-    share(AclEntry::actor(temporary.actor.0, viewer).expiring(world.now().plus(100)));
-    assert_eq!(world.read(&temporary, ws, object, 1).unwrap(), CONTENT);
-    world.clock.advance(100);
-    assert_eq!(code(world.read(&temporary, ws, object, 1)), NOT_FOUND);
-
-    // Guests hold only grants that name them directly, and cannot create at the root.
+    // A grant to the whole workspace reaches members and never guests. A guest holds
+    // only grants that name them or one of their groups, and cannot create at the root.
+    let colleague = world.member(tenant, WorkspaceRole::Member);
     let guest = world.member(tenant, WorkspaceRole::Guest);
-    world.store.put_group_member(tenant, group, guest.actor);
-    share(AclEntry::group(group, viewer));
+    share(AclSubject::Workspace, ShareRole::Viewer);
+    assert_eq!(world.read(&colleague, ws, object, 1).unwrap(), CONTENT);
     assert_eq!(code(world.read(&guest, ws, object, 1)), NOT_FOUND);
-    world.grant(&owner, ws, object, guest.actor, viewer);
+    world.grant(&owner, ws, object, guest.actor, ShareRole::Viewer);
     assert_eq!(world.read(&guest, ws, object, 1).unwrap(), CONTENT);
     assert_eq!(
         code(world.create_with_id(&guest, ws, ObjectId(id()), EncryptionMode::Standard, None)),
@@ -305,7 +345,7 @@ fn restricted_folders_stop_inherited_grants_and_moves_invalidate_grants() {
     let folder = world.create(&owner, ws, EncryptionMode::Standard, None);
     let child = world.create(&owner, ws, EncryptionMode::Standard, Some(folder));
     world.write(&owner, ws, child, 0, CONTENT).unwrap();
-    let editor = DocumentRole::Editor.permissions();
+    let editor = ShareRole::Editor;
 
     // A folder grant flows down, and lets the member create inside the folder.
     let member = world.member(tenant, WorkspaceRole::Member);
@@ -330,19 +370,23 @@ fn restricted_folders_stop_inherited_grants_and_moves_invalidate_grants() {
     assert_eq!(code(world.write(&member, ws, child, 1, b"x")), NOT_FOUND);
     assert_eq!(world.read(&owner, ws, child, 1).unwrap(), CONTENT);
 
-    // A denial above a restricted boundary still applies below it.
-    let blocked = world.member(tenant, WorkspaceRole::Member);
-    world.grant(&owner, ws, child, blocked.actor, editor);
-    assert_eq!(world.read(&blocked, ws, child, 1).unwrap(), CONTENT);
-    let denial = AclEntry::actor(blocked.actor.0, Permissions::NONE).denying(Permissions::READ);
-    world.drive.share(&owner, ws, folder, denial).unwrap();
-    assert_eq!(code(world.read(&blocked, ws, child, 1)), NOT_FOUND);
+    let direct = world.member(tenant, WorkspaceRole::Member);
+    world.grant(&owner, ws, child, direct.actor, editor);
+    assert_eq!(world.read(&direct, ws, child, 1).unwrap(), CONTENT);
+    // Ownership above the boundary does not flow through it either: the member owns
+    // what they made in the folder, and only that.
+    world.write(&member, ws, made, 0, b"mine").unwrap();
+    assert_eq!(world.read(&member, ws, made, 1).unwrap(), b"mine");
+    assert_eq!(world.read(&owner, ws, made, 1).unwrap(), b"mine");
+    world.store.set_restricted(tenant, ws, made);
+    assert_eq!(code(world.read(&owner, ws, made, 1)), NOT_FOUND);
+    assert_eq!(world.read(&member, ws, made, 1).unwrap(), b"mine");
 
     // A move invalidates grants issued before it and never creates a cycle.
     let grant = world
         .drive
         .authorizer()
-        .authorize_read(&owner, ws, child, 1, Purpose::Original, None)
+        .authorize_read(&owner, ws, child, 1, Purpose::Original)
         .unwrap();
     assert_eq!(world.drive.open(&grant).unwrap().to_vec(), CONTENT);
     let tx = World::tx(&owner);
@@ -360,82 +404,6 @@ fn restricted_folders_stop_inherited_grants_and_moves_invalidate_grants() {
 }
 
 #[test]
-fn share_links_are_generation_bound_and_watermarked_views_stay_previews() {
-    let world = World::new(KSA);
-    let (owner, ws, _) = world.provision();
-    let authz = world.drive.authorizer();
-    let object = world.create(&owner, ws, EncryptionMode::Standard, None);
-    let other = world.create(&owner, ws, EncryptionMode::Standard, None);
-    world.write(&owner, ws, object, 0, CONTENT).unwrap();
-    world.write(&owner, ws, other, 0, CONTENT).unwrap();
-    let read = authz
-        .authorize_read(&owner, ws, object, 1, Purpose::Original, None)
-        .unwrap();
-    let job = authz.issue_job(&read, id(), 60);
-    let head = world
-        .drive
-        .write_derivative(&job, Purpose::Preview, b"preview")
-        .unwrap();
-    assert_eq!(head.head_version, 1);
-
-    let link = id();
-    let entry = link_entry(link, 1, Permissions::READ, true);
-    world.drive.share(&owner, ws, object, entry).unwrap();
-    let visitor = world.member(owner.tenant, WorkspaceRole::Member);
-    let token = LinkToken {
-        link_id: link,
-        generation: 1,
-    };
-    let open = |object: ObjectId, purpose: Purpose, token: Option<&LinkToken>| {
-        world
-            .drive
-            .read_version(&visitor, ws, object, 1, purpose, token)
-            .map(|plaintext| plaintext.to_vec())
-    };
-    assert_eq!(code(open(object, Purpose::Preview, None)), NOT_FOUND);
-    assert_eq!(
-        open(object, Purpose::Preview, Some(&token)).unwrap(),
-        b"preview"
-    );
-    // A watermarked view never fetches the original or an export.
-    assert_eq!(
-        code(open(object, Purpose::Original, Some(&token))),
-        FORBIDDEN
-    );
-    assert_eq!(code(open(object, Purpose::Export, Some(&token))), FORBIDDEN);
-    // The link applies to its own object only, and grants no write.
-    assert_eq!(
-        code(open(other, Purpose::Original, Some(&token))),
-        NOT_FOUND
-    );
-    assert_eq!(code(world.write(&visitor, ws, object, 1, b"x")), NOT_FOUND);
-    let wrong = LinkToken {
-        link_id: id(),
-        generation: 1,
-    };
-    assert_eq!(
-        code(open(object, Purpose::Preview, Some(&wrong))),
-        NOT_FOUND
-    );
-
-    // Rotating the link generation revokes every outstanding link.
-    world.store.bump_link_generation(owner.tenant, ws, object);
-    assert_eq!(
-        code(open(object, Purpose::Preview, Some(&token))),
-        NOT_FOUND
-    );
-    let guessed = LinkToken {
-        link_id: link,
-        generation: 2,
-    };
-    assert_eq!(
-        code(open(object, Purpose::Preview, Some(&guessed))),
-        NOT_FOUND
-    );
-    assert_eq!(world.read(&owner, ws, object, 1).unwrap(), CONTENT);
-}
-
-#[test]
 fn signing_and_editing_are_independent_and_viewers_do_not_export() {
     let world = World::new(KSA);
     let (owner, ws, _) = world.provision();
@@ -444,7 +412,7 @@ fn signing_and_editing_are_independent_and_viewers_do_not_export() {
     let object = world.create(&owner, ws, EncryptionMode::Standard, None);
     world.write(&owner, ws, object, 0, CONTENT).unwrap();
     let read = authz
-        .authorize_read(&owner, ws, object, 1, Purpose::Original, None)
+        .authorize_read(&owner, ws, object, 1, Purpose::Original)
         .unwrap();
     let job = authz.issue_job(&read, id(), 60);
     world
@@ -461,27 +429,24 @@ fn signing_and_editing_are_independent_and_viewers_do_not_export() {
         assert!(!role.permissions().contains(Permissions::SIGN));
     }
     let signer = world.member(tenant, WorkspaceRole::Member);
-    let signer_rights = Permissions::READ.union(Permissions::SIGN);
-    world.grant(&owner, ws, object, signer.actor, signer_rights);
+    world
+        .drive
+        .share(
+            &owner,
+            ws,
+            object,
+            AclSubject::User(signer.actor),
+            ShareRole::Viewer,
+            true,
+        )
+        .unwrap();
     let editor = world.member(tenant, WorkspaceRole::Member);
-    world.grant(
-        &owner,
-        ws,
-        object,
-        editor.actor,
-        DocumentRole::Editor.permissions(),
-    );
+    world.grant(&owner, ws, object, editor.actor, ShareRole::Editor);
     let viewer = world.member(tenant, WorkspaceRole::Member);
-    world.grant(
-        &owner,
-        ws,
-        object,
-        viewer.actor,
-        DocumentRole::Viewer.permissions(),
-    );
+    world.grant(&owner, ws, object, viewer.actor, ShareRole::Viewer);
 
     // A signer may sign but not edit; an editor or owner may edit but not sign.
-    let held = |scope: &RequestScope| authz.evaluate(scope, ws, object, None).unwrap().permissions;
+    let held = |scope: &RequestScope| authz.evaluate(scope, ws, object).unwrap().permissions;
     assert!(held(&signer).contains(Permissions::SIGN));
     assert!(!held(&signer).contains(Permissions::EDIT));
     assert_eq!(code(world.write(&signer, ws, object, 1, b"x")), FORBIDDEN);
@@ -506,7 +471,7 @@ fn worker_jobs_are_scoped_short_lived_and_revocable() {
     world.write(&owner, ws, object, 0, CONTENT).unwrap();
     let issue = |ttl: u64| {
         let read = authz
-            .authorize_read(&owner, ws, object, 1, Purpose::Original, None)
+            .authorize_read(&owner, ws, object, 1, Purpose::Original)
             .unwrap();
         authz.issue_job(&read, id(), ttl)
     };
@@ -554,7 +519,7 @@ fn worker_jobs_are_scoped_short_lived_and_revocable() {
     // An ACL change revokes outstanding jobs.
     let job = issue(60);
     let other = world.member(owner.tenant, WorkspaceRole::Member);
-    world.grant(&owner, ws, object, other.actor, Permissions::READ);
+    world.grant(&owner, ws, object, other.actor, ShareRole::Viewer);
     assert_eq!(code(world.drive.open_for_job(&job)), NOT_FOUND);
 
     // So does suspending the member the job acts for.
@@ -654,7 +619,7 @@ fn the_protection_mode_never_changes_on_any_path() {
     assert_eq!(code(world.read(&owner, ws, vault, 1)), MODE_MISMATCH);
     assert_eq!(
         authz
-            .authorize_read(&owner, ws, vault, 1, Purpose::Preview, None)
+            .authorize_read(&owner, ws, vault, 1, Purpose::Preview)
             .err(),
         Some(AuthzError::ModeMismatch)
     );
@@ -873,7 +838,7 @@ fn key_administration_needs_an_admin_role_and_recent_strong_authentication() {
     assert_eq!(admin.expires_at(), world.now().plus(KEY_ADMIN_TTL_SECS));
     assert_eq!(code(world.read(&operator, ws, object, 1)), NOT_FOUND);
     assert_eq!(
-        authz.evaluate(&operator, ws, object, None).err(),
+        authz.evaluate(&operator, ws, object).err(),
         Some(AuthzError::NotFound)
     );
     assert_eq!(

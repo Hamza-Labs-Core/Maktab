@@ -18,12 +18,26 @@ As a workspace owner, I want every Standard version and derivative encrypted wit
 - `crates/maktab-server/src/{authz/policy,storage/kms,storage/blobs,storage/rotation,drive/versions}.rs`, `migrations/0404_storage.sql` and `tests/{rls_isolation,envelope}.rs` under the server crate.
 - `crates/maktab-sdk/src/drive/mode.rs`, `workers/edge-gateway/src/blobs.rs` for EU/US only and domestic KMS/S3 deployment configuration.
 
-> Implementation note (PR #14). The storage schema is `migrations/0603_storage.sql`, applied
-> after `0601_drive.sql`. It adds no second workspace, item, closure or version table: the
+> Implementation note (PR #14). The storage schema is `migrations/0604_storage.sql`, applied
+> after `0603_share_hardening.sql`. It adds no second workspace, item, closure or version table: the
 > mode lives in `drive_items.encryption_mode`, envelope pointers in `blobs`, the single
 > grant generation in `workspaces.acl_epoch`. Its SQL assertions are
-> `tests/sql/0603_storage_test.sql` and the PostgreSQL path is
+> `tests/sql/0604_storage_test.sql` and the PostgreSQL path is
 > `crates/maktab-server/src/storage/pg.rs` (`tests/storage_pg.rs`).
+>
+> Sharing is the one model of S06-02 (PR #22): `acl_entries`, `workspace_members`,
+> `group_members`, share links and `drive::acl::resolve_path`. This story adds no `doc_acl`
+> and no second resolver. `authz/policy.rs` maps the role that resolver returns to rights
+> and intersects it with the organization ceiling. The creator grant is ownership
+> (`drive_items.owner_id`); Owner is never an `acl_entries` row. That model has no explicit
+> deny rows and no per-grant expiry, so task 3 below is met by removing or lowering a
+> grant, by a restricted boundary and by invite and membership expiry. Link visitors are
+> served by the S06-02 share gateway under a link session, not by this policy.
+>
+> The Drive blob path holds no key. `drive::blobs` asks the key broker
+> (`storage::pg::PgWorkspaceKeys`) for the generation each `blobs.dek_id` names, so blobs
+> sealed before a rotation stay readable, and it reserves `(dek_id, salt)` in
+> `write_reservations` before sealing (`tests/storage_drive_pg.rs`).
 >
 > The EU/US ciphertext-only edge gateway of this list is not built here. It is the gateway
 > of S03-01 (PR #12): `workers/edge-gateway/src/blob.ts` with its regional `wrangler.eu.toml`

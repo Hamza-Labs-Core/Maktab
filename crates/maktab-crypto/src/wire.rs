@@ -199,6 +199,12 @@ impl<'a> Decoder<'a> {
     pub fn text(&mut self, max: usize) -> Result<&'a str, WireError> {
         core::str::from_utf8(self.string(MAJOR_TEXT, max)?).map_err(|_| WireError::Utf8)
     }
+
+    /// Consume `item.len()` bytes and report whether they are exactly the already encoded
+    /// `item`. The caller supplies the expected encoding, so nothing untrusted is parsed.
+    pub fn expect_raw(&mut self, item: &[u8]) -> Result<bool, WireError> {
+        Ok(self.take(item.len())? == item)
+    }
 }
 
 #[cfg(test)]

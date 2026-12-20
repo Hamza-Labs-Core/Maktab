@@ -14,6 +14,7 @@ pub mod drive;
 pub mod native;
 pub mod objects;
 mod region;
+pub mod sharing;
 pub mod sign;
 pub mod upload;
 pub mod web;

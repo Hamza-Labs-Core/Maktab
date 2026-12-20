@@ -1,10 +1,10 @@
 //! Regional storage contract and an atomic in-memory implementation.
 //!
 //! This is the unit-test model of the storage rules. The PostgreSQL path is
-//! [`crate::storage::pg::PgStorageTx`] on `migrations/0603_storage.sql`, which keeps
+//! [`crate::storage::pg::PgStorageTx`] on `migrations/0604_storage.sql`, which keeps
 //! those rules in the Drive tables: `workspaces` (policy and `acl_epoch`), `drive_items`
 //! (the mode), `item_ancestors`, `blobs` and `versions` (envelope pointers), plus
-//! `workspace_keys`, `write_reservations` and `doc_acl`. There the scope is bound with
+//! `workspace_keys` and `write_reservations`, with sharing in `acl_entries` (S06-02). There the scope is bound with
 //! parameterized `pg_catalog.set_config('maktab.tenant_id' | 'maktab.workspace_id' |
 //! 'maktab.region' | 'maktab.actor_id', $n, true)` after `SET LOCAL ROLE`; here
 //! [`TxScope`] stands for that binding. Rows of another tenant are never
@@ -14,15 +14,17 @@
 //! atomic statements so racing writers succeed at most once.
 
 use crate::auth::Membership;
-use maktab_protocol::acl::{AclEntry, Permissions};
+use crate::drive::acl::{AclEntryRow, AclSubject};
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::UnixTime;
+use maktab_protocol::drive::{AccessBoundary, ItemId};
 use maktab_protocol::objects::{KeyStatus, ObjectHead, ObjectScope, Purpose};
+use maktab_protocol::sharing::{GroupId, ShareRole};
 use maktab_protocol::{
     ActorId, EncryptionMode, HomeRegion, KeyId, ObjectId, TenantId, WorkspaceId,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
-use uuid::Uuid;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Folder inheritance never walks further than this many ancestors.
 pub const MAX_ANCESTOR_DEPTH: usize = 64;
@@ -124,9 +126,11 @@ pub struct ObjectRow {
     pub mode: EncryptionMode,
     pub head_version: u64,
     pub parent_id: Option<ObjectId>,
-    /// Restricted inheritance boundary: grants above this item do not flow below it.
-    pub restricted: bool,
-    pub link_generation: u64,
+    /// The owner (`drive_items.owner_id`). Ownership is the creator grant; it is never an
+    /// `acl_entries` row.
+    pub owner_id: ActorId,
+    /// A restricted item stops grants and ownership above it from flowing below it.
+    pub boundary: AccessBoundary,
 }
 
 /// Physical envelope pointer of one logical version.
@@ -176,7 +180,7 @@ pub trait StorageStore: Send + Sync {
     fn bump_acl_generation(&self, tx: &TxScope, workspace: WorkspaceId) -> Result<u64, StoreError>;
 
     fn membership(&self, tx: &TxScope, actor: ActorId) -> Result<Option<Membership>, StoreError>;
-    fn groups_of(&self, tx: &TxScope, actor: ActorId) -> Result<Vec<Uuid>, StoreError>;
+    fn groups_of(&self, tx: &TxScope, actor: ActorId) -> Result<Vec<GroupId>, StoreError>;
 
     fn object(
         &self,
@@ -196,23 +200,32 @@ pub trait StorageStore: Send + Sync {
         tx: &TxScope,
         workspace: WorkspaceId,
         object: ObjectId,
-    ) -> Result<Vec<AclEntry>, StoreError>;
-    /// Insert the object, its creator grant and the idempotency record in one statement.
+    ) -> Result<Vec<AclEntryRow>, StoreError>;
+    /// Insert the object and the idempotency record in one statement. The bound actor
+    /// becomes the owner.
     fn insert_object(
         &self,
         tx: &TxScope,
         row: ObjectRow,
-        creator: AclEntry,
         idempotency_key: &str,
         body_digest: [u8; 32],
     ) -> Result<Inserted, StoreError>;
-    /// Replace an ACL row and bump the workspace generation atomically.
+    /// Replace the `acl_entries` row of one subject and bump the workspace generation
+    /// atomically. Owner is never a stored role, and a row grants a role or signing.
     fn put_acl(
         &self,
         tx: &TxScope,
         workspace: WorkspaceId,
         object: ObjectId,
-        entry: AclEntry,
+        entry: AclEntryRow,
+    ) -> Result<u64, StoreError>;
+    /// Delete the `acl_entries` row of one subject and bump the workspace generation.
+    fn delete_acl(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+        object: ObjectId,
+        subject: AclSubject,
     ) -> Result<u64, StoreError>;
     /// Re-parent within the same workspace. Bumps the generation; never touches the mode.
     fn move_object(
@@ -298,6 +311,45 @@ pub trait StorageStore: Send + Sync {
     ) -> Result<HashSet<BlobName>, StoreError>;
 }
 
+/// Read access to workspace key generations: everything the key broker needs from the
+/// regional database. [`StoreKeys`] adapts any [`StorageStore`]; on PostgreSQL it is
+/// `storage::pg::PgKeyDirectory`.
+pub trait KeyDirectory: Send + Sync {
+    fn key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+        dek_id: KeyId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError>;
+    fn active_key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError>;
+}
+
+/// The key rows of a [`StorageStore`].
+pub struct StoreKeys(pub Arc<dyn StorageStore>);
+
+impl KeyDirectory for StoreKeys {
+    fn key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+        dek_id: KeyId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError> {
+        self.0.key(tx, workspace, dek_id)
+    }
+
+    fn active_key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError> {
+        self.0.active_key(tx, workspace)
+    }
+}
+
 type ObjectKey = (TenantId, WorkspaceId, ObjectId);
 type VersionKey = (TenantId, WorkspaceId, ObjectId, u64, Purpose);
 type IdempotencyKey = (TenantId, ActorId, String);
@@ -316,13 +368,13 @@ fn version_key(scope: &ObjectScope) -> VersionKey {
 struct State {
     workspaces: HashMap<(TenantId, WorkspaceId), WorkspaceRow>,
     members: HashMap<(TenantId, ActorId), Membership>,
-    groups: HashMap<(TenantId, Uuid), HashSet<ActorId>>,
+    groups: HashMap<(TenantId, GroupId), HashSet<ActorId>>,
     keys: HashMap<(TenantId, WorkspaceId, KeyId), WorkspaceKeyRow>,
     key_ids: HashSet<KeyId>,
     objects: HashMap<ObjectKey, ObjectRow>,
     /// Permanent identity registry: an object ID is bound to one mode forever.
     identities: HashMap<ObjectKey, EncryptionMode>,
-    acl: HashMap<ObjectKey, Vec<AclEntry>>,
+    acl: HashMap<ObjectKey, Vec<AclEntryRow>>,
     versions: HashMap<VersionKey, VersionRow>,
     reservations: HashMap<(KeyId, [u8; 32]), WriteReservation>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], ObjectHead)>,
@@ -388,7 +440,7 @@ impl InMemoryStorageStore {
             .insert((membership.tenant, membership.actor), membership);
     }
 
-    pub fn put_group_member(&self, tenant: TenantId, group: Uuid, actor: ActorId) {
+    pub fn put_group_member(&self, tenant: TenantId, group: GroupId, actor: ActorId) {
         self.admin()
             .groups
             .entry((tenant, group))
@@ -396,7 +448,7 @@ impl InMemoryStorageStore {
             .insert(actor);
     }
 
-    pub fn remove_group_member(&self, tenant: TenantId, group: Uuid, actor: ActorId) {
+    pub fn remove_group_member(&self, tenant: TenantId, group: GroupId, actor: ActorId) {
         if let Some(members) = self.admin().groups.get_mut(&(tenant, group)) {
             members.remove(&actor);
         }
@@ -404,7 +456,7 @@ impl InMemoryStorageStore {
 
     pub fn set_restricted(&self, tenant: TenantId, workspace: WorkspaceId, object: ObjectId) {
         if let Some(row) = self.admin().objects.get_mut(&(tenant, workspace, object)) {
-            row.restricted = true;
+            row.boundary = AccessBoundary::Restricted;
         }
     }
 
@@ -417,13 +469,6 @@ impl InMemoryStorageStore {
     pub fn set_legal_hold(&self, tenant: TenantId, workspace: WorkspaceId, hold: bool) {
         if let Some(row) = self.admin().workspaces.get_mut(&(tenant, workspace)) {
             row.legal_hold = hold;
-        }
-    }
-
-    /// Rotate the object link generation, as revoking every outstanding link does.
-    pub fn bump_link_generation(&self, tenant: TenantId, workspace: WorkspaceId, object: ObjectId) {
-        if let Some(row) = self.admin().objects.get_mut(&(tenant, workspace, object)) {
-            row.link_generation += 1;
         }
     }
 
@@ -568,7 +613,7 @@ impl StorageStore for InMemoryStorageStore {
             .and_then(|tenant| state.members.get(&(tenant, actor)).copied()))
     }
 
-    fn groups_of(&self, tx: &TxScope, actor: ActorId) -> Result<Vec<Uuid>, StoreError> {
+    fn groups_of(&self, tx: &TxScope, actor: ActorId) -> Result<Vec<GroupId>, StoreError> {
         let state = self.lock()?;
         let Some(tenant) = tx.tenant else {
             return Ok(Vec::new());
@@ -615,7 +660,7 @@ impl StorageStore for InMemoryStorageStore {
         tx: &TxScope,
         workspace: WorkspaceId,
         object: ObjectId,
-    ) -> Result<Vec<AclEntry>, StoreError> {
+    ) -> Result<Vec<AclEntryRow>, StoreError> {
         let state = self.lock()?;
         let Some(tenant) = tx.tenant else {
             return Ok(Vec::new());
@@ -631,7 +676,6 @@ impl StorageStore for InMemoryStorageStore {
         &self,
         tx: &TxScope,
         row: ObjectRow,
-        creator: AclEntry,
         idempotency_key: &str,
         body_digest: [u8; 32],
     ) -> Result<Inserted, StoreError> {
@@ -683,10 +727,11 @@ impl StorageStore for InMemoryStorageStore {
             key,
             ObjectRow {
                 head_version: 0,
+                // The creator grant is ownership.
+                owner_id: actor,
                 ..row
             },
         );
-        state.acl.insert(key, vec![creator]);
         state.idempotency.insert(idempotency, (body_digest, head));
         Ok(Inserted::Created(head))
     }
@@ -696,7 +741,7 @@ impl StorageStore for InMemoryStorageStore {
         tx: &TxScope,
         workspace: WorkspaceId,
         object: ObjectId,
-        entry: AclEntry,
+        entry: AclEntryRow,
     ) -> Result<u64, StoreError> {
         let mut state = self.lock()?;
         let tenant = tx.tenant.ok_or(StoreError::NoScope)?;
@@ -704,12 +749,34 @@ impl StorageStore for InMemoryStorageStore {
         if !state.objects.contains_key(&key) {
             return Err(StoreError::Constraint);
         }
+        // Mirror of the `acl_entries` checks: Owner is ownership, never a row, and a row
+        // that grants neither a role nor signing does not exist.
+        let empty = entry.role == ShareRole::None && !entry.signer;
+        if entry.role == ShareRole::Owner || empty || entry.item_id != ItemId(object.0) {
+            return Err(StoreError::Constraint);
+        }
         let entries = state.acl.entry(key).or_default();
-        entries.retain(|existing| {
-            (existing.principal_type, existing.principal_id)
-                != (entry.principal_type, entry.principal_id)
-        });
+        entries.retain(|existing| existing.subject != entry.subject);
         entries.push(entry);
+        bump_generation(&mut state, tenant, workspace)
+    }
+
+    fn delete_acl(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+        object: ObjectId,
+        subject: AclSubject,
+    ) -> Result<u64, StoreError> {
+        let mut state = self.lock()?;
+        let tenant = tx.tenant.ok_or(StoreError::NoScope)?;
+        let key = (tenant, workspace, object);
+        if !state.objects.contains_key(&key) {
+            return Err(StoreError::Constraint);
+        }
+        if let Some(entries) = state.acl.get_mut(&key) {
+            entries.retain(|existing| existing.subject != subject);
+        }
         bump_generation(&mut state, tenant, workspace)
     }
 

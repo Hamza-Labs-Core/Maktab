@@ -95,28 +95,27 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       # Every migration, in the order of `MIGRATIONS` in crates/maktab-server/src/lib.rs
-      # (never by file name), and then the SQL assertions.
-      - name: Apply every migration in order and run storage, quarantine and audit assertions
+      # (never by file name). The list is read from that constant, so a migration added
+      # there is applied here, and a file that is not listed fails the job.
+      - name: Apply every migration in MIGRATIONS order
         working-directory: crates/maktab-server
         run: |
           set -euo pipefail
-          for file in \
-            migrations/0401_identity.sql \
-            migrations/0402_devices.sql \
-            migrations/0601_drive.sql \
-            migrations/0603_storage.sql \
-            migrations/0604_quarantine_audit.sql \
-            migrations/0802_sign_report.sql \
-            tests/sql/0603_storage_test.sql \
-            tests/sql/0604_quarantine_audit_test.sql; do
+          ids="$(sed -n '/^pub const MIGRATIONS/,/^];/s/.*id: "\([^"]*\)".*/\1/p' src/lib.rs)"
+          test -n "$ids"
+          for id in $ids; do
+            echo "applying migrations/$id.sql"
+            psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -q -f "migrations/$id.sql"
+          done
+          test "$(ls migrations/*.sql | wc -l)" -eq "$(echo "$ids" | wc -l)"
+      - name: Run the SQL assertions
+        working-directory: crates/maktab-server
+        run: |
+          set -euo pipefail
+          for file in tests/sql/*_test.sql; do
+            echo "running $file"
             psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -q -f "$file"
           done
-      # The list above must name every migration file.
-      - name: Every migration file is applied
-        working-directory: crates/maktab-server
-        run: |
-          set -euo pipefail
-          test "$(ls migrations/*.sql | wc -l)" -eq 6
 
   # A short libFuzzer pass over the parsers that read untrusted bytes in the web
   # workers. It is a smoke run: it proves the targets build and survive a first sweep.
@@ -131,8 +130,17 @@ jobs:
       - run: cargo install cargo-fuzz --version 0.13.1 --locked
       # A dated nightly, so a new compiler cannot break the job on its own.
       - run: rustup toolchain install nightly-2026-12-01 --profile minimal
+      # The fuzz crate is outside the workspace, so the workspace licence check does
+      # not see its dependencies. Its lockfile is committed and checked here.
+      - name: Check the licences of the fuzz crate's dependencies
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: fuzz/Cargo.toml
+          command: check licenses
       - name: Fuzz each target for 20 seconds
         run: |
           for target in request_envelope reply_envelope pack_container sfnt; do
             cargo +nightly-2026-12-01 fuzz run "$target" -- -max_total_time=20 -max_len=65536
           done
+      - name: The committed fuzz lockfile is complete
+        run: git diff --exit-code -- fuzz/Cargo.lock

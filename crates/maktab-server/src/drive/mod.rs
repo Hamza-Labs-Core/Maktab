@@ -1,16 +1,27 @@
 //! Regional Maktab Drive services (S06-01): PostgreSQL schema, forced RLS, closure table,
 //! 30-day Trash with retention holds, workspace quota reservations and workspace-HMAC MKS1 blobs.
 //!
+//! S06-02 adds the single authority for effective permissions ([`acl`]), direct invitations
+//! ([`invites`]), share links ([`links`]), the regional `/s/:token` gateway
+//! ([`share_gateway`])
+//! and watermarked tiles for tiles-only sessions ([`tiles`]).
+//!
 //! All mutating operations serialize under a short regional transaction locked workspace-first,
 //! then affected items in sorted UUID order, and re-check authorization under lock.
 //! Diagnostics emit structured `tracing` events (`tree.move`, `quota.reserve`, `blob.finalize`,
-//! `trash.purge`) carrying only opaque IDs and allowlisted scalar/code fields.
+//! `trash.purge`, `acl.resolve`, `invite.accept`, `link.redeem`, `gateway.check`) carrying
+//! only opaque IDs and allowlisted scalar/code fields.
 
+pub mod acl;
 pub mod blobs;
 pub mod http;
+pub mod invites;
+pub mod links;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg;
 pub mod quota;
+pub mod share_gateway;
+pub mod tiles;
 pub mod trash;
 pub mod tree;
 /// HTTP adapter of the S04-04 object and version storage API.
@@ -19,7 +30,7 @@ pub mod version_api;
 pub mod versions;
 
 use core::fmt;
-use maktab_crypto::Mac32;
+use maktab_crypto::{Mac32, SecretBytes};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     AccessBoundary, AclEpoch, BlobId, BlobPurpose, BlobState, Deadline, DekId, DocEpoch,
@@ -199,11 +210,55 @@ pub struct BlobRow {
     pub sealed_digest: [u8; 32],
 }
 
-/// Write dimensions recorded in `write_reservations` with a new Standard envelope.
+/// Salt and complete write dimensions of one Standard envelope, recorded in
+/// `write_reservations` before any byte is encrypted. `(dek_id, salt)` is unique for
+/// ever, so a key and nonce pair is never used for two different plaintexts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BlobReservation {
+pub struct NewReservation {
+    pub item_id: ItemId,
+    pub object_id: ObjectId,
+    pub object_version: i64,
+    pub purpose: BlobPurpose,
+    pub dek_id: DekId,
+    pub salt: [u8; 32],
     pub chunk_count: i32,
     pub total_len: i64,
+}
+
+/// The active key generation of a workspace, unwrapped for one write.
+pub struct ActiveWorkspaceKey {
+    pub dek_id: DekId,
+    /// Generation number, stored as `blobs.key_version`.
+    pub key_version: i32,
+    pub key: SecretBytes,
+}
+
+/// Workspace keys of the Standard blob path.
+///
+/// The blob service holds no key of its own. It asks for the active generation when it
+/// seals and for the generation a stored blob names (`blobs.dek_id`) when it opens, so a
+/// blob sealed before a key rotation stays readable while its generation is retiring.
+/// On PostgreSQL this is `storage::pg::PgWorkspaceKeys`: key rows come from
+/// `workspace_keys`, and plaintext keys come from the S04-04 key broker, which rechecks
+/// the row on every call and keeps a key in zeroizing memory for at most 60 seconds.
+pub trait WorkspaceKeys: Send + Sync {
+    /// The single generation new envelopes are sealed under.
+    fn active(&self, scope: DriveScope, actor: ActorId) -> Result<ActiveWorkspaceKey, DriveError>;
+    /// The generation `dek_id` of this workspace, while it may still decrypt.
+    fn for_blob(
+        &self,
+        scope: DriveScope,
+        actor: ActorId,
+        dek_id: DekId,
+    ) -> Result<SecretBytes, DriveError>;
+    /// Durably reserve `(dek_id, salt)` and the write dimensions. Called before the
+    /// envelope is sealed; reuse of a pair is a conflict.
+    fn reserve(
+        &self,
+        scope: DriveScope,
+        actor: ActorId,
+        reservation: &NewReservation,
+    ) -> Result<(), DriveError>;
 }
 
 /// Row representation of `uploads`.
@@ -300,7 +355,7 @@ impl CounterReconciliation {
 }
 
 /// Low-level transactional database operations executed inside a scoped PostgreSQL transaction.
-pub trait DriveTxBackend {
+pub trait DriveTxBackend: acl::AclTxBackend {
     fn ensure_organization(&mut self, tenant_id: TenantId) -> Result<(), DriveError>;
     fn insert_workspace(&mut self, scope: DriveScope, quota_bytes: i64) -> Result<(), DriveError>;
     fn lock_workspace(&mut self, scope: DriveScope) -> Result<WorkspaceRow, DriveError>;
@@ -455,14 +510,10 @@ pub trait DriveTxBackend {
         scope: DriveScope,
         blob_id: BlobId,
     ) -> Result<Option<BlobRow>, DriveError>;
-    /// Insert a ready blob. A Standard blob first reserves its `(dek_id, salt)` and write
-    /// dimensions; a Vault blob has no reservation.
-    fn insert_blob_ready(
-        &mut self,
-        scope: DriveScope,
-        blob: &BlobRow,
-        reservation: &BlobReservation,
-    ) -> Result<bool, DriveError>;
+    /// Insert a ready blob. A Standard blob must name a `(dek_id, salt)` that was
+    /// reserved for exactly this envelope before it was sealed
+    /// ([`WorkspaceKeys::reserve`]); a Vault blob has no reservation.
+    fn insert_blob_ready(&mut self, scope: DriveScope, blob: &BlobRow) -> Result<bool, DriveError>;
     fn insert_version_and_advance_head(
         &mut self,
         scope: DriveScope,
@@ -532,15 +583,51 @@ impl<'a> ScopedTx<'a> {
     }
 }
 
-/// Effective item authorization hook. S06-02 wires the full closure-based ACL resolver;
-/// S06-01 enforces every check through this trait after acquiring row locks.
+/// Effective item authorization hook. Every Drive service enforces its checks through the
+/// transaction-aware `*_in` methods after acquiring row locks.
+///
+/// [`acl::AclAuthority`] implements them with the closure-based ACL resolver, reading
+/// grants, membership and the workspace epoch from the same primary transaction. Its
+/// transaction-less methods always deny, because rights cannot be resolved without the
+/// primary. Test doubles implement only the transaction-less methods and inherit the
+/// defaults.
 pub trait DriveAuthorizer: Send + Sync {
     fn can_read(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool;
     fn can_edit(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool;
     fn is_owner(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool;
+
+    fn can_read_in(
+        &self,
+        _tx: &mut dyn DriveTxBackend,
+        scope: DriveScope,
+        actor: ActorId,
+        item: &DriveItemRow,
+    ) -> bool {
+        self.can_read(scope, actor, item)
+    }
+
+    fn can_edit_in(
+        &self,
+        _tx: &mut dyn DriveTxBackend,
+        scope: DriveScope,
+        actor: ActorId,
+        item: &DriveItemRow,
+    ) -> bool {
+        self.can_edit(scope, actor, item)
+    }
+
+    fn is_owner_in(
+        &self,
+        _tx: &mut dyn DriveTxBackend,
+        scope: DriveScope,
+        actor: ActorId,
+        item: &DriveItemRow,
+    ) -> bool {
+        self.is_owner(scope, actor, item)
+    }
 }
 
-/// Simple grant level for test doubles until S06-02 wires the ACL table.
+/// Simple grant level for test doubles that do not exercise the ACL tables.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum GrantLevel {
     None = 0,

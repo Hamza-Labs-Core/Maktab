@@ -3,19 +3,19 @@
 
 use crate::clock::Clock;
 use crate::drive::{
-    BlobReservation, BlobRow, DriveAuthorizer, DriveDbRole, DriveError, NewVersionRow,
-    ObjectStorage, OutboxInsert, RetentionHoldChecker, ScopedTx,
+    BlobRow, DriveAuthorizer, DriveDbRole, DriveError, NewReservation, NewVersionRow,
+    ObjectStorage, OutboxInsert, RetentionHoldChecker, ScopedTx, WorkspaceKeys,
 };
 use maktab_crypto::blob::{
-    open_standard_envelope, seal_standard_envelope, BlobEnvelopeContext, DekContext, KmsKeyBroker,
-    WorkspaceBlobKeys, WrappedDek, MKS1_MAX_CHUNK_BYTES, MKS1_SALT_LEN, MKS1_SCHEMA_VER,
+    open_standard_envelope, seal_standard_envelope, BlobEnvelopeContext, WorkspaceBlobKeys,
+    MKS1_MAX_CHUNK_BYTES, MKS1_SALT_LEN, MKS1_SCHEMA_VER,
 };
 use maktab_crypto::{sha256, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     BlobId, BlobPurpose, BlobState, ByteBucket, CommitUploadResponse, DekId, DriveErrorCode,
-    DriveOutcome, EventId, ItemId, ObjectId, StorageMac, UploadState, VersionId, VersionKind,
-    DEFAULT_UPLOAD_LEASE_SECS,
+    DriveOutcome, DriveScope, EventId, ItemId, ObjectId, StorageMac, UploadState, VersionId,
+    VersionKind, DEFAULT_UPLOAD_LEASE_SECS,
 };
 use maktab_protocol::{ActorId, OperationId};
 use std::collections::BTreeMap;
@@ -167,17 +167,20 @@ pub trait BlobStore {
 /// Minimum clock-skew cushion added to `max_upload_lease_secs` for orphan storage sweeps.
 pub const ORPHAN_GRACE_SKEW_SECS: u64 = 300;
 
-/// Regional workspace-scoped blob service with KMS-wrapped DEK, MKS1 chunked encryption,
-/// workspace-private HMAC dedup/addressing and reference-checked garbage collection.
+/// Regional workspace-scoped blob service with MKS1 chunked encryption, workspace-private
+/// HMAC dedup/addressing and reference-checked garbage collection.
+///
+/// It holds no workspace key. Each write asks [`WorkspaceKeys`] for the active generation
+/// and each read for the generation the blob row names, so a key rotation never strands
+/// older blobs.
 pub struct DriveBlobService {
     authorizer: Arc<dyn DriveAuthorizer>,
     holds: Arc<dyn RetentionHoldChecker>,
-    kms: Arc<dyn KmsKeyBroker>,
+    workspace_keys: Arc<dyn WorkspaceKeys>,
     storage: Arc<dyn ObjectStorage>,
     clock: Arc<dyn Clock>,
     rng: Arc<dyn SecureRandom>,
     keys: WorkspaceBlobKeys,
-    wrapped_dek: WrappedDek,
     policy_max_upload_bytes: u64,
     max_upload_lease_secs: u64,
     chunk_size: usize,
@@ -189,23 +192,21 @@ impl DriveBlobService {
     pub fn new(
         authorizer: Arc<dyn DriveAuthorizer>,
         holds: Arc<dyn RetentionHoldChecker>,
-        kms: Arc<dyn KmsKeyBroker>,
+        workspace_keys: Arc<dyn WorkspaceKeys>,
         storage: Arc<dyn ObjectStorage>,
         clock: Arc<dyn Clock>,
         rng: Arc<dyn SecureRandom>,
         keys: WorkspaceBlobKeys,
-        wrapped_dek: WrappedDek,
         policy_max_upload_bytes: u64,
     ) -> Self {
         Self {
             authorizer,
             holds,
-            kms,
+            workspace_keys,
             storage,
             clock,
             rng,
             keys,
-            wrapped_dek,
             policy_max_upload_bytes,
             max_upload_lease_secs: DEFAULT_UPLOAD_LEASE_SECS,
             chunk_size: MKS1_MAX_CHUNK_BYTES,
@@ -230,22 +231,16 @@ impl DriveBlobService {
         self.encryption_overhead_bytes.load(Ordering::Relaxed)
     }
 
-    /// Update the wrapped DEK after KMS KEK rotation (without re-encrypting existing blobs).
-    pub fn replace_wrapped_dek(&mut self, wrapped_dek: WrappedDek) {
-        self.wrapped_dek = wrapped_dek;
-    }
-
     pub fn keys(&self) -> &WorkspaceBlobKeys {
         &self.keys
     }
 
-    fn dek_context(&self) -> DekContext {
-        DekContext {
-            region: self.keys.region(),
+    /// Scope of the workspace this service was built for.
+    fn key_scope(&self) -> DriveScope {
+        DriveScope {
             tenant_id: self.keys.tenant_id(),
             workspace_id: self.keys.workspace_id(),
-            dek_id: self.wrapped_dek.dek_id,
-            key_version: self.wrapped_dek.key_version,
+            region: self.keys.region(),
         }
     }
 
@@ -303,11 +298,33 @@ impl DriveBlobService {
         let salt: [u8; MKS1_SALT_LEN] = maktab_crypto::random_array(self.rng.as_ref())
             .map_err(|_| DriveErrorCode::Unavailable)?;
 
-        // 3. Unwrap workspace DEK through regional KMS and seal with MKS1 envelope.
-        let dek = self
-            .kms
-            .unwrap_dek(&self.dek_context(), &self.wrapped_dek)
-            .map_err(|_| DriveErrorCode::Unavailable)?;
+        // 3. The active workspace key generation, through the key broker.
+        let scope = self.key_scope();
+        let active = self.workspace_keys.active(scope, lease.actor_id)?;
+        let chunk_count = u32::try_from(raw.len().div_ceil(self.chunk_size).max(1))
+            .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?;
+
+        // 4. Reserve `(dek_id, salt)` and the complete write dimensions before any byte is
+        //    encrypted. A reused pair is refused here, so nothing is ever sealed twice
+        //    under one derived key.
+        self.workspace_keys.reserve(
+            scope,
+            lease.actor_id,
+            &NewReservation {
+                item_id: lease.item_id,
+                object_id,
+                object_version: object_version as i64,
+                purpose,
+                dek_id: active.dek_id,
+                salt,
+                chunk_count: i32::try_from(chunk_count)
+                    .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?,
+                total_len: i64::try_from(content_bytes)
+                    .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?,
+            },
+        )?;
+
+        // 5. Seal with the MKS1 envelope.
         let env_ctx = BlobEnvelopeContext {
             region: self.keys.region(),
             tenant_id: self.keys.tenant_id(),
@@ -316,27 +333,25 @@ impl DriveBlobService {
             object_version,
             purpose,
             schema_ver: MKS1_SCHEMA_VER,
-            dek_id: self.wrapped_dek.dek_id,
+            dek_id: active.dek_id,
         };
-        let sealed = seal_standard_envelope(&dek, salt, &env_ctx, &raw, self.chunk_size)
+        let sealed = seal_standard_envelope(&active.key, salt, &env_ctx, &raw, self.chunk_size)
             .map_err(|_| DriveErrorCode::Unavailable)?;
         let sealed_len = sealed.len() as u64;
         let encryption_overhead_bytes = sealed_len.saturating_sub(content_bytes);
 
-        // 4. Address private physical storage via separate workspace address key & verify upload.
+        // 6. Address private physical storage via separate workspace address key & verify upload.
         let storage_mac = self.keys.compute_storage_mac(&sealed);
         let object_key = self.keys.storage_object_key(&storage_mac);
         let sealed_sha = sha256(&sealed);
         self.storage
             .put_verified(&object_key, &sealed, sealed_sha, self.clock.now())?;
 
-        let chunk_count = u32::try_from(raw.len().div_ceil(self.chunk_size).max(1))
-            .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?;
         Ok(StagedBlob {
             blob_id,
             object_id,
-            dek_id: Some(self.wrapped_dek.dek_id),
-            key_version: Some(self.wrapped_dek.key_version),
+            dek_id: Some(active.dek_id),
+            key_version: Some(active.key_version),
             salt: Some(salt),
             purpose,
             object_version: object_version as i64,
@@ -413,8 +428,14 @@ impl DriveBlobService {
         if !tx.backend().is_item_live(scope, item.item_id)? {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
-        if !self.authorizer.can_edit(scope, parts.actor_id, &item) {
-            let code = if self.authorizer.can_read(scope, parts.actor_id, &item) {
+        if !self
+            .authorizer
+            .can_edit_in(tx.backend(), scope, parts.actor_id, &item)
+        {
+            let code = if self
+                .authorizer
+                .can_read_in(tx.backend(), scope, parts.actor_id, &item)
+            {
                 DriveErrorCode::Forbidden
             } else {
                 DriveErrorCode::NotFound
@@ -552,12 +573,7 @@ impl DriveBlobService {
                     schema_ver: MKS1_SCHEMA_VER as i16,
                     sealed_digest: staged.sealed_digest,
                 };
-                let reservation = BlobReservation {
-                    chunk_count: i32::try_from(staged.chunk_count)
-                        .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?,
-                    total_len: size_i64,
-                };
-                let inserted = tx.backend().insert_blob_ready(scope, &row, &reservation)?;
+                let inserted = tx.backend().insert_blob_ready(scope, &row)?;
                 if inserted {
                     newly_charged_bytes = newly_charged_bytes
                         .checked_add(size_i64)
@@ -670,7 +686,9 @@ impl DriveBlobService {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         };
         if !tx.backend().is_item_live(scope, item.item_id)?
-            || !self.authorizer.can_read(scope, actor_id, &item)
+            || !self
+                .authorizer
+                .can_read_in(tx.backend(), scope, actor_id, &item)
         {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
@@ -708,24 +726,11 @@ impl DriveBlobService {
             }
             return Ok(SecretBytes::from_slice(ciphertext));
         }
-        let (Some(dek_id), Some(key_version), Some(salt)) =
-            (blob.dek_id, blob.key_version, blob.salt)
-        else {
+        let (Some(dek_id), Some(_), Some(salt)) = (blob.dek_id, blob.key_version, blob.salt) else {
             return Err(DriveError::new(DriveErrorCode::Conflict));
         };
-        let dek = self
-            .kms
-            .unwrap_dek(
-                &DekContext {
-                    region: scope.region,
-                    tenant_id: scope.tenant_id,
-                    workspace_id: scope.workspace_id,
-                    dek_id,
-                    key_version,
-                },
-                &self.wrapped_dek,
-            )
-            .map_err(|_| DriveErrorCode::Unavailable)?;
+        // The generation this blob was sealed under, not whichever one is active now.
+        let dek = self.workspace_keys.for_blob(scope, actor_id, dek_id)?;
         let expected_ctx = BlobEnvelopeContext {
             region: scope.region,
             tenant_id: scope.tenant_id,

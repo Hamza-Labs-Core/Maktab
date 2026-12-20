@@ -7,9 +7,9 @@
 //! `maktab_drive_admin`), verifies workspace existence and rolls back automatically on drop.
 
 use crate::drive::{
-    BlobReservation, BlobRow, CounterReconciliation, DriveDbRole, DriveError, DriveItemRow,
-    DriveTxBackend, NewDriveItem, NewVersionRow, OutboxInsert, PurgeCascadeOutcome, ScopedTx,
-    UploadRow, VersionRow, WorkspaceRow,
+    BlobRow, CounterReconciliation, DriveDbRole, DriveError, DriveItemRow, DriveTxBackend,
+    NewDriveItem, NewVersionRow, OutboxInsert, PurgeCascadeOutcome, ScopedTx, UploadRow,
+    VersionRow, WorkspaceRow,
 };
 use maktab_crypto::Mac32;
 use maktab_protocol::auth::UnixTime;
@@ -23,6 +23,13 @@ use postgres::error::SqlState;
 use postgres::{Client, Row, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
+
+mod share;
+
+pub use share::{
+    apply_acl_migration, apply_share_hardening_migration, verify_locator_login, PgShareLocator,
+    VerifiedLocator,
+};
 
 /// Apply the S06-01 Drive migration DDL on a PostgreSQL connection.
 pub fn apply_drive_migration(client: &mut Client) -> Result<(), postgres::Error> {
@@ -243,7 +250,7 @@ pub(crate) fn begin_scoped<'a>(
 pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
     if let Some(db_err) = err.as_db_error() {
         let state = db_err.code();
-        // Storage guards of 0603_storage.sql.
+        // Storage guards of 0604_storage.sql.
         match state.code() {
             "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
             "MK404" => return DriveError::new(DriveErrorCode::NotFound),
@@ -1308,12 +1315,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         row.as_ref().map(row_to_blob).transpose()
     }
 
-    fn insert_blob_ready(
-        &mut self,
-        scope: DriveScope,
-        blob: &BlobRow,
-        reservation: &BlobReservation,
-    ) -> Result<bool, DriveError> {
+    fn insert_blob_ready(&mut self, scope: DriveScope, blob: &BlobRow) -> Result<bool, DriveError> {
         let id_bytes: &[u8] = blob.blob_id.as_bytes();
         let dek_id: Option<Uuid> = blob.dek_id.map(|dek| dek.0);
         let salt_bytes: Option<&[u8]> = blob.salt.as_ref().map(|salt| salt.as_slice());
@@ -1324,33 +1326,11 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let digest_bytes: &[u8] = &blob.sealed_digest;
         let state_s = blob.state.as_str();
 
-        // A Standard envelope reserves its (dek_id, salt) and write dimensions first:
-        // `blobs_reservation_fk` accepts the blob only with this exact reservation, and the
-        // reservation only exists for an item whose identity is Standard.
-        if !blob.vault {
-            let (Some(dek), Some(salt)) = (dek_id, salt_bytes) else {
-                return Err(DriveError::new(DriveErrorCode::InvalidInput));
-            };
-            self.tx
-                .execute(
-                    "INSERT INTO write_reservations \
-                        (tenant_id, workspace_id, item_id, object_id, version, purpose, dek_id, \
-                         salt, chunk_count, total_len) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                    &[
-                        &scope.tenant_id.0,
-                        &scope.workspace_id.0,
-                        &blob.item_id.0,
-                        &blob.object_id.0,
-                        &blob.object_version,
-                        &purpose_code,
-                        &dek,
-                        &salt,
-                        &reservation.chunk_count,
-                        &reservation.total_len,
-                    ],
-                )
-                .map_err(map_pg_err)?;
+        // A Standard envelope was reserved before it was sealed: `blobs_reservation_fk`
+        // accepts the blob only with the exact `(dek_id, salt)` and scope of that
+        // reservation, which exists only for an item whose identity is Standard.
+        if !blob.vault && (dek_id.is_none() || salt_bytes.is_none()) {
+            return Err(DriveError::new(DriveErrorCode::InvalidInput));
         }
 
         let inserted = self

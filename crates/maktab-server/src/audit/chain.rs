@@ -111,7 +111,7 @@ struct State {
 #[derive(Clone)]
 pub struct AuditBackup(State);
 
-/// Lock-protected in-memory audit store modelling `migrations/0604_quarantine_audit.sql`.
+/// Lock-protected in-memory audit store modelling `migrations/0605_quarantine_audit.sql`.
 #[derive(Default)]
 pub struct InMemoryAuditStore {
     state: Mutex<State>,

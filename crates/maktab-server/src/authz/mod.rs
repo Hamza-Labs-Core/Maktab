@@ -5,7 +5,7 @@
 pub mod policy;
 
 pub use policy::{
-    AclGrant, Authorizer, AuthzError, CreateGrant, Decision, JobAuthorization, KeyAdmin, LinkToken,
+    AclGrant, Authorizer, AuthzError, CreateGrant, Decision, JobAuthorization, KeyAdmin,
     QuarantineTicket, QuarantineWrite, RequestScope, StandardPublish, StandardRead, VaultPublish,
     VaultRead, WriteGrant,
 };

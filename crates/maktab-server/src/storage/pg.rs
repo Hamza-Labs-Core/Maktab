@@ -1,6 +1,6 @@
 //! PostgreSQL path of Standard envelope storage (S04-04) on the unified Drive schema.
 //!
-//! [`PgStorageTx`] runs every statement of `migrations/0603_storage.sql` under the same
+//! [`PgStorageTx`] runs every statement of `migrations/0604_storage.sql` under the same
 //! runtime database rules as Drive. It starts through [`crate::drive::pg`]: the full
 //! runtime-login predicate is re-run, the transaction does `SET LOCAL ROLE` to the
 //! verified Drive service role, pins `search_path = pg_catalog, public, pg_temp`, and
@@ -8,26 +8,31 @@
 //! `maktab.actor_id` through parameterized `pg_catalog.set_config(..., true)`. Nothing
 //! is bound with `SET LOCAL` and no value is interpolated into SQL.
 //!
-//! The request role (`maktab_drive_app`) creates items, reads keys, reserves writes and
-//! changes sharing through the restricted functions. The admin role
+//! The request role (`maktab_drive_app`) creates items, reads keys and reserves writes.
+//! Sharing is not written here: it has one model, `0602_acl.sql`, behind
+//! [`crate::drive::acl`]. The admin role
 //! (`maktab_drive_admin`) owns key generations, rotation, envelope swaps and workspace
 //! policy. The database enforces that split; this type only issues the statements.
 //!
 //! The mode of an item lives in one place, `drive_items.encryption_mode`. Nothing here
 //! takes a mode for an existing item.
 
+use crate::authz::policy::BlobKeyUse;
+use crate::clock::Clock;
 use crate::drive::pg::{begin_scoped, map_pg_err, VerifiedLogin};
-use crate::drive::DriveError;
-use maktab_protocol::acl::{AclEntry, Permissions, PrincipalType};
+use crate::drive::{ActiveWorkspaceKey, DriveError, WorkspaceKeys};
+use crate::storage::kms::{KeyError, Kms, StandardKeyBroker};
+use crate::storage::store::{KeyDirectory, StoreError, TxScope, WorkspaceKeyRow};
+use maktab_crypto::SecretBytes;
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    AclEpoch, BlobId, BlobPurpose, DekId, DriveErrorCode, DriveScope, ItemId, ItemKind, ObjectId,
-    StorageMac,
+    AclEpoch, BlobId, DekId, DriveErrorCode, DriveScope, ItemId, ItemKind, StorageMac,
 };
 use maktab_protocol::objects::KeyStatus;
-use maktab_protocol::ActorId;
+use maktab_protocol::{ActorId, HomeRegion, KeyId, WorkspaceId};
 use postgres::{Client, Row, Transaction};
-use uuid::Uuid;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Workspace sharing policy read from `workspaces`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,11 +45,10 @@ pub struct WorkspacePolicy {
     pub legal_hold: bool,
 }
 
-/// The fixed mode and the link generation of one item.
+/// The fixed mode of one item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ItemMode {
     pub vault: bool,
-    pub link_generation: i64,
 }
 
 /// `workspace_keys` row. Only the wrapped key and the KMS key version are stored.
@@ -79,18 +83,7 @@ pub struct NewKey<'a> {
     pub wrapped_dek: &'a [u8],
 }
 
-/// Salt and complete write dimensions reserved before an envelope is published.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NewReservation {
-    pub item_id: ItemId,
-    pub object_id: ObjectId,
-    pub object_version: i64,
-    pub purpose: BlobPurpose,
-    pub dek_id: DekId,
-    pub salt: [u8; 32],
-    pub chunk_count: i32,
-    pub total_len: i64,
-}
+pub use crate::drive::NewReservation;
 
 /// The new physical envelope of an unchanged logical Standard blob.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,15 +115,6 @@ fn key_status(code: &str) -> Result<KeyStatus, DriveError> {
         "retiring" => Ok(KeyStatus::Retiring),
         "disabled" => Ok(KeyStatus::Disabled),
         "retired" => Ok(KeyStatus::Retired),
-        _ => Err(unavailable()),
-    }
-}
-
-fn principal_type(code: &str) -> Result<PrincipalType, DriveError> {
-    match code {
-        "actor" => Ok(PrincipalType::Actor),
-        "group" => Ok(PrincipalType::Group),
-        "link" => Ok(PrincipalType::Link),
         _ => Err(unavailable()),
     }
 }
@@ -271,12 +255,12 @@ impl<'a> PgStorageTx<'a> {
         Ok(row.get(0))
     }
 
-    /// The mode and link generation of an item, or `None` when it is not visible.
+    /// The fixed mode of an item, or `None` when it is not visible.
     pub fn item_mode(&mut self, item_id: ItemId) -> Result<Option<ItemMode>, DriveError> {
         let row = self
             .tx
             .query_opt(
-                "SELECT encryption_mode = 'vault'::encryption_mode, link_generation \
+                "SELECT encryption_mode = 'vault'::encryption_mode \
                    FROM drive_items \
                   WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
                 &[
@@ -286,140 +270,7 @@ impl<'a> PgStorageTx<'a> {
                 ],
             )
             .map_err(map_pg_err)?;
-        Ok(row.map(|row| ItemMode {
-            vault: row.get(0),
-            link_generation: row.get(1),
-        }))
-    }
-
-    /// Invalidate every link grant of an item. Returns the new link generation.
-    pub fn bump_link_generation(&mut self, item_id: ItemId) -> Result<i64, DriveError> {
-        let row = self
-            .tx
-            .query_opt(
-                "UPDATE drive_items SET link_generation = link_generation + 1 \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 \
-                 RETURNING link_generation",
-                &[
-                    &self.scope.tenant_id.0,
-                    &self.scope.workspace_id.0,
-                    &item_id.0,
-                ],
-            )
-            .map_err(map_pg_err)?
-            .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
-        Ok(row.get(0))
-    }
-
-    /// Grants on one item.
-    pub fn list_acl(&mut self, item_id: ItemId) -> Result<Vec<AclEntry>, DriveError> {
-        let rows = self
-            .tx
-            .query(
-                "SELECT principal_type, principal_id, allow_bits, deny_bits, \
-                        EXTRACT(EPOCH FROM expires_at)::bigint, link_generation, watermark_only \
-                   FROM doc_acl \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 \
-                  ORDER BY principal_type, principal_id",
-                &[
-                    &self.scope.tenant_id.0,
-                    &self.scope.workspace_id.0,
-                    &item_id.0,
-                ],
-            )
-            .map_err(map_pg_err)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let kind: String = row.get(0);
-            let link_generation: Option<i64> = row.get(5);
-            out.push(AclEntry {
-                principal_type: principal_type(&kind)?,
-                principal_id: row.get::<_, Uuid>(1),
-                allow: permissions(row.get(2))?,
-                deny: permissions(row.get(3))?,
-                expires_at: unix_time(row.get(4)),
-                link_generation: link_generation.map(|value| u64::try_from(value).unwrap_or(0)),
-                watermark_only: row.get(6),
-            });
-        }
-        Ok(out)
-    }
-
-    /// Add or replace one grant and invalidate outstanding grants. Returns the new
-    /// epoch. The caller has already authorized the change.
-    pub fn put_acl(&mut self, item_id: ItemId, entry: &AclEntry) -> Result<AclEpoch, DriveError> {
-        let kind = entry.principal_type.as_str();
-        let allow = permission_bits(entry.allow)?;
-        let deny = permission_bits(entry.deny)?;
-        let expires: Option<f64> = entry.expires_at.map(|at| at.secs() as f64);
-        let link_generation: Option<i64> = entry
-            .link_generation
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| invalid())?;
-        let row = self
-            .tx
-            .query_one(
-                "SELECT storage_put_acl($1, $2, $3, $4, $5, to_timestamp($6::float8), $7, $8)",
-                &[
-                    &item_id.0,
-                    &kind,
-                    &entry.principal_id,
-                    &allow,
-                    &deny,
-                    &expires,
-                    &link_generation,
-                    &entry.watermark_only,
-                ],
-            )
-            .map_err(map_pg_err)?;
-        Ok(AclEpoch(row.get(0)))
-    }
-
-    /// Remove one grant and invalidate outstanding grants. Returns the new epoch.
-    pub fn delete_acl(
-        &mut self,
-        item_id: ItemId,
-        principal: PrincipalType,
-        principal_id: Uuid,
-    ) -> Result<AclEpoch, DriveError> {
-        let kind = principal.as_str();
-        let row = self
-            .tx
-            .query_one(
-                "SELECT storage_delete_acl($1, $2, $3)",
-                &[&item_id.0, &kind, &principal_id],
-            )
-            .map_err(map_pg_err)?;
-        Ok(AclEpoch(row.get(0)))
-    }
-
-    /// Add an actor to a tenant group. Every workspace of the tenant gets a new epoch.
-    pub fn add_group_member(&mut self, group_id: Uuid, actor: ActorId) -> Result<(), DriveError> {
-        self.tx
-            .execute(
-                "INSERT INTO group_members (tenant_id, group_id, actor_id) VALUES ($1, $2, $3)",
-                &[&self.scope.tenant_id.0, &group_id, &actor.0],
-            )
-            .map_err(map_pg_err)?;
-        Ok(())
-    }
-
-    /// Remove an actor from a tenant group. Returns whether a membership was removed.
-    pub fn remove_group_member(
-        &mut self,
-        group_id: Uuid,
-        actor: ActorId,
-    ) -> Result<bool, DriveError> {
-        let removed = self
-            .tx
-            .execute(
-                "DELETE FROM group_members \
-                  WHERE tenant_id = $1 AND group_id = $2 AND actor_id = $3",
-                &[&self.scope.tenant_id.0, &group_id, &actor.0],
-            )
-            .map_err(map_pg_err)?;
-        Ok(removed == 1)
+        Ok(row.map(|row| ItemMode { vault: row.get(0) }))
     }
 
     /// One key generation of the bound workspace.
@@ -626,5 +477,201 @@ impl<'a> PgStorageTx<'a> {
             )
             .map_err(map_pg_err)?;
         Ok(row.get(0))
+    }
+}
+
+/// `workspace_keys` on PostgreSQL as the key broker's directory.
+///
+/// It owns one pooled connection of the request role. Every lookup is its own short,
+/// scoped transaction, so the key row is read from the primary each time and a disabled
+/// or retired generation is seen at once. Nothing is cached here.
+pub struct PgKeyDirectory {
+    region: HomeRegion,
+    conn: Mutex<(Client, VerifiedLogin)>,
+}
+
+impl PgKeyDirectory {
+    pub fn new(region: HomeRegion, client: Client, verified: VerifiedLogin) -> Self {
+        Self {
+            region,
+            conn: Mutex::new((client, verified)),
+        }
+    }
+
+    fn conn(&self) -> MutexGuard<'_, (Client, VerifiedLogin)> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn scope(&self, tx: &TxScope, workspace: WorkspaceId) -> Result<DriveScope, StoreError> {
+        let tenant_id = tx.tenant.ok_or(StoreError::NoScope)?;
+        Ok(DriveScope {
+            tenant_id,
+            workspace_id: workspace,
+            region: self.region,
+        })
+    }
+
+    /// Run `work` in one scoped transaction and commit it.
+    fn with<T>(
+        &self,
+        scope: DriveScope,
+        actor: Option<ActorId>,
+        work: impl FnOnce(&mut PgStorageTx<'_>) -> Result<T, DriveError>,
+    ) -> Result<T, DriveError> {
+        if scope.region != self.region {
+            // No cross-region access and no remote fallback.
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        }
+        let mut guard = self.conn();
+        let (client, verified) = &mut *guard;
+        let mut tx = PgStorageTx::begin(client, verified, scope, actor)?;
+        let out = work(&mut tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    fn row(&self, scope: DriveScope, key: StoredKey) -> Result<WorkspaceKeyRow, StoreError> {
+        Ok(WorkspaceKeyRow {
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            dek_id: KeyId(key.dek_id.0),
+            generation: u64::try_from(key.generation).map_err(|_| StoreError::Constraint)?,
+            kek_ref: key.kek_ref,
+            kek_version: u32::try_from(key.kek_version).map_err(|_| StoreError::Constraint)?,
+            wrapped_dek: key.wrapped_dek,
+            status: key.status,
+            retain_until: key.retain_until,
+        })
+    }
+}
+
+/// A key lookup fails closed: anything but a clean answer is `Unavailable`.
+fn directory_error(_: DriveError) -> StoreError {
+    StoreError::Unavailable
+}
+
+impl KeyDirectory for PgKeyDirectory {
+    fn key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+        dek_id: KeyId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError> {
+        let scope = self.scope(tx, workspace)?;
+        let found = self
+            .with(scope, tx.actor, |pg| pg.key(DekId(dek_id.0)))
+            .map_err(directory_error)?;
+        found.map(|key| self.row(scope, key)).transpose()
+    }
+
+    fn active_key(
+        &self,
+        tx: &TxScope,
+        workspace: WorkspaceId,
+    ) -> Result<Option<WorkspaceKeyRow>, StoreError> {
+        let scope = self.scope(tx, workspace)?;
+        let found = self
+            .with(scope, tx.actor, |pg| pg.active_key())
+            .map_err(directory_error)?;
+        found.map(|key| self.row(scope, key)).transpose()
+    }
+}
+
+/// Workspace keys of the Drive blob path on PostgreSQL.
+///
+/// Key rows come from [`PgKeyDirectory`] and plaintext keys from the S04-04
+/// [`StandardKeyBroker`], which rechecks the row on every call, keeps a key in zeroizing
+/// memory for at most 60 seconds and never shares it across workspaces. Reservations are
+/// committed in their own transaction before the blob service seals anything.
+pub struct PgWorkspaceKeys {
+    directory: Arc<PgKeyDirectory>,
+    broker: Arc<StandardKeyBroker>,
+}
+
+impl PgWorkspaceKeys {
+    pub fn new(
+        region: HomeRegion,
+        client: Client,
+        verified: VerifiedLogin,
+        kms: Arc<dyn Kms>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let directory = Arc::new(PgKeyDirectory::new(region, client, verified));
+        let broker = Arc::new(StandardKeyBroker::new(
+            region,
+            directory.clone(),
+            kms,
+            clock,
+        ));
+        Self { directory, broker }
+    }
+
+    /// The broker, for cache inspection and eviction on key disable or rotation.
+    pub fn broker(&self) -> &Arc<StandardKeyBroker> {
+        &self.broker
+    }
+}
+
+fn key_error(error: KeyError) -> DriveError {
+    match error {
+        // A missing, disabled or retired generation cannot serve the request.
+        KeyError::Missing | KeyError::Disabled | KeyError::Denied => {
+            DriveError::new(DriveErrorCode::Conflict)
+        }
+        // The KMS or the regional database is down: retry later, never fall back.
+        KeyError::Unavailable => unavailable(),
+    }
+}
+
+impl WorkspaceKeys for PgWorkspaceKeys {
+    fn active(&self, scope: DriveScope, actor: ActorId) -> Result<ActiveWorkspaceKey, DriveError> {
+        let tx = TxScope::bound(scope.tenant_id, actor);
+        if scope.region != self.directory.region {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        }
+        let row = self
+            .directory
+            .active_key(&tx, scope.workspace_id)
+            .map_err(|_| unavailable())?
+            // No active generation (disabled or never provisioned): deny new work.
+            .ok_or_else(unavailable)?;
+        let dek_id = DekId(row.dek_id.0);
+        let key = self
+            .broker
+            .unwrap_for_blob(&BlobKeyUse::new(scope, actor, dek_id, true))
+            .map_err(key_error)?;
+        Ok(ActiveWorkspaceKey {
+            dek_id,
+            key_version: i32::try_from(row.generation).map_err(|_| unavailable())?,
+            key: SecretBytes::from_slice(key.as_slice()),
+        })
+    }
+
+    fn for_blob(
+        &self,
+        scope: DriveScope,
+        actor: ActorId,
+        dek_id: DekId,
+    ) -> Result<SecretBytes, DriveError> {
+        if scope.region != self.directory.region {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        }
+        let key = self
+            .broker
+            .unwrap_for_blob(&BlobKeyUse::new(scope, actor, dek_id, false))
+            .map_err(key_error)?;
+        Ok(SecretBytes::from_slice(key.as_slice()))
+    }
+
+    fn reserve(
+        &self,
+        scope: DriveScope,
+        actor: ActorId,
+        reservation: &NewReservation,
+    ) -> Result<(), DriveError> {
+        self.directory
+            .with(scope, Some(actor), |pg| pg.reserve_write(reservation))
     }
 }

@@ -171,7 +171,7 @@ struct UploadState {
     unavailable: bool,
 }
 
-/// Lock-protected in-memory upload store modelling `migrations/0604_quarantine_audit.sql`.
+/// Lock-protected in-memory upload store modelling `migrations/0605_quarantine_audit.sql`.
 #[derive(Default)]
 pub struct InMemoryUploadStore {
     state: Mutex<UploadState>,

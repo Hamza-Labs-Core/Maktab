@@ -1,8 +1,8 @@
--- 0604_quarantine_audit.sql - S04-05 upload quarantine, parse jobs, upload_outbox, rate buckets
+-- 0605_quarantine_audit.sql - S04-05 upload quarantine, parse jobs, upload_outbox, rate buckets
 -- and the hash-chained audit log, on the Drive schema.
 --
 -- Applied independently in every regional database after 0601_drive.sql and
--- 0603_storage.sql. Nothing here is replicated across regions.
+-- 0604_storage.sql. Nothing here is replicated across regions.
 --
 -- * NOTE: like 0601_drive.sql this MUST run as a superuser, never as a runtime login
 --   role. It verifies cluster service roles and creates SECURITY DEFINER functions.

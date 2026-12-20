@@ -1,4 +1,4 @@
--- Assertions for 0603_storage.sql, run by the `migrations-postgres` CI job against a
+-- Assertions for 0604_storage.sql, run by the `migrations-postgres` CI job against a
 -- throwaway PostgreSQL after every migration was applied in MIGRATIONS order.
 -- Everything runs in one transaction that is rolled back. All rows are synthetic.
 
@@ -150,22 +150,59 @@ SELECT t_flush();
 -- Every storage table enables and forces row-level security, and there is no second
 -- workspace, item, closure or version table.
 SELECT t_assert((
-    SELECT count(*) = 7 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
+    SELECT count(*) = 5 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
       FROM pg_class c
      WHERE c.relnamespace = 'public'::regnamespace
        AND c.relname IN (
-           'item_identities', 'workspace_keys', 'write_reservations', 'doc_acl',
-           'group_members', 'idempotency_keys', 'standard_search_index')
+           'item_identities', 'workspace_keys', 'write_reservations',
+           'idempotency_keys', 'standard_search_index')
 ), 'row-level security is enabled and forced on every storage table');
 SELECT t_assert((
     SELECT count(*) = 0
       FROM pg_class c
      WHERE c.relnamespace = 'public'::regnamespace
        AND c.relname IN ('storage_workspaces', 'objects', 'object_identities',
-                         'object_ancestors', 'object_versions')
-), 'no parallel storage tables');
--- Every function of this schema pins a search_path that ends in pg_temp, except the
--- inlineable row-level scope predicate.
+                         'object_ancestors', 'object_versions', 'doc_acl')
+), 'no parallel storage or sharing tables');
+-- Sharing has one model, 0602_acl.sql: this schema adds no grant table, group table,
+-- sharing function or second revocation counter.
+SELECT t_assert((
+    SELECT count(*) = 0
+      FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND p.proname IN ('storage_put_acl', 'storage_delete_acl', 'group_members_bump_epoch')
+), 'no second sharing API');
+SELECT t_assert((
+    SELECT count(*) = 0
+      FROM information_schema.columns c
+     WHERE c.table_schema = 'public' AND c.table_name = 'drive_items'
+       AND c.column_name = 'link_generation'
+), 'no second link generation');
+SELECT t_assert((
+    SELECT count(*) = 1
+      FROM pg_class c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relname = 'group_members'
+), 'one group membership table');
+-- SECURITY DEFINER functions of this file are owned by a role that is not a superuser,
+-- cannot log in, does not bypass row-level security and owns no table.
+SELECT t_assert((
+    SELECT count(*) = 2 AND bool_and(r.rolname = 'maktab_storage_definer'
+                                     AND NOT r.rolsuper AND NOT r.rolbypassrls
+                                     AND NOT r.rolcanlogin)
+      FROM pg_proc p
+      JOIN pg_roles r ON r.oid = p.proowner
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND p.prosecdef
+       AND p.proname IN ('blobs_guard', 'storage_create_object')
+), 'definer functions are owned by the definer role');
+SELECT t_assert((
+    SELECT count(*) = 0
+      FROM pg_class c
+      JOIN pg_roles r ON r.oid = c.relowner
+     WHERE r.rolname = 'maktab_storage_definer'
+), 'the definer role owns no table');
+-- Every function of 0601_drive.sql and 0604_storage.sql pins a search_path that ends in
+-- pg_temp, except the inlineable row-level scope predicate.
 SELECT t_assert((
     SELECT count(*) = 0
       FROM pg_proc p
@@ -175,13 +212,12 @@ SELECT t_assert((
            ('tid', 'b32', 'wrapped_key', 'storage_test_expect')
        AND (p.proname LIKE 'storage\_%' OR p.proname LIKE '%guard%' OR p.proname LIKE 'bind\_%'
             OR p.proname LIKE 'freeze\_%' OR p.proname LIKE 'verify\_%'
-            OR p.proname IN ('validate_drive_item_parent', 'forbid_root_delete',
-                             'group_members_bump_epoch'))
+            OR p.proname IN ('validate_drive_item_parent', 'forbid_root_delete'))
        AND NOT coalesce(p.proconfig, '{}') @> ARRAY['search_path=pg_catalog, public, pg_temp']
 ), 'every function pins pg_catalog, public, pg_temp');
 -- Storage is not granted to the identity role.
 SELECT t_assert(NOT has_table_privilege('maktab_app', 'workspace_keys', 'SELECT')
-    AND NOT has_table_privilege('maktab_app', 'doc_acl', 'SELECT')
+    AND NOT has_table_privilege('maktab_app', 'acl_entries', 'SELECT')
     AND NOT has_table_privilege('maktab_app', 'item_identities', 'SELECT'),
     'the identity role has no storage grant');
 
@@ -194,8 +230,7 @@ SELECT t_assert((SELECT count(*) FROM drive_items) = 0, 'unscoped items');
 SELECT storage_test_expect(
     $q$SELECT storage_create_object(tid(41), 'standard', tid(30), 'file', 'a.txt', 'key-1',
                                     b32(1))$q$, 'MK401');
-SELECT storage_test_expect(
-    $q$SELECT storage_put_acl(tid(30), 'actor', tid(11), 1, 0, NULL, NULL, false)$q$, 'MK401');
+SELECT t_assert((SELECT count(*) FROM acl_entries) = 0, 'unscoped grants');
 RESET ROLE;
 
 -- 2. Keys: names approved for the home region only, one active generation, admin only.
@@ -284,9 +319,17 @@ SELECT t_flush();
 SELECT storage_test_expect(
     $q$SELECT storage_create_object(tid(48), 'standard', tid(44), 'file', 'leak', 'key-8',
                                     b32(1))$q$, 'P0001');
+-- A Vault item is created under a Vault item or directly under the root, never under a
+-- nested Standard folder.
+SELECT storage_test_expect(
+    $q$SELECT storage_create_object(tid(48), 'vault', tid(46), 'file', 'stray', 'key-stray',
+                                    b32(1))$q$, 'P0001');
 SELECT t_assert((SELECT acl_epoch FROM workspaces) = :e0, 'creation keeps the epoch');
-SELECT t_assert((SELECT allow_bits FROM doc_acl
-                  WHERE item_id = tid(41) AND principal_id = tid(11)) = 127, 'creator grant');
+-- The creator's grant is ownership (0602_acl.sql): no Owner row is stored.
+SELECT t_assert((SELECT owner_id FROM drive_items WHERE item_id = tid(41)) = tid(11),
+                'the creator owns the item');
+SELECT t_assert((SELECT count(*) FROM acl_entries WHERE item_id = tid(41)) = 0,
+                'no stored owner grant');
 SELECT t_assert((SELECT count(*) FROM item_ancestors WHERE descendant_id = tid(47)) = 3,
                 'closure of a nested folder');
 SELECT t_assert((SELECT vault FROM drive_items WHERE item_id = tid(45))
@@ -303,53 +346,26 @@ SELECT storage_test_expect(
     $q$INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id)
        VALUES (tid(1), tid(20), tid(49), tid(30), 'file', 'nomode', tid(11))$q$, '23502');
 
--- 4. Sharing is written only through the restricted functions, and each change bumps
--- the epoch. The old bootstrap setting is not a bypass.
-SELECT set_config('maktab.acl_bootstrap', 'on', true);
-SELECT storage_test_expect(
-    $q$INSERT INTO doc_acl (tenant_id, workspace_id, item_id, principal_type, principal_id,
-                            allow_bits)
-       VALUES (tid(1), tid(20), tid(41), 'actor', tid(12), 255)$q$, '42501');
-SELECT storage_test_expect(
-    $q$UPDATE doc_acl SET allow_bits = 255 WHERE item_id = tid(41)$q$, '42501');
-SELECT storage_test_expect($q$DELETE FROM doc_acl WHERE item_id = tid(41)$q$, '42501');
+-- 4. Sharing lives in 0602_acl.sql's `acl_entries`, scoped like every Drive table. The
+-- idempotency records stay closed to the request role.
 SELECT storage_test_expect(
     $q$INSERT INTO idempotency_keys (tenant_id, workspace_id, actor_id, idempotency_key,
                                      body_digest, item_id)
        VALUES (tid(1), tid(20), tid(11), 'forged', b32(1), tid(41))$q$, '42501');
-SELECT t_assert(
-    storage_put_acl(tid(41), 'actor', tid(12), 1, 0, NULL, NULL, false) = :e0 + 1, 'put bumps');
-SELECT t_assert(
-    storage_put_acl(tid(41), 'actor', tid(12), 3, 0, NULL, NULL, false) = :e0 + 2,
-    'replace bumps');
-SELECT t_assert((SELECT allow_bits FROM doc_acl
-                  WHERE item_id = tid(41) AND principal_id = tid(12)) = 3, 'replaced');
-SELECT t_assert(storage_delete_acl(tid(41), 'actor', tid(12)) = :e0 + 3, 'delete bumps');
+INSERT INTO acl_entries (tenant_id, workspace_id, item_id, subject_kind, subject_id, role)
+VALUES (tid(1), tid(20), tid(41), 'user', tid(12), 1);
+SELECT t_assert((SELECT role FROM acl_entries
+                  WHERE item_id = tid(41) AND subject_id = tid(12)) = 1, 'grant stored');
+-- A grant of another tenant or workspace cannot be written from this scope.
 SELECT storage_test_expect(
-    $q$SELECT storage_delete_acl(tid(41), 'actor', tid(12))$q$, 'MK404');
-SELECT storage_test_expect(
-    $q$SELECT storage_put_acl(tid(99), 'actor', tid(12), 1, 0, NULL, NULL, false)$q$, 'MK404');
-SELECT storage_test_expect(
-    $q$SELECT storage_put_acl(tid(41), 'link', tid(12), 1, 0, NULL, NULL, false)$q$, '23514');
+    $q$INSERT INTO acl_entries (tenant_id, workspace_id, item_id, subject_kind, subject_id, role)
+       VALUES (tid(2), tid(20), tid(41), 'user', tid(12), 1)$q$, '42501');
+DELETE FROM acl_entries WHERE item_id = tid(41) AND subject_id = tid(12);
 -- The epoch never moves back.
 SELECT storage_test_expect(
     $q$UPDATE workspaces SET acl_epoch = acl_epoch - 1 WHERE workspace_id = tid(20)$q$, 'MK409');
 
--- 5. A group change bumps every workspace of the tenant, not only the bound one.
-INSERT INTO group_members (tenant_id, group_id, actor_id) VALUES (tid(1), tid(70), tid(11));
-SELECT storage_test_expect(
-    $q$INSERT INTO group_members (tenant_id, group_id, actor_id)
-       VALUES (tid(2), tid(70), tid(12))$q$, '42501');
 RESET ROLE;
-SELECT t_assert((SELECT acl_epoch FROM workspaces
-                  WHERE tenant_id = tid(1) AND workspace_id = tid(20)) = :e0 + 4,
-                'group change bumps the bound workspace');
-SELECT t_assert((SELECT acl_epoch FROM workspaces
-                  WHERE tenant_id = tid(1) AND workspace_id = tid(22)) = 2,
-                'group change bumps the other workspace of the tenant');
-SELECT t_assert((SELECT acl_epoch FROM workspaces
-                  WHERE tenant_id = tid(2) AND workspace_id = tid(20)) = 1,
-                'another tenant keeps its epoch');
 
 -- 6. The mode never changes, not even for the table owner, and an item ID keeps its
 -- mode after the item is deleted.
@@ -372,7 +388,7 @@ DELETE FROM drive_items WHERE item_id = tid(43);
 SELECT t_flush();
 SELECT t_assert((SELECT count(*) FROM drive_items WHERE item_id = tid(43)) = 0, 'item purged');
 RESET ROLE;
-SELECT t_assert((SELECT count(*) FROM doc_acl WHERE tenant_id = tid(1) AND item_id = tid(43)) = 0,
+SELECT t_assert((SELECT count(*) FROM acl_entries WHERE tenant_id = tid(1) AND item_id = tid(43)) = 0,
                 'grants of a purged item are removed');
 SELECT t_assert((SELECT encryption_mode FROM item_identities
                   WHERE tenant_id = tid(1) AND item_id = tid(43)) = 'standard',
@@ -538,11 +554,9 @@ SELECT t_blob(74, 41, 'standard', 'original', 1, tid(52), 17, 69);
 -- 12. Isolation: another tenant, another workspace and another region see nothing.
 SELECT t_scope(tid(2), tid(20), 'me-ksa', tid(12));
 SELECT t_assert((SELECT count(*) FROM workspace_keys) = 0, 'foreign keys');
-SELECT t_assert((SELECT count(*) FROM doc_acl) = 0, 'foreign grants');
+SELECT t_assert((SELECT count(*) FROM acl_entries) = 0, 'foreign grants');
 SELECT t_assert((SELECT count(*) FROM item_identities) = 1, 'own identities only');
 SELECT t_assert((SELECT count(*) FROM write_reservations) = 0, 'foreign reservations');
-SELECT storage_test_expect(
-    $q$SELECT storage_put_acl(tid(41), 'actor', tid(12), 255, 0, NULL, NULL, false)$q$, 'MK404');
 SELECT storage_test_expect($q$SELECT t_reserve(tid(52), 18, 41, 60, 1)$q$, '42501');
 -- The same local item ID in another tenant is a different item.
 SELECT t_assert(storage_create_object(tid(41), 'vault', tid(30), 'file', 'mine', 'key-1',
@@ -552,9 +566,7 @@ SELECT t_scope(tid(1), tid(22), 'me-ksa', tid(11));
 SELECT t_assert((SELECT count(*) FROM workspace_keys) = 0, 'another workspace');
 SELECT t_scope(tid(1), tid(20), 'eu', tid(11));
 SELECT t_assert((SELECT count(*) FROM workspace_keys) = 0, 'another region');
-SELECT t_assert((SELECT count(*) FROM doc_acl) = 0, 'another region grants');
-SELECT storage_test_expect(
-    $q$SELECT storage_put_acl(tid(41), 'actor', tid(12), 255, 0, NULL, NULL, false)$q$, 'MK404');
+SELECT t_assert((SELECT count(*) FROM acl_entries) = 0, 'another region grants');
 SELECT storage_test_expect(
     $q$SELECT storage_create_object(tid(90), 'standard', tid(30), 'file', 'x', 'key-eu',
                                     b32(1))$q$, 'MK404');
@@ -565,7 +577,7 @@ SET LOCAL ROLE maktab_worker;
 SELECT t_scope(tid(1), tid(20), 'me-ksa', NULL);
 SELECT t_assert((SELECT count(*) FROM workspace_keys) = 2, 'worker reads keys');
 SELECT t_assert((SELECT count(*) FROM blobs) = 4, 'worker reads blobs');
-SELECT storage_test_expect($q$SELECT count(*) FROM doc_acl$q$, '42501');
+SELECT storage_test_expect($q$SELECT count(*) FROM acl_entries$q$, '42501');
 SELECT storage_test_expect($q$SELECT t_reserve(tid(52), 19, 41, 60, 1)$q$, '42501');
 SELECT storage_test_expect(
     $q$UPDATE drive_items SET name = 'x' WHERE item_id = tid(41)$q$, '42501');

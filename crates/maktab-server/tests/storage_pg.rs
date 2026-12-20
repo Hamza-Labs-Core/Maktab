@@ -1,5 +1,5 @@
 //! S04-04 storage on real PostgreSQL: [`PgStorageTx`] and the Drive blob path on the
-//! unified schema (`0601_drive.sql` + `0603_storage.sql`).
+//! unified schema (`0601_drive.sql`, `0602_acl.sql` and `0604_storage.sql`).
 //!
 //! Runs only when `DATABASE_URL` names a throwaway PostgreSQL (CI provides one). Every
 //! statement goes through non-owner `NOINHERIT` logins that hold exactly one Drive
@@ -8,7 +8,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use maktab_crypto::{OsRandom, SecureRandom};
-use maktab_protocol::acl::{AclEntry, Permissions, PrincipalType};
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     BlobId, BlobPurpose, BlobState, DekId, DriveErrorCode, DriveScope, ItemId, ItemKind, ObjectId,
@@ -19,7 +19,7 @@ use maktab_protocol::{ActorId, HomeRegion, TenantId, WorkspaceId};
 use maktab_server::drive::pg::{
     apply_all_migrations, verify_runtime_login_role, PgDriveTx, VerifiedLogin,
 };
-use maktab_server::drive::{BlobReservation, BlobRow, DriveDbRole, DriveTxBackend};
+use maktab_server::drive::{BlobRow, DriveDbRole, DriveTxBackend};
 use maktab_server::storage::pg::{NewEnvelope, NewKey, NewReservation, PgStorageTx};
 use postgres::{Client, NoTls};
 use std::sync::OnceLock;
@@ -70,6 +70,8 @@ fn scope(workspace: u128, region: HomeRegion) -> DriveScope {
 }
 
 struct Db {
+    /// Owner connection, for assertions about stored rows only.
+    raw: Client,
     app: Client,
     app_v: VerifiedLogin,
     admin: Client,
@@ -157,7 +159,6 @@ fn setup(base_url: &str) -> Db {
              COMMIT;"
         ))
         .expect("insert synthetic fixtures");
-    drop(migrator);
 
     let mut app = Client::connect(&role_url(base_url, APP_LOGIN, pass, DB_NAME), NoTls)
         .expect("connect as the app login");
@@ -167,6 +168,7 @@ fn setup(base_url: &str) -> Db {
     let admin_v =
         verify_runtime_login_role(&mut admin, DriveDbRole::Admin).expect("verify admin login");
     Db {
+        raw: migrator,
         app,
         app_v,
         admin,
@@ -360,67 +362,39 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         assert!(!tx.item_mode(file).unwrap().unwrap().vault);
         assert!(tx.item_mode(vault_file).unwrap().unwrap().vault);
         assert_eq!(tx.item_mode(ItemId(id(0x999))).unwrap(), None);
-        assert_eq!(tx.bump_link_generation(file).unwrap(), 2);
-        // Rolled back: the generation stays 1.
     }
 
-    // 3. Sharing goes through the restricted functions and every change moves the one
-    //    workspace epoch.
-    let guest = id(0x72);
-    let epoch0 = {
-        let mut tx = db.app(sc, Some(owner));
-        let acl = tx.list_acl(file).unwrap();
-        assert_eq!(acl.len(), 1);
-        assert_eq!(acl[0].principal_type, PrincipalType::Actor);
-        assert_eq!(acl[0].principal_id, id(OWNER));
-        assert_eq!(
-            acl[0].allow.bits(),
-            127,
-            "the creator grant never includes signing"
-        );
-        tx.workspace_policy().unwrap().acl_epoch
-    };
+    // 3. Sharing has one model, `0602_acl.sql`. The creator's grant is ownership of the
+    //    item, no Owner row is stored, and this schema adds no second grant table.
     {
-        let mut tx = db.app(sc, Some(owner));
-        let e1 = tx
-            .put_acl(file, &AclEntry::actor(guest, Permissions::READ))
-            .unwrap();
-        assert_eq!(e1.0, epoch0.0 + 1);
-        assert_eq!(tx.workspace_policy().unwrap().acl_epoch, e1);
-        assert_eq!(tx.list_acl(file).unwrap().len(), 2);
-        let e2 = tx.delete_acl(file, PrincipalType::Actor, guest).unwrap();
-        assert_eq!(e2.0, epoch0.0 + 2);
-        tx.commit().unwrap();
-    }
-    {
-        let mut tx = db.app(sc, Some(owner));
-        let err = tx
-            .delete_acl(file, PrincipalType::Actor, guest)
-            .unwrap_err();
-        assert_eq!(err.code, DriveErrorCode::NotFound);
-    }
-    {
-        // A group change reaches every workspace of the tenant.
-        let before_b = db
-            .app(sc_b, Some(owner))
-            .workspace_policy()
+        let owner_of: Uuid = db
+            .raw
+            .query_one(
+                "SELECT owner_id FROM drive_items WHERE tenant_id = $1 AND item_id = $2",
+                &[&id(TENANT), &file.0],
+            )
             .unwrap()
-            .acl_epoch;
-        let mut tx = db.app(sc, Some(owner));
-        tx.add_group_member(id(0x91), owner).unwrap();
-        tx.commit().unwrap();
-        let after_b = db
-            .app(sc_b, Some(owner))
-            .workspace_policy()
+            .get(0);
+        assert_eq!(owner_of, id(OWNER));
+        let stored: i64 = db
+            .raw
+            .query_one(
+                "SELECT count(*) FROM acl_entries WHERE tenant_id = $1 AND item_id = $2",
+                &[&id(TENANT), &file.0],
+            )
             .unwrap()
-            .acl_epoch;
-        assert_eq!(after_b.0, before_b.0 + 1);
-        let after_a = db
-            .app(sc, Some(owner))
-            .workspace_policy()
+            .get(0);
+        assert_eq!(stored, 0, "ownership is the creator grant");
+        let duplicates: i64 = db
+            .raw
+            .query_one(
+                "SELECT count(*) FROM pg_class c \
+                  WHERE c.relnamespace = 'public'::regnamespace AND c.relname = 'doc_acl'",
+                &[],
+            )
             .unwrap()
-            .acl_epoch;
-        assert_eq!(after_a.0, epoch0.0 + 3);
+            .get(0);
+        assert_eq!(duplicates, 0);
     }
     {
         // Workspace policy belongs to the admin role.
@@ -469,8 +443,9 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         assert_eq!(err.code, DriveErrorCode::InvalidInput, "vault reservation");
     }
 
-    // 5. Blobs through the Drive backend: a Standard blob reserves its salt and takes the
-    //    mode of its item; the other mode is refused by the database.
+    // 5. Blobs through the Drive backend: a Standard blob needs the salt that was reserved
+    //    for exactly its envelope and takes the mode of its item; the other mode is
+    //    refused by the database.
     let blob_id = BlobId::from_bytes([0x41; 32]);
     let standard_blob = |vault: bool, item: ItemId| BlobRow {
         blob_id,
@@ -488,30 +463,45 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         schema_ver: 1,
         sealed_digest: [0x43; 32],
     };
-    let dims = BlobReservation {
-        chunk_count: 1,
-        total_len: 10,
-    };
     {
         // A Vault-shaped blob for a Standard item.
         let mut tx = PgDriveTx::begin(&mut db.app, &db.app_v, sc, true).unwrap();
         let err = tx
-            .insert_blob_ready(sc, &standard_blob(true, file), &dims)
+            .insert_blob_ready(sc, &standard_blob(true, file))
             .unwrap_err();
         assert_eq!(err.code, DriveErrorCode::InvalidInput);
     }
     {
-        // A Standard blob for a Vault item: the reservation is refused first.
+        // A Standard blob for a Vault item: it can have no reservation.
         let mut tx = PgDriveTx::begin(&mut db.app, &db.app_v, sc, true).unwrap();
         let err = tx
-            .insert_blob_ready(sc, &standard_blob(false, vault_file), &dims)
+            .insert_blob_ready(sc, &standard_blob(false, vault_file))
             .unwrap_err();
         assert_eq!(err.code, DriveErrorCode::InvalidInput);
+    }
+    {
+        // A Standard blob whose salt was never reserved is refused.
+        let mut tx = PgDriveTx::begin(&mut db.app, &db.app_v, sc, true).unwrap();
+        let err = tx
+            .insert_blob_ready(sc, &standard_blob(false, file))
+            .unwrap_err();
+        assert_eq!(err.code, DriveErrorCode::InvalidInput, "unreserved salt");
+    }
+    {
+        // The reservation is made, and committed, before anything is sealed.
+        let mut tx = db.app(sc, Some(owner));
+        tx.reserve_write(&NewReservation {
+            object_id: ObjectId(id(0x302)),
+            salt: [3; 32],
+            ..reservation(3, dek1, file)
+        })
+        .unwrap();
+        tx.commit().unwrap();
     }
     {
         let mut tx = PgDriveTx::begin(&mut db.app, &db.app_v, sc, true).unwrap();
         assert!(tx
-            .insert_blob_ready(sc, &standard_blob(false, file), &dims)
+            .insert_blob_ready(sc, &standard_blob(false, file))
             .unwrap());
         let stored = tx.get_blob(sc, blob_id).unwrap().unwrap();
         assert_eq!(stored, standard_blob(false, file));
@@ -639,7 +629,7 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         row.object_id = ObjectId(id(0x303));
         row.storage_mac = StorageMac::from_bytes([0x45; 32]);
         row.salt = Some([7; 32]);
-        let err = tx.insert_blob_ready(sc, &row, &dims).unwrap_err();
+        let err = tx.insert_blob_ready(sc, &row).unwrap_err();
         assert_eq!(err.code, DriveErrorCode::Conflict);
     }
 
@@ -648,12 +638,7 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         let mut tx = db.app(sc_b, Some(owner));
         assert!(tx.active_key().unwrap().is_none());
         assert!(tx.key(dek2).unwrap().is_none());
-        assert!(tx.list_acl(file).unwrap().is_empty());
         assert_eq!(tx.item_mode(file).unwrap(), None);
-        let err = tx
-            .put_acl(file, &AclEntry::actor(guest, Permissions::READ))
-            .unwrap_err();
-        assert_eq!(err.code, DriveErrorCode::NotFound);
     }
     {
         let mut tx = db.app(scope(WS_A, HomeRegion::Eu), Some(owner));
