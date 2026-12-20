@@ -73,6 +73,10 @@ pub const MAX_YRS_PENDING_BYTES: usize = 4 * 1024 * 1024;
 /// Most buffered frames any single writer (Yrs client) may hold, so one writer cannot fill the
 /// shared pending buffer for everyone else.
 pub const MAX_YRS_PENDING_PER_WRITER: usize = 32;
+/// Imports after which a buffered frame expires. Client ids are not authenticated, so frames
+/// whose dependencies never arrive (spoofed writers, forged references) would otherwise hold
+/// buffer slots for good; an expired honest frame is sent again by its peer's next sync.
+pub const MAX_YRS_PENDING_AGE_IMPORTS: u64 = 1024;
 /// Maximum valid placement/list rank (`2^53 - 1`, matching `MAX_WRITER_PEER_ID`).
 const MAX_PLACEMENT_RANK: u64 = MAX_WRITER_PEER_ID;
 /// Maximum Kleppmann log entries processed per `import` or `replay_step` call.
@@ -170,9 +174,19 @@ struct PendingYrsFrame {
     /// Clients whose item or GC blocks this frame carries, wherever they start. (`upper`
     /// only lists clients whose blocks start at clock 0, so it misses gap frames.)
     writers: Vec<u64>,
+    /// [`FrameScan::required_clocks`], computed once so retries skip frames still waiting
+    /// without decoding them again.
+    required: Vec<(u64, u32)>,
+    /// `import_seq` when the frame was buffered (see [`MAX_YRS_PENDING_AGE_IMPORTS`]).
+    buffered_at: u64,
 }
 
 impl PendingYrsFrame {
+    /// `true` once `sv` holds everything the frame references or deletes outside itself.
+    fn deps_present(&self, sv: &StateVector) -> bool {
+        sv_covers(sv, &self.lower) && requirements_met(&self.required, sv)
+    }
+
     /// Clients whose blocks this frame carries.
     fn writers(&self) -> impl Iterator<Item = u64> + '_ {
         self.writers.iter().copied()
@@ -355,7 +369,12 @@ impl FrameScan {
     /// origin and parent ID, and that graph has no cycle. Items an honest peer created always
     /// reference earlier items, so a cycle (including a forward or self reference within one
     /// client) only comes from a forged frame, and Yrs would park it forever.
+    ///
+    /// O(items · log items). Callers run it only once the frame's dependencies are present,
+    /// right before the probe, so buffered frames are never re-checked while they wait.
     fn refs_acyclic(&self) -> bool {
+        #[cfg(test)]
+        ACYCLIC_CHECKS.with(|c| c.set(c.get() + 1));
         let n = self.items.len();
         // Items of one client are contiguous and ascending: sections are unique per client.
         let mut spans: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
@@ -375,24 +394,41 @@ impl FrameScan {
             // The item holding `clock`, or the last item before the GC block holding it.
             at.checked_sub(1).map(|j| lo + j)
         };
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut indegree = vec![0usize; n];
+        // Edges `dep -> item` in flat (CSR) arrays.
+        let mut edges: Vec<(usize, usize)> = Vec::with_capacity(n * 2);
         for (i, it) in self.items.iter().enumerate() {
-            let prev = (i > 0 && self.items[i - 1].client == it.client).then(|| i - 1);
-            let refs = [it.origin, it.right_origin, it.parent_id]
+            if i > 0 && self.items[i - 1].client == it.client {
+                edges.push((i - 1, i));
+            }
+            for (c, clock) in [it.origin, it.right_origin, it.parent_id]
                 .into_iter()
                 .flatten()
-                .filter_map(|(c, clock)| holder(c, clock));
-            for dep in prev.into_iter().chain(refs) {
-                dependents[dep].push(i);
-                indegree[i] += 1;
+            {
+                if let Some(dep) = holder(c, clock) {
+                    edges.push((dep, i));
+                }
             }
+        }
+        let mut start = vec![0usize; n + 1];
+        let mut indegree = vec![0usize; n];
+        for &(dep, i) in &edges {
+            start[dep + 1] += 1;
+            indegree[i] += 1;
+        }
+        for k in 0..n {
+            start[k + 1] += start[k];
+        }
+        let mut fill = start.clone();
+        let mut dependents = vec![0usize; edges.len()];
+        for &(dep, i) in &edges {
+            dependents[fill[dep]] = i;
+            fill[dep] += 1;
         }
         let mut ready: Vec<usize> = (0..n).filter(|&i| indegree[i] == 0).collect();
         let mut done = 0usize;
         while let Some(i) = ready.pop() {
             done += 1;
-            for &d in &dependents[i] {
+            for &d in &dependents[start[i]..start[i + 1]] {
                 indegree[d] -= 1;
                 if indegree[d] == 0 {
                     ready.push(d);
@@ -402,17 +438,67 @@ impl FrameScan {
         done == n
     }
 
-    /// `true` iff every origin and parent ID of every item is already integrated or carried by
-    /// this frame. Otherwise Yrs would park those items internally and integrate them later
-    /// without our validation, so the whole frame waits in `pending_frames`.
-    fn refs_covered(&self, sv: &StateVector) -> bool {
-        self.items.iter().all(|it| {
-            [it.origin, it.right_origin, it.parent_id]
+    /// Per client, the clock the integrated state must reach before Yrs can integrate this
+    /// frame without parking anything: one past every origin, right origin and parent ID the
+    /// frame does not carry itself, and the end of every part of a delete range the frame
+    /// does not carry. Yrs keeps unmet references in `store.pending` and unmet deletes in
+    /// `store.pending_ds`, integrating them later without our validation, and a forged
+    /// delete of future clocks would silently delete that writer's later items.
+    fn required_clocks(&self) -> BTreeMap<u64, u32> {
+        let mut req: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut need = |client: u64, upto: u32| {
+            let r = req.entry(client).or_insert(0);
+            *r = (*r).max(upto);
+        };
+        for it in &self.items {
+            for (c, clock) in [it.origin, it.right_origin, it.parent_id]
                 .into_iter()
                 .flatten()
-                .all(|(c, clock)| clock < sv.get(&ClientID::new(c)) || self.covers(c, clock))
-        })
+            {
+                if !self.covers(c, clock) {
+                    need(c, clock.saturating_add(1));
+                }
+            }
+        }
+        let empty = Vec::new();
+        for (&c, ranges) in &self.deletes {
+            let covered = self.covered.get(&c).unwrap_or(&empty);
+            for &(s, e) in ranges {
+                // Walk [s, e) and keep the end of its last uncovered part.
+                let mut at = s;
+                while at < e {
+                    let i = covered.partition_point(|&(cs, _)| cs <= at);
+                    if i > 0 && at < covered[i - 1].1 {
+                        at = covered[i - 1].1;
+                        continue;
+                    }
+                    let next = covered.get(i).map_or(e, |&(cs, _)| cs.min(e));
+                    need(c, next);
+                    at = next;
+                }
+            }
+        }
+        req
     }
+
+    /// `true` iff everything this frame references or deletes outside itself is already
+    /// integrated (see [`Self::required_clocks`]). Otherwise the whole frame waits in
+    /// `pending_frames`.
+    fn refs_covered(&self, sv: &StateVector) -> bool {
+        requirements_met(&self.required_clocks().into_iter().collect::<Vec<_>>(), sv)
+    }
+}
+
+fn requirements_met(required: &[(u64, u32)], sv: &StateVector) -> bool {
+    required
+        .iter()
+        .all(|&(c, upto)| sv.get(&ClientID::new(c)) >= upto)
+}
+
+#[cfg(test)]
+thread_local! {
+    static ACYCLIC_CHECKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    static PENDING_REDECODES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// A keyed value item of a schema map, resolved to the key it writes.
@@ -2006,8 +2092,13 @@ pub struct YrsEngine {
     pending_frames: Vec<PendingYrsFrame>,
     pending_bytes: usize,
     quarantined_frames: u64,
-    /// Buffered over-budget frames evicted to make room for lower-rank frames.
+    /// Buffered frames evicted to make room for lower-rank frames, or expired after
+    /// `pending_age_limit` imports.
     evicted_pending_frames: u64,
+    /// Count of imports that passed the structural scan; ages buffered frames.
+    import_seq: u64,
+    /// Imports after which a buffered frame expires ([`MAX_YRS_PENDING_AGE_IMPORTS`]).
+    pending_age_limit: u64,
     /// Record values (`tree_placements` + `list_claims`) integrated so far: the rank budget.
     record_units: u64,
     scoped_texts: BTreeSet<EntityId>,
@@ -2066,6 +2157,8 @@ impl YrsEngine {
             pending_bytes: 0,
             quarantined_frames: 0,
             evicted_pending_frames: 0,
+            import_seq: 0,
+            pending_age_limit: MAX_YRS_PENDING_AGE_IMPORTS,
             record_units: 0,
             scoped_texts: BTreeSet::new(),
             cache_delta,
@@ -2116,8 +2209,9 @@ impl YrsEngine {
         self.quarantined_frames
     }
 
-    /// Number of buffered frames that waited only for rank budget and were evicted, highest
-    /// rank first, to make room in a full pending buffer. The sender resends them later.
+    /// Number of buffered frames dropped from the pending buffer: frames that waited only for
+    /// rank budget, evicted highest rank first to make room, and frames that expired after
+    /// [`MAX_YRS_PENDING_AGE_IMPORTS`] imports. Their senders resend them on the next sync.
     pub fn evicted_pending_frames(&self) -> u64 {
         self.evicted_pending_frames
     }
@@ -2571,6 +2665,21 @@ impl YrsEngine {
         Ok(self.doc.transact().state_vector() == expected_sv)
     }
 
+    /// Drop buffered frames older than `pending_age_limit` imports, so frames whose
+    /// dependencies never arrive cannot hold buffer slots (or a writer's quota) for good.
+    fn expire_stale_pending(&mut self) {
+        let (seq, limit) = (self.import_seq, self.pending_age_limit);
+        let before = self.pending_frames.len();
+        self.pending_frames
+            .retain(|p| seq.saturating_sub(p.buffered_at) <= limit);
+        let expired = before - self.pending_frames.len();
+        if expired > 0 {
+            self.pending_bytes = self.pending_frames.iter().map(|p| p.raw.len()).sum();
+            self.evicted_pending_frames =
+                self.evicted_pending_frames.saturating_add(expired as u64);
+        }
+    }
+
     fn keep_pending(&mut self, frame: PendingYrsFrame) {
         self.pending_bytes = self.pending_bytes.saturating_add(frame.raw.len());
         self.pending_frames.push(frame);
@@ -2581,6 +2690,7 @@ impl YrsEngine {
     /// buffer is full, frames that only wait for rank budget (their dependencies are present)
     /// are evicted highest rank first. Returns `false` when there is still no room.
     fn room_for_pending(&mut self, frame: &PendingYrsFrame) -> Result<bool> {
+        self.expire_stale_pending();
         for writer in frame.writers() {
             let held = self
                 .pending_frames
@@ -2651,14 +2761,12 @@ impl YrsEngine {
         // Backstop for the scan's acyclic-reference check: a frame whose references were all
         // present must integrate completely. Blocks Yrs parks internally (a reference cycle,
         // a forward origin) would stay pending forever and are never applied to `self.doc`.
-        if self
-            .tx_shadow
-            .doc
-            .transact()
-            .store()
-            .pending_update()
-            .is_some()
-        {
+        let parked = {
+            let txn = self.tx_shadow.doc.transact();
+            let store = txn.store();
+            store.pending_update().is_some() || store.pending_ds().is_some()
+        };
+        if parked {
             self.tx_shadow.dirty = true;
             self.tx_shadow.staged = None;
             return Err(corrupt_update());
@@ -2684,10 +2792,12 @@ impl YrsEngine {
             self.pending_bytes = 0;
             for frame in current_batch {
                 let sv_before = self.doc.transact().state_vector();
-                if !sv_covers(&sv_before, &frame.lower) {
+                if !frame.deps_present(&sv_before) {
                     self.keep_pending(frame);
                     continue;
                 }
+                #[cfg(test)]
+                PENDING_REDECODES.with(|c| c.set(c.get() + 1));
                 let Ok((update, scan)) = decode_yrs_update_v1_scanned(&frame.raw) else {
                     self.quarantined_frames = self.quarantined_frames.saturating_add(1);
                     continue;
@@ -2709,6 +2819,10 @@ impl YrsEngine {
                     .saturating_add(resolved.new_record_units(&sv_before));
                 if !rank_within_record_budget(max_rank, units_after) {
                     self.keep_pending(frame);
+                    continue;
+                }
+                if !scan.refs_acyclic() {
+                    self.quarantined_frames = self.quarantined_frames.saturating_add(1);
                     continue;
                 }
                 let Ok(captured) = self.probe_frame(&frame.raw) else {
@@ -3636,9 +3750,23 @@ impl CollabEngine for YrsEngine {
         let (update, scan) = decode_yrs_update_v1_scanned(raw)?;
         let upper = update.state_vector();
         let lower = update.state_vector_lower();
+        self.import_seq = self.import_seq.saturating_add(1);
+        self.expire_stale_pending();
 
         let sv_before = self.doc.transact().state_vector();
-        let missing_dep = !sv_covers(&sv_before, &lower) || !scan.refs_covered(&sv_before);
+        let required: Vec<(u64, u32)> = scan.required_clocks().into_iter().collect();
+        // Only this engine writes the local client's items, so a frame that references or
+        // deletes local clocks beyond what we have written is forged; buffering it would let
+        // it delete our own later edits once they exist.
+        let local = self.doc.client_id().get();
+        if required
+            .iter()
+            .any(|&(c, upto)| c == local && sv_before.get(&ClientID::new(c)) < upto)
+        {
+            return Err(corrupt_update());
+        }
+        let missing_dep =
+            !sv_covers(&sv_before, &lower) || !requirements_met(&required, &sv_before);
         let already_buffered = self.pending_frames.iter().any(|p| p.raw == raw);
 
         // Schema allow-list, writer identity and record fields of every item resolvable now
@@ -3655,6 +3783,8 @@ impl CollabEngine for YrsEngine {
             upper: upper.clone(),
             max_rank,
             writers: scan.covered.keys().copied().collect(),
+            required,
+            buffered_at: self.import_seq,
         };
 
         let mut frames = Vec::new();
@@ -3671,6 +3801,9 @@ impl CollabEngine for YrsEngine {
             }
             (YrsImportCollector::default(), YrsCacheDelta::default())
         } else {
+            if !scan.refs_acyclic() {
+                return Err(corrupt_update());
+            }
             let captured = self.probe_frame(raw)?;
             if !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper) {
                 // `probe_frame` already refused any frame Yrs could not fully integrate, so
@@ -3764,6 +3897,10 @@ impl CollabEngine for YrsEngine {
         self.parked.values().map(VecDeque::len).sum()
     }
 
+    fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
     fn has_pending_replay(&self) -> bool {
         self.has_replay_backlog()
     }
@@ -3820,7 +3957,7 @@ impl CollabEngine for YrsEngine {
         // and rank-admission rules as a live import.
         let (snap_update, snap_scan) = decode_yrs_update_v1_scanned(&cp.snapshot)?;
         let empty_sv = StateVector::default();
-        if !snap_scan.refs_covered(&empty_sv) {
+        if !snap_scan.refs_covered(&empty_sv) || !snap_scan.refs_acyclic() {
             return Err(corrupt_update());
         }
         let snap_resolved = fresh_index.resolve(&snap_scan)?;
@@ -3851,7 +3988,7 @@ impl CollabEngine for YrsEngine {
                     && scan.refs_covered(&sv_before)
                     && rank_within_record_budget(max_rank, units_after);
                 let still_unresolved = if ready {
-                    if apply_update_guarded(&fresh_doc, upd) != Some(true) {
+                    if !scan.refs_acyclic() || apply_update_guarded(&fresh_doc, upd) != Some(true) {
                         return Err(corrupt_update());
                     }
                     fresh_index.commit(&resolved);
@@ -3874,8 +4011,18 @@ impl CollabEngine for YrsEngine {
                         upper,
                         max_rank,
                         writers: scan.covered.keys().copied().collect(),
+                        required: scan.required_clocks().into_iter().collect(),
+                        buffered_at: self.import_seq,
                     });
                 }
+            }
+        }
+        // Backstop: nothing may stay parked inside the restored doc.
+        {
+            let txn = fresh_doc.transact();
+            let store = txn.store();
+            if store.pending_update().is_some() || store.pending_ds().is_some() {
+                return Err(corrupt_update());
             }
         }
 
@@ -4542,11 +4689,6 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
         });
     }
     scan.normalize();
-    if collect && !scan.refs_acyclic() {
-        return Err(CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        });
-    }
     Ok(scan)
 }
 
@@ -7907,10 +8049,8 @@ mod tests {
             ),
         ];
         for (label, raw) in frames {
-            assert!(
-                scan_yrs_update_v1(&raw, true).is_err(),
-                "{label}: scan rejects it"
-            );
+            let scan = scan_yrs_update_v1(&raw, true).expect("well-formed");
+            assert!(!scan.refs_acyclic(), "{label}: the cycle check rejects it");
             let mut eng = make_test_yrs_engine(DOC, PeerId(20));
             let res = eng.import(&raw);
             assert!(is_corrupt(&res), "{label}: import rejects it, got {res:?}");
@@ -8029,5 +8169,680 @@ mod tests {
             create_node(EntityId(Uuid::from_u128(0x7e3e)), None),
         )
         .expect("local commit still has its base");
+    }
+
+    /// Round-13 review: the reviewer's attack, fuzz and cost probes as regression tests.
+    mod review_r13 {
+        use super::*;
+        use yrs::{Array, ArrayPrelim, GetString, Map, MapPrelim, Text, TextPrelim, Transact};
+
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn below(&mut self, n: u64) -> u64 {
+                if n == 0 {
+                    0
+                } else {
+                    self.next() % n
+                }
+            }
+        }
+
+        fn ds_only(sections: &[(u64, &[(u32, u32)])]) -> Vec<u8> {
+            with_delete_set(vec![0u8, 0u8], sections)
+        }
+
+        fn parked(eng: &YrsEngine) -> bool {
+            let txn = eng.doc.transact();
+            let store = txn.store();
+            store.pending_update().is_some() || store.pending_ds().is_some()
+        }
+
+        /// P1: a delete set naming clocks nobody has integrated waits in the engine's buffer
+        /// instead of parking in Yrs, so later imports settle and client 99's real blocks are
+        /// not silently deleted when they arrive.
+        #[test]
+        fn delete_set_of_future_clocks_of_a_remote_client_waits_in_the_buffer() {
+            let mut eng = make_test_yrs_engine(0x9100, PeerId(20));
+            let forged = ds_only(&[(99, &[(0, 1_000_000)])]);
+            assert_eq!(
+                scan_yrs_update_v1(&forged, true)
+                    .expect("well-formed")
+                    .required_clocks(),
+                BTreeMap::from([(99, 1_000_000)])
+            );
+            assert!(eng.import(&forged).expect("buffered").pending);
+            assert!(!parked(&eng), "nothing parks inside Yrs");
+            assert_eq!(eng.pending_frame_count(), 1);
+            let n99 = EntityId(Uuid::from_u128(0x9199));
+            eng.import(&single_record_raw(99, n99, 1, 1))
+                .expect("peer 99");
+            assert!(eng.project().expect("project").nodes.contains_key(&n99));
+            assert!(!parked(&eng));
+            // It expires after the age limit, and imports stop reporting pending.
+            eng.pending_age_limit = 2;
+            for i in 0..3u64 {
+                eng.import(&single_record_raw(
+                    30 + i,
+                    EntityId(Uuid::from_u128(0x9101 + u128::from(i))),
+                    1,
+                    1,
+                ))
+                .expect("later import");
+            }
+            assert_eq!(eng.pending_frame_count(), 0);
+            assert!(eng.evicted_pending_frames() >= 1);
+            let last = eng
+                .import(&single_record_raw(
+                    40,
+                    EntityId(Uuid::from_u128(0x9105)),
+                    1,
+                    1,
+                ))
+                .expect("settled");
+            assert!(!last.pending);
+        }
+
+        /// P1: a frame deleting its own writer's future clocks waits too.
+        #[test]
+        fn delete_of_the_senders_own_future_clocks_waits_in_the_buffer() {
+            let mut eng = make_test_yrs_engine(0x9110, PeerId(20));
+            let key = format!("attr:{}:title", Uuid::from_u128(0x9111));
+            let raw = with_delete_set(
+                encode_raw_items(
+                    85,
+                    0,
+                    vec![RawItem {
+                        origin: None,
+                        right: None,
+                        parent: Some(("nodes_meta", Some(key.as_str()))),
+                        content: ItemContent::Any(vec![Any::String("T".into())]),
+                    }],
+                ),
+                &[(85, &[(5, 10)])],
+            );
+            assert!(eng.import(&raw).expect("buffered").pending);
+            assert!(!parked(&eng));
+            assert_eq!(eng.pending_frame_count(), 1);
+        }
+
+        /// P1: references to or deletes of the local client's clocks beyond what it has
+        /// written are forged: they are refused, so they can never delete our later edits.
+        #[test]
+        fn delete_set_of_the_local_clients_future_clocks_is_corrupt() {
+            let forged = ds_only(&[(99, &[(0, 1_000_000)])]);
+            let mut a = make_test_yrs_engine(0x9400, PeerId(99));
+            let mut b = make_test_yrs_engine(0x9400, PeerId(20));
+            assert!(is_corrupt(&a.import(&forged)), "local client 99 refuses it");
+            assert!(b.import(&forged).expect("remote buffers it").pending);
+            let n = EntityId(Uuid::from_u128(0x9401));
+            let batch = a
+                .transact(test_origin(0x9400, 99, 1), create_node(n, None))
+                .expect("local create");
+            assert!(a.project().unwrap().nodes.contains_key(&n));
+            b.import(&batch.raw).expect("b imports a's edit");
+            assert!(
+                b.project().unwrap().nodes.contains_key(&n),
+                "not deleted by the forgery"
+            );
+            assert!(!parked(&a) && !parked(&b));
+            let origin_ahead = encode_raw_items(
+                85,
+                0,
+                vec![RawItem {
+                    origin: Some((99, 500)),
+                    right: None,
+                    parent: None,
+                    content: ItemContent::String("x".into()),
+                }],
+            );
+            assert!(is_corrupt(&a.import(&origin_ahead)));
+        }
+
+        /// Parent-ID cycles and self parents are refused before any probe.
+        #[test]
+        fn parent_id_cycles_are_corrupt() {
+            let frame = |pairs: &[(u64, u64)]| {
+                let mut enc = EncoderV1::new();
+                enc.write_var(pairs.len() as u32);
+                for &(c, p) in pairs {
+                    enc.write_var(1u32);
+                    enc.write_client(ClientID::new(c));
+                    enc.write_var(0u32);
+                    let content = ItemContent::String("p".into());
+                    enc.write_info(content.get_ref_number());
+                    enc.write_parent_info(false);
+                    enc.write_left_id(&yrs::ID::new(ClientID::new(p), 0));
+                    content.encode(&mut enc);
+                }
+                enc.write_var(0u32);
+                enc.to_vec()
+            };
+            for raw in [frame(&[(85, 86), (86, 85)]), frame(&[(85, 85)])] {
+                let mut eng = make_test_yrs_engine(0x9120, PeerId(20));
+                assert!(is_corrupt(&eng.import(&raw)));
+                assert!(!parked(&eng));
+                let later = eng
+                    .import(&single_record_raw(
+                        31,
+                        EntityId(Uuid::from_u128(0x9122)),
+                        1,
+                        1,
+                    ))
+                    .expect("later");
+                assert!(!later.pending);
+            }
+        }
+
+        /// Three-client mixed origin / right-origin cycles and forward right origins.
+        #[test]
+        fn mixed_origin_cycles_are_corrupt() {
+            let it = |o: Option<(u64, u32)>, r: Option<(u64, u32)>| RawItem {
+                origin: o,
+                right: r,
+                parent: None,
+                content: ItemContent::String("x".into()),
+            };
+            let three = encode_raw_sections(vec![
+                (85, 0, vec![it(Some((86, 0)), None)]),
+                (86, 0, vec![it(None, Some((87, 0)))]),
+                (87, 0, vec![it(Some((85, 0)), Some((85, 0)))]),
+            ]);
+            let forward_right = encode_raw_items(
+                85,
+                0,
+                vec![
+                    it(None, Some((85, 1))),
+                    RawItem {
+                        origin: None,
+                        right: None,
+                        parent: Some(("content", None)),
+                        content: ItemContent::String("y".into()),
+                    },
+                ],
+            );
+            for raw in [three, forward_right] {
+                let mut eng = make_test_yrs_engine(0x9130, PeerId(20));
+                assert!(is_corrupt(&eng.import(&raw)));
+                assert!(!parked(&eng));
+            }
+        }
+
+        /// A cycle spread over two frames waits in the buffer (each frame lacks the other's
+        /// item) and never parks inside Yrs; honest frames still integrate meanwhile.
+        #[test]
+        fn cross_frame_cycles_wait_and_never_park() {
+            let it = |o: (u64, u32)| RawItem {
+                origin: Some(o),
+                right: None,
+                parent: None,
+                content: ItemContent::String("x".into()),
+            };
+            let mut eng = make_test_yrs_engine(0x9140, PeerId(20));
+            assert!(
+                eng.import(&encode_raw_items(85, 0, vec![it((86, 0))]))
+                    .unwrap()
+                    .pending
+            );
+            assert!(
+                eng.import(&encode_raw_items(86, 0, vec![it((85, 0))]))
+                    .unwrap()
+                    .pending
+            );
+            let merged =
+                encode_raw_sections(vec![(86, 0, vec![it((85, 0))]), (87, 0, vec![it((86, 0))])]);
+            assert!(eng.import(&merged).unwrap().pending);
+            assert_eq!(eng.pending_frame_count(), 3);
+            assert!(!parked(&eng));
+            let n = EntityId(Uuid::from_u128(0x9141));
+            eng.import(&single_record_raw(31, n, 1, 1)).expect("honest");
+            assert!(eng.project().unwrap().nodes.contains_key(&n));
+        }
+
+        /// Huge clocks and GC ranges import without panicking or parking.
+        #[test]
+        fn huge_clock_gaps_do_not_park() {
+            let root = |s: &str| RawItem {
+                origin: None,
+                right: None,
+                parent: Some(("content", None)),
+                content: ItemContent::String(s.into()),
+            };
+            let mut eng = make_test_yrs_engine(0x9150, PeerId(20));
+            assert!(
+                eng.import(&encode_raw_items(85, u32::MAX - 4, vec![root("ab")]))
+                    .unwrap()
+                    .pending
+            );
+            let mut enc = EncoderV1::new();
+            enc.write_var(1u32);
+            enc.write_var(2u32);
+            enc.write_client(ClientID::new(86));
+            enc.write_var(0u32);
+            enc.write_info(0);
+            enc.write_len(u32::MAX - 8);
+            write_raw_items(&mut enc, vec![root("z")]);
+            enc.write_var(0u32);
+            eng.import(&enc.to_vec()).expect("giant GC + item");
+            let into_gc = encode_raw_items(
+                87,
+                0,
+                vec![RawItem {
+                    origin: Some((86, 1000)),
+                    right: None,
+                    parent: None,
+                    content: ItemContent::String("q".into()),
+                }],
+            );
+            eng.import(&into_gc).expect("origin inside the GC range");
+            assert!(!parked(&eng));
+        }
+
+        /// P3-2: spoofed client ids that fill the shared buffer, or one victim's per-writer
+        /// quota, with frames that wait forever lock honest frames out only until they expire.
+        #[test]
+        fn spoofed_writers_lock_honest_frames_out_only_until_they_expire() {
+            let waiting = |c: u64, clock: u32| {
+                encode_raw_items(
+                    c,
+                    clock,
+                    vec![RawItem {
+                        origin: Some((9999, 0)),
+                        right: None,
+                        parent: None,
+                        content: ItemContent::String("w".into()),
+                    }],
+                )
+            };
+            let doc = Doc::with_client_id(50);
+            let txt = doc.get_or_insert_text("content");
+            let mut ups = Vec::new();
+            for s in ["a", "b"] {
+                let sv = doc.transact().state_vector();
+                txt.insert(&mut doc.transact_mut(), 0, s);
+                ups.push(doc.transact().encode_diff_v1(&sv));
+            }
+            let age = 4u64;
+            let advance = |eng: &mut YrsEngine, base: u128| {
+                for i in 0..=u128::from(age) {
+                    eng.import(&single_record_raw(
+                        200 + i as u64,
+                        EntityId(Uuid::from_u128(base + i)),
+                        1,
+                        1,
+                    ))
+                    .expect("honest import");
+                }
+            };
+
+            // Shared buffer: 8 fake writers x 32 frames.
+            let mut eng = make_test_yrs_engine(0x9160, PeerId(20));
+            for c in 1000..1008u64 {
+                for k in 0..MAX_YRS_PENDING_PER_WRITER as u32 {
+                    assert!(eng.import(&waiting(c, k * 2)).expect("spoof").pending);
+                }
+            }
+            assert_eq!(eng.pending_frame_count(), MAX_YRS_PENDING_UPDATES);
+            assert_eq!(eng.import(&ups[1]), Err(CollabError::BudgetExceeded));
+            // Within the age limit nothing changes; past it the spoofed frames expire.
+            eng.pending_age_limit = age;
+            advance(&mut eng, 0x9170);
+            assert!(eng.import(&ups[1]).expect("buffered after expiry").pending);
+            eng.import(&ups[0]).expect("its past arrives");
+            assert_eq!(
+                eng.doc
+                    .get_or_insert_text("content")
+                    .get_string(&eng.doc.transact()),
+                "ba"
+            );
+
+            // One victim's quota.
+            let mut eng = make_test_yrs_engine(0x9161, PeerId(20));
+            for k in 0..MAX_YRS_PENDING_PER_WRITER as u32 {
+                eng.import(&waiting(50, 100 + k * 2)).expect("spoof");
+            }
+            assert_eq!(eng.import(&ups[1]), Err(CollabError::BudgetExceeded));
+            eng.pending_age_limit = age;
+            advance(&mut eng, 0x9180);
+            assert!(eng.import(&ups[1]).expect("buffered after expiry").pending);
+        }
+
+        // ---- 2: honest multi-client fuzz ----
+        fn honest_frames(seed: u64, peers: usize, steps: usize, nested: bool) -> Vec<Vec<u8>> {
+            let mut rng = Rng(seed | 1);
+            let docs: Vec<Doc> = (0..peers)
+                .map(|i| {
+                    let d = Doc::with_options(yrs::Options {
+                        client_id: ClientID::new(100 + i as u64),
+                        skip_gc: rng.below(2) == 0,
+                        ..Default::default()
+                    });
+                    d
+                })
+                .collect();
+            let mut frames = Vec::new();
+            let mut logs: Vec<Vec<Vec<u8>>> = vec![Vec::new(); peers];
+            for _ in 0..steps {
+                let p = rng.below(peers as u64) as usize;
+                let d = &docs[p];
+                let before = d.transact().state_vector();
+                {
+                    let txt = d.get_or_insert_text("content");
+                    let mroot = d.get_or_insert_map("m");
+                    let mut tx = d.transact_mut();
+                    let len = txt.len(&tx);
+                    match rng.below(if nested { 6 } else { 4 }) {
+                        0 | 1 => {
+                            let at = rng.below(len as u64 + 1) as u32;
+                            txt.insert(
+                                &mut tx,
+                                at,
+                                ["a", "bc", "def", "gh"][rng.below(4) as usize],
+                            );
+                        }
+                        2 if len > 0 => {
+                            let at = rng.below(len as u64) as u32;
+                            let n = 1 + rng.below((len - at).min(4) as u64) as u32;
+                            txt.remove_range(&mut tx, at, n);
+                        }
+                        3 if len > 0 => {
+                            let at = rng.below(len as u64) as u32;
+                            let n = 1 + rng.below((len - at).min(3) as u64) as u32;
+                            let attrs: Attrs = [(Arc::<str>::from("b"), Any::Bool(true))]
+                                .into_iter()
+                                .collect();
+                            txt.format(&mut tx, at, n, attrs);
+                        }
+                        4 => {
+                            let m = &mroot;
+                            let k = format!("k{}", rng.below(5));
+                            let a = m.insert(&mut tx, k, ArrayPrelim::default());
+                            a.push_back(&mut tx, "v");
+                            let t = a.push_back(&mut tx, TextPrelim::new("t"));
+                            t.insert(&mut tx, 0, "u");
+                        }
+                        5 => {
+                            let m = &mroot;
+                            let keys: Vec<String> = m.keys(&tx).map(String::from).collect();
+                            if let Some(k) = keys.get(rng.below(keys.len() as u64 + 1) as usize) {
+                                if let Some(yrs::Out::YArray(a)) = m.get(&tx, k) {
+                                    let l = a.len(&tx);
+                                    a.insert(&mut tx, rng.below(l as u64 + 1) as u32, "w");
+                                    if l > 0 && rng.below(2) == 0 {
+                                        a.remove(&mut tx, rng.below(l as u64) as u32);
+                                    }
+                                } else {
+                                    m.insert(
+                                        &mut tx,
+                                        format!("n{}", rng.below(3)),
+                                        MapPrelim::default(),
+                                    );
+                                }
+                            }
+                        }
+                        _ => {
+                            txt.insert(&mut tx, 0, "z");
+                        }
+                    }
+                }
+                let u = d.transact().encode_diff_v1(&before);
+                frames.push(u.clone());
+                logs[p].push(u);
+                // random syncs between peers in random direction
+                if rng.below(3) == 0 {
+                    let a = rng.below(peers as u64) as usize;
+                    let b = rng.below(peers as u64) as usize;
+                    if a != b {
+                        let sv = docs[b].transact().state_vector();
+                        let diff = docs[a].transact().encode_diff_v1(&sv);
+                        frames.push(diff.clone());
+                        docs[b]
+                            .transact_mut()
+                            .apply_update(Update::decode_v1(&diff).unwrap())
+                            .unwrap();
+                    }
+                }
+            }
+            // full states and merged updates
+            for d in &docs {
+                frames.push(
+                    d.transact()
+                        .encode_state_as_update_v1(&StateVector::default()),
+                );
+            }
+            let all: Vec<&[u8]> = frames.iter().map(|v| v.as_slice()).collect();
+            if let Ok(Ok(m)) = std::panic::catch_unwind(|| yrs::merge_updates_v1(all)) {
+                frames.push(m);
+            }
+            let take = frames.len().min(8);
+            let tail: Vec<&[u8]> = frames[frames.len() - take..]
+                .iter()
+                .map(|v| v.as_slice())
+                .collect();
+            if let Ok(Ok(m)) = std::panic::catch_unwind(|| yrs::merge_updates_v1(tail)) {
+                frames.push(m);
+            }
+            frames
+        }
+
+        #[test]
+        fn honest_frames_pass_the_scan_and_cycle_check() {
+            let iters: u64 = std::env::var("R12_ITERS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(600);
+            let mut checked = 0usize;
+            let mut rejected = Vec::new();
+            for seed in 1..=iters {
+                let nested = seed % 2 == 0;
+                let peers = 2 + (seed % 4) as usize;
+                for (i, f) in honest_frames(
+                    seed.wrapping_mul(0x9E3779B97F4A7C15),
+                    peers,
+                    8 + (seed % 40) as usize,
+                    nested,
+                )
+                .iter()
+                .enumerate()
+                {
+                    checked += 1;
+                    // merged updates may legitimately carry Skip blocks: check acyclicity only
+                    match scan_yrs_update_v1(f, true) {
+                        Ok(scan) if scan.refs_acyclic() => {}
+                        Ok(_) => rejected.push((seed, i, String::from("cycle"))),
+                        Err(e) => rejected.push((seed, i, format!("{e:?}"))),
+                    }
+                }
+            }
+            println!(
+                "checked {checked} honest frames, rejected {}",
+                rejected.len()
+            );
+            for r in rejected.iter().take(10) {
+                println!("  {r:?}");
+            }
+            assert!(rejected.is_empty());
+        }
+
+        /// Engine-level: text-only honest frames, delivered in random order to an engine.
+        #[test]
+        fn honest_frames_in_random_order_converge() {
+            let iters: u64 = std::env::var("R12_EITERS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(200);
+            let mut bad = Vec::new();
+            let mut frames_total = 0;
+            for seed in 1..=iters {
+                let mut rng = Rng(seed.wrapping_mul(0xA24BAED4963EE407) | 1);
+                let mut frames = honest_frames(
+                    seed * 31 + 7,
+                    2 + (seed % 3) as usize,
+                    6 + (seed % 25) as usize,
+                    false,
+                );
+                // shuffle
+                for i in (1..frames.len()).rev() {
+                    let j = rng.below(i as u64 + 1) as usize;
+                    frames.swap(i, j);
+                }
+                let mut eng = make_test_yrs_engine(0x9200 + seed as u128, PeerId(20));
+                let reference = Doc::new();
+                for (i, f) in frames.iter().enumerate() {
+                    frames_total += 1;
+                    reference
+                        .transact_mut()
+                        .apply_update(Update::decode_v1(f).unwrap())
+                        .unwrap();
+                    match eng.import(f) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            bad.push((seed, i, format!("{e:?}")));
+                            break;
+                        }
+                    }
+                }
+                if bad.last().map(|b| b.0) == Some(seed) {
+                    continue;
+                }
+                while eng.has_pending_replay() {
+                    eng.replay_step().unwrap();
+                }
+                let a = eng
+                    .doc
+                    .get_or_insert_text("content")
+                    .get_string(&eng.doc.transact());
+                let b = reference
+                    .get_or_insert_text("content")
+                    .get_string(&reference.transact());
+                if a != b || eng.pending_frame_count() != 0 {
+                    bad.push((
+                        seed,
+                        usize::MAX,
+                        format!(
+                            "diverged: pending={} eq={}",
+                            eng.pending_frame_count(),
+                            a == b
+                        ),
+                    ));
+                }
+            }
+            println!("engine fuzz: {frames_total} frames, {} failures", bad.len());
+            for b in bad.iter().take(15) {
+                println!("  {b:?}");
+            }
+            assert!(bad.is_empty());
+        }
+
+        /// P3-1: frames waiting on a dependency are neither decoded again nor cycle-checked on
+        /// later imports, so buffered 1 MiB frames add no per-import cost.
+        #[test]
+        fn waiting_frames_are_not_rescanned_on_later_imports() {
+            let mut eng = make_test_yrs_engine(0x9500, PeerId(20));
+            for f in 0..4u64 {
+                let c = 400 + f;
+                let n = 20_000u32;
+                let mut rng = Rng(5 + f);
+                let mut items: Vec<RawItem<'_>> = vec![RawItem {
+                    origin: Some((9999, 0)),
+                    right: None,
+                    parent: None,
+                    content: ItemContent::String("x".into()),
+                }];
+                for k in 1..n {
+                    let o = rng.below(u64::from(k)) as u32;
+                    items.push(RawItem {
+                        origin: Some((c, o)),
+                        right: Some((c, rng.below(u64::from(k)) as u32)),
+                        parent: None,
+                        content: ItemContent::String("x".into()),
+                    });
+                }
+                assert!(eng.import(&encode_raw_items(c, 0, items)).unwrap().pending);
+            }
+            assert_eq!(eng.pending_frame_count(), 4);
+            let checks = ACYCLIC_CHECKS.with(core::cell::Cell::get);
+            let redecodes = PENDING_REDECODES.with(core::cell::Cell::get);
+            for i in 0..3u64 {
+                eng.import(&single_record_raw(
+                    31 + i,
+                    EntityId(Uuid::from_u128(0x9501 + u128::from(i))),
+                    1,
+                    1,
+                ))
+                .expect("honest");
+            }
+            assert_eq!(
+                ACYCLIC_CHECKS.with(core::cell::Cell::get) - checks,
+                3,
+                "one cycle check per honest frame, none for waiting frames"
+            );
+            assert_eq!(PENDING_REDECODES.with(core::cell::Cell::get), redecodes);
+        }
+
+        /// An honest DAG and a long two-client chain pass the cycle check.
+        #[test]
+        fn honest_reference_dags_pass_the_cycle_check() {
+            let mut rng = Rng(12345);
+            let mut created: Vec<(u64, u32)> = Vec::new();
+            let mut secs: Vec<Vec<RawItem<'_>>> = (0..4).map(|_| Vec::new()).collect();
+            for i in 0..20_000u32 {
+                let c = (i % 4) as usize;
+                let clock = secs[c].len() as u32;
+                let item = if created.is_empty() {
+                    RawItem {
+                        origin: None,
+                        right: None,
+                        parent: Some(("content", None)),
+                        content: ItemContent::String("x".into()),
+                    }
+                } else {
+                    let o = created[rng.below(created.len() as u64) as usize];
+                    let r = created[rng.below(created.len() as u64) as usize];
+                    RawItem {
+                        origin: Some(o),
+                        right: Some(r),
+                        parent: None,
+                        content: ItemContent::String("x".into()),
+                    }
+                };
+                secs[c].push(item);
+                created.push((300 + c as u64, clock));
+            }
+            let sections = secs
+                .into_iter()
+                .enumerate()
+                .map(|(c, v)| (300 + c as u64, 0, v))
+                .collect();
+            let scan = scan_yrs_update_v1(&encode_raw_sections(sections), true).expect("dag");
+            assert!(scan.refs_acyclic());
+
+            let n = 20_000u32;
+            let it = |o: (u64, u32)| RawItem {
+                origin: Some(o),
+                right: None,
+                parent: None,
+                content: ItemContent::String("x".into()),
+            };
+            let s85: Vec<RawItem<'_>> = (0..n).map(|i| it((86, i))).collect();
+            let mut s86: Vec<RawItem<'_>> = vec![RawItem {
+                origin: None,
+                right: None,
+                parent: Some(("content", None)),
+                content: ItemContent::String("r".into()),
+            }];
+            s86.extend((1..n).map(|i| it((85, i - 1))));
+            let raw = encode_raw_sections(vec![(85, 0, s85), (86, 0, s86)]);
+            assert!(scan_yrs_update_v1(&raw, true)
+                .expect("chain")
+                .refs_acyclic());
+            let mut eng = make_test_yrs_engine(0x9300, PeerId(20));
+            assert!(!eng.import(&raw).expect("chain imports").pending);
+        }
     }
 }

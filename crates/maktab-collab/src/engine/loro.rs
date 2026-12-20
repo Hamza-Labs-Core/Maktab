@@ -326,6 +326,10 @@ fn peer_clock_from_vv(vv: &VersionVector, peer: PeerId) -> u64 {
 }
 
 impl CollabEngine for LoroEngine {
+    fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
     fn stamp(&self) -> Stamp {
         Stamp {
             codec: Codec::LoroV1,

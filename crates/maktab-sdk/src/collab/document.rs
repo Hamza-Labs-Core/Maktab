@@ -297,12 +297,14 @@ impl<S: JournalStore> DocumentActor<S> {
         })
     }
 
+    /// `true` once the actor or its engine refuses further work; the host then reopens the
+    /// document from its checkpoint and journal.
     pub fn is_poisoned(&self) -> bool {
-        self.poisoned
+        self.poisoned || self.engine.is_poisoned()
     }
 
     fn ensure_healthy(&self) -> Result<(), CollabError> {
-        if self.poisoned {
+        if self.is_poisoned() {
             return Err(CollabError::MissingBase);
         }
         Ok(())
@@ -407,14 +409,14 @@ impl<S: JournalStore> DocumentActor<S> {
 
     /// `true` while queued remote replay work remains (see [`Self::import`]).
     pub fn has_pending_replay(&self) -> bool {
-        !self.poisoned && self.engine.has_pending_replay()
+        !self.is_poisoned() && self.engine.has_pending_replay()
     }
 
     /// Placement changes parked by a replay-quota hook. While this is non-zero the host calls
     /// [`Self::replay_step`] when the hook may allow more work (for example on a timer);
     /// otherwise parked work waits for the next remote frame.
     pub fn parked_replay_changes(&self) -> usize {
-        if self.poisoned {
+        if self.is_poisoned() {
             0
         } else {
             self.engine.parked_replay_changes()

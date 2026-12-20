@@ -164,6 +164,13 @@ pub trait CollabEngine {
     fn parked_replay_changes(&self) -> usize {
         0
     }
+
+    /// `true` once the engine refuses all further work because its live state may have
+    /// diverged (for example a failed or panicking integration after validation passed). The
+    /// owner must reopen the document from its checkpoint and journal.
+    fn is_poisoned(&self) -> bool {
+        false
+    }
 }
 
 /// Validate a UTF-16 code-unit offset against `text` and convert it to a logical Unicode
