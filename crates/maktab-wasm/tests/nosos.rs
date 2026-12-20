@@ -652,6 +652,22 @@ fn hostile_packages_are_controlled_errors() {
     // More bytes than the engine admits.
     let oversized = vec![0u8; 32 * 1024 * 1024 + 1];
     assert_eq!(refused(&mut adapter, &oversized), Some(WebErrorCode::Limit));
+    // One element with ten thousand attributes, and one nested a hundred deep. The
+    // reader stops at its own bounds, long before the work grows with the input.
+    let namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let attributes: String = (0..10_000).map(|n| format!(" a{n}=\"1\"")).collect();
+    let wide = format!("<w:document xmlns:w=\"{namespace}\"><w:body{attributes}/></w:document>");
+    let deep = format!(
+        "<w:document xmlns:w=\"{namespace}\"><w:body>{}{}</w:body></w:document>",
+        "<w:p>".repeat(100),
+        "</w:p>".repeat(100)
+    );
+    for document in [wide, deep] {
+        let started = std::time::Instant::now();
+        let package = zip_with(&[("word/document.xml", document.as_bytes())], None);
+        assert_eq!(refused(&mut adapter, &package), Some(WebErrorCode::Limit));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
 }
 
 #[test]

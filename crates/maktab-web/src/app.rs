@@ -673,15 +673,23 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     let engine_checkpoint = move |_: ev::MouseEvent| engine_host.get_value().checkpoint();
+    // A composition that ended on text the user was not looking at. It is kept here
+    // until the user decides what to do with it.
+    let ime_draft = RwSignal::new(None::<String>);
     // The reconciler decides whether an event commits. The committed value is the
     // whole surface text, and the engine receives its difference as one edit.
     let settle = move |outcome: Outcome, value: String| match outcome {
         Outcome::Ignore => set_is_composing.set(reconciler.read_value().is_composing()),
         Outcome::Commit { .. } => commit_text(value),
-        Outcome::Conflict { .. } => {
-            // The surface shows what the user typed, so it is still committed, and
-            // the change underneath is announced.
-            commit_text(value);
+        Outcome::Conflict { draft, .. } => {
+            // The text changed under the composition, so nothing is committed. The
+            // draft is kept outside the document, the surface goes back to the
+            // committed text, and the user is told.
+            ime_draft.set(Some(draft));
+            if let Some(area) = editor_ref.get_untracked() {
+                area.set_value(&editor_text.get_untracked());
+            }
+            set_is_composing.set(reconciler.read_value().is_composing());
             announce_error(strings.get_untracked().ime_conflict);
         }
     };

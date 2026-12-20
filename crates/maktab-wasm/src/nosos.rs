@@ -105,12 +105,13 @@ fn forbidden(ch: char) -> bool {
     (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')) || matches!(ch, '\u{FFFE}' | '\u{FFFF}')
 }
 
-/// Engine errors are fixed phrases. Only their class crosses the boundary.
+/// Engine errors are fixed phrases. Only their class crosses the boundary, and the
+/// engine says which class a phrase is: nothing here reads the text.
 fn error_code(message: &str) -> WebErrorCode {
-    if message.contains("limit") || message.contains("exceeds") {
-        WebErrorCode::Limit
-    } else {
-        WebErrorCode::Unsupported
+    match nosos_core::error_kind(message) {
+        nosos_core::ErrorKind::Limit => WebErrorCode::Limit,
+        // Damaged, not a format this engine reads, or a request that does not fit.
+        _ => WebErrorCode::Unsupported,
     }
 }
 
