@@ -693,6 +693,21 @@ impl AclTxBackend for PgDriveTx<'_> {
         Ok(())
     }
 
+    fn invites_cancel_pending(
+        &mut self,
+        scope: DriveScope,
+        now: UnixTime,
+    ) -> Result<u64, DriveError> {
+        self.tx
+            .execute(
+                "UPDATE invites SET revoked_at = to_timestamp($3::float8) \
+                  WHERE tenant_id = $1 AND workspace_id = $2 \
+                    AND accepted_by IS NULL AND revoked_at IS NULL",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &secs(now)],
+            )
+            .map_err(map_pg_err)
+    }
+
     fn link_insert(&mut self, scope: DriveScope, link: &LinkRow) -> Result<(), DriveError> {
         let audience = link.audience.as_str();
         let revoked = link.revoked_at.map(secs);
@@ -1126,6 +1141,15 @@ impl AclTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
         Ok(row.map(|row| ActorId(row.get(0))))
+    }
+
+    fn transfers_delete_all(&mut self, scope: DriveScope) -> Result<u64, DriveError> {
+        self.tx
+            .execute(
+                "DELETE FROM ownership_transfers WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(map_pg_err)
     }
 
     fn attempt_reserve(

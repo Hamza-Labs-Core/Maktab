@@ -19,8 +19,10 @@ To prevent revocation rollback:
    - `user:<actor>` on the nil document: the account removed from a group, or turned from member into guest.
    - `member:<actor>` on the nil document: the account removed from the workspace or deactivated.
    - `share:<link>` on the linked item: the link revoked, its secret rotated, or narrowed (passcode set, narrower audience, lower role, earlier expiry, one-time code or tiles-only turned on). A change that only widens a link writes nothing.
+   - `invite:<invitation>` on the item: a pending invitation cancelled.
+   - `offer:<actor>` on the item: a pending ownership transfer to that account withdrawn, or replaced by an offer to someone else.
 
-   `min_generation` is the workspace ACL epoch the change raised. A failed append fails the change.
+   `min_generation` is the workspace ACL epoch the change raised (for `invite:` and `offer:`, which change nobody's access, the current one). A failed append fails the change.
 
 4. **The database records which entries it holds.** Every entry has an id (`entry_id`). The change's own transaction inserts that id into `drive_ledger_applied` (migration `0607_restore_reconcile_fence`) before the append, so a database restored from a backup holds the ids of exactly the ledgered changes the backup has. The reconcile decides each entry from that record, never by comparing epochs.
 
@@ -32,7 +34,7 @@ To prevent revocation rollback:
    - The restore path sets it for every workspace the ledger names (`PgDriveStore::mark_reconcile_pending`).
    - Startup derives it on its own: building the store (`PgDriveStoreBuilder::with_acl_authority`) reads the region's ledger and fences every workspace with an entry whose id the database has not recorded (`PgDriveStore::fence_unreconciled_workspaces`, logged as `drive.restore_fence_set`). A ledger that cannot be read fails startup.
    - While a workspace is fenced, every ACL, sharing, link and membership change in it is refused with a retryable `unavailable` (HTTP 503, with a 30-second retry hint). The database enforces this: no statement may move the workspace ACL epoch while the mark is set, and every such change moves it. Reads are refused as well, through the Drive API (`unavailable`) and the blob gateway (`authority_unavailable`), because the restored ACL may still grant what the ledger took away.
-   - The reconcile lifts the fence in the transaction that commits its corrections.
+   - The reconcile fences a workspace with changes left to apply itself if nothing did before, and lifts the fence in the transaction that commits its corrections. No runtime role can write the mark: only `drive_reconcile_lift` clears it, together with the epoch move, and only when every ledger entry of the workspace is recorded as applied.
 
 ## Mandatory Restore Sequence (Before Re-Opening Traffic)
 
@@ -49,9 +51,10 @@ To prevent revocation rollback:
      - grants: deletes the entry, or lowers it to the role and signer flag the ledger kept;
      - restricted items: restricts the item again;
      - ownership: gives the item back to the new owner, if the restored owner is still the former one;
-     - identity: removes the member or the group or the group membership, deactivates the member, or turns them into a guest. These run first, through an admin connection (`PgDriveStoreBuilder::with_admin_connection`, the `maktab_drive_admin` login), while the workspace is still fenced. Without it the reconcile cannot correct identity changes.
-     - links: revokes the link again (a revoked, rotated or narrowed link is revoked; its owner makes a new one).
-   - Then, in one transaction, lifts the fence, raises `workspaces.acl_epoch` past every decision made on the restored state and to at least the highest `min_generation` of that workspace's entries, revokes the access rows of the entries applied now at that epoch, and writes one `drive.epoch_reconcile` audit record per change. A retry finds nothing to change and writes nothing.
+     - identity: removes the member or the group or the group membership, deactivates the member, or turns them into a guest. These run first, through an admin connection (`PgDriveStoreBuilder::with_admin_connection`, the `maktab_drive_admin` login), while the workspace is still fenced. Without it the reconcile cannot correct identity changes. It is needed only while one is left to apply.
+     - links: revokes the link again (a revoked, rotated or narrowed link is revoked; its owner makes a new one);
+     - pending invitations and ownership transfers: cancels **all** of them in every workspace it lifts the fence of, not only the ledgered ones. A restored invitation may have been used, and the access it gave removed, after the backup; it would give that access back. The numbers are logged as `drive.restore_offers_cancelled`. **Tell the owners of those workspaces to send their open invitations and transfers again.**
+   - Then, in one transaction, lifts the fence, raises `workspaces.acl_epoch` past every decision made on the restored state and to at least the highest `min_generation` of that workspace's entries, revokes the access rows of the entries applied now at that epoch, and writes one `drive.epoch_reconcile` audit record per change. A retry after a stop partway also writes the records the stopped attempt still owed; after that it finds nothing to change and writes nothing.
    - From then on the corrected ACL decides, as before the restore: a later ACL change in the workspace does not bring a revoked account back. Only granting the same access again does.
    - A workspace the restored database does not have is logged as `drive.blob_reconcile_missing_workspace` and skipped.
    - **Last resort, manual repair.** Only if a workspace was somehow served unfenced between the restore and the reconcile (for example, a store started against the restored database without the ledger attached): the reconcile still decides every entry from `drive_ledger_applied`, so the ledgered revocations are made either way. Check afterwards that each revoked account in that workspace is refused, and make any revocation that is not again through the permissions service.

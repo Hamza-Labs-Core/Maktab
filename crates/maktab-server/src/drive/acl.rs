@@ -638,10 +638,10 @@ pub struct BlobAccess {
 /// One access revocation, as the revocation ledger keeps it so the restore reconcile can
 /// make it again on a database restored from before it.
 ///
-/// Each variant names the change exactly. The reconcile applies an entry only when the
-/// restored workspace ACL epoch is older than the entry's generation (the restored
-/// database does not have the change yet), and then corrects the restored state itself,
-/// so nothing is left for a later, unrelated change to undo.
+/// Each variant names the change exactly. The reconcile applies an entry only when its id
+/// is not recorded in `drive_ledger_applied` (the restored database does not have the
+/// change), and then corrects the restored state itself, so nothing is left for a later,
+/// unrelated change to undo. Epochs are never compared to decide it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AclRevocation {
     /// The ACL entry of `subject` on `item_id` was removed (`kept: None`) or lowered to
@@ -676,6 +676,11 @@ pub enum AclRevocation {
     /// code, passcode) or its secret rotated. A database restored from before the change
     /// has the wider link or the old, possibly leaked, secret, so the reconcile revokes it.
     LinkChanged { item_id: ItemId, link: LinkId },
+    /// The pending invitation to `item_id` was cancelled.
+    InviteCancelled { item_id: ItemId, invite: InviteId },
+    /// The pending offer of `item_id` to `successor` was withdrawn, or replaced by an offer
+    /// to someone else.
+    TransferWithdrawn { item_id: ItemId, successor: ActorId },
 }
 
 impl AclRevocation {
@@ -686,7 +691,9 @@ impl AclRevocation {
             | Self::Restricted { item_id }
             | Self::OwnerTransferred { item_id, .. }
             | Self::LinkRevoked { item_id, .. }
-            | Self::LinkChanged { item_id, .. } => Some(item_id),
+            | Self::LinkChanged { item_id, .. }
+            | Self::InviteCancelled { item_id, .. }
+            | Self::TransferWithdrawn { item_id, .. } => Some(item_id),
             Self::GroupRemoved { .. }
             | Self::GroupMemberRemoved { .. }
             | Self::MemberRemoved { .. }
@@ -709,7 +716,8 @@ impl AclRevocation {
     }
 
     /// The ledger's `subject_id`: who lost access, such as `user:<id>`, `group:<id>`,
-    /// `workspace:<id>`, `member:<id>` or `share:<link>`.
+    /// `workspace:<id>`, `member:<id>`, `share:<link>` or, for an offer of access nobody
+    /// holds yet, `invite:<id>` or `offer:<account>`.
     pub fn subject_id(self, scope: DriveScope) -> String {
         let subject = |subject: AclSubject| match subject {
             AclSubject::User(actor) => format!("user:{}", actor.0),
@@ -730,6 +738,8 @@ impl AclRevocation {
             Self::LinkRevoked { link, .. } | Self::LinkChanged { link, .. } => {
                 crate::drive::share_blob::link_subject(link)
             }
+            Self::InviteCancelled { invite, .. } => format!("invite:{}", invite.0),
+            Self::TransferWithdrawn { successor, .. } => format!("offer:{}", successor.0),
         }
     }
 }
@@ -975,6 +985,14 @@ pub trait AclTxBackend {
         now: UnixTime,
     ) -> Result<(), DriveError>;
 
+    /// Cancel every pending invitation of the workspace. Returns how many there were.
+    /// Restore reconcile only.
+    fn invites_cancel_pending(
+        &mut self,
+        scope: DriveScope,
+        now: UnixTime,
+    ) -> Result<u64, DriveError>;
+
     fn link_insert(&mut self, scope: DriveScope, link: &LinkRow) -> Result<(), DriveError>;
     fn link_get(
         &mut self,
@@ -1069,6 +1087,9 @@ pub trait AclTxBackend {
         scope: DriveScope,
         item_id: ItemId,
     ) -> Result<Option<ActorId>, DriveError>;
+    /// Withdraw every pending transfer of the workspace. Returns how many there were.
+    /// Restore reconcile only.
+    fn transfers_delete_all(&mut self, scope: DriveScope) -> Result<u64, DriveError>;
 
     /// Count one attempt of `source` on a link, unless the source is backing off at `now`.
     /// `day` is days since the Unix epoch. One atomic statement.
@@ -1284,7 +1305,9 @@ impl AclAuthority {
 
     /// Append `revocation` to the region's ledger at the ACL epoch it raised. Call it
     /// inside the revoking transaction, after the epoch bump and before the commit: a
-    /// failed append fails the change.
+    /// failed append fails the change. Withdrawing an offer nobody took up yet (an
+    /// invitation, an ownership transfer) changes nobody's access and raises no epoch; its
+    /// entry carries the current one.
     ///
     /// The entry's id is recorded in `drive_ledger_applied` in the same transaction, so a
     /// database restored from a backup holds the ids of exactly the ledgered changes the
@@ -2309,7 +2332,7 @@ impl PermissionsService {
         item_id: ItemId,
         successor: ActorId,
     ) -> Result<TransferOffer, DriveError> {
-        let (item, _) =
+        let (item, effective) =
             self.authority
                 .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
         if item.owner_id != actor.actor_id {
@@ -2346,6 +2369,7 @@ impl PermissionsService {
             return Err(DriveError::new(DriveErrorCode::InvalidInput));
         }
         let expires_at = now.plus(TRANSFER_OFFER_TTL_SECS);
+        let replaced = tx.backend().transfer_delete(scope, item_id)?;
         tx.backend().transfer_put(
             scope,
             &TransferRow {
@@ -2356,6 +2380,19 @@ impl PermissionsService {
             },
             now,
         )?;
+        // The replaced offer is withdrawn: kept across a restore, or its successor could
+        // take the item from the restored offer.
+        if let Some(replaced) = replaced.filter(|replaced| *replaced != successor) {
+            self.authority.ledger_revocation(
+                tx,
+                scope,
+                AclRevocation::TransferWithdrawn {
+                    item_id,
+                    successor: replaced,
+                },
+                effective.epoch,
+            )?;
+        }
         self.outbox.audit(
             tx,
             ShareAuditEvent::TransferOffer,
@@ -2386,7 +2423,7 @@ impl PermissionsService {
         op_id: OperationId,
         item_id: ItemId,
     ) -> Result<(), DriveError> {
-        let (item, _) =
+        let (item, effective) =
             self.authority
                 .guard_mutation(tx, actor, item_id, ShareAction::ManageAccess)?;
         if item.owner_id != actor.actor_id {
@@ -2408,6 +2445,13 @@ impl PermissionsService {
             .backend()
             .transfer_delete(scope, item_id)?
             .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
+        // Kept across a restore: the restored offer could still be accepted.
+        self.authority.ledger_revocation(
+            tx,
+            scope,
+            AclRevocation::TransferWithdrawn { item_id, successor },
+            effective.epoch,
+        )?;
         let now = self.authority.now();
         self.outbox.audit(
             tx,

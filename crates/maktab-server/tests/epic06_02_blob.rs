@@ -11,6 +11,7 @@ mod share_db;
 
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{grant_token_hash, Es256KeyPair};
+use maktab_crypto::share::ShareToken;
 use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::acl::Permissions;
 use maktab_protocol::drive::{BlobId, BlobPurpose, DriveErrorCode, ItemId, StorageMac};
@@ -20,7 +21,8 @@ use maktab_protocol::drive_gateway::{
     INTERNAL_AUTHORIZE_PATH,
 };
 use maktab_protocol::sharing::{
-    LinkAudience, LinkId, PatchLinkRequest, PutPermissionRequest, ShareRole,
+    CreateInviteRequest, InviteId, LinkAudience, LinkId, PatchLinkRequest, PutPermissionRequest,
+    ShareRole,
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, RequestId};
 use maktab_server::clock::Clock;
@@ -35,6 +37,7 @@ use maktab_server::drive::gateway::{
     verify_audit_chain, AccessGrantRow, BlobDocumentRow, DriveStore, GrantKeyRing,
     RevocationLedgerEntry, RevocationLedgerSink, RlsScope,
 };
+use maktab_server::drive::invites::InviteLocation;
 use maktab_server::drive::share_blob::{
     admit_link_blob, link_subject, user_subject, LinkBlobIntent,
 };
@@ -1440,7 +1443,9 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
 }
 
 /// The tables a restore from an older backup takes back to that backup.
-const RESTORED_TABLES: [&str; 10] = [
+const RESTORED_TABLES: [&str; 12] = [
+    "invites",
+    "ownership_transfers",
     "workspaces",
     "drive_items",
     "workspace_members",
@@ -2001,7 +2006,9 @@ fn a_transferred_item_stays_with_its_new_owner_after_a_restore() {
             to: successor.actor_id,
         })
     );
-    let blob = BlobSide::new(&w, w.file(w.root, "آخر.docx"));
+    let other = w.file(w.root, "آخر.docx");
+    w.add_version(other);
+    let blob = BlobSide::new(&w, other);
     restore(&w);
     assert_eq!(w.role_of(&former, theirs), Some(ShareRole::Owner));
     reconcile(&w, &blob);
@@ -2211,7 +2218,8 @@ fn a_reconcile_that_only_raises_a_revoked_row_writes_its_record() {
         )
         .expect("an old revoked row");
     // An entry this database has not applied (its id is fresh), whose link and epoch
-    // the database already carry.
+    // the database already carry. The reconcile fences the workspace for it, and lifting a
+    // fence always raises the epoch once more.
     let ledger = w.ledger.read_all().expect("ledger");
     let entry = RevocationLedgerEntry {
         entry_id: w.fresh(),
@@ -2228,7 +2236,7 @@ fn a_reconcile_that_only_raises_a_revoked_row_writes_its_record() {
             )
             .expect("access row")
             .get(0);
-    assert_eq!(generation as u64, entry.min_generation);
+    assert_eq!(generation as u64, entry.min_generation + 1);
     let records = blob
         .store
         .tenant_audit_log(w.sc.tenant_id)
@@ -2522,4 +2530,330 @@ fn a_phantom_ledger_entry_fences_and_is_made_by_the_reconcile() {
 
 fn doc_of(item: ItemId) -> DocumentId {
     DocumentId(item.0)
+}
+
+/// An emailed invitation to view `item`, delivered: its id, its routing and the secret.
+fn invite(w: &World, item: ItemId, email: &str) -> (InviteId, InviteLocation, ShareToken) {
+    let id = InviteId(w.fresh());
+    let request = CreateInviteRequest {
+        email: String::from(email),
+        role: ShareRole::Viewer,
+        signer: false,
+        expires_at: w.now().plus(3600),
+    };
+    w.try_app(|tx| w.invites.create(tx, &w.owner, w.op(), item, id, &request))
+        .expect("invite");
+    assert!(w
+        .try_app(|tx| w.invites.deliver(tx, id))
+        .expect("deliver the invitation"));
+    let mail = w.mailer.take().pop().expect("invitation mail");
+    let token = ShareToken::parse(mail.secret.expose()).expect("invitation secret");
+    let location = w
+        .locate(|locator| w.gateway.locate_invite(locator, &token))
+        .expect("locate")
+        .expect("routable");
+    (id, location, token)
+}
+
+fn accept_invite(
+    w: &World,
+    who: &Actor,
+    email: &str,
+    location: InviteLocation,
+    token: &ShareToken,
+) -> Result<ShareRole, DriveErrorCode> {
+    w.try_app(|tx| {
+        w.invites
+            .accept(tx, w.op(), location, &share_db::identity(who, email), token)
+    })
+    .map(|accepted| accepted.role)
+    .map_err(|err| err.code)
+}
+
+const FRIEND: &str = "friend@example.com";
+
+#[test]
+fn a_used_invitation_does_not_give_removed_access_back_after_a_restore() {
+    let Some(w) = World::new("restoreinvused") else {
+        return;
+    };
+    let file = w.file(w.root, "دعوة.docx");
+    w.add_version(file);
+    let blob = BlobSide::new(&w, file);
+    let who = share_db::actor(0x9E57);
+    let (_, location, token) = invite(&w, file, FRIEND);
+    backup(&w);
+    accept_invite(&w, &who, FRIEND, location, &token).expect("accepted");
+    w.try_app(|tx| {
+        w.perms
+            .delete(tx, &w.owner, w.op(), file, AclSubject::User(who.actor_id))
+    })
+    .expect("remove the grant");
+    assert!(accept_invite(&w, &who, FRIEND, location, &token).is_err());
+    restore(&w);
+    assert_eq!(startup(&w, &blob), 1);
+    reconcile(&w, &blob);
+    assert_eq!(
+        accept_invite(&w, &who, FRIEND, location, &token),
+        Err(DriveErrorCode::NotFound),
+        "the used invitation is not open again"
+    );
+    assert_eq!(w.role_of(&who, file), None);
+    // The owner can invite the same person again.
+    let (_, location, token) = invite(&w, file, FRIEND);
+    assert_eq!(
+        accept_invite(&w, &who, FRIEND, location, &token),
+        Ok(ShareRole::Viewer)
+    );
+}
+
+#[test]
+fn a_cancelled_invitation_stays_cancelled_after_a_restore() {
+    let Some(w) = World::new("restoreinvgone") else {
+        return;
+    };
+    let file = w.file(w.root, "ملغاة.docx");
+    w.add_version(file);
+    let blob = BlobSide::new(&w, file);
+    let who = share_db::actor(0x9E58);
+    let (id, location, token) = invite(&w, file, FRIEND);
+    backup(&w);
+    w.try_app(|tx| w.invites.cancel(tx, &w.owner, w.op(), file, id))
+        .expect("cancel");
+    assert!(accept_invite(&w, &who, FRIEND, location, &token).is_err());
+    assert_eq!(startup(&w, &blob), 0, "the cancellation is recorded");
+    restore(&w);
+    assert_eq!(startup(&w, &blob), 1, "the cancellation is ledgered");
+    reconcile(&w, &blob);
+    assert_eq!(
+        accept_invite(&w, &who, FRIEND, location, &token),
+        Err(DriveErrorCode::NotFound),
+        "the cancelled invitation is not open again"
+    );
+    assert_eq!(w.role_of(&who, file), None);
+}
+
+/// A pending ownership transfer that was withdrawn, replaced, or used and then undone
+/// after the backup must not be open again after the restore.
+#[test]
+fn a_withdrawn_transfer_offer_stays_withdrawn_after_a_restore() {
+    let Some(w) = World::new("restoreoffer") else {
+        return;
+    };
+    let file = w.file(w.root, "تنازل.docx");
+    w.add_version(file);
+    let blob = BlobSide::new(&w, file);
+    let first = w.add_member(0x0FF1);
+    let second = w.add_member(0x0FF2);
+    let offer = |to: &Actor| {
+        w.try_app(|tx| {
+            w.perms
+                .offer_transfer(tx, &w.owner, w.op(), file, to.actor_id)
+        })
+        .expect("offer");
+    };
+    let accept = |who: &Actor| {
+        w.try_app(|tx| w.perms.accept_transfer(tx, who, w.op(), file))
+            .map(|_| ())
+            .map_err(|err| err.code)
+    };
+    offer(&first);
+    backup(&w);
+
+    // Withdrawn.
+    w.try_app(|tx| w.perms.cancel_transfer(tx, &w.owner, w.op(), file))
+        .expect("withdraw");
+    assert_eq!(accept(&first), Err(DriveErrorCode::NotFound));
+    restore(&w);
+    assert_eq!(startup(&w, &blob), 1, "the withdrawal is ledgered");
+    reconcile(&w, &blob);
+    assert_eq!(accept(&first), Err(DriveErrorCode::NotFound));
+    assert_eq!(w.role_of(&w.owner, file), Some(ShareRole::Owner));
+
+    // Replaced by an offer to someone else.
+    offer(&first);
+    backup(&w);
+    offer(&second);
+    assert_eq!(accept(&first), Err(DriveErrorCode::NotFound));
+    restore(&w);
+    assert_eq!(startup(&w, &blob), 1, "the replacement is ledgered");
+    reconcile(&w, &blob);
+    assert_eq!(accept(&first), Err(DriveErrorCode::NotFound));
+    assert_eq!(w.role_of(&w.owner, file), Some(ShareRole::Owner));
+}
+
+/// How many `drive.epoch_reconcile` records the tenant's audit chain holds.
+fn reconcile_records(blob: &BlobSide, w: &World) -> usize {
+    let chain = blob
+        .store
+        .tenant_audit_log(w.sc.tenant_id)
+        .expect("audit chain");
+    assert!(verify_audit_chain(&chain));
+    chain
+        .iter()
+        .filter(|entry| entry.event == "drive.epoch_reconcile")
+        .count()
+}
+
+#[test]
+fn a_reconcile_stopped_after_the_identity_step_is_finished_by_a_retry() {
+    let Some(w) = World::new("restorecrash") else {
+        return;
+    };
+    let folder = w.folder(w.root, "انقطاع");
+    let file = w.file(folder, "و.docx");
+    w.add_version(file);
+    let blob = BlobSide::new(&w, file);
+    let tile = blob.read(DocumentId(file.0), BlobRepresentation::WatermarkedTile);
+    let removed = [0xC4A5, 0xC4A6, 0xC4A7].map(|id| viewer_on(&w, folder, id));
+    backup(&w);
+    for who in &removed {
+        w.admin(|tx| IdentityFence::remove_member(tx, &w.authority, who.actor_id));
+    }
+    restore(&w);
+    let ledger = w.ledger.read_all().expect("ledger");
+    let fenced = |w: &World| -> bool {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT reconcile_pending FROM workspaces \
+                  WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&w.sc.tenant_id.0, &w.sc.workspace_id.0],
+            )
+            .expect("fence")
+            .get(0)
+    };
+
+    // Stop the reconcile between its two steps. No startup fenced the workspace here: the
+    // reconcile does it itself, before the first correction.
+    let mut su = w.db.connect_superuser();
+    su.batch_execute(
+        "CREATE FUNCTION stop_lift() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE EXCEPTION 'stopped'; END $$; \
+         CREATE TRIGGER stop_lift BEFORE UPDATE OF reconcile_pending ON workspaces \
+         FOR EACH ROW WHEN (OLD.reconcile_pending) EXECUTE FUNCTION stop_lift()",
+    )
+    .expect("stop the second step");
+    assert!(blob
+        .authorizer
+        .reconcile_after_restore(&ledger, w.owner.actor_id)
+        .is_err());
+    assert!(fenced(&w));
+    assert_eq!(reconcile_records(&blob, &w), 0);
+    assert!(blob.issue(&blob.account(&w.owner), &tile).is_err());
+    su.batch_execute("DROP TRIGGER stop_lift ON workspaces")
+        .expect("let the second step run");
+
+    // Every membership entry is applied now, so the retry needs no admin connection.
+    let store = PgDriveStore::connect(
+        BlobRegion::Eu,
+        w.db.app_url(),
+        SecretBytes::random(&OsRandom, 32).expect("regional root"),
+        w.ledger.clone(),
+    )
+    .expect("blob store")
+    .with_acl_authority(w.authority.clone())
+    .expect("acl authority");
+    store
+        .reconcile_revocations_and_rotate_epoch(&ledger, w.owner.actor_id, w.now())
+        .expect("retry without an admin connection");
+    assert!(!fenced(&w));
+    assert_eq!(
+        reconcile_records(&blob, &w),
+        removed.len(),
+        "one record for each member removed again before the stop"
+    );
+    for who in &removed {
+        assert_eq!(w.role_of(who, folder), None);
+        assert!(blob.issue(&blob.account(who), &tile).is_err());
+    }
+    assert!(blob.issue(&blob.account(&w.owner), &tile).is_ok());
+
+    // Nothing is left to do or to record.
+    reconcile(&w, &blob);
+    assert_eq!(reconcile_records(&blob, &w), removed.len());
+}
+
+#[test]
+fn a_ledger_that_holds_an_entry_twice_does_not_fence_an_applied_workspace() {
+    let Some(w) = World::new("ledgertwice") else {
+        return;
+    };
+    let file = w.file(w.root, "مكرر.docx");
+    w.add_version(file);
+    let blob = BlobSide::new(&w, file);
+    let who = viewer_on(&w, file, 0xD0B1);
+    w.try_app(|tx| {
+        w.perms
+            .delete(tx, &w.owner, w.op(), file, AclSubject::User(who.actor_id))
+    })
+    .expect("remove the grant");
+    let mut ledger = w.ledger.read_all().expect("ledger");
+    ledger.extend(ledger.clone());
+    assert_eq!(
+        blob.store
+            .fence_unreconciled_workspaces(&ledger)
+            .expect("startup"),
+        0
+    );
+}
+
+#[test]
+fn the_app_role_cannot_clear_the_restore_fence() {
+    let Some(w) = World::new("fencerole") else {
+        return;
+    };
+    let mut su = w.db.connect_superuser();
+    su.execute(
+        "UPDATE workspaces SET reconcile_pending = true WHERE workspace_id = $1",
+        &[&w.sc.workspace_id.0],
+    )
+    .expect("fence");
+    let (mut client, _) = w.db.connect_app();
+    let mut refused = |statement: &str, code: &str| {
+        let mut tx = client.transaction().expect("app transaction");
+        tx.batch_execute(&format!(
+            "SET LOCAL ROLE maktab_drive_app; \
+             SET LOCAL maktab.tenant_id = '{}'; \
+             SET LOCAL maktab.workspace_id = '{}'; \
+             SET LOCAL maktab.region = 'eu'",
+            w.sc.tenant_id.0, w.sc.workspace_id.0
+        ))
+        .expect("bind the workspace");
+        let err = tx.batch_execute(statement).expect_err(statement);
+        assert_eq!(
+            err.code().map(postgres::error::SqlState::code),
+            Some(code),
+            "{statement}"
+        );
+    };
+    let lift = |epoch: &str, entries: &str| {
+        format!(
+            "SELECT drive_reconcile_lift('{}', '{}', {epoch}, {entries})",
+            w.sc.tenant_id.0, w.sc.workspace_id.0
+        )
+    };
+    let denied = "42501";
+    refused("UPDATE workspaces SET reconcile_pending = false", denied);
+    refused(
+        "UPDATE workspaces SET reconcile_pending = false, acl_epoch = acl_epoch + 1",
+        denied,
+    );
+    refused(
+        "UPDATE drive_ledger_applied SET audit_pending = false",
+        denied,
+    );
+    refused("DELETE FROM drive_ledger_applied", denied);
+    // The lift wants an epoch that moves and entries that are applied.
+    refused(&lift("1", "ARRAY[gen_random_uuid()]"), "MK409");
+    refused(&lift("1000000", "ARRAY[gen_random_uuid()]"), "MK409");
+    refused(&lift("1000000", "'{}'"), "MK409");
+    refused(&lift("1000000", "NULL"), "MK409");
+    let pending: bool = su
+        .query_one(
+            "SELECT reconcile_pending FROM workspaces WHERE workspace_id = $1",
+            &[&w.sc.workspace_id.0],
+        )
+        .expect("fence")
+        .get(0);
+    assert!(pending);
 }
