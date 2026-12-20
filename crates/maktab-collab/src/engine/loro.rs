@@ -1743,7 +1743,9 @@ fn build_loro_import_effects(
     //
     // A node's recorded `before` parent never changes after its first event, so the slots
     // are indexed by that parent: each event only revisits the slots under the parent it
-    // removes from or inserts into, never every node the import touched.
+    // removes from or inserts into, never every node the import touched. K events under ONE
+    // parent still cost O(K^2) slot updates (each shifts every recorded sibling slot); K is
+    // bounded by the events of a single import.
     let mut net_tree: NetTreeMap = BTreeMap::new();
     let mut before_by_parent: std::collections::HashMap<TreeParentId, Vec<TreeID>> =
         std::collections::HashMap::new();

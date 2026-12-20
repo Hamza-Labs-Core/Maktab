@@ -45,7 +45,7 @@ use maktab_protocol::collab::{
 };
 use maktab_protocol::DocumentId;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -69,6 +69,10 @@ pub const MAX_YRS_PENDING_UPDATES: usize = 256;
 /// Hard upper bound on total buffered bytes across pending updates (4 MiB). Also bounds the
 /// deferred effect bookkeeping of an in-progress replay pass (exceeding it finishes the pass).
 pub const MAX_YRS_PENDING_BYTES: usize = 4 * 1024 * 1024;
+
+/// Most buffered frames any single writer (Yrs client) may hold, so one writer cannot fill the
+/// shared pending buffer for everyone else.
+pub const MAX_YRS_PENDING_PER_WRITER: usize = 32;
 /// Maximum valid placement/list rank (`2^53 - 1`, matching `MAX_WRITER_PEER_ID`).
 const MAX_PLACEMENT_RANK: u64 = MAX_WRITER_PEER_ID;
 /// Maximum Kleppmann log entries processed per `import` or `replay_step` call.
@@ -161,6 +165,18 @@ struct PendingYrsFrame {
     raw: Vec<u8>,
     lower: StateVector,
     upper: StateVector,
+    /// Highest record rank the frame carries (0 when unknown).
+    max_rank: u64,
+}
+
+impl PendingYrsFrame {
+    /// Clients whose blocks this frame carries.
+    fn writers(&self) -> impl Iterator<Item = u64> + '_ {
+        self.upper
+            .iter()
+            .filter(|&(c, &clock)| clock > self.lower.get(c))
+            .map(|(c, _)| c.get())
+    }
 }
 
 #[derive(Default)]
@@ -168,6 +184,8 @@ struct YrsDeltaEffects {
     tree_effects: Vec<(EntityId, EffectKind)>,
     created_or_deleted: BTreeSet<EntityId>,
     list_changed: BTreeSet<EntityId>,
+    /// Replay work units spent producing these effects.
+    work: usize,
 }
 
 type PlacementOpKey = (u64, u64, u64, EntityId, String);
@@ -214,12 +232,14 @@ fn corrupt_update() -> CollabError {
     }
 }
 
-/// Root map a scanned single-value item writes into.
+/// Schema map root an item writes into (`parent_sub` key in one of these root maps).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum MapRoot {
     NodesMeta,
     TreePlacements,
     ListClaims,
+    TextsRegistry,
+    DocMeta,
 }
 
 impl MapRoot {
@@ -228,27 +248,59 @@ impl MapRoot {
             "nodes_meta" => Some(Self::NodesMeta),
             "tree_placements" => Some(Self::TreePlacements),
             "list_claims" => Some(Self::ListClaims),
+            "texts_registry" => Some(Self::TextsRegistry),
+            "doc_meta" => Some(Self::DocMeta),
             _ => None,
+        }
+    }
+
+    /// The only value type the engine ever stores in this map (`texts_registry` holds `true`
+    /// markers, every other map holds strings).
+    fn accepts(self, value: &ScannedAny) -> bool {
+        match self {
+            Self::TextsRegistry => matches!(value, ScannedAny::Bool),
+            _ => matches!(value, ScannedAny::Str(_)),
         }
     }
 }
 
-/// One single-value (`ItemContent::Any` of length 1) item scanned from raw lib0 v1 bytes.
+/// One lib0 `Any` value of a tag-8 item, as far as the schema cares.
+#[derive(Clone, Debug)]
+enum ScannedAny {
+    Str(String),
+    Bool,
+    Other,
+}
+
+/// Content of a scanned item, as far as the schema cares.
+#[derive(Clone, Debug)]
+enum ScannedContent {
+    /// Tag 1: a tombstone that carries only a length.
+    Deleted,
+    /// Tag 8: `ItemContent::Any` values (squashed map entries carry several).
+    Values(Vec<ScannedAny>),
+    /// Any other content tag.
+    Other,
+}
+
+/// One item block scanned from raw lib0 v1 bytes.
 #[derive(Clone, Debug)]
 struct ScannedItem {
     client: u64,
     clock: u32,
+    len: u32,
     origin: Option<(u64, u32)>,
     right_origin: Option<(u64, u32)>,
+    /// Parent given by ID (a nested type), when the item carries its parent explicitly.
+    parent_id: Option<(u64, u32)>,
     /// Root type name when the item carries its parent explicitly (no origins).
     root: Option<String>,
     /// Map key (`parent_sub`) when carried explicitly.
     key: Option<String>,
-    /// String payload (every placement record, list claim and attribute value is a string).
-    value: Option<String>,
+    content: ScannedContent,
 }
 
-/// Lib0-level view of one update: single-value items, integrated clock ranges and delete set.
+/// Lib0-level view of one update: every item, integrated clock ranges and delete set.
 #[derive(Default)]
 struct FrameScan {
     items: Vec<ScannedItem>,
@@ -271,12 +323,12 @@ impl FrameScan {
         })
     }
 
-    /// `true` iff every origin of every scanned single-value item is already integrated or
-    /// carried by this frame. Otherwise Yrs would park those items internally and integrate them
-    /// later without our record validation, so the whole frame waits in `pending_frames`.
+    /// `true` iff every origin and parent ID of every item is already integrated or carried by
+    /// this frame. Otherwise Yrs would park those items internally and integrate them later
+    /// without our validation, so the whole frame waits in `pending_frames`.
     fn refs_covered(&self, sv: &StateVector) -> bool {
         self.items.iter().all(|it| {
-            [it.origin, it.right_origin]
+            [it.origin, it.right_origin, it.parent_id]
                 .into_iter()
                 .flatten()
                 .all(|(c, clock)| clock < sv.get(&ClientID::new(c)) || self.covers(c, clock))
@@ -284,151 +336,246 @@ impl FrameScan {
     }
 }
 
-/// A scanned item resolved to the root map key it writes.
+/// A keyed value item of a schema map, resolved to the key it writes.
 #[derive(Clone, Debug)]
 struct ResolvedWrite {
     client: u64,
     clock: u32,
     root: MapRoot,
     key: Arc<str>,
+    /// Every string value the item carries (several when Yrs squashed map entries).
+    values: Vec<String>,
+    /// The value readers see (`ItemContent::get_last`).
     value: Option<String>,
 }
 
-/// `(client, clock) -> (root, key)` for every integrated single-value item of the three record
-/// maps, so map overwrites (which inherit parent and key from their origin item) resolve to the
-/// key they write without access to Yrs internals.
+/// Every schema-map item of one frame: the value writes to validate and the clock ranges to
+/// index once the frame is integrated.
+#[derive(Default)]
+struct ResolvedFrame {
+    writes: Vec<ResolvedWrite>,
+    entries: Vec<(u64, u32, u32, MapRoot, Arc<str>)>,
+}
+
+impl ResolvedFrame {
+    /// Record values this frame adds to the document (`tree_placements` + `list_claims`),
+    /// skipping clocks already integrated before it.
+    fn new_record_units(&self, sv_before: &StateVector) -> u64 {
+        self.writes
+            .iter()
+            .filter(|w| matches!(w.root, MapRoot::TreePlacements | MapRoot::ListClaims))
+            .map(|w| {
+                let known = sv_before.get(&ClientID::new(w.client));
+                let len = w.values.len() as u64;
+                let end = u64::from(w.clock) + len;
+                end.saturating_sub(u64::from(known.max(w.clock)))
+            })
+            .sum()
+    }
+}
+
+/// Where an item lands, as far as the schema cares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ItemTarget {
+    Map(MapRoot, Arc<str>),
+    Elsewhere,
+}
+
+/// `(client, clock range) -> (root, key)` for every integrated item of the schema maps
+/// (values and tombstones), so items that inherit parent and key from an origin resolve to
+/// the key they write without access to Yrs internals. Ranges keep split and squashed blocks
+/// resolvable at any clock inside them.
 #[derive(Default)]
 struct ItemKeyIndex {
-    keys: HashMap<(u64, u32), (MapRoot, Arc<str>)>,
+    keys: BTreeMap<(u64, u32), (u32, MapRoot, Arc<str>)>,
 }
 
 impl ItemKeyIndex {
-    /// Resolve every scanned item to `(root, key)` in O(items): explicit parents resolve
-    /// directly; overwrites follow their origin chain through this frame and then the index.
-    fn resolve(&self, scan: &FrameScan) -> Vec<ResolvedWrite> {
+    fn lookup(&self, (client, clock): (u64, u32)) -> Option<(MapRoot, Arc<str>)> {
+        let (&(c, start), (len, root, key)) = self.keys.range(..=(client, clock)).next_back()?;
+        (c == client && u64::from(clock) < u64::from(start) + u64::from(*len))
+            .then(|| (*root, Arc::clone(key)))
+    }
+
+    /// Resolve every scanned item to where it lands and enforce the schema allow-list:
+    /// - an item in a schema map carries a key and is a tombstone or a tag-8 `Any` whose
+    ///   values all have the map's value type (strings; `true` markers in `texts_registry`);
+    /// - only schema maps carry keys at the root level;
+    /// - an item reached through its origin OR right origin inherits that neighbour's map key
+    ///   (Yrs falls back to the right origin when the left one is gone), and two neighbours in
+    ///   different keys are corrupt.
+    ///
+    /// O(items) with an explicit stack; never recursive.
+    fn resolve(&self, scan: &FrameScan) -> Result<ResolvedFrame> {
         #[derive(Clone)]
         enum Slot {
             Unvisited,
             InProgress,
-            Done(Option<(MapRoot, Arc<str>)>),
+            Done(ItemTarget),
         }
-        let by_id: HashMap<(u64, u32), usize> = scan
+        let by_start: BTreeMap<(u64, u32), usize> = scan
             .items
             .iter()
             .enumerate()
             .map(|(i, it)| ((it.client, it.clock), i))
             .collect();
+        let in_frame = |(client, clock): (u64, u32)| -> Option<usize> {
+            let (&(c, start), &i) = by_start.range(..=(client, clock)).next_back()?;
+            let len = scan.items[i].len;
+            (c == client && u64::from(clock) < u64::from(start) + u64::from(len)).then_some(i)
+        };
         let mut slots = vec![Slot::Unvisited; scan.items.len()];
         for start in 0..scan.items.len() {
-            if matches!(slots[start], Slot::Done(_)) {
-                continue;
-            }
-            let mut path: Vec<usize> = Vec::new();
-            let mut cur = start;
-            let result = loop {
-                match &slots[cur] {
-                    Slot::Done(r) => break r.clone(),
-                    Slot::InProgress => break None,
-                    Slot::Unvisited => {}
-                }
-                slots[cur] = Slot::InProgress;
-                path.push(cur);
-                let it = &scan.items[cur];
-                if it.origin.is_none() && it.right_origin.is_none() {
-                    break match (&it.root, &it.key) {
-                        (Some(root), Some(key)) => {
-                            MapRoot::from_name(root).map(|r| (r, Arc::from(key.as_str())))
+            let mut stack = vec![start];
+            while let Some(&i) = stack.last() {
+                match slots[i] {
+                    Slot::Done(_) => {
+                        stack.pop();
+                    }
+                    Slot::Unvisited => {
+                        slots[i] = Slot::InProgress;
+                        let it = &scan.items[i];
+                        for dep in [it.origin, it.right_origin].into_iter().flatten() {
+                            if let Some(j) = in_frame(dep) {
+                                if matches!(slots[j], Slot::Unvisited) {
+                                    stack.push(j);
+                                }
+                            }
                         }
-                        _ => None,
-                    };
+                    }
+                    Slot::InProgress => {
+                        let it = &scan.items[i];
+                        let target = if it.origin.is_none() && it.right_origin.is_none() {
+                            match (&it.root, &it.key) {
+                                (Some(root), key) => match (MapRoot::from_name(root), key) {
+                                    (Some(r), Some(k)) => ItemTarget::Map(r, Arc::from(k.as_str())),
+                                    // Unkeyed content in a schema map, or a key on any other
+                                    // root: the engine never writes either.
+                                    (Some(_), None) | (None, Some(_)) => {
+                                        return Err(corrupt_update())
+                                    }
+                                    (None, None) => ItemTarget::Elsewhere,
+                                },
+                                (None, _) => ItemTarget::Elsewhere,
+                            }
+                        } else {
+                            let mut found: Option<ItemTarget> = None;
+                            for dep in [it.origin, it.right_origin].into_iter().flatten() {
+                                let t = match in_frame(dep) {
+                                    Some(j) => match &slots[j] {
+                                        Slot::Done(t) => t.clone(),
+                                        // A reference cycle inside the frame never resolves.
+                                        _ => ItemTarget::Elsewhere,
+                                    },
+                                    None => {
+                                        self.lookup(dep).map_or(ItemTarget::Elsewhere, |(r, k)| {
+                                            ItemTarget::Map(r, k)
+                                        })
+                                    }
+                                };
+                                if let ItemTarget::Map(..) = t {
+                                    match &found {
+                                        Some(prev) if *prev != t => return Err(corrupt_update()),
+                                        _ => found = Some(t),
+                                    }
+                                }
+                            }
+                            found.unwrap_or(ItemTarget::Elsewhere)
+                        };
+                        if let ItemTarget::Map(root, _) = &target {
+                            let ok = match &it.content {
+                                ScannedContent::Deleted => true,
+                                ScannedContent::Values(values) => {
+                                    !values.is_empty() && values.iter().all(|v| root.accepts(v))
+                                }
+                                ScannedContent::Other => false,
+                            };
+                            if !ok {
+                                return Err(corrupt_update());
+                            }
+                        }
+                        slots[i] = Slot::Done(target);
+                        stack.pop();
+                    }
                 }
-                let Some(next) = it.origin.or(it.right_origin) else {
-                    break None;
-                };
-                match by_id.get(&next) {
-                    Some(&j) => cur = j,
-                    None => break self.keys.get(&next).cloned(),
-                }
-            };
-            for p in path {
-                slots[p] = Slot::Done(result.clone());
             }
         }
-        scan.items
-            .iter()
-            .zip(slots)
-            .filter_map(|(it, slot)| match slot {
-                Slot::Done(Some((root, key))) => Some(ResolvedWrite {
+
+        let mut out = ResolvedFrame::default();
+        for (it, slot) in scan.items.iter().zip(slots) {
+            let Slot::Done(ItemTarget::Map(root, key)) = slot else {
+                continue;
+            };
+            out.entries
+                .push((it.client, it.clock, it.len, root, Arc::clone(&key)));
+            if let ScannedContent::Values(values) = &it.content {
+                let values: Vec<String> = values
+                    .iter()
+                    .filter_map(|v| match v {
+                        ScannedAny::Str(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                out.writes.push(ResolvedWrite {
                     client: it.client,
                     clock: it.clock,
                     root,
                     key,
-                    value: it.value.clone(),
-                }),
-                _ => None,
-            })
-            .collect()
+                    value: values.last().cloned(),
+                    values,
+                });
+            }
+        }
+        Ok(out)
     }
 
-    fn commit(&mut self, writes: &[ResolvedWrite]) {
-        for w in writes {
+    fn commit(&mut self, frame: &ResolvedFrame) {
+        for (client, clock, len, root, key) in &frame.entries {
             self.keys
-                .insert((w.client, w.clock), (w.root, Arc::clone(&w.key)));
+                .insert((*client, *clock), (*len, *root, Arc::clone(key)));
         }
     }
 }
 
-/// Writer-identity and field validation over every record item a frame carries (whether or not
-/// it survives integration). Returns the highest placement / list rank carried.
+/// Writer-identity and field validation over every record value a frame carries (whether or
+/// not it survives integration, and every value of a squashed item). Returns the highest
+/// placement / list rank carried.
 fn validate_record_writes(writes: &[ResolvedWrite]) -> Result<u64> {
     let mut max_rank = 0u64;
     for w in writes {
-        match w.root {
-            MapRoot::TreePlacements => {
-                let rec = w
-                    .value
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<PlacementRecord>(s).ok())
-                    .ok_or_else(corrupt_update)?;
-                validate_placement_record_fields(&w.key, &rec)?;
-                if rec.peer != w.client {
-                    return Err(corrupt_update());
+        for value in &w.values {
+            match w.root {
+                MapRoot::TreePlacements => {
+                    let rec = serde_json::from_str::<PlacementRecord>(value)
+                        .map_err(|_| corrupt_update())?;
+                    validate_placement_record_fields(&w.key, &rec)?;
+                    if rec.peer != w.client {
+                        return Err(corrupt_update());
+                    }
+                    max_rank = max_rank.max(rec.rank);
                 }
-                max_rank = max_rank.max(rec.rank);
-            }
-            MapRoot::ListClaims => {
-                let claim = w
-                    .value
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<ListClaim>(s).ok())
-                    .ok_or_else(corrupt_update)?;
-                validate_list_claim_fields(&w.key, &claim)?;
-                if claim.peer != w.client {
-                    return Err(corrupt_update());
+                MapRoot::ListClaims => {
+                    let claim =
+                        serde_json::from_str::<ListClaim>(value).map_err(|_| corrupt_update())?;
+                    validate_list_claim_fields(&w.key, &claim)?;
+                    if claim.peer != w.client {
+                        return Err(corrupt_update());
+                    }
+                    max_rank = max_rank.max(claim.rank);
                 }
-                max_rank = max_rank.max(claim.rank);
+                MapRoot::NodesMeta | MapRoot::TextsRegistry | MapRoot::DocMeta => {}
             }
-            MapRoot::NodesMeta => {}
         }
     }
     Ok(max_rank)
 }
 
-/// Sound rank admission: `max_rank` must not exceed the clock units the doc would hold after
-/// integrating a frame whose state vector is `upper` (sum over clients of the merged vector).
-fn rank_within_clock_budget(max_rank: u64, sv_before: &StateVector, upper: &StateVector) -> bool {
-    if max_rank == 0 {
-        return true;
-    }
-    let mut merged: BTreeMap<u64, u32> = BTreeMap::new();
-    for (client, &clock) in sv_before.iter().chain(upper.iter()) {
-        let slot = merged.entry(client.get()).or_insert(0);
-        *slot = (*slot).max(clock);
-    }
-    let total = merged
-        .values()
-        .fold(0u64, |acc, &clock| acc.saturating_add(u64::from(clock)));
-    max_rank <= total
+/// Sound rank admission: a writer computes rank R as one more than the highest rank it has
+/// seen, so an honest rank R implies at least R record values exist. `record_units` counts the
+/// record values (`tree_placements` + `list_claims`) the doc would hold after the frame;
+/// tombstone lengths, GC ranges and client clocks buy nothing.
+fn rank_within_record_budget(max_rank: u64, record_units: u64) -> bool {
+    max_rank <= record_units
 }
 
 #[derive(Clone, Debug, Default)]
@@ -795,6 +942,20 @@ enum ReplayFrontier {
     From(Bound<PlacementOpKey>),
 }
 
+/// Pre-pass state of an entity the replay pass touched.
+#[derive(Clone, Debug)]
+struct TouchedBefore {
+    was_live: bool,
+    prev: Option<PlacementRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FilterCursor {
+    /// Next entity to check comes after this one (`None`: from the start).
+    Pending(Option<EntityId>),
+    Finished,
+}
+
 /// Incrementally maintained Kleppmann movable-tree & list state. Placement records replay in
 /// `(rank, peer, counter, entity, key)` order with cycle-skip. Changes below the applied
 /// frontier rewind the log (undoing applied entries in reverse) and then redo forward; both
@@ -812,8 +973,11 @@ struct YrsResolvedCache {
     rewind_to: Option<PlacementOpKey>,
     /// Changes received while the pass was redoing; admitted together when the redo finishes.
     staged: Vec<PlacementChange>,
-    /// Pre-pass `(was_live, applied_parent)` of every entity touched since the last finalize.
-    touched_before: BTreeMap<EntityId, (bool, Option<EntityId>)>,
+    /// Pre-pass state of every entity touched since the last finalize.
+    touched_before: BTreeMap<EntityId, TouchedBefore>,
+    /// Progress of the budgeted pre-finalize filter that drops touched entities whose applied
+    /// record ended the pass unchanged.
+    filter: FilterCursor,
     resolved_nodes: BTreeMap<EntityId, (Option<EntityId>, String)>,
     /// Resolved sibling sets keyed by resolved parent, ordered by `(order_key, entity_id)`,
     /// so same-parent `order_key` rewrites that do not change relative sibling order among
@@ -838,6 +1002,7 @@ impl Default for YrsResolvedCache {
             rewind_to: None,
             staged: Vec::new(),
             touched_before: BTreeMap::new(),
+            filter: FilterCursor::Pending(None),
             resolved_nodes: BTreeMap::new(),
             resolved_children: BTreeMap::new(),
             orphan_parent: BTreeMap::new(),
@@ -931,12 +1096,15 @@ impl YrsResolvedCache {
 
     /// `true` when no replay pass is in progress (every log entry is applied).
     fn is_idle(&self) -> bool {
-        self.rewind_to.is_none() && self.frontier == ReplayFrontier::Done && self.staged.is_empty()
+        self.rewind_to.is_none()
+            && self.frontier == ReplayFrontier::Done
+            && self.staged.is_empty()
+            && (self.touched_before.is_empty() || self.filter == FilterCursor::Finished)
     }
 
-    /// `true` once the pass has finished rewinding and is redoing forward.
+    /// `true` once the pass has finished rewinding (redoing forward or filtering).
     fn is_redoing(&self) -> bool {
-        self.rewind_to.is_none() && self.frontier != ReplayFrontier::Done
+        self.rewind_to.is_none() && !self.is_idle()
     }
 
     fn in_unapplied(&self, k: &PlacementOpKey) -> bool {
@@ -969,6 +1137,7 @@ impl YrsResolvedCache {
     }
 
     fn admit_now(&mut self, changes: Vec<PlacementChange>) {
+        self.filter = FilterCursor::Pending(None);
         for ch in changes {
             if let Some(old_rec) = self.records_by_key.remove(&ch.key).or(ch.old) {
                 let k = placement_op_key(&old_rec, &ch.key);
@@ -1020,10 +1189,10 @@ impl YrsResolvedCache {
 
     fn touch(&mut self, entity: EntityId) {
         if !self.touched_before.contains_key(&entity) {
-            let before = (
-                self.resolved_nodes.contains_key(&entity),
-                self.applied.get(&entity).and_then(|r| r.parent),
-            );
+            let before = TouchedBefore {
+                was_live: self.resolved_nodes.contains_key(&entity),
+                prev: self.applied.get(&entity).cloned(),
+            };
             self.touched_before.insert(entity, before);
         }
     }
@@ -1048,12 +1217,14 @@ impl YrsResolvedCache {
         }
     }
 
-    fn redo_entry(&mut self, k: &PlacementOpKey) {
+    /// Redo one log entry; returns the ancestor steps its cycle check walked.
+    fn redo_entry(&mut self, k: &PlacementOpKey) -> usize {
         let Some(record) = self.log.get(k).map(|e| e.record.clone()) else {
-            return;
+            return 0;
         };
         let entity = record.entity;
-        let cycle = placement_would_create_cycle(&record, &self.applied, &self.applied_children);
+        let (cycle, walked) =
+            placement_would_create_cycle(&record, &self.applied, &self.applied_children);
         let prev = if cycle {
             None
         } else {
@@ -1069,13 +1240,61 @@ impl YrsResolvedCache {
             entry.was_applied = !cycle;
             entry.prev_applied = prev;
         }
+        walked
+    }
+
+    /// Check up to `limit` (at least one) touched entities from the filter cursor and drop
+    /// those whose applied record ended the pass unchanged: their resolved state can only
+    /// change through a changed ancestor, which finalize expands from. Returns the work done.
+    fn filter_slice(&mut self, limit: usize) -> usize {
+        let from = match &self.filter {
+            FilterCursor::Finished => return 0,
+            FilterCursor::Pending(from) => *from,
+        };
+        let range = match from {
+            None => self.touched_before.range(..),
+            Some(e) => self
+                .touched_before
+                .range((Bound::Excluded(e), Bound::Unbounded)),
+        };
+        let mut checked = 0usize;
+        let mut last = from;
+        let mut unchanged = Vec::new();
+        for (&entity, before) in range.take(limit.max(1)) {
+            checked += 1;
+            last = Some(entity);
+            if self.applied.get(&entity) == before.prev.as_ref() {
+                unchanged.push(entity);
+            }
+        }
+        for entity in unchanged {
+            self.touched_before.remove(&entity);
+        }
+        let done = match last {
+            None => true,
+            Some(e) => self
+                .touched_before
+                .range((Bound::Excluded(e), Bound::Unbounded))
+                .next()
+                .is_none(),
+        };
+        self.filter = if done {
+            FilterCursor::Finished
+        } else {
+            FilterCursor::Pending(last)
+        };
+        checked.max(1)
     }
 
     /// Advance the replay pass by at most `budget` log entries (rewind first, then redo).
     /// Returns `(entries_processed, pass_complete)`.
-    fn step(&mut self, budget: usize) -> (usize, bool) {
+    /// Returns `(entries_processed, work_done, pass_complete)`. Work counts log entries, the
+    /// ancestor steps each cycle check walks and the touched entities the pre-finalize filter
+    /// checks, so `budget` bounds actual work, not just entries.
+    fn step(&mut self, budget: usize) -> (usize, usize, bool) {
         let mut processed = 0usize;
-        while processed < budget {
+        let mut work = 0usize;
+        while work < budget {
             if let Some(target) = self.rewind_to.clone() {
                 let last = match &self.frontier {
                     ReplayFrontier::Done => self.log.keys().next_back().cloned(),
@@ -1096,6 +1315,7 @@ impl YrsResolvedCache {
                         self.undo_entry(&k);
                         self.frontier = ReplayFrontier::From(Bound::Included(k));
                         processed += 1;
+                        work += 1;
                     }
                     _ => {
                         if self.frontier != ReplayFrontier::From(Bound::Unbounded) {
@@ -1108,13 +1328,17 @@ impl YrsResolvedCache {
             }
             let next = match &self.frontier {
                 ReplayFrontier::Done => {
-                    if self.staged.is_empty() {
-                        break;
+                    if !self.staged.is_empty() {
+                        // Next lap of the same pass: the staged changes rewind from here.
+                        let staged = core::mem::take(&mut self.staged);
+                        self.admit_now(staged);
+                        continue;
                     }
-                    // Next lap of the same pass: the staged changes rewind from here.
-                    let staged = core::mem::take(&mut self.staged);
-                    self.admit_now(staged);
-                    continue;
+                    if !self.touched_before.is_empty() && self.filter != FilterCursor::Finished {
+                        work += self.filter_slice(budget - work);
+                        continue;
+                    }
+                    break;
                 }
                 ReplayFrontier::From(b) => self
                     .log
@@ -1128,9 +1352,10 @@ impl YrsResolvedCache {
                     continue;
                 }
                 Some(k) => {
-                    self.redo_entry(&k);
+                    let walked = self.redo_entry(&k);
                     self.frontier = ReplayFrontier::From(Bound::Excluded(k));
                     processed += 1;
+                    work = work.saturating_add(1 + walked);
                 }
             }
         }
@@ -1146,44 +1371,50 @@ impl YrsResolvedCache {
                 }
             }
         }
-        (processed, self.is_idle())
+        (processed, work, self.is_idle())
     }
 
-    /// Diff the completed pass against the last resolved state (call only when idle).
-    fn finalize(&mut self) -> (Vec<(EntityId, EffectKind)>, BTreeSet<EntityId>) {
+    /// Diff the completed pass against the last resolved state (call only when idle). Returns
+    /// the effects and the work done, proportional to the entities whose state changed.
+    fn finalize(&mut self) -> (Vec<(EntityId, EffectKind)>, BTreeSet<EntityId>, usize) {
         let touched = core::mem::take(&mut self.touched_before);
+        self.filter = FilterCursor::Pending(None);
         self.finalize_touched_component(touched)
     }
 
     /// Apply raw map entry changes synchronously (admit, run the full pass, finalize).
     fn apply_delta(&mut self, delta: YrsCacheDelta) -> YrsDeltaEffects {
         self.admit_placements(delta.placements);
-        let _ = self.step(usize::MAX);
-        let (tree_effects, created_or_deleted) = self.finalize();
+        let (_, step_work, _) = self.step(usize::MAX);
+        let (tree_effects, created_or_deleted, finalize_work) = self.finalize();
         let list_changed = self.apply_list_claims(delta.list_claims);
         YrsDeltaEffects {
             tree_effects,
             created_or_deleted,
             list_changed,
+            work: step_work.saturating_add(finalize_work),
         }
     }
 
     fn finalize_touched_component(
         &mut self,
-        touched_before: BTreeMap<EntityId, (bool, Option<EntityId>)>,
-    ) -> (Vec<(EntityId, EffectKind)>, BTreeSet<EntityId>) {
+        touched_before: BTreeMap<EntityId, TouchedBefore>,
+    ) -> (Vec<(EntityId, EffectKind)>, BTreeSet<EntityId>, usize) {
         let mut tree_effects = Vec::new();
         let mut created_or_deleted = BTreeSet::new();
         if touched_before.is_empty() {
-            return (tree_effects, created_or_deleted);
+            return (tree_effects, created_or_deleted, 0);
         }
+        let mut work = 0usize;
 
         // 4. Compare prior liveness against EFFECTIVE liveness (including deleted
         //    ancestors) and raw applied parent changes to seed descendant expansion.
         let mut deleted_memo: BTreeMap<EntityId, bool> = BTreeMap::new();
         let mut desc_stack: Vec<EntityId> = Vec::new();
         let mut component: BTreeSet<EntityId> = BTreeSet::new();
-        for (&entity, &(was_live, prev_applied_parent)) in &touched_before {
+        for (&entity, before) in &touched_before {
+            let was_live = before.was_live;
+            let prev_applied_parent = before.prev.as_ref().and_then(|r| r.parent);
             component.insert(entity);
             let now_effective_live = self.applied.contains_key(&entity)
                 && !is_deleted_or_under_deleted_memo(entity, &self.applied, &mut deleted_memo);
@@ -1266,31 +1497,39 @@ impl YrsResolvedCache {
 
         // Snapshot pre-delta parents and relative surviving-sibling ranks BEFORE mutating
         // `resolved_children`, so deleting/inserting an earlier sibling or performing a
-        // no-op round-trip (`X -> Q -> X`) never emits a spurious `NodeMove`.
+        // no-op round-trip (`X -> Q -> X`) never emits a spurious `NodeMove`. Ranks come from
+        // one ordered pass per affected parent, never one sibling scan per rekeyed node.
         let mut before_parents: BTreeMap<EntityId, Option<EntityId>> = BTreeMap::new();
-        let mut same_parent_rekeyed: Vec<(EntityId, usize)> = Vec::new();
+        let mut rekeyed_by_parent: BTreeMap<Option<EntityId>, BTreeSet<(String, EntityId)>> =
+            BTreeMap::new();
         for &id in &component {
             if let Some((old_p, old_k)) = self.resolved_nodes.get(&id) {
                 before_parents.insert(id, *old_p);
                 if let Some(after_rec) = after_live.get(&id) {
                     if *old_p == after_rec.parent && *old_k != after_rec.order_key {
-                        let before_rel_idx =
-                            self.resolved_children.get(old_p).map_or(0, |siblings| {
-                                siblings
-                                    .iter()
-                                    .filter(|(_, sib_id)| {
-                                        !component.contains(sib_id)
-                                            || after_live
-                                                .get(sib_id)
-                                                .is_some_and(|r| r.parent == *old_p)
-                                    })
-                                    .take_while(|(k, eid)| {
-                                        (k.as_str(), *eid) < (old_k.as_str(), id)
-                                    })
-                                    .count()
-                            });
-                        same_parent_rekeyed.push((id, before_rel_idx));
+                        rekeyed_by_parent
+                            .entry(*old_p)
+                            .or_default()
+                            .insert((old_k.clone(), id));
                     }
+                }
+            }
+        }
+        let mut same_parent_rekeyed: Vec<(EntityId, usize)> = Vec::new();
+        for (parent, rekeyed) in &rekeyed_by_parent {
+            let Some(siblings) = self.resolved_children.get(parent) else {
+                continue;
+            };
+            let mut rank = 0usize;
+            for sib in siblings {
+                work += 1;
+                if rekeyed.contains(sib) {
+                    same_parent_rekeyed.push((sib.1, rank));
+                }
+                let survives = !component.contains(&sib.1)
+                    || after_live.get(&sib.1).is_some_and(|r| r.parent == *parent);
+                if survives {
+                    rank += 1;
                 }
             }
         }
@@ -1366,29 +1605,29 @@ impl YrsResolvedCache {
         }
 
         // Emit `NodeMove` for same-parent rekeyed nodes ONLY when relative order among
-        // surviving siblings actually changed.
-        for (id, before_rel_idx) in same_parent_rekeyed {
-            if let Some((new_parent, new_key)) = self.resolved_nodes.get(&id) {
-                let after_rel_idx = self
-                    .resolved_children
-                    .get(new_parent)
-                    .map_or(0, |siblings| {
-                        siblings
-                            .iter()
-                            .filter(|(_, sib_id)| {
-                                !component.contains(sib_id)
-                                    || before_parents.get(sib_id) == Some(new_parent)
-                            })
-                            .take_while(|(k, eid)| (k.as_str(), *eid) < (new_key.as_str(), id))
-                            .count()
-                    });
-                if before_rel_idx != after_rel_idx {
-                    tree_effects.push((id, EffectKind::NodeMove));
+        // surviving siblings actually changed (again one ordered pass per affected parent).
+        let before_rank: BTreeMap<EntityId, usize> = same_parent_rekeyed.into_iter().collect();
+        for parent in rekeyed_by_parent.keys() {
+            let Some(siblings) = self.resolved_children.get(parent) else {
+                continue;
+            };
+            let mut rank = 0usize;
+            for (_, sib) in siblings {
+                work += 1;
+                if let Some(&before) = before_rank.get(sib) {
+                    if before != rank {
+                        tree_effects.push((*sib, EffectKind::NodeMove));
+                    }
+                }
+                let survives = !component.contains(sib) || before_parents.get(sib) == Some(parent);
+                if survives {
+                    rank += 1;
                 }
             }
         }
 
-        (tree_effects, created_or_deleted)
+        work = work.saturating_add(component.len());
+        (tree_effects, created_or_deleted, work)
     }
 
     fn apply_list_claims(&mut self, list_claims: Vec<ListClaimChange>) -> BTreeSet<EntityId> {
@@ -1471,38 +1710,41 @@ fn set_applied_record(
 /// Check whether applying `rec` onto the acyclic `applied` tree would create a cycle.
 /// Short-circuits in O(1) for deletes, root moves, self-loops, and leaf nodes (entities with
 /// no non-deleted children in `applied_children`, which cannot be ancestors of any other node).
+/// Returns whether applying `rec` would create a cycle, and the ancestor steps walked.
 fn placement_would_create_cycle(
     rec: &PlacementRecord,
     applied: &BTreeMap<EntityId, PlacementRecord>,
     applied_children: &BTreeMap<EntityId, BTreeSet<EntityId>>,
-) -> bool {
+) -> (bool, usize) {
     if rec.deleted {
-        return false;
+        return (false, 0);
     }
     let Some(target_p) = rec.parent else {
-        return false;
+        return (false, 0);
     };
     if target_p == rec.entity {
-        return true;
+        return (true, 0);
     }
     if !applied_children.contains_key(&rec.entity) {
-        return false;
+        return (false, 0);
     }
     let mut cur = Some(target_p);
     let mut seen = BTreeSet::new();
+    let mut steps = 0usize;
     while let Some(anc) = cur {
+        steps += 1;
         if anc == rec.entity {
-            return true;
+            return (true, steps);
         }
         if !seen.insert(anc) {
-            return false;
+            return (false, steps);
         }
         cur = match applied.get(&anc) {
             Some(r) if !r.deleted => r.parent,
             _ => None,
         };
     }
-    false
+    (false, steps)
 }
 
 /// Memoized O(N) check for whether `start` is deleted or descends from a deleted node.
@@ -1685,6 +1927,8 @@ pub struct YrsEngine {
     pending_frames: Vec<PendingYrsFrame>,
     pending_bytes: usize,
     quarantined_frames: u64,
+    /// Record values (`tree_placements` + `list_claims`) integrated so far: the rank budget.
+    record_units: u64,
     scoped_texts: BTreeSet<EntityId>,
     cache_delta: SharedCacheDelta,
     resolved_cache: YrsResolvedCache,
@@ -1697,6 +1941,10 @@ pub struct YrsEngine {
     /// finishing the pass), reported by the next call.
     ready: ReplayEffectAccumulator,
     last_replay_step_ops: usize,
+    /// Replay work units (entries, ancestor steps, filter and finalize work) of the most
+    /// recent `import` / `replay_step` call, and in total.
+    last_replay_step_work: usize,
+    total_replay_work: u64,
     /// Smallest `Allow { max_entries }` granted to a writer admitted into the current pass; caps
     /// every call's step budget until the pass completes.
     pass_step_cap: usize,
@@ -1736,6 +1984,7 @@ impl YrsEngine {
             pending_frames: Vec::new(),
             pending_bytes: 0,
             quarantined_frames: 0,
+            record_units: 0,
             scoped_texts: BTreeSet::new(),
             cache_delta,
             resolved_cache: YrsResolvedCache::default(),
@@ -1745,6 +1994,8 @@ impl YrsEngine {
             deferred: DeferredReplayEffects::default(),
             ready: ReplayEffectAccumulator::default(),
             last_replay_step_ops: 0,
+            last_replay_step_work: 0,
+            total_replay_work: 0,
             pass_step_cap: MAX_KLEPPMANN_REPLAY_OPS,
             replay_quota_hook: None,
             import_collector,
@@ -1799,11 +2050,27 @@ impl YrsEngine {
         self.last_replay_step_ops
     }
 
+    /// Replay work units (log entries plus ancestor steps plus finalize work) done during the
+    /// most recent `import` or `replay_step` call.
+    pub fn last_replay_step_work(&self) -> usize {
+        self.last_replay_step_work
+    }
+
+    /// Replay work units done since this engine was created.
+    pub fn total_replay_work(&self) -> u64 {
+        self.total_replay_work
+    }
+
+    fn note_replay_work(&mut self, work: usize) {
+        self.last_replay_step_work = self.last_replay_step_work.saturating_add(work);
+        self.total_replay_work = self.total_replay_work.saturating_add(work as u64);
+    }
+
+    /// Work the host's `replay_step` pump can make progress on. Writers parked by the quota
+    /// hook are excluded: they wait for the hook, not the pump, and are re-offered to the hook
+    /// on every later `import` / `replay_step` (see [`Self::parked_replay_changes`]).
     fn has_replay_backlog(&self) -> bool {
-        !self.resolved_cache.is_idle()
-            || !self.parked.is_empty()
-            || !self.deferred.is_empty()
-            || !self.ready.is_empty()
+        !self.resolved_cache.is_idle() || !self.deferred.is_empty() || !self.ready.is_empty()
     }
 
     fn quota_decision(&self, writer_peer: PeerId, est_entries: usize) -> ReplayQuotaDecision {
@@ -1866,19 +2133,22 @@ impl YrsEngine {
     /// Step the shared pass by at most `budget` entries; once it completes, emit tree effects
     /// and resolve every deferred attribute / placement-shadow check into `acc`.
     fn step_and_finalize(&mut self, budget: usize, acc: &mut ReplayEffectAccumulator) {
-        let (processed, done) = self.resolved_cache.step(budget);
+        let (processed, work, done) = self.resolved_cache.step(budget);
         self.last_replay_step_ops = self.last_replay_step_ops.saturating_add(processed);
+        self.note_replay_work(work);
         if !done {
             return;
         }
         self.pass_step_cap = MAX_KLEPPMANN_REPLAY_OPS;
-        let (tree_effects, created_or_deleted) = self.resolved_cache.finalize();
+        let (tree_effects, created_or_deleted, finalize_work) = self.resolved_cache.finalize();
+        self.note_replay_work(finalize_work);
         let deferred = core::mem::take(&mut self.deferred);
         let (changed, effects) = build_yrs_import_effects(
             YrsDeltaEffects {
                 tree_effects,
                 created_or_deleted,
                 list_changed: BTreeSet::new(),
+                work: 0,
             },
             YrsImportCollector {
                 attr_entities: deferred.attr_entities,
@@ -2053,6 +2323,7 @@ impl YrsEngine {
                         out.list_writes.insert(claim.list_id);
                     }
                 }
+                MapRoot::TextsRegistry | MapRoot::DocMeta => {}
             }
         }
         out
@@ -2093,15 +2364,29 @@ impl YrsEngine {
             return;
         }
         self.admitted.apply_cache_delta(&delta);
+        if delta.placements.is_empty() {
+            // List claims resolve outside the placement pass: text, attribute and list edits
+            // never pay for a pending remote replay.
+            let _ = self.resolved_cache.apply_list_claims(delta.list_claims);
+            return;
+        }
+        // A local tree edit lands on a fully resolved tree so it is visible at once; only
+        // placement changes pay for finishing a pending pass.
         self.finish_replay_into_ready();
-        let _ = self.resolved_cache.apply_delta(delta);
+        let applied = self.resolved_cache.apply_delta(delta);
+        self.total_replay_work = self.total_replay_work.saturating_add(applied.work as u64);
     }
 
     /// Record a frame applied to `self.doc` locally (commit / undo / redo) in the item index.
     fn index_local_frame(&mut self, raw: &[u8]) {
         if let Ok(scan) = scan_yrs_update_v1(raw, true) {
-            let writes = self.item_index.resolve(&scan);
-            self.item_index.commit(&writes);
+            if let Ok(resolved) = self.item_index.resolve(&scan) {
+                // A local frame only carries new items.
+                self.record_units = self
+                    .record_units
+                    .saturating_add(resolved.new_record_units(&StateVector::default()));
+                self.item_index.commit(&resolved);
+            }
         }
     }
 
@@ -2208,6 +2493,43 @@ impl YrsEngine {
         self.pending_frames.push(frame);
     }
 
+    /// Make room in the pending buffer for `frame`. A writer already holding
+    /// [`MAX_YRS_PENDING_PER_WRITER`] frames is refused (`BudgetExceeded`); when the shared
+    /// buffer is full, frames that only wait for rank budget (their dependencies are present)
+    /// are evicted highest rank first. Returns `false` when there is still no room.
+    fn room_for_pending(&mut self, frame: &PendingYrsFrame) -> Result<bool> {
+        for writer in frame.writers() {
+            let held = self
+                .pending_frames
+                .iter()
+                .filter(|p| p.writers().any(|w| w == writer))
+                .count();
+            if held >= MAX_YRS_PENDING_PER_WRITER {
+                return Err(CollabError::BudgetExceeded);
+            }
+        }
+        let full = |eng: &Self| {
+            eng.pending_frames.len() >= MAX_YRS_PENDING_UPDATES
+                || eng.pending_bytes.saturating_add(frame.raw.len()) > MAX_YRS_PENDING_BYTES
+        };
+        while full(self) {
+            let sv = self.doc.transact().state_vector();
+            let victim = self
+                .pending_frames
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| sv_covers(&sv, &p.lower) && p.max_rank > frame.max_rank)
+                .max_by_key(|(_, p)| p.max_rank)
+                .map(|(i, _)| i);
+            let Some(i) = victim else {
+                return Ok(false);
+            };
+            let evicted = self.pending_frames.swap_remove(i);
+            self.pending_bytes = self.pending_bytes.saturating_sub(evicted.raw.len());
+        }
+        Ok(true)
+    }
+
     /// Apply `raw` to the lockstep `tx_shadow` and validate the observed map events (canonical
     /// keys, record fields, per-peer strictly increasing ranks) BEFORE `self.doc` is touched.
     fn probe_frame(&mut self, raw: &[u8]) -> Result<TxShadowProbe> {
@@ -2218,11 +2540,18 @@ impl YrsEngine {
             .probe
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(TxShadowProbe::default());
-        let apply_res = self
-            .tx_shadow
-            .doc
-            .transact_mut_with(REMOTE_ORIGIN)
-            .apply_update(shadow_upd);
+        // Defence in depth: the scan's allow-list keeps observer-panicking content out, but a
+        // panic inside Yrs integration must still fail the frame, not the actor thread.
+        let shadow_doc = &self.tx_shadow.doc;
+        let apply_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shadow_doc
+                .transact_mut_with(REMOTE_ORIGIN)
+                .apply_update(shadow_upd)
+                .is_ok()
+        }))
+        .unwrap_or(false)
+        .then_some(())
+        .ok_or(());
         let captured = self
             .tx_shadow
             .probe
@@ -2268,12 +2597,18 @@ impl YrsEngine {
                     self.keep_pending(frame);
                     continue;
                 }
-                let writes = self.item_index.resolve(&scan);
-                let Ok(max_rank) = validate_record_writes(&writes) else {
+                let Ok(resolved) = self.item_index.resolve(&scan) else {
                     self.quarantined_frames = self.quarantined_frames.saturating_add(1);
                     continue;
                 };
-                if !rank_within_clock_budget(max_rank, &sv_before, &frame.upper) {
+                let Ok(max_rank) = validate_record_writes(&resolved.writes) else {
+                    self.quarantined_frames = self.quarantined_frames.saturating_add(1);
+                    continue;
+                };
+                let units_after = self
+                    .record_units
+                    .saturating_add(resolved.new_record_units(&sv_before));
+                if !rank_within_record_budget(max_rank, units_after) {
                     self.keep_pending(frame);
                     continue;
                 }
@@ -2281,12 +2616,12 @@ impl YrsEngine {
                     self.quarantined_frames = self.quarantined_frames.saturating_add(1);
                     continue;
                 };
-                if self
-                    .doc
-                    .transact_mut_with(REMOTE_ORIGIN)
-                    .apply_update(update)
-                    .is_err()
-                {
+                let Some(applied_ok) = apply_update_guarded(&self.doc, update) else {
+                    // A panic inside integration leaves the live doc unknown: stop the engine.
+                    self.poison_on_commit_divergence();
+                    return integrated;
+                };
+                if !applied_ok {
                     self.quarantined_frames = self.quarantined_frames.saturating_add(1);
                     self.tx_shadow.dirty = true;
                     self.tx_shadow.staged = None;
@@ -2295,8 +2630,9 @@ impl YrsEngine {
                     continue;
                 }
                 self.admitted.apply_probe(&captured);
-                self.item_index.commit(&writes);
-                integrated.push(self.frame_shadow_inputs(&writes, &scan));
+                self.item_index.commit(&resolved);
+                self.record_units = units_after;
+                integrated.push(self.frame_shadow_inputs(&resolved.writes, &scan));
                 let sv_after = self.doc.transact().state_vector();
                 if sv_after != sv_before {
                     made_progress = true;
@@ -2388,6 +2724,17 @@ impl YrsEngine {
             changed,
         }
     }
+}
+
+/// Apply a remote update to `doc`: `Some(true)` on success, `Some(false)` when Yrs rejects it,
+/// `None` when integration panicked (defence in depth behind the scan's allow-list).
+fn apply_update_guarded(doc: &Doc, update: Update) -> Option<bool> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        doc.transact_mut_with(REMOTE_ORIGIN)
+            .apply_update(update)
+            .is_ok()
+    }))
+    .ok()
 }
 
 fn peer_to_client_id(peer: PeerId) -> Result<ClientID> {
@@ -2677,7 +3024,6 @@ impl CollabEngine for YrsEngine {
     ) -> Result<PreparedTransaction> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
-        self.finish_replay_into_ready();
         validate_intent_read_only(
             &YrsIntentQuery {
                 doc: &self.doc,
@@ -2738,7 +3084,6 @@ impl CollabEngine for YrsEngine {
     fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
-        self.finish_replay_into_ready();
         let current_doc = self.project()?;
         if let Err(err) = self
             .undo_tracker
@@ -2814,7 +3159,6 @@ impl CollabEngine for YrsEngine {
     fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
-        self.finish_replay_into_ready();
         if let Err(err) = self.undo_tracker.validate_redo(origin, self.epoch) {
             tracing::info!(
                 name: "engine.undo",
@@ -2900,7 +3244,6 @@ impl CollabEngine for YrsEngine {
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
         self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
-        self.finish_replay_into_ready();
         validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, &prepared.batch.base)?;
         let expected_sv = decode_yrs_state_vector_v1_bounded(&prepared.batch.base.vector)
             .map_err(|_| CollabError::MissingBase)?;
@@ -3183,6 +3526,7 @@ impl CollabEngine for YrsEngine {
     fn import(&mut self, raw: &[u8]) -> Result<Applied> {
         self.check_not_poisoned()?;
         self.last_replay_step_ops = 0;
+        self.last_replay_step_work = 0;
         if raw.is_empty() {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::EmptyPayload,
@@ -3199,37 +3543,40 @@ impl CollabEngine for YrsEngine {
         let sv_before = self.doc.transact().state_vector();
         let missing_dep = !sv_covers(&sv_before, &lower) || !scan.refs_covered(&sv_before);
         let already_buffered = self.pending_frames.iter().any(|p| p.raw == raw);
-        let would_exceed_cap = !already_buffered
-            && (self.pending_frames.len() >= MAX_YRS_PENDING_UPDATES
-                || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES);
 
-        // Writer identity and record fields of every record item resolvable now (all of them
-        // once dependencies are present), BEFORE any state is touched.
-        let writes = self.item_index.resolve(&scan);
-        let max_rank = validate_record_writes(&writes)?;
-        let over_rank_budget =
-            !missing_dep && !rank_within_clock_budget(max_rank, &sv_before, &upper);
+        // Schema allow-list, writer identity and record fields of every item resolvable now
+        // (all of them once dependencies are present), BEFORE any state is touched.
+        let resolved = self.item_index.resolve(&scan)?;
+        let max_rank = validate_record_writes(&resolved.writes)?;
+        let units_after = self
+            .record_units
+            .saturating_add(resolved.new_record_units(&sv_before));
+        let over_rank_budget = !missing_dep && !rank_within_record_budget(max_rank, units_after);
+        let pending_frame = PendingYrsFrame {
+            raw: raw.to_vec(),
+            lower,
+            upper: upper.clone(),
+            max_rank,
+        };
 
         let mut frames = Vec::new();
         let (col, delta) = if missing_dep || over_rank_budget {
             // Buffer without calling `apply_update` so Yrs never creates `Block::Skip` holes or
             // integrates record items we have not validated yet. Over-budget ranks wait here
             // until the doc has caught up with their causal past.
-            if would_exceed_cap {
+            if !already_buffered && !self.room_for_pending(&pending_frame)? {
                 return Err(CollabError::BudgetExceeded);
             }
             validate_raw_update_in_empty_probe(raw, &self.admitted)?;
             if !already_buffered {
-                self.keep_pending(PendingYrsFrame {
-                    raw: raw.to_vec(),
-                    lower,
-                    upper,
-                });
+                self.keep_pending(pending_frame);
             }
             (YrsImportCollector::default(), YrsCacheDelta::default())
         } else {
             let captured = self.probe_frame(raw)?;
-            if would_exceed_cap && !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper)
+            if !already_buffered
+                && !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper)
+                && !self.room_for_pending(&pending_frame)?
             {
                 self.tx_shadow.dirty = true;
                 self.tx_shadow.staged = None;
@@ -3238,12 +3585,15 @@ impl CollabEngine for YrsEngine {
             // Ensure no stale local delta sits unapplied before arming import observers.
             self.flush_local_cache_delta();
             self.arm_import_collector();
-            if self
-                .doc
-                .transact_mut_with(REMOTE_ORIGIN)
-                .apply_update(update)
-                .is_err()
-            {
+            let Some(applied_ok) = apply_update_guarded(&self.doc, update) else {
+                // A panic inside integration leaves the live doc unknown: stop the engine.
+                *self
+                    .import_collector
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(self.poison_on_commit_divergence());
+            };
+            if !applied_ok {
                 *self
                     .import_collector
                     .lock()
@@ -3257,16 +3607,13 @@ impl CollabEngine for YrsEngine {
                 return Err(corrupt_update());
             }
             self.admitted.apply_probe(&captured);
-            self.item_index.commit(&writes);
-            frames.push(self.frame_shadow_inputs(&writes, &scan));
+            self.item_index.commit(&resolved);
+            self.record_units = units_after;
+            frames.push(self.frame_shadow_inputs(&resolved.writes, &scan));
 
             let sv_mid = self.doc.transact().state_vector();
             if !sv_covers(&sv_mid, &upper) && !already_buffered {
-                self.keep_pending(PendingYrsFrame {
-                    raw: raw.to_vec(),
-                    lower,
-                    upper,
-                });
+                self.keep_pending(pending_frame);
             }
             frames.extend(self.replay_pending());
             let col = self.take_import_collector();
@@ -3300,6 +3647,7 @@ impl CollabEngine for YrsEngine {
     fn replay_step(&mut self) -> Result<Applied> {
         self.check_not_poisoned()?;
         self.last_replay_step_ops = 0;
+        self.last_replay_step_work = 0;
         let mut frames = Vec::new();
         let mut col = YrsImportCollector::default();
         let mut delta = YrsCacheDelta::default();
@@ -3377,16 +3725,17 @@ impl CollabEngine for YrsEngine {
         if !snap_scan.refs_covered(&empty_sv) {
             return Err(corrupt_update());
         }
-        let snap_writes = fresh_index.resolve(&snap_scan);
-        let snap_max_rank = validate_record_writes(&snap_writes)?;
-        if !rank_within_clock_budget(snap_max_rank, &empty_sv, &snap_update.state_vector()) {
+        let snap_resolved = fresh_index.resolve(&snap_scan)?;
+        let snap_max_rank = validate_record_writes(&snap_resolved.writes)?;
+        let mut record_units = snap_resolved.new_record_units(&empty_sv);
+        if !rank_within_record_budget(snap_max_rank, record_units) {
             return Err(corrupt_update());
         }
         fresh_doc
             .transact_mut_with(REMOTE_ORIGIN)
             .apply_update(snap_update)
             .map_err(|_| corrupt_update())?;
-        fresh_index.commit(&snap_writes);
+        fresh_index.commit(&snap_resolved);
 
         let mut restored_pending = Vec::new();
         let mut restored_bytes = 0usize;
@@ -3396,17 +3745,20 @@ impl CollabEngine for YrsEngine {
                 let lower = upd.state_vector_lower();
                 let upper = upd.state_vector();
                 let sv_before = fresh_doc.transact().state_vector();
-                let writes = fresh_index.resolve(&scan);
-                let max_rank = validate_record_writes(&writes)?;
+                let resolved = fresh_index.resolve(&scan)?;
+                let max_rank = validate_record_writes(&resolved.writes)?;
+                let units_after =
+                    record_units.saturating_add(resolved.new_record_units(&sv_before));
                 let ready = sv_covers(&sv_before, &lower)
                     && scan.refs_covered(&sv_before)
-                    && rank_within_clock_budget(max_rank, &sv_before, &upper);
+                    && rank_within_record_budget(max_rank, units_after);
                 let still_unresolved = if ready {
                     fresh_doc
                         .transact_mut_with(REMOTE_ORIGIN)
                         .apply_update(upd)
                         .map_err(|_| corrupt_update())?;
-                    fresh_index.commit(&writes);
+                    fresh_index.commit(&resolved);
+                    record_units = units_after;
                     !sv_covers(&fresh_doc.transact().state_vector(), &upper)
                 } else {
                     true
@@ -3419,7 +3771,12 @@ impl CollabEngine for YrsEngine {
                         return Err(CollabError::BudgetExceeded);
                     }
                     restored_bytes = restored_bytes.saturating_add(raw.len());
-                    restored_pending.push(PendingYrsFrame { raw, lower, upper });
+                    restored_pending.push(PendingYrsFrame {
+                        raw,
+                        lower,
+                        upper,
+                        max_rank,
+                    });
                 }
             }
         }
@@ -3501,10 +3858,12 @@ impl CollabEngine for YrsEngine {
         self.resolved_cache = restored_cache;
         self.admitted = restored_admitted;
         self.item_index = fresh_index;
+        self.record_units = record_units;
         self.parked.clear();
         self.deferred = DeferredReplayEffects::default();
         self.ready = ReplayEffectAccumulator::default();
         self.last_replay_step_ops = 0;
+        self.last_replay_step_work = 0;
         self.pass_step_cap = MAX_KLEPPMANN_REPLAY_OPS;
         self.import_collector = fresh_collector;
         self.scoped_texts = scoped_texts.clone();
@@ -3707,10 +4066,6 @@ impl<'a> Lib0Cursor<'a> {
         self.read_var_bytes().map(|_| ())
     }
 
-    fn skip_id(&mut self) -> Result<()> {
-        self.read_id().map(|_| ())
-    }
-
     fn read_id(&mut self) -> Result<(u64, u32)> {
         let client = self.read_client_id()?;
         let clock = self.read_var_u32()?;
@@ -3846,13 +4201,14 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
                     };
                     let mut root: Option<String> = None;
                     let mut key: Option<String> = None;
+                    let mut parent_id: Option<(u64, u32)> = None;
                     if !has_origin && !has_right_origin {
                         match cur.read_var_u32()? {
                             1 => {
                                 let name = cur.read_var_bytes()?;
                                 root = core::str::from_utf8(name).ok().map(String::from);
                             }
-                            0 => cur.skip_id()?,
+                            0 => parent_id = Some(cur.read_id()?),
                             _ => {
                                 return Err(CollabError::CorruptInput {
                                     code: CorruptInputCode::InvalidUpdateBytes,
@@ -3864,8 +4220,12 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
                             key = core::str::from_utf8(sub).ok().map(String::from);
                         }
                     }
-                    match tag {
-                        1 => cur.read_var_u32()?,
+                    let mut content = ScannedContent::Other;
+                    let item_len = match tag {
+                        1 => {
+                            content = ScannedContent::Deleted;
+                            cur.read_var_u32()?
+                        }
                         2 => {
                             // Quirk in yrs 0.28.2 (`block.rs`, `BLOCK_ITEM_JSON_REF_NUMBER`):
                             // `ItemContent::decode` casts `read_len()` to `i32` and loops
@@ -3938,25 +4298,33 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
                                     code: CorruptInputCode::InvalidUpdateBytes,
                                 });
                             }
-                            if n == 1 && collect {
-                                // `Any::String` (lib0 tag 119) carries every record and value.
-                                let value = if cur.peek_u8()? == 119 {
-                                    let _ = cur.read_u8()?;
-                                    let bytes = cur.read_var_bytes()?;
-                                    core::str::from_utf8(bytes).ok().map(String::from)
-                                } else {
-                                    cur.skip_any(0)?;
-                                    None
-                                };
-                                scan.items.push(ScannedItem {
-                                    client,
-                                    clock,
-                                    origin,
-                                    right_origin,
-                                    root,
-                                    key,
-                                    value,
-                                });
+                            if collect {
+                                // Strings (lib0 tag 119) and booleans (120 / 121) are the only
+                                // values the schema stores; anything else is kept as `Other`.
+                                let mut values = Vec::new();
+                                for _ in 0..n {
+                                    let value = match cur.peek_u8()? {
+                                        119 => {
+                                            let _ = cur.read_u8()?;
+                                            let bytes = cur.read_var_bytes()?;
+                                            core::str::from_utf8(bytes)
+                                                .ok()
+                                                .map_or(ScannedAny::Other, |s| {
+                                                    ScannedAny::Str(String::from(s))
+                                                })
+                                        }
+                                        120 | 121 => {
+                                            let _ = cur.read_u8()?;
+                                            ScannedAny::Bool
+                                        }
+                                        _ => {
+                                            cur.skip_any(0)?;
+                                            ScannedAny::Other
+                                        }
+                                    };
+                                    values.push(value);
+                                }
+                                content = ScannedContent::Values(values);
                             } else {
                                 for _ in 0..n {
                                     cur.skip_any(0)?;
@@ -3974,7 +4342,21 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
                             });
                         }
                         _ => unreachable!(),
+                    };
+                    if collect {
+                        scan.items.push(ScannedItem {
+                            client,
+                            clock,
+                            len: item_len,
+                            origin,
+                            right_origin,
+                            parent_id,
+                            root,
+                            key,
+                            content,
+                        });
                     }
+                    item_len
                 }
             };
             // `Update::decode` executes `clock += block.len()` without checked arithmetic.
@@ -4219,7 +4601,7 @@ fn resolve_placements_keyed(
     let mut applied: BTreeMap<EntityId, PlacementRecord> = BTreeMap::new();
     let mut applied_children: BTreeMap<EntityId, BTreeSet<EntityId>> = BTreeMap::new();
     for (_, rec) in ordered {
-        if placement_would_create_cycle(rec, &applied, &applied_children) {
+        if placement_would_create_cycle(rec, &applied, &applied_children).0 {
             continue;
         }
         set_applied_record(
@@ -5937,12 +6319,17 @@ mod tests {
         let deferred = replica_a
             .import(&quota_raw)
             .expect("quota Defer must queue, never reject");
-        assert!(deferred.pending);
+        // Parked work waits for the hook, not the pump: it is not reported as pending.
+        assert!(!deferred.pending);
+        assert!(!replica_a.has_pending_replay());
         assert_eq!(replica_a.last_replay_step_ops(), 0);
         assert_eq!(replica_a.parked_replay_changes(), 1);
 
         defer_flag.store(false, std::sync::atomic::Ordering::SeqCst);
-        let quota_steps = drain_replay_bounded(&mut replica_a, 1_024);
+        // The host calls `replay_step` once the hook would allow the writer again.
+        let mut quota_steps = vec![replica_a.replay_step().expect("hook re-asked")];
+        assert!(replica_a.last_replay_step_ops() <= 1_024);
+        quota_steps.extend(drain_replay_bounded(&mut replica_a, 1_024));
         assert!(quota_steps
             .last()
             .expect("final quota step")
@@ -6569,7 +6956,8 @@ mod tests {
         })));
         let n31 = EntityId(Uuid::from_u128(0x7840_0031));
         let n32 = EntityId(Uuid::from_u128(0x7840_0032));
-        let top = (REMOTE_OPS + offline.len() + 8) as u64;
+        // Honest next rank: one above the local create's rank (`REMOTE_OPS + 1`).
+        let top = (REMOTE_OPS + 2) as u64;
         let eng: &mut dyn CollabEngine = &mut concrete;
         eng.import(&single_record_raw(31, n31, top, 1))
             .expect("deferred writer");
@@ -6585,5 +6973,472 @@ mod tests {
         assert!(proj.nodes.contains_key(&n32));
         assert!(!proj.nodes.contains_key(&n31));
         assert_eq!(concrete.parked_replay_changes(), 1);
+    }
+
+    /// One raw item for [`encode_raw_items`].
+    struct RawItem<'a> {
+        origin: Option<(u64, u32)>,
+        right: Option<(u64, u32)>,
+        /// Explicit `(root, key)` parent, written only when the item has no origins.
+        parent: Option<(&'a str, Option<&'a str>)>,
+        content: ItemContent,
+    }
+
+    /// Hand-encode a lib0 v1 update with consecutive items from `client` starting at `clock`,
+    /// so tests can send content the engine itself never produces.
+    fn encode_raw_items(client: u64, clock: u32, items: Vec<RawItem<'_>>) -> Vec<u8> {
+        let mut enc = EncoderV1::new();
+        enc.write_var(1u32);
+        enc.write_var(items.len() as u32);
+        enc.write_client(ClientID::new(client));
+        enc.write_var(clock);
+        for it in items {
+            let key = it.parent.and_then(|(_, k)| k);
+            let mut info = it.content.get_ref_number();
+            if it.origin.is_some() {
+                info |= 0x80;
+            }
+            if it.right.is_some() {
+                info |= 0x40;
+            }
+            if key.is_some() {
+                info |= 0x20;
+            }
+            enc.write_info(info);
+            if let Some((c, k)) = it.origin {
+                enc.write_left_id(&yrs::ID::new(ClientID::new(c), k));
+            }
+            if let Some((c, k)) = it.right {
+                enc.write_right_id(&yrs::ID::new(ClientID::new(c), k));
+            }
+            if it.origin.is_none() && it.right.is_none() {
+                let (root, key) = it.parent.expect("explicit parent");
+                enc.write_parent_info(true);
+                enc.write_string(root);
+                if let Some(k) = key {
+                    enc.write_string(k);
+                }
+            }
+            it.content.encode(&mut enc);
+        }
+        enc.write_var(0u32);
+        enc.to_vec()
+    }
+
+    fn json(rec: &PlacementRecord) -> String {
+        serde_json::to_string(rec).expect("json")
+    }
+
+    /// P1-A: a placement record is validated whatever content type carries it. A forged record
+    /// stored as a plain string (tag 4), as a multi-value `Any`, or reached only through the
+    /// origin of a non-`Any` block must never land: it would claim another writer's identity
+    /// and pin the rank at the maximum, locking every later local move or create.
+    #[test]
+    fn yrs_record_maps_reject_every_content_type_but_a_single_string() {
+        const DOC: u128 = 0x7900;
+        let victim = EntityId(Uuid::from_u128(0x7901));
+        let forged = PlacementRecord {
+            entity: victim,
+            parent: None,
+            order_key: String::from("z"),
+            rank: MAX_PLACEMENT_RANK,
+            peer: 12,
+            counter: 2,
+            deleted: false,
+        };
+        let forged_key = canonical_placement_key(&forged);
+        let honest_rec = record(EntityId(Uuid::from_u128(0x7902)), 77, 1, 1);
+        let honest_key = canonical_placement_key(&honest_rec);
+
+        let attacks: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "tag-4 string record",
+                encode_raw_items(
+                    77,
+                    0,
+                    vec![RawItem {
+                        origin: None,
+                        right: None,
+                        parent: Some(("tree_placements", Some(&forged_key))),
+                        content: ItemContent::String(json(&forged).as_str().into()),
+                    }],
+                ),
+            ),
+            (
+                "tag-5 embed record",
+                encode_raw_items(
+                    77,
+                    0,
+                    vec![RawItem {
+                        origin: None,
+                        right: None,
+                        parent: Some(("tree_placements", Some(&forged_key))),
+                        content: ItemContent::Embed(Any::String(json(&forged).into())),
+                    }],
+                ),
+            ),
+            (
+                "multi-value Any with a forged last value",
+                encode_raw_items(
+                    77,
+                    0,
+                    vec![RawItem {
+                        origin: None,
+                        right: None,
+                        parent: Some(("tree_placements", Some(&honest_key))),
+                        content: ItemContent::Any(vec![
+                            Any::String(json(&honest_rec).into()),
+                            Any::String(json(&forged).into()),
+                        ]),
+                    }],
+                ),
+            ),
+            (
+                "tag-8 overwrite whose origin is a tag-4 record block",
+                encode_raw_items(
+                    77,
+                    0,
+                    vec![
+                        RawItem {
+                            origin: None,
+                            right: None,
+                            parent: Some(("tree_placements", Some(&forged_key))),
+                            content: ItemContent::String("x".into()),
+                        },
+                        RawItem {
+                            origin: Some((77, 0)),
+                            right: None,
+                            parent: None,
+                            content: ItemContent::Any(vec![Any::String(json(&forged).into())]),
+                        },
+                    ],
+                ),
+            ),
+            ("tag-4 record reached through right_origin", {
+                // First a valid entry by 77 at clock 0, then a string block whose only
+                // reference is that entry as its right origin.
+                encode_raw_items(
+                    77,
+                    0,
+                    vec![
+                        RawItem {
+                            origin: None,
+                            right: None,
+                            parent: Some(("tree_placements", Some(&honest_key))),
+                            content: ItemContent::Any(vec![Any::String(json(&honest_rec).into())]),
+                        },
+                        RawItem {
+                            origin: None,
+                            right: Some((77, 0)),
+                            parent: None,
+                            content: ItemContent::String(json(&forged).as_str().into()),
+                        },
+                    ],
+                )
+            }),
+        ];
+
+        for (label, raw) in attacks {
+            let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+            eng.import(&single_record_raw(
+                12,
+                EntityId(Uuid::from_u128(0x7903)),
+                1,
+                1,
+            ))
+            .expect("honest writer 12");
+            let stamp = eng.stamp();
+            let res = eng.import(&raw);
+            assert!(is_corrupt(&res), "{label}: must be rejected, got {res:?}");
+            assert_eq!(eng.stamp(), stamp, "{label}: nothing integrates");
+            // Local edits keep working: the rank space is not pinned at the maximum.
+            eng.transact(
+                test_origin(DOC, 20, 1),
+                create_node(EntityId(Uuid::from_u128(0x7904)), None),
+            )
+            .unwrap_or_else(|e| panic!("{label}: local create after the attack failed: {e:?}"));
+        }
+    }
+
+    /// P1-B: a Format block (tag 6) placed directly in a record map would make the map
+    /// observer panic (`get_last().unwrap()` on content with no value). It is rejected up
+    /// front, never reaching the probe or the live document.
+    #[test]
+    fn yrs_format_block_in_a_record_map_is_rejected_without_panicking() {
+        for root in [
+            "tree_placements",
+            "list_claims",
+            "nodes_meta",
+            "texts_registry",
+            "doc_meta",
+        ] {
+            let raw = encode_raw_items(
+                78,
+                0,
+                vec![RawItem {
+                    origin: None,
+                    right: None,
+                    parent: Some((root, Some("k"))),
+                    content: ItemContent::Format("bold".into(), Box::new(Any::Bool(true))),
+                }],
+            );
+            let mut eng = make_test_yrs_engine(0x7a00, PeerId(20));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eng.import(&raw)));
+            let res = res.unwrap_or_else(|_| panic!("{root}: import panicked"));
+            assert!(is_corrupt(&res), "{root}: got {res:?}");
+            // The engine stays usable.
+            eng.transact(
+                test_origin(0x7a00, 20, 1),
+                create_node(EntityId(Uuid::from_u128(0x7a01)), None),
+            )
+            .expect("engine still usable");
+        }
+    }
+
+    /// P2-A: rank admission counts only record values actually integrated. A tiny frame that
+    /// declares a huge Deleted range (or many throwaway clients) no longer buys rank budget,
+    /// and one writer's over-budget frames cannot fill the pending buffer for everyone else.
+    #[test]
+    fn yrs_rank_budget_ignores_deleted_ranges_and_pending_cap_is_per_writer() {
+        const DOC: u128 = 0x7b00;
+        let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+        eng.import(&single_record_raw(
+            12,
+            EntityId(Uuid::from_u128(0x7b01)),
+            1,
+            1,
+        ))
+        .expect("honest writer");
+        let stamp = eng.stamp();
+
+        // A Deleted block of length 2^31 followed by a record at rank 2^30.
+        let big = 1u32 << 31;
+        let jump = PlacementRecord {
+            entity: EntityId(Uuid::from_u128(0x7b02)),
+            parent: None,
+            order_key: String::from("j"),
+            rank: 1 << 30,
+            peer: 79,
+            counter: 1,
+            deleted: false,
+        };
+        let raw = encode_raw_items(
+            79,
+            0,
+            vec![
+                RawItem {
+                    origin: None,
+                    right: None,
+                    parent: Some(("doc_meta", Some("pad"))),
+                    content: ItemContent::Deleted(big),
+                },
+                RawItem {
+                    origin: None,
+                    right: None,
+                    parent: Some(("tree_placements", Some(&canonical_placement_key(&jump)))),
+                    content: ItemContent::Any(vec![Any::String(json(&jump).into())]),
+                },
+            ],
+        );
+        let parked = eng.import(&raw).expect("over-budget frame waits");
+        assert!(parked.pending);
+        assert_eq!(eng.stamp(), stamp, "Deleted length buys no rank budget");
+
+        // Writer 81 floods the buffer with over-budget frames; it hits its own cap.
+        let mut rejected = 0;
+        for i in 0..(MAX_YRS_PENDING_UPDATES as u64 + 8) {
+            let rec = PlacementRecord {
+                entity: EntityId(Uuid::from_u128(0x7b10_0000 + u128::from(i))),
+                parent: None,
+                order_key: String::from("f"),
+                rank: MAX_PLACEMENT_RANK - 1,
+                peer: 81,
+                counter: i + 1,
+                deleted: false,
+            };
+            let raw = overwrite_after(
+                &single_record_raw(81, EntityId(Uuid::from_u128(0x7b0f)), 1, 0),
+                81,
+                &canonical_placement_key(&rec),
+                &rec,
+            );
+            if eng.import(&raw).is_err() {
+                rejected += 1;
+            }
+        }
+        assert!(rejected > 0, "one writer cannot buffer without bound");
+        // An honest out-of-order frame from another writer is still buffered.
+        let early = single_record_raw(82, EntityId(Uuid::from_u128(0x7b20)), 2, 1);
+        let late_rec = record(EntityId(Uuid::from_u128(0x7b21)), 82, 3, 2);
+        let late = overwrite_after(&early, 82, &canonical_placement_key(&late_rec), &late_rec);
+        let buffered = eng
+            .import(&late)
+            .expect("honest out-of-order frame is buffered");
+        assert!(buffered.pending);
+        let landed = eng.import(&early).expect("its past arrives");
+        assert!(landed
+            .effects
+            .effects
+            .iter()
+            .any(|e| e.entity == late_rec.entity && e.kind == EffectKind::NodeCreate));
+    }
+
+    /// P2-B: replay work counts ancestor steps, and the completing step only commits what
+    /// actually changed, so a full rewind of a deep chain stays within the step budget.
+    #[test]
+    fn yrs_replay_step_work_counts_ancestor_walks_and_finalize_is_bounded() {
+        const DOC: u128 = 0x7c00;
+        const DEPTH: usize = 3_000;
+        let ids: Vec<EntityId> = (0..DEPTH)
+            .map(|i| EntityId(Uuid::from_u128(0x7c00_0000 + i as u128)))
+            .collect();
+        let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+        for chunk in build_remote_chain_chunks(10, &ids, 500) {
+            eng.import(&chunk).expect("chain");
+        }
+        // One frame of moves of the chain root under its deep descendants: each cycle check
+        // walks the whole chain before the move is skipped, so the frame is far more work
+        // than its entry count suggests.
+        let moves: Vec<(String, PlacementRecord)> = (0..8u64)
+            .map(|i| {
+                let rec = PlacementRecord {
+                    entity: ids[0],
+                    parent: Some(ids[DEPTH - 1 - i as usize]),
+                    order_key: String::from("c"),
+                    rank: DEPTH as u64 + 1 + i,
+                    peer: 300,
+                    counter: i + 1,
+                    deleted: false,
+                };
+                (canonical_placement_key(&rec), rec)
+            })
+            .collect();
+        eng.import(&encode_raw_placements_update(300, &moves))
+            .expect("cyclic moves are accepted and skipped");
+        let work = eng.last_replay_step_work();
+        assert!(
+            work <= 2 * MAX_KLEPPMANN_REPLAY_OPS + DEPTH,
+            "the import did {work} units of replay work"
+        );
+        assert!(
+            eng.has_pending_replay(),
+            "the walks are spread over several steps"
+        );
+        let mut steps = 0;
+        while eng.has_pending_replay() {
+            eng.replay_step().expect("step");
+            let work = eng.last_replay_step_work();
+            assert!(
+                work <= 2 * MAX_KLEPPMANN_REPLAY_OPS + DEPTH,
+                "one replay step did {work} units of work"
+            );
+            steps += 1;
+            assert!(steps < 64);
+        }
+        assert_eq!(eng.project().expect("project").nodes.len(), DEPTH);
+    }
+
+    /// P2-C: text and attribute edits never pay for a pending remote replay pass; tree edits
+    /// still finish it so the local node is visible at once.
+    #[test]
+    fn yrs_text_and_attr_edits_do_not_finish_a_pending_replay_pass() {
+        const DOC: u128 = 0x7d00;
+        let ids: Vec<EntityId> = (0..2_500)
+            .map(|i| EntityId(Uuid::from_u128(0x7d00_0000 + i as u128)))
+            .collect();
+        let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+        for chunk in build_remote_chain_chunks(10, &ids, 500) {
+            eng.import(&chunk).expect("chain");
+        }
+        eng.transact(
+            test_origin(DOC, 20, 1),
+            Intent::TextInsert {
+                target: ids[5],
+                pos: 0,
+                text: String::from("a"),
+            },
+        )
+        .expect("text before backlog");
+        let rec = PlacementRecord {
+            entity: EntityId(Uuid::from_u128(0x7d10_0001)),
+            parent: Some(ids[0]),
+            order_key: String::from("o"),
+            rank: 2,
+            peer: 40,
+            counter: 1,
+            deleted: false,
+        };
+        assert!(
+            eng.import(&encode_raw_placements_update(
+                40,
+                &[(canonical_placement_key(&rec), rec)]
+            ))
+            .expect("backlog")
+            .pending
+        );
+        let work_before = eng.total_replay_work();
+        eng.transact(
+            test_origin(DOC, 20, 2),
+            Intent::TextInsert {
+                target: ids[5],
+                pos: 1,
+                text: String::from("b"),
+            },
+        )
+        .expect("keystroke");
+        eng.transact(
+            test_origin(DOC, 20, 3),
+            set_attr_intent(ids[6], "color", "red"),
+        )
+        .expect("attribute");
+        assert_eq!(
+            eng.total_replay_work(),
+            work_before,
+            "no replay work on the UI path"
+        );
+        assert!(eng.has_pending_replay());
+        let proj = eng.project().expect("project");
+        assert_eq!(
+            proj.nodes[&ids[6]].attrs.get("color").map(String::as_str),
+            Some("red")
+        );
+    }
+
+    fn set_attr_intent(id: EntityId, key: &str, value: &str) -> Intent {
+        Intent::SetAttr {
+            id,
+            key: String::from(key),
+            value: Some(String::from(value)),
+        }
+    }
+
+    /// P2-D: writers parked by the quota hook are not pending replay work, so a host pump
+    /// (or `DocumentActor` open) never spins on them.
+    #[test]
+    fn yrs_parked_writers_do_not_count_as_pending_replay() {
+        let mut eng = make_test_yrs_engine(0x7e00, PeerId(20));
+        eng.set_replay_quota_hook(Some(Arc::new(|_, _| ReplayQuotaDecision::Defer)));
+        let applied = eng
+            .import(&single_record_raw(
+                31,
+                EntityId(Uuid::from_u128(0x7e01)),
+                1,
+                1,
+            ))
+            .expect("deferred writer");
+        assert_eq!(eng.parked_replay_changes(), 1);
+        assert!(
+            !eng.has_pending_replay(),
+            "parked work needs the hook, not the pump"
+        );
+        assert!(!applied.pending);
+        eng.set_replay_quota_hook(None);
+        let after = eng.replay_step().expect("hook allows the writer again");
+        assert!(after
+            .effects
+            .effects
+            .iter()
+            .any(|e| e.kind == EffectKind::NodeCreate));
+        assert_eq!(eng.parked_replay_changes(), 0);
     }
 }

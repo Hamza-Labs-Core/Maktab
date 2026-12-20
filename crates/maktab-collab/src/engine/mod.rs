@@ -134,7 +134,7 @@ pub trait CollabEngine {
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64>;
 
     /// Advance bounded background work left by earlier imports (an amortized replay pass,
-    /// buffered frames whose dependencies arrived, writers parked by a quota hook) and report
+    /// buffered frames whose dependencies arrived, writers a quota hook now allows) and report
     /// the effects that work completed. The owning actor calls this while
     /// [`Self::has_pending_replay`] is `true`; engines without background work return an empty
     /// result.
@@ -147,7 +147,10 @@ pub trait CollabEngine {
         })
     }
 
-    /// `true` while [`Self::replay_step`] still has bounded work to do.
+    /// `true` while [`Self::replay_step`] can make progress on its own. Work that waits on
+    /// something outside the engine (a quota hook deferring a writer, missing dependencies) is
+    /// excluded, so a host that pumps `replay_step` while this is `true` never spins; such work
+    /// is retried on every later `import` / `replay_step`.
     fn has_pending_replay(&self) -> bool {
         false
     }
