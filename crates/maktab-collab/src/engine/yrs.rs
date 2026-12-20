@@ -67,17 +67,414 @@ struct ListClaim {
     deleted: bool,
 }
 
+#[derive(Clone, Debug)]
+struct PlacementChange {
+    key: String,
+    old: Option<PlacementRecord>,
+    new: Option<PlacementRecord>,
+}
+
+#[derive(Clone, Debug)]
+struct ListClaimChange {
+    key: String,
+    old: Option<ListClaim>,
+    new: Option<ListClaim>,
+}
+
+#[derive(Default)]
+struct YrsCacheDelta {
+    placements: Vec<PlacementChange>,
+    list_claims: Vec<ListClaimChange>,
+}
+
+type SharedCacheDelta = Arc<Mutex<YrsCacheDelta>>;
+
 #[derive(Default)]
 struct YrsImportCollector {
-    created_nodes: BTreeSet<EntityId>,
     attr_entities: BTreeSet<EntityId>,
-    placements: Vec<PlacementRecord>,
-    list_claims: Vec<ListClaim>,
     new_texts: BTreeSet<EntityId>,
     text_edits: BTreeSet<EntityId>,
 }
 
 type SharedImportCollector = Arc<Mutex<Option<YrsImportCollector>>>;
+
+struct PendingYrsFrame {
+    raw: Vec<u8>,
+    lower: StateVector,
+    upper: StateVector,
+}
+
+#[derive(Default)]
+struct YrsDeltaEffects {
+    tree_effects: Vec<(EntityId, EffectKind)>,
+    created_or_deleted: BTreeSet<EntityId>,
+    list_changed: BTreeSet<EntityId>,
+}
+
+/// Incrementally maintained resolved tree & list state for O(touched) remote import diffs.
+#[derive(Clone, Debug, Default)]
+struct YrsResolvedCache {
+    placements_by_entity: BTreeMap<EntityId, BTreeMap<String, PlacementRecord>>,
+    raw_winner: BTreeMap<EntityId, PlacementRecord>,
+    raw_children: BTreeMap<EntityId, BTreeSet<EntityId>>,
+    resolved_nodes: BTreeMap<EntityId, (Option<EntityId>, String)>,
+    detached_nodes: BTreeSet<EntityId>,
+    list_claims_by_list: BTreeMap<EntityId, BTreeMap<String, ListClaim>>,
+    resolved_lists: BTreeMap<EntityId, Vec<(EntityId, String, String)>>,
+}
+
+impl YrsResolvedCache {
+    fn from_doc(doc: &Doc) -> Self {
+        let mut cache = Self::default();
+        let tp = doc.get_or_insert_map("tree_placements");
+        let lc = doc.get_or_insert_map("list_claims");
+        let txn = doc.transact();
+        let mut delta = YrsCacheDelta::default();
+        for (k, v) in tp.iter(&txn) {
+            if let Out::Any(Any::String(s)) = v {
+                if let Ok(rec) = serde_json::from_str::<PlacementRecord>(&s) {
+                    delta.placements.push(PlacementChange {
+                        key: k.to_string(),
+                        old: None,
+                        new: Some(rec),
+                    });
+                }
+            }
+        }
+        for (k, v) in lc.iter(&txn) {
+            if let Out::Any(Any::String(s)) = v {
+                if let Ok(claim) = serde_json::from_str::<ListClaim>(&s) {
+                    delta.list_claims.push(ListClaimChange {
+                        key: k.to_string(),
+                        old: None,
+                        new: Some(claim),
+                    });
+                }
+            }
+        }
+        let _ = cache.apply_delta(delta);
+        cache
+    }
+
+    /// Apply raw map entry changes (Inserted / Updated / Removed) to the cache in O(touched),
+    /// returning visible tree and list diffs.
+    fn apply_delta(&mut self, delta: YrsCacheDelta) -> YrsDeltaEffects {
+        let mut touched_entities = BTreeSet::new();
+        for ch in delta.placements {
+            let Some(entity) = ch.new.as_ref().or(ch.old.as_ref()).map(|r| r.entity) else {
+                continue;
+            };
+            match ch.new {
+                Some(rec) => {
+                    self.placements_by_entity
+                        .entry(entity)
+                        .or_default()
+                        .insert(ch.key, rec);
+                }
+                None => {
+                    if let Some(map) = self.placements_by_entity.get_mut(&entity) {
+                        map.remove(&ch.key);
+                        if map.is_empty() {
+                            self.placements_by_entity.remove(&entity);
+                        }
+                    }
+                }
+            }
+            touched_entities.insert(entity);
+        }
+
+        let mut tree_effects = Vec::new();
+        let mut created_or_deleted = BTreeSet::new();
+
+        if !touched_entities.is_empty() {
+            // Update `raw_winner` and `raw_children` for touched entities only.
+            let mut visibility_changed = Vec::new();
+            for &entity in &touched_entities {
+                let was_live = self.resolved_nodes.contains_key(&entity);
+                if let Some(prev) = self.raw_winner.remove(&entity) {
+                    if !prev.deleted {
+                        if let Some(p) = prev.parent {
+                            if let Some(children) = self.raw_children.get_mut(&p) {
+                                children.remove(&entity);
+                                if children.is_empty() {
+                                    self.raw_children.remove(&p);
+                                }
+                            }
+                        }
+                    }
+                }
+                let best = self.placements_by_entity.get(&entity).and_then(|entries| {
+                    entries
+                        .values()
+                        .max_by_key(|r| (r.rank, r.peer, r.counter))
+                        .cloned()
+                });
+                let now_own_live = best.as_ref().is_some_and(|r| !r.deleted);
+                if let Some(ref rec) = best {
+                    if !rec.deleted {
+                        if let Some(p) = rec.parent {
+                            self.raw_children.entry(p).or_default().insert(entity);
+                        }
+                    }
+                    self.raw_winner.insert(entity, rec.clone());
+                }
+                if was_live != now_own_live {
+                    visibility_changed.push(entity);
+                }
+            }
+
+            // Build the O(touched) affected component:
+            // - touched entities + currently detached cycle/orphan nodes;
+            // - ancestors along both `raw_winner` and previous `resolved_nodes` (catches all cycles);
+            // - descendants of any node whose existence/deleted status changed (subtree hide/revive/orphan).
+            let mut component = BTreeSet::new();
+            for &id in &touched_entities {
+                component.insert(id);
+            }
+            for &id in &self.detached_nodes {
+                component.insert(id);
+            }
+
+            // Walk ancestors along `raw_winner` and previous `resolved_nodes`.
+            let seeds: Vec<EntityId> = component.iter().copied().collect();
+            for start in seeds {
+                let mut cur = self.raw_winner.get(&start).and_then(|r| r.parent);
+                let mut seen_walk = BTreeSet::new();
+                seen_walk.insert(start);
+                while let Some(anc) = cur {
+                    component.insert(anc);
+                    if !seen_walk.insert(anc) {
+                        break;
+                    }
+                    cur = self.raw_winner.get(&anc).and_then(|r| r.parent);
+                }
+
+                let mut cur_old = self.resolved_nodes.get(&start).and_then(|(p, _)| *p);
+                let mut seen_old = BTreeSet::new();
+                seen_old.insert(start);
+                while let Some(anc) = cur_old {
+                    component.insert(anc);
+                    if !seen_old.insert(anc) {
+                        break;
+                    }
+                    cur_old = self.resolved_nodes.get(&anc).and_then(|(p, _)| *p);
+                }
+            }
+
+            // Walk descendants along `raw_children` for entities whose live/deleted state changed.
+            let mut desc_stack = visibility_changed;
+            while let Some(node) = desc_stack.pop() {
+                if let Some(children) = self.raw_children.get(&node) {
+                    for &child in children {
+                        if component.insert(child) {
+                            desc_stack.push(child);
+                        }
+                    }
+                }
+            }
+
+            // Resolve ONLY `component` using the exact same rules as `resolve_placements`.
+            let mut after_live: BTreeMap<EntityId, PlacementRecord> = BTreeMap::new();
+            for &id in &component {
+                if let Some(rec) = self.raw_winner.get(&id) {
+                    if !is_deleted_or_under_deleted(id, &self.raw_winner) {
+                        after_live.insert(id, rec.clone());
+                    }
+                }
+            }
+
+            let mut newly_detached = BTreeSet::new();
+            // Break cycles deterministically by detaching the lowest-ranked cycle edge.
+            loop {
+                let mut cycle_edge: Option<EntityId> = None;
+                let ids: Vec<EntityId> = after_live.keys().copied().collect();
+                for start in ids {
+                    let mut path: Vec<EntityId> = Vec::new();
+                    let mut cur = Some(start);
+                    while let Some(node) = cur {
+                        if let Some(pos) = path.iter().position(|&x| x == node) {
+                            let cycle_nodes = &path[pos..];
+                            cycle_edge = cycle_nodes.iter().copied().min_by_key(|id| {
+                                let r = &after_live[id];
+                                (r.rank, r.peer, r.counter, r.entity)
+                            });
+                            break;
+                        }
+                        path.push(node);
+                        cur = after_live.get(&node).and_then(|r| r.parent);
+                    }
+                    if cycle_edge.is_some() {
+                        break;
+                    }
+                }
+                match cycle_edge {
+                    Some(detach_id) => {
+                        if let Some(rec) = after_live.get_mut(&detach_id) {
+                            rec.parent = None;
+                            newly_detached.insert(detach_id);
+                        }
+                    }
+                    None => break,
+                }
+            }
+
+            // Detach orphans whose parent does not exist or is not live.
+            let live_in_component: BTreeSet<EntityId> = after_live.keys().copied().collect();
+            for (&id, rec) in &mut after_live {
+                if let Some(p) = rec.parent {
+                    let parent_is_live = if component.contains(&p) {
+                        live_in_component.contains(&p)
+                    } else {
+                        self.resolved_nodes.contains_key(&p)
+                    };
+                    if !parent_is_live {
+                        rec.parent = None;
+                        newly_detached.insert(id);
+                    }
+                }
+            }
+
+            // Identify nodes deleted in this diff for the root-only subtree-delete contract.
+            let deleted_in_diff: BTreeSet<EntityId> = component
+                .iter()
+                .copied()
+                .filter(|id| self.resolved_nodes.contains_key(id) && !after_live.contains_key(id))
+                .collect();
+
+            for &id in &component {
+                let before = self.resolved_nodes.get(&id).cloned();
+                let after = after_live.get(&id).map(|r| (r.parent, r.order_key.clone()));
+                match (before, after) {
+                    (None, Some(after_val)) => {
+                        created_or_deleted.insert(id);
+                        tree_effects.push((id, EffectKind::NodeCreate));
+                        self.resolved_nodes.insert(id, after_val);
+                    }
+                    (Some((old_parent, _)), None) => {
+                        self.resolved_nodes.remove(&id);
+                        created_or_deleted.insert(id);
+                        // Root-only subtree-delete contract (matching Loro): skip descendants
+                        // hidden solely because their parent was also deleted in this diff.
+                        if !old_parent.is_some_and(|p| deleted_in_diff.contains(&p)) {
+                            tree_effects.push((id, EffectKind::NodeDelete));
+                        }
+                    }
+                    (Some(before_val), Some(after_val)) => {
+                        if before_val != after_val {
+                            tree_effects.push((id, EffectKind::NodeMove));
+                            self.resolved_nodes.insert(id, after_val);
+                        }
+                    }
+                    (None, None) => {}
+                }
+                if newly_detached.contains(&id) {
+                    self.detached_nodes.insert(id);
+                } else {
+                    self.detached_nodes.remove(&id);
+                }
+            }
+        }
+
+        // Apply list claim changes in O(touched lists).
+        let mut touched_lists = BTreeSet::new();
+        for ch in delta.list_claims {
+            let Some(list_id) = ch.new.as_ref().or(ch.old.as_ref()).map(|c| c.list_id) else {
+                continue;
+            };
+            match ch.new {
+                Some(claim) => {
+                    self.list_claims_by_list
+                        .entry(list_id)
+                        .or_default()
+                        .insert(ch.key, claim);
+                }
+                None => {
+                    if let Some(map) = self.list_claims_by_list.get_mut(&list_id) {
+                        map.remove(&ch.key);
+                        if map.is_empty() {
+                            self.list_claims_by_list.remove(&list_id);
+                        }
+                    }
+                }
+            }
+            touched_lists.insert(list_id);
+        }
+
+        let mut list_changed = BTreeSet::new();
+        for list_id in touched_lists {
+            let after_items = resolve_single_list(self.list_claims_by_list.get(&list_id));
+            let before_items = self
+                .resolved_lists
+                .get(&list_id)
+                .cloned()
+                .unwrap_or_default();
+            if after_items != before_items {
+                list_changed.insert(list_id);
+                if after_items.is_empty() {
+                    self.resolved_lists.remove(&list_id);
+                } else {
+                    self.resolved_lists.insert(list_id, after_items);
+                }
+            }
+        }
+
+        YrsDeltaEffects {
+            tree_effects,
+            created_or_deleted,
+            list_changed,
+        }
+    }
+}
+
+fn is_deleted_or_under_deleted(
+    start: EntityId,
+    raw_winner: &BTreeMap<EntityId, PlacementRecord>,
+) -> bool {
+    let mut cur = Some(start);
+    let mut visited = BTreeSet::new();
+    while let Some(id) = cur {
+        if !visited.insert(id) {
+            return false;
+        }
+        let Some(rec) = raw_winner.get(&id) else {
+            return false;
+        };
+        if rec.deleted {
+            return true;
+        }
+        cur = rec.parent;
+    }
+    false
+}
+
+fn resolve_single_list(
+    claims_map: Option<&BTreeMap<String, ListClaim>>,
+) -> Vec<(EntityId, String, String)> {
+    let Some(claims_map) = claims_map else {
+        return Vec::new();
+    };
+    let mut best: BTreeMap<EntityId, &ListClaim> = BTreeMap::new();
+    for claim in claims_map.values() {
+        let replace = match best.get(&claim.item_id) {
+            None => true,
+            Some(prev) => {
+                (claim.rank, claim.peer, claim.counter) > (prev.rank, prev.peer, prev.counter)
+            }
+        };
+        if replace {
+            best.insert(claim.item_id, claim);
+        }
+    }
+    let mut live: Vec<&ListClaim> = best.into_values().filter(|c| !c.deleted).collect();
+    live.sort_by(|a, b| {
+        a.order_key
+            .cmp(&b.order_key)
+            .then_with(|| a.item_id.cmp(&b.item_id))
+    });
+    live.into_iter()
+        .map(|c| (c.item_id, c.order_key.clone(), c.value.clone()))
+        .collect()
+}
 
 /// Disposable staging shadow for `prepare_transact` (no undo manager; aborting a failed
 /// transact write marks ONLY this shadow dirty without disturbing committed undo history).
@@ -110,9 +507,11 @@ pub struct YrsEngine {
     min_op_seq: u64,
     claim_counter: u64,
     undo_tracker: ScopedUndoTracker,
-    pending_raw: Vec<Vec<u8>>,
+    pending_frames: Vec<PendingYrsFrame>,
     pending_bytes: usize,
     scoped_texts: BTreeSet<EntityId>,
+    cache_delta: SharedCacheDelta,
+    resolved_cache: YrsResolvedCache,
     import_collector: SharedImportCollector,
     // Declared BEFORE `doc` so `undo_mgr` drops while `doc` is still alive.
     undo_mgr: UndoManager<()>,
@@ -120,6 +519,7 @@ pub struct YrsEngine {
     tx_shadow: YrsTxShadow,
     undo_shadow: YrsUndoShadow,
     last_prepared: Option<PreparedKind>,
+    poisoned: bool,
 }
 
 impl YrsEngine {
@@ -131,8 +531,10 @@ impl YrsEngine {
             });
         }
         let client_id = peer_to_client_id(config.peer)?;
+        let cache_delta: SharedCacheDelta = Arc::new(Mutex::new(YrsCacheDelta::default()));
         let import_collector: SharedImportCollector = Arc::new(Mutex::new(None));
-        let (doc, undo_mgr) = init_yrs_doc_and_undo(client_id, Some(&import_collector));
+        let (doc, undo_mgr) =
+            init_yrs_doc_and_undo(client_id, Some((&cache_delta, &import_collector)));
         let tx_shadow_doc = init_yrs_doc_only(client_id);
         let (undo_shadow_doc, undo_shadow_mgr) = init_yrs_doc_and_undo(client_id, None);
         Ok(Self {
@@ -144,9 +546,11 @@ impl YrsEngine {
             min_op_seq: 0,
             claim_counter: 0,
             undo_tracker: ScopedUndoTracker::new(config.epoch),
-            pending_raw: Vec::new(),
+            pending_frames: Vec::new(),
             pending_bytes: 0,
             scoped_texts: BTreeSet::new(),
+            cache_delta,
+            resolved_cache: YrsResolvedCache::default(),
             import_collector,
             undo_mgr,
             doc,
@@ -165,7 +569,39 @@ impl YrsEngine {
                 staged: None,
             },
             last_prepared: None,
+            poisoned: false,
         })
+    }
+
+    fn check_not_poisoned(&self) -> Result<()> {
+        if self.poisoned {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::DigestMismatch,
+            });
+        }
+        Ok(())
+    }
+
+    fn poison_on_commit_divergence(&mut self) -> CollabError {
+        self.poisoned = true;
+        self.last_prepared = None;
+        self.tx_shadow.dirty = true;
+        self.tx_shadow.staged = None;
+        self.undo_shadow.dirty = true;
+        self.undo_shadow.staged = None;
+        let _ = self.resync_undo_shadow_and_reset_history();
+        CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch,
+        }
+    }
+
+    fn drain_cache_delta(&self) -> YrsCacheDelta {
+        core::mem::take(&mut *self.cache_delta.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn flush_local_cache_delta(&mut self) {
+        let delta = self.drain_cache_delta();
+        let _ = self.resolved_cache.apply_delta(delta);
     }
 
     pub fn manifest_digest(&self) -> Digest {
@@ -269,24 +705,22 @@ impl YrsEngine {
 
     fn replay_pending(&mut self) {
         let mut made_progress = true;
-        while made_progress && !self.pending_raw.is_empty() {
+        while made_progress && !self.pending_frames.is_empty() {
             made_progress = false;
             let mut still_pending = Vec::new();
             let mut still_bytes = 0usize;
-            let current_batch = core::mem::take(&mut self.pending_raw);
-            for raw in current_batch {
-                let Ok(update) = decode_yrs_update_v1_bounded(&raw) else {
-                    continue;
-                };
-                let lower = update.state_vector_lower();
-                let upper = update.state_vector();
+            let current_batch = core::mem::take(&mut self.pending_frames);
+            for frame in current_batch {
                 let sv_before = self.doc.transact().state_vector();
-                if !sv_covers(&sv_before, &lower) {
-                    // Causal prerequisite still missing; keep buffered without creating Skip holes.
-                    still_bytes = still_bytes.saturating_add(raw.len());
-                    still_pending.push(raw);
+                // Check cached `lower` state vector BEFORE decoding `frame.raw`.
+                if !sv_covers(&sv_before, &frame.lower) {
+                    still_bytes = still_bytes.saturating_add(frame.raw.len());
+                    still_pending.push(frame);
                     continue;
                 }
+                let Ok(update) = decode_yrs_update_v1_bounded(&frame.raw) else {
+                    continue;
+                };
                 let _ = self
                     .doc
                     .transact_mut_with(REMOTE_ORIGIN)
@@ -295,12 +729,12 @@ impl YrsEngine {
                 if sv_after != sv_before {
                     made_progress = true;
                 }
-                if !sv_covers(&sv_after, &upper) {
-                    still_bytes = still_bytes.saturating_add(raw.len());
-                    still_pending.push(raw);
+                if !sv_covers(&sv_after, &frame.upper) {
+                    still_bytes = still_bytes.saturating_add(frame.raw.len());
+                    still_pending.push(frame);
                 }
             }
-            self.pending_raw = still_pending;
+            self.pending_frames = still_pending;
             self.pending_bytes = still_bytes;
         }
     }
@@ -341,11 +775,28 @@ fn attach_text_import_observer(
     });
 }
 
+fn parse_placement_out(out: &Out) -> Option<PlacementRecord> {
+    if let Out::Any(Any::String(s)) = out {
+        serde_json::from_str::<PlacementRecord>(s.as_ref()).ok()
+    } else {
+        None
+    }
+}
+
+fn parse_list_claim_out(out: &Out) -> Option<ListClaim> {
+    if let Out::Any(Any::String(s)) = out {
+        serde_json::from_str::<ListClaim>(s.as_ref()).ok()
+    } else {
+        None
+    }
+}
+
 fn attach_root_import_observers(
     nodes_meta: &MapRef,
     tree_placements: &MapRef,
     list_claims: &MapRef,
     texts_reg: &MapRef,
+    cache_delta: &SharedCacheDelta,
     collector: &SharedImportCollector,
 ) {
     let c_meta = Arc::clone(collector);
@@ -362,11 +813,7 @@ fn attach_root_import_observers(
             if !visible {
                 continue;
             }
-            if let Some(rest) = k.strip_prefix("kind:") {
-                if let Ok(uuid) = Uuid::parse_str(rest) {
-                    col.created_nodes.insert(EntityId(uuid));
-                }
-            } else if let Some(rest) = k.strip_prefix("attr:") {
+            if let Some(rest) = k.strip_prefix("attr:") {
                 if let Some((uuid_str, _)) = rest.split_once(':') {
                     if let Ok(uuid) = Uuid::parse_str(uuid_str) {
                         col.attr_entities.insert(EntityId(uuid));
@@ -376,32 +823,42 @@ fn attach_root_import_observers(
         }
     });
 
-    let c_tree = Arc::clone(collector);
+    // Always capture Inserted, Updated, and Removed entries so `YrsResolvedCache` stays exact
+    // across local commits, remote imports, and remote undo/redo (which delete items in Yrs).
+    let d_tree = Arc::clone(cache_delta);
     tree_placements.observe(IMPORT_OBSERVER_KEY, move |txn, ev| {
-        let mut guard = c_tree.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(ref mut col) = *guard else {
-            return;
-        };
-        for change in ev.keys(txn).values() {
-            if let EntryChange::Inserted(Out::Any(Any::String(s))) = change {
-                if let Ok(rec) = serde_json::from_str::<PlacementRecord>(s.as_ref()) {
-                    col.placements.push(rec);
-                }
+        let mut delta = d_tree.lock().unwrap_or_else(|e| e.into_inner());
+        for (k, change) in ev.keys(txn) {
+            let (old, new) = match change {
+                EntryChange::Inserted(v) => (None, parse_placement_out(v)),
+                EntryChange::Updated(o, n) => (parse_placement_out(o), parse_placement_out(n)),
+                EntryChange::Removed(o) => (parse_placement_out(o), None),
+            };
+            if old.is_some() || new.is_some() {
+                delta.placements.push(PlacementChange {
+                    key: k.to_string(),
+                    old,
+                    new,
+                });
             }
         }
     });
 
-    let c_list = Arc::clone(collector);
+    let d_list = Arc::clone(cache_delta);
     list_claims.observe(IMPORT_OBSERVER_KEY, move |txn, ev| {
-        let mut guard = c_list.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(ref mut col) = *guard else {
-            return;
-        };
-        for change in ev.keys(txn).values() {
-            if let EntryChange::Inserted(Out::Any(Any::String(s))) = change {
-                if let Ok(claim) = serde_json::from_str::<ListClaim>(s.as_ref()) {
-                    col.list_claims.push(claim);
-                }
+        let mut delta = d_list.lock().unwrap_or_else(|e| e.into_inner());
+        for (k, change) in ev.keys(txn) {
+            let (old, new) = match change {
+                EntryChange::Inserted(v) => (None, parse_list_claim_out(v)),
+                EntryChange::Updated(o, n) => (parse_list_claim_out(o), parse_list_claim_out(n)),
+                EntryChange::Removed(o) => (parse_list_claim_out(o), None),
+            };
+            if old.is_some() || new.is_some() {
+                delta.list_claims.push(ListClaimChange {
+                    key: k.to_string(),
+                    old,
+                    new,
+                });
             }
         }
     });
@@ -424,7 +881,7 @@ fn attach_root_import_observers(
 
 fn init_yrs_doc_and_undo(
     client_id: ClientID,
-    import_collector: Option<&SharedImportCollector>,
+    observers: Option<(&SharedCacheDelta, &SharedImportCollector)>,
 ) -> (Doc, UndoManager<()>) {
     let doc = Doc::with_options(DocOptions {
         client_id,
@@ -438,12 +895,13 @@ fn init_yrs_doc_and_undo(
     let texts_reg = doc.get_or_insert_map("texts_registry");
     let doc_meta = doc.get_or_insert_map("doc_meta");
 
-    if let Some(collector) = import_collector {
+    if let Some((cache_delta, collector)) = observers {
         attach_root_import_observers(
             &nodes_meta,
             &tree_placements,
             &list_claims,
             &texts_reg,
+            cache_delta,
             collector,
         );
     }
@@ -496,6 +954,7 @@ impl CollabEngine for YrsEngine {
         origin: LocalOrigin,
         intent: Intent,
     ) -> Result<PreparedTransaction> {
+        self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
         validate_intent_read_only(&YrsIntentQuery { doc: &self.doc }, &intent)?;
         self.ensure_tx_shadow_synced()?;
@@ -549,6 +1008,7 @@ impl CollabEngine for YrsEngine {
     }
 
     fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
+        self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
         let current_doc = self.project()?;
         if let Err(err) = self
@@ -560,7 +1020,7 @@ impl CollabEngine for YrsEngine {
                 codec = Codec::YrsV1.as_str(),
                 schema = u64::from(self.schema),
                 epoch = u64::from(self.epoch),
-                pending_count = self.pending_raw.len() as u64,
+                pending_count = self.pending_frames.len() as u64,
                 changed_parts = 0u64,
                 outcome = "rejected",
                 reason = err.code().as_str(),
@@ -623,6 +1083,7 @@ impl CollabEngine for YrsEngine {
     }
 
     fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
+        self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
         if let Err(err) = self.undo_tracker.validate_redo(origin, self.epoch) {
             tracing::info!(
@@ -630,7 +1091,7 @@ impl CollabEngine for YrsEngine {
                 codec = Codec::YrsV1.as_str(),
                 schema = u64::from(self.schema),
                 epoch = u64::from(self.epoch),
-                pending_count = self.pending_raw.len() as u64,
+                pending_count = self.pending_frames.len() as u64,
                 changed_parts = 0u64,
                 outcome = "rejected",
                 reason = err.code().as_str(),
@@ -707,6 +1168,7 @@ impl CollabEngine for YrsEngine {
     }
 
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
+        self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
         validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, &prepared.batch.base)?;
         let expected_sv = decode_yrs_state_vector_v1_bounded(&prepared.batch.base.vector)
@@ -736,6 +1198,43 @@ impl CollabEngine for YrsEngine {
                 let intent = prepared.batch.intent.clone();
                 // Validate completely BEFORE opening any Yrs TransactionMut or touching undo state.
                 validate_intent_read_only(&YrsIntentQuery { doc: &self.doc }, &intent)?;
+
+                // Pre-verify prepared `(clock, update)` on `tx_shadow` BEFORE mutating live
+                // `self.doc` so a tampered or mismatched PreparedTransaction never mutates state.
+                if !matches_tx_staged {
+                    self.ensure_tx_shadow_synced()?;
+                    let probe_origin = if origin.source.is_undoable() {
+                        LOCAL_ORIGIN
+                    } else {
+                        EXCLUDED_ORIGIN
+                    };
+                    if let Err(err) = apply_yrs_intent_atomic(
+                        &self.tx_shadow.doc,
+                        self.peer,
+                        &mut self.tx_shadow.claim_counter,
+                        probe_origin,
+                        &intent,
+                    ) {
+                        self.tx_shadow.dirty = true;
+                        self.tx_shadow.staged = None;
+                        return Err(err);
+                    }
+                    let (shadow_raw, shadow_clock) = {
+                        let txn = self.tx_shadow.doc.transact();
+                        let raw = txn.encode_diff_v1(&expected_sv);
+                        let clock = u64::from(txn.state_vector().get(&client_id));
+                        (raw, clock)
+                    };
+                    let shadow_upd =
+                        Update::decode_v1(&shadow_raw).map_err(|_| CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        })?;
+                    self.tx_shadow.dirty = true;
+                    self.tx_shadow.staged = None;
+                    if shadow_clock != prepared.post_engine_clock || shadow_upd != prepared_upd {
+                        return Err(CollabError::MissingBase);
+                    }
+                }
 
                 // If an earlier aborted undo/redo was abandoned, resync & reset histories together
                 // before recording this newly committed edit.
@@ -769,6 +1268,7 @@ impl CollabEngine for YrsEngine {
                     txn_origin,
                     &intent,
                 )?;
+                self.flush_local_cache_delta();
 
                 let (actual_raw, actual_clock) = {
                     let txn = self.doc.transact();
@@ -782,7 +1282,7 @@ impl CollabEngine for YrsEngine {
                     })?;
                 // Compare full decoded blocks AND delete_set (`Update: PartialEq`).
                 if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
-                    return Err(CollabError::MissingBase);
+                    return Err(self.poison_on_commit_divergence());
                 }
 
                 // Mirror the committed edit onto `undo_shadow` in O(edit) lockstep.
@@ -824,13 +1324,16 @@ impl CollabEngine for YrsEngine {
                     codec = Codec::YrsV1.as_str(),
                     schema = u64::from(self.schema),
                     epoch = u64::from(self.epoch),
-                    pending_count = self.pending_raw.len() as u64,
+                    pending_count = self.pending_frames.len() as u64,
                     changed_parts = 0u64,
                     outcome = "committed",
                     reason = "none",
                 );
             }
             PreparedKind::Undo => {
+                if !matches_undo_staged {
+                    return Err(CollabError::MissingBase);
+                }
                 let current_doc = self.project()?;
                 self.undo_tracker
                     .validate_undo(origin, self.epoch, &current_doc)?;
@@ -839,6 +1342,7 @@ impl CollabEngine for YrsEngine {
                         reason: UndoBlockReason::EmptyStack,
                     });
                 }
+                self.flush_local_cache_delta();
                 let (actual_raw, actual_clock) = {
                     let txn = self.doc.transact();
                     let raw = txn.encode_diff_v1(&expected_sv);
@@ -850,12 +1354,12 @@ impl CollabEngine for YrsEngine {
                         code: CorruptInputCode::InvalidUpdateBytes,
                     })?;
                 if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
-                    return Err(CollabError::MissingBase);
+                    return Err(self.poison_on_commit_divergence());
                 }
                 let _ = self.undo_tracker.on_undo_committed();
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.undo_shadow.staged = None;
-                self.undo_shadow.dirty = !matches_undo_staged;
+                self.undo_shadow.dirty = false;
                 if !self.tx_shadow.dirty {
                     let synced = Update::decode_v1(&prepared.batch.raw)
                         .ok()
@@ -878,19 +1382,23 @@ impl CollabEngine for YrsEngine {
                     codec = Codec::YrsV1.as_str(),
                     schema = u64::from(self.schema),
                     epoch = u64::from(self.epoch),
-                    pending_count = self.pending_raw.len() as u64,
+                    pending_count = self.pending_frames.len() as u64,
                     changed_parts = 0u64,
                     outcome = "undone",
                     reason = "none",
                 );
             }
             PreparedKind::Redo => {
+                if !matches_undo_staged {
+                    return Err(CollabError::MissingBase);
+                }
                 self.undo_tracker.validate_redo(origin, self.epoch)?;
                 if !self.undo_mgr.redo_blocking() {
                     return Err(CollabError::BlockedUndo {
                         reason: UndoBlockReason::EmptyStack,
                     });
                 }
+                self.flush_local_cache_delta();
                 let (actual_raw, actual_clock) = {
                     let txn = self.doc.transact();
                     let raw = txn.encode_diff_v1(&expected_sv);
@@ -902,12 +1410,12 @@ impl CollabEngine for YrsEngine {
                         code: CorruptInputCode::InvalidUpdateBytes,
                     })?;
                 if actual_clock != prepared.post_engine_clock || actual_upd != prepared_upd {
-                    return Err(CollabError::MissingBase);
+                    return Err(self.poison_on_commit_divergence());
                 }
                 let _ = self.undo_tracker.on_redo_committed();
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.undo_shadow.staged = None;
-                self.undo_shadow.dirty = !matches_undo_staged;
+                self.undo_shadow.dirty = false;
                 if !self.tx_shadow.dirty {
                     let synced = Update::decode_v1(&prepared.batch.raw)
                         .ok()
@@ -930,7 +1438,7 @@ impl CollabEngine for YrsEngine {
                     codec = Codec::YrsV1.as_str(),
                     schema = u64::from(self.schema),
                     epoch = u64::from(self.epoch),
-                    pending_count = self.pending_raw.len() as u64,
+                    pending_count = self.pending_frames.len() as u64,
                     changed_parts = 0u64,
                     outcome = "redone",
                     reason = "none",
@@ -947,6 +1455,7 @@ impl CollabEngine for YrsEngine {
     }
 
     fn import(&mut self, raw: &[u8]) -> Result<Applied> {
+        self.check_not_poisoned()?;
         if raw.is_empty() {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::EmptyPayload,
@@ -962,11 +1471,11 @@ impl CollabEngine for YrsEngine {
 
         let sv_before = self.doc.transact().state_vector();
         let missing_dep = !sv_covers(&sv_before, &lower);
-        let already_buffered = self.pending_raw.iter().any(|p| p == raw);
+        let already_buffered = self.pending_frames.iter().any(|p| p.raw == raw);
 
         // Decide pending count and byte caps COMPLETELY BEFORE mutating live `self.doc`.
         let would_exceed_cap = !already_buffered
-            && (self.pending_raw.len() >= MAX_YRS_PENDING_UPDATES
+            && (self.pending_frames.len() >= MAX_YRS_PENDING_UPDATES
                 || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES);
         if would_exceed_cap {
             if missing_dep {
@@ -987,16 +1496,21 @@ impl CollabEngine for YrsEngine {
             }
         }
 
-        let collected = if missing_dep {
+        let (collected, cache_delta) = if missing_dep {
             // Buffer out-of-order updates without calling `apply_update` so Yrs never
             // creates `Block::Skip` holes or prematurely advances `state_vector()`.
             if !already_buffered {
                 self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
-                self.pending_raw.push(raw.to_vec());
+                self.pending_frames.push(PendingYrsFrame {
+                    raw: raw.to_vec(),
+                    lower,
+                    upper,
+                });
             }
-            YrsImportCollector::default()
+            (YrsImportCollector::default(), YrsCacheDelta::default())
         } else {
-            // Arm O(edit) container observers around apply + pending replay.
+            // Ensure no stale local delta sits queued before arming import observers.
+            self.flush_local_cache_delta();
             *self
                 .import_collector
                 .lock()
@@ -1011,6 +1525,7 @@ impl CollabEngine for YrsEngine {
                     .import_collector
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
+                self.flush_local_cache_delta();
                 return Err(CollabError::CorruptInput {
                     code: CorruptInputCode::InvalidUpdateBytes,
                 });
@@ -1019,15 +1534,22 @@ impl CollabEngine for YrsEngine {
             let sv_mid = self.doc.transact().state_vector();
             if !sv_covers(&sv_mid, &upper) && !already_buffered {
                 self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
-                self.pending_raw.push(raw.to_vec());
+                self.pending_frames.push(PendingYrsFrame {
+                    raw: raw.to_vec(),
+                    lower,
+                    upper,
+                });
             }
             self.replay_pending();
 
-            self.import_collector
+            let col = self
+                .import_collector
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
-                .unwrap_or_default()
+                .unwrap_or_default();
+            let delta = self.drain_cache_delta();
+            (col, delta)
         };
 
         // Scope ONLY newly discovered remote text containers (O(edit) instead of scanning all).
@@ -1103,7 +1625,8 @@ impl CollabEngine for YrsEngine {
         }
 
         let sv_after = self.doc.transact().state_vector();
-        let (changed, mut effects) = build_yrs_import_effects(collected);
+        let delta_effects = self.resolved_cache.apply_delta(cache_delta);
+        let (changed, mut effects) = build_yrs_import_effects(delta_effects, collected);
 
         // Resolve shadowed writes directly from the decoded update's touched containers in O(edit).
         if sv_after != sv_before {
@@ -1112,14 +1635,14 @@ impl CollabEngine for YrsEngine {
             }
         }
 
-        let pending = !self.pending_raw.is_empty() || self.doc.transact().has_missing_updates();
+        let pending = !self.pending_frames.is_empty() || self.doc.transact().has_missing_updates();
         let outcome = if pending { "pending" } else { "imported" };
         tracing::info!(
             name: "engine.import",
             codec = Codec::YrsV1.as_str(),
             schema = u64::from(self.schema),
             epoch = u64::from(self.epoch),
-            pending_count = self.pending_raw.len() as u64,
+            pending_count = self.pending_frames.len() as u64,
             changed_parts = changed.len() as u64,
             outcome = outcome,
             reason = "none",
@@ -1141,6 +1664,7 @@ impl CollabEngine for YrsEngine {
     }
 
     fn checkpoint(&mut self, cut: Cut) -> Result<Checkpoint> {
+        self.check_not_poisoned()?;
         match cut {
             Cut::Shallow { .. } => Err(CollabError::UnsupportedCut),
             Cut::Full => {
@@ -1148,10 +1672,10 @@ impl CollabEngine for YrsEngine {
                     .doc
                     .transact()
                     .encode_state_as_update_v1(&StateVector::default());
-                let pending = if self.pending_raw.is_empty() {
+                let pending = if self.pending_frames.is_empty() {
                     None
                 } else {
-                    Some(encode_pending_sidecar(&self.pending_raw))
+                    Some(encode_pending_sidecar(&self.pending_frames))
                 };
                 Ok(Checkpoint {
                     at: self.stamp(),
@@ -1172,8 +1696,10 @@ impl CollabEngine for YrsEngine {
         }
 
         let client_id = peer_to_client_id(self.peer)?;
+        let fresh_cache_delta: SharedCacheDelta = Arc::new(Mutex::new(YrsCacheDelta::default()));
         let fresh_collector: SharedImportCollector = Arc::new(Mutex::new(None));
-        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id, Some(&fresh_collector));
+        let (fresh_doc, mut fresh_undo) =
+            init_yrs_doc_and_undo(client_id, Some((&fresh_cache_delta, &fresh_collector)));
         let snap_update = decode_yrs_update_v1_bounded(&cp.snapshot)?;
         fresh_doc
             .transact_mut_with(REMOTE_ORIGIN)
@@ -1209,7 +1735,7 @@ impl CollabEngine for YrsEngine {
                         return Err(CollabError::BudgetExceeded);
                     }
                     restored_bytes = restored_bytes.saturating_add(raw.len());
-                    restored_pending.push(raw);
+                    restored_pending.push(PendingYrsFrame { raw, lower, upper });
                 }
             }
         }
@@ -1288,11 +1814,17 @@ impl CollabEngine for YrsEngine {
             undo_shadow_mgr.expand_scope(&undo_shadow_doc, &text_ref);
         }
 
+        // Clear any deltas accumulated during restore snapshot replay and rebuild cache once.
+        let _ = core::mem::take(&mut *fresh_cache_delta.lock().unwrap_or_else(|e| e.into_inner()));
+        let restored_cache = YrsResolvedCache::from_doc(&fresh_doc);
+
         self.undo_mgr = fresh_undo;
         self.doc = fresh_doc;
+        self.cache_delta = fresh_cache_delta;
+        self.resolved_cache = restored_cache;
         self.import_collector = fresh_collector;
         self.scoped_texts = scoped_texts.clone();
-        self.pending_raw = restored_pending;
+        self.pending_frames = restored_pending;
         self.pending_bytes = restored_bytes;
         self.claim_counter = self.claim_counter.max(restored_claim_counter);
         self.min_op_seq = self.min_op_seq.max(restored_clock);
@@ -1311,12 +1843,14 @@ impl CollabEngine for YrsEngine {
             staged: None,
         };
         self.last_prepared = None;
+        self.poisoned = false;
         self.undo_tracker.reset_for_epoch(self.epoch);
         self.manifest = cp.manifest;
         Ok(())
     }
 
     fn project(&self) -> Result<SemanticDoc> {
+        self.check_not_poisoned()?;
         project_yrs_doc(&self.doc)
     }
 
@@ -1785,12 +2319,12 @@ fn collect_text_targets_inner(intent: &Intent, out: &mut Vec<EntityId>) {
     }
 }
 
-fn encode_pending_sidecar(chunks: &[Vec<u8>]) -> Vec<u8> {
+fn encode_pending_sidecar(frames: &[PendingYrsFrame]) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&(chunks.len() as u32).to_be_bytes());
-    for chunk in chunks {
-        out.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
-        out.extend_from_slice(chunk);
+    out.extend_from_slice(&(frames.len() as u32).to_be_bytes());
+    for frame in frames {
+        out.extend_from_slice(&(frame.raw.len() as u32).to_be_bytes());
+        out.extend_from_slice(&frame.raw);
     }
     out
 }
@@ -2616,26 +3150,19 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
     Ok(sem)
 }
 
-fn build_yrs_import_effects(col: YrsImportCollector) -> (Vec<EntityId>, EffectSet) {
+fn build_yrs_import_effects(
+    delta: YrsDeltaEffects,
+    col: YrsImportCollector,
+) -> (Vec<EntityId>, EffectSet) {
     let mut changed = BTreeSet::new();
     let mut effects = EffectSet::default();
     let mut seen: BTreeSet<(EntityId, EffectKind)> = BTreeSet::new();
-    let mut created_or_deleted = BTreeSet::new();
 
-    for rec in col.placements {
-        let kind = if col.created_nodes.contains(&rec.entity) && !rec.deleted {
-            created_or_deleted.insert(rec.entity);
-            EffectKind::NodeCreate
-        } else if rec.deleted {
-            created_or_deleted.insert(rec.entity);
-            EffectKind::NodeDelete
-        } else {
-            EffectKind::NodeMove
-        };
-        changed.insert(rec.entity);
-        if seen.insert((rec.entity, kind)) {
+    for (entity, kind) in delta.tree_effects {
+        changed.insert(entity);
+        if seen.insert((entity, kind)) {
             effects.push(Effect {
-                entity: rec.entity,
+                entity,
                 kind,
                 field: None,
                 shadowed: false,
@@ -2644,7 +3171,7 @@ fn build_yrs_import_effects(col: YrsImportCollector) -> (Vec<EntityId>, EffectSe
     }
 
     for entity in col.attr_entities {
-        if created_or_deleted.contains(&entity) {
+        if delta.created_or_deleted.contains(&entity) {
             continue;
         }
         changed.insert(entity);
@@ -2670,11 +3197,11 @@ fn build_yrs_import_effects(col: YrsImportCollector) -> (Vec<EntityId>, EffectSe
         }
     }
 
-    for claim in col.list_claims {
-        changed.insert(claim.list_id);
-        if seen.insert((claim.list_id, EffectKind::ListEdit)) {
+    for list_id in delta.list_changed {
+        changed.insert(list_id);
+        if seen.insert((list_id, EffectKind::ListEdit)) {
             effects.push(Effect {
-                entity: claim.list_id,
+                entity: list_id,
                 kind: EffectKind::ListEdit,
                 field: None,
                 shadowed: false,
@@ -2743,12 +3270,17 @@ fn probe_yrs_shadowed_writes(raw: &[u8], live_doc: &Doc, changed: &[EntityId]) -
         }
     }
 
-    // 2. Shadowed placement claims.
+    // 2. Shadowed placement claims (losing concurrent move or delete).
     for rec in read_placements(&tree_placements, &txn) {
-        if !changed.contains(&rec.entity) && seen.insert((rec.entity, EffectKind::NodeMove, None)) {
+        let kind = if rec.deleted {
+            EffectKind::NodeDelete
+        } else {
+            EffectKind::NodeMove
+        };
+        if !changed.contains(&rec.entity) && seen.insert((rec.entity, kind, None)) {
             out.push(Effect {
                 entity: rec.entity,
-                kind: EffectKind::NodeMove,
+                kind,
                 field: None,
                 shadowed: true,
             });
@@ -2922,5 +3454,55 @@ mod tests {
         );
         // Must execute cleanly through the fuzz entry point without allocating 512 Docs.
         crate::preservation::fuzz_entry(&bomb);
+    }
+
+    #[test]
+    fn validate_yrs_update_v1_accepts_real_multi_type_doc_state_including_xml_element_and_hook() {
+        use yrs::{Array, ArrayPrelim, MapPrelim, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+
+        let doc = Doc::with_options(DocOptions {
+            client_id: ClientID::new(42),
+            offset_kind: OffsetKind::Bytes,
+            skip_gc: true,
+            ..DocOptions::default()
+        });
+        let text = doc.get_or_insert_text("body");
+        let map = doc.get_or_insert_map("meta");
+        let arr = doc.get_or_insert_array("items");
+        let frag = doc.get_or_insert_xml_fragment("xml");
+        {
+            let mut txn = doc.transact_mut();
+            text.insert(&mut txn, 0, "hello world");
+            text.format(
+                &mut txn,
+                0,
+                5,
+                Attrs::from([(Arc::from("bold"), Any::Bool(true))]),
+            );
+            map.insert(&mut txn, "title", "report");
+            map.insert(&mut txn, "nested", MapPrelim::from([("k", "v")]));
+            arr.insert(&mut txn, 0, "first");
+            arr.insert(&mut txn, 1, ArrayPrelim::from(["nested-item"]));
+            arr.remove(&mut txn, 0);
+            let _ = frag.insert(&mut txn, 0, XmlElementPrelim::empty("section"));
+            let _ = frag.insert(&mut txn, 1, XmlTextPrelim::new("xml text"));
+        }
+        // Also integrate a real `TypeRef::XmlHook` branch into the same Doc before encoding.
+        let hook_upd = encode_single_item_update(&ItemContent::Type(Branch::new(TypeRef::XmlHook)));
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(&hook_upd).expect("decode hook update"))
+            .expect("apply hook update into multi-type doc");
+
+        let encoded = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        assert!(
+            validate_yrs_update_v1(&encoded).is_ok(),
+            "validator must accept real multi-type Doc state with text/map/array/xml/hook"
+        );
+        assert!(
+            Update::decode_v1(&encoded).is_ok(),
+            "Update::decode_v1 must accept real multi-type Doc state"
+        );
     }
 }

@@ -12,6 +12,7 @@
 use crate::semantic::SemanticDoc;
 use maktab_protocol::collab::{CollabError, EntityId, Intent, LocalOrigin, UndoBlockReason};
 use maktab_protocol::ActorId;
+use std::collections::VecDeque;
 use uuid::Uuid;
 
 /// Maximum undo/redo steps retained per peer session (matches Loro `UndoManager` default).
@@ -29,8 +30,8 @@ pub struct UndoStepMeta {
 pub struct ScopedUndoTracker {
     account_id: Option<ActorId>,
     epoch: u32,
-    undo_stack: Vec<UndoStepMeta>,
-    redo_stack: Vec<UndoStepMeta>,
+    undo_stack: VecDeque<UndoStepMeta>,
+    redo_stack: VecDeque<UndoStepMeta>,
     last_group: Option<Uuid>,
 }
 
@@ -39,8 +40,8 @@ impl ScopedUndoTracker {
         Self {
             account_id: None,
             epoch,
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
             last_group: None,
         }
     }
@@ -56,12 +57,12 @@ impl ScopedUndoTracker {
 
     /// Peek the top undo group ID without mutating either stack.
     pub fn peek_undo_group(&self) -> Option<Uuid> {
-        self.undo_stack.last().map(|s| s.group)
+        self.undo_stack.back().map(|s| s.group)
     }
 
     /// Peek the top redo group ID without mutating either stack.
     pub fn peek_redo_group(&self) -> Option<Uuid> {
-        self.redo_stack.last().map(|s| s.group)
+        self.redo_stack.back().map(|s| s.group)
     }
 
     /// Record a committed local undoable intent.
@@ -84,7 +85,7 @@ impl ScopedUndoTracker {
         let created = collect_created_nodes(intent);
         let new_group = self.last_group != Some(origin.action_group);
         if !new_group {
-            if let Some(top) = self.undo_stack.last_mut() {
+            if let Some(top) = self.undo_stack.back_mut() {
                 for id in created {
                     if !top.created_nodes.contains(&id) {
                         top.created_nodes.push(id);
@@ -93,12 +94,12 @@ impl ScopedUndoTracker {
                 return (account_reset, false);
             }
         }
-        self.undo_stack.push(UndoStepMeta {
+        self.undo_stack.push_back(UndoStepMeta {
             group: origin.action_group,
             created_nodes: created,
         });
         while self.undo_stack.len() > MAX_UNDO_STEPS {
-            self.undo_stack.remove(0);
+            self.undo_stack.pop_front();
         }
         self.last_group = Some(origin.action_group);
         (account_reset, true)
@@ -140,7 +141,7 @@ impl ScopedUndoTracker {
                 });
             }
         }
-        let Some(top) = self.undo_stack.last() else {
+        let Some(top) = self.undo_stack.back() else {
             return Err(CollabError::BlockedUndo {
                 reason: UndoBlockReason::EmptyStack,
             });
@@ -191,11 +192,11 @@ impl ScopedUndoTracker {
     /// Commit a successful undo transition between stacks and return the undone group ID.
     pub fn on_undo_committed(&mut self) -> Uuid {
         self.last_group = None;
-        if let Some(step) = self.undo_stack.pop() {
+        if let Some(step) = self.undo_stack.pop_back() {
             let group = step.group;
-            self.redo_stack.push(step);
+            self.redo_stack.push_back(step);
             while self.redo_stack.len() > MAX_UNDO_STEPS {
-                self.redo_stack.remove(0);
+                self.redo_stack.pop_front();
             }
             group
         } else {
@@ -206,11 +207,11 @@ impl ScopedUndoTracker {
     /// Commit a successful redo transition between stacks and return the redone group ID.
     pub fn on_redo_committed(&mut self) -> Uuid {
         self.last_group = None;
-        if let Some(step) = self.redo_stack.pop() {
+        if let Some(step) = self.redo_stack.pop_back() {
             let group = step.group;
-            self.undo_stack.push(step);
+            self.undo_stack.push_back(step);
             while self.undo_stack.len() > MAX_UNDO_STEPS {
-                self.undo_stack.remove(0);
+                self.undo_stack.pop_front();
             }
             group
         } else {

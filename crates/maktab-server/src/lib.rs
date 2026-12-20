@@ -34,6 +34,7 @@ pub const DRIVE_MIGRATION_SQL: &str = include_str!("../migrations/0601_drive.sql
 
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
+
 /// One regional PostgreSQL schema migration in explicit application order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Migration {

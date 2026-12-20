@@ -8,12 +8,13 @@ use maktab_collab::engine::{
 use maktab_collab::identity::{
     is_valid_writer_peer, mint_entity_id, PeerRegistry, GENESIS_PEER_ID,
 };
+use maktab_collab::semantic::{coalesce_runs, SemanticDoc};
 use maktab_collab::{migrate_codec, open_engine};
 use maktab_protocol::collab::{
     decode_frame_header, decode_offer_cbor, encode_frame_header, encode_offer_cbor, ActionSource,
-    Codec, CollabError, CollabMessage, CollabShortcut, Cut, Digest, EffectKind, EntityId,
-    FrameHeader, FrameKind, Intent, IntentErrorCode, LocalOrigin, OfferMetadata, PeerId, Stamp,
-    COLLAB_SCHEMA_VERSION, MAX_WRITER_PEER_ID,
+    Applied, Codec, CollabError, CollabMessage, CollabShortcut, Cut, Digest, Effect, EffectKind,
+    EntityId, FrameHeader, FrameKind, Intent, IntentErrorCode, LocalOrigin, OfferMetadata, PeerId,
+    Stamp, COLLAB_SCHEMA_VERSION, MAX_WRITER_PEER_ID,
 };
 use maktab_protocol::native::Locale;
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, OperationId};
@@ -1300,5 +1301,787 @@ fn bilingual_messages_and_shortcuts_cover_en_ltr_and_ar_rtl() {
             .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)));
         assert!(!shortcut.keys_windows_linux().is_empty());
         assert!(!shortcut.keys_apple().is_empty());
+    }
+}
+
+#[test]
+fn loro_remote_create_emits_non_empty_applied_effects() {
+    let doc = doc_id(93);
+    let n1 = entity(930);
+    let mut writer = make_engine(Codec::LoroV1, doc, PeerId(10), 1);
+    let mut reader = make_engine(Codec::LoroV1, doc, PeerId(20), 1);
+
+    let batch = writer
+        .transact(
+            origin(doc, actor_id(1), PeerId(10), 1),
+            Intent::CreateNode {
+                id: n1,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+
+    let applied = reader.import(&batch.raw).unwrap();
+    assert!(
+        !applied.effects.is_empty(),
+        "Loro remote create must emit non-empty Applied.effects synchronously"
+    );
+    assert_eq!(applied.changed, vec![n1]);
+    assert_eq!(
+        applied.effects.effects,
+        vec![Effect {
+            entity: n1,
+            kind: EffectKind::NodeCreate,
+            field: None,
+            shadowed: false,
+        }]
+    );
+}
+
+#[test]
+fn commit_prepared_rejects_tampered_prepared_batch_without_mutating_live_state() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(94);
+        let n1 = entity(940);
+        let mut eng = make_engine(codec, doc, PeerId(10), 1);
+        let orig = origin(doc, actor_id(1), PeerId(10), 1);
+        let before_digest = eng.project().unwrap().canonical_digest();
+        let before_stamp = eng.stamp();
+
+        let mut tampered_clock = eng
+            .prepare_transact(
+                orig,
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        tampered_clock.post_engine_clock += 99;
+        assert_eq!(
+            eng.commit_prepared(tampered_clock),
+            Err(CollabError::MissingBase),
+            "tampered clock must fail closed before mutating live state on {codec:?}"
+        );
+        assert_eq!(eng.project().unwrap().canonical_digest(), before_digest);
+        assert_eq!(eng.stamp(), before_stamp);
+        assert!(!eng.project().unwrap().nodes.contains_key(&n1));
+
+        // A valid follow-up transact must succeed cleanly with zero leftover mutation.
+        eng.transact(
+            origin(doc, actor_id(1), PeerId(10), 2),
+            Intent::CreateNode {
+                id: n1,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .expect("clean retry after rejected tampered commit");
+        assert!(eng.project().unwrap().nodes.contains_key(&n1));
+    }
+}
+
+/// Test-only projection-diff oracle following the root-only subtree-delete contract
+/// (matching both `LoroEngine` and `YrsEngine`).
+fn oracle_visible_effects(
+    before: &SemanticDoc,
+    after: &SemanticDoc,
+) -> Vec<(EntityId, EffectKind)> {
+    let mut out = BTreeSet::new();
+    let deleted_nodes: BTreeSet<EntityId> = before
+        .nodes
+        .keys()
+        .copied()
+        .filter(|id| !after.nodes.contains_key(id))
+        .collect();
+
+    for &id in before.nodes.keys().chain(after.nodes.keys()) {
+        match (before.nodes.get(&id), after.nodes.get(&id)) {
+            (None, Some(_)) => {
+                out.insert((id, EffectKind::NodeCreate));
+            }
+            (Some(b), None) => {
+                if !b.parent.is_some_and(|p| deleted_nodes.contains(&p)) {
+                    out.insert((id, EffectKind::NodeDelete));
+                }
+            }
+            (Some(b), Some(a)) => {
+                if b.parent != a.parent || b.order != a.order {
+                    out.insert((id, EffectKind::NodeMove));
+                }
+                if b.attrs != a.attrs {
+                    out.insert((id, EffectKind::AttrWrite));
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    for &id in before.texts.keys().chain(after.texts.keys()) {
+        let b_runs = before
+            .texts
+            .get(&id)
+            .map(|r| coalesce_runs(r))
+            .unwrap_or_default();
+        let a_runs = after
+            .texts
+            .get(&id)
+            .map(|r| coalesce_runs(r))
+            .unwrap_or_default();
+        if b_runs != a_runs {
+            out.insert((id, EffectKind::TextEdit));
+        }
+    }
+
+    for &id in before.lists.keys().chain(after.lists.keys()) {
+        let b_items = before.lists.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+        let a_items = after.lists.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+        if b_items != a_items {
+            out.insert((id, EffectKind::ListEdit));
+        }
+    }
+
+    out.into_iter().collect()
+}
+
+fn sorted_effects(applied: &Applied) -> Vec<(EntityId, EffectKind, bool)> {
+    let mut set: BTreeSet<(EntityId, EffectKind, bool)> = BTreeSet::new();
+    for e in &applied.effects.effects {
+        set.insert((e.entity, e.kind, e.shadowed));
+    }
+    set.into_iter().collect()
+}
+
+fn sorted_visible_effects(applied: &Applied) -> Vec<(EntityId, EffectKind)> {
+    let mut set: BTreeSet<(EntityId, EffectKind)> = BTreeSet::new();
+    for e in &applied.effects.effects {
+        if !e.shadowed {
+            set.insert((e.entity, e.kind));
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn import_and_check_oracle(
+    label: &str,
+    codec: Codec,
+    reader: &mut dyn CollabEngine,
+    raw: &[u8],
+) -> Vec<(EntityId, EffectKind, bool)> {
+    let before = reader.project().unwrap();
+    let applied = reader.import(raw).unwrap();
+    let after = reader.project().unwrap();
+    let oracle = oracle_visible_effects(&before, &after);
+    let visible = sorted_visible_effects(&applied);
+    assert_eq!(
+        visible, oracle,
+        "[{label}] {codec:?} visible effects diverged from projection-diff oracle"
+    );
+    sorted_effects(&applied)
+}
+
+#[test]
+fn cross_codec_import_effects_match_between_loro_and_yrs_and_projection_oracle() {
+    struct StepRecord {
+        label: &'static str,
+        effects: Vec<(EntityId, EffectKind, bool)>,
+        digest: Digest,
+    }
+    type ScenarioFn = fn(Codec) -> Vec<StepRecord>;
+
+    fn step(
+        label: &'static str,
+        effects: Vec<(EntityId, EffectKind, bool)>,
+        digest: Digest,
+    ) -> StepRecord {
+        StepRecord {
+            label,
+            effects,
+            digest,
+        }
+    }
+
+    fn run_create_undo_redo(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(200);
+        let n1 = entity(2001);
+        let mut a = make_engine(codec, doc, PeerId(10), 1);
+        let mut b = make_engine(codec, doc, PeerId(20), 1);
+        let o1 = origin(doc, actor_id(1), PeerId(10), 1);
+        let b1 = a
+            .transact(
+                o1,
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::from([(String::from("k"), String::from("v"))]),
+                },
+            )
+            .unwrap();
+        let e1 = import_and_check_oracle("create", codec, b.as_mut(), &b1.raw);
+        let d1 = b.project().unwrap().canonical_digest();
+
+        let bu = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(2),
+                ..o1
+            })
+            .unwrap();
+        let eu = import_and_check_oracle("create_undo", codec, b.as_mut(), &bu.raw);
+        let du = b.project().unwrap().canonical_digest();
+
+        let br = a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(3),
+                ..o1
+            })
+            .unwrap();
+        let er = import_and_check_oracle("create_redo", codec, b.as_mut(), &br.raw);
+        let dr = b.project().unwrap().canonical_digest();
+
+        vec![
+            step("create", e1, d1),
+            step("create_undo", eu, du),
+            step("create_redo", er, dr),
+        ]
+    }
+
+    fn run_attr_undo_redo(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(201);
+        let n1 = entity(2011);
+        let mut a = make_engine(codec, doc, PeerId(10), 1);
+        let mut b = make_engine(codec, doc, PeerId(20), 1);
+        let o0 = origin(doc, actor_id(1), PeerId(10), 1);
+        let setup = a
+            .transact(
+                o0,
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        b.import(&setup.raw).unwrap();
+
+        let b1 = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 2),
+                Intent::SetAttr {
+                    id: n1,
+                    key: String::from("status"),
+                    value: Some(String::from("final")),
+                },
+            )
+            .unwrap();
+        let e1 = import_and_check_oracle("attr", codec, b.as_mut(), &b1.raw);
+        let d1 = b.project().unwrap().canonical_digest();
+
+        let bu = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(3),
+                ..o0
+            })
+            .unwrap();
+        let eu = import_and_check_oracle("attr_undo", codec, b.as_mut(), &bu.raw);
+        let du = b.project().unwrap().canonical_digest();
+
+        let br = a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(4),
+                ..o0
+            })
+            .unwrap();
+        let er = import_and_check_oracle("attr_redo", codec, b.as_mut(), &br.raw);
+        let dr = b.project().unwrap().canonical_digest();
+
+        vec![
+            step("attr", e1, d1),
+            step("attr_undo", eu, du),
+            step("attr_redo", er, dr),
+        ]
+    }
+
+    fn run_move_undo_redo(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(202);
+        let p1 = entity(2021);
+        let n1 = entity(2022);
+        let mut a = make_engine(codec, doc, PeerId(10), 1);
+        let mut b = make_engine(codec, doc, PeerId(20), 1);
+        let o0 = origin(doc, actor_id(1), PeerId(10), 1);
+        for (idx, id) in [p1, n1].into_iter().enumerate() {
+            let s = a
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), idx as u128 + 1),
+                    Intent::CreateNode {
+                        id,
+                        parent: None,
+                        index: Some(idx as u32),
+                        node_kind: String::from("section"),
+                        attrs: BTreeMap::new(),
+                    },
+                )
+                .unwrap();
+            b.import(&s.raw).unwrap();
+        }
+
+        let b1 = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 10),
+                Intent::MoveNode {
+                    id: n1,
+                    new_parent: Some(p1),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let e1 = import_and_check_oracle("move", codec, b.as_mut(), &b1.raw);
+        let d1 = b.project().unwrap().canonical_digest();
+
+        let bu = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(11),
+                ..o0
+            })
+            .unwrap();
+        let eu = import_and_check_oracle("move_undo", codec, b.as_mut(), &bu.raw);
+        let du = b.project().unwrap().canonical_digest();
+
+        let br = a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(12),
+                ..o0
+            })
+            .unwrap();
+        let er = import_and_check_oracle("move_redo", codec, b.as_mut(), &br.raw);
+        let dr = b.project().unwrap().canonical_digest();
+
+        vec![
+            step("move", e1, d1),
+            step("move_undo", eu, du),
+            step("move_redo", er, dr),
+        ]
+    }
+
+    fn run_delete_undo_redo(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(203);
+        let n1 = entity(2031);
+        let mut a = make_engine(codec, doc, PeerId(10), 1);
+        let mut b = make_engine(codec, doc, PeerId(20), 1);
+        let o0 = origin(doc, actor_id(1), PeerId(10), 1);
+        let s = a
+            .transact(
+                o0,
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        b.import(&s.raw).unwrap();
+
+        let b1 = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 2),
+                Intent::DeleteNode { id: n1 },
+            )
+            .unwrap();
+        let e1 = import_and_check_oracle("delete", codec, b.as_mut(), &b1.raw);
+        let d1 = b.project().unwrap().canonical_digest();
+
+        let bu = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(3),
+                ..o0
+            })
+            .unwrap();
+        let eu = import_and_check_oracle("delete_undo", codec, b.as_mut(), &bu.raw);
+        let du = b.project().unwrap().canonical_digest();
+
+        let br = a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(4),
+                ..o0
+            })
+            .unwrap();
+        let er = import_and_check_oracle("delete_redo", codec, b.as_mut(), &br.raw);
+        let dr = b.project().unwrap().canonical_digest();
+
+        vec![
+            step("delete", e1, d1),
+            step("delete_undo", eu, du),
+            step("delete_redo", er, dr),
+        ]
+    }
+
+    fn run_text_undo_redo(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(204);
+        let n1 = entity(2041);
+        let mut a = make_engine(codec, doc, PeerId(10), 1);
+        let mut b = make_engine(codec, doc, PeerId(20), 1);
+        let o0 = origin(doc, actor_id(1), PeerId(10), 1);
+        let s = a
+            .transact(
+                o0,
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        b.import(&s.raw).unwrap();
+
+        let b1 = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 2),
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 0,
+                    text: String::from("hello"),
+                },
+            )
+            .unwrap();
+        let e1 = import_and_check_oracle("text", codec, b.as_mut(), &b1.raw);
+        let d1 = b.project().unwrap().canonical_digest();
+
+        let bu = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(3),
+                ..o0
+            })
+            .unwrap();
+        let eu = import_and_check_oracle("text_undo", codec, b.as_mut(), &bu.raw);
+        let du = b.project().unwrap().canonical_digest();
+
+        let br = a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(4),
+                ..o0
+            })
+            .unwrap();
+        let er = import_and_check_oracle("text_redo", codec, b.as_mut(), &br.raw);
+        let dr = b.project().unwrap().canonical_digest();
+
+        vec![
+            step("text", e1, d1),
+            step("text_undo", eu, du),
+            step("text_redo", er, dr),
+        ]
+    }
+
+    fn run_list_undo_redo(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(205);
+        let list_id = entity(2051);
+        let item_id = entity(2052);
+        let mut a = make_engine(codec, doc, PeerId(10), 1);
+        let mut b = make_engine(codec, doc, PeerId(20), 1);
+        let o0 = origin(doc, actor_id(1), PeerId(10), 1);
+
+        let b1 = a
+            .transact(
+                o0,
+                Intent::ListInsert {
+                    list_id,
+                    index: 0,
+                    item_id,
+                    value: String::from("sheet-1"),
+                },
+            )
+            .unwrap();
+        let e1 = import_and_check_oracle("list", codec, b.as_mut(), &b1.raw);
+        let d1 = b.project().unwrap().canonical_digest();
+
+        let bu = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(2),
+                ..o0
+            })
+            .unwrap();
+        let eu = import_and_check_oracle("list_undo", codec, b.as_mut(), &bu.raw);
+        let du = b.project().unwrap().canonical_digest();
+
+        let br = a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(3),
+                ..o0
+            })
+            .unwrap();
+        let er = import_and_check_oracle("list_redo", codec, b.as_mut(), &br.raw);
+        let dr = b.project().unwrap().canonical_digest();
+
+        vec![
+            step("list", e1, d1),
+            step("list_undo", eu, du),
+            step("list_redo", er, dr),
+        ]
+    }
+
+    fn run_subtree_delete_undo_redo(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(206);
+        let parent = entity(2061);
+        let child = entity(2062);
+        let mut a = make_engine(codec, doc, PeerId(10), 1);
+        let mut b = make_engine(codec, doc, PeerId(20), 1);
+        let o0 = origin(doc, actor_id(1), PeerId(10), 1);
+        let s1 = a
+            .transact(
+                o0,
+                Intent::CreateNode {
+                    id: parent,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("section"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let s2 = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 2),
+                Intent::CreateNode {
+                    id: child,
+                    parent: Some(parent),
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        b.import(&s1.raw).unwrap();
+        b.import(&s2.raw).unwrap();
+
+        let b1 = a
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 3),
+                Intent::DeleteNode { id: parent },
+            )
+            .unwrap();
+        let e1 = import_and_check_oracle("subtree_delete", codec, b.as_mut(), &b1.raw);
+        let d1 = b.project().unwrap().canonical_digest();
+
+        let bu = a
+            .undo(LocalOrigin {
+                source: ActionSource::Undo,
+                action_group: Uuid::from_u128(4),
+                ..o0
+            })
+            .unwrap();
+        let eu = import_and_check_oracle("subtree_delete_undo", codec, b.as_mut(), &bu.raw);
+        let du = b.project().unwrap().canonical_digest();
+
+        let br = a
+            .redo(LocalOrigin {
+                source: ActionSource::Redo,
+                action_group: Uuid::from_u128(5),
+                ..o0
+            })
+            .unwrap();
+        let er = import_and_check_oracle("subtree_delete_redo", codec, b.as_mut(), &br.raw);
+        let dr = b.project().unwrap().canonical_digest();
+
+        vec![
+            step("subtree_delete", e1, d1),
+            step("subtree_delete_undo", eu, du),
+            step("subtree_delete_redo", er, dr),
+        ]
+    }
+
+    fn run_cycle_resolution(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(207);
+        let n_a = entity(2071);
+        let n_b = entity(2072);
+        let mut p10 = make_engine(codec, doc, PeerId(10), 1);
+        let mut p20 = make_engine(codec, doc, PeerId(20), 1);
+        for (idx, id) in [n_a, n_b].into_iter().enumerate() {
+            let s = p10
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), idx as u128 + 1),
+                    Intent::CreateNode {
+                        id,
+                        parent: None,
+                        index: Some(idx as u32),
+                        node_kind: String::from("section"),
+                        attrs: BTreeMap::new(),
+                    },
+                )
+                .unwrap();
+            p20.import(&s.raw).unwrap();
+        }
+
+        // Concurrent cycle: Peer 10 moves A under B, Peer 20 moves B under A (Peer 20 wins).
+        let move_a_under_b = p10
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 10),
+                Intent::MoveNode {
+                    id: n_a,
+                    new_parent: Some(n_b),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let move_b_under_a = p20
+            .transact(
+                origin(doc, actor_id(2), PeerId(20), 11),
+                Intent::MoveNode {
+                    id: n_b,
+                    new_parent: Some(n_a),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+
+        let e_winner = import_and_check_oracle(
+            "cycle_loser_imports_winner",
+            codec,
+            p10.as_mut(),
+            &move_b_under_a.raw,
+        );
+        let d_p10 = p10.project().unwrap().canonical_digest();
+
+        let e_loser = import_and_check_oracle(
+            "cycle_winner_imports_loser",
+            codec,
+            p20.as_mut(),
+            &move_a_under_b.raw,
+        );
+        let d_p20 = p20.project().unwrap().canonical_digest();
+        assert_eq!(d_p10, d_p20, "cycle resolution must converge on {codec:?}");
+
+        vec![
+            step("cycle_loser_imports_winner", e_winner, d_p10),
+            step("cycle_winner_imports_loser", e_loser, d_p20),
+        ]
+    }
+
+    fn run_losing_concurrent_move(codec: Codec) -> Vec<StepRecord> {
+        let doc = doc_id(208);
+        let p1 = entity(2081);
+        let p2 = entity(2082);
+        let n1 = entity(2083);
+        let mut peer10 = make_engine(codec, doc, PeerId(10), 1);
+        let mut peer20 = make_engine(codec, doc, PeerId(20), 1);
+        for (idx, id) in [p1, p2, n1].into_iter().enumerate() {
+            let s = peer10
+                .transact(
+                    origin(doc, actor_id(1), PeerId(10), idx as u128 + 1),
+                    Intent::CreateNode {
+                        id,
+                        parent: None,
+                        index: Some(idx as u32),
+                        node_kind: String::from("section"),
+                        attrs: BTreeMap::new(),
+                    },
+                )
+                .unwrap();
+            peer20.import(&s.raw).unwrap();
+        }
+
+        let move_10 = peer10
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 10),
+                Intent::MoveNode {
+                    id: n1,
+                    new_parent: Some(p1),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        let move_20 = peer20
+            .transact(
+                origin(doc, actor_id(2), PeerId(20), 11),
+                Intent::MoveNode {
+                    id: n1,
+                    new_parent: Some(p2),
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+
+        let e_shadowed = import_and_check_oracle(
+            "losing_move_imported_by_winner",
+            codec,
+            peer20.as_mut(),
+            &move_10.raw,
+        );
+        let d20 = peer20.project().unwrap().canonical_digest();
+        assert_eq!(
+            e_shadowed,
+            vec![(n1, EffectKind::NodeMove, true)],
+            "losing concurrent move must be reported as shadowed on {codec:?}"
+        );
+
+        let e_visible = import_and_check_oracle(
+            "winning_move_imported_by_loser",
+            codec,
+            peer10.as_mut(),
+            &move_20.raw,
+        );
+        let d10 = peer10.project().unwrap().canonical_digest();
+        assert_eq!(d10, d20);
+
+        vec![
+            step("losing_move_shadowed", e_shadowed, d20),
+            step("winning_move_visible", e_visible, d10),
+        ]
+    }
+
+    let scenarios: &[(&str, ScenarioFn)] = &[
+        ("create_undo_redo", run_create_undo_redo),
+        ("attr_undo_redo", run_attr_undo_redo),
+        ("move_undo_redo", run_move_undo_redo),
+        ("delete_undo_redo", run_delete_undo_redo),
+        ("text_undo_redo", run_text_undo_redo),
+        ("list_undo_redo", run_list_undo_redo),
+        ("subtree_delete_undo_redo", run_subtree_delete_undo_redo),
+        ("cycle_resolution", run_cycle_resolution),
+        ("losing_concurrent_move", run_losing_concurrent_move),
+    ];
+
+    for &(name, scenario) in scenarios {
+        let loro_steps = scenario(Codec::LoroV1);
+        let yrs_steps = scenario(Codec::YrsV1);
+        assert_eq!(loro_steps.len(), yrs_steps.len(), "scenario {name}");
+        for (l, y) in loro_steps.into_iter().zip(yrs_steps) {
+            assert_eq!(l.label, y.label);
+            assert_eq!(
+                l.effects, y.effects,
+                "scenario {name}/{}: Loro and Yrs (entity, kind, shadowed) effects must match",
+                l.label
+            );
+            assert_eq!(
+                l.digest, y.digest,
+                "scenario {name}/{}: Loro and Yrs projections must match",
+                l.label
+            );
+        }
     }
 }

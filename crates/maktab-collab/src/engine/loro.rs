@@ -64,12 +64,14 @@ pub struct LoroEngine {
     min_op_seq: u64,
     pending_frames: Vec<PendingFrame>,
     pending_bytes: usize,
+    tid_to_entity: BTreeMap<TreeID, EntityId>,
     undo_tracker: ScopedUndoTracker,
     undo_mgr: UndoManager,
     doc: LoroDoc,
     tx_shadow: LoroTxShadow,
     undo_shadow: LoroUndoShadow,
     last_prepared: Option<PreparedKind>,
+    poisoned: bool,
 }
 
 impl LoroEngine {
@@ -97,6 +99,7 @@ impl LoroEngine {
             min_op_seq: 0,
             pending_frames: Vec::new(),
             pending_bytes: 0,
+            tid_to_entity: BTreeMap::new(),
             undo_tracker: ScopedUndoTracker::new(config.epoch),
             undo_mgr,
             doc,
@@ -112,7 +115,30 @@ impl LoroEngine {
                 staged: None,
             },
             last_prepared: None,
+            poisoned: false,
         })
+    }
+
+    fn check_not_poisoned(&self) -> Result<()> {
+        if self.poisoned {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::DigestMismatch,
+            });
+        }
+        Ok(())
+    }
+
+    fn poison_on_commit_divergence(&mut self) -> CollabError {
+        self.poisoned = true;
+        self.last_prepared = None;
+        self.tx_shadow.dirty = true;
+        self.tx_shadow.staged = None;
+        self.undo_shadow.dirty = true;
+        self.undo_shadow.staged = None;
+        let _ = self.resync_undo_shadow_and_reset_history();
+        CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch,
+        }
     }
 
     pub fn manifest_digest(&self) -> Digest {
@@ -319,6 +345,7 @@ impl CollabEngine for LoroEngine {
         origin: LocalOrigin,
         intent: Intent,
     ) -> Result<PreparedTransaction> {
+        self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
         validate_intent_read_only(&LoroIntentQuery { doc: &self.doc }, &intent)?;
         self.ensure_tx_shadow_synced()?;
@@ -370,6 +397,7 @@ impl CollabEngine for LoroEngine {
     }
 
     fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
+        self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
         let current_doc = self.project()?;
         if let Err(err) = self
@@ -452,6 +480,7 @@ impl CollabEngine for LoroEngine {
     }
 
     fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
+        self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, origin)?;
         if let Err(err) = self.undo_tracker.validate_redo(origin, self.epoch) {
             tracing::info!(
@@ -544,6 +573,7 @@ impl CollabEngine for LoroEngine {
     }
 
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
+        self.check_not_poisoned()?;
         validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
         validate_stamp_compat(Codec::LoroV1, self.schema, self.epoch, &prepared.batch.base)?;
         let expected_vv = VersionVector::decode(&prepared.batch.base.vector)
@@ -571,6 +601,41 @@ impl CollabEngine for LoroEngine {
                 let intent = prepared.batch.intent.clone();
                 // Validate completely BEFORE touching live doc, undo_mgr, or undo_tracker.
                 validate_intent_read_only(&LoroIntentQuery { doc: &self.doc }, &intent)?;
+
+                // Pre-verify prepared `(clock, raw)` on `tx_shadow` BEFORE mutating live `self.doc`
+                // so a tampered or mismatched PreparedTransaction never mutates live state.
+                if !matches_tx_staged {
+                    self.ensure_tx_shadow_synced()?;
+                    let probe_tag = if origin.source.is_undoable() {
+                        format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
+                    } else {
+                        format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
+                    };
+                    if let Err(err) = apply_intent(&self.tx_shadow.doc, &intent) {
+                        self.tx_shadow.dirty = true;
+                        self.tx_shadow.staged = None;
+                        return Err(err);
+                    }
+                    self.tx_shadow
+                        .doc
+                        .commit_with(CommitOptions::new().origin(&probe_tag));
+                    let shadow_clock =
+                        peer_clock_from_vv(&self.tx_shadow.doc.oplog_vv(), self.peer);
+                    let shadow_raw = self
+                        .tx_shadow
+                        .doc
+                        .export(ExportMode::updates(&expected_vv))
+                        .map_err(|_| CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        })?;
+                    self.tx_shadow.dirty = true;
+                    self.tx_shadow.staged = None;
+                    if shadow_clock != prepared.post_engine_clock
+                        || shadow_raw != prepared.batch.raw
+                    {
+                        return Err(CollabError::MissingBase);
+                    }
+                }
 
                 // If an earlier aborted undo/redo was abandoned, resync & reset histories together
                 // before recording this newly committed edit.
@@ -614,7 +679,7 @@ impl CollabEngine for LoroEngine {
                             code: CorruptInputCode::InvalidUpdateBytes,
                         })?;
                 if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
-                    return Err(CollabError::MissingBase);
+                    return Err(self.poison_on_commit_divergence());
                 }
 
                 // Mirror the committed edit onto `undo_shadow` in O(edit) lockstep.
@@ -663,6 +728,9 @@ impl CollabEngine for LoroEngine {
                 );
             }
             PreparedKind::Undo => {
+                if !matches_undo_staged {
+                    return Err(CollabError::MissingBase);
+                }
                 let current_doc = self.project()?;
                 self.undo_tracker
                     .validate_undo(origin, self.epoch, &current_doc)?;
@@ -683,12 +751,12 @@ impl CollabEngine for LoroEngine {
                             code: CorruptInputCode::InvalidUpdateBytes,
                         })?;
                 if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
-                    return Err(CollabError::MissingBase);
+                    return Err(self.poison_on_commit_divergence());
                 }
                 let _ = self.undo_tracker.on_undo_committed();
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.undo_shadow.staged = None;
-                self.undo_shadow.dirty = !matches_undo_staged;
+                self.undo_shadow.dirty = false;
                 if !self.tx_shadow.dirty
                     && self
                         .tx_shadow
@@ -713,6 +781,9 @@ impl CollabEngine for LoroEngine {
                 );
             }
             PreparedKind::Redo => {
+                if !matches_undo_staged {
+                    return Err(CollabError::MissingBase);
+                }
                 self.undo_tracker.validate_redo(origin, self.epoch)?;
                 self.undo_mgr.group_end();
                 let redone = self.undo_mgr.redo().map_err(|_| CollabError::BlockedUndo {
@@ -731,12 +802,12 @@ impl CollabEngine for LoroEngine {
                             code: CorruptInputCode::InvalidUpdateBytes,
                         })?;
                 if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
-                    return Err(CollabError::MissingBase);
+                    return Err(self.poison_on_commit_divergence());
                 }
                 let _ = self.undo_tracker.on_redo_committed();
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.undo_shadow.staged = None;
-                self.undo_shadow.dirty = !matches_undo_staged;
+                self.undo_shadow.dirty = false;
                 if !self.tx_shadow.dirty
                     && self
                         .tx_shadow
@@ -771,6 +842,7 @@ impl CollabEngine for LoroEngine {
     }
 
     fn import(&mut self, raw: &[u8]) -> Result<Applied> {
+        self.check_not_poisoned()?;
         if raw.is_empty() {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::EmptyPayload,
@@ -895,12 +967,18 @@ impl CollabEngine for LoroEngine {
         }
 
         let captured = core::mem::take(&mut *events_buf.lock().unwrap_or_else(|e| e.into_inner()));
-        let (changed, mut effects) = build_loro_import_effects(&self.doc, captured);
+        let (changed, mut effects) =
+            build_loro_import_effects(&self.doc, &mut self.tid_to_entity, captured);
 
         // Resolve shadowed writes directly from each imported op's ContainerID in O(edit).
         if after_vv != before_vv {
-            for shadowed in detect_shadowed_loro_writes(&self.doc, &before_vv, &after_vv, &changed)
-            {
+            for shadowed in detect_shadowed_loro_writes(
+                &self.doc,
+                &mut self.tid_to_entity,
+                &before_vv,
+                &after_vv,
+                &changed,
+            ) {
                 effects.push(shadowed);
             }
         }
@@ -942,6 +1020,7 @@ impl CollabEngine for LoroEngine {
     }
 
     fn checkpoint(&mut self, cut: Cut) -> Result<Checkpoint> {
+        self.check_not_poisoned()?;
         let (snapshot, pending) = match cut {
             Cut::Full => {
                 let snap = self.doc.export(ExportMode::Snapshot).map_err(|_| {
@@ -1036,10 +1115,22 @@ impl CollabEngine for LoroEngine {
         let undo_shadow_doc = fork_loro_doc(&fresh, self.peer)?;
         let undo_shadow_mgr = init_undo_manager(&undo_shadow_doc);
         let restored_clock = peer_clock_from_vv(&fresh.oplog_vv(), self.peer);
+        let mut restored_tids = BTreeMap::new();
+        let fresh_tree = fresh.get_tree("nodes");
+        for tid in fresh_tree.nodes() {
+            if let Ok(meta) = fresh_tree.get_meta(tid) {
+                if let Some(ValueOrContainer::Value(LoroValue::String(s))) = meta.get("entity_id") {
+                    if let Ok(uuid) = Uuid::parse_str(s.as_ref()) {
+                        restored_tids.insert(tid, EntityId(uuid));
+                    }
+                }
+            }
+        }
         self.doc = fresh;
         self.undo_mgr = fresh_undo;
         self.pending_frames = restored_pending_frames;
         self.pending_bytes = restored_pending_bytes;
+        self.tid_to_entity = restored_tids;
         self.tx_shadow = LoroTxShadow {
             doc: tx_shadow_doc,
             dirty: false,
@@ -1052,6 +1143,7 @@ impl CollabEngine for LoroEngine {
             staged: None,
         };
         self.last_prepared = None;
+        self.poisoned = false;
         self.min_op_seq = self.min_op_seq.max(restored_clock);
         self.undo_tracker.reset_for_epoch(self.epoch);
         self.manifest = cp.manifest;
@@ -1059,6 +1151,7 @@ impl CollabEngine for LoroEngine {
     }
 
     fn project(&self) -> Result<SemanticDoc> {
+        self.check_not_poisoned()?;
         project_loro_doc(&self.doc)
     }
 
@@ -1549,12 +1642,23 @@ struct LoroImportEvents {
     list_entities: BTreeSet<EntityId>,
 }
 
-fn resolve_tree_meta_entity(tree: &LoroTree, tid: TreeID) -> Option<EntityId> {
-    let meta = tree.get_meta(tid).ok()?;
-    let Some(ValueOrContainer::Value(LoroValue::String(s))) = meta.get("entity_id") else {
-        return None;
-    };
-    Uuid::parse_str(s.as_ref()).ok().map(EntityId)
+fn resolve_tree_meta_entity(
+    tree: &LoroTree,
+    tid_cache: &mut BTreeMap<TreeID, EntityId>,
+    tid: TreeID,
+) -> Option<EntityId> {
+    if let Ok(meta) = tree.get_meta(tid) {
+        if let Some(ValueOrContainer::Value(LoroValue::String(s))) = meta.get("entity_id") {
+            if let Ok(uuid) = Uuid::parse_str(s.as_ref()) {
+                let entity = EntityId(uuid);
+                tid_cache.insert(tid, entity);
+                return Some(entity);
+            }
+        }
+    }
+    // Fall back to cached TreeID -> EntityId mapping when remote undo of `CreateNode`
+    // removes `"entity_id"` from the node's meta map in the same transaction as deletion.
+    tid_cache.get(&tid).copied()
 }
 
 fn parse_loro_tree_meta_cid(cid: &str) -> Option<TreeID> {
@@ -1567,6 +1671,7 @@ fn parse_loro_tree_meta_cid(cid: &str) -> Option<TreeID> {
 
 fn build_loro_import_effects(
     doc: &LoroDoc,
+    tid_cache: &mut BTreeMap<TreeID, EntityId>,
     captured: LoroImportEvents,
 ) -> (Vec<EntityId>, EffectSet) {
     let tree = doc.get_tree("nodes");
@@ -1576,7 +1681,7 @@ fn build_loro_import_effects(
     let mut created_or_deleted = BTreeSet::new();
 
     for (tid, action) in captured.tree_items {
-        let Some(entity) = resolve_tree_meta_entity(&tree, tid) else {
+        let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
         let kind = match action {
@@ -1602,7 +1707,7 @@ fn build_loro_import_effects(
     }
 
     for tid in captured.attr_tree_ids {
-        let Some(entity) = resolve_tree_meta_entity(&tree, tid) else {
+        let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
         if created_or_deleted.contains(&entity) {
@@ -1652,6 +1757,7 @@ fn build_loro_import_effects(
 /// Never emits synthetic fallback effects for unresolved containers.
 fn detect_shadowed_loro_writes(
     doc: &LoroDoc,
+    tid_cache: &mut BTreeMap<TreeID, EntityId>,
     before_vv: &VersionVector,
     after_vv: &VersionVector,
     changed: &[EntityId],
@@ -1677,45 +1783,65 @@ fn detect_shadowed_loro_writes(
             let Some(cid) = op.get("container").and_then(|c| c.as_str()) else {
                 continue;
             };
+            // 0. Root movable tree `cid:root-nodes:Tree` (losing concurrent move/delete).
+            if cid == "cid:root-nodes:Tree" {
+                if let Some(content) = op.get("content") {
+                    let op_type = content.get("type").and_then(|t| t.as_str());
+                    if let Some(target_str) = content.get("target").and_then(|t| t.as_str()) {
+                        if let Ok(tid) = TreeID::try_from(target_str) {
+                            if let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) {
+                                if !changed.contains(&entity) {
+                                    let kind = match op_type {
+                                        Some("delete") => EffectKind::NodeDelete,
+                                        Some("create") => EffectKind::NodeCreate,
+                                        _ => EffectKind::NodeMove,
+                                    };
+                                    if seen.insert((entity, kind, None)) {
+                                        out.push(Effect {
+                                            entity,
+                                            kind,
+                                            field: None,
+                                            shadowed: true,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             // 1. Node metadata map op (direct O(1) TreeID lookup from ContainerID).
             if let Some(tid) = parse_loro_tree_meta_cid(cid) {
-                if let Ok(meta) = tree.get_meta(tid) {
-                    if let Some(ValueOrContainer::Value(LoroValue::String(entity_str))) =
-                        meta.get("entity_id")
-                    {
-                        if let Ok(uuid) = Uuid::parse_str(entity_str.as_ref()) {
-                            let entity = EntityId(uuid);
-                            if let Some(content) = op.get("content") {
-                                if let Some(key) = content.get("key").and_then(|k| k.as_str()) {
-                                    if let Some(attr) = key.strip_prefix("attr:") {
-                                        let written = content.get("value").and_then(|v| v.as_str());
-                                        let current = if tree.is_node_deleted(&tid).unwrap_or(true)
-                                        {
-                                            None
-                                        } else {
-                                            match meta.get(key) {
-                                                Some(ValueOrContainer::Value(
-                                                    LoroValue::String(s),
-                                                )) => Some(s.as_ref().to_string()),
-                                                _ => None,
+                if let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) {
+                    if let Ok(meta) = tree.get_meta(tid) {
+                        if let Some(content) = op.get("content") {
+                            if let Some(key) = content.get("key").and_then(|k| k.as_str()) {
+                                if let Some(attr) = key.strip_prefix("attr:") {
+                                    let written = content.get("value").and_then(|v| v.as_str());
+                                    let current = if tree.is_node_deleted(&tid).unwrap_or(true) {
+                                        None
+                                    } else {
+                                        match meta.get(key) {
+                                            Some(ValueOrContainer::Value(LoroValue::String(s))) => {
+                                                Some(s.as_ref().to_string())
                                             }
-                                        };
-                                        if !changed.contains(&entity)
-                                            || written != current.as_deref()
-                                        {
-                                            let field = Some(attr.to_string());
-                                            if seen.insert((
+                                            _ => None,
+                                        }
+                                    };
+                                    if !changed.contains(&entity) || written != current.as_deref() {
+                                        let field = Some(attr.to_string());
+                                        if seen.insert((
+                                            entity,
+                                            EffectKind::AttrWrite,
+                                            field.clone(),
+                                        )) {
+                                            out.push(Effect {
                                                 entity,
-                                                EffectKind::AttrWrite,
-                                                field.clone(),
-                                            )) {
-                                                out.push(Effect {
-                                                    entity,
-                                                    kind: EffectKind::AttrWrite,
-                                                    field,
-                                                    shadowed: true,
-                                                });
-                                            }
+                                                kind: EffectKind::AttrWrite,
+                                                field,
+                                                shadowed: true,
+                                            });
                                         }
                                     }
                                 }
