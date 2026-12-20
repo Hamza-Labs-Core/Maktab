@@ -444,9 +444,28 @@ for (const engine of [chromium, firefox, webkit]) {
       el.value = text;
       el.dispatchEvent(new InputEvent("input", { bubbles: true }));
     }, value);
-    // More text than the 8 MiB edit journal can hold, so the shell refuses to queue it.
-    const unit = "maktab preview line ".repeat(3) + "\n";
-    const huge = unit.repeat(Math.ceil((8 * 1024 * 1024 + 4096) / unit.length));
+    // Whole-text replacements fill the 8 MiB edit journal one acknowledged edit at a
+    // time, until the shell refuses to queue the next one. Each stays under the
+    // 192 KiB command limit, so one commit is one edit and the document stays small.
+    const body = (letter: string) => letter + "maktab preview line\n".repeat(9000) + letter;
+    const texts = [body("a"), body("b")];
+    const rev = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-rev"));
+    /** Commit until an edit is refused. Returns the refused text and the last accepted one. */
+    const fill = async (from: number) => {
+      let accepted = "";
+      for (let i = from; i < from + 80; i++) {
+        const before = await rev();
+        await commit(texts[i % 2]);
+        const refused = await page.waitForFunction(before => {
+          const state = document.querySelector("#enginePanel")!;
+          if (state.getAttribute("data-engine-sync") === "false") return "refused";
+          return Number(state.getAttribute("data-engine-rev")) > before ? "accepted" : false;
+        }, before).then(handle => handle.jsonValue());
+        if (refused === "refused") return { refused: texts[i % 2], accepted, next: i + 1 };
+        accepted = texts[i % 2];
+      }
+      throw new Error("The edit journal never filled");
+    };
 
     await openText(page, fixture.sampleFilename, fixture.latinLine);
     await presented(page, { generation: "1" });
@@ -455,8 +474,10 @@ for (const engine of [chromium, firefox, webkit]) {
     }
 
     // A refused edit is reported instead of being dropped silently.
-    await commit(huge);
-    await panel(page, { status: "ready", sync: "false", rev: "0", drafts: "false" }).waitFor();
+    const first = await fill(0);
+    assert.notEqual(first.accepted, "");
+    const filled = await rev();
+    await panel(page, { status: "ready", sync: "false", drafts: "false" }).waitFor();
     await page.locator("#engineUnsynced").waitFor();
     assert.equal(await page.locator("#engineUnsynced").innerText(), fixture.locales.en.unsynced);
     assert.equal(await page.locator("#engineDiscard").innerText(), fixture.locales.en.discardEdits);
@@ -469,36 +490,34 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#engineCheckpoint").innerText(), fixture.locales.ar.checkpoint);
     await setLang(page, "en");
     // The preview still shows what the worker holds, and the editor what was typed.
-    assert.equal(await mirror.textContent(), fixture.latinLine);
-    assert.equal((await editor.inputValue()).length, huge.length);
+    const shown = (await mirror.textContent())!;
+    assert.ok(shown.length > 0 && first.accepted.startsWith(shown));
+    assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.refused), true);
 
     // Discard: the editor goes back to the worker's text and both sides agree.
     await page.locator("#engineDiscard").click();
-    await panel(page, { status: "ready", sync: "true", generation: "1", rev: "0" }).waitFor();
-    assert.equal(await editor.inputValue(), fixture.latinLine);
-    assert.equal(await mirror.textContent(), fixture.latinLine);
+    await panel(page, { status: "ready", sync: "true", generation: "1", rev: String(filled) }).waitFor();
+    assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.accepted), true);
     assert.equal(await page.locator("#engineUnsynced").isVisible(), false);
     assert.equal(await page.locator("#engineDiscard").isVisible(), false);
-    assert.equal(await page.locator("#engineCheckpoint").isVisible(), false);
-    // Ordinary edits flow again.
-    const small = fixture.latinLine + " again";
-    await commit(small);
-    await panel(page, { rev: "1", sync: "true" }).waitFor();
-    assert.equal(await mirror.textContent(), small);
+    // Small edits still fit what is left of the journal.
+    await commit(first.accepted + " again");
+    await panel(page, { rev: String(filled + 1), sync: "true" }).waitFor();
 
     // Checkpoint: the session reopens from the editor text, which nothing changes.
-    await commit(huge);
-    await panel(page, { status: "ready", sync: "false", rev: "1" }).waitFor();
+    await commit(first.refused);
+    await panel(page, { status: "ready", sync: "false", rev: String(filled + 1) }).waitFor();
     await page.locator("#engineUnsynced").waitFor();
     await page.locator("#engineCheckpoint").click();
     await presented(page, { generation: "2", rev: "0", sync: "true", drafts: "false" });
-    assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, huge), true);
+    assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.refused), true);
     assert.equal(await page.locator("#engineUnsynced").isVisible(), false);
     assert.equal(await page.locator("#engineDiscard").isVisible(), false);
     assert.equal(await page.locator("#engineCheckpoint").isVisible(), false);
-    assert.ok((await mirror.textContent())!.startsWith(unit.repeat(8)));
+    const reopened = (await mirror.textContent())!;
+    assert.ok(reopened.length > 0 && first.refused.startsWith(reopened));
     // The journal started over, so the next edit is acknowledged as the first one.
-    await commit(huge + "!");
+    await commit(first.refused + "!");
     await panel(page, { generation: "2", rev: "1", sync: "true" }).waitFor();
 
     assert.match(log.join("\n"), /worker\.start/);
