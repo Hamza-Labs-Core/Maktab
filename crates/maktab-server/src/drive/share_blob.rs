@@ -18,15 +18,15 @@
 //! `ShareGateway::check` for the tile, range or download first, and only its result can
 //! ask for a grant.
 
-use crate::drive::acl::{AclAuthority, BlobAccess, Denied, RowLock};
+use crate::drive::acl::Denied;
 use crate::drive::gateway::grants::{IssueGrantRequest, LinkBlobCaller};
 use crate::drive::gateway::RlsScope;
-use crate::drive::share_gateway::{link_scope_allows, LinkLocation, ShareGateway};
-use crate::drive::{DriveError, ScopedTx};
+use crate::drive::share_gateway::{LinkLocation, ShareGateway};
+use crate::drive::ScopedTx;
 use maktab_crypto::share::ShareToken;
-use maktab_protocol::drive::{DriveErrorCode, ItemId};
+use maktab_protocol::drive::ItemId;
 use maktab_protocol::drive_gateway::{BlobMethod, BlobRepresentation};
-use maktab_protocol::sharing::{LinkId, ShareAction, ShareChannel, ShareRole};
+use maktab_protocol::sharing::{LinkId, ShareAction, ShareChannel};
 use maktab_protocol::{ActorId, RequestId};
 use uuid::Uuid;
 
@@ -49,87 +49,104 @@ pub(crate) fn link_subject_of(link: Uuid) -> String {
     format!("{LINK_SUBJECT_PREFIX}{link}")
 }
 
-/// The id behind `<prefix><uuid>`, accepted in its canonical spelling only, so one
-/// account or link has exactly one subject.
-fn canonical_id(prefix: &str, subject: &str) -> Option<Uuid> {
-    let id = Uuid::parse_str(subject.strip_prefix(prefix)?).ok()?;
-    (format!("{prefix}{id}") == subject).then_some(id)
-}
+/// Deciding a subject's access and writing it as the blob gateway's row. Needs the
+/// PostgreSQL primary, so it is not built for the browser.
+#[cfg(not(target_arch = "wasm32"))]
+mod projection {
+    use super::{LINK_SUBJECT_PREFIX, USER_SUBJECT_PREFIX};
+    use crate::drive::acl::{AclAuthority, BlobAccess, Denied, RowLock};
+    use crate::drive::share_gateway::link_scope_allows;
+    use crate::drive::{DriveError, ScopedTx};
+    use maktab_protocol::drive::{DriveErrorCode, ItemId};
+    use maktab_protocol::sharing::{LinkId, ShareRole};
+    use maktab_protocol::ActorId;
+    use uuid::Uuid;
 
-/// The link behind a `share:<link id>` subject.
-pub(crate) fn link_of_subject(subject: &str) -> Option<Uuid> {
-    canonical_id(LINK_SUBJECT_PREFIX, subject)
-}
+    /// The id behind `<prefix><uuid>`, accepted in its canonical spelling only, so one
+    /// account or link has exactly one subject.
+    fn canonical_id(prefix: &str, subject: &str) -> Option<Uuid> {
+        let id = Uuid::parse_str(subject.strip_prefix(prefix)?).ok()?;
+        (format!("{prefix}{id}") == subject).then_some(id)
+    }
 
-fn unavailable() -> DriveError {
-    DriveError::new(DriveErrorCode::Unavailable)
-}
+    /// The link behind a `share:<link id>` subject.
+    pub(crate) fn link_of_subject(subject: &str) -> Option<Uuid> {
+        canonical_id(LINK_SUBJECT_PREFIX, subject)
+    }
 
-/// What `subject` may fetch of `item_id` right now, or `None`.
-fn blob_access_of(
-    authority: &AclAuthority,
-    tx: &mut ScopedTx<'_>,
-    item_id: ItemId,
-    subject: &str,
-) -> Result<Option<BlobAccess>, DriveError> {
-    let scope = tx.scope();
-    if let Some(actor) = canonical_id(USER_SUBJECT_PREFIX, subject) {
-        return match authority.resolve_in(tx.backend(), scope, ActorId(actor), item_id, false) {
-            Ok(effective) if effective.role != ShareRole::None => Ok(Some(BlobAccess {
-                actor,
-                role: effective.role,
-                view_only: false,
-                generation: u64::try_from(effective.epoch.0).map_err(|_| unavailable())?,
-                expires_at: None,
-            })),
-            Ok(_) | Err(Denied::Hidden | Denied::Forbidden) => Ok(None),
-            Err(Denied::Unavailable) => Err(unavailable()),
+    fn unavailable() -> DriveError {
+        DriveError::new(DriveErrorCode::Unavailable)
+    }
+
+    /// What `subject` may fetch of `item_id` right now, or `None`.
+    fn blob_access_of(
+        authority: &AclAuthority,
+        tx: &mut ScopedTx<'_>,
+        item_id: ItemId,
+        subject: &str,
+    ) -> Result<Option<BlobAccess>, DriveError> {
+        let scope = tx.scope();
+        if let Some(actor) = canonical_id(USER_SUBJECT_PREFIX, subject) {
+            return match authority.resolve_in(tx.backend(), scope, ActorId(actor), item_id, false) {
+                Ok(effective) if effective.role != ShareRole::None => Ok(Some(BlobAccess {
+                    actor,
+                    role: effective.role,
+                    view_only: false,
+                    generation: u64::try_from(effective.epoch.0).map_err(|_| unavailable())?,
+                    expires_at: None,
+                })),
+                Ok(_) | Err(Denied::Hidden | Denied::Forbidden) => Ok(None),
+                Err(Denied::Unavailable) => Err(unavailable()),
+            };
+        }
+        let Some(link_id) = link_of_subject(subject) else {
+            return Ok(None);
         };
+        let epoch = match AclAuthority::primary_epoch(tx.backend(), scope) {
+            Ok(epoch) => u64::try_from(epoch.0).map_err(|_| unavailable())?,
+            Err(Denied::Unavailable) => return Err(unavailable()),
+            Err(_) => return Ok(None),
+        };
+        let Some(link) = tx
+            .backend()
+            .link_get(scope, LinkId(link_id), RowLock::None)?
+        else {
+            return Ok(None);
+        };
+        if !link.is_live(authority.now()) || link.role == ShareRole::None {
+            return Ok(None);
+        }
+        let path = tx.backend().acl_path(scope, item_id)?;
+        if !link_scope_allows(&path, link.item_id) {
+            return Ok(None);
+        }
+        Ok(Some(BlobAccess {
+            actor: link_id,
+            role: link.role,
+            view_only: link.tiles_only,
+            generation: epoch,
+            expires_at: Some(link.expires_at),
+        }))
     }
-    let Some(link_id) = link_of_subject(subject) else {
-        return Ok(None);
-    };
-    let epoch = match AclAuthority::primary_epoch(tx.backend(), scope) {
-        Ok(epoch) => u64::try_from(epoch.0).map_err(|_| unavailable())?,
-        Err(Denied::Unavailable) => return Err(unavailable()),
-        Err(_) => return Ok(None),
-    };
-    let Some(link) = tx
-        .backend()
-        .link_get(scope, LinkId(link_id), RowLock::None)?
-    else {
-        return Ok(None);
-    };
-    if !link.is_live(authority.now()) || link.role == ShareRole::None {
-        return Ok(None);
+
+    /// Decide `subject`'s access to `item_id` and write it as the blob gateway's row.
+    /// Returns whether the subject has access now.
+    pub(crate) fn project_blob_access(
+        authority: &AclAuthority,
+        tx: &mut ScopedTx<'_>,
+        item_id: ItemId,
+        subject: &str,
+    ) -> Result<bool, DriveError> {
+        let scope = tx.scope();
+        let access = blob_access_of(authority, tx, item_id, subject)?;
+        tx.backend()
+            .blob_access_project(scope, item_id, subject, access.as_ref())?;
+        Ok(access.is_some())
     }
-    let path = tx.backend().acl_path(scope, item_id)?;
-    if !link_scope_allows(&path, link.item_id) {
-        return Ok(None);
-    }
-    Ok(Some(BlobAccess {
-        actor: link_id,
-        role: link.role,
-        view_only: link.tiles_only,
-        generation: epoch,
-        expires_at: Some(link.expires_at),
-    }))
 }
 
-/// Decide `subject`'s access to `item_id` and write it as the blob gateway's row.
-/// Returns whether the subject has access now.
-pub(crate) fn project_blob_access(
-    authority: &AclAuthority,
-    tx: &mut ScopedTx<'_>,
-    item_id: ItemId,
-    subject: &str,
-) -> Result<bool, DriveError> {
-    let scope = tx.scope();
-    let access = blob_access_of(authority, tx, item_id, subject)?;
-    tx.backend()
-        .blob_access_project(scope, item_id, subject, access.as_ref())?;
-    Ok(access.is_some())
-}
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use projection::{link_of_subject, project_blob_access};
 
 /// How a link session wants the native bytes of a file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

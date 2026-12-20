@@ -2933,10 +2933,6 @@ fn a_link_under_pressure_asks_for_a_code_alerts_its_owner_and_stays_open() {
 
     // The link is not closed and nobody waits. It now asks every visitor for a code.
     let visitor = share_db::browser_nonce();
-    let gated = GateRequest {
-        passcode: Some(&right),
-        ..w.gate(&token, &visitor)
-    };
     assert_eq!(
         refused(try_passcode(
             &w,
