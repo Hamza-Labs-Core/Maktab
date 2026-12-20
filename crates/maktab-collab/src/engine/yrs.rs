@@ -1346,6 +1346,11 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
             }
         }
     }
+    if cur.remaining() != 0 {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
     Ok(())
 }
 
@@ -1374,6 +1379,11 @@ fn decode_yrs_state_vector_v1_bounded(raw: &[u8]) -> Result<StateVector> {
         for _ in 0..num_clients {
             let _client = cur.read_varuint()?;
             let _clock = cur.read_varuint()?;
+        }
+        if cur.remaining() != 0 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
         }
     }
     StateVector::decode_v1(raw).map_err(|_| CollabError::CorruptInput {
