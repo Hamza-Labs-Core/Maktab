@@ -1,0 +1,433 @@
+-- 0301_drive_blob_grants.sql - S03-01 revocable EU/US R2 blob authorization, per-share
+-- access grants, issued grant bindings, single-use nonces, two-phase staged uploads, and
+-- tamper-evident per-tenant hash-chained audit events.
+--
+-- Applied independently per regional PostgreSQL plane AFTER `0601_drive.sql` via the
+-- explicit `maktab_server::MIGRATIONS` list (never lexical filename order).
+-- * Reuses `0601_drive.sql`'s `maktab_drive_app` non-owner service role and `drive_scope()`
+--   RLS predicate under the unified `maktab.*` GUC namespace (`maktab.tenant_id`,
+--   `maktab.workspace_id`, `maktab.region`).
+-- * Carries composite FKs `(tenant_id, workspace_id, doc_id) -> drive_items` and stores
+--   workspace-private HMAC `blob_id` / `storage_mac` (never plain SHA-256 or raw handles).
+-- * `me-ksa` rows are prevented from binding R2 gateway metadata by CHECK constraint
+--   (`region IN ('eu', 'us')`).
+-- * Per-share/per-actor `drive_access_grants` rows are locked via `SELECT ... FOR UPDATE`
+--   so revoking a share link bumps ONLY that link's generation without locking out the owner.
+-- * The authoritative revocation ledger lives OUTSIDE PostgreSQL in an object-locked
+--   append-only regional WORM store so restoring an older DB snapshot cannot roll it back.
+-- * `drive_audit_events` maintains an independent, fork-proof hash chain per tenant with
+--   `UNIQUE (tenant_id, prev_hash)`, `BEFORE INSERT` SHA-256 verification, and `BEFORE
+--   UPDATE OR DELETE` immutability enforcement.
+-- * `drive_grant_epochs` enforces monotonic epoch increments via trigger, and
+--   `maktab_drive_app` cannot DELETE from `drive_blob_nonces` directly (prune-only
+--   SECURITY DEFINER function `drive_prune_expired_nonces`).
+
+BEGIN;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'maktab_drive_app') THEN
+        RAISE EXCEPTION '0301_drive_blob_grants.sql requires 0601_drive.sql (maktab_drive_app missing)';
+    END IF;
+    BEGIN
+        CREATE ROLE maktab_preauth NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+        NULL;
+    END;
+END
+$$;
+
+GRANT USAGE ON SCHEMA public TO maktab_preauth;
+
+CREATE TABLE drive_grant_epochs (
+    region            text PRIMARY KEY CHECK (region IN ('eu', 'us')),
+    epoch             bigint NOT NULL DEFAULT 1 CHECK (epoch >= 1),
+    rollout_mode      text NOT NULL DEFAULT 'deny_first'
+                      CHECK (rollout_mode IN ('deny_first', 'canary', 'enabled')),
+    issuance_enabled  boolean NOT NULL DEFAULT false,
+    updated_at        timestamptz NOT NULL DEFAULT now()
+);
+
+-- Monotonic epoch guard: neither maktab_drive_app nor accidental rollbacks may lower the grant epoch.
+CREATE FUNCTION drive_enforce_monotonic_epoch()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+    IF NEW.epoch < OLD.epoch THEN
+        RAISE EXCEPTION 'drive_grant_epochs.epoch is strictly monotonic (old=%, new=%)', OLD.epoch, NEW.epoch;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER drive_grant_epochs_monotonic_trg
+    BEFORE UPDATE ON drive_grant_epochs
+    FOR EACH ROW
+    EXECUTE FUNCTION drive_enforce_monotonic_epoch();
+
+-- Document-level immutable version metadata bound to S06-01 `drive_items` via composite FK
+-- and addressed strictly via workspace-private `blob_id` and `storage_mac` (never plain SHA-256).
+CREATE TABLE drive_blob_authorizations (
+    tenant_id                    uuid NOT NULL,
+    workspace_id                 uuid NOT NULL,
+    doc_id                       uuid NOT NULL,
+    home_region                  text NOT NULL CHECK (home_region IN ('me-ksa', 'eu', 'us', 'ae')),
+    object_version               text COLLATE "C" NOT NULL,
+    blob_id                      bytea NOT NULL CHECK (octet_length(blob_id) = 32),
+    storage_mac                  bytea NOT NULL CHECK (octet_length(storage_mac) = 32),
+    total_bytes                  bigint NOT NULL CHECK (total_bytes >= 0),
+    watermarked_tile_blob_id     bytea CHECK (
+                                     watermarked_tile_blob_id IS NULL
+                                     OR octet_length(watermarked_tile_blob_id) = 32
+                                 ),
+    watermarked_tile_storage_mac bytea CHECK (
+                                     watermarked_tile_storage_mac IS NULL
+                                     OR octet_length(watermarked_tile_storage_mac) = 32
+                                 ),
+    watermarked_tile_bytes       bigint CHECK (
+                                     watermarked_tile_bytes IS NULL
+                                     OR watermarked_tile_bytes >= 0
+                                 ),
+    updated_at                   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, workspace_id, doc_id),
+    CONSTRAINT drive_blob_auth_item_fk
+        FOREIGN KEY (tenant_id, workspace_id, doc_id)
+        REFERENCES drive_items (tenant_id, workspace_id, item_id)
+        ON DELETE CASCADE
+);
+
+-- Per-share / per-actor access grant & revocation generation.
+-- Revoking a share link locks and revokes ONLY that subject_id without revoking owner access.
+CREATE TABLE drive_access_grants (
+    tenant_id        uuid NOT NULL,
+    workspace_id     uuid NOT NULL,
+    doc_id           uuid NOT NULL,
+    subject_id       text COLLATE "C" NOT NULL CHECK (octet_length(subject_id) BETWEEN 1 AND 128),
+    actor_id         uuid NOT NULL,
+    role             text NOT NULL CHECK (role IN ('owner', 'editor', 'commenter', 'viewer')),
+    view_only        boolean NOT NULL DEFAULT false,
+    generation       bigint NOT NULL DEFAULT 1 CHECK (generation >= 1),
+    revoked          boolean NOT NULL DEFAULT false,
+    share_expires_at timestamptz,
+    updated_at       timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, workspace_id, doc_id, subject_id),
+    CONSTRAINT drive_access_grants_doc_fk
+        FOREIGN KEY (tenant_id, workspace_id, doc_id)
+        REFERENCES drive_blob_authorizations (tenant_id, workspace_id, doc_id)
+        ON DELETE CASCADE
+);
+
+-- Issued grant jti -> RLS scope binding (resolved before tenant/workspace GUCs are bound via
+-- the restricted maktab_preauth SECURITY DEFINER lookup function).
+CREATE TABLE drive_issued_grants (
+    grant_jti          text COLLATE "C" PRIMARY KEY,
+    region             text NOT NULL CHECK (region IN ('eu', 'us')),
+    tenant_id          uuid NOT NULL,
+    workspace_id       uuid NOT NULL,
+    doc_id             uuid NOT NULL,
+    subject_id         text COLLATE "C" NOT NULL,
+    actor_id           uuid NOT NULL,
+    upload_id          text COLLATE "C",
+    staged_part_index  integer,
+    target_version     text COLLATE "C",
+    expires_at         timestamptz NOT NULL,
+    CONSTRAINT drive_issued_grants_item_fk
+        FOREIGN KEY (tenant_id, workspace_id, doc_id)
+        REFERENCES drive_items (tenant_id, workspace_id, item_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX drive_issued_grants_expires_idx ON drive_issued_grants (expires_at);
+
+-- Single-use consumed nonces (`grant` and `proof`).
+-- `maktab_drive_app` has SELECT, INSERT only (NO DELETE); expired rows are pruned exclusively
+-- via `drive_prune_expired_nonces(p_now)`.
+CREATE TABLE drive_blob_nonces (
+    region       text NOT NULL CHECK (region IN ('eu', 'us')),
+    nonce_kind   text NOT NULL CHECK (nonce_kind IN ('grant', 'proof')),
+    nonce_id     text COLLATE "C" NOT NULL,
+    consumed_at  timestamptz NOT NULL DEFAULT now(),
+    expires_at   timestamptz NOT NULL,
+    PRIMARY KEY (region, nonce_kind, nonce_id)
+);
+
+CREATE INDEX drive_blob_nonces_expires_idx ON drive_blob_nonces (expires_at);
+
+-- Staged upload parts. Committed parts (`committed = true`) are NEVER expired as abandoned.
+CREATE TABLE drive_staged_parts (
+    tenant_id        uuid NOT NULL,
+    workspace_id     uuid NOT NULL,
+    upload_id        text COLLATE "C" NOT NULL,
+    doc_id           uuid NOT NULL,
+    target_version   text COLLATE "C" NOT NULL,
+    part_index       integer NOT NULL CHECK (part_index >= 0),
+    range_start      bigint NOT NULL CHECK (range_start >= 0 AND range_start % 4194304 = 0),
+    range_end        bigint NOT NULL CHECK (range_end >= range_start AND (range_end - range_start + 1) <= 4194304),
+    storage_key      text COLLATE "C" NOT NULL UNIQUE,
+    expected_sha256  text COLLATE "C" NOT NULL CHECK (octet_length(expected_sha256) = 64),
+    size_bytes       bigint NOT NULL CHECK (size_bytes BETWEEN 1 AND 4194304),
+    uploaded         boolean NOT NULL DEFAULT false,
+    committed        boolean NOT NULL DEFAULT false,
+    expires_at       timestamptz NOT NULL,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, workspace_id, upload_id, part_index),
+    CONSTRAINT drive_staged_parts_item_fk
+        FOREIGN KEY (tenant_id, workspace_id, doc_id)
+        REFERENCES drive_items (tenant_id, workspace_id, item_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX drive_staged_parts_expires_idx
+    ON drive_staged_parts (expires_at)
+    WHERE committed = false;
+
+-- Two-phase finalize state: created on `POST /internal/blob/authorize` (prepare) and consumed
+-- on `POST /internal/blob/commit` ONLY after the Worker confirms R2 published-key write.
+CREATE TABLE drive_pending_finalizes (
+    decision_id         text COLLATE "C" PRIMARY KEY,
+    region              text NOT NULL CHECK (region IN ('eu', 'us')),
+    tenant_id           uuid NOT NULL,
+    workspace_id        uuid NOT NULL,
+    doc_id              uuid NOT NULL,
+    subject_id          text COLLATE "C" NOT NULL,
+    actor_id            uuid NOT NULL,
+    upload_id           text COLLATE "C" NOT NULL,
+    target_version      text COLLATE "C" NOT NULL,
+    manifest_sha256     text COLLATE "C" NOT NULL CHECK (octet_length(manifest_sha256) = 64),
+    blob_id             bytea NOT NULL CHECK (octet_length(blob_id) = 32),
+    storage_mac         bytea NOT NULL CHECK (octet_length(storage_mac) = 32),
+    published_key       text COLLATE "C" NOT NULL,
+    total_bytes         bigint NOT NULL CHECK (total_bytes > 0),
+    expected_generation bigint NOT NULL CHECK (expected_generation >= 1),
+    expected_epoch      bigint NOT NULL CHECK (expected_epoch >= 1),
+    expires_at          timestamptz NOT NULL,
+    CONSTRAINT drive_pending_finalizes_item_fk
+        FOREIGN KEY (tenant_id, workspace_id, doc_id)
+        REFERENCES drive_items (tenant_id, workspace_id, item_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX drive_pending_finalizes_expires_idx ON drive_pending_finalizes (expires_at);
+
+-- Per-tenant immutable hash-chained security audit trail (retained >= 12 months domestically).
+-- `UNIQUE (tenant_id, seq)` and `UNIQUE (tenant_id, prev_hash)` make chain forks impossible.
+CREATE TABLE drive_audit_events (
+    tenant_id    uuid NOT NULL,
+    seq          bigint NOT NULL CHECK (seq >= 1),
+    occurred_at  bigint NOT NULL,
+    region       text NOT NULL CHECK (region IN ('me-ksa', 'eu', 'us', 'ae')),
+    workspace_id uuid NOT NULL,
+    doc_id       uuid NOT NULL,
+    actor_id     uuid NOT NULL,
+    event_code   text COLLATE "C" NOT NULL,
+    generation   bigint NOT NULL,
+    epoch        bigint NOT NULL,
+    prev_hash    text COLLATE "C" NOT NULL CHECK (octet_length(prev_hash) = 64),
+    entry_hash   text COLLATE "C" NOT NULL CHECK (octet_length(entry_hash) = 64),
+    PRIMARY KEY (tenant_id, seq),
+    CONSTRAINT drive_audit_no_fork UNIQUE (tenant_id, prev_hash)
+);
+
+CREATE FUNCTION drive_audit_verify_insert()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    v_last_seq  bigint;
+    v_last_hash text;
+    v_payload   text;
+    v_expected  text;
+BEGIN
+    SELECT seq, entry_hash
+      INTO v_last_seq, v_last_hash
+      FROM public.drive_audit_events
+     WHERE tenant_id = NEW.tenant_id
+     ORDER BY seq DESC
+     LIMIT 1;
+
+    IF v_last_seq IS NULL THEN
+        IF NEW.seq <> 1 OR NEW.prev_hash <> repeat('0', 64) THEN
+            RAISE EXCEPTION 'invalid genesis audit entry for tenant %', NEW.tenant_id;
+        END IF;
+    ELSE
+        IF NEW.seq <> v_last_seq + 1 OR NEW.prev_hash <> v_last_hash THEN
+            RAISE EXCEPTION 'broken audit hash chain for tenant % (expected seq=%, prev=%)',
+                NEW.tenant_id, v_last_seq + 1, v_last_hash;
+        END IF;
+    END IF;
+
+    v_payload := format(
+        '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s',
+        NEW.seq,
+        NEW.occurred_at,
+        NEW.region,
+        NEW.tenant_id,
+        NEW.workspace_id,
+        NEW.doc_id,
+        NEW.actor_id,
+        NEW.event_code,
+        NEW.generation,
+        NEW.epoch,
+        NEW.prev_hash
+    );
+    v_expected := encode(sha256(convert_to(v_payload, 'UTF8')), 'hex');
+    IF NEW.entry_hash <> v_expected THEN
+        RAISE EXCEPTION 'audit entry_hash mismatch for tenant % seq %', NEW.tenant_id, NEW.seq;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION drive_audit_immutable()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+    RAISE EXCEPTION 'drive_audit_events is append-only; UPDATE and DELETE are forbidden';
+END;
+$$;
+
+CREATE TRIGGER drive_audit_verify_insert_trg
+    BEFORE INSERT ON drive_audit_events
+    FOR EACH ROW
+    EXECUTE FUNCTION drive_audit_verify_insert();
+
+CREATE TRIGGER drive_audit_immutable_trg
+    BEFORE UPDATE OR DELETE ON drive_audit_events
+    FOR EACH ROW
+    EXECUTE FUNCTION drive_audit_immutable();
+
+-- Forced row-level security on all tenant/workspace tables reusing `drive_scope()` from 0601_drive.sql.
+ALTER TABLE drive_blob_authorizations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE drive_blob_authorizations FORCE ROW LEVEL SECURITY;
+ALTER TABLE drive_access_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE drive_access_grants FORCE ROW LEVEL SECURITY;
+ALTER TABLE drive_issued_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE drive_issued_grants FORCE ROW LEVEL SECURITY;
+ALTER TABLE drive_staged_parts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE drive_staged_parts FORCE ROW LEVEL SECURITY;
+ALTER TABLE drive_pending_finalizes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE drive_pending_finalizes FORCE ROW LEVEL SECURITY;
+ALTER TABLE drive_audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE drive_audit_events FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY drive_blob_auth_rls ON drive_blob_authorizations TO maktab_drive_app
+    USING (drive_scope(tenant_id, workspace_id))
+    WITH CHECK (drive_scope(tenant_id, workspace_id));
+
+CREATE POLICY drive_access_grants_rls ON drive_access_grants TO maktab_drive_app
+    USING (drive_scope(tenant_id, workspace_id))
+    WITH CHECK (drive_scope(tenant_id, workspace_id));
+
+CREATE POLICY drive_issued_grants_rls ON drive_issued_grants TO maktab_drive_app
+    USING (drive_scope(tenant_id, workspace_id))
+    WITH CHECK (drive_scope(tenant_id, workspace_id));
+
+CREATE POLICY drive_staged_parts_rls ON drive_staged_parts TO maktab_drive_app
+    USING (drive_scope(tenant_id, workspace_id))
+    WITH CHECK (drive_scope(tenant_id, workspace_id));
+
+CREATE POLICY drive_pending_finalizes_rls ON drive_pending_finalizes TO maktab_drive_app
+    USING (drive_scope(tenant_id, workspace_id))
+    WITH CHECK (drive_scope(tenant_id, workspace_id));
+
+CREATE POLICY drive_audit_events_rls ON drive_audit_events TO maktab_drive_app
+    USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::pg_catalog.uuid)
+    WITH CHECK (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::pg_catalog.uuid);
+
+-- Pre-auth policies for narrow SECURITY DEFINER lookup/prune functions owned by maktab_preauth.
+CREATE POLICY drive_issued_grants_preauth ON drive_issued_grants TO maktab_preauth
+    USING (true) WITH CHECK (true);
+CREATE POLICY drive_pending_finalizes_preauth ON drive_pending_finalizes TO maktab_preauth
+    USING (true) WITH CHECK (true);
+
+REVOKE ALL ON drive_grant_epochs, drive_blob_authorizations, drive_access_grants,
+    drive_issued_grants, drive_blob_nonces, drive_staged_parts, drive_pending_finalizes,
+    drive_audit_events FROM PUBLIC;
+
+GRANT SELECT, INSERT, UPDATE ON drive_grant_epochs TO maktab_drive_app;
+GRANT SELECT, INSERT, UPDATE ON drive_blob_authorizations TO maktab_drive_app;
+GRANT SELECT, INSERT, UPDATE ON drive_access_grants TO maktab_drive_app;
+GRANT SELECT, INSERT ON drive_issued_grants TO maktab_drive_app;
+-- maktab_drive_app may NEVER DELETE nonces directly (prune only via drive_prune_expired_nonces).
+GRANT SELECT, INSERT ON drive_blob_nonces TO maktab_drive_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON drive_staged_parts TO maktab_drive_app;
+GRANT SELECT, INSERT, DELETE ON drive_pending_finalizes TO maktab_drive_app;
+GRANT SELECT, INSERT ON drive_audit_events TO maktab_drive_app;
+
+GRANT SELECT, DELETE ON drive_issued_grants TO maktab_preauth;
+GRANT SELECT, DELETE ON drive_pending_finalizes TO maktab_preauth;
+GRANT SELECT, DELETE ON drive_blob_nonces TO maktab_preauth;
+
+-- Narrow pre-auth lookup: resolve `grant_jti` -> RLS scope so caller binds `SET LOCAL`.
+CREATE FUNCTION drive_lookup_issued_grant(p_region text, p_grant_jti text)
+RETURNS SETOF drive_issued_grants
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+    SELECT *
+      FROM public.drive_issued_grants
+     WHERE region = p_region
+       AND grant_jti = p_grant_jti COLLATE "C";
+$$;
+
+-- Narrow pre-auth lookup: resolve `decision_id` -> RLS scope for Phase-2 finalize commit.
+CREATE FUNCTION drive_lookup_pending_finalize(p_region text, p_decision_id text)
+RETURNS SETOF drive_pending_finalizes
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+    SELECT *
+      FROM public.drive_pending_finalizes
+     WHERE region = p_region
+       AND decision_id = p_decision_id COLLATE "C";
+$$;
+
+-- Prune-only nonce/binding cleanup: deletes strictly expired entries (`expires_at < p_now`).
+CREATE FUNCTION drive_prune_expired_nonces(p_now timestamptz)
+RETURNS bigint
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    v_deleted bigint;
+BEGIN
+    DELETE FROM public.drive_blob_nonces
+     WHERE expires_at < p_now;
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+
+    DELETE FROM public.drive_issued_grants
+     WHERE expires_at < p_now;
+
+    DELETE FROM public.drive_pending_finalizes
+     WHERE expires_at < p_now;
+
+    RETURN v_deleted;
+END;
+$$;
+
+ALTER FUNCTION drive_lookup_issued_grant(text, text) OWNER TO maktab_preauth;
+ALTER FUNCTION drive_lookup_pending_finalize(text, text) OWNER TO maktab_preauth;
+ALTER FUNCTION drive_prune_expired_nonces(timestamptz) OWNER TO maktab_preauth;
+
+REVOKE ALL ON FUNCTION
+    drive_enforce_monotonic_epoch(),
+    drive_audit_verify_insert(),
+    drive_audit_immutable(),
+    drive_lookup_issued_grant(text, text),
+    drive_lookup_pending_finalize(text, text),
+    drive_prune_expired_nonces(timestamptz)
+FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION
+    drive_lookup_issued_grant(text, text),
+    drive_lookup_pending_finalize(text, text),
+    drive_prune_expired_nonces(timestamptz)
+TO maktab_drive_app;
+
+COMMIT;

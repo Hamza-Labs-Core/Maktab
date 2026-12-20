@@ -1026,6 +1026,240 @@ pub fn open_standard_envelope(
     Ok(SecretBytes::new(plaintext))
 }
 
+fn cbor_complete_len(input: &[u8], depth: usize) -> Result<Option<usize>, CryptoError> {
+    if depth > MAX_CBOR_DEPTH {
+        return Err(CryptoError::Encoding);
+    }
+    let Some(&initial) = input.first() else {
+        return Ok(None);
+    };
+    let major = initial >> 5;
+    let ai = initial & 0x1f;
+    let (head_len, len_or_val) = match ai {
+        0..=23 => (1usize, u64::from(ai)),
+        24 => {
+            if input.len() < 2 {
+                return Ok(None);
+            }
+            let b = input[1];
+            if b < 24 {
+                return Err(CryptoError::Encoding);
+            }
+            (2, u64::from(b))
+        }
+        25 => {
+            if input.len() < 3 {
+                return Ok(None);
+            }
+            let v = u16::from_be_bytes([input[1], input[2]]);
+            if v <= u8::MAX as u16 {
+                return Err(CryptoError::Encoding);
+            }
+            (3, u64::from(v))
+        }
+        26 => {
+            if input.len() < 5 {
+                return Ok(None);
+            }
+            let v = u32::from_be_bytes([input[1], input[2], input[3], input[4]]);
+            if v <= u16::MAX as u32 {
+                return Err(CryptoError::Encoding);
+            }
+            (5, u64::from(v))
+        }
+        27 => {
+            if input.len() < 9 {
+                return Ok(None);
+            }
+            let v = u64::from_be_bytes([
+                input[1], input[2], input[3], input[4], input[5], input[6], input[7], input[8],
+            ]);
+            if v <= u32::MAX as u64 {
+                return Err(CryptoError::Encoding);
+            }
+            (9, v)
+        }
+        _ => return Err(CryptoError::Encoding),
+    };
+    match major {
+        0 => Ok(Some(head_len)),
+        2 | 3 => {
+            let body_len = usize::try_from(len_or_val).map_err(|_| CryptoError::Encoding)?;
+            let total = head_len
+                .checked_add(body_len)
+                .ok_or(CryptoError::Encoding)?;
+            if input.len() < total {
+                Ok(None)
+            } else {
+                Ok(Some(total))
+            }
+        }
+        4 => {
+            let count = usize::try_from(len_or_val).map_err(|_| CryptoError::Encoding)?;
+            let mut cursor = head_len;
+            for _ in 0..count {
+                let Some(item_len) = cbor_complete_len(&input[cursor..], depth + 1)? else {
+                    return Ok(None);
+                };
+                cursor = cursor.checked_add(item_len).ok_or(CryptoError::Encoding)?;
+            }
+            Ok(Some(cursor))
+        }
+        _ => Err(CryptoError::Encoding),
+    }
+}
+
+/// Bounded streaming `MKS1` envelope opener for range-based R2/object-store downloads.
+///
+/// Authenticates the `MKS1` CBOR header and each `<= 4 MiB` AES-256-GCM chunk record
+/// incrementally before releasing plaintext bytes, keeping memory bounded to at most
+/// one chunk record plus the current wire slice.
+pub struct Mks1StreamOpener {
+    dek: SecretBytes,
+    expected_ctx: BlobEnvelopeContext,
+    expected_salt: Option<[u8; MKS1_SALT_LEN]>,
+    header_val: Option<CborVal>,
+    summary: Option<Mks1HeaderSummary>,
+    cipher: Option<Aes256Gcm>,
+    next_index: u64,
+    plaintext_written: u64,
+    buf: Vec<u8>,
+}
+
+impl Mks1StreamOpener {
+    pub fn new(
+        dek: &SecretBytes,
+        expected_ctx: BlobEnvelopeContext,
+        expected_salt: Option<[u8; MKS1_SALT_LEN]>,
+    ) -> Result<Self, CryptoError> {
+        if dek.len() != DEK_LEN {
+            return Err(CryptoError::InvalidKey);
+        }
+        Ok(Self {
+            dek: dek.clone(),
+            expected_ctx,
+            expected_salt,
+            header_val: None,
+            summary: None,
+            cipher: None,
+            next_index: 0,
+            plaintext_written: 0,
+            buf: Vec::new(),
+        })
+    }
+
+    /// Feed wire bytes from the next sequential range response and emit authenticated
+    /// plaintext chunks to `on_plaintext`.
+    pub fn push<E>(
+        &mut self,
+        wire_slice: &[u8],
+        mut on_plaintext: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<Result<(), E>, CryptoError> {
+        // Bound internal buffer against malformed/huge CBOR items (> 2 * 4 MiB + overhead).
+        const MAX_STREAM_BUF: usize = (2 * MKS1_MAX_CHUNK_BYTES) + 65_536;
+        if self.buf.len().saturating_add(wire_slice.len()) > MAX_STREAM_BUF {
+            return Err(CryptoError::Open);
+        }
+        self.buf.extend_from_slice(wire_slice);
+
+        if self.header_val.is_none() {
+            let Some(hdr_len) = cbor_complete_len(&self.buf, 0)? else {
+                return Ok(Ok(()));
+            };
+            let (summary, header_val, parsed_len) = inspect_standard_envelope_header(
+                &self.expected_ctx,
+                self.expected_salt,
+                &self.buf[..hdr_len],
+            )?;
+            if parsed_len != hdr_len {
+                return Err(CryptoError::Open);
+            }
+            let mut write_key = self
+                .expected_ctx
+                .derive_write_key(&self.dek, &summary.salt)?;
+            let cipher = <Aes256Gcm as KeyInit>::new_from_slice(&write_key)
+                .map_err(|_| CryptoError::InvalidKey)?;
+            write_key.zeroize();
+            self.header_val = Some(header_val);
+            self.summary = Some(summary);
+            self.cipher = Some(cipher);
+            self.buf.drain(..hdr_len);
+        }
+
+        while let Some(rec_len) = cbor_complete_len(&self.buf, 0)? {
+            let summary = self.summary.ok_or(CryptoError::Open)?;
+            if self.next_index >= summary.chunk_count {
+                return Err(CryptoError::Open);
+            }
+            let record =
+                CborVal::decode_exact(&self.buf[..rec_len]).map_err(|_| CryptoError::Open)?;
+            self.buf.drain(..rec_len);
+
+            let CborVal::Array(mut fields) = record else {
+                return Err(CryptoError::Open);
+            };
+            if fields.len() != 3 {
+                return Err(CryptoError::Open);
+            }
+            let CborVal::Bytes(tag) = fields.pop().ok_or(CryptoError::Open)? else {
+                return Err(CryptoError::Open);
+            };
+            let CborVal::Bytes(mut ct) = fields.pop().ok_or(CryptoError::Open)? else {
+                return Err(CryptoError::Open);
+            };
+            let CborVal::Uint(index) = fields.pop().ok_or(CryptoError::Open)? else {
+                return Err(CryptoError::Open);
+            };
+            if index != self.next_index
+                || tag.len() != MKS1_TAG_LEN
+                || ct.len() > MKS1_MAX_CHUNK_BYTES
+            {
+                return Err(CryptoError::Open);
+            }
+            if summary.total_len > 0 && ct.is_empty() {
+                return Err(CryptoError::Open);
+            }
+            ct.extend_from_slice(&tag);
+            let nonce = chunk_nonce(index);
+            let aad = chunk_aad(self.header_val.as_ref().ok_or(CryptoError::Open)?, index);
+            let cipher = self.cipher.as_ref().ok_or(CryptoError::Open)?;
+            let mut decrypted = cipher
+                .decrypt(
+                    &nonce.into(),
+                    Payload {
+                        msg: &ct,
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| CryptoError::Open)?;
+            self.next_index += 1;
+            self.plaintext_written = self
+                .plaintext_written
+                .checked_add(decrypted.len() as u64)
+                .ok_or(CryptoError::Open)?;
+            let cb_res = on_plaintext(&decrypted);
+            decrypted.zeroize();
+            if let Err(err) = cb_res {
+                return Ok(Err(err));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// Finalize stream authentication: requires complete header, exact chunk count,
+    /// exact total plaintext length, and zero trailing bytes.
+    pub fn finish(self) -> Result<Mks1HeaderSummary, CryptoError> {
+        let summary = self.summary.ok_or(CryptoError::Open)?;
+        if !self.buf.is_empty()
+            || self.next_index != summary.chunk_count
+            || self.plaintext_written != summary.total_len
+        {
+            return Err(CryptoError::Open);
+        }
+        Ok(summary)
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;

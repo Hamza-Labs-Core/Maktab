@@ -17,14 +17,25 @@
 /// The identity and native service role (`0401_identity.sql`, `0402_devices.sql`).
 pub const APP_SERVICE_ROLE: &str = "maktab_app";
 
+/// The Drive and R2 blob gateway service role (`0601_drive.sql`, `0301_drive_blob_grants.sql`).
+pub const DRIVE_APP_SERVICE_ROLE: &str = "maktab_drive_app";
+
 /// First statement of every application transaction: become `maktab_app` until the
 /// transaction ends.
 pub const SET_APP_ROLE_SQL: &str = "SET LOCAL ROLE maktab_app";
+
+/// First statement of every Drive / R2 blob gateway transaction: become `maktab_drive_app`
+/// until the transaction ends.
+pub const SET_DRIVE_APP_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_app";
 
 /// Second statement, after the role switch, so neither the login's nor the role's
 /// settings can reorder name resolution. Transaction-local.
 pub const PIN_SEARCH_PATH_SQL: &str =
     "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true)";
+
+/// Drive transaction-local `search_path` pin including trailing `pg_temp` (matches `0601_drive`).
+pub const PIN_DRIVE_SEARCH_PATH_SQL: &str =
+    "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true)";
 
 /// [`SET_APP_ROLE_SQL`] and [`PIN_SEARCH_PATH_SQL`] as one string. Two statements: send it
 /// only through the simple-query protocol (for example `batch_execute`); with the
@@ -227,6 +238,8 @@ mod tests {
             format!("{SET_APP_ROLE_SQL}; {PIN_SEARCH_PATH_SQL};")
         );
         assert!(SET_APP_ROLE_SQL.ends_with(APP_SERVICE_ROLE));
+        assert!(SET_DRIVE_APP_ROLE_SQL.ends_with(DRIVE_APP_SERVICE_ROLE));
+        assert!(PIN_DRIVE_SEARCH_PATH_SQL.contains("pg_catalog, public, pg_temp"));
         assert!(RUNTIME_ROLE_POSTURE_SQL.contains("session_user"));
         for attribute in [
             "rolsuper",

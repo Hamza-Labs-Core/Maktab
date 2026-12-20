@@ -1,0 +1,133 @@
+{
+  "authorize_requests": [
+    {
+      "decision_id": "11111111-1111-4111-8111-111111111111",
+      "region": "eu",
+      "grant_token": "eyJhbGciOiJFUzI1NiJ9.eyJyZWdpb24iOiJldSJ9.sig-get",
+      "proof_token": "eyJhbGciOiJFUzI1NiJ9.eyJodG0iOiJHRVQifQ.proof-get",
+      "http_method": "GET",
+      "range": {
+        "start": 0,
+        "end_inclusive": 4194303
+      }
+    },
+    {
+      "decision_id": "22222222-2222-4222-8222-222222222222",
+      "region": "us",
+      "grant_token": "eyJhbGciOiJFUzI1NiJ9.eyJyZWdpb24iOiJ1cyJ9.sig-put",
+      "proof_token": "eyJhbGciOiJFUzI1NiJ9.eyJodG0iOiJQVVRfUEFSVCJ9.proof-put",
+      "http_method": "PUT",
+      "range": {
+        "start": 0,
+        "end_inclusive": 1023
+      },
+      "content_length": 1024,
+      "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "decision_id": "33333333-3333-4333-8333-333333333333",
+      "region": "eu",
+      "grant_token": "eyJhbGciOiJFUzI1NiJ9.eyJyZWdpb24iOiJldSJ9.sig-fin",
+      "proof_token": "eyJhbGciOiJFUzI1NiJ9.eyJodG0iOiJQT1NUIn0.proof-fin",
+      "http_method": "POST",
+      "staged_parts": [
+        {
+          "part_index": 0,
+          "range": {
+            "start": 0,
+            "end_inclusive": 4194303
+          },
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "part_index": 1,
+          "range": {
+            "start": 4194304,
+            "end_inclusive": 4195327
+          },
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  ],
+  "authorize_responses": [
+    {
+      "decision_id": "11111111-1111-4111-8111-111111111111",
+      "allowed": true,
+      "reason": "allowed",
+      "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "total_bytes": 67108864,
+      "max_bytes": 4194304
+    },
+    {
+      "decision_id": "11111111-1111-4111-8111-111111111112",
+      "allowed": false,
+      "reason": "revoked",
+      "max_bytes": 0
+    },
+    {
+      "decision_id": "33333333-3333-4333-8333-333333333333",
+      "allowed": true,
+      "reason": "allowed",
+      "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "staged_storage_keys": [
+        "workspaces/00000000-0000-0000-0000-000000002001/staged/part-0",
+        "workspaces/00000000-0000-0000-0000-000000002001/staged/part-1"
+      ],
+      "total_bytes": 4195328,
+      "expected_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "max_bytes": 4195328
+    }
+  ],
+  "commit_requests": [
+    {
+      "decision_id": "33333333-3333-4333-8333-333333333333",
+      "region": "eu",
+      "storage_key": "workspaces/00000000-0000-0000-0000-000000002001/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "total_bytes": 4195328,
+      "manifest_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  ],
+  "commit_responses": [
+    {
+      "decision_id": "33333333-3333-4333-8333-333333333333",
+      "committed": true,
+      "reason": "allowed",
+      "object_version": "ver-0002",
+      "total_bytes": 4195328
+    },
+    {
+      "decision_id": "33333333-3333-4333-8333-333333333334",
+      "committed": false,
+      "reason": "revoked"
+    }
+  ],
+  "grant_claims": {
+    "iss": "https://eu.maktab.hamzalabs.dev",
+    "aud": "https://blobs.eu.maktab.hamzalabs.dev",
+    "region": "eu",
+    "epoch": 1,
+    "jti": "44444444-4444-4444-8444-444444444444",
+    "iat": 1900000000,
+    "exp": 1900000030,
+    "workspace_handle": "ws-opaque-01",
+    "subject_id": "actor:00000000-0000-0000-0000-000000000001",
+    "object_version": "ver-0001",
+    "representation": "ciphertext_chunk",
+    "method": "get",
+    "range": {
+      "start": 0,
+      "end_inclusive": 4194303
+    },
+    "generation": 1,
+    "cnf_jkt": "thumbprint-base64url-example",
+    "max_bytes": 4194304
+  },
+  "proof_claims": {
+    "jti": "55555555-5555-4555-8555-555555555555",
+    "htm": "GET",
+    "htu": "https://blobs.eu.maktab.hamzalabs.dev/v1/blob",
+    "iat": 1900000000,
+    "grant_hash": "grant-hash-base64url-example"
+  }
+}

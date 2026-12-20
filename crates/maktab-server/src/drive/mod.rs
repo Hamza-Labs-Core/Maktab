@@ -7,6 +7,7 @@
 //! `trash.purge`) carrying only opaque IDs and allowlisted scalar/code fields.
 
 pub mod blobs;
+pub mod gateway;
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg;

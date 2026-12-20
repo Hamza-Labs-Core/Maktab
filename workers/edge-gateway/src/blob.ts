@@ -1,0 +1,999 @@
+/**
+ * Maktab Revocable EU/US R2 Blob Gateway (`maktab-blobs-eu`, `maktab-blobs-us`).
+ *
+ * Hard sovereignty & security invariants:
+ * - Strictly EU (`blobs.eu.maktab.hamzalabs.dev`) or US (`blobs.us.maktab.hamzalabs.dev`) ONLY.
+ *   Never handles `me-ksa`, `ae`, wildcard hosts, or arbitrary client-chosen R2 keys.
+ * - Verifies host, CORS, algorithm, kid, signature, clock, proof, method, single aligned range
+ *   (<= 4 MiB), and body size/hash BEFORE touching the authorizer or R2.
+ * - Calls fixed authenticated `POST ${AUTH_ORIGIN}/internal/blob/authorize` with `redirect: "manual"`
+ *   and a 2 s deadline before EVERY GET, HEAD, range, staged PUT, or finalize. Zero positive caching.
+ *   Zero object bytes in control requests or responses.
+ * - Streams ciphertext directly between client and R2 binding using ONLY the server-derived
+ *   immutable storage key, with `206 Partial Content`, `Content-Range`, and `private, no-store`.
+ * - Fails closed on authorizer outage (retryable `503`), revocation (`403`), or bucket outage (`503`)
+ *   with zero direct bucket URL fallback.
+ */
+
+import {
+  MAX_BLOB_CHUNK_BYTES,
+  computePartsManifestSha256,
+  expectedBlobUrl,
+  expectedHttpMethod,
+  formatContentRange,
+  isBlobRegion,
+  isValidSha256Hex,
+  parsePublicEs256Jwk,
+  parseStrictByteRange,
+  sha256Base64Url,
+  sha256Hex,
+  validateByteInterval,
+  verifyGrantToken,
+  verifyProofToken,
+  type BlobDenyReason,
+  type BlobRegion,
+  type ByteInterval,
+  type PublicEs256Jwk,
+  type StagedPartRef,
+} from "./grant.ts";
+
+export const AUTHORIZE_DEADLINE_MS = 2_000;
+export const INTERNAL_AUTHORIZE_PATH = "/internal/blob/authorize";
+export const INTERNAL_COMMIT_PATH = "/internal/blob/commit";
+export const BLOB_DATA_PATH = "/v1/blob";
+export const BLOB_FINALIZE_PATH = "/v1/blob/finalize";
+
+export const BLOB_GRANT_HEADER = "x-maktab-blob-grant";
+export const BLOB_PROOF_HEADER = "x-maktab-blob-proof";
+export const BLOB_DIGEST_HEADER = "x-maktab-chunk-sha256";
+export const DECISION_ID_HEADER = "x-maktab-decision-id";
+export const CHANNEL_AUTH_HEADER = "x-maktab-channel-auth";
+
+const ALLOWED_CORS_METHODS = "GET, HEAD, PUT, POST, OPTIONS";
+const ALLOWED_CORS_HEADERS =
+  "Range, X-Maktab-Blob-Grant, X-Maktab-Blob-Proof, X-Maktab-Chunk-Sha256, Content-Type";
+const EXPOSED_CORS_HEADERS =
+  "Content-Range, Content-Length, ETag, X-Maktab-Chunk-Sha256, X-Maktab-Decision-Id";
+
+export type RolloutMode = "deny_first" | "canary" | "enabled";
+
+export interface R2RangeOption {
+  readonly offset: number;
+  readonly length: number;
+}
+
+export interface R2ObjectResult {
+  readonly body: ReadableStream<Uint8Array> | Uint8Array | null;
+  readonly size: number;
+  readonly etag?: string;
+}
+
+export interface R2HeadResult {
+  readonly size: number;
+  readonly etag?: string;
+}
+
+export interface R2PutOptions {
+  readonly sha256?: string;
+}
+
+export interface R2BucketBinding {
+  readonly jurisdiction?: string;
+  get(key: string, options?: { readonly range?: R2RangeOption }): Promise<R2ObjectResult | null>;
+  head(key: string): Promise<R2HeadResult | null>;
+  put(key: string, value: Uint8Array, options?: R2PutOptions): Promise<R2HeadResult>;
+  delete?(key: string): Promise<void>;
+}
+
+export interface AuthorizeBlobRequest {
+  readonly decision_id: string;
+  readonly region: BlobRegion;
+  readonly grant_token: string;
+  readonly proof_token: string;
+  readonly http_method: string;
+  readonly range?: ByteInterval;
+  readonly content_length?: number;
+  readonly content_sha256?: string;
+  readonly staged_parts?: readonly StagedPartRef[];
+}
+
+export interface AuthorizeBlobResponse {
+  readonly decision_id: string;
+  readonly allowed: boolean;
+  readonly reason: BlobDenyReason;
+  readonly storage_key?: string | null;
+  readonly staged_storage_keys?: readonly string[] | null;
+  readonly total_bytes?: number | null;
+  readonly expected_sha256?: string | null;
+  readonly chunk_sha256?: string | null;
+  readonly max_bytes: number;
+}
+
+export interface CommitBlobRequest {
+  readonly decision_id: string;
+  readonly region: BlobRegion;
+  readonly storage_key: string;
+  readonly total_bytes: number;
+  readonly manifest_sha256: string;
+}
+
+export interface CommitBlobResponse {
+  readonly decision_id: string;
+  readonly committed: boolean;
+  readonly reason: BlobDenyReason;
+  readonly object_version?: string | null;
+  readonly total_bytes?: number | null;
+}
+
+export interface GatewayMetrics {
+  workerRequests: number;
+  grantsVerified: number;
+  authorizeAllowed: number;
+  authorizeDenied: number;
+  denialsByReason: Record<string, number>;
+  originControlCalls: number;
+  r2ClassAOps: number;
+  r2ClassBOps: number;
+  chunksTransferred: number;
+  bytesTransferred: number;
+  decisionLatencyMsTotal: number;
+}
+
+export function createGatewayMetrics(): GatewayMetrics {
+  return {
+    workerRequests: 0,
+    grantsVerified: 0,
+    authorizeAllowed: 0,
+    authorizeDenied: 0,
+    denialsByReason: {},
+    originControlCalls: 0,
+    r2ClassAOps: 0,
+    r2ClassBOps: 0,
+    chunksTransferred: 0,
+    bytesTransferred: 0,
+    decisionLatencyMsTotal: 0,
+  };
+}
+
+export interface BlobWorkerEnv {
+  readonly REGION: string;
+  readonly BLOB_HOST: string;
+  readonly WEB_ORIGIN: string;
+  readonly AUTH_ORIGIN: string;
+  readonly EXPECTED_JURISDICTION: string;
+  readonly ROLLOUT_MODE?: string;
+  readonly CANARY_WORKSPACES?: string;
+  readonly MIN_GRANT_EPOCH?: string;
+  /** Regional secret containing JSON `{ keys: PublicEs256Jwk[] }` (never committed). */
+  readonly GRANT_VERIFY_KEYS_JSON?: string;
+  /** Regional secret authenticating `POST /internal/blob/authorize` (never committed). */
+  readonly AUTHORIZER_CHANNEL_SECRET?: string;
+  readonly BLOBS: R2BucketBinding;
+  /** Injectable test hooks for fake clock, authorizer fetch, timeout, and opaque counters. */
+  readonly NOW_SECS?: () => number;
+  readonly AUTHORIZER_FETCH?: (input: string, init: RequestInit) => Promise<Response>;
+  readonly AUTHORIZE_TIMEOUT_MS?: number;
+  readonly METRICS?: GatewayMetrics;
+}
+
+function recordDenial(metrics: GatewayMetrics | undefined, reason: BlobDenyReason): void {
+  if (!metrics) return;
+  metrics.authorizeDenied += 1;
+  metrics.denialsByReason[reason] = (metrics.denialsByReason[reason] ?? 0) + 1;
+}
+
+function expectedRegionConfig(region: BlobRegion): {
+  host: string;
+  webOrigin: string;
+  authOrigin: string;
+  jurisdiction: string;
+} {
+  if (region === "eu") {
+    return {
+      host: "blobs.eu.maktab.hamzalabs.dev",
+      webOrigin: "https://eu.maktab.hamzalabs.dev",
+      authOrigin: "https://eu.maktab.hamzalabs.dev",
+      jurisdiction: "eu",
+    };
+  }
+  return {
+    host: "blobs.us.maktab.hamzalabs.dev",
+    webOrigin: "https://us.maktab.hamzalabs.dev",
+    authOrigin: "https://us.maktab.hamzalabs.dev",
+    jurisdiction: "us",
+  };
+}
+
+function applyBlobSecurityHeaders(
+  headers: Headers,
+  decisionId: string,
+  allowedCorsOrigin: string | null,
+): void {
+  headers.delete("set-cookie");
+  headers.set("Cache-Control", "private, no-store");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  headers.set(DECISION_ID_HEADER, decisionId);
+  headers.set("Vary", "Origin");
+  if (allowedCorsOrigin !== null) {
+    headers.set("Access-Control-Allow-Origin", allowedCorsOrigin);
+    headers.set("Access-Control-Expose-Headers", EXPOSED_CORS_HEADERS);
+  }
+}
+
+function genericError(
+  method: string,
+  status: number,
+  message: string,
+  decisionId: string,
+  allowedCorsOrigin: string | null,
+  extra?: Record<string, string>,
+): Response {
+  const headers = new Headers({ "Content-Type": "text/plain; charset=utf-8" });
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      headers.set(k, v);
+    }
+  }
+  applyBlobSecurityHeaders(headers, decisionId, allowedCorsOrigin);
+  return new Response(method === "HEAD" ? null : message, { status, headers });
+}
+
+function parseVerifyKeys(raw: string | undefined): PublicEs256Jwk[] | null {
+  if (!raw) return null;
+  try {
+    const doc = JSON.parse(raw) as { keys?: unknown };
+    if (!doc || typeof doc !== "object" || !Array.isArray(doc.keys)) {
+      return null;
+    }
+    const keys: PublicEs256Jwk[] = [];
+    for (const item of doc.keys) {
+      const parsed = parsePublicEs256Jwk(item, true);
+      if (!parsed) return null;
+      keys.push(parsed);
+    }
+    return keys.length > 0 ? keys : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasRawUrlViolation(rawUrl: string): boolean {
+  if (rawUrl.includes("?") || rawUrl.includes("#")) return true;
+  const schemeIdx = rawUrl.indexOf("://");
+  if (schemeIdx === -1) return true;
+  const afterScheme = rawUrl.slice(schemeIdx + 3);
+  const slashIdx = afterScheme.indexOf("/");
+  const authority = slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
+  if (authority.includes("@")) return true;
+  const rawPath = slashIdx === -1 ? "/" : afterScheme.slice(slashIdx);
+  const lower = rawPath.toLowerCase();
+  return (
+    lower.includes("..") ||
+    lower.includes("//") ||
+    lower.includes("\\") ||
+    lower.includes("%2e") ||
+    lower.includes("%2f") ||
+    lower.includes("%5c") ||
+    lower.includes("%00")
+  );
+}
+
+async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!request.body) {
+    return new Uint8Array(0);
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function readBodyBytes(
+  body: ReadableStream<Uint8Array> | Uint8Array,
+  expectedBytes: number,
+): Promise<Uint8Array | null> {
+  if (body instanceof Uint8Array) {
+    return body.byteLength === expectedBytes ? body : null;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > expectedBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  if (total !== expectedBytes) {
+    return null;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function parseMinGrantEpoch(raw: string | undefined): { readonly ok: true; readonly value?: number } | { readonly ok: false } {
+  if (raw === undefined || raw === "") {
+    return { ok: true, value: undefined };
+  }
+  if (!/^[1-9][0-9]*$/.test(raw)) {
+    return { ok: false };
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    return { ok: false };
+  }
+  return { ok: true, value: parsed };
+}
+
+/**
+ * Execute an authenticated control-plane JSON POST (`authorize` or `commit`) under ONE
+ * end-to-end deadline covering both `fetch()` AND full response body read, requiring
+ * exact HTTP `200 OK` and `application/json` content-type. Fails closed on any deviation.
+ */
+async function postControlJson<T>(
+  url: string,
+  channelSecret: string,
+  payload: unknown,
+  fetcher: (input: string, init: RequestInit) => Promise<Response>,
+  timeoutMs: number,
+  metrics: GatewayMetrics | undefined,
+): Promise<{ readonly ok: true; readonly data: T } | { readonly ok: false }> {
+  const controller = new AbortController();
+  let rejectAbort!: (err: Error) => void;
+  const abortPromise = new Promise<never>((_, reject) => {
+    rejectAbort = reject;
+  });
+  const timer = setTimeout(() => {
+    controller.abort();
+    rejectAbort(new Error("control deadline exceeded"));
+  }, timeoutMs);
+  const startedAt = Date.now();
+  let response: Response | undefined;
+  try {
+    if (metrics) metrics.originControlCalls += 1;
+    response = await Promise.race([
+      fetcher(url, {
+        method: "POST",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          [CHANNEL_AUTH_HEADER]: channelSecret,
+        },
+        body: JSON.stringify(payload),
+      }),
+      abortPromise,
+    ]);
+    if (response.status !== 200) {
+      await response.body?.cancel?.().catch(() => {});
+      return { ok: false };
+    }
+    const contentType = response.headers.get("content-type") ?? "";
+    const mediaType = contentType.split(";")[0].trim().toLowerCase();
+    if (mediaType !== "application/json") {
+      await response.body?.cancel?.().catch(() => {});
+      return { ok: false };
+    }
+    const text = await Promise.race([response.text(), abortPromise]);
+    const parsed = JSON.parse(text) as T;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false };
+    }
+    return { ok: true, data: parsed };
+  } catch {
+    controller.abort();
+    await response?.body?.cancel?.().catch(() => {});
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+    if (metrics) metrics.decisionLatencyMsTotal += Math.max(0, Date.now() - startedAt);
+  }
+}
+
+function parseFinalizeBody(raw: Uint8Array): StagedPartRef[] | null {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    const doc = JSON.parse(text) as Record<string, unknown>;
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
+    const keys = Object.keys(doc);
+    if (keys.length !== 1 || !Array.isArray(doc.staged_parts) || doc.staged_parts.length === 0) {
+      return null;
+    }
+    const parts: StagedPartRef[] = [];
+    for (const item of doc.staged_parts) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const obj = item as Record<string, unknown>;
+      const partKeys = Object.keys(obj);
+      if (partKeys.length !== 3) return null;
+      const partIndex = obj.part_index;
+      const range = validateByteInterval(obj.range);
+      const sha256 = obj.sha256;
+      if (
+        typeof partIndex !== "number" ||
+        !Number.isSafeInteger(partIndex) ||
+        partIndex < 0 ||
+        !range ||
+        !isValidSha256Hex(sha256)
+      ) {
+        return null;
+      }
+      parts.push({ part_index: partIndex, range, sha256 });
+    }
+    return parts;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): Promise<Response> {
+  const decisionId = crypto.randomUUID();
+  const method = request.method.toUpperCase();
+  const metrics = env.METRICS;
+  if (metrics) metrics.workerRequests += 1;
+
+  // 1. Validate regional configuration & hard KSA/AE exclusion + R2 jurisdiction attestation.
+  if (!isBlobRegion(env.REGION)) {
+    recordDenial(metrics, "residency_violation");
+    return genericError(method, 503, "Service Unavailable", decisionId, null);
+  }
+  const region: BlobRegion = env.REGION;
+  const expected = expectedRegionConfig(region);
+  if (
+    env.BLOB_HOST !== expected.host ||
+    env.WEB_ORIGIN !== expected.webOrigin ||
+    env.AUTH_ORIGIN !== expected.authOrigin ||
+    env.EXPECTED_JURISDICTION !== expected.jurisdiction ||
+    (env.BLOBS.jurisdiction !== undefined && env.BLOBS.jurisdiction !== expected.jurisdiction)
+  ) {
+    recordDenial(metrics, "residency_violation");
+    return genericError(method, 503, "Service Unavailable", decisionId, null);
+  }
+
+  // 2. Enforce exact canonical HTTPS host and strict path allowlist (no arbitrary R2 keys).
+  let parsed: URL;
+  try {
+    parsed = new URL(request.url);
+  } catch {
+    recordDenial(metrics, "access_denied");
+    return genericError(method, 400, "Bad Request", decisionId, null);
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname.toLowerCase() !== expected.host ||
+    (parsed.port !== "" && parsed.port !== "443") ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    recordDenial(metrics, "wrong_audience");
+    return genericError(method, 403, "Forbidden", decisionId, null);
+  }
+  const hostHeader = request.headers.get("host");
+  if (hostHeader !== null) {
+    const normalized = hostHeader.trim().toLowerCase();
+    if (normalized !== expected.host && normalized !== `${expected.host}:443`) {
+      recordDenial(metrics, "wrong_audience");
+      return genericError(method, 403, "Forbidden", decisionId, null);
+    }
+  }
+  if (hasRawUrlViolation(request.url)) {
+    recordDenial(metrics, "access_denied");
+    return genericError(method, 400, "Bad Request", decisionId, null);
+  }
+
+  const pathname = parsed.pathname;
+  if (pathname !== BLOB_DATA_PATH && pathname !== BLOB_FINALIZE_PATH) {
+    recordDenial(metrics, "access_denied");
+    return genericError(method, 404, "Not Found", decisionId, null);
+  }
+
+  // 3. Strict regional CORS: allow exact regional web origin OR native clients (absent Origin).
+  const originHeader = request.headers.get("origin");
+  if (method === "OPTIONS") {
+    if (originHeader !== expected.webOrigin) {
+      recordDenial(metrics, "wrong_audience");
+      return genericError(method, 403, "Forbidden", decisionId, null);
+    }
+    const headers = new Headers({
+      "Access-Control-Allow-Methods": ALLOWED_CORS_METHODS,
+      "Access-Control-Allow-Headers": ALLOWED_CORS_HEADERS,
+      "Access-Control-Max-Age": "600",
+    });
+    applyBlobSecurityHeaders(headers, decisionId, expected.webOrigin);
+    // OPTIONS reveals zero object state and performs zero authorizer or R2 calls.
+    return new Response(null, { status: 204, headers });
+  }
+
+  let corsOrigin: string | null = null;
+  if (originHeader !== null) {
+    if (originHeader !== expected.webOrigin) {
+      recordDenial(metrics, "wrong_audience");
+      return genericError(method, 403, "Forbidden", decisionId, null);
+    }
+    corsOrigin = expected.webOrigin;
+  }
+
+  // Regional cookies must never be sent to the blob gateway.
+  if (request.headers.has("cookie")) {
+    recordDenial(metrics, "access_denied");
+    return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+  }
+
+  // Enforce method/endpoint mapping.
+  if (
+    (pathname === BLOB_DATA_PATH && method !== "GET" && method !== "HEAD" && method !== "PUT") ||
+    (pathname === BLOB_FINALIZE_PATH && method !== "POST")
+  ) {
+    recordDenial(metrics, "method_mismatch");
+    return genericError(method, 405, "Method Not Allowed", decisionId, corsOrigin, {
+      Allow: pathname === BLOB_FINALIZE_PATH ? "POST, OPTIONS" : "GET, HEAD, PUT, OPTIONS",
+    });
+  }
+
+  // 4. Enforce rollout posture (deny-first deploy & emergency rollback).
+  const rollout: RolloutMode =
+    env.ROLLOUT_MODE === "enabled" || env.ROLLOUT_MODE === "canary"
+      ? env.ROLLOUT_MODE
+      : "deny_first";
+  if (rollout === "deny_first") {
+    recordDenial(metrics, "rollout_closed");
+    return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+      "Retry-After": "1",
+    });
+  }
+
+  const verifyKeys = parseVerifyKeys(env.GRANT_VERIFY_KEYS_JSON);
+  const parsedMinEpoch = parseMinGrantEpoch(env.MIN_GRANT_EPOCH);
+  if (
+    !verifyKeys ||
+    !parsedMinEpoch.ok ||
+    !env.AUTHORIZER_CHANNEL_SECRET ||
+    env.AUTHORIZER_CHANNEL_SECRET.length < 32
+  ) {
+    recordDenial(metrics, "authority_unavailable");
+    return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+      "Retry-After": "1",
+    });
+  }
+
+  // 5. Verify signed grant + proof headers BEFORE calling authorizer or touching R2.
+  const grantToken = request.headers.get(BLOB_GRANT_HEADER);
+  const proofToken = request.headers.get(BLOB_PROOF_HEADER);
+  if (!grantToken || !proofToken) {
+    recordDenial(metrics, "invalid_grant");
+    return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+  }
+
+  const nowSecs = env.NOW_SECS ? env.NOW_SECS() : Math.floor(Date.now() / 1000);
+  const grantResult = await verifyGrantToken(grantToken, {
+    expectedRegion: region,
+    expectedIssuer: expected.authOrigin,
+    expectedAudience: `https://${expected.host}`,
+    expectedMinEpoch: parsedMinEpoch.value,
+    nowSecs,
+    verifyKeys,
+  });
+  if (!grantResult.ok) {
+    recordDenial(metrics, grantResult.reason);
+    return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+  }
+  const grant = grantResult.claims;
+
+  // Canary rollout admits only explicitly allowlisted synthetic canary workspaces.
+  if (rollout === "canary") {
+    const allowlist = new Set(
+      (env.CANARY_WORKSPACES ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0),
+    );
+    if (!allowlist.has(grant.workspace_handle)) {
+      recordDenial(metrics, "rollout_closed");
+      return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+        "Retry-After": "1",
+      });
+    }
+  }
+
+  if (expectedHttpMethod(grant.method) !== method) {
+    recordDenial(metrics, "method_mismatch");
+    return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+  }
+
+  const expectedUrl = expectedBlobUrl(region, grant.method);
+  const grantHash = await sha256Base64Url(grantToken);
+  const proofResult = await verifyProofToken(proofToken, {
+    expectedJkt: grant.cnf_jkt,
+    expectedMethod: method,
+    expectedUrl,
+    expectedGrantHash: grantHash,
+    nowSecs,
+  });
+  if (!proofResult.ok) {
+    recordDenial(metrics, proofResult.reason);
+    return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+  }
+  if (metrics) metrics.grantsVerified += 1;
+
+  // 6. Validate Range / PUT body / Finalize payload BEFORE calling authorizer or R2.
+  let requestRange: ByteInterval | undefined;
+  let putBody: Uint8Array | undefined;
+  let putDigestHex: string | undefined;
+  let stagedParts: StagedPartRef[] | undefined;
+  let finalizeManifestSha: string | undefined;
+
+  if (method === "GET" || method === "HEAD") {
+    const parsedRange = parseStrictByteRange(request.headers.get("range"));
+    if (
+      !parsedRange ||
+      parsedRange.start !== grant.range.start ||
+      parsedRange.end_inclusive !== grant.range.end_inclusive
+    ) {
+      recordDenial(metrics, "range_mismatch");
+      return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+    }
+    requestRange = parsedRange;
+  } else if (method === "PUT") {
+    const parsedRange = parseStrictByteRange(request.headers.get("range"));
+    if (
+      !parsedRange ||
+      parsedRange.start !== grant.range.start ||
+      parsedRange.end_inclusive !== grant.range.end_inclusive
+    ) {
+      recordDenial(metrics, "range_mismatch");
+      return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+    }
+    requestRange = parsedRange;
+    const declaredLen = request.headers.get("content-length");
+    if (declaredLen !== null) {
+      const numericLen = Number(declaredLen);
+      if (!Number.isSafeInteger(numericLen) || numericLen <= 0 || numericLen > grant.max_bytes) {
+        recordDenial(metrics, "oversized_body");
+        return genericError(method, 413, "Payload Too Large", decisionId, corsOrigin);
+      }
+    }
+    const maxPutBytes = Math.min(grant.max_bytes, MAX_BLOB_CHUNK_BYTES);
+    const bodyBytes = await readBoundedBody(request, maxPutBytes);
+    if (bodyBytes === null) {
+      recordDenial(metrics, "oversized_body");
+      return genericError(method, 413, "Payload Too Large", decisionId, corsOrigin);
+    }
+    const expectedLen = parsedRange.end_inclusive - parsedRange.start + 1;
+    if (bodyBytes.byteLength !== expectedLen) {
+      recordDenial(metrics, "oversized_body");
+      return genericError(method, 400, "Bad Request", decisionId, corsOrigin);
+    }
+    const actualDigest = await sha256Hex(bodyBytes);
+    const headerDigest = request.headers.get(BLOB_DIGEST_HEADER);
+    if (
+      !grant.expected_sha256 ||
+      actualDigest !== grant.expected_sha256 ||
+      (headerDigest !== null && headerDigest !== actualDigest)
+    ) {
+      recordDenial(metrics, "digest_mismatch");
+      return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+    }
+    putBody = bodyBytes;
+    putDigestHex = actualDigest;
+  } else if (method === "POST") {
+    const rawBody = await readBoundedBody(request, 64 * 1024);
+    if (rawBody === null) {
+      recordDenial(metrics, "oversized_body");
+      return genericError(method, 413, "Payload Too Large", decisionId, corsOrigin);
+    }
+    const parsedParts = parseFinalizeBody(rawBody);
+    if (!parsedParts) {
+      recordDenial(metrics, "invalid_grant");
+      return genericError(method, 400, "Bad Request", decisionId, corsOrigin);
+    }
+    const manifestSha = await computePartsManifestSha256(parsedParts);
+    if (!grant.expected_sha256 || grant.expected_sha256 !== manifestSha) {
+      recordDenial(metrics, "digest_mismatch");
+      return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+    }
+    stagedParts = parsedParts;
+    finalizeManifestSha = manifestSha;
+  }
+
+  // 7. Call fixed regional primary authorizer (`POST /internal/blob/authorize`) with NO redirects
+  //    and ONE end-to-end 2 s deadline covering fetch + body read. Zero object bytes on this channel.
+  const authPayload: AuthorizeBlobRequest = {
+    decision_id: decisionId,
+    region,
+    grant_token: grantToken,
+    proof_token: proofToken,
+    http_method: method,
+    ...(requestRange ? { range: requestRange } : {}),
+    ...(putBody ? { content_length: putBody.byteLength, content_sha256: putDigestHex } : {}),
+    ...(stagedParts ? { staged_parts: stagedParts } : {}),
+  };
+
+  const authUrl = `${expected.authOrigin}${INTERNAL_AUTHORIZE_PATH}`;
+  const fetcher = env.AUTHORIZER_FETCH ?? fetch;
+  const timeoutMs = env.AUTHORIZE_TIMEOUT_MS ?? AUTHORIZE_DEADLINE_MS;
+  const authResult = await postControlJson<AuthorizeBlobResponse>(
+    authUrl,
+    env.AUTHORIZER_CHANNEL_SECRET,
+    authPayload,
+    fetcher,
+    timeoutMs,
+    metrics,
+  );
+  if (!authResult.ok) {
+    recordDenial(metrics, "authority_unavailable");
+    return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+      "Retry-After": "1",
+    });
+  }
+  const decision = authResult.data;
+
+  if (
+    decision.decision_id !== decisionId ||
+    decision.allowed !== true ||
+    typeof decision.storage_key !== "string" ||
+    decision.storage_key.length === 0
+  ) {
+    const denyReason: BlobDenyReason =
+      typeof decision.reason === "string"
+        ? (decision.reason as BlobDenyReason)
+        : "access_denied";
+    recordDenial(metrics, denyReason);
+    return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+  }
+
+  if (metrics) metrics.authorizeAllowed += 1;
+  const storageKey = decision.storage_key;
+
+  // 8. Execute ONLY the authorized R2 binding operation using the server-derived key.
+  try {
+    if (method === "GET") {
+      const range = requestRange!;
+      const len = range.end_inclusive - range.start + 1;
+      if (metrics) metrics.r2ClassBOps += 1;
+      const obj = await env.BLOBS.get(storageKey, { range: { offset: range.start, length: len } });
+      if (!obj || obj.body === null) {
+        recordDenial(metrics, "storage_unavailable");
+        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+          "Retry-After": "1",
+        });
+      }
+      if (
+        typeof decision.total_bytes !== "number" ||
+        !Number.isSafeInteger(decision.total_bytes) ||
+        obj.size !== decision.total_bytes ||
+        range.end_inclusive >= obj.size
+      ) {
+        if (obj.body instanceof ReadableStream) {
+          await obj.body.cancel().catch(() => {});
+        }
+        recordDenial(metrics, "storage_unavailable");
+        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+          "Retry-After": "1",
+        });
+      }
+      const totalBytes = decision.total_bytes;
+      const headers = new Headers({
+        "Content-Type": "application/octet-stream",
+        "Content-Range": formatContentRange(range, totalBytes),
+        "Content-Length": String(len),
+      });
+      if (obj.etag) headers.set("ETag", obj.etag);
+      if (decision.chunk_sha256) headers.set(BLOB_DIGEST_HEADER, decision.chunk_sha256);
+      applyBlobSecurityHeaders(headers, decisionId, corsOrigin);
+      if (metrics) {
+        metrics.chunksTransferred += 1;
+        metrics.bytesTransferred += len;
+      }
+      return new Response(obj.body, { status: 206, headers });
+    }
+
+    if (method === "HEAD") {
+      const range = requestRange!;
+      const len = range.end_inclusive - range.start + 1;
+      if (metrics) metrics.r2ClassBOps += 1;
+      const meta = await env.BLOBS.head(storageKey);
+      if (
+        !meta ||
+        typeof decision.total_bytes !== "number" ||
+        !Number.isSafeInteger(decision.total_bytes) ||
+        meta.size !== decision.total_bytes ||
+        range.end_inclusive >= meta.size
+      ) {
+        recordDenial(metrics, "storage_unavailable");
+        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+          "Retry-After": "1",
+        });
+      }
+      const totalBytes = decision.total_bytes;
+      const headers = new Headers({
+        "Content-Type": "application/octet-stream",
+        "Content-Range": formatContentRange(range, totalBytes),
+        "Content-Length": String(len),
+      });
+      if (meta.etag) headers.set("ETag", meta.etag);
+      applyBlobSecurityHeaders(headers, decisionId, corsOrigin);
+      return new Response(null, { status: 206, headers });
+    }
+
+    if (method === "PUT") {
+      const bytes = putBody!;
+      if (
+        decision.expected_sha256 &&
+        decision.expected_sha256 !== putDigestHex
+      ) {
+        recordDenial(metrics, "digest_mismatch");
+        return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+      }
+      if (metrics) metrics.r2ClassAOps += 1;
+      const putMeta = await env.BLOBS.put(storageKey, bytes, { sha256: putDigestHex });
+      const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+      if (putMeta.etag) headers.set("ETag", putMeta.etag);
+      applyBlobSecurityHeaders(headers, decisionId, corsOrigin);
+      if (metrics) {
+        metrics.chunksTransferred += 1;
+        metrics.bytesTransferred += bytes.byteLength;
+      }
+      return new Response(
+        JSON.stringify({
+          decision_id: decisionId,
+          sha256: putDigestHex,
+          bytes: bytes.byteLength,
+        }),
+        { status: 201, headers },
+      );
+    }
+
+    // POST /v1/blob/finalize (Two-Phase Publish):
+    // Phase 1 verified grants, part ownership, and server manifest digest without moving the live
+    // pointer. Now assemble and verify all staged parts, write the published R2 object, and call
+    // Phase 2 `POST /internal/blob/commit` to flip the live pointer atomically ONLY after storage confirms.
+    const stagedKeys = decision.staged_storage_keys ?? [];
+    const expectedParts = stagedParts ?? [];
+    const totalBytes = decision.total_bytes;
+    const manifestSha = finalizeManifestSha!;
+    if (
+      stagedKeys.length === 0 ||
+      stagedKeys.length !== expectedParts.length ||
+      typeof totalBytes !== "number" ||
+      !Number.isSafeInteger(totalBytes) ||
+      totalBytes <= 0 ||
+      decision.expected_sha256 !== manifestSha
+    ) {
+      recordDenial(metrics, "storage_unavailable");
+      return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+        "Retry-After": "1",
+      });
+    }
+
+    const assembled = new Uint8Array(totalBytes);
+    for (let i = 0; i < stagedKeys.length; i++) {
+      const partKey = stagedKeys[i];
+      const partRef = expectedParts[i];
+      const expectedPartLen = partRef.range.end_inclusive - partRef.range.start + 1;
+      if (partRef.range.end_inclusive >= totalBytes) {
+        recordDenial(metrics, "storage_unavailable");
+        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+          "Retry-After": "1",
+        });
+      }
+      if (metrics) metrics.r2ClassBOps += 1;
+      const obj = await env.BLOBS.get(partKey);
+      if (!obj || obj.body === null || obj.size !== expectedPartLen) {
+        if (obj?.body instanceof ReadableStream) {
+          await obj.body.cancel().catch(() => {});
+        }
+        recordDenial(metrics, "storage_unavailable");
+        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+          "Retry-After": "1",
+        });
+      }
+      const partBytes = await readBodyBytes(obj.body, expectedPartLen);
+      if (!partBytes) {
+        recordDenial(metrics, "storage_unavailable");
+        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+          "Retry-After": "1",
+        });
+      }
+      const actualPartSha = await sha256Hex(partBytes);
+      if (actualPartSha !== partRef.sha256) {
+        recordDenial(metrics, "digest_mismatch");
+        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+          "Retry-After": "1",
+        });
+      }
+      assembled.set(partBytes, partRef.range.start);
+    }
+
+    const publishedObjectSha = await sha256Hex(assembled);
+    if (metrics) metrics.r2ClassAOps += 1;
+    await env.BLOBS.put(storageKey, assembled, { sha256: publishedObjectSha });
+
+    const commitPayload: CommitBlobRequest = {
+      decision_id: decisionId,
+      region,
+      storage_key: storageKey,
+      total_bytes: totalBytes,
+      manifest_sha256: manifestSha,
+    };
+    const commitUrl = `${expected.authOrigin}${INTERNAL_COMMIT_PATH}`;
+    const commitResult = await postControlJson<CommitBlobResponse>(
+      commitUrl,
+      env.AUTHORIZER_CHANNEL_SECRET,
+      commitPayload,
+      fetcher,
+      timeoutMs,
+      metrics,
+    );
+    if (!commitResult.ok) {
+      recordDenial(metrics, "authority_unavailable");
+      return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+        "Retry-After": "1",
+      });
+    }
+    const commitDecision = commitResult.data;
+    if (commitDecision.decision_id !== decisionId || commitDecision.committed !== true) {
+      const denyReason: BlobDenyReason =
+        typeof commitDecision.reason === "string"
+          ? (commitDecision.reason as BlobDenyReason)
+          : "access_denied";
+      recordDenial(metrics, denyReason);
+      return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
+    }
+
+    const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+    applyBlobSecurityHeaders(headers, decisionId, corsOrigin);
+    return new Response(
+      JSON.stringify({
+        decision_id: decisionId,
+        object_version: commitDecision.object_version ?? grant.object_version,
+        total_bytes: commitDecision.total_bytes ?? totalBytes,
+      }),
+      { status: 200, headers },
+    );
+  } catch {
+    recordDenial(metrics, "storage_unavailable");
+    return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+      "Retry-After": "1",
+    });
+  }
+}
+
+export default {
+  fetch: handleBlobRequest,
+};

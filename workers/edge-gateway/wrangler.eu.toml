@@ -1,0 +1,32 @@
+# Maktab Revocable EU R2 Blob Gateway (`blobs.eu.maktab.hamzalabs.dev`)
+#
+# Hard invariants:
+# - Dedicated EU deployment principal; cannot bind US or ME storage.
+# - Request logging and body capture disabled (`observability.enabled = false`).
+# - Private bucket only: remove all r2.dev/public domains and direct client credentials.
+# - Required regional Wrangler secrets (set out-of-band by owner, NEVER committed):
+#     - GRANT_VERIFY_KEYS_JSON    (EU-only ES256 P-256 public JWKS for grant verification)
+#     - AUTHORIZER_CHANNEL_SECRET (EU-only shared secret for POST /internal/blob/authorize)
+
+name = "maktab-blobs-eu"
+main = "src/blob.ts"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "blobs.eu.maktab.hamzalabs.dev", custom_domain = true }]
+
+[observability]
+enabled = false
+
+[vars]
+REGION = "eu"
+BLOB_HOST = "blobs.eu.maktab.hamzalabs.dev"
+WEB_ORIGIN = "https://eu.maktab.hamzalabs.dev"
+AUTH_ORIGIN = "https://eu.maktab.hamzalabs.dev"
+EXPECTED_JURISDICTION = "eu"
+ROLLOUT_MODE = "deny_first"
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "maktab-eu-private"
+jurisdiction = "eu"

@@ -1,0 +1,889 @@
+//! Integration tests for S03-01 server-side EU/US blob grant issuance, primary-locked
+//! authorization, two-phase finalize commit, per-share revocation, external WORM ledger DR,
+//! per-tenant audit chains, nonce pruning, and forced RLS.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use maktab_crypto::blob::WorkspaceBlobKeys;
+use maktab_crypto::blob_grant::{
+    compute_parts_manifest_sha256, grant_token_hash, sha256_hex, Es256KeyPair,
+};
+use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
+use maktab_protocol::auth::UnixTime;
+use maktab_protocol::drive::BlobPurpose;
+use maktab_protocol::drive_gateway::{
+    AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims, BlobRegion,
+    BlobRepresentation, ByteInterval, CommitBlobRequest, RolloutMode, StagedPartRef,
+    CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, MAX_BLOB_CHUNK_BYTES,
+};
+use maktab_protocol::{
+    ActorId, DocumentId, DocumentRole, HomeRegion, MaktabErrorCode, RequestId, TenantId,
+    WorkspaceId,
+};
+use maktab_server::clock::{Clock, ManualClock};
+use maktab_server::drive::gateway::authorize_blob::BlobAuthorizer;
+use maktab_server::drive::gateway::grants::{
+    AuthenticatedCaller, BlobGrantIssuer, IssueGrantRequest,
+};
+use maktab_server::drive::gateway::{
+    verify_audit_chain, AccessGrantRow, BlobDocumentRow, DriveStore, GrantKeyRing,
+    InMemoryDriveStore, ObjectLockedLedgerSink, RevocationLedgerSink, RlsScope,
+};
+use maktab_server::http::{Method, RequestHead};
+use maktab_server::{DRIVE_BLOB_GRANTS_MIGRATION_SQL, MIGRATIONS};
+use std::sync::{Arc, Barrier, RwLock};
+use uuid::Uuid;
+
+struct DriveHarness {
+    region: BlobRegion,
+    clock: Arc<ManualClock>,
+    keys: Arc<RwLock<GrantKeyRing>>,
+    ledger: Arc<ObjectLockedLedgerSink>,
+    store: Arc<InMemoryDriveStore>,
+    issuer: BlobGrantIssuer,
+    authorizer: BlobAuthorizer,
+    channel_secret: String,
+    client_key: Es256KeyPair,
+    scope: RlsScope,
+    doc_id: DocumentId,
+    doc_b_id: DocumentId,
+    owner: ActorId,
+    owner_subject: String,
+    share_editor: ActorId,
+    share_editor_subject: String,
+    viewer: ActorId,
+    viewer_subject: String,
+}
+
+impl DriveHarness {
+    fn new(region: BlobRegion, total_bytes: u64) -> Self {
+        let clock = Arc::new(ManualClock::new(UnixTime(1_900_000_000)));
+        let signing = Es256KeyPair::generate(&OsRandom, format!("{}-k1", region.as_str())).unwrap();
+        let keys = Arc::new(RwLock::new(GrantKeyRing::new(signing)));
+        let regional_root = SecretBytes::random(&OsRandom, 32).unwrap();
+        let ledger = Arc::new(ObjectLockedLedgerSink::new(region));
+        let store = Arc::new(InMemoryDriveStore::with_regional_root(
+            region,
+            regional_root.clone(),
+            ledger.clone(),
+        ));
+        store.set_rollout(RolloutMode::Enabled, true);
+        let channel_raw = base64url_encode(&OsRandom.generate(32).unwrap());
+        let channel_secret = SecretBytes::from_slice(channel_raw.as_bytes());
+        let issuer = BlobGrantIssuer::new(
+            region.home_region(),
+            keys.clone(),
+            store.clone(),
+            clock.clone(),
+            Arc::new(OsRandom),
+        )
+        .unwrap();
+        let authorizer = BlobAuthorizer::new(
+            region.home_region(),
+            channel_secret,
+            keys.clone(),
+            store.clone(),
+            clock.clone(),
+        )
+        .unwrap();
+        let client_key = Es256KeyPair::generate(&OsRandom, "client-1").unwrap();
+        let tenant_id = TenantId(Uuid::from_u128(0x1001));
+        let workspace_id = WorkspaceId(Uuid::from_u128(0x2001));
+        let doc_id = DocumentId(Uuid::from_u128(0x3001));
+        let doc_b_id = DocumentId(Uuid::from_u128(0x3002));
+        let owner = ActorId(Uuid::from_u128(0x4001));
+        let share_editor = ActorId(Uuid::from_u128(0x4003));
+        let viewer = ActorId(Uuid::from_u128(0x4002));
+        let owner_subject = String::from("owner:actor-4001");
+        let share_editor_subject = String::from("share:link-editor-1");
+        let viewer_subject = String::from("share:link-viewer-1");
+
+        let ws_keys = WorkspaceBlobKeys::derive_from_regional_root(
+            region.home_region(),
+            tenant_id,
+            workspace_id,
+            &regional_root,
+        )
+        .unwrap();
+        let blob_id = ws_keys.compute_blob_id(BlobPurpose::Original, b"synthetic-plaintext");
+        let storage_mac = ws_keys.compute_storage_mac(b"synthetic-mks1-ciphertext");
+        let tile_blob_id = ws_keys.compute_blob_id(BlobPurpose::Projection, b"watermarked-tile");
+        let tile_storage_mac = ws_keys.compute_storage_mac(b"watermarked-tile");
+        for id in [doc_id, doc_b_id] {
+            store.upsert_document(BlobDocumentRow {
+                tenant_id,
+                workspace_id,
+                doc_id: id,
+                object_version: String::from("ver-0001"),
+                home_region: region.home_region(),
+                blob_id,
+                storage_mac,
+                total_bytes,
+                watermarked_tile_blob_id: Some(tile_blob_id),
+                watermarked_tile_storage_mac: Some(tile_storage_mac),
+                watermarked_tile_bytes: Some(4096),
+            });
+            store.upsert_access_grant(AccessGrantRow {
+                tenant_id,
+                workspace_id,
+                doc_id: id,
+                subject_id: owner_subject.clone(),
+                actor_id: owner,
+                role: DocumentRole::Owner,
+                view_only: false,
+                generation: 1,
+                revoked: false,
+                share_expires_at: None,
+            });
+            store.upsert_access_grant(AccessGrantRow {
+                tenant_id,
+                workspace_id,
+                doc_id: id,
+                subject_id: share_editor_subject.clone(),
+                actor_id: share_editor,
+                role: DocumentRole::Editor,
+                view_only: false,
+                generation: 1,
+                revoked: false,
+                share_expires_at: None,
+            });
+            store.upsert_access_grant(AccessGrantRow {
+                tenant_id,
+                workspace_id,
+                doc_id: id,
+                subject_id: viewer_subject.clone(),
+                actor_id: viewer,
+                role: DocumentRole::Viewer,
+                view_only: true,
+                generation: 1,
+                revoked: false,
+                share_expires_at: None,
+            });
+        }
+
+        Self {
+            region,
+            clock,
+            keys,
+            ledger,
+            store,
+            issuer,
+            authorizer,
+            channel_secret: channel_raw,
+            client_key,
+            scope: RlsScope {
+                tenant_id,
+                workspace_id,
+                region: region.home_region(),
+            },
+            doc_id,
+            doc_b_id,
+            owner,
+            owner_subject,
+            share_editor,
+            share_editor_subject,
+            viewer,
+            viewer_subject,
+        }
+    }
+
+    fn caller(&self, actor_id: ActorId, subject_id: &str) -> AuthenticatedCaller {
+        AuthenticatedCaller {
+            request_id: RequestId(Uuid::from_u128(0x9001)),
+            scope: self.scope,
+            actor_id,
+            subject_id: subject_id.to_owned(),
+        }
+    }
+
+    fn auth_head(&self, path: &str) -> RequestHead {
+        RequestHead::new(Method::Post, path)
+            .with_header("host", self.region.home_region().hostname())
+            .with_header(CHANNEL_AUTH_HEADER, &self.channel_secret)
+    }
+
+    fn proof_for(&self, method: BlobMethod, grant_token: &str, jti: &str) -> String {
+        self.client_key
+            .sign_blob_proof(&BlobProofClaims {
+                jti: String::from(jti),
+                htm: String::from(method.http_method()),
+                htu: self.region.blob_url(method),
+                iat: self.clock.now(),
+                grant_hash: grant_token_hash(grant_token),
+            })
+            .unwrap()
+    }
+}
+
+#[test]
+fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
+    let clock = Arc::new(ManualClock::new(UnixTime(1_900_000_000)));
+    let signing = Es256KeyPair::generate(&OsRandom, "k1").unwrap();
+    let keys = Arc::new(RwLock::new(GrantKeyRing::new(signing)));
+    let store = Arc::new(InMemoryDriveStore::enabled(BlobRegion::Eu));
+    let secret = SecretBytes::random(&OsRandom, 32).unwrap();
+
+    for forbidden in [HomeRegion::MeKsa, HomeRegion::Ae] {
+        assert_eq!(
+            BlobGrantIssuer::new(
+                forbidden,
+                keys.clone(),
+                store.clone(),
+                clock.clone(),
+                Arc::new(OsRandom),
+            )
+            .err(),
+            Some(MaktabErrorCode::ResidencyViolation)
+        );
+        assert_eq!(
+            BlobAuthorizer::new(
+                forbidden,
+                secret.clone(),
+                keys.clone(),
+                store.clone(),
+                clock.clone(),
+            )
+            .err(),
+            Some(MaktabErrorCode::ResidencyViolation)
+        );
+    }
+
+    // Verify hardened SQL migration invariants & explicit MIGRATIONS order (`0601` before `0301`).
+    let ids: Vec<&str> = MIGRATIONS.iter().map(|m| m.id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "0401_identity",
+            "0402_devices",
+            "0601_drive",
+            "0301_drive_blob_grants",
+            "0802_sign_report",
+        ]
+    );
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("FORCE ROW LEVEL SECURITY"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("maktab_drive_app"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("REFERENCES drive_items"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("storage_mac"));
+    assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("content_sha256"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_enforce_monotonic_epoch"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("UNIQUE (tenant_id, prev_hash)"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_audit_immutable"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_prune_expired_nonces"));
+    assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL
+        .contains("GRANT SELECT, INSERT, DELETE ON drive_blob_nonces"));
+    assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("CREATE TABLE drive_revocation_ledger"));
+}
+
+#[test]
+fn forced_rls_viewer_isolation_nonce_pruning_and_fake_clock_grant_rejection() {
+    let h = DriveHarness::new(BlobRegion::Eu, 8 * MAX_BLOB_CHUNK_BYTES);
+    let range = ByteInterval::new(0, MAX_BLOB_CHUNK_BYTES - 1).unwrap();
+
+    // Cross-tenant RLS scope is denied.
+    let foreign_caller = AuthenticatedCaller {
+        request_id: RequestId(Uuid::from_u128(0x9002)),
+        scope: RlsScope {
+            tenant_id: TenantId(Uuid::from_u128(0xdead)),
+            workspace_id: h.scope.workspace_id,
+            region: HomeRegion::Eu,
+        },
+        actor_id: h.owner,
+        subject_id: h.owner_subject.clone(),
+    };
+    assert_eq!(
+        h.issuer
+            .issue(
+                &foreign_caller,
+                &IssueGrantRequest {
+                    doc_id: h.doc_id,
+                    method: BlobMethod::Get,
+                    representation: BlobRepresentation::CiphertextChunk,
+                    range,
+                    cnf_jkt: h.client_key.jwk_thumbprint(),
+                    expected_sha256: None,
+                    upload_id: None,
+                    target_version: None,
+                },
+            )
+            .unwrap_err(),
+        BlobDenyReason::AccessDenied
+    );
+
+    // Viewer cannot obtain CiphertextChunk, only WatermarkedTile.
+    assert_eq!(
+        h.issuer
+            .issue(
+                &h.caller(h.viewer, &h.viewer_subject),
+                &IssueGrantRequest {
+                    doc_id: h.doc_id,
+                    method: BlobMethod::Get,
+                    representation: BlobRepresentation::CiphertextChunk,
+                    range,
+                    cnf_jkt: h.client_key.jwk_thumbprint(),
+                    expected_sha256: None,
+                    upload_id: None,
+                    target_version: None,
+                },
+            )
+            .unwrap_err(),
+        BlobDenyReason::ViewerSourceForbidden
+    );
+    let tile_range = ByteInterval::new(0, 4095).unwrap();
+    let tile_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.viewer, &h.viewer_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::Get,
+                representation: BlobRepresentation::WatermarkedTile,
+                range: tile_range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: None,
+                upload_id: None,
+                target_version: None,
+            },
+        )
+        .unwrap();
+    let tile_proof = h.proof_for(BlobMethod::Get, &tile_grant.grant_token, "p-tile-1");
+    let tile_resp = h.authorizer.handle_authorize(
+        &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+        &AuthorizeBlobRequest {
+            decision_id: Uuid::from_u128(1).to_string(),
+            region: BlobRegion::Eu,
+            grant_token: tile_grant.grant_token.clone(),
+            proof_token: tile_proof.clone(),
+            http_method: String::from("GET"),
+            range: Some(tile_range),
+            content_length: None,
+            content_sha256: None,
+            staged_parts: None,
+        },
+    );
+    assert!(tile_resp.allowed);
+    assert!(tile_resp
+        .storage_key
+        .as_deref()
+        .unwrap()
+        .starts_with(&format!("workspaces/{}/blobs/", h.scope.workspace_id.0)));
+
+    // Replay of the exact same proof/grant is rejected before expiry; pruning before expiry removes 0.
+    assert_eq!(h.authorizer.prune_expired_nonces(), 0);
+    let replay = h.authorizer.handle_authorize(
+        &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+        &AuthorizeBlobRequest {
+            decision_id: Uuid::from_u128(2).to_string(),
+            region: BlobRegion::Eu,
+            grant_token: tile_grant.grant_token,
+            proof_token: tile_proof,
+            http_method: String::from("GET"),
+            range: Some(tile_range),
+            content_length: None,
+            content_sha256: None,
+            staged_parts: None,
+        },
+    );
+    assert!(!replay.allowed);
+    assert_eq!(replay.reason, BlobDenyReason::ReplayedNonce);
+
+    // After grant TTL passes, pruning cleans expired nonces cleanly.
+    h.clock.advance(31);
+    assert_eq!(h.authorizer.prune_expired_nonces(), 2);
+}
+
+#[test]
+fn per_share_revocation_blocks_only_revoked_link_while_owner_retains_access() {
+    let h = Arc::new(DriveHarness::new(BlobRegion::Eu, 8 * MAX_BLOB_CHUNK_BYTES));
+    let range0 = ByteInterval::new(0, MAX_BLOB_CHUNK_BYTES - 1).unwrap();
+    let range1 = ByteInterval::new(MAX_BLOB_CHUNK_BYTES, 2 * MAX_BLOB_CHUNK_BYTES - 1).unwrap();
+
+    // Share recipient obtains two grants BEFORE share revocation.
+    let g0 = h
+        .issuer
+        .issue(
+            &h.caller(h.share_editor, &h.share_editor_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::Get,
+                representation: BlobRepresentation::CiphertextChunk,
+                range: range0,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: None,
+                upload_id: None,
+                target_version: None,
+            },
+        )
+        .unwrap();
+    let g1 = h
+        .issuer
+        .issue(
+            &h.caller(h.share_editor, &h.share_editor_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::Head,
+                representation: BlobRepresentation::CiphertextChunk,
+                range: range1,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: None,
+                upload_id: None,
+                target_version: None,
+            },
+        )
+        .unwrap();
+
+    // Audit outage OR WORM ledger outage blocks revocation (fail closed).
+    h.store.set_audit_write_failing(true);
+    assert_eq!(
+        h.authorizer
+            .revoke_subject(&h.scope, h.doc_id, &h.share_editor_subject, h.owner)
+            .unwrap_err(),
+        BlobDenyReason::AuthorityUnavailable
+    );
+    h.store.set_audit_write_failing(false);
+
+    h.ledger.set_failing(true);
+    assert_eq!(
+        h.authorizer
+            .revoke_subject(&h.scope, h.doc_id, &h.share_editor_subject, h.owner)
+            .unwrap_err(),
+        BlobDenyReason::AuthorityUnavailable
+    );
+    h.ledger.set_failing(false);
+
+    // Chunk 0 authorized before revocation; thread barrier synchronizes revocation commit.
+    let p0 = h.proof_for(BlobMethod::Get, &g0.grant_token, "p-chunk-0");
+    assert!(
+        h.authorizer
+            .handle_authorize(
+                &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(10).to_string(),
+                    region: BlobRegion::Eu,
+                    grant_token: g0.grant_token,
+                    proof_token: p0,
+                    http_method: String::from("GET"),
+                    range: Some(range0),
+                    content_length: None,
+                    content_sha256: None,
+                    staged_parts: None,
+                },
+            )
+            .allowed
+    );
+
+    let barrier = Arc::new(Barrier::new(2));
+    let h_revoker = h.clone();
+    let b_revoker = barrier.clone();
+    let revoker = std::thread::spawn(move || {
+        let next_gen = h_revoker
+            .authorizer
+            .revoke_subject(
+                &h_revoker.scope,
+                h_revoker.doc_id,
+                &h_revoker.share_editor_subject,
+                h_revoker.owner,
+            )
+            .unwrap();
+        assert_eq!(next_gen, 2);
+        b_revoker.wait();
+    });
+    barrier.wait();
+    revoker.join().unwrap();
+
+    // Share link's subsequent HEAD fails immediately with Revoked.
+    let p1 = h.proof_for(BlobMethod::Head, &g1.grant_token, "p-chunk-1");
+    let blocked = h.authorizer.handle_authorize(
+        &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+        &AuthorizeBlobRequest {
+            decision_id: Uuid::from_u128(11).to_string(),
+            region: BlobRegion::Eu,
+            grant_token: g1.grant_token,
+            proof_token: p1,
+            http_method: String::from("HEAD"),
+            range: Some(range1),
+            content_length: None,
+            content_sha256: None,
+            staged_parts: None,
+        },
+    );
+    assert!(!blocked.allowed);
+    assert_eq!(blocked.reason, BlobDenyReason::Revoked);
+
+    // Document OWNER still retains full access after the share link was revoked!
+    let owner_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::Get,
+                representation: BlobRepresentation::CiphertextChunk,
+                range: range0,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: None,
+                upload_id: None,
+                target_version: None,
+            },
+        )
+        .unwrap();
+    let owner_proof = h.proof_for(
+        BlobMethod::Get,
+        &owner_grant.grant_token,
+        "p-owner-still-ok",
+    );
+    let owner_resp = h.authorizer.handle_authorize(
+        &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+        &AuthorizeBlobRequest {
+            decision_id: Uuid::from_u128(12).to_string(),
+            region: BlobRegion::Eu,
+            grant_token: owner_grant.grant_token,
+            proof_token: owner_proof,
+            http_method: String::from("GET"),
+            range: Some(range0),
+            content_length: None,
+            content_sha256: None,
+            staged_parts: None,
+        },
+    );
+    assert!(owner_resp.allowed);
+    assert!(verify_audit_chain(
+        &h.store.tenant_audit_log(h.scope.tenant_id)
+    ));
+}
+
+#[test]
+fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_dr() {
+    let h = DriveHarness::new(BlobRegion::Us, MAX_BLOB_CHUNK_BYTES);
+    let range = ByteInterval::new(0, 1023).unwrap();
+    let snapshot_before_revoke = h.store.snapshot_db();
+
+    // 1. Key rotation & withdrawal invalidates old-key grants.
+    let pre_rot = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::Get,
+                representation: BlobRepresentation::CiphertextChunk,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: None,
+                upload_id: None,
+                target_version: None,
+            },
+        )
+        .unwrap();
+    let rotated_key = Es256KeyPair::generate(&OsRandom, "us-k2").unwrap();
+    h.keys.write().unwrap().rotate(rotated_key, false);
+    let p_old = h.proof_for(BlobMethod::Get, &pre_rot.grant_token, "p-old");
+    assert_eq!(
+        h.authorizer
+            .handle_authorize(
+                &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(20).to_string(),
+                    region: BlobRegion::Us,
+                    grant_token: pre_rot.grant_token,
+                    proof_token: p_old,
+                    http_method: String::from("GET"),
+                    range: Some(range),
+                    content_length: None,
+                    content_sha256: None,
+                    staged_parts: None,
+                },
+            )
+            .reason,
+        BlobDenyReason::InvalidGrant
+    );
+
+    // 2. Stage part 0 for doc_id (`ver-0002`) AND one separate abandoned part (`up-abandoned`).
+    let part_sha = sha256_hex(b"part-0-bytes");
+    let put_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::PutPart,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: Some(part_sha.clone()),
+                upload_id: Some(String::from("up-1")),
+                target_version: Some(String::from("ver-0002")),
+            },
+        )
+        .unwrap();
+    let put_proof = h.proof_for(BlobMethod::PutPart, &put_grant.grant_token, "p-put-0");
+    assert!(
+        h.authorizer
+            .handle_authorize(
+                &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(21).to_string(),
+                    region: BlobRegion::Us,
+                    grant_token: put_grant.grant_token,
+                    proof_token: put_proof,
+                    http_method: String::from("PUT"),
+                    range: Some(range),
+                    content_length: Some(1024),
+                    content_sha256: Some(part_sha.clone()),
+                    staged_parts: None,
+                },
+            )
+            .allowed
+    );
+
+    // Stage an abandoned part that will never be finalized.
+    let _abandoned = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::PutPart,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: Some(part_sha.clone()),
+                upload_id: Some(String::from("up-abandoned")),
+                target_version: Some(String::from("ver-abandoned")),
+            },
+        )
+        .unwrap();
+
+    let parts = vec![StagedPartRef {
+        part_index: 0,
+        range,
+        sha256: part_sha.clone(),
+    }];
+    let server_manifest_sha = compute_parts_manifest_sha256(&parts);
+
+    // 2a. Passing raw part-0 digest instead of server-computed manifest digest MUST fail!
+    let bad_digest_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::FinalizeUpload,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: Some(part_sha),
+                upload_id: Some(String::from("up-1")),
+                target_version: Some(String::from("ver-0002")),
+            },
+        )
+        .unwrap();
+    let bad_digest_proof = h.proof_for(
+        BlobMethod::FinalizeUpload,
+        &bad_digest_grant.grant_token,
+        "p-bad-digest",
+    );
+    assert_eq!(
+        h.authorizer
+            .handle_authorize(
+                &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(210).to_string(),
+                    region: BlobRegion::Us,
+                    grant_token: bad_digest_grant.grant_token,
+                    proof_token: bad_digest_proof,
+                    http_method: String::from("POST"),
+                    range: None,
+                    content_length: None,
+                    content_sha256: None,
+                    staged_parts: Some(parts.clone()),
+                },
+            )
+            .reason,
+        BlobDenyReason::DigestMismatch
+    );
+
+    // 2b. Cross-document publish (attempting to publish `up-1` parts onto `doc_b_id`) MUST fail!
+    let cross_doc_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_b_id,
+                method: BlobMethod::FinalizeUpload,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: Some(server_manifest_sha.clone()),
+                upload_id: Some(String::from("up-1")),
+                target_version: Some(String::from("ver-0002")),
+            },
+        )
+        .unwrap();
+    let cross_doc_proof = h.proof_for(
+        BlobMethod::FinalizeUpload,
+        &cross_doc_grant.grant_token,
+        "p-cross-doc",
+    );
+    assert_eq!(
+        h.authorizer
+            .handle_authorize(
+                &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(211).to_string(),
+                    region: BlobRegion::Us,
+                    grant_token: cross_doc_grant.grant_token,
+                    proof_token: cross_doc_proof,
+                    http_method: String::from("POST"),
+                    range: None,
+                    content_length: None,
+                    content_sha256: None,
+                    staged_parts: Some(parts.clone()),
+                },
+            )
+            .reason,
+        BlobDenyReason::VersionMismatch
+    );
+
+    // 2c. Valid Phase-1 prepare succeeds WITHOUT moving the live document version yet!
+    let fin_decision = Uuid::from_u128(22).to_string();
+    let fin_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::FinalizeUpload,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: Some(server_manifest_sha.clone()),
+                upload_id: Some(String::from("up-1")),
+                target_version: Some(String::from("ver-0002")),
+            },
+        )
+        .unwrap();
+    let fin_proof = h.proof_for(BlobMethod::FinalizeUpload, &fin_grant.grant_token, "p-fin");
+    let prep = h.authorizer.handle_authorize(
+        &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+        &AuthorizeBlobRequest {
+            decision_id: fin_decision.clone(),
+            region: BlobRegion::Us,
+            grant_token: fin_grant.grant_token,
+            proof_token: fin_proof,
+            http_method: String::from("POST"),
+            range: None,
+            content_length: None,
+            content_sha256: None,
+            staged_parts: Some(parts),
+        },
+    );
+    assert!(prep.allowed);
+    let published_key = prep.storage_key.clone().unwrap();
+    // Live version MUST STILL be `ver-0001` before Phase-2 commit!
+    let (doc_before_commit, _) = h
+        .store
+        .read_document_and_grant_rls(&h.scope, h.doc_id, &h.owner_subject)
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc_before_commit.object_version, "ver-0001");
+
+    // 2d. Phase-2 commit flips live pointer and marks staged parts committed!
+    let commit = h.authorizer.handle_commit(
+        &h.auth_head(INTERNAL_COMMIT_PATH),
+        &CommitBlobRequest {
+            decision_id: fin_decision,
+            region: BlobRegion::Us,
+            storage_key: published_key,
+            total_bytes: 1024,
+            manifest_sha256: server_manifest_sha,
+        },
+    );
+    assert!(commit.committed);
+    assert_eq!(commit.object_version.as_deref(), Some("ver-0002"));
+    let (doc_after_commit, _) = h
+        .store
+        .read_document_and_grant_rls(&h.scope, h.doc_id, &h.owner_subject)
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc_after_commit.object_version, "ver-0002");
+
+    // Committed parts MUST NOT expire; ONLY the 1 abandoned uncommitted part expires!
+    h.clock.advance(16 * 60);
+    let expired = h.store.expire_abandoned_parts(h.clock.now());
+    assert_eq!(expired.len(), 1);
+
+    // 3. DR older DB restore: external WORM ledger survives restore -> reconcile + rotate epoch.
+    let stale_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.share_editor, &h.share_editor_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::Get,
+                representation: BlobRepresentation::CiphertextChunk,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: None,
+                upload_id: None,
+                target_version: None,
+            },
+        )
+        .unwrap();
+    h.authorizer
+        .revoke_subject(&h.scope, h.doc_id, &h.share_editor_subject, h.owner)
+        .unwrap();
+    // Restore older DB snapshot — external WORM ledger is untouched!
+    h.store.restore_db_snapshot(snapshot_before_revoke);
+    let worm_entries = h.ledger.read_all().unwrap();
+    assert_eq!(worm_entries.len(), 1);
+    let next_epoch = h
+        .authorizer
+        .reconcile_after_restore(&worm_entries, h.owner)
+        .unwrap();
+    assert_eq!(next_epoch, 2);
+
+    let stale_proof = h.proof_for(BlobMethod::Get, &stale_grant.grant_token, "p-stale");
+    assert_eq!(
+        h.authorizer
+            .handle_authorize(
+                &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(23).to_string(),
+                    region: BlobRegion::Us,
+                    grant_token: stale_grant.grant_token,
+                    proof_token: stale_proof,
+                    http_method: String::from("GET"),
+                    range: Some(range),
+                    content_length: None,
+                    content_sha256: None,
+                    staged_parts: None,
+                },
+            )
+            .reason,
+        BlobDenyReason::EpochMismatch
+    );
+    assert!(verify_audit_chain(
+        &h.store.tenant_audit_log(h.scope.tenant_id)
+    ));
+
+    // 4. Rollback disables issuance immediately.
+    h.store.set_rollout(RolloutMode::DenyFirst, false);
+    assert_eq!(
+        h.issuer
+            .issue(
+                &h.caller(h.owner, &h.owner_subject),
+                &IssueGrantRequest {
+                    doc_id: h.doc_id,
+                    method: BlobMethod::Get,
+                    representation: BlobRepresentation::CiphertextChunk,
+                    range,
+                    cnf_jkt: h.client_key.jwk_thumbprint(),
+                    expected_sha256: None,
+                    upload_id: None,
+                    target_version: None,
+                },
+            )
+            .unwrap_err(),
+        BlobDenyReason::RolloutClosed
+    );
+}

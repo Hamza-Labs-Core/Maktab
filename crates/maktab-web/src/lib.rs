@@ -18,6 +18,7 @@ pub mod font_cache;
 pub mod icons;
 pub mod locale;
 pub mod recovery;
+pub mod region_picker;
 pub mod regions;
 pub mod session;
 pub mod suite;

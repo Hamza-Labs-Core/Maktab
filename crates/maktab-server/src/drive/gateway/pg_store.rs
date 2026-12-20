@@ -1,0 +1,1573 @@
+//! Real PostgreSQL-backed [`DriveStore`] (`S03-01`).
+//!
+//! Enforces the platform PostgreSQL runtime posture:
+//! - Startup verification via [`RUNTIME_ROLE_POSTURE_SQL`] and
+//!   [`RolePosture::verify(DRIVE_APP_SERVICE_ROLE)`]: runtime login MUST be `NOINHERIT`,
+//!   non-owner, `NOSUPERUSER`, `NOBYPASSRLS`, hold zero direct grants, and belong ONLY to
+//!   `maktab_drive_app` (`WITH INHERIT FALSE, SET TRUE`).
+//! - Every transaction begins with `SET LOCAL ROLE maktab_drive_app` ([`SET_DRIVE_APP_ROLE_SQL`])
+//!   and `SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true)`
+//!   ([`PIN_DRIVE_SEARCH_PATH_SQL`]).
+//! - Tenant/workspace queries bind transaction-local `maktab.tenant_id`, `maktab.workspace_id`,
+//!   and `maktab.region` via parameterized `pg_catalog.set_config(..., true)`.
+//! - Row-level locking (`SELECT ... FOR UPDATE`) on `drive_access_grants` and
+//!   `drive_blob_authorizations` during authorize, commit, and revoke.
+//! - Atomic single-use nonce consumption via `INSERT INTO drive_blob_nonces ... ON CONFLICT DO NOTHING`.
+//! - Workspace-private `blob_id` / `storage_mac` and S06-01 `workspaces/{ws}/blobs/{storage_mac}`
+//!   object keys (never plain SHA-256).
+//! - External regional object-locked revocation ledger ([`RevocationLedgerSink`]) written on revoke.
+//! - Per-tenant tamper-evident hash-chained audit events verified by PostgreSQL triggers.
+//! - Prune-only `drive_prune_expired_nonces` (`maktab_drive_app` has no `DELETE` on nonces).
+
+use super::{
+    compute_audit_hash, workspace_handle_for, AccessGrantRow, BlobDocumentRow, DriveStore,
+    HashChainedAuditEntry, IssuedGrantBinding, LockedAuthorizeDecision, LockedAuthorizeParams,
+    LockedCommitDecision, LockedCommitParams, RevocationLedgerEntry, RevocationLedgerSink,
+    RlsScope, StagedPartRecord, GENESIS_AUDIT_HASH,
+};
+use crate::db::{
+    RolePosture, RolePostureError, DRIVE_APP_SERVICE_ROLE, PIN_DRIVE_SEARCH_PATH_SQL,
+    RESET_ON_RETURN_SQL, RUNTIME_ROLE_POSTURE_SQL, SET_DRIVE_APP_ROLE_SQL,
+};
+use maktab_crypto::blob::WorkspaceBlobKeys;
+use maktab_crypto::blob_grant::{
+    compute_parts_manifest_sha256, derive_staged_part_key as crypto_derive_staged_part_key,
+    workspace_blob_object_key,
+};
+use maktab_crypto::SecretBytes;
+use maktab_protocol::auth::UnixTime;
+use maktab_protocol::drive::{BlobId, BlobPurpose, StorageMac};
+use maktab_protocol::drive_gateway::{
+    BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation, ByteInterval, R2CostCounters,
+    RolloutMode,
+};
+use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
+use postgres::{Client, NoTls, Transaction};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+struct AuditRecord<'a> {
+    scope: &'a RlsScope,
+    doc_id: DocumentId,
+    actor_id: ActorId,
+    event: &'a str,
+    generation: u64,
+    epoch: u64,
+    now: UnixTime,
+}
+
+/// Startup connection error when opening [`PgDriveStore`].
+#[derive(Debug)]
+pub enum PgGatewayConnectError {
+    Postgres(postgres::Error),
+    Posture(RolePostureError),
+    InvalidRootSecret,
+}
+
+/// Verify that `client`'s session login satisfies the platform runtime posture for
+/// `maktab_drive_app` using [`RUNTIME_ROLE_POSTURE_SQL`] and [`RolePosture::verify`].
+pub fn verify_gateway_role_posture(client: &mut Client) -> Result<(), PgGatewayConnectError> {
+    let row = client
+        .query_one(RUNTIME_ROLE_POSTURE_SQL, &[&DRIVE_APP_SERVICE_ROLE])
+        .map_err(PgGatewayConnectError::Postgres)?;
+    let posture = RolePosture {
+        login_privileged: row.get(0),
+        login_inherits: row.get(1),
+        member_of: row.get(2),
+        disallowed_grants: row.get(3),
+        direct_grants: row.get(4),
+        login_owns: row.get(5),
+        service_privileged: row.get(6),
+        service_memberships: row.get(7),
+        service_owns: row.get(8),
+    };
+    posture
+        .verify(DRIVE_APP_SERVICE_ROLE)
+        .map_err(PgGatewayConnectError::Posture)
+}
+
+/// Real PostgreSQL primary store for EU/US regional Drive blob authorization.
+pub struct PgDriveStore {
+    region: BlobRegion,
+    regional_root: SecretBytes,
+    client: Mutex<Client>,
+    ledger: Arc<dyn RevocationLedgerSink>,
+    canary_workspaces: Mutex<HashSet<String>>,
+    known_scopes: Mutex<HashSet<(TenantId, WorkspaceId)>>,
+    counters: Mutex<R2CostCounters>,
+    denials_by_reason: Mutex<BTreeMap<BlobDenyReason, u64>>,
+}
+
+impl PgDriveStore {
+    /// Connect to a regional PostgreSQL instance using a `NOINHERIT` single-role login bound
+    /// exclusively to `maktab_drive_app` (`WITH INHERIT FALSE, SET TRUE`).
+    pub fn connect(
+        region: BlobRegion,
+        dsn: &str,
+        regional_root: SecretBytes,
+        ledger: Arc<dyn RevocationLedgerSink>,
+    ) -> Result<Self, PgGatewayConnectError> {
+        if regional_root.len() < 32 {
+            return Err(PgGatewayConnectError::InvalidRootSecret);
+        }
+        let mut client = Client::connect(dsn, NoTls).map_err(PgGatewayConnectError::Postgres)?;
+        verify_gateway_role_posture(&mut client)?;
+        Ok(Self {
+            region,
+            regional_root,
+            client: Mutex::new(client),
+            ledger,
+            canary_workspaces: Mutex::new(HashSet::new()),
+            known_scopes: Mutex::new(HashSet::new()),
+            counters: Mutex::new(R2CostCounters::default()),
+            denials_by_reason: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    fn client(&self) -> MutexGuard<'_, Client> {
+        self.client
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Execute [`RESET_ON_RETURN_SQL`] (`DISCARD ALL`) outside any transaction when returning
+    /// the connection to a pool.
+    pub fn reset_connection(&self) -> Result<(), BlobDenyReason> {
+        let mut client = self.client();
+        client
+            .batch_execute(RESET_ON_RETURN_SQL)
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)
+    }
+
+    pub fn ledger(&self) -> &Arc<dyn RevocationLedgerSink> {
+        &self.ledger
+    }
+
+    pub fn workspace_keys(&self, scope: &RlsScope) -> Result<WorkspaceBlobKeys, BlobDenyReason> {
+        WorkspaceBlobKeys::derive_from_regional_root(
+            self.region.home_region(),
+            scope.tenant_id,
+            scope.workspace_id,
+            &self.regional_root,
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)
+    }
+
+    pub fn add_canary_workspace(&self, workspace_handle: impl Into<String>) {
+        self.canary_workspaces
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(workspace_handle.into());
+    }
+
+    /// Initialize or update rollout posture for this region (epoch is never lowered).
+    pub fn ensure_region_epoch(
+        &self,
+        mode: RolloutMode,
+        issuance_enabled: bool,
+    ) -> Result<u64, BlobDenyReason> {
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, None)?;
+        let mode_str = rollout_to_str(mode);
+        let row = tx
+            .query_one(
+                "INSERT INTO drive_grant_epochs (region, epoch, rollout_mode, issuance_enabled) \
+                 VALUES ($1, 1, $2, $3) \
+                 ON CONFLICT (region) DO UPDATE \
+                 SET rollout_mode = EXCLUDED.rollout_mode, \
+                     issuance_enabled = EXCLUDED.issuance_enabled, \
+                     updated_at = now() \
+                 RETURNING epoch",
+                &[&self.region.as_str(), &mode_str, &issuance_enabled],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        let epoch: i64 = row.get(0);
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(epoch as u64)
+    }
+
+    /// Upsert document metadata under forced RLS (requires matching `drive_items` row via FK).
+    pub fn upsert_document(&self, doc: &BlobDocumentRow) -> Result<(), BlobDenyReason> {
+        let scope = RlsScope {
+            tenant_id: doc.tenant_id,
+            workspace_id: doc.workspace_id,
+            region: doc.home_region,
+        };
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(&scope))?;
+        let total_bytes = doc.total_bytes as i64;
+        let blob_id_bytes = doc.blob_id.as_bytes().as_slice();
+        let storage_mac_bytes = doc.storage_mac.as_bytes().as_slice();
+        let tile_blob_id = doc
+            .watermarked_tile_blob_id
+            .as_ref()
+            .map(|b| b.as_bytes().as_slice());
+        let tile_storage_mac = doc
+            .watermarked_tile_storage_mac
+            .as_ref()
+            .map(|m| m.as_bytes().as_slice());
+        let tile_bytes = doc.watermarked_tile_bytes.map(|v| v as i64);
+        tx.execute(
+            "INSERT INTO drive_blob_authorizations \
+             (tenant_id, workspace_id, doc_id, home_region, object_version, blob_id, storage_mac, \
+              total_bytes, watermarked_tile_blob_id, watermarked_tile_storage_mac, \
+              watermarked_tile_bytes) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+             ON CONFLICT (tenant_id, workspace_id, doc_id) DO UPDATE \
+             SET object_version = EXCLUDED.object_version, \
+                 blob_id = EXCLUDED.blob_id, \
+                 storage_mac = EXCLUDED.storage_mac, \
+                 total_bytes = EXCLUDED.total_bytes, \
+                 watermarked_tile_blob_id = EXCLUDED.watermarked_tile_blob_id, \
+                 watermarked_tile_storage_mac = EXCLUDED.watermarked_tile_storage_mac, \
+                 watermarked_tile_bytes = EXCLUDED.watermarked_tile_bytes, \
+                 updated_at = now()",
+            &[
+                &doc.tenant_id.0,
+                &doc.workspace_id.0,
+                &doc.doc_id.0,
+                &doc.home_region.as_str(),
+                &doc.object_version,
+                &blob_id_bytes,
+                &storage_mac_bytes,
+                &total_bytes,
+                &tile_blob_id,
+                &tile_storage_mac,
+                &tile_bytes,
+            ],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        self.known_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((doc.tenant_id, doc.workspace_id));
+        Ok(())
+    }
+
+    /// Upsert one per-share / per-actor access grant under forced RLS.
+    pub fn upsert_access_grant(&self, grant: &AccessGrantRow) -> Result<(), BlobDenyReason> {
+        let scope = RlsScope {
+            tenant_id: grant.tenant_id,
+            workspace_id: grant.workspace_id,
+            region: self.region.home_region(),
+        };
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(&scope))?;
+        let role_str = role_to_str(grant.role);
+        let gen_i64 = grant.generation as i64;
+        let exp_secs = grant.share_expires_at.map(|t| t.secs() as f64);
+        tx.execute(
+            "INSERT INTO drive_access_grants \
+             (tenant_id, workspace_id, doc_id, subject_id, actor_id, role, view_only, \
+              generation, revoked, share_expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, to_timestamp($10::double precision)) \
+             ON CONFLICT (tenant_id, workspace_id, doc_id, subject_id) DO UPDATE \
+             SET actor_id = EXCLUDED.actor_id, \
+                 role = EXCLUDED.role, \
+                 view_only = EXCLUDED.view_only, \
+                 generation = EXCLUDED.generation, \
+                 revoked = EXCLUDED.revoked, \
+                 share_expires_at = EXCLUDED.share_expires_at, \
+                 updated_at = now()",
+            &[
+                &grant.tenant_id.0,
+                &grant.workspace_id.0,
+                &grant.doc_id.0,
+                &grant.subject_id,
+                &grant.actor_id.0,
+                &role_str,
+                &grant.view_only,
+                &gen_i64,
+                &grant.revoked,
+                &exp_secs,
+            ],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        self.known_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((grant.tenant_id, grant.workspace_id));
+        Ok(())
+    }
+
+    /// Read one tenant's append-only hash-chained audit trail under forced RLS.
+    pub fn tenant_audit_log(
+        &self,
+        tenant_id: TenantId,
+    ) -> Result<Vec<HashChainedAuditEntry>, BlobDenyReason> {
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, None)?;
+        let tenant_str = tenant_id.0.to_string();
+        tx.execute(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true)",
+            &[&tenant_str],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        let rows = tx
+            .query(
+                "SELECT seq, occurred_at, region, tenant_id, workspace_id, doc_id, actor_id, \
+                        event_code, generation, epoch, prev_hash, entry_hash \
+                 FROM drive_audit_events \
+                 WHERE tenant_id = $1 \
+                 ORDER BY seq ASC",
+                &[&tenant_id.0],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let region_str: String = row.get(2);
+            let region = parse_home_region(&region_str)?;
+            out.push(HashChainedAuditEntry {
+                seq: row.get::<_, i64>(0) as u64,
+                timestamp: UnixTime(row.get::<_, i64>(1) as u64),
+                region,
+                tenant_id: TenantId(row.get(3)),
+                workspace_id: WorkspaceId(row.get(4)),
+                doc_id: DocumentId(row.get(5)),
+                actor_id: ActorId(row.get(6)),
+                event: row.get(7),
+                generation: row.get::<_, i64>(8) as u64,
+                epoch: row.get::<_, i64>(9) as u64,
+                prev_hash: row.get(10),
+                entry_hash: row.get(11),
+            });
+        }
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(out)
+    }
+
+    /// Expire uncommitted abandoned staged parts for one explicit RLS scope.
+    pub fn expire_abandoned_parts_for_scope(
+        &self,
+        scope: &RlsScope,
+        now: UnixTime,
+    ) -> Result<Vec<String>, BlobDenyReason> {
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let now_f64 = now.secs() as f64;
+        let rows = tx
+            .query(
+                "DELETE FROM drive_staged_parts \
+                 WHERE committed = false \
+                   AND expires_at < to_timestamp($1::double precision) \
+                 RETURNING storage_key",
+                &[&now_f64],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(rows.into_iter().map(|r| r.get(0)).collect())
+    }
+
+    fn read_epoch_state_tx(
+        tx: &mut Transaction<'_>,
+        region: BlobRegion,
+    ) -> Result<(u64, RolloutMode, bool), BlobDenyReason> {
+        let Some(row) = tx
+            .query_opt(
+                "SELECT epoch, rollout_mode, issuance_enabled \
+                 FROM drive_grant_epochs WHERE region = $1",
+                &[&region.as_str()],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Err(BlobDenyReason::RolloutClosed);
+        };
+        let epoch = row.get::<_, i64>(0) as u64;
+        let mode_str: String = row.get(1);
+        let mode = str_to_rollout(&mode_str)?;
+        let enabled: bool = row.get(2);
+        Ok((epoch, mode, enabled))
+    }
+
+    fn append_audit_tx(
+        tx: &mut Transaction<'_>,
+        rec: &AuditRecord<'_>,
+    ) -> Result<(), BlobDenyReason> {
+        let last = tx
+            .query_opt(
+                "SELECT seq, entry_hash \
+                 FROM drive_audit_events \
+                 WHERE tenant_id = $1 \
+                 ORDER BY seq DESC \
+                 LIMIT 1",
+                &[&rec.scope.tenant_id.0],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        let (seq, prev_hash) = match last {
+            Some(row) => ((row.get::<_, i64>(0) as u64) + 1, row.get::<_, String>(1)),
+            None => (1, String::from(GENESIS_AUDIT_HASH)),
+        };
+        let mut entry = HashChainedAuditEntry {
+            seq,
+            timestamp: rec.now,
+            region: rec.scope.region,
+            tenant_id: rec.scope.tenant_id,
+            workspace_id: rec.scope.workspace_id,
+            doc_id: rec.doc_id,
+            actor_id: rec.actor_id,
+            event: rec.event.to_owned(),
+            generation: rec.generation,
+            epoch: rec.epoch,
+            prev_hash,
+            entry_hash: String::new(),
+        };
+        entry.entry_hash = compute_audit_hash(&entry);
+        let seq_i64 = entry.seq as i64;
+        let ts_i64 = rec.now.secs() as i64;
+        let gen_i64 = rec.generation as i64;
+        let epoch_i64 = rec.epoch as i64;
+        tx.execute(
+            "INSERT INTO drive_audit_events \
+             (tenant_id, seq, occurred_at, region, workspace_id, doc_id, actor_id, \
+              event_code, generation, epoch, prev_hash, entry_hash) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            &[
+                &entry.tenant_id.0,
+                &seq_i64,
+                &ts_i64,
+                &entry.region.as_str(),
+                &entry.workspace_id.0,
+                &entry.doc_id.0,
+                &entry.actor_id.0,
+                &entry.event,
+                &gen_i64,
+                &epoch_i64,
+                &entry.prev_hash,
+                &entry.entry_hash,
+            ],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(())
+    }
+
+    fn consume_nonce_tx(
+        tx: &mut Transaction<'_>,
+        region: BlobRegion,
+        kind: &str,
+        nonce_id: &str,
+        expires_at: UnixTime,
+    ) -> Result<(), BlobDenyReason> {
+        let exp_f64 = expires_at.secs() as f64;
+        let inserted = tx
+            .query_opt(
+                "INSERT INTO drive_blob_nonces (region, nonce_kind, nonce_id, expires_at) \
+                 VALUES ($1, $2, $3, to_timestamp($4::double precision)) \
+                 ON CONFLICT DO NOTHING \
+                 RETURNING nonce_id",
+                &[&region.as_str(), &kind, &nonce_id, &exp_f64],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        if inserted.is_none() {
+            return Err(BlobDenyReason::ReplayedNonce);
+        }
+        Ok(())
+    }
+}
+
+impl DriveStore for PgDriveStore {
+    fn grant_epoch(&self) -> u64 {
+        let mut client = self.client();
+        let Ok(mut tx) = begin_drive_tx(&mut client, None) else {
+            return 1;
+        };
+        let out = tx
+            .query_opt(
+                "SELECT epoch FROM drive_grant_epochs WHERE region = $1",
+                &[&self.region.as_str()],
+            )
+            .ok()
+            .flatten()
+            .map_or(1, |row| row.get::<_, i64>(0) as u64);
+        let _ = tx.commit();
+        out
+    }
+
+    fn rollout_mode(&self) -> RolloutMode {
+        let mut client = self.client();
+        let Ok(mut tx) = begin_drive_tx(&mut client, None) else {
+            return RolloutMode::DenyFirst;
+        };
+        let out = tx
+            .query_opt(
+                "SELECT rollout_mode FROM drive_grant_epochs WHERE region = $1",
+                &[&self.region.as_str()],
+            )
+            .ok()
+            .flatten()
+            .and_then(|row| str_to_rollout(&row.get::<_, String>(0)).ok())
+            .unwrap_or(RolloutMode::DenyFirst);
+        let _ = tx.commit();
+        out
+    }
+
+    fn issuance_enabled(&self) -> bool {
+        let mut client = self.client();
+        let Ok(mut tx) = begin_drive_tx(&mut client, None) else {
+            return false;
+        };
+        let out = tx
+            .query_opt(
+                "SELECT issuance_enabled FROM drive_grant_epochs WHERE region = $1",
+                &[&self.region.as_str()],
+            )
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.get::<_, bool>(0));
+        let _ = tx.commit();
+        out
+    }
+
+    fn is_canary_workspace(&self, workspace_handle: &str) -> bool {
+        self.canary_workspaces
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(workspace_handle)
+    }
+
+    fn read_document_and_grant_rls(
+        &self,
+        scope: &RlsScope,
+        doc_id: DocumentId,
+        subject_id: &str,
+    ) -> Result<Option<(BlobDocumentRow, AccessGrantRow)>, BlobDenyReason> {
+        if scope.region != self.region.home_region() {
+            return Err(BlobDenyReason::ResidencyViolation);
+        }
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let Some(doc_row) = tx
+            .query_opt(
+                "SELECT object_version, home_region, blob_id, storage_mac, total_bytes, \
+                        watermarked_tile_blob_id, watermarked_tile_storage_mac, \
+                        watermarked_tile_bytes \
+                 FROM drive_blob_authorizations \
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &doc_id.0],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Ok(None);
+        };
+        let Some(grant_row) = tx
+            .query_opt(
+                "SELECT actor_id, role, view_only, generation, revoked, \
+                        EXTRACT(EPOCH FROM share_expires_at)::bigint \
+                 FROM drive_access_grants \
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &doc_id.0,
+                    &subject_id,
+                ],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Ok(None);
+        };
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+
+        let home_str: String = doc_row.get(1);
+        let blob_id = parse_blob_id(doc_row.get(2))?;
+        let storage_mac = parse_storage_mac(doc_row.get(3))?;
+        let tile_blob_id = doc_row
+            .get::<_, Option<Vec<u8>>>(5)
+            .map(parse_blob_id)
+            .transpose()?;
+        let tile_storage_mac = doc_row
+            .get::<_, Option<Vec<u8>>>(6)
+            .map(parse_storage_mac)
+            .transpose()?;
+        let doc = BlobDocumentRow {
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            doc_id,
+            object_version: doc_row.get(0),
+            home_region: parse_home_region(&home_str)?,
+            blob_id,
+            storage_mac,
+            total_bytes: doc_row.get::<_, i64>(4) as u64,
+            watermarked_tile_blob_id: tile_blob_id,
+            watermarked_tile_storage_mac: tile_storage_mac,
+            watermarked_tile_bytes: doc_row.get::<_, Option<i64>>(7).map(|v| v as u64),
+        };
+        let role_str: String = grant_row.get(1);
+        let grant = AccessGrantRow {
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            doc_id,
+            subject_id: subject_id.to_owned(),
+            actor_id: ActorId(grant_row.get(0)),
+            role: str_to_role(&role_str)?,
+            view_only: grant_row.get(2),
+            generation: grant_row.get::<_, i64>(3) as u64,
+            revoked: grant_row.get(4),
+            share_expires_at: grant_row
+                .get::<_, Option<i64>>(5)
+                .map(|secs| UnixTime(secs as u64)),
+        };
+        Ok(Some((doc, grant)))
+    }
+
+    fn register_issued_grant(
+        &self,
+        grant_jti: String,
+        binding: IssuedGrantBinding,
+    ) -> Result<(), BlobDenyReason> {
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(&binding.scope))?;
+        let part_idx = binding.staged_part_index.map(|i| i as i32);
+        let exp_f64 = binding.expires_at.secs() as f64;
+        tx.execute(
+            "INSERT INTO drive_issued_grants \
+             (grant_jti, region, tenant_id, workspace_id, doc_id, subject_id, actor_id, \
+              upload_id, staged_part_index, target_version, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, to_timestamp($11::double precision))",
+            &[
+                &grant_jti,
+                &self.region.as_str(),
+                &binding.scope.tenant_id.0,
+                &binding.scope.workspace_id.0,
+                &binding.doc_id.0,
+                &binding.subject_id,
+                &binding.actor_id.0,
+                &binding.upload_id,
+                &part_idx,
+                &binding.target_version,
+                &exp_f64,
+            ],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(())
+    }
+
+    fn register_staged_part(&self, part: StagedPartRecord) -> Result<(), BlobDenyReason> {
+        let scope = RlsScope {
+            tenant_id: part.tenant_id,
+            workspace_id: part.workspace_id,
+            region: self.region.home_region(),
+        };
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(&scope))?;
+        let part_index = part.part_index as i32;
+        let range_start = part.range.start as i64;
+        let range_end = part.range.end_inclusive as i64;
+        let size_bytes = part.size_bytes as i64;
+        let exp_f64 = part.expires_at.secs() as f64;
+        tx.execute(
+            "INSERT INTO drive_staged_parts \
+             (tenant_id, workspace_id, upload_id, doc_id, target_version, part_index, \
+              range_start, range_end, storage_key, expected_sha256, size_bytes, uploaded, \
+              committed, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, to_timestamp($14::double precision)) \
+             ON CONFLICT (tenant_id, workspace_id, upload_id, part_index) DO UPDATE \
+             SET storage_key = EXCLUDED.storage_key, \
+                 expected_sha256 = EXCLUDED.expected_sha256, \
+                 size_bytes = EXCLUDED.size_bytes, \
+                 uploaded = EXCLUDED.uploaded, \
+                 committed = EXCLUDED.committed, \
+                 expires_at = EXCLUDED.expires_at",
+            &[
+                &part.tenant_id.0,
+                &part.workspace_id.0,
+                &part.upload_id,
+                &part.doc_id.0,
+                &part.target_version,
+                &part_index,
+                &range_start,
+                &range_end,
+                &part.storage_key,
+                &part.expected_sha256,
+                &size_bytes,
+                &part.uploaded,
+                &part.committed,
+                &exp_f64,
+            ],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        self.known_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((part.tenant_id, part.workspace_id));
+        Ok(())
+    }
+
+    fn derive_staged_part_key(
+        &self,
+        scope: &RlsScope,
+        upload_id: &str,
+        part_index: u32,
+        nonce: &[u8; 16],
+    ) -> Result<String, BlobDenyReason> {
+        let ws_keys = self.workspace_keys(scope)?;
+        crypto_derive_staged_part_key(&ws_keys, self.region, upload_id, part_index, nonce)
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)
+    }
+
+    fn authorize_locked(
+        &self,
+        params: &LockedAuthorizeParams<'_>,
+    ) -> Result<LockedAuthorizeDecision, BlobDenyReason> {
+        if params.region != self.region {
+            return Err(BlobDenyReason::WrongRegion);
+        }
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, None)?;
+
+        let (current_epoch, rollout, _) = Self::read_epoch_state_tx(&mut tx, self.region)?;
+        match rollout {
+            RolloutMode::DenyFirst => return Err(BlobDenyReason::RolloutClosed),
+            RolloutMode::Canary => {
+                if !self.is_canary_workspace(params.workspace_handle) {
+                    return Err(BlobDenyReason::RolloutClosed);
+                }
+            }
+            RolloutMode::Enabled => {}
+        }
+        if params.epoch != current_epoch {
+            return Err(BlobDenyReason::EpochMismatch);
+        }
+
+        // Pre-auth narrow SECURITY DEFINER lookup maps `grant_jti` -> RLS scope.
+        let Some(issued) = tx
+            .query_opt(
+                "SELECT tenant_id, workspace_id, doc_id, subject_id, actor_id, \
+                        upload_id, staged_part_index, target_version \
+                 FROM drive_lookup_issued_grant($1, $2)",
+                &[&self.region.as_str(), &params.grant_jti],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Err(BlobDenyReason::InvalidGrant);
+        };
+
+        let scope = RlsScope {
+            tenant_id: TenantId(issued.get(0)),
+            workspace_id: WorkspaceId(issued.get(1)),
+            region: self.region.home_region(),
+        };
+        let doc_id = DocumentId(issued.get(2));
+        let subject_id: String = issued.get(3);
+        let actor_id = ActorId(issued.get(4));
+        let upload_id: Option<String> = issued.get(5);
+        let staged_part_index: Option<i32> = issued.get(6);
+        let target_version: Option<String> = issued.get(7);
+
+        if subject_id != params.subject_id {
+            return Err(BlobDenyReason::AccessDenied);
+        }
+
+        // Bind transaction-local forced RLS BEFORE reading any tenant/workspace tables!
+        set_rls_scope(&mut tx, &scope)?;
+
+        // Lock per-share access grant row (`SELECT ... FOR UPDATE`) and document row.
+        let Some(access_row) = tx
+            .query_opt(
+                "SELECT actor_id, role, view_only, generation, revoked, \
+                        EXTRACT(EPOCH FROM share_expires_at)::bigint \
+                 FROM drive_access_grants \
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4 \
+                 FOR UPDATE",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &doc_id.0,
+                    &subject_id,
+                ],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Err(BlobDenyReason::AccessDenied);
+        };
+
+        let Some(doc_row) = tx
+            .query_opt(
+                "SELECT object_version, home_region, storage_mac, total_bytes, \
+                        watermarked_tile_storage_mac, watermarked_tile_bytes \
+                 FROM drive_blob_authorizations \
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
+                 FOR UPDATE",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &doc_id.0],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Err(BlobDenyReason::AccessDenied);
+        };
+
+        let row_actor = ActorId(access_row.get(0));
+        let role = str_to_role(&access_row.get::<_, String>(1))?;
+        let view_only: bool = access_row.get(2);
+        let generation = access_row.get::<_, i64>(3) as u64;
+        let revoked: bool = access_row.get(4);
+        let share_expires_at = access_row
+            .get::<_, Option<i64>>(5)
+            .map(|secs| UnixTime(secs as u64));
+
+        let object_version: String = doc_row.get(0);
+        let home_region = parse_home_region(&doc_row.get::<_, String>(1))?;
+        let storage_mac = parse_storage_mac(doc_row.get(2))?;
+        let total_bytes = doc_row.get::<_, i64>(3) as u64;
+        let tile_storage_mac = doc_row
+            .get::<_, Option<Vec<u8>>>(4)
+            .map(parse_storage_mac)
+            .transpose()?;
+        let tile_bytes = doc_row.get::<_, Option<i64>>(5).map(|v| v as u64);
+
+        if row_actor != actor_id
+            || home_region != self.region.home_region()
+            || workspace_handle_for(scope.workspace_id) != params.workspace_handle
+        {
+            return Err(BlobDenyReason::AccessDenied);
+        }
+        if revoked || generation != params.generation {
+            return Err(BlobDenyReason::Revoked);
+        }
+        if share_expires_at.is_some_and(|exp| params.now.secs() > exp.secs()) {
+            return Err(BlobDenyReason::Revoked);
+        }
+        if !params
+            .representation
+            .is_allowed_for(role, view_only, params.method)
+        {
+            return Err(
+                if params.representation == BlobRepresentation::CiphertextChunk {
+                    BlobDenyReason::ViewerSourceForbidden
+                } else {
+                    BlobDenyReason::AccessDenied
+                },
+            );
+        }
+
+        // Atomic single-use nonce consumption (`INSERT ... ON CONFLICT DO NOTHING`).
+        Self::consume_nonce_tx(
+            &mut tx,
+            self.region,
+            "proof",
+            params.proof_jti,
+            params.grant_expires_at,
+        )?;
+        Self::consume_nonce_tx(
+            &mut tx,
+            self.region,
+            "grant",
+            params.grant_jti,
+            params.grant_expires_at,
+        )?;
+
+        let decision = match params.method {
+            BlobMethod::Get | BlobMethod::Head => {
+                if object_version != params.object_version {
+                    return Err(BlobDenyReason::VersionMismatch);
+                }
+                let (mac, bytes) = match params.representation {
+                    BlobRepresentation::CiphertextChunk => (storage_mac, total_bytes),
+                    BlobRepresentation::WatermarkedTile => (
+                        tile_storage_mac.ok_or(BlobDenyReason::AccessDenied)?,
+                        tile_bytes.ok_or(BlobDenyReason::AccessDenied)?,
+                    ),
+                    BlobRepresentation::StagedPart => return Err(BlobDenyReason::AccessDenied),
+                };
+                if bytes == 0 || params.range.end_inclusive >= bytes {
+                    return Err(BlobDenyReason::RangeMismatch);
+                }
+                let storage_key = workspace_blob_object_key(scope.workspace_id, &mac);
+                LockedAuthorizeDecision {
+                    scope,
+                    doc_id,
+                    actor_id,
+                    storage_key,
+                    staged_storage_keys: None,
+                    total_bytes: bytes,
+                    expected_sha256: None,
+                    chunk_sha256: None,
+                    max_bytes: params.range.len(),
+                }
+            }
+            BlobMethod::PutPart => {
+                let up_id = upload_id.as_deref().ok_or(BlobDenyReason::InvalidGrant)?;
+                let part_idx = staged_part_index.ok_or(BlobDenyReason::InvalidGrant)?;
+                let Some(part_row) = tx
+                    .query_opt(
+                        "SELECT doc_id, target_version, range_start, range_end, storage_key, \
+                                expected_sha256, size_bytes, committed, \
+                                EXTRACT(EPOCH FROM expires_at)::bigint \
+                         FROM drive_staged_parts \
+                         WHERE tenant_id = $1 AND workspace_id = $2 \
+                           AND upload_id = $3 AND part_index = $4 \
+                         FOR UPDATE",
+                        &[&scope.tenant_id.0, &scope.workspace_id.0, &up_id, &part_idx],
+                    )
+                    .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+                else {
+                    return Err(BlobDenyReason::InvalidGrant);
+                };
+                let p_doc = DocumentId(part_row.get(0));
+                let p_ver: String = part_row.get(1);
+                let p_range = ByteInterval::new(
+                    part_row.get::<_, i64>(2) as u64,
+                    part_row.get::<_, i64>(3) as u64,
+                )?;
+                let storage_key: String = part_row.get(4);
+                let expected_sha: String = part_row.get(5);
+                let size_bytes = part_row.get::<_, i64>(6) as u64;
+                let committed: bool = part_row.get(7);
+                let expires_at = UnixTime(part_row.get::<_, i64>(8) as u64);
+
+                if p_doc != doc_id || p_ver != params.object_version {
+                    return Err(BlobDenyReason::VersionMismatch);
+                }
+                if committed || params.now.secs() > expires_at.secs() {
+                    return Err(BlobDenyReason::ExpiredGrant);
+                }
+                if p_range != params.range {
+                    return Err(BlobDenyReason::RangeMismatch);
+                }
+                if params.expected_sha256 != Some(expected_sha.as_str())
+                    || params
+                        .content_sha256
+                        .is_some_and(|actual| actual != expected_sha)
+                {
+                    return Err(BlobDenyReason::DigestMismatch);
+                }
+                tx.execute(
+                    "UPDATE drive_staged_parts SET uploaded = true \
+                     WHERE tenant_id = $1 AND workspace_id = $2 \
+                       AND upload_id = $3 AND part_index = $4",
+                    &[&scope.tenant_id.0, &scope.workspace_id.0, &up_id, &part_idx],
+                )
+                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+
+                LockedAuthorizeDecision {
+                    scope,
+                    doc_id,
+                    actor_id,
+                    storage_key,
+                    staged_storage_keys: None,
+                    total_bytes: size_bytes,
+                    expected_sha256: Some(expected_sha),
+                    chunk_sha256: None,
+                    max_bytes: size_bytes,
+                }
+            }
+            BlobMethod::FinalizeUpload => {
+                let up_id = upload_id.as_deref().ok_or(BlobDenyReason::InvalidGrant)?;
+                let target_ver = target_version
+                    .as_deref()
+                    .ok_or(BlobDenyReason::InvalidGrant)?;
+                if target_ver != params.object_version {
+                    return Err(BlobDenyReason::VersionMismatch);
+                }
+                let requested_parts = params.staged_parts.ok_or(BlobDenyReason::InvalidGrant)?;
+                if requested_parts.is_empty() {
+                    return Err(BlobDenyReason::InvalidGrant);
+                }
+
+                let mut staged_keys = Vec::with_capacity(requested_parts.len());
+                let mut expected_offset: u64 = 0;
+                for (idx, part_ref) in requested_parts.iter().enumerate() {
+                    if part_ref.part_index != idx as u32 {
+                        return Err(BlobDenyReason::RangeMismatch);
+                    }
+                    let p_idx = part_ref.part_index as i32;
+                    let Some(staged) = tx
+                        .query_opt(
+                            "SELECT doc_id, target_version, range_start, range_end, storage_key, \
+                                    expected_sha256, uploaded, committed, \
+                                    EXTRACT(EPOCH FROM expires_at)::bigint \
+                             FROM drive_staged_parts \
+                             WHERE tenant_id = $1 AND workspace_id = $2 \
+                               AND upload_id = $3 AND part_index = $4 \
+                             FOR UPDATE",
+                            &[&scope.tenant_id.0, &scope.workspace_id.0, &up_id, &p_idx],
+                        )
+                        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+                    else {
+                        return Err(BlobDenyReason::InvalidGrant);
+                    };
+                    let s_doc = DocumentId(staged.get(0));
+                    let s_ver: String = staged.get(1);
+                    let s_range = ByteInterval::new(
+                        staged.get::<_, i64>(2) as u64,
+                        staged.get::<_, i64>(3) as u64,
+                    )?;
+                    let s_key: String = staged.get(4);
+                    let s_sha: String = staged.get(5);
+                    let s_uploaded: bool = staged.get(6);
+                    let s_committed: bool = staged.get(7);
+                    let s_exp = UnixTime(staged.get::<_, i64>(8) as u64);
+
+                    if s_doc != doc_id || s_ver != target_ver {
+                        return Err(BlobDenyReason::VersionMismatch);
+                    }
+                    if !s_uploaded || s_committed || params.now.secs() > s_exp.secs() {
+                        return Err(BlobDenyReason::InvalidGrant);
+                    }
+                    if s_range != part_ref.range
+                        || s_sha != part_ref.sha256
+                        || s_range.start != expected_offset
+                    {
+                        return Err(BlobDenyReason::DigestMismatch);
+                    }
+                    expected_offset = s_range
+                        .end_inclusive
+                        .checked_add(1)
+                        .ok_or(BlobDenyReason::OversizedBody)?;
+                    staged_keys.push(s_key);
+                }
+
+                let server_manifest_sha = compute_parts_manifest_sha256(requested_parts);
+                if params.expected_sha256 != Some(server_manifest_sha.as_str()) {
+                    return Err(BlobDenyReason::DigestMismatch);
+                }
+
+                let ws_keys = self.workspace_keys(&scope)?;
+                let published_blob_id =
+                    ws_keys.compute_blob_id(BlobPurpose::Original, server_manifest_sha.as_bytes());
+                let published_storage_mac =
+                    ws_keys.compute_storage_mac(server_manifest_sha.as_bytes());
+                let published_key = ws_keys.storage_object_key(&published_storage_mac);
+
+                let total_i64 = expected_offset as i64;
+                let gen_i64 = generation as i64;
+                let epoch_i64 = current_epoch as i64;
+                let pending_exp = params.now.plus(60).secs() as f64;
+                let blob_id_bytes = published_blob_id.as_bytes().as_slice();
+                let storage_mac_bytes = published_storage_mac.as_bytes().as_slice();
+                tx.execute(
+                    "INSERT INTO drive_pending_finalizes \
+                     (decision_id, region, tenant_id, workspace_id, doc_id, subject_id, actor_id, \
+                      upload_id, target_version, manifest_sha256, blob_id, storage_mac, \
+                      published_key, total_bytes, expected_generation, expected_epoch, expires_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
+                             to_timestamp($17::double precision))",
+                    &[
+                        &params.decision_id,
+                        &self.region.as_str(),
+                        &scope.tenant_id.0,
+                        &scope.workspace_id.0,
+                        &doc_id.0,
+                        &subject_id,
+                        &actor_id.0,
+                        &up_id,
+                        &target_ver,
+                        &server_manifest_sha,
+                        &blob_id_bytes,
+                        &storage_mac_bytes,
+                        &published_key,
+                        &total_i64,
+                        &gen_i64,
+                        &epoch_i64,
+                        &pending_exp,
+                    ],
+                )
+                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+
+                LockedAuthorizeDecision {
+                    scope,
+                    doc_id,
+                    actor_id,
+                    storage_key: published_key,
+                    staged_storage_keys: Some(staged_keys),
+                    total_bytes: expected_offset,
+                    expected_sha256: Some(server_manifest_sha),
+                    chunk_sha256: None,
+                    max_bytes: expected_offset,
+                }
+            }
+        };
+
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(decision)
+    }
+
+    fn commit_finalize_locked(
+        &self,
+        params: &LockedCommitParams<'_>,
+    ) -> Result<LockedCommitDecision, BlobDenyReason> {
+        if params.region != self.region {
+            return Err(BlobDenyReason::WrongRegion);
+        }
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, None)?;
+
+        let (current_epoch, _, _) = Self::read_epoch_state_tx(&mut tx, self.region)?;
+        let Some(pending) = tx
+            .query_opt(
+                "SELECT tenant_id, workspace_id, doc_id, subject_id, actor_id, upload_id, \
+                        target_version, manifest_sha256, blob_id, storage_mac, published_key, \
+                        total_bytes, expected_generation, expected_epoch, \
+                        EXTRACT(EPOCH FROM expires_at)::bigint \
+                 FROM drive_lookup_pending_finalize($1, $2)",
+                &[&self.region.as_str(), &params.decision_id],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Err(BlobDenyReason::InvalidGrant);
+        };
+
+        let scope = RlsScope {
+            tenant_id: TenantId(pending.get(0)),
+            workspace_id: WorkspaceId(pending.get(1)),
+            region: self.region.home_region(),
+        };
+        let doc_id = DocumentId(pending.get(2));
+        let subject_id: String = pending.get(3);
+        let actor_id = ActorId(pending.get(4));
+        let upload_id: String = pending.get(5);
+        let target_version: String = pending.get(6);
+        let manifest_sha256: String = pending.get(7);
+        let blob_id_raw: Vec<u8> = pending.get(8);
+        let storage_mac_raw: Vec<u8> = pending.get(9);
+        let published_key: String = pending.get(10);
+        let total_bytes = pending.get::<_, i64>(11) as u64;
+        let expected_gen = pending.get::<_, i64>(12) as u64;
+        let expected_epoch = pending.get::<_, i64>(13) as u64;
+        let expires_at = UnixTime(pending.get::<_, i64>(14) as u64);
+
+        set_rls_scope(&mut tx, &scope)?;
+
+        // Consume pending finalize row atomically under RLS.
+        let deleted = tx
+            .execute(
+                "DELETE FROM drive_pending_finalizes WHERE decision_id = $1",
+                &[&params.decision_id],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        if deleted != 1 {
+            return Err(BlobDenyReason::InvalidGrant);
+        }
+        if params.now.secs() > expires_at.secs() {
+            return Err(BlobDenyReason::ExpiredGrant);
+        }
+        if current_epoch != expected_epoch {
+            return Err(BlobDenyReason::EpochMismatch);
+        }
+        if published_key != params.storage_key
+            || total_bytes != params.total_bytes
+            || manifest_sha256 != params.manifest_sha256
+        {
+            return Err(BlobDenyReason::DigestMismatch);
+        }
+
+        // Re-lock access grant row and confirm not revoked while Worker was assembling parts.
+        let Some(access) = tx
+            .query_opt(
+                "SELECT generation, revoked, EXTRACT(EPOCH FROM share_expires_at)::bigint \
+                 FROM drive_access_grants \
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4 \
+                 FOR UPDATE",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &doc_id.0,
+                    &subject_id,
+                ],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Err(BlobDenyReason::AccessDenied);
+        };
+        let generation = access.get::<_, i64>(0) as u64;
+        let revoked: bool = access.get(1);
+        let share_exp = access
+            .get::<_, Option<i64>>(2)
+            .map(|secs| UnixTime(secs as u64));
+        if revoked
+            || generation != expected_gen
+            || share_exp.is_some_and(|exp| params.now.secs() > exp.secs())
+        {
+            return Err(BlobDenyReason::Revoked);
+        }
+
+        // Append per-tenant hash-chained audit record (verified by PostgreSQL BEFORE INSERT trigger).
+        Self::append_audit_tx(
+            &mut tx,
+            &AuditRecord {
+                scope: &scope,
+                doc_id,
+                actor_id,
+                event: "drive.blob_finalize",
+                generation,
+                epoch: current_epoch,
+                now: params.now,
+            },
+        )?;
+
+        // Mark staged parts committed so `expire_abandoned_parts` never expires them.
+        tx.execute(
+            "UPDATE drive_staged_parts SET committed = true \
+             WHERE tenant_id = $1 AND workspace_id = $2 \
+               AND upload_id = $3 AND doc_id = $4 AND target_version = $5",
+            &[
+                &scope.tenant_id.0,
+                &scope.workspace_id.0,
+                &upload_id,
+                &doc_id.0,
+                &target_version,
+            ],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+
+        // Flip live document version pointer ONLY now that R2 storage confirmed write.
+        let total_i64 = total_bytes as i64;
+        tx.execute(
+            "UPDATE drive_blob_authorizations \
+             SET object_version = $4, blob_id = $5, storage_mac = $6, total_bytes = $7, \
+                 updated_at = now() \
+             WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+            &[
+                &scope.tenant_id.0,
+                &scope.workspace_id.0,
+                &doc_id.0,
+                &target_version,
+                &blob_id_raw,
+                &storage_mac_raw,
+                &total_i64,
+            ],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+
+        Ok(LockedCommitDecision {
+            scope,
+            doc_id,
+            actor_id,
+            object_version: target_version,
+            total_bytes,
+            generation,
+            epoch: current_epoch,
+        })
+    }
+
+    fn revoke_subject_locked(
+        &self,
+        scope: &RlsScope,
+        doc_id: DocumentId,
+        subject_id: &str,
+        actor_id: ActorId,
+        now: UnixTime,
+    ) -> Result<u64, BlobDenyReason> {
+        if scope.region != self.region.home_region() {
+            return Err(BlobDenyReason::ResidencyViolation);
+        }
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let (current_epoch, _, _) = Self::read_epoch_state_tx(&mut tx, self.region)?;
+
+        let Some(row) = tx
+            .query_opt(
+                "SELECT generation \
+                 FROM drive_access_grants \
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4 \
+                 FOR UPDATE",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &doc_id.0,
+                    &subject_id,
+                ],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Err(BlobDenyReason::AccessDenied);
+        };
+        let next_gen = (row.get::<_, i64>(0) as u64).saturating_add(1);
+
+        // Write external object-locked regional WORM ledger FIRST (survives DB restore!).
+        self.ledger.append_locked(&RevocationLedgerEntry {
+            region: self.region,
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            doc_id,
+            subject_id: subject_id.to_owned(),
+            min_generation: next_gen,
+            revoked_at: now,
+        })?;
+
+        Self::append_audit_tx(
+            &mut tx,
+            &AuditRecord {
+                scope,
+                doc_id,
+                actor_id,
+                event: "drive.blob_revoke",
+                generation: next_gen,
+                epoch: current_epoch,
+                now,
+            },
+        )?;
+
+        let next_gen_i64 = next_gen as i64;
+        tx.execute(
+            "UPDATE drive_access_grants \
+             SET generation = $5, revoked = true, updated_at = now() \
+             WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4",
+            &[
+                &scope.tenant_id.0,
+                &scope.workspace_id.0,
+                &doc_id.0,
+                &subject_id,
+                &next_gen_i64,
+            ],
+        )
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(next_gen)
+    }
+
+    fn reconcile_revocations_and_rotate_epoch(
+        &self,
+        ledger: &[RevocationLedgerEntry],
+        actor_id: ActorId,
+        now: UnixTime,
+    ) -> Result<u64, BlobDenyReason> {
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, None)?;
+        let row = tx
+            .query_one(
+                "UPDATE drive_grant_epochs \
+                 SET epoch = epoch + 1, updated_at = now() \
+                 WHERE region = $1 \
+                 RETURNING epoch",
+                &[&self.region.as_str()],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        let next_epoch = row.get::<_, i64>(0) as u64;
+
+        for entry in ledger {
+            if entry.region != self.region {
+                return Err(BlobDenyReason::ResidencyViolation);
+            }
+            let scope = RlsScope {
+                tenant_id: entry.tenant_id,
+                workspace_id: entry.workspace_id,
+                region: self.region.home_region(),
+            };
+            set_rls_scope(&mut tx, &scope)?;
+            let min_gen_i64 = entry.min_generation as i64;
+            tx.execute(
+                "UPDATE drive_access_grants \
+                 SET revoked = true, generation = GREATEST(generation, $5), updated_at = now() \
+                 WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4",
+                &[
+                    &entry.tenant_id.0,
+                    &entry.workspace_id.0,
+                    &entry.doc_id.0,
+                    &entry.subject_id,
+                    &min_gen_i64,
+                ],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+            Self::append_audit_tx(
+                &mut tx,
+                &AuditRecord {
+                    scope: &scope,
+                    doc_id: entry.doc_id,
+                    actor_id,
+                    event: "drive.epoch_reconcile",
+                    generation: entry.min_generation,
+                    epoch: next_epoch,
+                    now,
+                },
+            )?;
+        }
+
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(next_epoch)
+    }
+
+    fn expire_abandoned_parts(&self, now: UnixTime) -> Vec<String> {
+        let scopes: Vec<(TenantId, WorkspaceId)> = self
+            .known_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        let mut expired = Vec::new();
+        for (tenant_id, workspace_id) in scopes {
+            let scope = RlsScope {
+                tenant_id,
+                workspace_id,
+                region: self.region.home_region(),
+            };
+            if let Ok(mut keys) = self.expire_abandoned_parts_for_scope(&scope, now) {
+                expired.append(&mut keys);
+            }
+        }
+        expired
+    }
+
+    fn prune_expired_nonces(&self, now: UnixTime) -> usize {
+        let mut client = self.client();
+        let Ok(mut tx) = begin_drive_tx(&mut client, None) else {
+            return 0;
+        };
+        let now_f64 = now.secs() as f64;
+        let deleted = tx
+            .query_one(
+                "SELECT drive_prune_expired_nonces(to_timestamp($1::double precision))",
+                &[&now_f64],
+            )
+            .map_or(0, |row| row.get::<_, i64>(0).max(0) as usize);
+        let _ = tx.commit();
+        deleted
+    }
+
+    fn record_grant_issued(&self) {
+        self.counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .grants_issued += 1;
+    }
+
+    fn record_authorize_metric(
+        &self,
+        allowed: bool,
+        reason: BlobDenyReason,
+        method: BlobMethod,
+        bytes: u64,
+        latency_ms: u64,
+    ) {
+        let mut c = self.counters.lock().unwrap_or_else(|p| p.into_inner());
+        c.origin_control_calls += 1;
+        c.total_decision_latency_ms = c.total_decision_latency_ms.saturating_add(latency_ms);
+        if allowed {
+            c.authorize_allowed += 1;
+            c.chunks_transferred += 1;
+            c.bytes_transferred = c.bytes_transferred.saturating_add(bytes);
+            if method.is_write() {
+                c.r2_class_a_ops += 1;
+            } else {
+                c.r2_class_b_ops += 1;
+            }
+        } else {
+            c.authorize_denied += 1;
+            *self
+                .denials_by_reason
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(reason)
+                .or_insert(0) += 1;
+        }
+    }
+
+    fn counters(&self) -> R2CostCounters {
+        self.counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+/// Begin a transaction with the mandatory platform prelude:
+/// 1. `SET LOCAL ROLE maktab_drive_app` ([`SET_DRIVE_APP_ROLE_SQL`])
+/// 2. `SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true)`
+///    ([`PIN_DRIVE_SEARCH_PATH_SQL`])
+/// 3. Optional transaction-local `maktab.*` RLS scope GUCs.
+fn begin_drive_tx<'a>(
+    client: &'a mut Client,
+    scope: Option<&RlsScope>,
+) -> Result<Transaction<'a>, BlobDenyReason> {
+    let mut tx = client
+        .transaction()
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    tx.batch_execute(SET_DRIVE_APP_ROLE_SQL)
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[])
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    if let Some(s) = scope {
+        set_rls_scope(&mut tx, s)?;
+    }
+    Ok(tx)
+}
+
+fn set_rls_scope(tx: &mut Transaction<'_>, scope: &RlsScope) -> Result<(), BlobDenyReason> {
+    let tenant = scope.tenant_id.0.to_string();
+    let workspace = scope.workspace_id.0.to_string();
+    let region = scope.region.as_str();
+    tx.query_one(
+        "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                pg_catalog.set_config('maktab.region', $3, true)",
+        &[&tenant, &workspace, &region],
+    )
+    .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    Ok(())
+}
+
+fn parse_blob_id(bytes: Vec<u8>) -> Result<BlobId, BlobDenyReason> {
+    let arr =
+        <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    Ok(BlobId::from_bytes(arr))
+}
+
+fn parse_storage_mac(bytes: Vec<u8>) -> Result<StorageMac, BlobDenyReason> {
+    let arr =
+        <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+    Ok(StorageMac::from_bytes(arr))
+}
+
+fn rollout_to_str(mode: RolloutMode) -> &'static str {
+    match mode {
+        RolloutMode::DenyFirst => "deny_first",
+        RolloutMode::Canary => "canary",
+        RolloutMode::Enabled => "enabled",
+    }
+}
+
+fn str_to_rollout(s: &str) -> Result<RolloutMode, BlobDenyReason> {
+    match s {
+        "deny_first" => Ok(RolloutMode::DenyFirst),
+        "canary" => Ok(RolloutMode::Canary),
+        "enabled" => Ok(RolloutMode::Enabled),
+        _ => Err(BlobDenyReason::AuthorityUnavailable),
+    }
+}
+
+fn role_to_str(role: DocumentRole) -> &'static str {
+    match role {
+        DocumentRole::Owner => "owner",
+        DocumentRole::Editor => "editor",
+        DocumentRole::Commenter => "commenter",
+        DocumentRole::Viewer => "viewer",
+    }
+}
+
+fn str_to_role(s: &str) -> Result<DocumentRole, BlobDenyReason> {
+    match s {
+        "owner" => Ok(DocumentRole::Owner),
+        "editor" => Ok(DocumentRole::Editor),
+        "commenter" => Ok(DocumentRole::Commenter),
+        "viewer" => Ok(DocumentRole::Viewer),
+        _ => Err(BlobDenyReason::AccessDenied),
+    }
+}
+
+fn parse_home_region(s: &str) -> Result<HomeRegion, BlobDenyReason> {
+    match s {
+        "me-ksa" => Ok(HomeRegion::MeKsa),
+        "eu" => Ok(HomeRegion::Eu),
+        "us" => Ok(HomeRegion::Us),
+        "ae" => Ok(HomeRegion::Ae),
+        _ => Err(BlobDenyReason::ResidencyViolation),
+    }
+}

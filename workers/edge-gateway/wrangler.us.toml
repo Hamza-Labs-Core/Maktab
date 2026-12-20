@@ -1,0 +1,33 @@
+# Maktab Revocable US R2 Blob Gateway (`blobs.us.maktab.hamzalabs.dev`)
+#
+# Hard invariants:
+# - Dedicated US deployment principal; independent keys and bucket from EU.
+# - Request logging and body capture disabled (`observability.enabled = false`).
+# - Private bucket only: remove all r2.dev/public domains and direct client credentials.
+# - Verify actual R2 bucket jurisdiction/data-location on creation and binding.
+# - Required regional Wrangler secrets (set out-of-band by owner, NEVER committed):
+#     - GRANT_VERIFY_KEYS_JSON    (US-only ES256 P-256 public JWKS for grant verification)
+#     - AUTHORIZER_CHANNEL_SECRET (US-only shared secret for POST /internal/blob/authorize)
+
+name = "maktab-blobs-us"
+main = "src/blob.ts"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "blobs.us.maktab.hamzalabs.dev", custom_domain = true }]
+
+[observability]
+enabled = false
+
+[vars]
+REGION = "us"
+BLOB_HOST = "blobs.us.maktab.hamzalabs.dev"
+WEB_ORIGIN = "https://us.maktab.hamzalabs.dev"
+AUTH_ORIGIN = "https://us.maktab.hamzalabs.dev"
+EXPECTED_JURISDICTION = "us"
+ROLLOUT_MODE = "deny_first"
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "maktab-us-private"
+jurisdiction = "us"
