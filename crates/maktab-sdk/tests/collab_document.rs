@@ -1,14 +1,17 @@
 //! S05-01 SDK `DocumentActor` ownership, prepare/commit journaling, reopen op_id uniqueness,
 //! stale-checkpoint fresh-peer allocation, and OFFER+UPDATE wire tests.
 
-use maktab_collab::engine::{EngineCapabilities, EngineConfig};
+use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig, PreparedTransaction};
 use maktab_collab::identity::PeerRegistry;
+use maktab_collab::open_engine;
+use maktab_collab::semantic::SemanticDoc;
 use maktab_protocol::collab::{
-    decode_frame_header, decode_offer_cbor, ActionSource, Codec, Cut, Digest, EntityId, FrameKind,
-    Intent, LocalOrigin, COLLAB_FRAME_HEADER_LEN, COLLAB_SCHEMA_VERSION,
+    decode_frame_header, decode_offer_cbor, ActionSource, Applied, Batch, Checkpoint, Codec,
+    CollabError, Cut, Digest, EntityId, FrameKind, Intent, LocalOrigin, PeerId, Stamp,
+    COLLAB_FRAME_HEADER_LEN, COLLAB_SCHEMA_VERSION,
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole};
-use maktab_sdk::collab::{DocumentActor, InMemoryJournalStore, JournalStore};
+use maktab_sdk::collab::{DocumentActor, InMemoryJournalStore, JournalStore, PersistedPeer};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -222,4 +225,435 @@ fn reopen_never_repeats_op_ids_and_stale_checkpoint_allocates_fresh_peer() {
         "restoring a checkpoint behind the peer's journaled clock must allocate a fresh peer"
     );
     assert_eq!(reopened.peer(), fresh_peer);
+}
+
+#[test]
+fn open_replays_checkpoint_and_journal_so_transact_before_restore_never_reuses_clocks() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc_id = DocumentId(Uuid::from_u128(0x5D00_0003 + u128::from(codec.wire_id())));
+        let actor_id = ActorId(Uuid::from_u128(0xAD00_0003));
+        let n1 = EntityId(Uuid::from_u128(0xED00_0003));
+        let caps = EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: true,
+        };
+
+        let mut reg = PeerRegistry::new();
+        let lease1 = reg.allocate_exclusive(doc_id, "desktop-reopen").unwrap();
+        let peer1 = lease1.peer();
+        let cfg = EngineConfig {
+            doc_id,
+            codec,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: peer1,
+            manifest: Digest([0x44; 32]),
+        };
+
+        let mut actor =
+            DocumentActor::open(cfg, caps, lease1, InMemoryJournalStore::new()).unwrap();
+        let b1 = actor
+            .transact(
+                LocalOrigin {
+                    doc_id,
+                    account_id: actor_id,
+                    peer: peer1,
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Owner,
+                },
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        // Checkpoint after b1, then write b2 WITHOUT taking a newer checkpoint.
+        let _cp1 = actor.checkpoint(Cut::Full).unwrap();
+        let b2 = actor
+            .transact(
+                LocalOrigin {
+                    doc_id,
+                    account_id: actor_id,
+                    peer: peer1,
+                    action_group: Uuid::from_u128(2),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Owner,
+                },
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 0,
+                    text: String::from("hello"),
+                },
+            )
+            .unwrap();
+
+        let store = actor.close(&mut reg);
+        let persisted = store.load_peer_state(doc_id).unwrap();
+        let lease2 = reg
+            .claim_existing(doc_id, persisted.peer, persisted.counter, "desktop-reopen")
+            .unwrap();
+
+        // Reopen and IMMEDIATELY transact BEFORE any explicit `restore()` call.
+        let mut reopened = DocumentActor::open(cfg, caps, lease2, store).unwrap();
+        assert_eq!(
+            reopened.project().unwrap().plain_text(n1).as_deref(),
+            Some("hello")
+        );
+
+        let b3 = reopened
+            .transact(
+                LocalOrigin {
+                    doc_id,
+                    account_id: actor_id,
+                    peer: peer1,
+                    action_group: Uuid::from_u128(3),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Owner,
+                },
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 5,
+                    text: String::from(" world"),
+                },
+            )
+            .unwrap();
+        assert_ne!(b3.op_id, b1.op_id);
+        assert_ne!(b3.op_id, b2.op_id);
+        assert_eq!(
+            reopened.project().unwrap().plain_text(n1).as_deref(),
+            Some("hello world")
+        );
+
+        // A second replica importing b1, b2, b3 must converge identically (no clock collision).
+        let mut replica = open_engine(
+            EngineConfig {
+                peer: PeerId(99),
+                ..cfg
+            },
+            caps,
+        )
+        .unwrap();
+        replica.import(&b1.raw).unwrap();
+        replica.import(&b2.raw).unwrap();
+        replica.import(&b3.raw).unwrap();
+        assert_eq!(
+            replica.project().unwrap().canonical_digest(),
+            reopened.project().unwrap().canonical_digest()
+        );
+
+        let _ = reopened.close(&mut reg);
+
+        // Negative test: a store reporting journaled clocks without any backing checkpoint/entries
+        // MUST fail closed on open with ReusedPeer instead of resetting to clock 0.
+        let mut truncated_store = InMemoryJournalStore::new();
+        let orphan_lease = reg.allocate_exclusive(doc_id, "orphan").unwrap();
+        let orphan_peer = orphan_lease.peer();
+        truncated_store
+            .save_peer_state(
+                doc_id,
+                PersistedPeer {
+                    peer: orphan_peer,
+                    counter: 5,
+                    max_engine_clock: 12,
+                },
+            )
+            .unwrap();
+        let err = DocumentActor::open(
+            EngineConfig {
+                peer: orphan_peer,
+                ..cfg
+            },
+            caps,
+            orphan_lease,
+            truncated_store,
+        )
+        .err();
+        assert_eq!(err, Some(CollabError::ReusedPeer { peer: orphan_peer }));
+    }
+}
+
+#[test]
+fn sdk_undo_and_redo_preserve_stacks_and_original_error_on_failed_journal_append() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc_id = DocumentId(Uuid::from_u128(0x5D00_0010 + u128::from(codec.wire_id())));
+        let actor_id = ActorId(Uuid::from_u128(0xAD00_0010));
+        let n1 = EntityId(Uuid::from_u128(0xED00_0010));
+        let caps = EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: true,
+        };
+        let mut reg = PeerRegistry::new();
+        let lease = reg.allocate_exclusive(doc_id, "undo-writer").unwrap();
+        let peer = lease.peer();
+        let mut actor = DocumentActor::open(
+            EngineConfig {
+                doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer,
+                manifest: Digest([0x55; 32]),
+            },
+            caps,
+            lease,
+            InMemoryJournalStore::new(),
+        )
+        .unwrap();
+
+        let base_origin = LocalOrigin {
+            doc_id,
+            account_id: actor_id,
+            peer,
+            action_group: Uuid::from_u128(1),
+            source: ActionSource::Import,
+            role: DocumentRole::Owner,
+        };
+        actor
+            .transact(
+                base_origin,
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        actor
+            .transact(
+                LocalOrigin {
+                    source: ActionSource::UserEdit,
+                    action_group: Uuid::from_u128(10),
+                    ..base_origin
+                },
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 0,
+                    text: String::from("alpha"),
+                },
+            )
+            .unwrap();
+        actor
+            .transact(
+                LocalOrigin {
+                    source: ActionSource::UserEdit,
+                    action_group: Uuid::from_u128(11),
+                    ..base_origin
+                },
+                Intent::TextInsert {
+                    target: n1,
+                    pos: 5,
+                    text: String::from(" beta"),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("alpha beta")
+        );
+
+        // Fail journal append during undo: original error preserved, live doc untouched,
+        // AND undo stack remains intact so retrying undo succeeds cleanly.
+        actor.store_mut().fail_next_append = true;
+        let undo_origin = LocalOrigin {
+            source: ActionSource::Undo,
+            action_group: Uuid::from_u128(12),
+            ..base_origin
+        };
+        assert_eq!(actor.undo(undo_origin), Err(CollabError::StorageFailed));
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("alpha beta")
+        );
+        assert!(!actor.is_poisoned());
+
+        actor
+            .undo(undo_origin)
+            .expect("retry undo after append failure");
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("alpha")
+        );
+
+        // Fail journal append during redo: original error preserved, redo stack intact,
+        // and retrying redo restores "alpha beta".
+        actor.store_mut().fail_next_append = true;
+        let redo_origin = LocalOrigin {
+            source: ActionSource::Redo,
+            action_group: Uuid::from_u128(13),
+            ..base_origin
+        };
+        assert_eq!(actor.redo(redo_origin), Err(CollabError::StorageFailed));
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("alpha")
+        );
+        assert!(!actor.is_poisoned());
+
+        actor
+            .redo(redo_origin)
+            .expect("retry redo after append failure");
+        assert_eq!(
+            actor.project().unwrap().plain_text(n1).as_deref(),
+            Some("alpha beta")
+        );
+    }
+}
+
+struct FailCommitEngine {
+    inner: Box<dyn CollabEngine>,
+    fail_next_commit: bool,
+}
+
+impl CollabEngine for FailCommitEngine {
+    fn stamp(&self) -> Stamp {
+        self.inner.stamp()
+    }
+    fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch, CollabError> {
+        self.inner.transact(origin, intent)
+    }
+    fn import(&mut self, raw: &[u8]) -> Result<Applied, CollabError> {
+        self.inner.import(raw)
+    }
+    fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>, CollabError> {
+        self.inner.delta(since)
+    }
+    fn checkpoint(&mut self, cut: Cut) -> Result<Checkpoint, CollabError> {
+        self.inner.checkpoint(cut)
+    }
+    fn restore(&mut self, cp: &Checkpoint) -> Result<(), CollabError> {
+        self.inner.restore(cp)
+    }
+    fn project(&self) -> Result<SemanticDoc, CollabError> {
+        self.inner.project()
+    }
+    fn undo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
+        self.inner.undo(origin)
+    }
+    fn redo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
+        self.inner.redo(origin)
+    }
+    fn prepare_transact(
+        &mut self,
+        origin: LocalOrigin,
+        intent: Intent,
+    ) -> Result<PreparedTransaction, CollabError> {
+        self.inner.prepare_transact(origin, intent)
+    }
+    fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction, CollabError> {
+        self.inner.prepare_undo(origin)
+    }
+    fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction, CollabError> {
+        self.inner.prepare_redo(origin)
+    }
+    fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch, CollabError> {
+        if self.fail_next_commit {
+            self.fail_next_commit = false;
+            return Err(CollabError::MissingBase);
+        }
+        self.inner.commit_prepared(prepared)
+    }
+    fn abort_prepared(&mut self) {
+        self.inner.abort_prepared();
+    }
+    fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64, CollabError> {
+        self.inner.peer_clock_in_stamp(stamp, peer)
+    }
+}
+
+#[test]
+fn commit_error_after_journal_append_poisons_actor_and_reopen_recovers_from_journal() {
+    let doc_id = DocumentId(Uuid::from_u128(0x5D00_0020));
+    let actor_id = ActorId(Uuid::from_u128(0xAD00_0020));
+    let n1 = EntityId(Uuid::from_u128(0xED00_0020));
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    let mut reg = PeerRegistry::new();
+    let lease = reg.allocate_exclusive(doc_id, "poison-test").unwrap();
+    let peer = lease.peer();
+    let cfg = EngineConfig {
+        doc_id,
+        codec: Codec::LoroV1,
+        schema: COLLAB_SCHEMA_VERSION,
+        epoch: 1,
+        peer,
+        manifest: Digest([0x66; 32]),
+    };
+
+    let inner = open_engine(cfg, caps).unwrap();
+    let fault_engine = Box::new(FailCommitEngine {
+        inner,
+        fail_next_commit: true,
+    });
+    let mut actor = DocumentActor::open_with_engine(
+        cfg,
+        caps,
+        lease,
+        InMemoryJournalStore::new(),
+        fault_engine,
+    )
+    .unwrap();
+
+    let origin = LocalOrigin {
+        doc_id,
+        account_id: actor_id,
+        peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Owner,
+    };
+
+    // Journal append succeeds, then engine commit fails -> actor MUST become poisoned.
+    assert_eq!(
+        actor.transact(
+            origin,
+            Intent::CreateNode {
+                id: n1,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        ),
+        Err(CollabError::MissingBase)
+    );
+    assert!(actor.is_poisoned());
+    assert_eq!(actor.project().err(), Some(CollabError::MissingBase));
+    assert_eq!(
+        actor.checkpoint(Cut::Full).err(),
+        Some(CollabError::MissingBase)
+    );
+    assert_eq!(
+        actor
+            .transact(
+                LocalOrigin {
+                    action_group: Uuid::from_u128(2),
+                    ..origin
+                },
+                Intent::SetMetadata {
+                    key: String::from("k"),
+                    value: Some(String::from("v")),
+                },
+            )
+            .err(),
+        Some(CollabError::MissingBase)
+    );
+
+    // Close the poisoned actor and reopen from the durable store -> recovers the journaled op!
+    let store = actor.close(&mut reg);
+    let persisted = store.load_peer_state(doc_id).unwrap();
+    let lease2 = reg
+        .claim_existing(doc_id, persisted.peer, persisted.counter, "poison-test")
+        .unwrap();
+    let recovered = DocumentActor::open(cfg, caps, lease2, store).unwrap();
+    assert!(!recovered.is_poisoned());
+    assert!(recovered.project().unwrap().nodes.contains_key(&n1));
 }

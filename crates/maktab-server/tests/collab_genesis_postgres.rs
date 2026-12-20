@@ -1,16 +1,17 @@
-//! S05-01 PostgreSQL 16 migration, RLS, and transactional `GenesisStore` tests for
+//! S05-01 PostgreSQL 16 migration, RLS, and production `PostgresGenesisStore` tests for
 //! `0501_collab_genesis.sql`.
 //!
 //! Enforces the platform runtime DB login rule:
 //! - Runtime login created `NOINHERIT`, member of exactly one service role (`maktab_collab`)
 //!   granted `WITH INHERIT FALSE, SET TRUE`.
-//! - Every transaction activates `BEGIN_COLLAB_TRANSACTION_SQL` (`SET LOCAL ROLE maktab_collab`
-//!   + pinned `search_path`) plus `maktab.tenant_id` and `maktab.workspace_id`.
-//! - Forced RLS isolates tenants and workspaces (`SELECT` and `WITH CHECK` `INSERT` + unset GUC);
+//! - Every transaction activates `maktab_collab`, pins `search_path` to
+//!   `'pg_catalog, public, pg_temp'`, and binds `maktab.tenant_id` and `maktab.workspace_id`
+//!   via parameterized `pg_catalog.set_config`.
+//! - Forced RLS isolates tenants and workspaces (`SELECT`, `WITH CHECK` `INSERT`, unset GUC);
 //!   `UPDATE` and `DELETE` on immutable tables fail closed.
-//! - Transactional `PostgresGenesisStore` writes all 3 tables in one transaction; an
-//!   interrupted write leaves zero partial rows across `collab_sources`, `collab_manifests`,
-//!   and `collab_genesis`.
+//! - Production `PostgresGenesisStore` writes all 3 tables in one transaction; an interrupted
+//!   write leaves zero partial rows; identical `blob_id` reuse succeeds while conflicting
+//!   `blob_id` digests and duplicate `(doc_id, epoch)` fail closed; `load_genesis` round-trips.
 //!
 //! When `MAKTAB_REQUIRE_POSTGRES=1` (Linux CI) a missing `DATABASE_URL` fails; elsewhere skipped.
 
@@ -23,18 +24,22 @@ use maktab_crypto::{OsRandom, SecureRandom};
 use maktab_protocol::collab::{BlobId, Codec, CollabError, CorruptInputCode, NativeKind};
 use maktab_protocol::{ActorId, DocumentId, TenantId, WorkspaceId};
 use maktab_server::collab::{
-    GenesisCommit, GenesisImportRequest, GenesisScope, GenesisService, GenesisStore,
-    INSERT_COLLAB_GENESIS_SQL, INSERT_COLLAB_MANIFEST_SQL, INSERT_COLLAB_SOURCE_SQL,
+    GenesisImportRequest, GenesisScope, GenesisService, GenesisStore, PostgresGenesisStore,
+    INSERT_COLLAB_SOURCE_SQL,
 };
 use maktab_server::db::{
-    RolePosture, BEGIN_COLLAB_TRANSACTION_SQL, COLLAB_SERVICE_ROLE, RUNTIME_ROLE_POSTURE_SQL,
+    BEGIN_COLLAB_TRANSACTION_SQL, COLLAB_SERVICE_ROLE, PIN_SEARCH_PATH_SQL, SET_COLLAB_ROLE_SQL,
 };
 use maktab_server::MIGRATIONS;
-use postgres::{Client, NoTls};
+use postgres::{Client, NoTls, Transaction};
 use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
 
 const LOGIN_ROLE: &str = "maktab_test_collab_login";
+
+const BIND_GUCS_SQL: &str = "\
+SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+       pg_catalog.set_config('maktab.workspace_id', $2, true)";
 
 fn login_pass() -> &'static str {
     static PASS: OnceLock<String> = OnceLock::new();
@@ -72,6 +77,16 @@ fn login_url(base_url: &str, db_name: &str) -> String {
         "postgres://{LOGIN_ROLE}:{}@{host_port}/{db_name}",
         login_pass()
     )
+}
+
+fn bind_scope_tx<'a>(client: &'a mut Client, tenant: Uuid, workspace: Uuid) -> Transaction<'a> {
+    let mut tx = client.transaction().unwrap();
+    tx.execute(SET_COLLAB_ROLE_SQL, &[]).unwrap();
+    tx.execute(PIN_SEARCH_PATH_SQL, &[]).unwrap();
+    let t = tenant.to_string();
+    let w = workspace.to_string();
+    tx.execute(BIND_GUCS_SQL, &[&t, &w]).unwrap();
+    tx
 }
 
 struct TestDb {
@@ -141,128 +156,15 @@ impl Drop for TestDb {
     }
 }
 
-/// Real PostgreSQL 16 `GenesisStore` writing all three immutable tables in one transaction.
-struct PostgresGenesisStore {
-    client: Client,
-    fail_before_commit: bool,
-}
-
-impl PostgresGenesisStore {
-    fn new(client: Client) -> Self {
-        Self {
-            client,
-            fail_before_commit: false,
-        }
-    }
-}
-
-impl GenesisStore for PostgresGenesisStore {
-    fn commit_genesis_atomic(&mut self, commit: GenesisCommit) -> Result<(), CollabError> {
-        let manifest_json =
-            serde_json::to_string(&commit.manifest).map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidManifest,
-            })?;
-        let mut tx = self
-            .client
-            .transaction()
-            .map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
-        tx.batch_execute(&format!(
-            "{BEGIN_COLLAB_TRANSACTION_SQL} \
-             SET LOCAL maktab.tenant_id = '{}'; \
-             SET LOCAL maktab.workspace_id = '{}';",
-            commit.scope.tenant_id.0, commit.scope.workspace_id.0
-        ))
-        .map_err(|_| CollabError::PermissionDenied)?;
-
-        tx.execute(
-            INSERT_COLLAB_SOURCE_SQL,
-            &[
-                &commit.scope.tenant_id.0,
-                &commit.scope.workspace_id.0,
-                &commit.source.blob.0,
-                &commit.source.kind.as_str(),
-                &commit.source.sha256.0.as_slice(),
-                &(commit.source.bytes as i64),
-                &commit.storage_key,
-            ],
-        )
-        .map_err(|_| CollabError::StaleEpoch {
-            expected: commit.checkpoint.at.epoch.saturating_add(1),
-            actual: commit.checkpoint.at.epoch,
-        })?;
-
-        tx.execute(
-            INSERT_COLLAB_MANIFEST_SQL,
-            &[
-                &commit.scope.tenant_id.0,
-                &commit.scope.workspace_id.0,
-                &commit.scope.doc_id.0,
-                &commit.manifest_digest.0.as_slice(),
-                &commit.source.blob.0,
-                &(commit.manifest.version as i16),
-                &commit.manifest.baseline.0.as_slice(),
-                &manifest_json,
-            ],
-        )
-        .map_err(|_| CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidManifest,
-        })?;
-
-        // Simulate crash/interruption after writing source + manifest but before final commit.
-        if self.fail_before_commit {
-            self.fail_before_commit = false;
-            tx.rollback().map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            });
-        }
-
-        tx.execute(
-            INSERT_COLLAB_GENESIS_SQL,
-            &[
-                &commit.scope.tenant_id.0,
-                &commit.scope.workspace_id.0,
-                &commit.scope.doc_id.0,
-                &(commit.checkpoint.at.epoch as i32),
-                &commit.checkpoint.at.codec.as_str(),
-                &(commit.checkpoint.at.schema as i16),
-                &commit.manifest_digest.0.as_slice(),
-                &commit.projection_digest.0.as_slice(),
-                &commit.checkpoint.snapshot.as_slice(),
-                &commit.checkpoint.at.vector.as_slice(),
-                &commit.checkpoint.at.frontier.as_slice(),
-            ],
-        )
-        .map_err(|_| CollabError::StaleEpoch {
-            expected: commit.checkpoint.at.epoch.saturating_add(1),
-            actual: commit.checkpoint.at.epoch,
-        })?;
-
-        tx.commit().map_err(|_| CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        })
-    }
-
-    fn load_genesis(&self, _scope: GenesisScope, _epoch: u32) -> Option<&GenesisCommit> {
-        None
-    }
-}
-
-fn sample_docx() -> Vec<u8> {
+fn sample_docx(body: &str) -> Vec<u8> {
+    let doc_xml = format!("<w:document><w:body><w:p><w:t>{body}</w:t></w:p></w:body></w:document>");
     build_zip_archive(&[
         (
             "[Content_Types].xml",
             br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#
                 .as_slice(),
         ),
-        (
-            "word/document.xml",
-            b"<w:document><w:body><w:p><w:t>Hello</w:t></w:p></w:body></w:document>",
-        ),
+        ("word/document.xml", doc_xml.as_bytes()),
     ])
     .unwrap()
 }
@@ -274,23 +176,10 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
     };
     let mut client = db.collab();
 
-    // 0. Verify runtime login satisfies platform NOINHERIT single-service-role posture.
-    let row = client
-        .query_one(RUNTIME_ROLE_POSTURE_SQL, &[&COLLAB_SERVICE_ROLE])
-        .expect("query role posture");
-    let posture = RolePosture {
-        login_privileged: row.get(0),
-        login_inherits: row.get(1),
-        member_of: row.get(2),
-        disallowed_grants: row.get(3),
-        direct_grants: row.get(4),
-        login_owns: row.get(5),
-        service_privileged: row.get(6),
-        service_memberships: row.get(7),
-        service_owns: row.get(8),
-    };
-    posture
-        .verify(COLLAB_SERVICE_ROLE)
+    // 0. Production PostgresGenesisStore verifies platform NOINHERIT single-service-role posture.
+    let pg_store = PostgresGenesisStore::new(db.collab());
+    pg_store
+        .verify_role_posture()
         .expect("collab login role posture");
 
     // 1. Without `SET LOCAL ROLE maktab_collab`, NOINHERIT login cannot query collab tables.
@@ -302,25 +191,69 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
     let ws_a = Uuid::from_u128(0x2001);
     let ws_b = Uuid::from_u128(0x2002);
     let doc_a = Uuid::from_u128(0x3001);
+    let doc_b = Uuid::from_u128(0x3002);
+    let doc_c = Uuid::from_u128(0x3003);
     let blob_a = Uuid::from_u128(0x4001);
-    let bytes = sample_docx();
+    let bytes = sample_docx("Hello");
     let sha = sha256_bytes(&bytes);
     let scope_a = GenesisScope {
         tenant_id: TenantId(tenant_a),
         workspace_id: WorkspaceId(ws_a),
         doc_id: DocumentId(doc_a),
     };
+    let scope_b = GenesisScope {
+        tenant_id: TenantId(tenant_a),
+        workspace_id: WorkspaceId(ws_a),
+        doc_id: DocumentId(doc_b),
+    };
+    let scope_c = GenesisScope {
+        tenant_id: TenantId(tenant_a),
+        workspace_id: WorkspaceId(ws_a),
+        doc_id: DocumentId(doc_c),
+    };
 
-    // 2. Real Postgres `GenesisStore`: interrupted transaction leaves ZERO partial rows!
+    // 2. Interrupted transaction leaves ZERO partial rows across all 3 tables.
     let mut svc = GenesisService::new(
-        PostgresGenesisStore::new(db.collab()),
+        pg_store,
         EngineCapabilities {
             loro_enabled: true,
             yrs_enabled: false,
         },
     );
-    svc.store_mut().fail_before_commit = true;
-    assert!(svc
+    svc.store().set_fail_before_commit(true);
+    let interrupted = svc.import_source(GenesisImportRequest {
+        scope: scope_a,
+        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        blob_id: BlobId(blob_a),
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: sha,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    });
+    assert_eq!(interrupted.err(), Some(CollabError::StorageFailed));
+
+    {
+        let mut tx = bind_scope_tx(&mut client, tenant_a, ws_a);
+        let search_path: String = tx
+            .query_one("SELECT current_setting('search_path')", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(search_path, "pg_catalog, public, pg_temp");
+        for table in ["collab_sources", "collab_manifests", "collab_genesis"] {
+            let count: i64 = tx
+                .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+                .unwrap()
+                .get(0);
+            assert_eq!(count, 0, "interrupted genesis must leave 0 rows in {table}");
+        }
+        tx.commit().unwrap();
+    }
+
+    // 3. Clean atomic publish through `GenesisService<PostgresGenesisStore>` writes all 3 tables
+    //    and round-trips via `load_genesis`.
+    let published = svc
         .import_source(GenesisImportRequest {
             scope: scope_a,
             actor_id: ActorId(Uuid::from_u128(0xAA01)),
@@ -332,29 +265,23 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
             source_bytes: &bytes,
             budgets: SandboxBudgets::default(),
         })
-        .is_err());
+        .expect("atomic postgres genesis publish");
 
-    {
-        let mut tx = client.transaction().unwrap();
-        tx.batch_execute(&format!(
-            "{BEGIN_COLLAB_TRANSACTION_SQL} \
-             SET LOCAL maktab.tenant_id = '{tenant_a}'; \
-             SET LOCAL maktab.workspace_id = '{ws_a}';"
-        ))
-        .unwrap();
-        for table in ["collab_sources", "collab_manifests", "collab_genesis"] {
-            let count: i64 = tx
-                .query_one(&format!("SELECT count(*) FROM {table}"), &[])
-                .unwrap()
-                .get(0);
-            assert_eq!(count, 0, "interrupted genesis must leave 0 rows in {table}");
-        }
-        tx.commit().unwrap();
-    }
+    let loaded = svc
+        .store()
+        .load_genesis(scope_a, 1)
+        .expect("load_genesis query")
+        .expect("genesis row must exist");
+    assert_eq!(loaded.scope, scope_a);
+    assert_eq!(loaded.manifest_digest, published.manifest_digest);
+    assert_eq!(loaded.projection_digest, published.projection_digest);
+    assert_eq!(loaded.checkpoint, published.checkpoint);
+    assert_eq!(loaded.manifest, published.manifest);
+    assert_eq!(svc.store().load_genesis(scope_a, 99).unwrap(), None);
 
-    // 3. Clean atomic publish through `GenesisService<PostgresGenesisStore>` writes all 3 tables.
+    // 3b. Re-importing the exact same `blob_id` with identical bytes for a second document succeeds.
     svc.import_source(GenesisImportRequest {
-        scope: scope_a,
+        scope: scope_b,
         actor_id: ActorId(Uuid::from_u128(0xAA01)),
         blob_id: BlobId(blob_a),
         kind: NativeKind::Docx,
@@ -364,32 +291,61 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
         source_bytes: &bytes,
         budgets: SandboxBudgets::default(),
     })
-    .expect("atomic postgres genesis publish");
+    .expect("idempotent source blob reuse for second doc must succeed");
 
-    // 4. Same workspace reads 1 row; cross-workspace reads 0 rows (with pinned search_path!).
+    // 3c. Re-using `blob_id` with DIFFERENT bytes/digest MUST fail closed with DigestMismatch!
+    let other_bytes = sample_docx("Tampered");
+    let other_sha = sha256_bytes(&other_bytes);
+    let conflict = svc.import_source(GenesisImportRequest {
+        scope: scope_c,
+        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        blob_id: BlobId(blob_a),
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: other_sha,
+        expected_bytes: other_bytes.len() as u64,
+        source_bytes: &other_bytes,
+        budgets: SandboxBudgets::default(),
+    });
+    assert_eq!(
+        conflict.err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
+
+    // 3d. Duplicate `(doc_id, epoch)` MUST map to `StaleEpoch`.
+    let dup_epoch = svc.import_source(GenesisImportRequest {
+        scope: scope_a,
+        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        blob_id: BlobId(blob_a),
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: sha,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    });
+    assert_eq!(
+        dup_epoch.err(),
+        Some(CollabError::StaleEpoch {
+            expected: 2,
+            actual: 1
+        })
+    );
+
+    // 4. Same workspace reads 2 rows (`doc_a` + `doc_b`); cross-workspace reads 0 rows.
     {
-        let mut tx = client.transaction().unwrap();
-        tx.batch_execute(&format!(
-            "{BEGIN_COLLAB_TRANSACTION_SQL} \
-             SET LOCAL maktab.tenant_id = '{tenant_a}'; \
-             SET LOCAL maktab.workspace_id = '{ws_a}';"
-        ))
-        .unwrap();
+        let mut tx = bind_scope_tx(&mut client, tenant_a, ws_a);
         let count: i64 = tx
             .query_one("SELECT count(*) FROM collab_genesis", &[])
             .unwrap()
             .get(0);
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
         tx.commit().unwrap();
     }
     {
-        let mut tx = client.transaction().unwrap();
-        tx.batch_execute(&format!(
-            "{BEGIN_COLLAB_TRANSACTION_SQL} \
-             SET LOCAL maktab.tenant_id = '{tenant_a}'; \
-             SET LOCAL maktab.workspace_id = '{ws_b}';"
-        ))
-        .unwrap();
+        let mut tx = bind_scope_tx(&mut client, tenant_a, ws_b);
         let count: i64 = tx
             .query_one("SELECT count(*) FROM collab_genesis", &[])
             .unwrap()
@@ -428,13 +384,7 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
     // 6. WITH CHECK rejects cross-workspace INSERT (inserting ws_b row while bound to ws_a).
     let dummy_sha_2 = [0x22u8; 32];
     {
-        let mut tx = client.transaction().unwrap();
-        tx.batch_execute(&format!(
-            "{BEGIN_COLLAB_TRANSACTION_SQL} \
-             SET LOCAL maktab.tenant_id = '{tenant_a}'; \
-             SET LOCAL maktab.workspace_id = '{ws_a}';"
-        ))
-        .unwrap();
+        let mut tx = bind_scope_tx(&mut client, tenant_a, ws_a);
         assert!(tx
             .execute(
                 INSERT_COLLAB_SOURCE_SQL,
@@ -454,13 +404,7 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
 
     // 7. Immutability: BOTH UPDATE and DELETE are denied for `maktab_collab`.
     {
-        let mut tx = client.transaction().unwrap();
-        tx.batch_execute(&format!(
-            "{BEGIN_COLLAB_TRANSACTION_SQL} \
-             SET LOCAL maktab.tenant_id = '{tenant_a}'; \
-             SET LOCAL maktab.workspace_id = '{ws_a}';"
-        ))
-        .unwrap();
+        let mut tx = bind_scope_tx(&mut client, tenant_a, ws_a);
         assert!(tx
             .execute(
                 "UPDATE collab_genesis SET codec = 'yrs_v1' WHERE doc_id = $1",
@@ -470,13 +414,7 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
         tx.rollback().unwrap();
     }
     {
-        let mut tx = client.transaction().unwrap();
-        tx.batch_execute(&format!(
-            "{BEGIN_COLLAB_TRANSACTION_SQL} \
-             SET LOCAL maktab.tenant_id = '{tenant_a}'; \
-             SET LOCAL maktab.workspace_id = '{ws_a}';"
-        ))
-        .unwrap();
+        let mut tx = bind_scope_tx(&mut client, tenant_a, ws_a);
         assert!(tx
             .execute("DELETE FROM collab_genesis WHERE doc_id = $1", &[&doc_a])
             .is_err());

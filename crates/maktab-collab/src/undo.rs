@@ -42,6 +42,25 @@ impl ScopedUndoTracker {
         }
     }
 
+    /// Preview `(account_reset, start_new_group)` for an undoable edit WITHOUT mutating state.
+    pub fn preview_local_edit(&self, origin: LocalOrigin) -> (bool, bool) {
+        let account_reset = self
+            .account_id
+            .is_some_and(|existing| existing != origin.account_id);
+        let new_group = account_reset || self.last_group != Some(origin.action_group);
+        (account_reset, new_group)
+    }
+
+    /// Peek the top undo group ID without mutating either stack.
+    pub fn peek_undo_group(&self) -> Option<Uuid> {
+        self.undo_stack.last().map(|s| s.group)
+    }
+
+    /// Peek the top redo group ID without mutating either stack.
+    pub fn peek_redo_group(&self) -> Option<Uuid> {
+        self.redo_stack.last().map(|s| s.group)
+    }
+
     /// Record a committed local undoable intent.
     ///
     /// Returns `(account_reset, start_new_group)` so the engine adapter knows whether to clear

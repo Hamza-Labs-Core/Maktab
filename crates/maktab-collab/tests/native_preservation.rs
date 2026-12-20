@@ -589,3 +589,82 @@ fn invalid_manifest_spans_cycles_pdf_cap_zip_name_mismatch_and_fuzz_fail_closed(
         fuzz_entry(&buf);
     }
 }
+
+#[test]
+fn xml_well_formedness_and_opc_part_normalization_handle_entities_quotes_and_percent_encoding() {
+    use maktab_collab::preservation::verify::validate_xml_well_formed;
+    use maktab_protocol::collab::NativeRef;
+
+    let part = NativeRef::new("word/document.xml");
+
+    // 1. Literal `>` in character data is valid XML 1.0, while `]]>` in text is illegal.
+    assert!(validate_xml_well_formed(b"<root>a > b &amp; &#65; &#x20;</root>", &part).is_ok());
+    assert!(validate_xml_well_formed(b"<root>bad ]]> text</root>", &part).is_err());
+
+    // 2. Entity validation: bare `&`, unknown entity, and NUL char ref rejected in text & attrs.
+    assert!(validate_xml_well_formed(b"<root>a & b</root>", &part).is_err());
+    assert!(validate_xml_well_formed(b"<root>&custom;</root>", &part).is_err());
+    assert!(validate_xml_well_formed(b"<root>&#0;</root>", &part).is_err());
+    assert!(validate_xml_well_formed(b"<root attr='a &amp; b'/>", &part).is_ok());
+    assert!(validate_xml_well_formed(b"<root attr='a & b'/>", &part).is_err());
+
+    // 3. Single-quoted TargetMode='External', mixed case, and percent-encoded OPC part names
+    //    must all pass `verify_export` cleanly on a patched export.
+    let zip = build_zip_archive(&[
+        (
+            "[Content_Types].xml",
+            br#"<Types><Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/><Override PartName='/WORD/document.xml' ContentType='application/xml'/><Override PartName='/word/My%20Notes.xml' ContentType='application/xml'/></Types>"#
+                .as_slice(),
+        ),
+        (
+            "_rels/.rels",
+            br#"<Relationships><Relationship Id='r1' Target='WORD/Document.xml'/><Relationship Id='r2' Target='word/my%20notes.xml'/><Relationship Id='r3' Target='https://example.invalid/doc' TargetMode='External'/></Relationships>"#
+                .as_slice(),
+        ),
+        (
+            "word/document.xml",
+            b"<w:document><w:body><w:p><w:t>Hello &amp; 2 > 1</w:t></w:p></w:body></w:document>",
+        ),
+        (
+            "word/My Notes.xml",
+            b"<notes><p>untouched</p></notes>",
+        ),
+    ])
+    .unwrap();
+
+    let doc_id = DocumentId(Uuid::from_u128(0x5901));
+    let inv = inventory_source(
+        doc_id,
+        BlobId(Uuid::from_u128(0xBE01)),
+        NativeKind::Docx,
+        &zip,
+        SandboxBudgets::default(),
+    )
+    .unwrap();
+
+    // Edit word/document.xml to trigger a Patch export + full XML/rels/Content_Types verify.
+    let mut edited = inv.baseline_doc.clone();
+    let doc_xml_id = inv
+        .manifest
+        .native_ids
+        .get_entity(&NativeRef::new("word/document.xml"))
+        .expect("word/document.xml logical entity id");
+    edited.texts.get_mut(&doc_xml_id).unwrap()[0].text = String::from(
+        "<w:document><w:body><w:p><w:t>Updated &amp; 2 > 1</w:t></w:p></w:body></w:document>",
+    );
+
+    let req = ProjectionRequest {
+        doc_id,
+        source_bytes: &zip,
+        manifest: &inv.manifest,
+        baseline_doc: &inv.baseline_doc,
+        current_doc: &edited,
+        codec: Codec::LoroV1,
+        schema: 1,
+        epoch: 1,
+    };
+    let plan = plan_export(&req).unwrap();
+    assert!(matches!(plan, ExportPlan::Patch(_)));
+    let exported = build_export(&req, &plan).unwrap();
+    verify_export(&req, &plan, &exported).expect("single-quoted external rel and OPC norm pass");
+}

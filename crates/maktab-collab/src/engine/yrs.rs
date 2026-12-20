@@ -8,8 +8,9 @@
 //! one single Yrs transaction, and returns `CollabError::UnsupportedCut` for shallow cuts.
 
 use crate::engine::{
-    build_visible_effects, scalar_to_utf8_offset, validate_local_origin, validate_stamp_compat,
-    CollabEngine, EngineConfig, PreparedTransaction, Result,
+    build_visible_effects, scalar_to_utf8_offset, validate_intent_read_only, validate_local_origin,
+    validate_stamp_compat, CollabEngine, EngineConfig, IntentQuery, PreparedKind,
+    PreparedTransaction, Result,
 };
 use crate::identity::{mint_op_id, MAX_WRITER_PEER_ID};
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
@@ -66,6 +67,16 @@ struct ListClaim {
     deleted: bool,
 }
 
+struct YrsShadow {
+    claim_counter: u64,
+    scoped_texts: BTreeSet<EntityId>,
+    // Declared BEFORE `doc` so `undo_mgr` drops while `doc` is still alive.
+    undo_mgr: UndoManager<()>,
+    doc: Doc,
+    dirty: bool,
+    staged: Option<PreparedTransaction>,
+}
+
 /// Fallback collaboration engine backed by Yrs `=0.28.2`.
 pub struct YrsEngine {
     doc_id: DocumentId,
@@ -73,7 +84,7 @@ pub struct YrsEngine {
     epoch: u32,
     peer: PeerId,
     manifest: Digest,
-    op_counter: u64,
+    min_op_seq: u64,
     claim_counter: u64,
     undo_tracker: ScopedUndoTracker,
     pending_raw: Vec<Vec<u8>>,
@@ -82,6 +93,7 @@ pub struct YrsEngine {
     // Declared BEFORE `doc` so `undo_mgr` drops while `doc` is still alive.
     undo_mgr: UndoManager<()>,
     doc: Doc,
+    shadow: YrsShadow,
 }
 
 impl YrsEngine {
@@ -94,13 +106,14 @@ impl YrsEngine {
         }
         let client_id = peer_to_client_id(config.peer)?;
         let (doc, undo_mgr) = init_yrs_doc_and_undo(client_id);
+        let (shadow_doc, shadow_undo) = init_yrs_doc_and_undo(client_id);
         Ok(Self {
             doc_id: config.doc_id,
             schema: config.schema,
             epoch: config.epoch,
             peer: config.peer,
             manifest: config.manifest,
-            op_counter: 0,
+            min_op_seq: 0,
             claim_counter: 0,
             undo_tracker: ScopedUndoTracker::new(config.epoch),
             pending_raw: Vec::new(),
@@ -108,6 +121,14 @@ impl YrsEngine {
             scoped_texts: BTreeSet::new(),
             undo_mgr,
             doc,
+            shadow: YrsShadow {
+                claim_counter: 0,
+                scoped_texts: BTreeSet::new(),
+                undo_mgr: shadow_undo,
+                doc: shadow_doc,
+                dirty: false,
+                staged: None,
+            },
         })
     }
 
@@ -115,11 +136,68 @@ impl YrsEngine {
         self.manifest
     }
 
+    fn next_op_seq(&self, post_engine_clock: u64) -> u64 {
+        post_engine_clock.max(self.min_op_seq.saturating_add(1))
+    }
+
     fn ensure_text_scoped(&mut self, entity: EntityId) {
         if self.scoped_texts.insert(entity) {
             let text_ref = self.doc.get_or_insert_text(format!("text:{}", entity.0));
             self.undo_mgr.expand_scope(&self.doc, &text_ref);
         }
+    }
+
+    fn ensure_shadow_text_scoped(&mut self, entity: EntityId) {
+        if self.shadow.scoped_texts.insert(entity) {
+            let text_ref = self
+                .shadow
+                .doc
+                .get_or_insert_text(format!("text:{}", entity.0));
+            self.shadow
+                .undo_mgr
+                .expand_scope(&self.shadow.doc, &text_ref);
+        }
+    }
+
+    fn ensure_shadow_synced(&mut self) -> Result<()> {
+        if !self.shadow.dirty {
+            return Ok(());
+        }
+        let client_id = peer_to_client_id(self.peer)?;
+        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id);
+        let snap = self
+            .doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let upd = Update::decode_v1(&snap).map_err(|_| CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        fresh_doc
+            .transact_mut_with(REMOTE_ORIGIN)
+            .apply_update(upd)
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        let mut scoped_texts = BTreeSet::new();
+        for &id in &self.scoped_texts {
+            let text_ref = fresh_doc.get_or_insert_text(format!("text:{}", id.0));
+            fresh_undo.expand_scope(&fresh_doc, &text_ref);
+            scoped_texts.insert(id);
+        }
+        self.shadow.undo_mgr = fresh_undo;
+        self.shadow.doc = fresh_doc;
+        self.shadow.scoped_texts = scoped_texts;
+        self.shadow.claim_counter = self.claim_counter;
+        self.shadow.dirty = false;
+        self.shadow.staged = None;
+        Ok(())
+    }
+
+    fn matches_live_base(&self, base: &Stamp) -> Result<bool> {
+        validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, base)?;
+        let expected_sv =
+            StateVector::decode_v1(&base.vector).map_err(|_| CollabError::MissingBase)?;
+        Ok(self.doc.transact().state_vector() == expected_sv)
     }
 
     fn replay_pending(&mut self) {
@@ -176,13 +254,14 @@ fn init_yrs_doc_and_undo(client_id: ClientID) -> (Doc, UndoManager<()>) {
 
     let mut tracked_origins = std::collections::HashSet::new();
     tracked_origins.insert(Origin::from(LOCAL_ORIGIN));
-    // Large capture timeout with constant clock merges transactions in the same `action_group`
-    // into one StackItem until `undo_mgr.reset()` is called on group/remote/mode boundaries.
+    // Large capture timeout with constant non-zero clock (`1u64`, since yrs 0.28 only merges
+    // StackItems when `last_change > 0`) merges transactions in the same `action_group` into
+    // one StackItem until `undo_mgr.reset()` is called on group/remote/mode boundaries.
     let opts = UndoOptions::<()> {
         capture_timeout_millis: u64::MAX / 2,
         tracked_origins,
         capture_transaction: None,
-        timestamp: Arc::new(|| 0u64),
+        timestamp: Arc::new(|| 1u64),
         init_undo_stack: Vec::new(),
         init_redo_stack: Vec::new(),
     };
@@ -216,36 +295,59 @@ impl CollabEngine for YrsEngine {
         }
     }
 
-    fn prepare_transact(&self, origin: LocalOrigin, intent: Intent) -> Result<PreparedTransaction> {
+    fn prepare_transact(
+        &mut self,
+        origin: LocalOrigin,
+        intent: Intent,
+    ) -> Result<PreparedTransaction> {
         validate_local_origin(self.doc_id, self.peer, origin)?;
+        validate_intent_read_only(&YrsIntentQuery { doc: &self.doc }, &intent)?;
+        self.ensure_shadow_synced()?;
 
         let base_stamp = self.stamp();
         let base_sv = self.doc.transact().state_vector();
         let client_id = peer_to_client_id(self.peer)?;
 
-        // Validate and export incremental diff on an isolated clone without mutating `self.doc`.
-        let scratch = clone_yrs_doc(&self.doc, self.peer)?;
-        let mut scratch_counter = self.claim_counter;
+        for target in collect_text_targets(&intent) {
+            self.ensure_shadow_text_scoped(target);
+        }
+
         let txn_origin = if origin.source.is_undoable() {
+            let (account_reset, new_group) = self.undo_tracker.preview_local_edit(origin);
+            if account_reset {
+                self.shadow.undo_mgr.clear_all();
+            }
+            if new_group {
+                self.shadow.undo_mgr.reset();
+            }
             LOCAL_ORIGIN
         } else {
+            self.shadow.undo_mgr.reset();
             EXCLUDED_ORIGIN
         };
-        apply_yrs_intent_atomic(
-            &scratch,
+
+        if let Err(err) = apply_yrs_intent_atomic(
+            &self.shadow.doc,
             self.peer,
-            &mut scratch_counter,
+            &mut self.shadow.claim_counter,
             txn_origin,
             &intent,
-        )?;
+        ) {
+            self.shadow.dirty = true;
+            self.shadow.staged = None;
+            return Err(err);
+        }
 
-        let scratch_txn = scratch.transact();
-        let raw = scratch_txn.encode_diff_v1(&base_sv);
-        let post_engine_clock = u64::from(scratch_txn.state_vector().get(&client_id));
-        let next_counter = self.op_counter.saturating_add(1);
-        let op_id = mint_op_id(self.doc_id, self.peer, next_counter);
+        let (raw, post_engine_clock) = {
+            let shadow_txn = self.shadow.doc.transact();
+            let raw = shadow_txn.encode_diff_v1(&base_sv);
+            let post_clock = u64::from(shadow_txn.state_vector().get(&client_id));
+            (raw, post_clock)
+        };
+        let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
 
-        Ok(PreparedTransaction {
+        let prepared = PreparedTransaction {
+            kind: PreparedKind::Transact,
             origin,
             batch: Batch {
                 op_id,
@@ -255,52 +357,318 @@ impl CollabEngine for YrsEngine {
                 raw,
             },
             post_engine_clock,
-        })
+        };
+        self.shadow.dirty = true;
+        self.shadow.staged = Some(prepared.clone());
+        Ok(prepared)
+    }
+
+    fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
+        validate_local_origin(self.doc_id, self.peer, origin)?;
+        let current_doc = self.project()?;
+        if let Err(err) = self
+            .undo_tracker
+            .validate_undo(origin, self.epoch, &current_doc)
+        {
+            tracing::info!(
+                name: "engine.undo",
+                codec = Codec::YrsV1.as_str(),
+                schema = u64::from(self.schema),
+                epoch = u64::from(self.epoch),
+                pending_count = self.pending_raw.len() as u64,
+                changed_parts = 0u64,
+                outcome = "rejected",
+                reason = err.code().as_str(),
+            );
+            return Err(err);
+        }
+
+        if let Some(ref staged) = self.shadow.staged {
+            if staged.kind == PreparedKind::Undo && self.matches_live_base(&staged.batch.base)? {
+                let mut reused = staged.clone();
+                reused.origin = origin;
+                return Ok(reused);
+            }
+        }
+
+        self.ensure_shadow_synced()?;
+        let base_stamp = self.stamp();
+        let base_sv = self.doc.transact().state_vector();
+        let client_id = peer_to_client_id(self.peer)?;
+
+        if !self.shadow.undo_mgr.undo_blocking() {
+            return Err(CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            });
+        }
+        let (raw, post_engine_clock) = {
+            let shadow_txn = self.shadow.doc.transact();
+            let raw = shadow_txn.encode_diff_v1(&base_sv);
+            let post_clock = u64::from(shadow_txn.state_vector().get(&client_id));
+            (raw, post_clock)
+        };
+        let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
+        let group = self
+            .undo_tracker
+            .peek_undo_group()
+            .unwrap_or_else(Uuid::nil);
+
+        let prepared = PreparedTransaction {
+            kind: PreparedKind::Undo,
+            origin,
+            batch: Batch {
+                op_id,
+                peer: self.peer,
+                base: base_stamp,
+                intent: Intent::UndoStep { group },
+                raw,
+            },
+            post_engine_clock,
+        };
+        self.shadow.dirty = true;
+        self.shadow.staged = Some(prepared.clone());
+        Ok(prepared)
+    }
+
+    fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
+        validate_local_origin(self.doc_id, self.peer, origin)?;
+        if let Err(err) = self.undo_tracker.validate_redo(origin, self.epoch) {
+            tracing::info!(
+                name: "engine.undo",
+                codec = Codec::YrsV1.as_str(),
+                schema = u64::from(self.schema),
+                epoch = u64::from(self.epoch),
+                pending_count = self.pending_raw.len() as u64,
+                changed_parts = 0u64,
+                outcome = "rejected",
+                reason = err.code().as_str(),
+            );
+            return Err(err);
+        }
+
+        if let Some(ref staged) = self.shadow.staged {
+            if staged.kind == PreparedKind::Redo && self.matches_live_base(&staged.batch.base)? {
+                let mut reused = staged.clone();
+                reused.origin = origin;
+                return Ok(reused);
+            }
+        }
+
+        self.ensure_shadow_synced()?;
+        let base_stamp = self.stamp();
+        let base_sv = self.doc.transact().state_vector();
+        let client_id = peer_to_client_id(self.peer)?;
+
+        if !self.shadow.undo_mgr.redo_blocking() {
+            return Err(CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            });
+        }
+        let (raw, post_engine_clock) = {
+            let shadow_txn = self.shadow.doc.transact();
+            let raw = shadow_txn.encode_diff_v1(&base_sv);
+            let post_clock = u64::from(shadow_txn.state_vector().get(&client_id));
+            (raw, post_clock)
+        };
+        let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
+        let group = self
+            .undo_tracker
+            .peek_redo_group()
+            .unwrap_or_else(Uuid::nil);
+
+        let prepared = PreparedTransaction {
+            kind: PreparedKind::Redo,
+            origin,
+            batch: Batch {
+                op_id,
+                peer: self.peer,
+                base: base_stamp,
+                intent: Intent::RedoStep { group },
+                raw,
+            },
+            post_engine_clock,
+        };
+        self.shadow.dirty = true;
+        self.shadow.staged = Some(prepared.clone());
+        Ok(prepared)
+    }
+
+    fn abort_prepared(&mut self) {
+        self.shadow.dirty = true;
     }
 
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
         validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
-        let origin = prepared.origin;
-        let intent = prepared.batch.intent.clone();
-
-        for target in collect_text_targets(&intent) {
-            self.ensure_text_scoped(target);
+        validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, &prepared.batch.base)?;
+        let expected_sv = StateVector::decode_v1(&prepared.batch.base.vector)
+            .map_err(|_| CollabError::MissingBase)?;
+        if self.doc.transact().state_vector() != expected_sv {
+            return Err(CollabError::MissingBase);
         }
+        let prepared_upd =
+            Update::decode_v1(&prepared.batch.raw).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        let client_id = peer_to_client_id(self.peer)?;
 
-        let txn_origin = if origin.source.is_undoable() {
-            let (account_reset, new_group) = self.undo_tracker.record_local_edit(origin, &intent);
-            if account_reset {
-                self.undo_mgr.clear_all();
+        let origin = prepared.origin;
+        let matches_staged = self.shadow.staged.as_ref().is_some_and(|s| {
+            s.kind == prepared.kind
+                && s.post_engine_clock == prepared.post_engine_clock
+                && s.batch.base == prepared.batch.base
+                && s.batch.raw == prepared.batch.raw
+        });
+
+        match prepared.kind {
+            PreparedKind::Transact => {
+                let intent = prepared.batch.intent.clone();
+                // Validate completely BEFORE opening any Yrs TransactionMut or touching undo state.
+                validate_intent_read_only(&YrsIntentQuery { doc: &self.doc }, &intent)?;
+
+                for target in collect_text_targets(&intent) {
+                    self.ensure_text_scoped(target);
+                }
+
+                let txn_origin = if origin.source.is_undoable() {
+                    let (account_reset, new_group) = self.undo_tracker.preview_local_edit(origin);
+                    if account_reset {
+                        self.undo_mgr.clear_all();
+                    }
+                    if new_group {
+                        self.undo_mgr.reset();
+                    }
+                    LOCAL_ORIGIN
+                } else {
+                    self.undo_mgr.reset();
+                    EXCLUDED_ORIGIN
+                };
+
+                apply_yrs_intent_atomic(
+                    &self.doc,
+                    self.peer,
+                    &mut self.claim_counter,
+                    txn_origin,
+                    &intent,
+                )?;
+
+                let (actual_raw, actual_clock) = {
+                    let txn = self.doc.transact();
+                    let raw = txn.encode_diff_v1(&expected_sv);
+                    let clock = u64::from(txn.state_vector().get(&client_id));
+                    (raw, clock)
+                };
+                let actual_upd =
+                    Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    })?;
+                if actual_clock != prepared.post_engine_clock
+                    || actual_upd.state_vector() != prepared_upd.state_vector()
+                    || actual_raw.len() != prepared.batch.raw.len()
+                {
+                    return Err(CollabError::MissingBase);
+                }
+
+                if origin.source.is_undoable() {
+                    let _ = self.undo_tracker.record_local_edit(origin, &intent);
+                } else {
+                    self.undo_tracker.break_capture();
+                }
+                self.min_op_seq = self.next_op_seq(actual_clock);
+                self.shadow.staged = None;
+                self.shadow.dirty = !matches_staged;
+
+                tracing::info!(
+                    name: "engine.commit",
+                    codec = Codec::YrsV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_raw.len() as u64,
+                    changed_parts = 0u64,
+                    outcome = "committed",
+                    reason = "none",
+                );
             }
-            if new_group {
-                self.undo_mgr.reset();
+            PreparedKind::Undo => {
+                let current_doc = self.project()?;
+                self.undo_tracker
+                    .validate_undo(origin, self.epoch, &current_doc)?;
+                if !self.undo_mgr.undo_blocking() {
+                    return Err(CollabError::BlockedUndo {
+                        reason: UndoBlockReason::EmptyStack,
+                    });
+                }
+                let (actual_raw, actual_clock) = {
+                    let txn = self.doc.transact();
+                    let raw = txn.encode_diff_v1(&expected_sv);
+                    let clock = u64::from(txn.state_vector().get(&client_id));
+                    (raw, clock)
+                };
+                let actual_upd =
+                    Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    })?;
+                if actual_clock != prepared.post_engine_clock
+                    || actual_upd.state_vector() != prepared_upd.state_vector()
+                    || actual_raw.len() != prepared.batch.raw.len()
+                {
+                    return Err(CollabError::MissingBase);
+                }
+                let _ = self.undo_tracker.on_undo_committed();
+                self.min_op_seq = self.next_op_seq(actual_clock);
+                self.shadow.staged = None;
+                self.shadow.dirty = !matches_staged;
+
+                tracing::info!(
+                    name: "engine.undo",
+                    codec = Codec::YrsV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_raw.len() as u64,
+                    changed_parts = 0u64,
+                    outcome = "undone",
+                    reason = "none",
+                );
             }
-            LOCAL_ORIGIN
-        } else {
-            self.undo_tracker.break_capture();
-            self.undo_mgr.reset();
-            EXCLUDED_ORIGIN
-        };
+            PreparedKind::Redo => {
+                self.undo_tracker.validate_redo(origin, self.epoch)?;
+                if !self.undo_mgr.redo_blocking() {
+                    return Err(CollabError::BlockedUndo {
+                        reason: UndoBlockReason::EmptyStack,
+                    });
+                }
+                let (actual_raw, actual_clock) = {
+                    let txn = self.doc.transact();
+                    let raw = txn.encode_diff_v1(&expected_sv);
+                    let clock = u64::from(txn.state_vector().get(&client_id));
+                    (raw, clock)
+                };
+                let actual_upd =
+                    Update::decode_v1(&actual_raw).map_err(|_| CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    })?;
+                if actual_clock != prepared.post_engine_clock
+                    || actual_upd.state_vector() != prepared_upd.state_vector()
+                    || actual_raw.len() != prepared.batch.raw.len()
+                {
+                    return Err(CollabError::MissingBase);
+                }
+                let _ = self.undo_tracker.on_redo_committed();
+                self.min_op_seq = self.next_op_seq(actual_clock);
+                self.shadow.staged = None;
+                self.shadow.dirty = !matches_staged;
 
-        apply_yrs_intent_atomic(
-            &self.doc,
-            self.peer,
-            &mut self.claim_counter,
-            txn_origin,
-            &intent,
-        )?;
-        self.op_counter = self.op_counter.saturating_add(1);
-
-        tracing::info!(
-            name: "engine.commit",
-            codec = Codec::YrsV1.as_str(),
-            schema = u64::from(self.schema),
-            epoch = u64::from(self.epoch),
-            pending_count = self.pending_raw.len() as u64,
-            changed_parts = 0u64,
-            outcome = "committed",
-            reason = "none",
-        );
+                tracing::info!(
+                    name: "engine.undo",
+                    codec = Codec::YrsV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_raw.len() as u64,
+                    changed_parts = 0u64,
+                    outcome = "redone",
+                    reason = "none",
+                );
+            }
+        }
 
         Ok(prepared.batch)
     }
@@ -330,13 +698,29 @@ impl CollabEngine for YrsEngine {
         let missing_dep = !sv_covers(&sv_before, &lower);
         let already_buffered = self.pending_raw.iter().any(|p| p == raw);
 
-        // Enforce pending count and byte caps BEFORE mutating live state.
-        if missing_dep
-            && !already_buffered
+        // Decide pending count and byte caps COMPLETELY BEFORE mutating live `self.doc`.
+        let would_exceed_cap = !already_buffered
             && (self.pending_raw.len() >= MAX_YRS_PENDING_UPDATES
-                || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES)
-        {
-            return Err(CollabError::BudgetExceeded);
+                || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES);
+        if would_exceed_cap {
+            if missing_dep {
+                return Err(CollabError::BudgetExceeded);
+            }
+            if !sv_covers(&sv_before, &upper) {
+                let probe = clone_yrs_doc(&self.doc, self.peer)?;
+                let probe_upd = Update::decode_v1(raw).map_err(|_| CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+                probe
+                    .transact_mut_with(REMOTE_ORIGIN)
+                    .apply_update(probe_upd)
+                    .map_err(|_| CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    })?;
+                if !sv_covers(&probe.transact().state_vector(), &upper) {
+                    return Err(CollabError::BudgetExceeded);
+                }
+            }
         }
 
         let before_doc = self.project()?;
@@ -349,11 +733,6 @@ impl CollabEngine for YrsEngine {
 
         let sv_mid = self.doc.transact().state_vector();
         if (missing_dep || !sv_covers(&sv_mid, &upper)) && !already_buffered {
-            if self.pending_raw.len() >= MAX_YRS_PENDING_UPDATES
-                || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES
-            {
-                return Err(CollabError::BudgetExceeded);
-            }
             self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
             self.pending_raw.push(raw.to_vec());
         }
@@ -368,12 +747,44 @@ impl CollabEngine for YrsEngine {
                 .filter_map(|(k, _)| Uuid::parse_str(k).ok().map(EntityId))
                 .collect()
         };
-        for id in text_ids {
-            self.ensure_text_scoped(id);
+        for id in &text_ids {
+            self.ensure_text_scoped(*id);
         }
 
         self.undo_tracker.break_capture();
         self.undo_mgr.reset();
+
+        // Keep lockstep shadow synced on import without cloning the whole doc.
+        self.shadow.staged = None;
+        if !self.shadow.dirty {
+            let shadow_applied = Update::decode_v1(raw).ok().is_some_and(|upd| {
+                self.shadow
+                    .doc
+                    .transact_mut_with(REMOTE_ORIGIN)
+                    .apply_update(upd)
+                    .is_ok()
+            });
+            if shadow_applied {
+                // If pending replay resolved earlier updates, replay them on shadow too.
+                if self.shadow.doc.transact().state_vector() != self.doc.transact().state_vector() {
+                    let shadow_sv = self.shadow.doc.transact().state_vector();
+                    let diff = self.doc.transact().encode_diff_v1(&shadow_sv);
+                    if let Ok(upd) = Update::decode_v1(&diff) {
+                        let _ = self
+                            .shadow
+                            .doc
+                            .transact_mut_with(REMOTE_ORIGIN)
+                            .apply_update(upd);
+                    }
+                }
+                for id in &text_ids {
+                    self.ensure_shadow_text_scoped(*id);
+                }
+                self.shadow.undo_mgr.reset();
+            } else {
+                self.shadow.dirty = true;
+            }
+        }
 
         let sv_after = self.doc.transact().state_vector();
         let after_doc = self.project()?;
@@ -514,11 +925,59 @@ impl CollabEngine for YrsEngine {
             scoped_texts.insert(id);
         }
 
+        let restored_clock = u64::from(fresh_doc.transact().state_vector().get(&client_id));
+        let restored_claim_counter = {
+            let tp = fresh_doc.get_or_insert_map("tree_placements");
+            let lc = fresh_doc.get_or_insert_map("list_claims");
+            let txn = fresh_doc.transact();
+            let max_tree = read_placements(&tp, &txn)
+                .into_iter()
+                .filter(|r| r.peer == self.peer.0)
+                .map(|r| r.counter)
+                .max()
+                .unwrap_or(0);
+            let max_list = read_list_claims(&lc, &txn)
+                .into_iter()
+                .filter(|c| c.peer == self.peer.0)
+                .map(|c| c.counter)
+                .max()
+                .unwrap_or(0);
+            max_tree.max(max_list)
+        };
+        let (shadow_doc, mut shadow_undo) = init_yrs_doc_and_undo(client_id);
+        let shadow_snap = fresh_doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let shadow_upd =
+            Update::decode_v1(&shadow_snap).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        shadow_doc
+            .transact_mut_with(REMOTE_ORIGIN)
+            .apply_update(shadow_upd)
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        for &id in &scoped_texts {
+            let text_ref = shadow_doc.get_or_insert_text(format!("text:{}", id.0));
+            shadow_undo.expand_scope(&shadow_doc, &text_ref);
+        }
+
         self.undo_mgr = fresh_undo;
         self.doc = fresh_doc;
-        self.scoped_texts = scoped_texts;
+        self.scoped_texts = scoped_texts.clone();
         self.pending_raw = restored_pending;
         self.pending_bytes = restored_bytes;
+        self.claim_counter = self.claim_counter.max(restored_claim_counter);
+        self.min_op_seq = self.min_op_seq.max(restored_clock);
+        self.shadow = YrsShadow {
+            claim_counter: self.claim_counter,
+            scoped_texts,
+            undo_mgr: shadow_undo,
+            doc: shadow_doc,
+            dirty: false,
+            staged: None,
+        };
         self.undo_tracker.reset_for_epoch(self.epoch);
         self.manifest = cp.manifest;
         Ok(())
@@ -529,103 +988,13 @@ impl CollabEngine for YrsEngine {
     }
 
     fn undo(&mut self, origin: LocalOrigin) -> Result<Batch> {
-        validate_local_origin(self.doc_id, self.peer, origin)?;
-        let current_doc = self.project()?;
-        if let Err(err) = self
-            .undo_tracker
-            .validate_undo(origin, self.epoch, &current_doc)
-        {
-            tracing::info!(
-                name: "engine.undo",
-                codec = Codec::YrsV1.as_str(),
-                schema = u64::from(self.schema),
-                epoch = u64::from(self.epoch),
-                pending_count = self.pending_raw.len() as u64,
-                changed_parts = 0u64,
-                outcome = "rejected",
-                reason = err.code().as_str(),
-            );
-            return Err(err);
-        }
-
-        let base_stamp = self.stamp();
-        let base_sv = self.doc.transact().state_vector();
-        if !self.undo_mgr.undo_blocking() {
-            return Err(CollabError::BlockedUndo {
-                reason: UndoBlockReason::EmptyStack,
-            });
-        }
-        let group = self.undo_tracker.on_undo_committed();
-        let raw = self.doc.transact().encode_diff_v1(&base_sv);
-        self.op_counter = self.op_counter.saturating_add(1);
-        let op_id = mint_op_id(self.doc_id, self.peer, self.op_counter);
-
-        tracing::info!(
-            name: "engine.undo",
-            codec = Codec::YrsV1.as_str(),
-            schema = u64::from(self.schema),
-            epoch = u64::from(self.epoch),
-            pending_count = self.pending_raw.len() as u64,
-            changed_parts = 0u64,
-            outcome = "undone",
-            reason = "none",
-        );
-
-        Ok(Batch {
-            op_id,
-            peer: self.peer,
-            base: base_stamp,
-            intent: Intent::UndoStep { group },
-            raw,
-        })
+        let prepared = self.prepare_undo(origin)?;
+        self.commit_prepared(prepared)
     }
 
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch> {
-        validate_local_origin(self.doc_id, self.peer, origin)?;
-        if let Err(err) = self.undo_tracker.validate_redo(origin, self.epoch) {
-            tracing::info!(
-                name: "engine.undo",
-                codec = Codec::YrsV1.as_str(),
-                schema = u64::from(self.schema),
-                epoch = u64::from(self.epoch),
-                pending_count = self.pending_raw.len() as u64,
-                changed_parts = 0u64,
-                outcome = "rejected",
-                reason = err.code().as_str(),
-            );
-            return Err(err);
-        }
-
-        let base_stamp = self.stamp();
-        let base_sv = self.doc.transact().state_vector();
-        if !self.undo_mgr.redo_blocking() {
-            return Err(CollabError::BlockedUndo {
-                reason: UndoBlockReason::EmptyStack,
-            });
-        }
-        let group = self.undo_tracker.on_redo_committed();
-        let raw = self.doc.transact().encode_diff_v1(&base_sv);
-        self.op_counter = self.op_counter.saturating_add(1);
-        let op_id = mint_op_id(self.doc_id, self.peer, self.op_counter);
-
-        tracing::info!(
-            name: "engine.undo",
-            codec = Codec::YrsV1.as_str(),
-            schema = u64::from(self.schema),
-            epoch = u64::from(self.epoch),
-            pending_count = self.pending_raw.len() as u64,
-            changed_parts = 0u64,
-            outcome = "redone",
-            reason = "none",
-        );
-
-        Ok(Batch {
-            op_id,
-            peer: self.peer,
-            base: base_stamp,
-            intent: Intent::RedoStep { group },
-            raw,
-        })
+        let prepared = self.prepare_redo(origin)?;
+        self.commit_prepared(prepared)
     }
 
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64> {
@@ -636,6 +1005,43 @@ impl CollabEngine for YrsEngine {
         let sv = StateVector::decode_v1(&stamp.vector).map_err(|_| CollabError::MissingBase)?;
         let cid = peer_to_client_id(peer)?;
         Ok(u64::from(sv.get(&cid)))
+    }
+}
+
+struct YrsIntentQuery<'a> {
+    doc: &'a Doc,
+}
+
+impl IntentQuery for YrsIntentQuery<'_> {
+    fn load_live_nodes(&self) -> BTreeMap<EntityId, Option<EntityId>> {
+        let tree_placements = self.doc.get_or_insert_map("tree_placements");
+        let txn = self.doc.transact();
+        let all = read_placements(&tree_placements, &txn);
+        resolve_placements(&all)
+            .into_iter()
+            .map(|(id, rec)| (id, rec.parent))
+            .collect()
+    }
+
+    fn text_unicode_len(&self, target: EntityId) -> usize {
+        let texts_reg = self.doc.get_or_insert_map("texts_registry");
+        let exists = {
+            let txn = self.doc.transact();
+            texts_reg.get(&txn, &target.0.to_string()).is_some()
+        };
+        if !exists {
+            return 0;
+        }
+        let text_ref = self.doc.get_or_insert_text(format!("text:{}", target.0));
+        let txn = self.doc.transact();
+        text_ref.get_string(&txn).chars().count()
+    }
+
+    fn list_len(&self, list_id: EntityId) -> usize {
+        let list_claims = self.doc.get_or_insert_map("list_claims");
+        let txn = self.doc.transact();
+        let claims = read_list_claims(&list_claims, &txn);
+        resolve_lists(&claims).get(&list_id).map_or(0, Vec::len)
     }
 }
 

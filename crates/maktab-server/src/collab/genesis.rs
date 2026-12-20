@@ -25,13 +25,25 @@ use maktab_protocol::collab::{
 pub const INSERT_COLLAB_SOURCE_SQL: &str = "\
 INSERT INTO collab_sources \
     (tenant_id, workspace_id, blob_id, native_kind, sha256, byte_len, storage_key) \
-VALUES ($1, $2, $3, $4, $5, $6, $7)";
+VALUES ($1, $2, $3, $4, $5, $6, $7) \
+ON CONFLICT (tenant_id, workspace_id, blob_id) DO NOTHING";
+
+pub const SELECT_COLLAB_SOURCE_SQL: &str = "\
+SELECT native_kind, sha256, byte_len, storage_key \
+  FROM collab_sources \
+ WHERE tenant_id = $1 AND workspace_id = $2 AND blob_id = $3";
 
 pub const INSERT_COLLAB_MANIFEST_SQL: &str = "\
 INSERT INTO collab_manifests \
     (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, \
      manifest_ver, baseline_digest, manifest_json) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)";
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) \
+ON CONFLICT (tenant_id, workspace_id, doc_id, manifest_digest) DO NOTHING";
+
+pub const SELECT_COLLAB_MANIFEST_SQL: &str = "\
+SELECT source_blob_id, manifest_ver, baseline_digest \
+  FROM collab_manifests \
+ WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND manifest_digest = $4";
 
 pub const INSERT_COLLAB_GENESIS_SQL: &str = "\
 INSERT INTO collab_genesis \
@@ -39,6 +51,23 @@ INSERT INTO collab_genesis \
      manifest_digest, projection_digest, checkpoint_bytes, \
      stamp_vector, stamp_frontier) \
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+
+pub const SELECT_COLLAB_GENESIS_SQL: &str = "\
+SELECT g.codec, g.schema_ver, g.manifest_digest, g.projection_digest, \
+       g.checkpoint_bytes, g.stamp_vector, g.stamp_frontier, \
+       m.manifest_json::text, \
+       s.blob_id, s.native_kind, s.sha256, s.byte_len, s.storage_key \
+  FROM collab_genesis g \
+  JOIN collab_manifests m \
+    ON m.tenant_id = g.tenant_id \
+   AND m.workspace_id = g.workspace_id \
+   AND m.doc_id = g.doc_id \
+   AND m.manifest_digest = g.manifest_digest \
+  JOIN collab_sources s \
+    ON s.tenant_id = m.tenant_id \
+   AND s.workspace_id = m.workspace_id \
+   AND s.blob_id = m.source_blob_id \
+ WHERE g.tenant_id = $1 AND g.workspace_id = $2 AND g.doc_id = $3 AND g.epoch = $4";
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, TenantId, WorkspaceId};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -115,12 +144,17 @@ pub trait GenesisStore {
     fn commit_genesis_atomic(&mut self, commit: GenesisCommit) -> Result<(), CollabError>;
 
     /// Load a previously published immutable genesis for `scope` and `epoch`.
-    fn load_genesis(&self, scope: GenesisScope, epoch: u32) -> Option<&GenesisCommit>;
+    fn load_genesis(
+        &self,
+        scope: GenesisScope,
+        epoch: u32,
+    ) -> Result<Option<GenesisCommit>, CollabError>;
 }
 
 /// In-memory transactional `GenesisStore` with fault injection for chaos testing.
 #[derive(Debug, Default)]
 pub struct InMemoryGenesisStore {
+    sources: BTreeMap<(Uuid, Uuid, Uuid), (Artifact, String)>,
     records: BTreeMap<(Uuid, Uuid, Uuid, u32), GenesisCommit>,
     pub fail_stage: Option<GenesisFailureStage>,
 }
@@ -137,6 +171,18 @@ impl InMemoryGenesisStore {
 
 impl GenesisStore for InMemoryGenesisStore {
     fn commit_genesis_atomic(&mut self, commit: GenesisCommit) -> Result<(), CollabError> {
+        let source_key = (
+            commit.scope.tenant_id.0,
+            commit.scope.workspace_id.0,
+            commit.source.blob.0,
+        );
+        if let Some((existing_art, existing_key)) = self.sources.get(&source_key) {
+            if existing_art != &commit.source || existing_key != &commit.storage_key {
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::DigestMismatch,
+                });
+            }
+        }
         let key = (
             commit.scope.tenant_id.0,
             commit.scope.workspace_id.0,
@@ -151,21 +197,29 @@ impl GenesisStore for InMemoryGenesisStore {
         }
         // Simulate interruption at any write boundary without mutating committed storage.
         if self.fail_stage.take().is_some() {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            });
+            return Err(CollabError::StorageFailed);
         }
+        self.sources
+            .entry(source_key)
+            .or_insert_with(|| (commit.source.clone(), commit.storage_key.clone()));
         self.records.insert(key, commit);
         Ok(())
     }
 
-    fn load_genesis(&self, scope: GenesisScope, epoch: u32) -> Option<&GenesisCommit> {
-        self.records.get(&(
-            scope.tenant_id.0,
-            scope.workspace_id.0,
-            scope.doc_id.0,
-            epoch,
-        ))
+    fn load_genesis(
+        &self,
+        scope: GenesisScope,
+        epoch: u32,
+    ) -> Result<Option<GenesisCommit>, CollabError> {
+        Ok(self
+            .records
+            .get(&(
+                scope.tenant_id.0,
+                scope.workspace_id.0,
+                scope.doc_id.0,
+                epoch,
+            ))
+            .cloned())
     }
 }
 
@@ -253,19 +307,32 @@ impl<S: GenesisStore> GenesisService<S> {
             role: DocumentRole::Owner,
         };
 
+        // Batch all genesis nodes (parents before children) and text runs into ONE single
+        // Compound transaction to avoid O(N^2) genesis construction.
         let mut nodes: Vec<_> = inv.baseline_doc.nodes.values().cloned().collect();
-        nodes.sort_by_key(|n| (n.order, n.id));
+        let node_depth = |id: maktab_protocol::collab::EntityId| -> usize {
+            let mut depth = 0usize;
+            let mut cur = inv.baseline_doc.nodes.get(&id).and_then(|n| n.parent);
+            while let Some(p) = cur {
+                depth += 1;
+                if depth > inv.baseline_doc.nodes.len() {
+                    break;
+                }
+                cur = inv.baseline_doc.nodes.get(&p).and_then(|n| n.parent);
+            }
+            depth
+        };
+        nodes.sort_by_key(|n| (node_depth(n.id), n.order, n.id));
+
+        let mut ops = Vec::with_capacity(nodes.len() + inv.baseline_doc.texts.len());
         for node in nodes {
-            engine.transact(
-                import_origin,
-                Intent::CreateNode {
-                    id: node.id,
-                    parent: node.parent,
-                    index: Some(node.order),
-                    node_kind: node.node_kind,
-                    attrs: node.attrs,
-                },
-            )?;
+            ops.push(Intent::CreateNode {
+                id: node.id,
+                parent: node.parent,
+                index: Some(node.order),
+                node_kind: node.node_kind,
+                attrs: node.attrs,
+            });
         }
         for (entity_id, runs) in &inv.baseline_doc.texts {
             let mut text = String::new();
@@ -273,15 +340,15 @@ impl<S: GenesisStore> GenesisService<S> {
                 text.push_str(&run.text);
             }
             if !text.is_empty() {
-                engine.transact(
-                    import_origin,
-                    Intent::TextInsert {
-                        target: *entity_id,
-                        pos: 0,
-                        text,
-                    },
-                )?;
+                ops.push(Intent::TextInsert {
+                    target: *entity_id,
+                    pos: 0,
+                    text,
+                });
             }
+        }
+        if !ops.is_empty() {
+            engine.transact(import_origin, Intent::Compound(ops))?;
         }
 
         let projected = engine.project()?;

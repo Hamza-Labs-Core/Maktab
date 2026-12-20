@@ -1,8 +1,8 @@
 //! Primary `CollabEngine` adapter backed by Loro `=1.21.1` (`Codec::LoroV1`).
 
 use crate::engine::{
-    build_visible_effects, validate_local_origin, validate_stamp_compat, CollabEngine,
-    EngineConfig, PreparedTransaction, Result,
+    build_visible_effects, validate_intent_read_only, validate_local_origin, validate_stamp_compat,
+    CollabEngine, EngineConfig, IntentQuery, PreparedKind, PreparedTransaction, Result,
 };
 use crate::identity::mint_op_id;
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
@@ -27,6 +27,13 @@ const LOCAL_ORIGIN_PREFIX: &str = "maktab:local:";
 /// merge into one undo step, while explicit `record_new_checkpoint()` breaks groups.
 const UNDO_MERGE_INTERVAL_MS: i64 = 3_600_000;
 
+struct LoroShadow {
+    undo_mgr: UndoManager,
+    doc: LoroDoc,
+    dirty: bool,
+    staged: Option<PreparedTransaction>,
+}
+
 /// Primary collaboration engine backed by Loro `=1.21.1`.
 pub struct LoroEngine {
     doc_id: DocumentId,
@@ -34,10 +41,11 @@ pub struct LoroEngine {
     epoch: u32,
     peer: PeerId,
     manifest: Digest,
-    op_counter: u64,
+    min_op_seq: u64,
     undo_tracker: ScopedUndoTracker,
     undo_mgr: UndoManager,
     doc: LoroDoc,
+    shadow: LoroShadow,
 }
 
 impl LoroEngine {
@@ -53,16 +61,24 @@ impl LoroEngine {
         }
         let doc = init_loro_doc(config.peer)?;
         let undo_mgr = init_undo_manager(&doc);
+        let shadow_doc = init_loro_doc(config.peer)?;
+        let shadow_undo = init_undo_manager(&shadow_doc);
         Ok(Self {
             doc_id: config.doc_id,
             schema: config.schema,
             epoch: config.epoch,
             peer: config.peer,
             manifest: config.manifest,
-            op_counter: 0,
+            min_op_seq: 0,
             undo_tracker: ScopedUndoTracker::new(config.epoch),
             undo_mgr,
             doc,
+            shadow: LoroShadow {
+                undo_mgr: shadow_undo,
+                doc: shadow_doc,
+                dirty: false,
+                staged: None,
+            },
         })
     }
 
@@ -76,6 +92,79 @@ impl LoroEngine {
 
     fn pending_count_metric(&self) -> u64 {
         u64::from(self.has_pending_updates())
+    }
+
+    fn next_op_seq(&self, post_engine_clock: u64) -> u64 {
+        post_engine_clock.max(self.min_op_seq.saturating_add(1))
+    }
+
+    fn ensure_shadow_synced(&mut self) -> Result<()> {
+        if !self.shadow.dirty {
+            return Ok(());
+        }
+        let fresh = self.doc.fork();
+        fresh
+            .set_peer_id(self.peer.0)
+            .map_err(|_| CollabError::ReusedPeer { peer: self.peer })?;
+        fresh.config_text_style(default_text_styles());
+        fresh.get_tree("nodes").enable_fractional_index(0);
+        let fresh_undo = init_undo_manager(&fresh);
+        self.shadow.doc = fresh;
+        self.shadow.undo_mgr = fresh_undo;
+        self.shadow.dirty = false;
+        self.shadow.staged = None;
+        Ok(())
+    }
+
+    fn matches_live_base(&self, base: &Stamp) -> Result<bool> {
+        validate_stamp_compat(Codec::LoroV1, self.schema, self.epoch, base)?;
+        let expected_vv =
+            VersionVector::decode(&base.vector).map_err(|_| CollabError::MissingBase)?;
+        Ok(self.doc.oplog_vv() == expected_vv)
+    }
+}
+
+struct LoroIntentQuery<'a> {
+    doc: &'a LoroDoc,
+}
+
+impl IntentQuery for LoroIntentQuery<'_> {
+    fn load_live_nodes(&self) -> BTreeMap<EntityId, Option<EntityId>> {
+        let tree = self.doc.get_tree("nodes");
+        let mut tid_to_entity: BTreeMap<TreeID, EntityId> = BTreeMap::new();
+        for tid in tree.nodes() {
+            if tree.is_node_deleted(&tid).unwrap_or(true) {
+                continue;
+            }
+            if let Ok(meta) = tree.get_meta(tid) {
+                if let Some(ValueOrContainer::Value(LoroValue::String(s))) = meta.get("entity_id") {
+                    if let Ok(uuid) = Uuid::parse_str(s.as_ref()) {
+                        tid_to_entity.insert(tid, EntityId(uuid));
+                    }
+                }
+            }
+        }
+        let mut live = BTreeMap::new();
+        for (&tid, &entity) in &tid_to_entity {
+            let parent = match tree.parent(tid) {
+                Some(TreeParentId::Node(pid)) => tid_to_entity.get(&pid).copied(),
+                _ => None,
+            };
+            live.insert(entity, parent);
+        }
+        live
+    }
+
+    fn text_unicode_len(&self, target: EntityId) -> usize {
+        self.doc
+            .get_text(format!("text:{}", target.0))
+            .len_unicode()
+    }
+
+    fn list_len(&self, list_id: EntityId) -> usize {
+        self.doc
+            .get_movable_list(format!("list:{}", list_id.0))
+            .len()
     }
 }
 
@@ -135,38 +224,53 @@ impl CollabEngine for LoroEngine {
         }
     }
 
-    fn prepare_transact(&self, origin: LocalOrigin, intent: Intent) -> Result<PreparedTransaction> {
+    fn prepare_transact(
+        &mut self,
+        origin: LocalOrigin,
+        intent: Intent,
+    ) -> Result<PreparedTransaction> {
         validate_local_origin(self.doc_id, self.peer, origin)?;
+        validate_intent_read_only(&LoroIntentQuery { doc: &self.doc }, &intent)?;
+        self.ensure_shadow_synced()?;
 
         let base_stamp = self.stamp();
         let base_vv = self.doc.oplog_vv();
 
-        // Fork and bind the SAME peer ID so the exported delta matches live commit exactly.
-        let scratch = self.doc.fork();
-        scratch
-            .set_peer_id(self.peer.0)
-            .map_err(|_| CollabError::ReusedPeer { peer: self.peer })?;
-        scratch.config_text_style(default_text_styles());
-        scratch.get_tree("nodes").enable_fractional_index(0);
-        apply_intent(&scratch, &intent)?;
-
         let origin_tag = if origin.source.is_undoable() {
+            let (account_reset, new_group) = self.undo_tracker.preview_local_edit(origin);
+            if account_reset {
+                self.shadow.undo_mgr.clear();
+            }
+            if new_group {
+                let _ = self.shadow.undo_mgr.record_new_checkpoint();
+            }
             format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
         } else {
+            let _ = self.shadow.undo_mgr.record_new_checkpoint();
             format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
         };
-        scratch.commit_with(CommitOptions::new().origin(&origin_tag));
 
-        let raw = scratch.export(ExportMode::updates(&base_vv)).map_err(|_| {
-            CollabError::CorruptInput {
+        if let Err(err) = apply_intent(&self.shadow.doc, &intent) {
+            self.shadow.dirty = true;
+            self.shadow.staged = None;
+            return Err(err);
+        }
+        self.shadow
+            .doc
+            .commit_with(CommitOptions::new().origin(&origin_tag));
+
+        let raw = self
+            .shadow
+            .doc
+            .export(ExportMode::updates(&base_vv))
+            .map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
-            }
-        })?;
-        let post_engine_clock = peer_clock_from_vv(&scratch.oplog_vv(), self.peer);
-        let next_counter = self.op_counter.saturating_add(1);
-        let op_id = mint_op_id(self.doc_id, self.peer, next_counter);
+            })?;
+        let post_engine_clock = peer_clock_from_vv(&self.shadow.doc.oplog_vv(), self.peer);
+        let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
 
-        Ok(PreparedTransaction {
+        let prepared = PreparedTransaction {
+            kind: PreparedKind::Transact,
             origin,
             batch: Batch {
                 op_id,
@@ -176,44 +280,308 @@ impl CollabEngine for LoroEngine {
                 raw,
             },
             post_engine_clock,
-        })
+        };
+        self.shadow.dirty = true;
+        self.shadow.staged = Some(prepared.clone());
+        Ok(prepared)
+    }
+
+    fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
+        validate_local_origin(self.doc_id, self.peer, origin)?;
+        let current_doc = self.project()?;
+        if let Err(err) = self
+            .undo_tracker
+            .validate_undo(origin, self.epoch, &current_doc)
+        {
+            tracing::info!(
+                name: "engine.undo",
+                codec = Codec::LoroV1.as_str(),
+                schema = u64::from(self.schema),
+                epoch = u64::from(self.epoch),
+                pending_count = self.pending_count_metric(),
+                changed_parts = 0u64,
+                outcome = "rejected",
+                reason = err.code().as_str(),
+            );
+            return Err(err);
+        }
+
+        if let Some(ref staged) = self.shadow.staged {
+            if staged.kind == PreparedKind::Undo && self.matches_live_base(&staged.batch.base)? {
+                let mut reused = staged.clone();
+                reused.origin = origin;
+                return Ok(reused);
+            }
+        }
+
+        self.ensure_shadow_synced()?;
+        let base_stamp = self.stamp();
+        let base_vv = self.doc.oplog_vv();
+        let undone = self
+            .shadow
+            .undo_mgr
+            .undo()
+            .map_err(|_| CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            })?;
+        if !undone {
+            return Err(CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            });
+        }
+        let raw = self
+            .shadow
+            .doc
+            .export(ExportMode::updates(&base_vv))
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        let post_engine_clock = peer_clock_from_vv(&self.shadow.doc.oplog_vv(), self.peer);
+        let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
+        let group = self
+            .undo_tracker
+            .peek_undo_group()
+            .unwrap_or_else(Uuid::nil);
+
+        let prepared = PreparedTransaction {
+            kind: PreparedKind::Undo,
+            origin,
+            batch: Batch {
+                op_id,
+                peer: self.peer,
+                base: base_stamp,
+                intent: Intent::UndoStep { group },
+                raw,
+            },
+            post_engine_clock,
+        };
+        self.shadow.dirty = true;
+        self.shadow.staged = Some(prepared.clone());
+        Ok(prepared)
+    }
+
+    fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction> {
+        validate_local_origin(self.doc_id, self.peer, origin)?;
+        if let Err(err) = self.undo_tracker.validate_redo(origin, self.epoch) {
+            tracing::info!(
+                name: "engine.undo",
+                codec = Codec::LoroV1.as_str(),
+                schema = u64::from(self.schema),
+                epoch = u64::from(self.epoch),
+                pending_count = self.pending_count_metric(),
+                changed_parts = 0u64,
+                outcome = "rejected",
+                reason = err.code().as_str(),
+            );
+            return Err(err);
+        }
+
+        if let Some(ref staged) = self.shadow.staged {
+            if staged.kind == PreparedKind::Redo && self.matches_live_base(&staged.batch.base)? {
+                let mut reused = staged.clone();
+                reused.origin = origin;
+                return Ok(reused);
+            }
+        }
+
+        self.ensure_shadow_synced()?;
+        let base_stamp = self.stamp();
+        let base_vv = self.doc.oplog_vv();
+        let redone = self
+            .shadow
+            .undo_mgr
+            .redo()
+            .map_err(|_| CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            })?;
+        if !redone {
+            return Err(CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            });
+        }
+        let raw = self
+            .shadow
+            .doc
+            .export(ExportMode::updates(&base_vv))
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        let post_engine_clock = peer_clock_from_vv(&self.shadow.doc.oplog_vv(), self.peer);
+        let op_id = mint_op_id(self.doc_id, self.peer, self.next_op_seq(post_engine_clock));
+        let group = self
+            .undo_tracker
+            .peek_redo_group()
+            .unwrap_or_else(Uuid::nil);
+
+        let prepared = PreparedTransaction {
+            kind: PreparedKind::Redo,
+            origin,
+            batch: Batch {
+                op_id,
+                peer: self.peer,
+                base: base_stamp,
+                intent: Intent::RedoStep { group },
+                raw,
+            },
+            post_engine_clock,
+        };
+        self.shadow.dirty = true;
+        self.shadow.staged = Some(prepared.clone());
+        Ok(prepared)
+    }
+
+    fn abort_prepared(&mut self) {
+        self.shadow.dirty = true;
     }
 
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
         validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
+        validate_stamp_compat(Codec::LoroV1, self.schema, self.epoch, &prepared.batch.base)?;
+        let expected_vv = VersionVector::decode(&prepared.batch.base.vector)
+            .map_err(|_| CollabError::MissingBase)?;
+        if self.doc.oplog_vv() != expected_vv {
+            return Err(CollabError::MissingBase);
+        }
+
         let origin = prepared.origin;
-        let intent = prepared.batch.intent.clone();
+        let matches_staged = self.shadow.staged.as_ref().is_some_and(|s| {
+            s.kind == prepared.kind
+                && s.post_engine_clock == prepared.post_engine_clock
+                && s.batch.base == prepared.batch.base
+                && s.batch.raw == prepared.batch.raw
+        });
 
-        let origin_tag = if origin.source.is_undoable() {
-            let (account_reset, new_group) = self.undo_tracker.record_local_edit(origin, &intent);
-            if account_reset {
-                self.undo_mgr.clear();
+        match prepared.kind {
+            PreparedKind::Transact => {
+                let intent = prepared.batch.intent.clone();
+                // Validate completely BEFORE touching live doc, undo_mgr, or undo_tracker.
+                validate_intent_read_only(&LoroIntentQuery { doc: &self.doc }, &intent)?;
+
+                let origin_tag = if origin.source.is_undoable() {
+                    let (account_reset, new_group) = self.undo_tracker.preview_local_edit(origin);
+                    if account_reset {
+                        self.undo_mgr.clear();
+                    }
+                    if new_group {
+                        let _ = self.undo_mgr.record_new_checkpoint();
+                    }
+                    format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
+                } else {
+                    let _ = self.undo_mgr.record_new_checkpoint();
+                    format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
+                };
+
+                apply_intent(&self.doc, &intent)?;
+                self.doc
+                    .commit_with(CommitOptions::new().origin(&origin_tag));
+
+                let actual_clock = peer_clock_from_vv(&self.doc.oplog_vv(), self.peer);
+                let actual_raw =
+                    self.doc
+                        .export(ExportMode::updates(&expected_vv))
+                        .map_err(|_| CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        })?;
+                if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
+                    return Err(CollabError::MissingBase);
+                }
+
+                // Update undo tracker ONLY AFTER live apply + delta verification succeed.
+                if origin.source.is_undoable() {
+                    let _ = self.undo_tracker.record_local_edit(origin, &intent);
+                } else {
+                    self.undo_tracker.break_capture();
+                }
+                self.min_op_seq = self.next_op_seq(actual_clock);
+                self.shadow.staged = None;
+                self.shadow.dirty = !matches_staged;
+
+                tracing::info!(
+                    name: "engine.commit",
+                    codec = Codec::LoroV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_count_metric(),
+                    changed_parts = 0u64,
+                    outcome = "committed",
+                    reason = "none",
+                );
             }
-            if new_group {
-                let _ = self.undo_mgr.record_new_checkpoint();
+            PreparedKind::Undo => {
+                let current_doc = self.project()?;
+                self.undo_tracker
+                    .validate_undo(origin, self.epoch, &current_doc)?;
+                let undone = self.undo_mgr.undo().map_err(|_| CollabError::BlockedUndo {
+                    reason: UndoBlockReason::EmptyStack,
+                })?;
+                if !undone {
+                    return Err(CollabError::BlockedUndo {
+                        reason: UndoBlockReason::EmptyStack,
+                    });
+                }
+                let actual_clock = peer_clock_from_vv(&self.doc.oplog_vv(), self.peer);
+                let actual_raw =
+                    self.doc
+                        .export(ExportMode::updates(&expected_vv))
+                        .map_err(|_| CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        })?;
+                if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
+                    return Err(CollabError::MissingBase);
+                }
+                let _ = self.undo_tracker.on_undo_committed();
+                self.min_op_seq = self.next_op_seq(actual_clock);
+                self.shadow.staged = None;
+                self.shadow.dirty = !matches_staged;
+
+                tracing::info!(
+                    name: "engine.undo",
+                    codec = Codec::LoroV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_count_metric(),
+                    changed_parts = 0u64,
+                    outcome = "undone",
+                    reason = "none",
+                );
             }
-            format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
-        } else {
-            self.undo_tracker.break_capture();
-            let _ = self.undo_mgr.record_new_checkpoint();
-            format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
-        };
+            PreparedKind::Redo => {
+                self.undo_tracker.validate_redo(origin, self.epoch)?;
+                let redone = self.undo_mgr.redo().map_err(|_| CollabError::BlockedUndo {
+                    reason: UndoBlockReason::EmptyStack,
+                })?;
+                if !redone {
+                    return Err(CollabError::BlockedUndo {
+                        reason: UndoBlockReason::EmptyStack,
+                    });
+                }
+                let actual_clock = peer_clock_from_vv(&self.doc.oplog_vv(), self.peer);
+                let actual_raw =
+                    self.doc
+                        .export(ExportMode::updates(&expected_vv))
+                        .map_err(|_| CollabError::CorruptInput {
+                            code: CorruptInputCode::InvalidUpdateBytes,
+                        })?;
+                if actual_clock != prepared.post_engine_clock || actual_raw != prepared.batch.raw {
+                    return Err(CollabError::MissingBase);
+                }
+                let _ = self.undo_tracker.on_redo_committed();
+                self.min_op_seq = self.next_op_seq(actual_clock);
+                self.shadow.staged = None;
+                self.shadow.dirty = !matches_staged;
 
-        apply_intent(&self.doc, &intent)?;
-        self.doc
-            .commit_with(CommitOptions::new().origin(&origin_tag));
-        self.op_counter = self.op_counter.saturating_add(1);
-
-        tracing::info!(
-            name: "engine.commit",
-            codec = Codec::LoroV1.as_str(),
-            schema = u64::from(self.schema),
-            epoch = u64::from(self.epoch),
-            pending_count = self.pending_count_metric(),
-            changed_parts = 0u64,
-            outcome = "committed",
-            reason = "none",
-        );
+                tracing::info!(
+                    name: "engine.undo",
+                    codec = Codec::LoroV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_count_metric(),
+                    changed_parts = 0u64,
+                    outcome = "redone",
+                    reason = "none",
+                );
+            }
+        }
 
         Ok(prepared.batch)
     }
@@ -255,6 +623,19 @@ impl CollabEngine for LoroEngine {
         // Remote changes always break local undo capture.
         self.undo_tracker.break_capture();
         let _ = self.undo_mgr.record_new_checkpoint();
+        self.shadow.staged = None;
+        if !self.shadow.dirty {
+            if self
+                .shadow
+                .doc
+                .import_with(raw, "maktab:excluded:remote")
+                .is_ok()
+            {
+                let _ = self.shadow.undo_mgr.record_new_checkpoint();
+            } else {
+                self.shadow.dirty = true;
+            }
+        }
 
         let after_vv = self.doc.oplog_vv();
         let after_doc = self.project()?;
@@ -381,8 +762,23 @@ impl CollabEngine for LoroEngine {
             }
         }
         let fresh_undo = init_undo_manager(&fresh);
+        let shadow_doc = fresh.fork();
+        shadow_doc
+            .set_peer_id(self.peer.0)
+            .map_err(|_| CollabError::ReusedPeer { peer: self.peer })?;
+        shadow_doc.config_text_style(default_text_styles());
+        shadow_doc.get_tree("nodes").enable_fractional_index(0);
+        let shadow_undo = init_undo_manager(&shadow_doc);
+        let restored_clock = peer_clock_from_vv(&fresh.oplog_vv(), self.peer);
         self.doc = fresh;
         self.undo_mgr = fresh_undo;
+        self.shadow = LoroShadow {
+            undo_mgr: shadow_undo,
+            doc: shadow_doc,
+            dirty: false,
+            staged: None,
+        };
+        self.min_op_seq = self.min_op_seq.max(restored_clock);
         self.undo_tracker.reset_for_epoch(self.epoch);
         self.manifest = cp.manifest;
         Ok(())
@@ -393,119 +789,13 @@ impl CollabEngine for LoroEngine {
     }
 
     fn undo(&mut self, origin: LocalOrigin) -> Result<Batch> {
-        validate_local_origin(self.doc_id, self.peer, origin)?;
-        let current_doc = self.project()?;
-        if let Err(err) = self
-            .undo_tracker
-            .validate_undo(origin, self.epoch, &current_doc)
-        {
-            tracing::info!(
-                name: "engine.undo",
-                codec = Codec::LoroV1.as_str(),
-                schema = u64::from(self.schema),
-                epoch = u64::from(self.epoch),
-                pending_count = self.pending_count_metric(),
-                changed_parts = 0u64,
-                outcome = "rejected",
-                reason = err.code().as_str(),
-            );
-            return Err(err);
-        }
-
-        let base_stamp = self.stamp();
-        let base_vv = self.doc.oplog_vv();
-        let undone = self.undo_mgr.undo().map_err(|_| CollabError::BlockedUndo {
-            reason: UndoBlockReason::EmptyStack,
-        })?;
-        if !undone {
-            return Err(CollabError::BlockedUndo {
-                reason: UndoBlockReason::EmptyStack,
-            });
-        }
-        let group = self.undo_tracker.on_undo_committed();
-        let raw = self
-            .doc
-            .export(ExportMode::updates(&base_vv))
-            .map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
-        self.op_counter = self.op_counter.saturating_add(1);
-        let op_id = mint_op_id(self.doc_id, self.peer, self.op_counter);
-
-        tracing::info!(
-            name: "engine.undo",
-            codec = Codec::LoroV1.as_str(),
-            schema = u64::from(self.schema),
-            epoch = u64::from(self.epoch),
-            pending_count = self.pending_count_metric(),
-            changed_parts = 0u64,
-            outcome = "undone",
-            reason = "none",
-        );
-
-        Ok(Batch {
-            op_id,
-            peer: self.peer,
-            base: base_stamp,
-            intent: Intent::UndoStep { group },
-            raw,
-        })
+        let prepared = self.prepare_undo(origin)?;
+        self.commit_prepared(prepared)
     }
 
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch> {
-        validate_local_origin(self.doc_id, self.peer, origin)?;
-        if let Err(err) = self.undo_tracker.validate_redo(origin, self.epoch) {
-            tracing::info!(
-                name: "engine.undo",
-                codec = Codec::LoroV1.as_str(),
-                schema = u64::from(self.schema),
-                epoch = u64::from(self.epoch),
-                pending_count = self.pending_count_metric(),
-                changed_parts = 0u64,
-                outcome = "rejected",
-                reason = err.code().as_str(),
-            );
-            return Err(err);
-        }
-
-        let base_stamp = self.stamp();
-        let base_vv = self.doc.oplog_vv();
-        let redone = self.undo_mgr.redo().map_err(|_| CollabError::BlockedUndo {
-            reason: UndoBlockReason::EmptyStack,
-        })?;
-        if !redone {
-            return Err(CollabError::BlockedUndo {
-                reason: UndoBlockReason::EmptyStack,
-            });
-        }
-        let group = self.undo_tracker.on_redo_committed();
-        let raw = self
-            .doc
-            .export(ExportMode::updates(&base_vv))
-            .map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
-        self.op_counter = self.op_counter.saturating_add(1);
-        let op_id = mint_op_id(self.doc_id, self.peer, self.op_counter);
-
-        tracing::info!(
-            name: "engine.undo",
-            codec = Codec::LoroV1.as_str(),
-            schema = u64::from(self.schema),
-            epoch = u64::from(self.epoch),
-            pending_count = self.pending_count_metric(),
-            changed_parts = 0u64,
-            outcome = "redone",
-            reason = "none",
-        );
-
-        Ok(Batch {
-            op_id,
-            peer: self.peer,
-            base: base_stamp,
-            intent: Intent::RedoStep { group },
-            raw,
-        })
+        let prepared = self.prepare_redo(origin)?;
+        self.commit_prepared(prepared)
     }
 
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64> {

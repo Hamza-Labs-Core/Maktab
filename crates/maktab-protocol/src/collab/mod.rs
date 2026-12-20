@@ -18,5 +18,5 @@ pub use types::{
     Cut, Digest, Effect, EffectKind, EffectSet, EntityId, ExportPlan, ExportRoute, IdMap, Intent,
     IntentErrorCode, LocalOrigin, Manifest, NativeKind, NativeRef, PackId, Part, PartPolicy,
     PeerId, Reason, SerializerVersion, SourceSpan, Stamp, UndoBlockReason, COLLAB_SCHEMA_VERSION,
-    MANIFEST_VERSION,
+    GENESIS_PEER_ID, MANIFEST_VERSION, MAX_WRITER_PEER_ID,
 };

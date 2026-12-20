@@ -24,13 +24,13 @@ pub const SET_APP_ROLE_SQL: &str = "SET LOCAL ROLE maktab_app";
 /// Second statement, after the role switch, so neither the login's nor the role's
 /// settings can reorder name resolution. Transaction-local.
 pub const PIN_SEARCH_PATH_SQL: &str =
-    "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true)";
+    "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true)";
 
 /// [`SET_APP_ROLE_SQL`] and [`PIN_SEARCH_PATH_SQL`] as one string. Two statements: send it
 /// only through the simple-query protocol (for example `batch_execute`); with the
 /// extended protocol, run the two constants separately, in order.
 pub const BEGIN_APP_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_app; \
-     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
+     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true);";
 
 /// The collaboration service role (`0501_collab_genesis.sql`).
 pub const COLLAB_SERVICE_ROLE: &str = "maktab_collab";
@@ -42,7 +42,7 @@ pub const SET_COLLAB_ROLE_SQL: &str = "SET LOCAL ROLE maktab_collab";
 /// [`SET_COLLAB_ROLE_SQL`] and [`PIN_SEARCH_PATH_SQL`] as one string for simple-query
 /// execution (`batch_execute`).
 pub const BEGIN_COLLAB_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_collab; \
-     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
+     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true);";
 
 /// Run outside any transaction when a connection returns to the pool, so no session
 /// state (role, settings, prepared statements, temporary objects) carries over.
@@ -238,7 +238,13 @@ mod tests {
             BEGIN_APP_TRANSACTION_SQL,
             format!("{SET_APP_ROLE_SQL}; {PIN_SEARCH_PATH_SQL};")
         );
+        assert_eq!(
+            BEGIN_COLLAB_TRANSACTION_SQL,
+            format!("{SET_COLLAB_ROLE_SQL}; {PIN_SEARCH_PATH_SQL};")
+        );
+        assert!(PIN_SEARCH_PATH_SQL.contains("pg_catalog, public, pg_temp"));
         assert!(SET_APP_ROLE_SQL.ends_with(APP_SERVICE_ROLE));
+        assert!(SET_COLLAB_ROLE_SQL.ends_with(COLLAB_SERVICE_ROLE));
         assert!(RUNTIME_ROLE_POSTURE_SQL.contains("session_user"));
         for attribute in [
             "rolsuper",

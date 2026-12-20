@@ -9,7 +9,7 @@
 //! - Restoring from a checkpoint that does not cover this peer's latest journaled clock
 //!   automatically allocates a fresh random `PeerId` to prevent `(peer, clock)` reuse.
 
-use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
+use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig, PreparedTransaction};
 use maktab_collab::identity::{mint_op_id, PeerLease, PeerRegistry};
 use maktab_collab::open_engine;
 use maktab_collab::preservation::projection::{build_export, plan_export, ProjectionRequest};
@@ -97,9 +97,7 @@ impl JournalStore for InMemoryJournalStore {
     fn append_atomic(&mut self, entry: JournalEntry) -> Result<(), CollabError> {
         if self.fail_next_append {
             self.fail_next_append = false;
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            });
+            return Err(CollabError::StorageFailed);
         }
         let doc_key = entry.doc_id.0;
         let peer = entry.batch.peer;
@@ -177,9 +175,7 @@ impl JournalStore for InMemoryJournalStore {
     ) -> Result<(), CollabError> {
         if self.fail_next_checkpoint {
             self.fail_next_checkpoint = false;
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            });
+            return Err(CollabError::StorageFailed);
         }
         self.checkpoints.insert(doc_id.0, checkpoint);
         Ok(())
@@ -215,34 +211,75 @@ pub struct DocumentActor<S: JournalStore> {
     engine: Box<dyn CollabEngine>,
     store: S,
     next_wire_seq: u32,
+    poisoned: bool,
 }
 
 impl<S: JournalStore> DocumentActor<S> {
-    /// Open a new actor bound to an exclusive `PeerLease` and durable `JournalStore`.
+    /// Open an actor bound to an exclusive `PeerLease` and durable `JournalStore`.
     ///
-    /// Seeds the lease counter from the highest journaled `peer_counter` for `(doc_id, peer)`
-    /// so reopening an actor never repeats an `op_id`.
+    /// Restores the latest verified checkpoint (if any), replays all journal entries past that
+    /// checkpoint for the active epoch, seeds the lease counter from the highest journaled
+    /// `peer_counter`, and refuses to open if this peer already has journaled clocks beyond
+    /// the recovered engine state.
     pub fn open(
         config: EngineConfig,
         caps: EngineCapabilities,
+        lease: PeerLease,
+        store: S,
+    ) -> Result<Self, CollabError> {
+        let engine = open_engine(config, caps)?;
+        Self::open_with_engine(config, caps, lease, store, engine)
+    }
+
+    /// Open an actor with an explicitly provided `CollabEngine` implementation (used by tests
+    /// and custom host adapters). Runs the identical checkpoint + journal recovery and peer
+    /// clock checks as [`Self::open`].
+    pub fn open_with_engine(
+        mut config: EngineConfig,
+        caps: EngineCapabilities,
         mut lease: PeerLease,
         mut store: S,
+        mut engine: Box<dyn CollabEngine>,
     ) -> Result<Self, CollabError> {
         if lease.doc_id() != config.doc_id || lease.peer() != config.peer {
             return Err(CollabError::ReusedPeer { peer: config.peer });
         }
         let persisted_counter = store.max_peer_counter(config.doc_id, lease.peer());
         lease.sync_min_counter(persisted_counter);
+
+        if let Some(cp) = store.last_checkpoint(config.doc_id).cloned() {
+            engine.restore(&cp)?;
+            config.epoch = cp.at.epoch;
+            config.schema = cp.at.schema;
+            config.manifest = cp.manifest;
+        }
+
+        for entry in store.entries(config.doc_id) {
+            if entry.epoch != config.epoch {
+                continue;
+            }
+            let current_peer_clock =
+                engine.peer_clock_in_stamp(&engine.stamp(), entry.batch.peer)?;
+            if current_peer_clock < entry.post_engine_clock {
+                engine.import(&entry.batch.raw)?;
+            }
+        }
+
+        let live_clock = engine.peer_clock_in_stamp(&engine.stamp(), lease.peer())?;
         let persisted_clock = store.max_engine_clock(config.doc_id, lease.peer());
+        if persisted_clock > live_clock {
+            return Err(CollabError::ReusedPeer { peer: lease.peer() });
+        }
+
         store.save_peer_state(
             config.doc_id,
             PersistedPeer {
                 peer: lease.peer(),
                 counter: lease.counter(),
-                max_engine_clock: persisted_clock,
+                max_engine_clock: persisted_clock.max(live_clock),
             },
         )?;
-        let engine = open_engine(config, caps)?;
+
         Ok(Self {
             doc_id: config.doc_id,
             config,
@@ -251,7 +288,65 @@ impl<S: JournalStore> DocumentActor<S> {
             engine,
             store,
             next_wire_seq: 1,
+            poisoned: false,
         })
+    }
+
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    fn ensure_healthy(&self) -> Result<(), CollabError> {
+        if self.poisoned {
+            return Err(CollabError::MissingBase);
+        }
+        Ok(())
+    }
+
+    fn ensure_clock_not_behind(&self) -> Result<(), CollabError> {
+        let live_clock = self
+            .engine
+            .peer_clock_in_stamp(&self.engine.stamp(), self.lease.peer())?;
+        let journaled_clock = self.store.max_engine_clock(self.doc_id, self.lease.peer());
+        if journaled_clock > live_clock {
+            return Err(CollabError::ReusedPeer {
+                peer: self.lease.peer(),
+            });
+        }
+        Ok(())
+    }
+
+    fn commit_prepared_journaled(
+        &mut self,
+        mut prepared: PreparedTransaction,
+    ) -> Result<Batch, CollabError> {
+        let prev_counter = self.lease.counter();
+        let new_counter = self.lease.next_counter();
+        let op_id = mint_op_id(self.doc_id, self.lease.peer(), new_counter);
+        prepared.batch.op_id = op_id;
+
+        let entry = JournalEntry {
+            doc_id: self.doc_id,
+            epoch: prepared.batch.base.epoch,
+            peer_counter: new_counter,
+            post_engine_clock: prepared.post_engine_clock,
+            raw_sha256: sha256(&prepared.batch.raw),
+            batch: prepared.batch.clone(),
+        };
+
+        if let Err(err) = self.store.append_atomic(entry) {
+            self.lease.rollback_counter(prev_counter);
+            self.engine.abort_prepared();
+            return Err(err);
+        }
+
+        match self.engine.commit_prepared(prepared) {
+            Ok(batch) => Ok(batch),
+            Err(err) => {
+                self.poisoned = true;
+                Err(err)
+            }
+        }
     }
 
     pub fn peer(&self) -> PeerId {
@@ -282,46 +377,33 @@ impl<S: JournalStore> DocumentActor<S> {
     }
 
     /// Execute one local transaction using prepare -> journal -> commit:
-    /// 1. Prepare and export the incremental update from an isolated scratch fork (no full
-    ///    checkpoint, no live engine mutation).
+    /// 1. Prepare and export the incremental update without mutating live engine state.
     /// 2. Mint a unique `op_id` from the lease counter and commit it atomically in `JournalStore`.
-    ///    If journaling fails, roll back only the in-memory counter; live engine state was never
-    ///    touched.
-    /// 3. Apply the prepared transaction to the live engine.
+    ///    If journaling fails, roll back only the in-memory counter and discard the prepared delta;
+    ///    live engine state and undo/redo stacks remain untouched.
+    /// 3. Apply the prepared transaction to the live engine. Any commit error poisons the actor
+    ///    so the caller must reopen from checkpoint + journal.
     pub fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch, CollabError> {
-        let mut prepared = self.engine.prepare_transact(origin, intent)?;
-        let prev_counter = self.lease.counter();
-        let new_counter = self.lease.next_counter();
-        let op_id = mint_op_id(self.doc_id, self.lease.peer(), new_counter);
-        prepared.batch.op_id = op_id;
-
-        let entry = JournalEntry {
-            doc_id: self.doc_id,
-            epoch: prepared.batch.base.epoch,
-            peer_counter: new_counter,
-            post_engine_clock: prepared.post_engine_clock,
-            raw_sha256: sha256(&prepared.batch.raw),
-            batch: prepared.batch.clone(),
-        };
-
-        if let Err(err) = self.store.append_atomic(entry) {
-            self.lease.rollback_counter(prev_counter);
-            return Err(err);
-        }
-        self.engine.commit_prepared(prepared)
+        self.ensure_healthy()?;
+        self.ensure_clock_not_behind()?;
+        let prepared = self.engine.prepare_transact(origin, intent)?;
+        self.commit_prepared_journaled(prepared)
     }
 
     pub fn import(&mut self, raw: &[u8]) -> Result<Applied, CollabError> {
+        self.ensure_healthy()?;
         self.engine.import(raw)
     }
 
     pub fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>, CollabError> {
+        self.ensure_healthy()?;
         self.engine.delta(since)
     }
 
     /// Capture a checkpoint and persist it atomically; if storage fails, the previous verified
     /// checkpoint remains intact.
     pub fn checkpoint(&mut self, cut: Cut) -> Result<Checkpoint, CollabError> {
+        self.ensure_healthy()?;
         let cp = self.engine.checkpoint(cut)?;
         self.store.save_checkpoint_atomic(self.doc_id, cp.clone())?;
         Ok(cp)
@@ -334,6 +416,7 @@ impl<S: JournalStore> DocumentActor<S> {
         cp: &Checkpoint,
         registry: &mut PeerRegistry,
     ) -> Result<PeerId, CollabError> {
+        self.ensure_healthy()?;
         let cp_clock = self.engine.peer_clock_in_stamp(&cp.at, self.lease.peer())?;
         let journaled_clock = self.store.max_engine_clock(self.doc_id, self.lease.peer());
 
@@ -382,63 +465,26 @@ impl<S: JournalStore> DocumentActor<S> {
     }
 
     pub fn project(&self) -> Result<SemanticDoc, CollabError> {
+        self.ensure_healthy()?;
         self.engine.project()
     }
 
+    /// Execute one local undo step via prepare -> journal -> commit without taking a checkpoint
+    /// or disturbing either undo/redo stack if journaling fails.
     pub fn undo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
-        let pre_cp = self.engine.checkpoint(Cut::Full)?;
-        let prev_counter = self.lease.counter();
-
-        let mut batch = self.engine.undo(origin)?;
-        let post_stamp = self.engine.stamp();
-        let post_clock = self
-            .engine
-            .peer_clock_in_stamp(&post_stamp, self.lease.peer())?;
-        let new_counter = self.lease.next_counter();
-        batch.op_id = mint_op_id(self.doc_id, self.lease.peer(), new_counter);
-
-        let entry = JournalEntry {
-            doc_id: self.doc_id,
-            epoch: batch.base.epoch,
-            peer_counter: new_counter,
-            post_engine_clock: post_clock,
-            raw_sha256: sha256(&batch.raw),
-            batch: batch.clone(),
-        };
-        if let Err(err) = self.store.append_atomic(entry) {
-            self.lease.rollback_counter(prev_counter);
-            self.engine.restore(&pre_cp)?;
-            return Err(err);
-        }
-        Ok(batch)
+        self.ensure_healthy()?;
+        self.ensure_clock_not_behind()?;
+        let prepared = self.engine.prepare_undo(origin)?;
+        self.commit_prepared_journaled(prepared)
     }
 
+    /// Execute one local redo step via prepare -> journal -> commit without taking a checkpoint
+    /// or disturbing either undo/redo stack if journaling fails.
     pub fn redo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
-        let pre_cp = self.engine.checkpoint(Cut::Full)?;
-        let prev_counter = self.lease.counter();
-
-        let mut batch = self.engine.redo(origin)?;
-        let post_stamp = self.engine.stamp();
-        let post_clock = self
-            .engine
-            .peer_clock_in_stamp(&post_stamp, self.lease.peer())?;
-        let new_counter = self.lease.next_counter();
-        batch.op_id = mint_op_id(self.doc_id, self.lease.peer(), new_counter);
-
-        let entry = JournalEntry {
-            doc_id: self.doc_id,
-            epoch: batch.base.epoch,
-            peer_counter: new_counter,
-            post_engine_clock: post_clock,
-            raw_sha256: sha256(&batch.raw),
-            batch: batch.clone(),
-        };
-        if let Err(err) = self.store.append_atomic(entry) {
-            self.lease.rollback_counter(prev_counter);
-            self.engine.restore(&pre_cp)?;
-            return Err(err);
-        }
-        Ok(batch)
+        self.ensure_healthy()?;
+        self.ensure_clock_not_behind()?;
+        let prepared = self.engine.prepare_redo(origin)?;
+        self.commit_prepared_journaled(prepared)
     }
 
     /// Encode a committed `Batch` into the S05-02 `maktab.collab.v1` CBOR OFFER (`0x03`) frame
@@ -448,6 +494,7 @@ impl<S: JournalStore> DocumentActor<S> {
         batch: &Batch,
         policy_rev: u64,
     ) -> Result<WireOfferPair, CollabError> {
+        self.ensure_healthy()?;
         let intent_json =
             serde_json::to_vec(&batch.intent).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidCbor,
@@ -507,6 +554,7 @@ impl<S: JournalStore> DocumentActor<S> {
         manifest: &Manifest,
         baseline_doc: &SemanticDoc,
     ) -> Result<(ExportPlan, Vec<u8>, VerifiedExport), CollabError> {
+        self.ensure_healthy()?;
         let current_doc = self.engine.project()?;
         let stamp = self.engine.stamp();
         let req = ProjectionRequest {

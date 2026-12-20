@@ -53,16 +53,31 @@ impl Codec {
     }
 }
 
+/// Reserved peer ID used exclusively by server-side canonical genesis publication.
+/// Live client writers never allocate, claim, or send OFFER frames under this peer ID.
+pub const GENESIS_PEER_ID: PeerId = PeerId(1);
+
+/// Maximum valid peer ID (`2^53 - 1`), guaranteeing lossless 1:1 mapping into both
+/// Loro `PeerID` (`u64`), Yrs 0.28 53-bit `ClientID`, and JavaScript safe integers.
+pub const MAX_WRITER_PEER_ID: u64 = (1u64 << 53) - 1;
+
 /// Unique persistent engine peer identifier allocated per exclusive local writer.
 ///
-/// Peer ID `0` is reserved and invalid for live writers.
+/// Peer ID `0` is invalid; peer ID `1` (`GENESIS_PEER_ID`) is reserved for server genesis;
+/// live writers use `2..=(2^53 - 1)`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PeerId(pub u64);
 
 impl PeerId {
+    /// Returns `true` for any non-zero peer within the 53-bit lossless range (including genesis).
     pub const fn is_valid(self) -> bool {
-        self.0 != 0
+        self.0 != 0 && self.0 <= MAX_WRITER_PEER_ID
+    }
+
+    /// Returns `true` for a non-reserved live writer peer (`2..=(2^53 - 1)`).
+    pub const fn is_valid_writer(self) -> bool {
+        self.0 >= 2 && self.0 <= MAX_WRITER_PEER_ID
     }
 }
 
@@ -361,6 +376,10 @@ impl NativeKind {
             Self::DiagramXml => "diagram_xml",
             Self::Pdf => "pdf",
         }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == code)
     }
 }
 
@@ -740,6 +759,8 @@ pub enum CollabError {
     CorruptInput { code: CorruptInputCode },
     MissingSource,
     BudgetExceeded,
+    EntropyUnavailable,
+    StorageFailed,
 }
 
 impl CollabError {
@@ -759,6 +780,8 @@ impl CollabError {
             Self::CorruptInput { .. } => CollabErrorCode::CorruptInput,
             Self::MissingSource => CollabErrorCode::MissingSource,
             Self::BudgetExceeded => CollabErrorCode::BudgetExceeded,
+            Self::EntropyUnavailable => CollabErrorCode::EntropyUnavailable,
+            Self::StorageFailed => CollabErrorCode::StorageFailed,
         }
     }
 
@@ -781,6 +804,8 @@ impl CollabError {
             Self::CorruptInput { .. } => CollabMessage::CorruptData.text(locale),
             Self::MissingSource => CollabMessage::MissingSource.text(locale),
             Self::BudgetExceeded => CollabMessage::BudgetExceeded.text(locale),
+            Self::EntropyUnavailable => CollabMessage::EntropyUnavailable.text(locale),
+            Self::StorageFailed => CollabMessage::StorageFailed.text(locale),
         }
     }
 }
@@ -812,10 +837,12 @@ pub enum CollabErrorCode {
     CorruptInput,
     MissingSource,
     BudgetExceeded,
+    EntropyUnavailable,
+    StorageFailed,
 }
 
 impl CollabErrorCode {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::None,
         Self::WrongCodec,
         Self::StaleEpoch,
@@ -831,6 +858,8 @@ impl CollabErrorCode {
         Self::CorruptInput,
         Self::MissingSource,
         Self::BudgetExceeded,
+        Self::EntropyUnavailable,
+        Self::StorageFailed,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -850,6 +879,8 @@ impl CollabErrorCode {
             Self::CorruptInput => "corrupt_input",
             Self::MissingSource => "missing_source",
             Self::BudgetExceeded => "budget_exceeded",
+            Self::EntropyUnavailable => "entropy_unavailable",
+            Self::StorageFailed => "storage_failed",
         }
     }
 
@@ -971,10 +1002,12 @@ pub enum CollabMessage {
     CorruptData,
     MissingSource,
     BudgetExceeded,
+    EntropyUnavailable,
+    StorageFailed,
 }
 
 impl CollabMessage {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::ModeEditing,
         Self::ModeSuggesting,
         Self::ModeViewing,
@@ -997,6 +1030,8 @@ impl CollabMessage {
         Self::CorruptData,
         Self::MissingSource,
         Self::BudgetExceeded,
+        Self::EntropyUnavailable,
+        Self::StorageFailed,
     ];
 
     pub const fn text(self, locale: Locale) -> &'static str {
@@ -1107,6 +1142,18 @@ impl CollabMessage {
                 "The file or update exceeded safe size limits."
             }
             (Self::BudgetExceeded, Locale::Ar) => "تجاوز الملف أو التحديث حدود الحجم الآمنة.",
+            (Self::EntropyUnavailable, Locale::En) => {
+                "System randomness is unavailable to allocate a safe writer identity."
+            }
+            (Self::EntropyUnavailable, Locale::Ar) => {
+                "تعذّر الوصول إلى مصدر العشوائية في النظام لإنشاء معرّف كاتب آمن."
+            }
+            (Self::StorageFailed, Locale::En) => {
+                "Could not commit collaboration changes to durable storage."
+            }
+            (Self::StorageFailed, Locale::Ar) => {
+                "تعذّر حفظ تغييرات التعاون في التخزين الدائم."
+            }
         }
     }
 }

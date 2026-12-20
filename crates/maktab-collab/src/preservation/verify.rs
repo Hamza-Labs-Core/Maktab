@@ -217,7 +217,9 @@ pub fn validate_xml_well_formed(bytes: &[u8], part_ref: &NativeRef) -> Result<()
             if stack.is_empty() && !text_chunk.trim().is_empty() {
                 return Err(fail());
             }
-            if text_chunk.contains('>') {
+            // XML 1.0 permits literal `>` in character data, forbids `]]>`, and requires
+            // every `&` to start a valid predefined or numeric character reference.
+            if text_chunk.contains("]]>") || !validate_xml_entities(text_chunk) {
                 return Err(fail());
             }
             rest = &rest[lt..];
@@ -348,6 +350,7 @@ fn parse_open_tag(input: &str) -> Option<(String, bool, usize)> {
             return None;
         }
         i += 1;
+        let val_start = i;
         while i < bytes.len() && bytes[i] != quote {
             if bytes[i] == b'<' {
                 return None;
@@ -357,9 +360,62 @@ fn parse_open_tag(input: &str) -> Option<(String, bool, usize)> {
         if bytes.get(i) != Some(&quote) {
             return None;
         }
+        if !validate_xml_entities(&input[val_start..i]) {
+            return None;
+        }
         i += 1;
     }
     None
+}
+
+fn is_valid_xml_char(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
+/// Validate that every `&` in `s` introduces either one of the 5 XML 1.0 predefined entities
+/// (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) or a valid decimal/hex character reference.
+fn validate_xml_entities(s: &str) -> bool {
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        let after = &rest[amp + 1..];
+        let Some(semi) = after.find(';') else {
+            return false;
+        };
+        let entity = &after[..semi];
+        if entity.is_empty() || entity.contains('<') || entity.contains('&') {
+            return false;
+        }
+        let valid = match entity {
+            "amp" | "lt" | "gt" | "quot" | "apos" => true,
+            other => {
+                if let Some(num) = other.strip_prefix('#') {
+                    if let Some(hex) = num.strip_prefix('x') {
+                        !hex.is_empty()
+                            && hex.len() <= 6
+                            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                            && u32::from_str_radix(hex, 16)
+                                .ok()
+                                .is_some_and(is_valid_xml_char)
+                    } else {
+                        !num.is_empty()
+                            && num.len() <= 7
+                            && num.bytes().all(|b| b.is_ascii_digit())
+                            && num.parse::<u32>().ok().is_some_and(is_valid_xml_char)
+                    }
+                } else {
+                    false
+                }
+            }
+        };
+        if !valid {
+            return false;
+        }
+        rest = &after[semi + 1..];
+    }
+    true
 }
 
 fn is_xml_name(s: &str) -> bool {
@@ -373,9 +429,87 @@ fn is_xml_name(s: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
 }
 
+fn percent_decode_opc(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = *bytes.get(i + 1)?;
+            let lo = *bytes.get(i + 2)?;
+            let hex = [hi, lo];
+            let hex_str = core::str::from_utf8(&hex).ok()?;
+            let decoded = u8::from_str_radix(hex_str, 16).ok()?;
+            if decoded < 0x20 {
+                return None;
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Normalize an OPC part name per ECMA-376 Part 2: percent-decode `%XX`, strip leading `/`,
+/// reject traversal/empty segments, and fold ASCII case.
+fn normalize_opc_part_name(raw: &str) -> Option<String> {
+    let decoded = percent_decode_opc(raw)?;
+    let trimmed = decoded.trim_start_matches('/');
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." | ".." => return None,
+            other => stack.push(other),
+        }
+    }
+    if stack.is_empty() {
+        None
+    } else {
+        Some(stack.join("/").to_ascii_lowercase())
+    }
+}
+
+fn normalized_part_set(reopened: &BTreeMap<String, Vec<u8>>) -> Result<BTreeSet<String>, Reason> {
+    let mut out = BTreeSet::new();
+    for key in reopened.keys() {
+        let norm = normalize_opc_part_name(key).ok_or_else(|| {
+            Reason::new(
+                BlockReasonCode::VerificationFailed,
+                "Archive contains an invalid OPC part name",
+                "يحتوي الأرشيف على اسم جزء OPC غير صالح",
+                Some(NativeRef::new(key.clone())),
+            )
+        })?;
+        out.insert(norm);
+    }
+    Ok(out)
+}
+
+fn find_tag_end(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn verify_rels_resolve(reopened: &BTreeMap<String, Vec<u8>>) -> Result<(), Reason> {
+    let normalized_parts = normalized_part_set(reopened)?;
     for (name, bytes) in reopened {
-        if !name.ends_with(".rels") {
+        if !name.to_ascii_lowercase().ends_with(".rels") {
             continue;
         }
         let rels_ref = NativeRef::new(name.clone());
@@ -388,9 +522,10 @@ fn verify_rels_resolve(reopened: &BTreeMap<String, Vec<u8>>) -> Result<(), Reaso
                 Some(rels_ref.clone()),
             )
         })?;
-        let base_dir = if name == "_rels/.rels" {
+        let lower_name = name.to_ascii_lowercase();
+        let base_dir = if lower_name == "_rels/.rels" {
             String::new()
-        } else if let Some((dir_prefix, _)) = name.rsplit_once("/_rels/") {
+        } else if let Some((dir_prefix, _)) = lower_name.rsplit_once("/_rels/") {
             format!("{dir_prefix}/")
         } else {
             String::new()
@@ -399,25 +534,37 @@ fn verify_rels_resolve(reopened: &BTreeMap<String, Vec<u8>>) -> Result<(), Reaso
         let mut rest = xml;
         while let Some(tag_start) = rest.find("<Relationship") {
             let after_start = &rest[tag_start..];
-            let Some(tag_end) = after_start.find('>') else {
+            // Ensure tag name is `<Relationship` followed by whitespace, `/` or `>`.
+            if after_start
+                .as_bytes()
+                .get("<Relationship".len())
+                .is_some_and(|&b| !b.is_ascii_whitespace() && b != b'/' && b != b'>')
+            {
+                rest = &after_start["<Relationship".len()..];
+                continue;
+            }
+            let Some(tag_end) = find_tag_end(after_start) else {
                 break;
             };
             let tag = &after_start[..=tag_end];
             rest = &after_start[tag_end + 1..];
 
-            if tag.contains("TargetMode=\"External\"") {
+            if extract_attr(tag, "TargetMode")
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("External"))
+            {
                 continue;
             }
             if let Some(target) = extract_attr(tag, "Target") {
-                let resolved = resolve_rel_path(&base_dir, target).ok_or_else(|| {
+                let target_path = target.split('#').next().unwrap_or(target);
+                let resolved = resolve_rel_path(&base_dir, target_path).ok_or_else(|| {
                     Reason::new(
                         BlockReasonCode::UnknownDependency,
-                        "Relationship target escapes package root",
-                        "هدف العلاقة يتجاوز جذر الحزمة",
+                        "Relationship target escapes package root or has invalid percent-encoding",
+                        "هدف العلاقة يتجاوز جذر الحزمة أو يحتوي على ترميز غير صالح",
                         Some(rels_ref.clone()),
                     )
                 })?;
-                if !reopened.contains_key(&resolved) {
+                if !normalized_parts.contains(&resolved) {
                     return Err(Reason::new(
                         BlockReasonCode::UnknownDependency,
                         "Relationship target missing from exported package",
@@ -432,10 +579,13 @@ fn verify_rels_resolve(reopened: &BTreeMap<String, Vec<u8>>) -> Result<(), Reaso
 }
 
 fn verify_content_types_resolve(reopened: &BTreeMap<String, Vec<u8>>) -> Result<(), Reason> {
-    let Some(ct_bytes) = reopened.get("[Content_Types].xml") else {
+    let ct_entry = reopened
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("[Content_Types].xml"));
+    let Some((ct_name, ct_bytes)) = ct_entry else {
         return Ok(());
     };
-    let ct_ref = NativeRef::new("[Content_Types].xml");
+    let ct_ref = NativeRef::new(ct_name.clone());
     validate_xml_well_formed(ct_bytes, &ct_ref)?;
     let xml = core::str::from_utf8(ct_bytes).map_err(|_| {
         Reason::new(
@@ -446,26 +596,44 @@ fn verify_content_types_resolve(reopened: &BTreeMap<String, Vec<u8>>) -> Result<
         )
     })?;
 
+    let normalized_parts = normalized_part_set(reopened)?;
     let mut default_exts: BTreeSet<String> = BTreeSet::new();
     let mut override_parts: BTreeSet<String> = BTreeSet::new();
 
     let mut rest = xml;
     while let Some(lt) = rest.find('<') {
         let after = &rest[lt..];
-        let Some(gt) = after.find('>') else {
+        let Some(gt) = find_tag_end(after) else {
             break;
         };
         let tag = &after[..=gt];
         rest = &after[gt + 1..];
 
-        if tag.starts_with("<Default ") {
+        if tag.starts_with("<Default")
+            && tag
+                .as_bytes()
+                .get("<Default".len())
+                .is_some_and(u8::is_ascii_whitespace)
+        {
             if let Some(ext) = extract_attr(tag, "Extension") {
                 default_exts.insert(ext.to_ascii_lowercase());
             }
-        } else if tag.starts_with("<Override ") {
+        } else if tag.starts_with("<Override")
+            && tag
+                .as_bytes()
+                .get("<Override".len())
+                .is_some_and(u8::is_ascii_whitespace)
+        {
             if let Some(part_name) = extract_attr(tag, "PartName") {
-                let normalized = part_name.trim_start_matches('/').to_owned();
-                if !reopened.contains_key(&normalized) {
+                let normalized = normalize_opc_part_name(part_name).ok_or_else(|| {
+                    Reason::new(
+                        BlockReasonCode::UnknownDependency,
+                        "Content_Types Override contains an invalid OPC PartName",
+                        "يحتوي تعريف Content_Types على اسم جزء OPC غير صالح",
+                        Some(ct_ref.clone()),
+                    )
+                })?;
+                if !normalized_parts.contains(&normalized) {
                     return Err(Reason::new(
                         BlockReasonCode::UnknownDependency,
                         "Content_Types Override references missing part",
@@ -479,17 +647,22 @@ fn verify_content_types_resolve(reopened: &BTreeMap<String, Vec<u8>>) -> Result<
     }
 
     for part_name in reopened.keys() {
-        if part_name == "[Content_Types].xml" {
+        if part_name.eq_ignore_ascii_case("[Content_Types].xml") {
             continue;
         }
-        if override_parts.contains(part_name) {
+        let norm = normalize_opc_part_name(part_name).ok_or_else(|| {
+            Reason::new(
+                BlockReasonCode::VerificationFailed,
+                "Archive contains an invalid OPC part name",
+                "يحتوي الأرشيف على اسم جزء OPC غير صالح",
+                Some(NativeRef::new(part_name.clone())),
+            )
+        })?;
+        if override_parts.contains(&norm) {
             continue;
         }
-        let ext = part_name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        if !default_exts.contains(&ext) {
+        let ext = norm.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+        if !default_exts.contains(ext) {
             return Err(Reason::new(
                 BlockReasonCode::UnknownDependency,
                 "Exported part is not declared in [Content_Types].xml",
@@ -502,19 +675,74 @@ fn verify_content_types_resolve(reopened: &BTreeMap<String, Vec<u8>>) -> Result<
     Ok(())
 }
 
+/// Extract an XML attribute value from a start/empty tag, handling both `"` and `'` quotes,
+/// optional whitespace around `=`, and exact attribute-name boundaries.
 fn extract_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let needle = format!("{name}=\"");
-    let start = tag.find(&needle)? + needle.len();
-    let rest = &tag[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+    let bytes = tag.as_bytes();
+    if bytes.first() != Some(&b'<') {
+        return None;
+    }
+    let mut i = 1usize;
+    // Skip element name.
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/'
+    {
+        i += 1;
+    }
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+            return None;
+        }
+        let attr_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let attr_name = &tag[attr_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'=') {
+            return None;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let quote = *bytes.get(i)?;
+        if quote != b'"' && quote != b'\'' {
+            return None;
+        }
+        i += 1;
+        let val_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&quote) {
+            return None;
+        }
+        let val = &tag[val_start..i];
+        i += 1;
+        if attr_name == name {
+            return Some(val);
+        }
+    }
+    None
 }
 
 fn resolve_rel_path(base_dir: &str, target: &str) -> Option<String> {
-    let combined = if let Some(stripped) = target.strip_prefix('/') {
+    let decoded_target = percent_decode_opc(target)?;
+    let decoded_base = percent_decode_opc(base_dir)?;
+    let combined = if let Some(stripped) = decoded_target.strip_prefix('/') {
         stripped.to_owned()
     } else {
-        format!("{base_dir}{target}")
+        format!("{decoded_base}{decoded_target}")
     };
     let mut stack: Vec<&str> = Vec::new();
     for seg in combined.split('/') {
@@ -529,7 +757,7 @@ fn resolve_rel_path(base_dir: &str, target: &str) -> Option<String> {
     if stack.is_empty() {
         None
     } else {
-        Some(stack.join("/"))
+        Some(stack.join("/").to_ascii_lowercase())
     }
 }
 

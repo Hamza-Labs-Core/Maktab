@@ -11,6 +11,7 @@ use maktab_protocol::collab::{
     EntityId, Intent, IntentErrorCode, LocalOrigin, PeerId, Stamp,
 };
 use maktab_protocol::DocumentId;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Result alias for collaboration engine operations.
 pub type Result<T> = core::result::Result<T, CollabError>;
@@ -70,12 +71,21 @@ pub struct EngineConfig {
     pub manifest: Digest,
 }
 
-/// A validated local transaction prepared on an isolated scratch state before journaling.
+/// Kind of prepared local mutation awaiting durable journal commit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreparedKind {
+    Transact,
+    Undo,
+    Redo,
+}
+
+/// A validated local transaction (or undo/redo step) prepared before journaling.
 ///
 /// The live engine is untouched until [`CollabEngine::commit_prepared`] is called after the
 /// journal entry commits durably, eliminating per-keystroke checkpoints and rollbacks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedTransaction {
+    pub kind: PreparedKind,
     pub origin: LocalOrigin,
     pub batch: Batch,
     pub post_engine_clock: u64,
@@ -97,13 +107,28 @@ pub trait CollabEngine {
     fn undo(&mut self, origin: LocalOrigin) -> Result<Batch>;
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch>;
 
-    /// Validate and export an incremental delta from an isolated scratch fork WITHOUT
-    /// mutating live engine state. Callers journal the returned `PreparedTransaction`, then
-    /// apply it via [`Self::commit_prepared`].
-    fn prepare_transact(&self, origin: LocalOrigin, intent: Intent) -> Result<PreparedTransaction>;
+    /// Validate and export an incremental delta WITHOUT mutating live engine state.
+    /// Callers journal the returned `PreparedTransaction`, then apply it via
+    /// [`Self::commit_prepared`] or discard it via [`Self::abort_prepared`].
+    fn prepare_transact(
+        &mut self,
+        origin: LocalOrigin,
+        intent: Intent,
+    ) -> Result<PreparedTransaction>;
 
-    /// Apply a previously prepared (and durably journaled) transaction to the live engine.
+    /// Validate and export a local undo delta WITHOUT mutating live engine state or stacks.
+    fn prepare_undo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction>;
+
+    /// Validate and export a local redo delta WITHOUT mutating live engine state or stacks.
+    fn prepare_redo(&mut self, origin: LocalOrigin) -> Result<PreparedTransaction>;
+
+    /// Apply a previously prepared (and durably journaled) transaction, undo, or redo to the
+    /// live engine after verifying the live base stamp matches `prepared.batch.base`.
     fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch>;
+
+    /// Discard a prepared transaction when journaling fails before [`Self::commit_prepared`].
+    /// Live engine state and undo/redo stacks remain untouched.
+    fn abort_prepared(&mut self);
 
     /// Inspect `stamp` and return the highest applied engine clock for `peer` (0 if absent).
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64>;
@@ -203,6 +228,242 @@ pub(crate) fn validate_stamp_compat(
         });
     }
     Ok(())
+}
+
+/// Read-only backend query used to validate an entire `Intent` (including `Intent::Compound`)
+/// before opening a mutating CRDT transaction or touching undo state.
+pub(crate) trait IntentQuery {
+    fn load_live_nodes(&self) -> BTreeMap<EntityId, Option<EntityId>>;
+    fn text_unicode_len(&self, target: EntityId) -> usize;
+    fn list_len(&self, list_id: EntityId) -> usize;
+}
+
+#[derive(Default)]
+struct ValidationOverlay {
+    nodes: Option<BTreeMap<EntityId, Option<EntityId>>>,
+    text_lens: BTreeMap<EntityId, usize>,
+    list_lens: BTreeMap<EntityId, usize>,
+}
+
+/// Validate `intent` completely against read-only document state before any mutation occurs.
+pub(crate) fn validate_intent_read_only(query: &impl IntentQuery, intent: &Intent) -> Result<()> {
+    let mut overlay = ValidationOverlay::default();
+    validate_intent_inner(query, &mut overlay, intent)
+}
+
+fn validate_intent_inner(
+    query: &impl IntentQuery,
+    overlay: &mut ValidationOverlay,
+    intent: &Intent,
+) -> Result<()> {
+    match intent {
+        Intent::CreateNode { id, parent, .. } => {
+            let nodes = overlay.nodes.get_or_insert_with(|| query.load_live_nodes());
+            if nodes.contains_key(id) {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::DuplicateEntityId,
+                });
+            }
+            if let Some(p) = parent {
+                if !nodes.contains_key(p) {
+                    return Err(CollabError::InvalidIntent {
+                        code: IntentErrorCode::TargetNotFound,
+                    });
+                }
+            }
+            nodes.insert(*id, *parent);
+            Ok(())
+        }
+        Intent::MoveNode { id, new_parent, .. } => {
+            let nodes = overlay.nodes.get_or_insert_with(|| query.load_live_nodes());
+            if !nodes.contains_key(id) {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::TargetNotFound,
+                });
+            }
+            if let Some(p) = new_parent {
+                if p == id {
+                    return Err(CollabError::InvalidIntent {
+                        code: IntentErrorCode::CycleDetected,
+                    });
+                }
+                if !nodes.contains_key(p) {
+                    return Err(CollabError::InvalidIntent {
+                        code: IntentErrorCode::TargetNotFound,
+                    });
+                }
+                let mut cur = Some(*p);
+                let mut visited = 0usize;
+                let max_hops = nodes.len().saturating_add(1);
+                while let Some(anc) = cur {
+                    if anc == *id {
+                        return Err(CollabError::InvalidIntent {
+                            code: IntentErrorCode::CycleDetected,
+                        });
+                    }
+                    visited += 1;
+                    if visited > max_hops {
+                        return Err(CollabError::InvalidIntent {
+                            code: IntentErrorCode::CycleDetected,
+                        });
+                    }
+                    cur = nodes.get(&anc).copied().flatten();
+                }
+            }
+            nodes.insert(*id, *new_parent);
+            Ok(())
+        }
+        Intent::DeleteNode { id } => {
+            let nodes = overlay.nodes.get_or_insert_with(|| query.load_live_nodes());
+            if !nodes.contains_key(id) {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::TargetNotFound,
+                });
+            }
+            let mut removed = BTreeSet::new();
+            removed.insert(*id);
+            nodes.remove(id);
+            loop {
+                let children: Vec<EntityId> = nodes
+                    .iter()
+                    .filter_map(|(&nid, &par)| {
+                        par.and_then(|p| removed.contains(&p).then_some(nid))
+                    })
+                    .collect();
+                if children.is_empty() {
+                    break;
+                }
+                for child in children {
+                    nodes.remove(&child);
+                    removed.insert(child);
+                }
+            }
+            Ok(())
+        }
+        Intent::SetAttr { id, .. } => {
+            let nodes = overlay.nodes.get_or_insert_with(|| query.load_live_nodes());
+            if !nodes.contains_key(id) {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::TargetNotFound,
+                });
+            }
+            Ok(())
+        }
+        Intent::TextInsert { target, pos, text } => {
+            let len = overlay
+                .text_lens
+                .entry(*target)
+                .or_insert_with(|| query.text_unicode_len(*target));
+            if (*pos as usize) > *len {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::OutOfBounds,
+                });
+            }
+            *len = len.saturating_add(text.chars().count());
+            Ok(())
+        }
+        Intent::TextDelete {
+            target,
+            pos,
+            len: del_len,
+        } => {
+            let cur = overlay
+                .text_lens
+                .entry(*target)
+                .or_insert_with(|| query.text_unicode_len(*target));
+            let end = (*pos as usize).checked_add(*del_len as usize).ok_or(
+                CollabError::InvalidIntent {
+                    code: IntentErrorCode::OutOfBounds,
+                },
+            )?;
+            if end > *cur {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::OutOfBounds,
+                });
+            }
+            *cur -= *del_len as usize;
+            Ok(())
+        }
+        Intent::TextMark {
+            target, start, end, ..
+        }
+        | Intent::TextUnmark {
+            target, start, end, ..
+        } => {
+            let cur = *overlay
+                .text_lens
+                .entry(*target)
+                .or_insert_with(|| query.text_unicode_len(*target));
+            let s = *start as usize;
+            let e = *end as usize;
+            if s >= e || e > cur {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::OutOfBounds,
+                });
+            }
+            Ok(())
+        }
+        Intent::ListInsert { list_id, .. } => {
+            let cur = overlay
+                .list_lens
+                .entry(*list_id)
+                .or_insert_with(|| query.list_len(*list_id));
+            *cur = cur.saturating_add(1);
+            Ok(())
+        }
+        Intent::ListMove { list_id, from, to } => {
+            let cur = *overlay
+                .list_lens
+                .entry(*list_id)
+                .or_insert_with(|| query.list_len(*list_id));
+            if (*from as usize) >= cur || (*to as usize) >= cur {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::OutOfBounds,
+                });
+            }
+            Ok(())
+        }
+        Intent::ListSet { list_id, index, .. } => {
+            let cur = *overlay
+                .list_lens
+                .entry(*list_id)
+                .or_insert_with(|| query.list_len(*list_id));
+            if (*index as usize) >= cur {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::OutOfBounds,
+                });
+            }
+            Ok(())
+        }
+        Intent::ListDelete { list_id, index } => {
+            let cur = overlay
+                .list_lens
+                .entry(*list_id)
+                .or_insert_with(|| query.list_len(*list_id));
+            if (*index as usize) >= *cur {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::OutOfBounds,
+                });
+            }
+            *cur -= 1;
+            Ok(())
+        }
+        Intent::SetMetadata { .. } => Ok(()),
+        Intent::Compound(items) => {
+            if items.is_empty() {
+                return Err(CollabError::InvalidIntent {
+                    code: IntentErrorCode::EmptyCompound,
+                });
+            }
+            for item in items {
+                validate_intent_inner(query, overlay, item)?;
+            }
+            Ok(())
+        }
+        Intent::UndoStep { .. } | Intent::RedoStep { .. } => Err(CollabError::InvalidIntent {
+            code: IntentErrorCode::InvalidOrigin,
+        }),
+    }
 }
 
 /// Normalize visible structural, attribute, text, and list differences into an `EffectSet`.

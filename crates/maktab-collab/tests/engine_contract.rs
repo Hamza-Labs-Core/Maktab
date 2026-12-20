@@ -12,7 +12,7 @@ use maktab_protocol::collab::{
     decode_frame_header, decode_offer_cbor, encode_frame_header, encode_offer_cbor, ActionSource,
     Codec, CollabError, CollabMessage, CollabShortcut, Cut, Digest, EffectKind, EntityId,
     FrameHeader, FrameKind, Intent, IntentErrorCode, LocalOrigin, OfferMetadata, PeerId, Stamp,
-    COLLAB_SCHEMA_VERSION,
+    COLLAB_SCHEMA_VERSION, MAX_WRITER_PEER_ID,
 };
 use maktab_protocol::native::Locale;
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, OperationId};
@@ -1054,16 +1054,113 @@ fn cbor_offer_and_36_byte_frame_header_round_trip_and_reject_malformed_and_zero_
     let cbor = encode_offer_cbor(&offer).unwrap();
     assert_eq!(decode_offer_cbor(&cbor).unwrap(), offer);
 
-    // Reject peer == 0 in decoded OFFER CBOR.
-    let zero_peer_offer = OfferMetadata {
-        peer: PeerId(0),
-        ..offer
-    };
-    let zero_peer_cbor = encode_offer_cbor(&zero_peer_offer).unwrap();
-    assert!(decode_offer_cbor(&zero_peer_cbor).is_err());
+    // Reject peer == 0, reserved GENESIS_PEER_ID (1), and peer > MAX_WRITER_PEER_ID (2^53 - 1).
+    for bad_peer in [PeerId(0), GENESIS_PEER_ID, PeerId(MAX_WRITER_PEER_ID + 1)] {
+        let bad_offer = OfferMetadata {
+            peer: bad_peer,
+            ..offer.clone()
+        };
+        let bad_cbor = encode_offer_cbor(&bad_offer).unwrap();
+        assert!(
+            decode_offer_cbor(&bad_cbor).is_err(),
+            "decode_offer_cbor must reject {bad_peer:?}"
+        );
+    }
+
+    // Boundary valid writer peers (2 and 2^53 - 1) must round-trip cleanly.
+    for good_peer in [PeerId(2), PeerId(MAX_WRITER_PEER_ID)] {
+        let good_offer = OfferMetadata {
+            peer: good_peer,
+            ..offer.clone()
+        };
+        let good_cbor = encode_offer_cbor(&good_offer).unwrap();
+        assert_eq!(decode_offer_cbor(&good_cbor).unwrap(), good_offer);
+    }
 
     assert!(decode_offer_cbor(&[0xbf, 0xff]).is_err());
     assert!(decode_offer_cbor(&cbor[..cbor.len() - 3]).is_err());
+}
+
+#[test]
+fn commit_prepared_rejects_intervening_import_and_invalid_compound_leaves_zero_mutation() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(91);
+        let n1 = entity(910);
+        let n2 = entity(911);
+        let mut eng_a = make_engine(codec, doc, PeerId(10), 1);
+        let mut eng_b = make_engine(codec, doc, PeerId(20), 1);
+
+        let origin_a = origin(doc, actor_id(1), PeerId(10), 1, DocumentRole::Owner);
+        let origin_b = origin(doc, actor_id(2), PeerId(20), 2, DocumentRole::Owner);
+
+        // 1. Invalid Compound([valid_op, invalid_op]) must fail BEFORE mutating live state.
+        let before_invalid = eng_a.project().unwrap().canonical_digest();
+        let before_stamp = eng_a.stamp();
+        let bad_compound = Intent::Compound(vec![
+            Intent::CreateNode {
+                id: n1,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+            Intent::TextDelete {
+                target: n1,
+                pos: 0,
+                len: 99,
+            },
+        ]);
+        assert!(matches!(
+            eng_a.transact(origin_a, bad_compound),
+            Err(CollabError::InvalidIntent {
+                code: IntentErrorCode::OutOfBounds
+            })
+        ));
+        assert_eq!(eng_a.project().unwrap().canonical_digest(), before_invalid);
+        assert_eq!(eng_a.stamp(), before_stamp);
+
+        // 2. Prepare a valid edit on eng_a, then import a remote edit from eng_b BEFORE commit.
+        let prepared = eng_a
+            .prepare_transact(
+                origin_a,
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .expect("prepare valid create");
+
+        let remote_batch = eng_b
+            .transact(
+                origin_b,
+                Intent::CreateNode {
+                    id: n2,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        eng_a.import(&remote_batch.raw).unwrap();
+        let digest_after_remote = eng_a.project().unwrap().canonical_digest();
+
+        // Committing the stale prepared transaction MUST fail closed with MissingBase
+        // and leave live state untouched (only n2 exists, not n1).
+        assert_eq!(
+            eng_a.commit_prepared(prepared),
+            Err(CollabError::MissingBase)
+        );
+        assert_eq!(
+            eng_a.project().unwrap().canonical_digest(),
+            digest_after_remote
+        );
+        assert!(!eng_a.project().unwrap().nodes.contains_key(&n1));
+        assert!(eng_a.project().unwrap().nodes.contains_key(&n2));
+    }
 }
 
 #[test]

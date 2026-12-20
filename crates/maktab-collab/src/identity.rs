@@ -9,22 +9,15 @@
 //! - Live `PeerLease` handles are intentionally non-`Clone` so a cloned profile or second
 //!   writer must allocate a fresh peer.
 
-use maktab_protocol::collab::{CollabError, CorruptInputCode, Digest, EntityId, PeerId};
+use maktab_protocol::collab::{CollabError, Digest, EntityId, PeerId};
+pub use maktab_protocol::collab::{GENESIS_PEER_ID, MAX_WRITER_PEER_ID};
 use maktab_protocol::{DocumentId, OperationId};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// Reserved peer ID used exclusively by server-side canonical genesis publication.
-/// Live client writers never allocate or claim this peer ID.
-pub const GENESIS_PEER_ID: PeerId = PeerId(1);
-
-/// Maximum valid peer ID (`2^53 - 1`), guaranteeing lossless 1:1 mapping into both
-/// Loro `PeerID` (`u64`) and Yrs 0.28 53-bit `ClientID` (as well as JS safe integers).
-pub const MAX_WRITER_PEER_ID: u64 = (1u64 << 53) - 1;
-
 /// Returns `true` if `peer` is a valid non-reserved writer peer (`2..=(2^53 - 1)`).
 pub const fn is_valid_writer_peer(peer: PeerId) -> bool {
-    peer.0 >= 2 && peer.0 <= MAX_WRITER_PEER_ID
+    peer.is_valid_writer()
 }
 
 /// Mint a deterministic, immutable logical entity UUID from `(doc_id, source_sha256, native_ref)`.
@@ -53,9 +46,7 @@ pub fn mint_op_id(doc_id: DocumentId, peer: PeerId, counter: u64) -> OperationId
 pub fn mint_random_peer_id() -> Result<PeerId, CollabError> {
     for _ in 0..64 {
         let mut buf = [0u8; 8];
-        getrandom::getrandom(&mut buf).map_err(|_| CollabError::CorruptInput {
-            code: CorruptInputCode::InvalidUpdateBytes,
-        })?;
+        getrandom::getrandom(&mut buf).map_err(|_| CollabError::EntropyUnavailable)?;
         let candidate = PeerId(u64::from_le_bytes(buf) & MAX_WRITER_PEER_ID);
         if is_valid_writer_peer(candidate) {
             return Ok(candidate);

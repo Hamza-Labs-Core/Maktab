@@ -102,7 +102,8 @@ fn genesis_import_publishes_atomically_and_rejects_partial_or_duplicate_writes()
         .storage_key
         .contains(&scope(1).workspace_id.0.to_string()));
     assert_eq!(published.checkpoint.manifest, published.manifest_digest);
-    assert!(svc.store().load_genesis(scope(1), 1).is_some());
+    assert!(svc.store().load_genesis(scope(1), 1).unwrap().is_some());
+    assert!(svc.store().load_genesis(scope(1), 2).unwrap().is_none());
 
     // 4. Attempting to overwrite immutable epoch 1 fails closed.
     let dup = svc.import_source(GenesisImportRequest {

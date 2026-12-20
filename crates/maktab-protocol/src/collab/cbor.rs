@@ -164,6 +164,9 @@ impl OfferMetadata {
         sha256: Digest,
         policy_rev: u64,
     ) -> Result<Self, CollabError> {
+        if !peer.is_valid_writer() {
+            return Err(CollabError::ReusedPeer { peer });
+        }
         if raw_len > MAX_UPDATE_FRAME_BYTES {
             return Err(CollabError::BudgetExceeded);
         }
@@ -474,7 +477,7 @@ pub fn decode_offer_cbor(bytes: &[u8]) -> Result<OfferMetadata, CollabError> {
     let mut map: BTreeMap<String, CborVal> = entries.into_iter().collect();
     let op_id = OperationId(take_uuid(&mut map, "op_id")?);
     let peer = PeerId(take_u64(&mut map, "peer")?);
-    if !peer.is_valid() {
+    if !peer.is_valid_writer() {
         return Err(CollabError::CorruptInput {
             code: CorruptInputCode::InvalidCbor,
         });
