@@ -13,6 +13,10 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection};
+use maktab_protocol::web::pdf::{
+    PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
+    UnlockInput,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -38,6 +42,30 @@ pub trait EngineSession {
     fn export(&self, format: LocalFormat) -> Result<Vec<u8>, WebErrorCode>;
     /// Drop the document and every buffer derived from it.
     fn close(&mut self);
+
+    /// Millisecond clock shared with the dispatcher for duration buckets.
+    fn set_clock(&mut self, _clock: fn() -> u64) {}
+
+    fn pdf_inspect(&self) -> Result<PdfDocumentSummary, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn pdf_unlock(&mut self, _input: &UnlockInput) -> Result<PdfDocumentSummary, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn pdf_search(&self, _query: &PdfSearchQuery) -> Result<PdfSearchResults, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn pdf_render_tile(
+        &mut self,
+        _req: &PdfTileRequest,
+        _limits: &Limits,
+        _fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
 }
 
 /// The attachment that actually arrived with a header.
@@ -147,6 +175,7 @@ impl<E: EngineSession> Dispatcher<E> {
     /// Millisecond clock used only for duration buckets.
     pub fn set_clock(&mut self, clock: fn() -> u64) {
         self.clock = clock;
+        self.document.set_clock(clock);
     }
 
     pub fn limits(&self) -> &Limits {
@@ -303,8 +332,14 @@ impl<E: EngineSession> Dispatcher<E> {
                     }
                 }
             }
-            Request::Open { format, .. } => self.open_document(|doc| doc.open(format, bytes)),
-            Request::New { rtl } => self.open_document(|doc| doc.create(rtl)),
+            Request::Open { format, .. } => {
+                let _guard = Self::context(&head, None).span().entered();
+                self.open_document(|doc| doc.open(format, bytes))
+            }
+            Request::New { rtl } => {
+                let _guard = Self::context(&head, None).span().entered();
+                self.open_document(|doc| doc.create(rtl))
+            }
             Request::Apply(op) => self.apply(&head, &op),
             Request::Paint(view) => self.paint(&head, view, started),
             Request::Hit(point) => self
@@ -318,6 +353,7 @@ impl<E: EngineSession> Dispatcher<E> {
                 Ok((Reply::Semantics(bounded(patch)), Payload::None))
             }),
             Request::Export(format) => self.opened().and_then(|()| {
+                let _guard = Self::context(&head, None).span().entered();
                 let bytes = self.document.export(format)?;
                 if bytes.len() > self.limits.max_export_bytes {
                     return Err(WebErrorCode::Limit);
@@ -344,6 +380,7 @@ impl<E: EngineSession> Dispatcher<E> {
                 self.leases.clear();
                 Ok((Reply::Closed, Payload::None))
             }
+            Request::Pdf(pdf) => self.handle_pdf(&head, pdf, started),
         };
         Some(match result {
             Ok((reply, payload)) => self.encode(head, reply, payload),
@@ -434,6 +471,11 @@ impl<E: EngineSession> Dispatcher<E> {
                 return Err(WebErrorCode::BadFrame);
             }
         }
+        if let Command::Pdf(edit) = &op.command {
+            if !edit.is_within_limits() {
+                return Err(WebErrorCode::BadFrame);
+            }
+        }
         let digest = op_digest(op);
         if let Some(done) = self.applied.iter().find(|done| done.id == op.id) {
             // A retry of an acknowledged operation returns the same acknowledgement.
@@ -460,7 +502,10 @@ impl<E: EngineSession> Dispatcher<E> {
             return Err(WebErrorCode::Conflict);
         }
         let next = self.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
-        let mut patch = self.document.apply(op, &self.fonts)?;
+        let mut patch = {
+            let _guard = Self::context(head, Some(&op.id)).span().entered();
+            self.document.apply(op, &self.fonts)?
+        };
         // The transport revision advances on every commit, including an undo.
         self.rev = next;
         patch.rev = next;
@@ -545,6 +590,88 @@ impl<E: EngineSession> Dispatcher<E> {
             PixelMode::StraightRgba8 => Payload::Bytes(rgba),
         };
         Ok((Reply::Frame(frame), payload))
+    }
+
+    fn handle_pdf(
+        &mut self,
+        head: &EnvelopeHead,
+        pdf: PdfRequest,
+        started: u64,
+    ) -> Result<(Reply, Payload), WebErrorCode> {
+        if self.engine != WebEngine::Wathaeq {
+            return Err(WebErrorCode::Unsupported);
+        }
+        self.opened()?;
+        let _guard = Self::context(head, None).span().entered();
+        match pdf {
+            PdfRequest::Inspect => self
+                .document
+                .pdf_inspect()
+                .map(|doc| (Reply::Pdf(PdfReply::Document(doc)), Payload::None)),
+            PdfRequest::Unlock(input) => self
+                .document
+                .pdf_unlock(&input)
+                .map(|doc| (Reply::Pdf(PdfReply::Document(doc)), Payload::None)),
+            PdfRequest::Search(query) => self
+                .document
+                .pdf_search(&query)
+                .map(|res| (Reply::Pdf(PdfReply::SearchResults(res)), Payload::None)),
+            PdfRequest::RenderTile(req) => {
+                if !self.fonts.has(PackId::Base) {
+                    return Ok((Reply::NeedPack(PackId::Base), Payload::None));
+                }
+                let len = pixels::checked_len(
+                    req.region.width,
+                    req.region.height,
+                    self.limits.max_surface_px,
+                )?;
+                if self.leases.len() >= usize::from(self.limits.frame_credits)
+                    || self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes
+                {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let surface = self
+                    .document
+                    .pdf_render_tile(&req, &self.limits, &self.fonts)?;
+                let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+                let lease = self.next_lease;
+                self.next_lease = self.next_lease.wrapping_add(1).max(1);
+                self.leases.push((lease, rgba.len()));
+                let mode = self
+                    .link
+                    .as_ref()
+                    .map_or(PixelMode::StraightRgba8, |link| link.pixel);
+                let frame = FrameMeta {
+                    lease,
+                    x: req.canvas_x,
+                    y: req.canvas_y,
+                    w: surface.w,
+                    h: surface.h,
+                    stride: surface.w * 4,
+                    partial: surface.partial,
+                    mode,
+                };
+                tracing::info!(
+                    name: "render.frame",
+                    engine = self.engine.as_str(),
+                    generation = head.generation,
+                    mode = mode.as_str(),
+                    byte_len = rgba.len() as u64,
+                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+                    outcome = "ok",
+                    "frame rendered"
+                );
+                let payload = match mode {
+                    PixelMode::Bitmap => Payload::Pixels {
+                        rgba,
+                        w: surface.w,
+                        h: surface.h,
+                    },
+                    PixelMode::StraightRgba8 => Payload::Bytes(rgba),
+                };
+                Ok((Reply::Frame(frame), payload))
+            }
+        }
     }
 
     /// A live bitmap transfer failed in this realm. Switch the session to the copied

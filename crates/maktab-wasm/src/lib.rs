@@ -6,8 +6,9 @@
 //! It has no Slint, CLI, filesystem, socket, shared memory, thread pool, embedded font
 //! or native log writer, and no heap is shared between engines.
 //!
-//! The `nosos` build links the Nosos engine crates without their bundled fonts. The
-//! other four still run the deterministic test adapter.
+//! The `nosos` build links the Nosos engine crates without their bundled fonts, and
+//! the `wathaeq` build links the Wathaeq PDF core and region renderer crates. The other
+//! three still run the deterministic test adapter.
 
 pub mod adapter;
 pub mod dispatch;
@@ -17,6 +18,8 @@ pub mod limits;
 pub mod nosos;
 pub mod pixels;
 pub mod sfnt;
+#[cfg(feature = "wathaeq")]
+pub mod wathaeq;
 #[cfg(target_arch = "wasm32")]
 pub mod worker;
 
@@ -39,11 +42,14 @@ compile_error!(
      `nosos`, `wathaeq`, `jadawel`, `rosoom` or `shara2e7` features"
 );
 
-/// The document session of this build: the Nosos engine in the `nosos` worker, and the
-/// deterministic test adapter until the other engines land (S01-04 to S01-06).
+/// The document session of this build: the Nosos engine in the `nosos` worker, the
+/// Wathaeq engine in the `wathaeq` worker, and the deterministic test adapter until
+/// the remaining engines land.
 #[cfg(feature = "nosos")]
 pub type Session = nosos::NososAdapter;
-#[cfg(not(feature = "nosos"))]
+#[cfg(feature = "wathaeq")]
+pub type Session = wathaeq::WathaeqSession;
+#[cfg(not(any(feature = "nosos", feature = "wathaeq")))]
 pub type Session = adapter::TestAdapter;
 
 /// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
@@ -53,7 +59,15 @@ pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
 }
 
 /// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
-#[cfg(not(feature = "nosos"))]
+#[cfg(feature = "wathaeq")]
+pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
+    let mut sess = wathaeq::WathaeqSession::new();
+    crate::dispatch::EngineSession::set_clock(&mut sess, clock);
+    sess
+}
+
+/// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
+#[cfg(not(any(feature = "nosos", feature = "wathaeq")))]
 pub fn session(engine: WebEngine, _clock: fn() -> u64) -> Session {
     adapter::TestAdapter::new(engine)
 }

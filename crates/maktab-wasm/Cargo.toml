@@ -11,7 +11,7 @@ workspace = true
 # at compile time, so no worker can carry a sibling engine.
 [features]
 nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text"]
-wathaeq = []
+wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
 jadawel = []
 rosoom = []
 shara2e7 = []
@@ -28,6 +28,9 @@ maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }
 tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", branch = "feat/region-renderer", default-features = false, optional = true }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", branch = "feat/region-renderer", default-features = false, optional = true }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
@@ -46,5 +49,19 @@ web-sys = { version = "0.3", features = [
 brotli = "8"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aes = "0.8"
+miniz_oxide = "0.8"
 serde_json.workspace = true
 tempfile = "3"
+
+[[test]]
+name = "pdf_tiles"
+required-features = ["wathaeq"]
+
+[[test]]
+name = "pdf_organizer"
+required-features = ["wathaeq"]
+
+[[test]]
+name = "pdf_telemetry"
+required-features = ["wathaeq"]

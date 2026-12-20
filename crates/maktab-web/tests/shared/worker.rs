@@ -198,6 +198,11 @@ impl Rig {
                 HostAction::ExportFailed(code) => self.export_failed.push(code),
                 HostAction::EditRejected(code) => self.rejected.push(code),
                 HostAction::Status(status) => self.statuses.push(status),
+                HostAction::PdfDocument(_)
+                | HostAction::PdfSearch(_)
+                | HostAction::PdfUnlockFailed(_)
+                | HostAction::PdfTilePresented { .. }
+                | HostAction::PdfTileDiscarded => {}
             }
         }
         assert!(

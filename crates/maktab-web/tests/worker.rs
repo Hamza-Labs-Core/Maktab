@@ -811,10 +811,10 @@ fn an_edit_that_cannot_be_journaled_is_never_sent() {
     // A command of another engine family is refused before it is queued.
     assert_eq!(
         rig.sup
-            .edit(Command::Pdf(maktab_protocol::web::frame::PdfEdit {
-                page: 0,
-                quarter_turns: 1
-            })),
+            .edit(Command::Pdf(maktab_protocol::web::frame::PdfEdit::Rotate(
+                vec![maktab_protocol::web::pdf::PageSlotId([0; 16])],
+                90
+            ))),
         Err(WebErrorCode::Unsupported)
     );
 }

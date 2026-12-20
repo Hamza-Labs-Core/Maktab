@@ -463,19 +463,20 @@ fn only_pinned_content_addressed_pack_paths_are_fetchable() {
 }
 
 /// The worker links no embedded font, system font source, native log writer, thread
-/// pool or shared memory, and no engine other than the pinned Nosos one.
+/// pool or shared memory, and no engine other than the pinned Nosos and Wathaeq ones.
 #[test]
 fn worker_sources_respect_the_platform_guardrails() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    // The Nosos engine is the one engine a worker may link: an optional dependency
-    // behind the `nosos` feature, pinned to a full commit, without its bundled fonts.
-    // Those manifest lines are checked here and left out of the scan below.
+    // Each linked engine is an optional dependency behind its own feature, without
+    // bundled fonts or native defaults. Those manifest lines are validated here and
+    // excluded from the forbidden-pattern scan below.
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     let mut rest = String::new();
-    let mut engine_crates = 0;
+    let mut nosos_crates = 0;
+    let mut wathaeq_crates = 0;
     for line in manifest.lines() {
         if line.starts_with("nosos-") {
-            engine_crates += 1;
+            nosos_crates += 1;
             for needle in [
                 "git = \"https://github.com/Hamza-Labs-Core/Nosos\"",
                 "default-features = false",
@@ -496,19 +497,41 @@ fn worker_sources_respect_the_platform_guardrails() {
                 line,
                 "nosos = [\"dep:nosos-core\", \"dep:nosos-render\", \"dep:nosos-text\"]"
             );
+        } else if line.starts_with("wathaeq-") {
+            wathaeq_crates += 1;
+            for needle in [
+                "git = \"https://github.com/Hamza-Labs-Core/Wathaeq\"",
+                "default-features = false",
+                "optional = true",
+            ] {
+                assert!(line.contains(needle), "{line}");
+            }
+        } else if line.starts_with("wathaeq = [") {
+            assert_eq!(
+                line,
+                "wathaeq = [\"dep:wathaeq-core\", \"dep:wathaeq-render\"]"
+            );
         } else {
             rest.push_str(line);
             rest.push('\n');
         }
     }
-    assert_eq!(engine_crates, 3);
-    let mut sources = vec![rest];
-    for dir in ["src", "js"] {
-        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
-            sources.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
+    assert_eq!(nosos_crates, 3);
+    assert_eq!(wathaeq_crates, 2);
+
+    let mut source_files = Vec::new();
+    let mut stack = vec![root.join("src"), root.join("js")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                source_files.push((path.clone(), std::fs::read_to_string(path).unwrap()));
+            }
         }
     }
-    let forbidden = [
+    let always_forbidden = [
         "include_bytes!",
         "include_str!",
         ".ttf",
@@ -526,16 +549,58 @@ fn worker_sources_respect_the_platform_guardrails() {
         "importScripts",
         "eval(",
         "nosos-text",
-        "wathaeq-core",
         "jadawel-core",
         "rosoom-core",
         "slint",
         "http://",
         "https://",
     ];
-    for text in &sources {
-        for needle in forbidden {
-            assert!(!text.contains(needle), "worker source contains {needle}");
+    for needle in always_forbidden {
+        assert!(!rest.contains(needle), "worker Cargo.toml contains {needle}");
+    }
+    assert!(
+        !rest.contains("wathaeq-core"),
+        "worker Cargo.toml contains extra wathaeq-core reference"
+    );
+    let wathaeq_dir = root.join("src").join("wathaeq");
+    let nosos_file = root.join("src").join("nosos.rs");
+    for (path, text) in &source_files {
+        for needle in always_forbidden {
+            assert!(
+                !text.contains(needle),
+                "worker source {} contains {needle}",
+                path.display()
+            );
+        }
+        if !path.starts_with(&wathaeq_dir) {
+            for engine_crate in [
+                "wathaeq-core",
+                "wathaeq_core",
+                "wathaeq-render",
+                "wathaeq_render",
+            ] {
+                assert!(
+                    !text.contains(engine_crate),
+                    "non-wathaeq worker source {} contains {engine_crate}",
+                    path.display()
+                );
+            }
+        }
+        if path != &nosos_file {
+            for engine_crate in [
+                "nosos-core",
+                "nosos_core",
+                "nosos-render",
+                "nosos_render",
+                "nosos-text",
+                "nosos_text",
+            ] {
+                assert!(
+                    !text.contains(engine_crate),
+                    "non-nosos worker source {} contains {engine_crate}",
+                    path.display()
+                );
+            }
         }
     }
 

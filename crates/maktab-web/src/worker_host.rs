@@ -19,9 +19,13 @@ use crate::supervisor::{
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    Command, PixelMode, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
+    Command, PdfEdit, PixelMode, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
 use maktab_protocol::web::patch::{Patch, PatchStatus};
+use maktab_protocol::web::pdf::{
+    PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest, RegionPx, TileKey,
+    UnlockInput,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -32,6 +36,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{
     Event, HtmlCanvasElement, ImageBitmap, MessageEvent, Worker, WorkerOptions, WorkerType,
 };
+use zeroize::Zeroize;
 
 /// Element identifiers owned by the engine panel.
 pub const CANVAS_ID: &str = "engineCanvas";
@@ -39,6 +44,27 @@ pub const SEMANTICS_ID: &str = "engineSemantics";
 
 /// Surface used when the canvas has not been laid out yet.
 const FALLBACK_SURFACE: (u32, u32) = (640, 160);
+
+/// Events delivered from the engine host to Wathaeq viewer state.
+#[derive(Clone, Debug)]
+pub enum PdfHostEvent {
+    Document(PdfDocumentSummary),
+    Search(PdfSearchResults),
+    Patch(Patch),
+    UnlockFailed(WebErrorCode),
+    TilePresented {
+        key: TileKey,
+        region: RegionPx,
+        bytes: usize,
+    },
+    TileDiscarded,
+    Exported {
+        format: LocalFormat,
+        bytes: Vec<u8>,
+    },
+    ExportFailed(WebErrorCode),
+    WorkerRestarted,
+}
 
 /// What the shell renders about the engine surface. It holds no document content.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,6 +149,7 @@ struct Inner {
     partial: bool,
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
+    on_pdf: Option<Rc<dyn Fn(PdfHostEvent)>>,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -227,6 +254,7 @@ impl EngineHost {
             partial: false,
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
+            on_pdf: None,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -399,6 +427,69 @@ impl EngineHost {
                 EngineHost(inner).measure();
             }
         });
+    }
+
+    pub fn set_pdf_listener(&self, listener: impl Fn(PdfHostEvent) + 'static) {
+        self.0.borrow_mut().on_pdf = Some(Rc::new(listener));
+    }
+
+    fn emit_pdf(&self, event: PdfHostEvent) {
+        let cb = self.0.borrow().on_pdf.clone();
+        if let Some(cb) = cb {
+            cb(event);
+        }
+    }
+
+    /// Submit one slot-based PDF organizer edit to the active Wathaeq worker.
+    pub fn pdf_edit(&self, edit: PdfEdit) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.edit(Command::Pdf(edit))?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Send a transient password to unlock the active PDF. Never journaled.
+    pub fn pdf_unlock(&self, input: UnlockInput) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.pdf_unlock(input)?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Run a bounded in-memory search in the active Wathaeq worker.
+    pub fn pdf_search(&self, query: PdfSearchQuery) {
+        let actions = self.with_supervisor(|supervisor| supervisor.pdf_search(query));
+        self.run(actions, None);
+    }
+
+    /// Resize the viewport canvas (strictly viewport-bounded, never page-sized) and
+    /// queue bounded 512×512 PDF region tiles.
+    pub fn pdf_render_tiles(&self, tiles: Vec<PdfTileRequest>, canvas_w: u32, canvas_h: u32) {
+        if let Some(canvas) = canvas() {
+            let w = canvas_w.clamp(1, 2048);
+            let h = canvas_h.clamp(1, 2048);
+            canvas.set_width(w);
+            canvas.set_height(h);
+        }
+        let actions = self.with_supervisor(|supervisor| supervisor.set_pdf_tiles(tiles));
+        self.run(actions, None);
+    }
+
+    /// Request export bytes from the active worker (byte-identical or incremental PDF).
+    pub fn export(&self, format: LocalFormat) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.export(format)?
+        };
+        self.run(actions, None);
+        Ok(())
     }
 
     /// End the session. The worker, the journal and every draft are dropped.
@@ -631,10 +722,12 @@ impl EngineHost {
                 }
                 HostAction::Post {
                     generation,
-                    header,
+                    mut header,
                     attachment,
                 } => {
-                    if !self.post(generation, &header, attachment.as_deref()) {
+                    let posted = self.post(generation, &header, attachment.as_deref());
+                    header.zeroize();
+                    if !posted {
                         queue.extend(self.with_supervisor(|supervisor| {
                             supervisor.fault(generation, Fault::Transfer)
                         }));
@@ -701,16 +794,51 @@ impl EngineHost {
                         self.0.borrow_mut().substituted = true;
                     }
                     project(&patch);
+                    self.emit_pdf(PdfHostEvent::Patch(patch));
                 }
                 HostAction::EditRejected(_) => {
                     // The worker no longer matches the shell text. Stop sending edits
                     // instead of building on a state the user is not looking at.
                     self.0.borrow_mut().shadow = None;
                 }
-                HostAction::Exported { .. } | HostAction::ExportFailed(_) => {
-                    consumed = true;
+                HostAction::Exported { format, .. } => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        if let Some(buffer) = payload.dyn_ref::<ArrayBuffer>() {
+                            let bytes = Uint8Array::new(buffer).to_vec();
+                            self.emit_pdf(PdfHostEvent::Exported { format, bytes });
+                        } else {
+                            self.emit_pdf(PdfHostEvent::ExportFailed(WebErrorCode::BadFrame));
+                        }
+                    } else {
+                        consumed = true;
+                    }
                 }
-                HostAction::Selection(_) | HostAction::Status(_) => {}
+                HostAction::ExportFailed(code) => {
+                    consumed = true;
+                    self.emit_pdf(PdfHostEvent::ExportFailed(code));
+                }
+                HostAction::PdfDocument(summary) => {
+                    self.emit_pdf(PdfHostEvent::Document(summary));
+                }
+                HostAction::PdfSearch(results) => {
+                    self.emit_pdf(PdfHostEvent::Search(results));
+                }
+                HostAction::PdfUnlockFailed(code) => {
+                    self.emit_pdf(PdfHostEvent::UnlockFailed(code));
+                }
+                HostAction::PdfTilePresented { key, region, bytes } => {
+                    self.emit_pdf(PdfHostEvent::TilePresented { key, region, bytes });
+                }
+                HostAction::PdfTileDiscarded => {
+                    self.emit_pdf(PdfHostEvent::TileDiscarded);
+                }
+                HostAction::Status(status) => {
+                    if status == EngineStatus::Recovering {
+                        self.emit_pdf(PdfHostEvent::WorkerRestarted);
+                    }
+                }
+                HostAction::Selection(_) => {}
             }
         }
         if let Some(payload) = payload.filter(|_| !consumed) {

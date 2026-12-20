@@ -53,11 +53,14 @@ jobs:
         run: |
           for engine in nosos wathaeq jadawel rosoom shara2e7; do
             TREE="$(cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e normal)"
-            # The Nosos worker carries the Nosos engine. No other worker may, and no
-            # worker carries a sibling engine, a UI toolkit, a runtime or system fonts.
-            FORBIDDEN=(wathaeq-core jadawel-core rosoom-core shara2e7 slint loro yrs tokio rayon fontdb "rsa v0.")
+            # Each worker carries at most its own engine crate. No worker carries a
+            # sibling engine, a UI toolkit, a runtime or system fonts.
+            FORBIDDEN=(jadawel-core rosoom-core shara2e7 slint loro yrs tokio rayon fontdb "rsa v0.")
             if [ "$engine" != nosos ]; then
               FORBIDDEN+=(nosos-text nosos-core nosos-render)
+            fi
+            if [ "$engine" != wathaeq ]; then
+              FORBIDDEN+=(wathaeq-core wathaeq-render)
             fi
             for crate in "${FORBIDDEN[@]}"; do
               if grep -Fq "$crate" <<< "$TREE"; then
@@ -108,7 +111,7 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
           npx playwright install --with-deps chromium firefox webkit
-          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts
+          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/wathaeq.spec.ts
 
   # The Nosos engine behind the worker session, natively, with the real Base pack
   # fonts. The workspace jobs build without the engine feature, so it is linted and
