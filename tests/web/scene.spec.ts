@@ -186,9 +186,11 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#rosoomEditor[data-rosoom-nodes="3"]').waitFor();
     await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(0).locator("button").click();
     await page.locator("#rosoomSelectionOverlay").waitFor();
+    await page.locator("#pdfViewport").scrollIntoViewIfNeeded();
 
     // P2.6: Pointer resize handle drag on Rosoom canvas.
     const wBeforeResize = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-w"));
+    await page.locator("#rosoomResizeHandle").scrollIntoViewIfNeeded();
     const resizeBox = await page.locator("#rosoomResizeHandle").boundingBox();
     assert.ok(resizeBox, "expected Rosoom resize handle");
     await page.mouse.move(resizeBox.x + resizeBox.width / 2, resizeBox.y + resizeBox.height / 2);
@@ -202,6 +204,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
     // P2.6: Pointer rotate handle drag on Rosoom canvas.
     const angleBefore = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-angle"));
+    await page.locator("#rosoomRotateHandle").scrollIntoViewIfNeeded();
     const rotBox = await page.locator("#rosoomRotateHandle").boundingBox();
     assert.ok(rotBox, "expected Rosoom rotate handle");
     await page.mouse.move(rotBox.x + rotBox.width / 2, rotBox.y + rotBox.height / 2);
@@ -229,6 +232,7 @@ for (const engine of [chromium, firefox, webkit]) {
     );
 
     // P2.6: Port-to-port connector drag from node 1 East port onto node 2.
+    await page.locator("#pdfViewport").scrollIntoViewIfNeeded();
     const canvasBox = await page.locator("#engineCanvas").boundingBox();
     const portBox = await page.locator("#rosoomPortEast").boundingBox();
     assert.ok(canvasBox && portBox, "expected Rosoom canvas and East port handle");

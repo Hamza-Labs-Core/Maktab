@@ -1888,7 +1888,77 @@ pub fn AppShell() -> impl IntoView {
                 switcher_open.set(false);
             }
         });
-        on_cleanup(move || handle.remove());
+        let move_handle = window_event_listener(ev::pointermove, move |ev: ev::PointerEvent| {
+            let rosoom_active = rosoom_state.with_untracked(|st| st.gesture.is_some());
+            let shara_active = shara2e7_state.with_untracked(|st| st.gesture.is_some());
+            if !rosoom_active && !shara_active {
+                return;
+            }
+            let Some(canvas) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id(CANVAS_ID))
+                .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+            else {
+                return;
+            };
+            let rect = canvas.get_bounding_client_rect();
+            let sx = (ev.client_x() as f64 - rect.left()) as f32;
+            let sy = (ev.client_y() as f64 - rect.top()) as f32;
+            if rosoom_active {
+                if let Ok(screen_pt) = ScenePoint::new(sx, sy) {
+                    rosoom_state.update(|st| {
+                        if let Ok(pt) = st.transform.screen_to_page(screen_pt) {
+                            let _ = st.update_drag(pt);
+                        }
+                    });
+                }
+            }
+            if shara_active && rect.width() > 0.0 && rect.height() > 0.0 {
+                let (slide_w, slide_h) = shara2e7_state.with_untracked(|d| {
+                    d.summary.as_ref().map_or((960.0_f32, 540.0_f32), |s| {
+                        let w = f32::from_bits(s.width_bits);
+                        let h = f32::from_bits(s.height_bits);
+                        (
+                            if w > 0.0 { w } else { 960.0 },
+                            if h > 0.0 { h } else { 540.0 },
+                        )
+                    })
+                });
+                let px = (sx as f64 / rect.width() * slide_w as f64) as f32;
+                let py = (sy as f64 / rect.height() * slide_h as f64) as f32;
+                if let Ok(pt) = ScenePoint::new(px, py) {
+                    shara2e7_state.update(|d| {
+                        let _ = d.update_drag(pt);
+                    });
+                }
+            }
+        });
+        let up_handle = window_event_listener(ev::pointerup, move |_| {
+            let rosoom_op = rosoom_state
+                .try_update(RosoomEditorState::finish_drag)
+                .and_then(Result::ok)
+                .flatten();
+            if let Some(op) = rosoom_op {
+                let _ = engine_host.get_value().scene_edit(op);
+            }
+            let shara_op = shara2e7_state
+                .try_update(Shara2e7EditorState::finish_drag)
+                .and_then(Result::ok)
+                .flatten();
+            if let Some(op) = shara_op {
+                let _ = engine_host.get_value().scene_edit(op);
+            }
+        });
+        let cancel_handle = window_event_listener(ev::pointercancel, move |_| {
+            rosoom_state.update(RosoomEditorState::cancel_drag);
+            shara2e7_state.update(Shara2e7EditorState::cancel_drag);
+        });
+        on_cleanup(move || {
+            handle.remove();
+            move_handle.remove();
+            up_handle.remove();
+            cancel_handle.remove();
+        });
     }
     let on_switcher_keydown = move |ev: ev::KeyboardEvent| {
         if ev.key() == "Escape" && switcher_open.get_untracked() {
@@ -3216,12 +3286,7 @@ pub fn AppShell() -> impl IntoView {
                                             Some((page.index, node_id, pt))
                                         });
                                         if let Some((page_idx, node_id, pt)) = page_hit {
-                                            if let Some(stage) = web_sys::window()
-                                                .and_then(|w| w.document())
-                                                .and_then(|d| d.get_element_by_id("pdfViewport"))
-                                            {
-                                                let _ = stage.set_pointer_capture(ev.pointer_id());
-                                            }
+                                            ev.prevent_default();
                                             let target = SceneTarget::Node { page: page_idx, node: node_id };
                                             rosoom_state.update(|st| {
                                                 let _ = st.begin_drag(target, pt, Some(ev.pointer_id()));
@@ -3249,83 +3314,12 @@ pub fn AppShell() -> impl IntoView {
                                             Some((detail.id, shape_id))
                                         });
                                         if let Some((slide_id, shape_id)) = shape_hit {
-                                            if let Some(stage) = web_sys::window()
-                                                .and_then(|w| w.document())
-                                                .and_then(|d| d.get_element_by_id("pdfViewport"))
-                                            {
-                                                let _ = stage.set_pointer_capture(ev.pointer_id());
-                                            }
+                                            ev.prevent_default();
                                             shara2e7_state.update(|d| {
                                                 let _ = d.begin_drag(slide_id, shape_id, slide_pt, Some(ev.pointer_id()));
                                             });
                                         }
                                     }
-                                }
-                                on:pointermove=move |ev: ev::PointerEvent| {
-                                    let rosoom_active = rosoom_state.with_untracked(|st| st.gesture.is_some());
-                                    let shara_active = shara2e7_state.with_untracked(|st| st.gesture.is_some());
-                                    if !rosoom_active && !shara_active {
-                                        return;
-                                    }
-                                    let Some(canvas) = web_sys::window()
-                                        .and_then(|w| w.document())
-                                        .and_then(|d| d.get_element_by_id(CANVAS_ID))
-                                        .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
-                                    else {
-                                        return;
-                                    };
-                                    let rect = canvas.get_bounding_client_rect();
-                                    let sx = (ev.client_x() as f64 - rect.left()) as f32;
-                                    let sy = (ev.client_y() as f64 - rect.top()) as f32;
-                                    if rosoom_active {
-                                        if let Ok(screen_pt) = ScenePoint::new(sx, sy) {
-                                            rosoom_state.update(|st| {
-                                                if let Ok(pt) = st.transform.screen_to_page(screen_pt) {
-                                                    let _ = st.update_drag(pt);
-                                                }
-                                            });
-                                        }
-                                    }
-                                    if shara_active && rect.width() > 0.0 && rect.height() > 0.0 {
-                                        let (slide_w, slide_h) = shara2e7_state.with_untracked(|d| {
-                                            d.summary.as_ref().map_or((960.0_f32, 540.0_f32), |s| {
-                                                let w = f32::from_bits(s.width_bits);
-                                                let h = f32::from_bits(s.height_bits);
-                                                (if w > 0.0 { w } else { 960.0 }, if h > 0.0 { h } else { 540.0 })
-                                            })
-                                        });
-                                        let px = (sx as f64 / rect.width() * slide_w as f64) as f32;
-                                        let py = (sy as f64 / rect.height() * slide_h as f64) as f32;
-                                        if let Ok(pt) = ScenePoint::new(px, py) {
-                                            shara2e7_state.update(|d| {
-                                                let _ = d.update_drag(pt);
-                                            });
-                                        }
-                                    }
-                                }
-                                on:pointerup=move |_| {
-                                    let rosoom_op = rosoom_state
-                                        .try_update(RosoomEditorState::finish_drag)
-                                        .and_then(Result::ok)
-                                        .flatten();
-                                    if let Some(op) = rosoom_op {
-                                        let _ = engine_host.get_value().scene_edit(op);
-                                    }
-                                    let shara_op = shara2e7_state
-                                        .try_update(Shara2e7EditorState::finish_drag)
-                                        .and_then(Result::ok)
-                                        .flatten();
-                                    if let Some(op) = shara_op {
-                                        let _ = engine_host.get_value().scene_edit(op);
-                                    }
-                                }
-                                on:pointercancel=move |_| {
-                                    rosoom_state.update(RosoomEditorState::cancel_drag);
-                                    shara2e7_state.update(Shara2e7EditorState::cancel_drag);
-                                }
-                                on:lostpointercapture=move |_| {
-                                    rosoom_state.update(RosoomEditorState::cancel_drag);
-                                    shara2e7_state.update(Shara2e7EditorState::cancel_drag);
                                 }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
                                     if ev.is_composing() {
@@ -3408,6 +3402,7 @@ pub fn AppShell() -> impl IntoView {
                                 <Show when=move || is_rosoom_document.get() && rosoom_state.with(|s| s.can_edit() && s.selected_node().is_some())>
                                     {move || {
                                         let start_handle = move |ev: ev::PointerEvent, kind: u8| {
+                                            ev.prevent_default();
                                             ev.stop_propagation();
                                             let Some(canvas) = web_sys::window()
                                                 .and_then(|w| w.document())
@@ -3418,12 +3413,6 @@ pub fn AppShell() -> impl IntoView {
                                             let sx = (ev.client_x() as f64 - crect.left()) as f32;
                                             let sy = (ev.client_y() as f64 - crect.top()) as f32;
                                             let Ok(screen_pt) = ScenePoint::new(sx, sy) else { return; };
-                                            if let Some(stage) = web_sys::window()
-                                                .and_then(|w| w.document())
-                                                .and_then(|d| d.get_element_by_id("pdfViewport"))
-                                            {
-                                                let _ = stage.set_pointer_capture(ev.pointer_id());
-                                            }
                                             rosoom_state.update(|st| {
                                                 let Some(page_idx) = st.active_page_summary().map(|p| p.index) else { return; };
                                                 let Some(node_id) = st.selected_node().map(|n| n.id) else { return; };
@@ -3485,6 +3474,7 @@ pub fn AppShell() -> impl IntoView {
                                 <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| !d.presenter.is_presenting() && d.can_edit_slide_text() && d.selected_shape_summary().is_some())>
                                     {move || {
                                         let start_shara_handle = move |ev: ev::PointerEvent, is_rotate: bool| {
+                                            ev.prevent_default();
                                             ev.stop_propagation();
                                             let Some(canvas) = web_sys::window()
                                                 .and_then(|w| w.document())
@@ -3509,12 +3499,6 @@ pub fn AppShell() -> impl IntoView {
                                             let px = ((ev.client_x() as f64 - crect.left()) / crect.width() * slide_w as f64) as f32;
                                             let py = ((ev.client_y() as f64 - crect.top()) / crect.height() * slide_h as f64) as f32;
                                             let Ok(pt) = ScenePoint::new(px, py) else { return; };
-                                            if let Some(stage) = web_sys::window()
-                                                .and_then(|w| w.document())
-                                                .and_then(|d| d.get_element_by_id("pdfViewport"))
-                                            {
-                                                let _ = stage.set_pointer_capture(ev.pointer_id());
-                                            }
                                             shara2e7_state.update(|d| {
                                                 if is_rotate {
                                                     let _ = d.begin_rotate(slide_id, shape_id, pt, Some(ev.pointer_id()));
