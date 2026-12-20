@@ -1,15 +1,5 @@
 [advisories]
 yanked = "deny"
-# Both advisories are in quick-xml 0.38, which reaches Maktab only through the pinned
-# Nosos engine in the `nosos` web worker. The fix is quick-xml 0.41, a breaking release
-# that Nosos has to adopt in its own repository; remove these entries with that pin bump.
-ignore = [
-    # Quadratic duplicate-attribute check. The worker caps package and part sizes, runs
-    # off the main thread, and the shell can stop and restart it.
-    { id = "RUSTSEC-2026-0194", reason = "bounded by the worker input caps; fixed by the next Nosos pin" },
-    # `NsReader` only. Nosos reads with the plain `Reader`.
-    { id = "RUSTSEC-2026-0195", reason = "Nosos does not use NsReader" },
-]
 
 [licenses]
 allow = [
