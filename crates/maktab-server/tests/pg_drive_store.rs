@@ -1057,11 +1057,11 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             )
             .unwrap();
         assert_eq!(clean_sweep.tickets.len(), 2);
-        for t in clean_sweep.tickets {
+        for (idx, t) in clean_sweep.tickets.into_iter().enumerate() {
             let res = authorizer.handle_confirm_delete(
                 &head(INTERNAL_GC_CONFIRM_PATH),
                 &ConfirmDeleteBlobRequest {
-                    decision_id: Uuid::new_v4().to_string(),
+                    decision_id: Uuid::from_u128(1914 + idx as u128).to_string(),
                     region: BlobRegion::Eu,
                     ticket_token: t.ticket_token,
                 },
