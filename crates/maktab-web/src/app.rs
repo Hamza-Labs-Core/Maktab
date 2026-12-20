@@ -2013,10 +2013,11 @@ pub fn AppShell() -> impl IntoView {
                             class="editor-surface"
                             id="editorSurface"
                             node_ref=editor_ref
-                            hidden=move || is_pdf_document.get()
+                            // A PDF has its viewer, and a document edited in place
+                            // has the caret overlay.
+                            hidden=move || is_pdf_document.get() || engine_view.get().rich
                             spellcheck="false"
                             aria-label=move || strings.get().editor_label
-                            hidden=move || engine_view.get().rich
                             readonly=move || !editable.get() || has_dirty_prompt.get()
                             placeholder=move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only }
                             prop:value=move || editor_text.get()
