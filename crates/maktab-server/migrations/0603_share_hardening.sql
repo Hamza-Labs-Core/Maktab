@@ -20,6 +20,7 @@
 --   daily total behind the high ceiling that makes a link ask for a one-time code, with
 --   the day of its last alert and the slow lane for passcode checks at the ceiling. Both
 --   hold counters only, and the sweeper removes rows more than a day old.
+-- * `link_challenges.passcode_checked` records whether a challenge checked the passcode.
 -- * Every table ENABLEs and FORCEs row-level security under the same tenant, workspace
 --   and region policy as the rest of Drive.
 
@@ -161,6 +162,12 @@ CREATE TABLE link_pressure (
     PRIMARY KEY (tenant_id, workspace_id, link_id),
     FOREIGN KEY (tenant_id, workspace_id, link_id) REFERENCES share_links ON DELETE CASCADE
 );
+
+-- A challenge records whether it checked the passcode before its code was mailed. A link
+-- at its daily ceiling mails the code first, so redeeming such a code checks the passcode
+-- whatever the day. Written once with the challenge: the app role may update only
+-- `attempts` and `consumed_at` (0602_acl.sql).
+ALTER TABLE link_challenges ADD COLUMN passcode_checked boolean NOT NULL DEFAULT false;
 
 -- Migration-only helper, as in 0601_drive.sql and 0602_acl.sql.
 CREATE FUNCTION drive_rls(rel regclass) RETURNS void LANGUAGE plpgsql

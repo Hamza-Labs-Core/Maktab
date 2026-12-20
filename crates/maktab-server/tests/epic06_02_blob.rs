@@ -26,18 +26,19 @@ use maktab_server::drive::gateway::authorize_blob::BlobAuthorizer;
 use maktab_server::drive::gateway::grants::{
     AuthenticatedCaller, BlobGrantIssuer, IssueGrantRequest, IssuedBlobGrant, LinkBlobCaller,
 };
-use maktab_server::drive::gateway::pg_store::PgDriveStore;
+use maktab_server::drive::gateway::pg_store::{PgDriveStore, PgDriveStoreBuilder};
 use maktab_server::drive::gateway::{
-    verify_audit_chain, AccessGrantRow, BlobDocumentRow, GrantKeyRing, ObjectLockedLedgerSink,
-    RlsScope,
+    verify_audit_chain, AccessGrantRow, BlobDocumentRow, DriveStore, GrantKeyRing,
+    ObjectLockedLedgerSink, RevocationLedgerEntry, RlsScope,
 };
 use maktab_server::drive::share_blob::{
     admit_link_blob, link_subject, user_subject, LinkBlobIntent,
 };
 use maktab_server::drive::share_gateway::{LinkLocation, OpaqueSession};
 use maktab_server::http::{Method, RequestHead};
-use share_db::World;
-use std::sync::{Arc, RwLock};
+use share_db::{try_tx, World};
+use std::marker::PhantomData;
+use std::sync::{Arc, Barrier, RwLock};
 use uuid::Uuid;
 
 /// The blob gateway of the region, wired to the same database and the same ACL authority
@@ -506,5 +507,245 @@ fn link_blob_grants_need_the_gateway_check_and_stop_when_the_link_is_revoked() {
     assert_eq!(
         (revoke.doc_id, revoke.actor_id, revoke.workspace_id),
         (DocumentId(folder.0), w.owner.actor_id, w.sc.workspace_id)
+    );
+}
+
+/// Whether a type serves blob grants, decided at compile time: the inherent constant
+/// exists only for a [`DriveStore`], and the trait's default answers for anything else.
+// Never built: only its constants are read.
+#[allow(dead_code)]
+struct Probe<T>(PhantomData<T>);
+
+trait DoesNotServe {
+    const SERVES: bool = false;
+}
+
+impl<T> DoesNotServe for T {}
+
+impl<T: DriveStore> Probe<T> {
+    const SERVES: bool = true;
+}
+
+#[test]
+fn a_store_serves_grants_only_once_the_acl_is_wired() {
+    // `PgDriveStore::connect` returns a builder that is not a `DriveStore`: nothing can
+    // issue or authorize a grant through it. Only `with_acl_authority` (or, in tests,
+    // `standalone`) yields the store.
+    let serves = [
+        Probe::<PgDriveStoreBuilder>::SERVES,
+        Probe::<PgDriveStore>::SERVES,
+    ];
+    assert_eq!(serves, [false, true]);
+}
+
+#[test]
+fn an_unrelated_access_change_asks_for_a_fresh_grant_and_a_revocation_still_revokes() {
+    let Some(w) = World::new("blobepoch") else {
+        return;
+    };
+    let file = w.file(w.root, "عقد.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let native = blob.read(doc, BlobRepresentation::CiphertextChunk);
+    let editor = w.add_member(0xED17);
+    w.grant(
+        file,
+        AclSubject::User(editor.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    let row_version = || -> String {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT xmin::text FROM drive_access_grants \
+                  WHERE doc_id = $1 AND subject_id = $2",
+                &[&file.0, &user_subject(editor.actor_id)],
+            )
+            .expect("projected row")
+            .get(0)
+    };
+
+    // With nothing changed, projecting the row again writes nothing.
+    let first = blob
+        .issue(&blob.account(&editor), &native)
+        .expect("first grant");
+    let written = row_version();
+    let second = blob
+        .issue(&blob.account(&editor), &native)
+        .expect("second grant");
+    assert_eq!(row_version(), written);
+
+    // Another member gets access: the workspace epoch moves, but the editor lost
+    // nothing. Their grant in hand is refused as stale, which the client retries with a
+    // fresh grant, not as revoked.
+    let other = w.add_member(0x3E3B);
+    w.grant(
+        file,
+        AclSubject::User(other.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+    let stale = blob.authorize(&w, &first, 1);
+    assert!(!stale.allowed);
+    assert_eq!(stale.reason, BlobDenyReason::EpochMismatch);
+    let fresh = blob
+        .issue(&blob.account(&editor), &native)
+        .expect("fresh grant");
+    assert!(blob.authorize(&w, &fresh, 2).allowed);
+
+    // Taking the editor's access away is still a revocation.
+    w.try_app(|tx| {
+        w.perms.delete(
+            tx,
+            &w.owner,
+            w.op(),
+            file,
+            AclSubject::User(editor.actor_id),
+        )
+    })
+    .expect("revoke the grant");
+    let gone = blob.authorize(&w, &second, 3);
+    assert!(!gone.allowed);
+    assert_eq!(gone.reason, BlobDenyReason::Revoked);
+}
+
+#[test]
+fn revoking_a_link_from_both_sides_at_once_never_deadlocks() {
+    let Some(w) = World::new("blobrace") else {
+        return;
+    };
+    let file = w.file(w.root, "سباق.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let tile = blob.read(doc, BlobRepresentation::WatermarkedTile);
+    let request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    let (db, links, authorizer, sc, owner) = (&w.db, &w.links, &blob.authorizer, w.sc, w.owner);
+    for round in 0..8 {
+        let (link_id, token) = w.link(file, &request);
+        // The link holds a grant, so the blob side has a row to revoke.
+        let (location, session) = w.open(&token);
+        let admitted = admit(&w, location, &session, &tile).expect("tile admitted");
+        let _grant = blob
+            .issuer
+            .issue_for_link(&admitted, &tile)
+            .expect("tile grant");
+        let op = w.op();
+        let barrier = Barrier::new(2);
+        let (sharing, blob_side) = std::thread::scope(|threads| {
+            let sharing = threads.spawn(|| {
+                let (mut client, verified) = db.connect_app();
+                barrier.wait();
+                try_tx(&mut client, &verified, sc, |tx| {
+                    links.revoke(tx, &owner, op, file, link_id)
+                })
+            });
+            let blob_side = threads.spawn(|| {
+                barrier.wait();
+                authorizer.revoke_subject(&blob.rls, doc, &link_subject(link_id), owner.actor_id)
+            });
+            (
+                sharing.join().expect("sharing thread"),
+                blob_side.join().expect("blob thread"),
+            )
+        });
+        // Whichever side went first, the other waited for it and found the link revoked.
+        // Neither failed on a lock.
+        assert!(
+            sharing.as_ref().map_or_else(
+                |err| err.code == maktab_protocol::drive::DriveErrorCode::NotFound,
+                |_| true
+            ),
+            "round {round}: {sharing:?}"
+        );
+        assert!(blob_side.is_ok(), "round {round}: {blob_side:?}");
+        let revoked: bool =
+            w.db.connect_superuser()
+                .query_one(
+                    "SELECT revoked_at IS NOT NULL FROM share_links WHERE link_id = $1",
+                    &[&link_id.0],
+                )
+                .expect("link row")
+                .get(0);
+        assert!(revoked);
+    }
+}
+
+#[test]
+fn a_ledger_entry_that_cannot_be_applied_does_not_stop_the_others() {
+    let Some(w) = World::new("blobledger") else {
+        return;
+    };
+    let file = w.file(w.root, "سجل.docx");
+    w.add_version(file);
+    let doc = DocumentId(file.0);
+    let blob = BlobSide::new(&w, file);
+    let native = blob.read(doc, BlobRepresentation::CiphertextChunk);
+    let editor = w.add_member(0xED17);
+    w.grant(
+        file,
+        AclSubject::User(editor.actor_id),
+        ShareRole::Editor,
+        false,
+    );
+    let _grant = blob
+        .issue(&blob.account(&editor), &native)
+        .expect("the row exists");
+    let epoch = || -> i64 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT epoch FROM drive_grant_epochs WHERE region = 'eu'",
+                &[],
+            )
+            .expect("grant epoch")
+            .get(0)
+    };
+    let before = epoch();
+    let entry = |region: BlobRegion| RevocationLedgerEntry {
+        region,
+        tenant_id: w.sc.tenant_id,
+        workspace_id: w.sc.workspace_id,
+        doc_id: doc,
+        subject_id: user_subject(editor.actor_id),
+        min_generation: 1000,
+        revoked_at: w.clock.now(),
+    };
+
+    // An entry of another region cannot be applied here. The entry of this region is
+    // applied anyway, the epoch rotates, and the caller still learns of the failure.
+    assert_eq!(
+        blob.authorizer
+            .reconcile_after_restore(
+                &[entry(BlobRegion::Us), entry(BlobRegion::Eu)],
+                w.owner.actor_id
+            )
+            .err(),
+        Some(BlobDenyReason::ResidencyViolation)
+    );
+    let row: (bool, i64) = {
+        let row =
+            w.db.connect_superuser()
+                .query_one(
+                    "SELECT revoked, generation FROM drive_access_grants \
+                      WHERE doc_id = $1 AND subject_id = $2",
+                    &[&file.0, &user_subject(editor.actor_id)],
+                )
+                .expect("access row");
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(row, (true, 1000));
+    assert_eq!(epoch(), before + 1);
+    let chain = blob
+        .store
+        .tenant_audit_log(w.sc.tenant_id)
+        .expect("audit chain");
+    assert!(verify_audit_chain(&chain));
+    assert_eq!(
+        chain
+            .iter()
+            .filter(|entry| entry.event == "drive.epoch_reconcile")
+            .count(),
+        1
     );
 }

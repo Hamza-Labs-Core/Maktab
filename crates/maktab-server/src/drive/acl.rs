@@ -24,7 +24,7 @@ use maktab_protocol::sharing::{
     ChallengeId, EpochResponse, GrantSource, GroupId, InviteId, LinkAudience, LinkId,
     PermissionsResponse, PutPermissionRequest, ShareAction, ShareDecision, ShareRole, SubjectKind,
 };
-use maktab_protocol::{ActorId, HomeRegion, OperationId};
+use maktab_protocol::{ActorId, OperationId};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -665,6 +665,9 @@ pub struct ChallengeRow {
     pub attempts: u32,
     pub expires_at: UnixTime,
     pub consumed_at: Option<UnixTime>,
+    /// Whether the challenge checked the passcode before the code was mailed. A link at
+    /// its daily ceiling mails the code first, and its redemption checks the passcode.
+    pub passcode_checked: bool,
 }
 
 /// Row of `link_sessions`.
@@ -1686,6 +1689,12 @@ impl ShareOutbox {
         object: Option<Uuid>,
         now: UnixTime,
     ) -> Result<(), DriveError> {
+        // Only the app role writes sharing records. The sweeper and the identity
+        // projection never change sharing, so a record from them is refused here rather
+        // than written outside the hash chain.
+        if tx.role() != DriveDbRole::App {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
         let record = ShareAuditRecord {
             event,
             actor,
@@ -1703,16 +1712,13 @@ impl ShareOutbox {
             &record.encode(),
             now,
         )?;
-        // The same record joins the tenant's hash chain, next to the blob gateway's own.
-        // The chain exists in the EU and US regions and is written by the app role.
+        // The same record joins the tenant's hash chain, next to the blob gateway's own,
+        // in every home region. Taken last: the chain's advisory lock comes after every
+        // row lock of the change it reports (see `PgDriveStore::append_audit_tx`).
         let scope = tx.scope();
-        if tx.role() == DriveDbRole::App && matches!(scope.region, HomeRegion::Eu | HomeRegion::Us)
-        {
-            let code = format!("share.{}", event.as_str());
-            tx.backend()
-                .audit_chain_append(scope, &code, actor, item_id, now)?;
-        }
-        Ok(())
+        let code = format!("share.{}", event.as_str());
+        tx.backend()
+            .audit_chain_append(scope, &code, actor, item_id, now)
     }
 
     /// Bind an idempotency key to its actor, operation, target and a keyed digest of the
