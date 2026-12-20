@@ -84,11 +84,12 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: nightly
+      # cargo-fuzz itself builds on stable. Only the fuzz targets need nightly.
       - run: cargo install cargo-fuzz --version 0.13.1 --locked
+      # A dated nightly, so a new compiler cannot break the job on its own.
+      - run: rustup toolchain install nightly-2026-12-01 --profile minimal
       - name: Fuzz each target for 20 seconds
         run: |
           for target in request_envelope reply_envelope pack_container sfnt; do
-            cargo +nightly fuzz run "$target" -- -max_total_time=20 -max_len=65536
+            cargo +nightly-2026-12-01 fuzz run "$target" -- -max_total_time=20 -max_len=65536
           done
