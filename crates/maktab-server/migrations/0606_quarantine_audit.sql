@@ -1350,14 +1350,100 @@ $$;
 CREATE TRIGGER uploads_commit_gate BEFORE INSERT OR UPDATE ON uploads
     FOR EACH ROW EXECUTE FUNCTION uploads_commit_gate();
 
+-- Watermarked viewer tiles are server-rendered derivatives of a committed original. A
+-- version's projection, snapshot and manifest come from the client with the original
+-- and are never scanned on their own, so none of them is ever served as a tile. A tile
+-- is a `tile`-purpose blob that the scanner/render worker registered here against the
+-- original it rendered from, after that original left quarantine. Rows are never
+-- changed. They go with the item or either blob.
+CREATE TABLE drive_tile_derivatives (
+    tenant_id    uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    item_id      uuid NOT NULL,
+    original     bytea NOT NULL,
+    tile         bytea NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, workspace_id, tile),
+    FOREIGN KEY (tenant_id, workspace_id, item_id) REFERENCES drive_items ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, workspace_id, original) REFERENCES blobs ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, workspace_id, tile) REFERENCES blobs ON DELETE CASCADE
+);
+ALTER TABLE drive_tile_derivatives ENABLE ROW LEVEL SECURITY;
+ALTER TABLE drive_tile_derivatives FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON drive_tile_derivatives FROM PUBLIC;
+-- The gateway's servability check reads it as the request role, in the bound workspace.
+CREATE POLICY drive_tile_derivatives_scope ON drive_tile_derivatives FOR SELECT
+    TO maktab_drive_app USING (drive_scope(tenant_id, workspace_id));
+CREATE POLICY drive_tile_derivatives_definer ON drive_tile_derivatives
+    TO maktab_intake_definer
+    USING (drive_scope(tenant_id, workspace_id))
+    WITH CHECK (drive_scope(tenant_id, workspace_id));
+GRANT SELECT ON drive_tile_derivatives TO maktab_drive_app;
+GRANT SELECT, INSERT ON drive_tile_derivatives TO maktab_intake_definer;
+
+-- The scanner/render worker registers a tile it rendered. The original must be the
+-- original of a committed version of a Standard item whose blob is ready (it left
+-- quarantine). The tile must be a ready Standard `tile` blob of the same item. A tile
+-- derives from one original only: registering it again for another original is refused.
+CREATE FUNCTION quarantine_register_tile(p_item uuid, p_original bytea, p_tile bytea)
+RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_tenant uuid;
+    v_workspace uuid;
+BEGIN
+    SELECT s.o_tenant, s.o_workspace INTO v_tenant, v_workspace
+      FROM public.quarantine_scope() s;
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.drive_items i
+          JOIN public.versions v
+            ON v.tenant_id = i.tenant_id AND v.workspace_id = i.workspace_id
+           AND v.item_id = i.item_id
+          JOIN public.blobs b
+            ON b.tenant_id = v.tenant_id AND b.workspace_id = v.workspace_id
+           AND b.blob_id = v.original
+         WHERE i.tenant_id = v_tenant AND i.workspace_id = v_workspace
+           AND i.item_id = p_item AND i.encryption_mode = 'standard'
+           AND v.original = p_original AND b.state = 'ready'
+    ) THEN
+        RAISE EXCEPTION 'a tile is rendered only from a committed original that left quarantine'
+            USING ERRCODE = 'MK409';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.blobs b
+         WHERE b.tenant_id = v_tenant AND b.workspace_id = v_workspace
+           AND b.blob_id = p_tile AND b.item_id = p_item AND b.purpose = 'tile'
+           AND b.encryption_mode = 'standard' AND b.state = 'ready'
+    ) THEN
+        RAISE EXCEPTION 'a tile is a ready Standard tile blob of the same item'
+            USING ERRCODE = 'MK409';
+    END IF;
+    INSERT INTO public.drive_tile_derivatives (tenant_id, workspace_id, item_id, original, tile)
+    VALUES (v_tenant, v_workspace, p_item, p_original, p_tile)
+    ON CONFLICT (tenant_id, workspace_id, tile) DO NOTHING;
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.drive_tile_derivatives t
+         WHERE t.tenant_id = v_tenant AND t.workspace_id = v_workspace AND t.tile = p_tile
+           AND t.item_id = p_item AND t.original = p_original
+    ) THEN
+        RAISE EXCEPTION 'a tile derives from one original' USING ERRCODE = 'MK409';
+    END IF;
+END
+$$;
+
 -- The R2 gateway (0301) serves a document from its drive_blob_authorizations row: GET
 -- grants and link visitors read blob_id/storage_mac (the ciphertext) and
 -- watermarked_tile_blob_id/watermarked_tile_storage_mac (the viewer tile) there and
 -- nowhere else, and fetch the object the storage_mac names. For a Standard item that row
 -- may only name bytes that left quarantine:
 --   * the document is the original of a committed version of the same item, and
---   * the tile is absent (both columns NULL) or the projection of a committed version of
---     the same item,
+--   * the tile is absent (both columns NULL) or a tile registered for this item as a
+--     derivative of that same original (drive_tile_derivatives),
 -- each blob still ready and each storage_mac that blob's own, so a known blob id cannot
 -- carry the address of other bytes. A withdrawn publication never has a version, and a
 -- blob handed to collection is no longer ready. A Vault item holds client ciphertext and
@@ -1387,15 +1473,16 @@ AS $$
                    AND ((p_tile IS NULL AND p_tile_mac IS NULL)
                         OR EXISTS (
                             SELECT 1
-                              FROM public.versions v
+                              FROM public.drive_tile_derivatives t
                               JOIN public.blobs b
-                                ON b.tenant_id = v.tenant_id
-                               AND b.workspace_id = v.workspace_id
-                               AND b.blob_id = v.projection
-                             WHERE v.tenant_id = p_tenant
-                               AND v.workspace_id = p_workspace
-                               AND v.item_id = p_doc
-                               AND v.projection = p_tile
+                                ON b.tenant_id = t.tenant_id
+                               AND b.workspace_id = t.workspace_id
+                               AND b.blob_id = t.tile
+                             WHERE t.tenant_id = p_tenant
+                               AND t.workspace_id = p_workspace
+                               AND t.item_id = p_doc
+                               AND t.original = p_blob
+                               AND t.tile = p_tile
                                AND b.storage_mac = p_tile_mac
                                AND b.state = 'ready')))
           FROM public.drive_items i
@@ -1431,12 +1518,35 @@ CREATE TRIGGER drive_blob_authorizations_gate BEFORE INSERT OR UPDATE
 -- Withdrawal and rejection take an item's gateway row away when it no longer names
 -- servable bytes. Deleting the row also removes its access rows (ON DELETE CASCADE), so
 -- no grant, issued or new, can reach those bytes. Called by the restricted functions.
+-- Lock order is the gateway's (`PgDriveStore::authorize_locked` and the finalize): the
+-- access rows first, in key order, then the document row. Without that, the cascade
+-- would lock the access rows after the document row and could deadlock with a grant
+-- being authorized.
 CREATE FUNCTION quarantine_invalidate_gateway(p_tenant uuid, p_workspace uuid, p_item uuid)
 RETURNS void
 LANGUAGE plpgsql VOLATILE
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.drive_blob_authorizations d
+         WHERE d.tenant_id = p_tenant
+           AND d.workspace_id = p_workspace
+           AND d.doc_id = p_item
+           AND NOT public.drive_blob_servable(d.tenant_id, d.workspace_id, d.doc_id, d.blob_id,
+                                              d.storage_mac, d.watermarked_tile_blob_id,
+                                              d.watermarked_tile_storage_mac)
+    ) THEN
+        RETURN;
+    END IF;
+    PERFORM 1
+       FROM public.drive_access_grants g
+      WHERE g.tenant_id = p_tenant
+        AND g.workspace_id = p_workspace
+        AND g.doc_id = p_item
+      ORDER BY g.subject_id
+        FOR UPDATE;
     DELETE FROM public.drive_blob_authorizations d
      WHERE d.tenant_id = p_tenant
        AND d.workspace_id = p_workspace
@@ -2185,6 +2295,7 @@ REVOKE ALL ON FUNCTION
     drive_blob_servable(uuid, uuid, uuid, bytea, bytea, bytea, bytea),
     drive_blob_authorizations_gate(),
     quarantine_invalidate_gateway(uuid, uuid, uuid),
+    quarantine_register_tile(uuid, bytea, bytea),
     quota_charge(text, bytea, bigint, bigint, bigint),
     quota_refund(text, bytea, bigint, bigint),
     audit_reject_change(),
@@ -2216,6 +2327,7 @@ ALTER FUNCTION
         bigint)
     OWNER TO maktab_intake_definer;
 ALTER FUNCTION quarantine_withdraw_orphans(integer) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_register_tile(uuid, bytea, bytea) OWNER TO maktab_intake_definer;
 ALTER FUNCTION quarantine_active_jobs() OWNER TO maktab_intake_definer;
 ALTER FUNCTION quota_charge(text, bytea, bigint, bigint, bigint) OWNER TO maktab_intake_definer;
 ALTER FUNCTION quota_refund(text, bytea, bigint, bigint) OWNER TO maktab_intake_definer;
@@ -2243,6 +2355,13 @@ GRANT UPDATE (attempts, due_at, done_at, dead_at) ON outbox TO maktab_intake_def
 -- Withdrawal and rejection remove a gateway row that no longer names servable bytes.
 GRANT SELECT, DELETE ON drive_blob_authorizations TO maktab_intake_definer;
 CREATE POLICY drive_blob_auth_intake ON drive_blob_authorizations TO maktab_intake_definer
+    USING (drive_scope(tenant_id, workspace_id));
+-- ... after locking its access rows, in the gateway's lock order. The lock needs an
+-- UPDATE right on one column; nothing is ever updated.
+GRANT SELECT (tenant_id, workspace_id, doc_id, subject_id) ON drive_access_grants
+    TO maktab_intake_definer;
+GRANT UPDATE (updated_at) ON drive_access_grants TO maktab_intake_definer;
+CREATE POLICY drive_access_grants_intake ON drive_access_grants TO maktab_intake_definer
     USING (drive_scope(tenant_id, workspace_id));
 GRANT EXECUTE ON FUNCTION
     drive_scope(uuid, uuid),
@@ -2300,15 +2419,17 @@ GRANT EXECUTE ON FUNCTION
     drive_blob_servable(uuid, uuid, uuid, bytea, bytea, bytea, bytea)
 TO maktab_drive_app;
 
--- The scanner worker takes the job lease, records the verdict, rejects and publishes.
--- Nothing else: every step is a restricted function that checks the bound scope and the
--- live lease, so it reads and writes no table directly.
+-- The scanner worker takes the job lease, records the verdict, rejects, publishes and
+-- registers the tiles it renders from published originals. Nothing else: every step is
+-- a restricted function that checks the bound scope (and, for a job, the live lease),
+-- so it reads and writes no table directly.
 GRANT EXECUTE ON FUNCTION
     quarantine_lease(uuid, integer, uuid),
     quarantine_complete(uuid, uuid, text, text),
     quarantine_reject(uuid, uuid, text, text),
     quarantine_publish(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea, bytea,
-        bigint)
+        bigint),
+    quarantine_register_tile(uuid, bytea, bytea)
 TO maktab_scanner;
 
 -- The purge role expires stale uploads and takes back orphaned publications.

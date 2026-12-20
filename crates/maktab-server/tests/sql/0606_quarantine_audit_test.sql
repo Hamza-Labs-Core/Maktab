@@ -144,6 +144,27 @@ AS $$
             'import', b32(p_blob), b32(p_blob), b32(p_blob), b32(p_blob));
 $$;
 
+-- A ready Standard blob of item 41 with its own reservation: `p_purpose` names the slot.
+CREATE FUNCTION test_blob(p_blob integer, p_object integer, p_salt integer, p_purpose text,
+                          p_mac integer)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_code smallint := CASE p_purpose WHEN 'projection' THEN 5 WHEN 'tile' THEN 7 END;
+BEGIN
+    INSERT INTO write_reservations (tenant_id, workspace_id, item_id, object_id, version,
+                                    purpose, dek_id, salt, chunk_count, total_len)
+    VALUES (tid(1), tid(20), tid(41), tid(p_object), 1, v_code, tid(31), b32(p_salt), 1,
+            1000);
+    INSERT INTO blobs (tenant_id, workspace_id, blob_id, object_id, dek_id, key_version, salt,
+                       purpose, object_version, storage_mac, size_bytes, state, item_id,
+                       encryption_mode, purpose_code, schema_ver, sealed_digest)
+    VALUES (tid(1), tid(20), b32(p_blob), tid(p_object), tid(31), 1, b32(p_salt), p_purpose,
+            1, b32(p_mac), 1000, 'ready', tid(41), 'standard', v_code, 1, b32(p_mac + 100));
+END
+$$;
+
 -- The scanner worker's steps. Only `maktab_scanner` may lease, judge and publish, so each
 -- wrapper runs its call as that role, under the scope the caller bound, and returns to
 -- the caller's role. A failing call rolls the role change back with it.
@@ -159,6 +180,19 @@ BEGIN
     v_result := quarantine_lease(p_upload, p_profile, p_job);
     EXECUTE format('SET LOCAL ROLE %I', v_role);
     RETURN v_result;
+END
+$$;
+
+CREATE FUNCTION s_register_tile(p_item uuid, p_original bytea, p_tile bytea)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_role text := current_user;
+BEGIN
+    SET LOCAL ROLE maktab_scanner;
+    PERFORM quarantine_register_tile(p_item, p_original, p_tile);
+    EXECUTE format('SET LOCAL ROLE %I', v_role);
 END
 $$;
 
@@ -414,6 +448,10 @@ SELECT t_assert(
 SELECT t_assert(
     storage_create_object(tid(42), 'vault', tid(30), 'file', 'secret', 'key-2', b32(2)),
     'vault file');
+-- A second Standard file, which holds no version: an original of item 41 is not its own.
+SELECT t_assert(
+    storage_create_object(tid(43), 'standard', tid(30), 'file', 'b.txt', 'key-3', b32(150)),
+    'another standard file');
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
@@ -726,31 +764,74 @@ SELECT t_assert((SELECT blob_id = b32(61) FROM drive_blob_authorizations
 SELECT storage_test_expect(
     $q$UPDATE drive_blob_authorizations SET storage_mac = b32(99) WHERE doc_id = tid(41)$q$,
     'MK409');
--- The viewer tile is held to the same rule: absent, or the projection of a committed
--- version of the same item, ready, under its own storage_mac. Version 201 carries b32(61)
--- (mac b32(71)) as its projection.
+-- The viewer tile: absent, or a `tile` blob that the scanner registered as rendered from
+-- the very original the row serves, still ready, under its own storage_mac. Fixtures:
+--   b32(140) mac b32(141): a ready tile of item 41, registered from original b32(61);
+--   b32(142) mac b32(143): a ready projection of item 41 that nobody scanned, carried
+--                          by version 204 next to the published original b32(61);
+--   b32(144) mac b32(145): a ready tile of item 41 whose registration names item 43;
+--   b32(146) mac b32(147): a ready tile of item 41 registered from b32(62), which no
+--                          version carries.
+SELECT test_blob(140, 140, 140, 'tile', 141);
+SELECT test_blob(142, 142, 142, 'projection', 143);
+SELECT test_blob(144, 144, 144, 'tile', 145);
+SELECT test_blob(146, 146, 146, 'tile', 147);
+SELECT test_drive_upload(tid(41), 1090);
+INSERT INTO versions (tenant_id, workspace_id, item_id, version_id, seq, author_id, op_id,
+                      frontier, kind, original, snapshot, manifest, projection)
+VALUES (tid(1), tid(20), tid(41), tid(204), 3, tid(11), tid(1090), '\x00', 'import',
+        b32(61), b32(61), b32(61), b32(142));
+-- Only the scanner registers a tile, and only a ready `tile` blob of the item, rendered
+-- from a committed original of that item.
+SET LOCAL ROLE maktab_drive_app;
+SELECT storage_test_expect(
+    $q$SELECT quarantine_register_tile(tid(41), b32(61), b32(140))$q$, '42501');
+SELECT storage_test_expect($q$INSERT INTO drive_tile_derivatives (tenant_id, workspace_id,
+                                         item_id, original, tile)
+                              VALUES (tid(1), tid(20), tid(41), b32(61), b32(142))$q$,
+                           '42501');
+RESET ROLE;
+SELECT storage_test_expect($q$SELECT s_register_tile(tid(41), b32(61), b32(142))$q$, 'MK409');
+SELECT storage_test_expect($q$SELECT s_register_tile(tid(41), b32(62), b32(140))$q$, 'MK409');
+SELECT storage_test_expect($q$SELECT s_register_tile(tid(43), b32(61), b32(140))$q$, 'MK409');
+SELECT s_register_tile(tid(41), b32(61), b32(140));
+SELECT s_register_tile(tid(41), b32(61), b32(140));
+SELECT t_assert((SELECT count(*) = 1 FROM drive_tile_derivatives), 'registered once');
+-- The gate's own conditions, each with a registration the function would refuse.
+INSERT INTO drive_tile_derivatives (tenant_id, workspace_id, item_id, original, tile)
+VALUES (tid(1), tid(20), tid(43), b32(61), b32(144)),
+       (tid(1), tid(20), tid(41), b32(62), b32(146));
 UPDATE drive_blob_authorizations
-   SET watermarked_tile_blob_id = b32(61), watermarked_tile_storage_mac = b32(71),
+   SET watermarked_tile_blob_id = b32(140), watermarked_tile_storage_mac = b32(141),
        watermarked_tile_bytes = 512
  WHERE doc_id = tid(41);
--- A ready blob that no version carries.
+-- The P1 case: an unscanned projection of a committed version is not a tile.
 SELECT storage_test_expect(
     $q$UPDATE drive_blob_authorizations
-          SET watermarked_tile_blob_id = b32(62), watermarked_tile_storage_mac = b32(72)
+          SET watermarked_tile_blob_id = b32(142), watermarked_tile_storage_mac = b32(143)
         WHERE doc_id = tid(41)$q$, 'MK409');
--- The withdrawn original, no longer ready.
+-- A tile registered for another item.
 SELECT storage_test_expect(
     $q$UPDATE drive_blob_authorizations
-          SET watermarked_tile_blob_id = b32(63), watermarked_tile_storage_mac = b32(73)
+          SET watermarked_tile_blob_id = b32(144), watermarked_tile_storage_mac = b32(145)
         WHERE doc_id = tid(41)$q$, 'MK409');
--- A committed projection with another object's address.
+-- A tile rendered from another original.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations
+          SET watermarked_tile_blob_id = b32(146), watermarked_tile_storage_mac = b32(147)
+        WHERE doc_id = tid(41)$q$, 'MK409');
+-- Unregistered bytes under the address of the registered tile.
+SELECT storage_test_expect(
+    $q$UPDATE drive_blob_authorizations SET watermarked_tile_blob_id = b32(62)
+        WHERE doc_id = tid(41)$q$, 'MK409');
+-- The registered tile under another object's address.
 SELECT storage_test_expect(
     $q$UPDATE drive_blob_authorizations SET watermarked_tile_storage_mac = b32(99)
         WHERE doc_id = tid(41)$q$, 'MK409');
 -- An address with no tile blob behind it.
 SELECT storage_test_expect(
     $q$UPDATE drive_blob_authorizations
-          SET watermarked_tile_blob_id = NULL, watermarked_tile_storage_mac = b32(99)
+          SET watermarked_tile_blob_id = NULL, watermarked_tile_storage_mac = b32(141)
         WHERE doc_id = tid(41)$q$, 'MK409');
 -- Bytes Drive never saw, through an upsert.
 SELECT storage_test_expect(
@@ -765,15 +846,39 @@ SELECT storage_test_expect(
        DO UPDATE SET watermarked_tile_blob_id = EXCLUDED.watermarked_tile_blob_id,
                      watermarked_tile_storage_mac = EXCLUDED.watermarked_tile_storage_mac$q$,
     'MK409');
-SELECT t_assert((SELECT watermarked_tile_blob_id = b32(61)
-                        AND watermarked_tile_storage_mac = b32(71)
+SELECT t_assert((SELECT watermarked_tile_blob_id = b32(140)
+                        AND watermarked_tile_storage_mac = b32(141)
                    FROM drive_blob_authorizations WHERE doc_id = tid(41)),
-                'the committed projection is still the tile served');
+                'the registered tile is still the one served');
+-- A blob that is no longer ready is never served, as the document or as the tile. Each
+-- case runs in a subtransaction that is rolled back.
+DO $$
+BEGIN
+    BEGIN
+        UPDATE blobs SET state = 'deleting' WHERE blob_id = b32(140);
+        ASSERT NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
+                                       b32(140), b32(141)), 'a tile that left ready';
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'MKT01';
+    EXCEPTION WHEN SQLSTATE 'MKT01' THEN NULL;
+    END;
+    BEGIN
+        UPDATE blobs SET state = 'deleting' WHERE blob_id = b32(61);
+        ASSERT NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
+                                       NULL, NULL), 'an original that left ready';
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'MKT01';
+    EXCEPTION WHEN SQLSTATE 'MKT01' THEN NULL;
+    END;
+    ASSERT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
+                               b32(140), b32(141)), 'both ready again';
+END
+$$;
 -- A row written before the gate (or with it off) that names an unscanned tile is not
 -- servable, and invalidation takes it away with its access rows.
+INSERT INTO drive_access_grants (tenant_id, workspace_id, doc_id, subject_id, actor_id, role)
+VALUES (tid(1), tid(20), tid(41), 'owner:test', tid(11), 'owner');
 ALTER TABLE drive_blob_authorizations DISABLE TRIGGER drive_blob_authorizations_gate;
 UPDATE drive_blob_authorizations
-   SET watermarked_tile_blob_id = b32(62), watermarked_tile_storage_mac = b32(72)
+   SET watermarked_tile_blob_id = b32(142), watermarked_tile_storage_mac = b32(143)
  WHERE doc_id = tid(41);
 ALTER TABLE drive_blob_authorizations ENABLE TRIGGER drive_blob_authorizations_gate;
 SELECT t_assert(NOT (SELECT drive_blob_servable(tenant_id, workspace_id, doc_id, blob_id,
@@ -782,8 +887,9 @@ SELECT t_assert(NOT (SELECT drive_blob_servable(tenant_id, workspace_id, doc_id,
                        FROM drive_blob_authorizations WHERE doc_id = tid(41)),
                 'an unscanned tile makes the row unservable');
 SELECT quarantine_invalidate_gateway(tid(1), tid(20), tid(41));
-SELECT t_assert((SELECT count(*) = 0 FROM drive_blob_authorizations WHERE doc_id = tid(41)),
-                'invalidation removed the row that names an unscanned tile');
+SELECT t_assert((SELECT count(*) = 0 FROM drive_blob_authorizations WHERE doc_id = tid(41))
+                AND (SELECT count(*) = 0 FROM drive_access_grants WHERE doc_id = tid(41)),
+                'invalidation removed the row that names an unscanned tile, and its grants');
 INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_region,
                                        object_version, blob_id, storage_mac, total_bytes)
 VALUES (tid(1), tid(20), tid(41), 'eu', 'v1', b32(61), b32(71), 1000);
@@ -793,21 +899,28 @@ INSERT INTO drive_blob_authorizations (tenant_id, workspace_id, doc_id, home_reg
 VALUES (tid(1), tid(20), tid(42), 'eu', 'v1', b32(98), b32(98), 10);
 SELECT t_assert(drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71), NULL, NULL)
                 AND drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
-                                        b32(61), b32(71))
+                                        b32(140), b32(141))
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
+                                            b32(142), b32(143))
                 AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(62), b32(72),
                                             NULL, NULL)
                 AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(72),
                                             NULL, NULL)
                 AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
-                                            b32(62), b32(72))
-                AND NOT drive_blob_servable(tid(1), tid(20), tid(41), b32(61), b32(71),
                                             NULL, b32(71))
                 AND drive_blob_servable(tid(1), tid(20), tid(42), b32(98), b32(98),
                                         NULL, NULL)
+                -- Another Standard item that holds no version of this original.
+                AND NOT drive_blob_servable(tid(1), tid(20), tid(43), b32(61), b32(71),
+                                            NULL, NULL)
                 AND NOT drive_blob_servable(tid(1), tid(20), tid(49), b32(61), b32(71),
                                             NULL, NULL),
-                'servable: committed Standard originals and projections, and Vault items');
+                'servable: committed Standard originals with registered tiles, and Vault items');
 DELETE FROM drive_blob_authorizations;
+-- Version 204 existed only for the unscanned projection; the sections below expect the
+-- item's head at version 2.
+DELETE FROM versions WHERE version_id = tid(204);
+DELETE FROM uploads WHERE op_id = tid(1090);
 SET LOCAL ROLE maktab_drive_app;
 
 -- 10. Expiry and stranded leases run on the database clock.
