@@ -184,9 +184,10 @@ fn chunk_aad(header: &[u8], index: u64) -> Vec<u8> {
     encoder.finish()
 }
 
+/// 96-bit big-endian chunk counter: the low twelve bytes of the widened index. The key
+/// is unique per envelope (fresh salt), so a counter never repeats under one key.
 fn nonce(index: u64) -> [u8; NONCE_BYTES] {
-    let mut nonce = [0u8; NONCE_BYTES];
-    nonce[4..].copy_from_slice(&index.to_be_bytes());
+    let [_, _, _, _, nonce @ ..] = u128::from(index).to_be_bytes();
     nonce
 }
 
@@ -508,8 +509,10 @@ mod tests {
     /// McGrew and Viega AES-256-GCM test cases 13 and 14 (also in NIST CAVP).
     #[test]
     fn aes_256_gcm_primitive_matches_published_vectors() {
-        let cipher = <Aes256Gcm as KeyInit>::new_from_slice(&[0u8; 32]).unwrap();
-        let nonce = [0u8; NONCE_BYTES];
+        // The published cases use the all-zero key and nonce.
+        let key: [u8; 32] = core::array::from_fn(|_| u8::MIN);
+        let nonce: [u8; NONCE_BYTES] = core::array::from_fn(|_| u8::MIN);
+        let cipher = <Aes256Gcm as KeyInit>::new_from_slice(&key).unwrap();
         let empty = cipher
             .encrypt(&nonce.into(), Payload { msg: &[], aad: &[] })
             .unwrap();
@@ -854,7 +857,8 @@ mod tests {
     #[test]
     fn local_key_wrap_binds_the_wrapping_context() {
         let rng = CountingRandom(std::sync::atomic::AtomicU8::new(1));
-        let kek = [9u8; 32];
+        let kek: [u8; 32] = crate::random_array(&crate::OsRandom).unwrap();
+        let other_kek: [u8; 32] = crate::random_array(&crate::OsRandom).unwrap();
         let context = context();
         let aad = wrap_context(
             context.region,
@@ -885,7 +889,7 @@ mod tests {
         for bad in [&other_generation, &other_region] {
             assert!(unwrap_key_local(&kek, bad, &wrapped).is_err());
         }
-        assert!(unwrap_key_local(&[8u8; 32], &aad, &wrapped).is_err());
+        assert!(unwrap_key_local(&other_kek, &aad, &wrapped).is_err());
         assert!(unwrap_key_local(&kek, &aad, &wrapped[..59]).is_err());
         let mut tampered = wrapped.clone();
         tampered[20] ^= 1;
