@@ -2344,7 +2344,7 @@ fn a_retried_mutation_replays_its_receipt_and_never_repeats_its_effect() {
     );
     let newcomer = actor(0x9E57);
     let accept_op = w.op();
-    let accept = || {
+    let accept_again = || {
         w.try_app(|tx| {
             w.invites.accept(
                 tx,
@@ -2355,8 +2355,8 @@ fn a_retried_mutation_replays_its_receipt_and_never_repeats_its_effect() {
             )
         })
     };
-    let accepted = accept().expect("accept");
-    let replayed = accept().expect("retried accept");
+    let accepted = accept_again().expect("accept");
+    let replayed = accept_again().expect("retried accept");
     assert_eq!(
         (replayed.item_id, replayed.role, replayed.epoch),
         (accepted.item_id, ShareRole::Commenter, accepted.epoch)
