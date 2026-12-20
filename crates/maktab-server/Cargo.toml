@@ -7,6 +7,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test-only constructors, such as a blob store whose access rows do not come from the
+# Drive ACL (`PgDriveStoreBuilder::standalone`). No shipped build enables it.
+test-support = []
+
 # Runtime adapters (TLS client, Postgres pool, OS clock and CSPRNG) are injected through
 # traits, so this crate compiles natively and for wasm32-unknown-unknown without native
 # socket, TLS or database crates.
@@ -18,10 +23,13 @@ serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
+zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 postgres = { version = "0.19", features = ["with-uuid-1"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The integration tests build this crate with its test-only constructors.
+maktab-server = { path = ".", features = ["test-support"] }
 maktab-telemetry.workspace = true
 tempfile = "3"

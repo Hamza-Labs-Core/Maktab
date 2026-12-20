@@ -6,7 +6,8 @@
 //!
 //! Runtime posture verified:
 //! - Applies all migrations strictly via `maktab_server::drive::pg::apply_all_migrations`
-//!   (in `MIGRATIONS` order: `0401 -> 0402 -> 0601 -> 0301 -> 0802`).
+//!   (in `MIGRATIONS` order: `0401 -> 0402 -> 0601 -> 0602 -> 0603 -> 0301 -> 0802 -> 0604_share_audit_regions ->
+//!   0605_storage`).
 //! - Provisions a `NOINHERIT NOSUPERUSER NOBYPASSRLS` runtime login granted ONLY
 //!   `maktab_drive_app WITH INHERIT FALSE, SET TRUE` (platform single-role rule).
 //! - Rejects privileged/invalid logins via `RolePosture::verify(DRIVE_APP_SERVICE_ROLE)`.
@@ -130,8 +131,8 @@ fn seed_drive_item(
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-         VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4)",
+        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+         VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4, 'standard')",
         &[&tenant_id.0, &workspace_id.0, &root_id, &owner_id.0],
     )
     .unwrap();
@@ -142,8 +143,8 @@ fn seed_drive_item(
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-         VALUES ($1, $2, $3, $4, 'file', 'contract.mks1', $5)",
+        "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+         VALUES ($1, $2, $3, $4, 'file', 'contract.mks1', $5, 'standard')",
         &[&tenant_id.0, &workspace_id.0, &doc_id.0, &root_id, &owner_id.0],
     )
     .unwrap();
@@ -276,7 +277,10 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         )
         .unwrap()
         .with_gc_connection(&purge_runtime_dsn)
-        .unwrap(),
+        .unwrap()
+        // This suite drives the gateway's own access rows by hand. Every other store gets
+        // them from the Drive ACL (`with_acl_authority`).
+        .standalone(),
     );
     // Before the region row exists, `grant_epoch()` MUST fail closed (`AuthorityUnavailable`),
     // never silently fall back to epoch 1!

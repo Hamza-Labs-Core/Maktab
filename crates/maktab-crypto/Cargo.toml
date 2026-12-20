@@ -8,13 +8,16 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
+# Salted Argon2id link passcodes (S06-02). Pure Rust; PHC strings are encoded in share.rs.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # DER signature encoding for detached CMS (S08-02). Feature-unified with p256's ecdsa.
 ecdsa = { version = "0.17", default-features = false, features = ["der"] }
 # Regional Ed25519 access-token signing (S04-02). Strict verification, no RNG feature:
 # keys come from regional secret storage, so wasm32 still needs no `getrandom`.
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
+hkdf = "0.12"
 hmac = "0.12"
 maktab-protocol.workspace = true
 p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa"] }

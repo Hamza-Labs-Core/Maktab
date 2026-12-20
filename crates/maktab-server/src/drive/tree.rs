@@ -136,12 +136,20 @@ impl DriveTreeService {
         if !tx.backend().is_item_live(scope, parent.item_id)? {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
-        if !self.authorizer.can_edit(scope, cmd.actor_id, &parent) {
-            return Err(if self.authorizer.can_read(scope, cmd.actor_id, &parent) {
-                DriveError::new(DriveErrorCode::Forbidden)
-            } else {
-                DriveError::new(DriveErrorCode::NotFound)
-            });
+        if !self
+            .authorizer
+            .can_edit_in(tx.backend(), scope, cmd.actor_id, &parent)
+        {
+            return Err(
+                if self
+                    .authorizer
+                    .can_read_in(tx.backend(), scope, cmd.actor_id, &parent)
+                {
+                    DriveError::new(DriveErrorCode::Forbidden)
+                } else {
+                    DriveError::new(DriveErrorCode::NotFound)
+                },
+            );
         }
         if !parent.kind.is_folder() {
             return Err(DriveError::new(DriveErrorCode::InvalidInput));
@@ -192,12 +200,20 @@ impl DriveTreeService {
         if !tx.backend().is_item_live(scope, item.item_id)? {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
-        if !self.authorizer.can_edit(scope, cmd.actor_id, &item) {
-            return Err(if self.authorizer.can_read(scope, cmd.actor_id, &item) {
-                DriveError::new(DriveErrorCode::Forbidden)
-            } else {
-                DriveError::new(DriveErrorCode::NotFound)
-            });
+        if !self
+            .authorizer
+            .can_edit_in(tx.backend(), scope, cmd.actor_id, &item)
+        {
+            return Err(
+                if self
+                    .authorizer
+                    .can_read_in(tx.backend(), scope, cmd.actor_id, &item)
+                {
+                    DriveError::new(DriveErrorCode::Forbidden)
+                } else {
+                    DriveError::new(DriveErrorCode::NotFound)
+                },
+            );
         }
         if item.revision != cmd.expected_revision {
             return Err(DriveError::new(DriveErrorCode::RevisionConflict));
@@ -219,7 +235,9 @@ impl DriveTreeService {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         };
         if !tx.backend().is_item_live(scope, parent.item_id)?
-            || !self.authorizer.can_read(scope, actor_id, &parent)
+            || !self
+                .authorizer
+                .can_read_in(tx.backend(), scope, actor_id, &parent)
         {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
@@ -233,7 +251,10 @@ impl DriveTreeService {
             .list_live_children(scope, parent_id, after_item, bounded + 1)?;
         let mut authorized: Vec<DriveItemSummary> = rows
             .into_iter()
-            .filter(|row| self.authorizer.can_read(scope, actor_id, row))
+            .filter(|row| {
+                self.authorizer
+                    .can_read_in(tx.backend(), scope, actor_id, row)
+            })
             .map(|row| row.to_summary())
             .collect();
         let next_cursor = if authorized.len() > bounded as usize {
@@ -317,8 +338,14 @@ impl DriveTree for DriveTreeService {
         }
 
         // 3. Re-read rights after locking: Owner on moving root, Editor on destination.
-        if !self.authorizer.is_owner(scope, cmd.actor_id, &item) {
-            let code = if self.authorizer.can_read(scope, cmd.actor_id, &item) {
+        if !self
+            .authorizer
+            .is_owner_in(tx.backend(), scope, cmd.actor_id, &item)
+        {
+            let code = if self
+                .authorizer
+                .can_read_in(tx.backend(), scope, cmd.actor_id, &item)
+            {
                 DriveErrorCode::Forbidden
             } else {
                 DriveErrorCode::NotFound
@@ -326,8 +353,14 @@ impl DriveTree for DriveTreeService {
             tracing::warn!(name: "tree.move", outcome = "denied", reason = code.as_str());
             return Err(DriveError::new(code));
         }
-        if !self.authorizer.can_edit(scope, cmd.actor_id, &dest) {
-            let code = if self.authorizer.can_read(scope, cmd.actor_id, &dest) {
+        if !self
+            .authorizer
+            .can_edit_in(tx.backend(), scope, cmd.actor_id, &dest)
+        {
+            let code = if self
+                .authorizer
+                .can_read_in(tx.backend(), scope, cmd.actor_id, &dest)
+            {
                 DriveErrorCode::Forbidden
             } else {
                 DriveErrorCode::NotFound
@@ -421,12 +454,20 @@ impl DriveTree for DriveTreeService {
         if !tx.backend().is_item_live(scope, item.item_id)? {
             return Err(DriveError::new(DriveErrorCode::NotFound));
         }
-        if !self.authorizer.is_owner(scope, cmd.actor_id, &item) {
-            return Err(if self.authorizer.can_read(scope, cmd.actor_id, &item) {
-                DriveError::new(DriveErrorCode::Forbidden)
-            } else {
-                DriveError::new(DriveErrorCode::NotFound)
-            });
+        if !self
+            .authorizer
+            .is_owner_in(tx.backend(), scope, cmd.actor_id, &item)
+        {
+            return Err(
+                if self
+                    .authorizer
+                    .can_read_in(tx.backend(), scope, cmd.actor_id, &item)
+                {
+                    DriveError::new(DriveErrorCode::Forbidden)
+                } else {
+                    DriveError::new(DriveErrorCode::NotFound)
+                },
+            );
         }
         // Workspace root is undeletable.
         if item.parent_id.is_none() {

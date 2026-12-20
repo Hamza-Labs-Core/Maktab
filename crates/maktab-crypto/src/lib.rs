@@ -9,8 +9,14 @@
 //! - [`dpop`]: RFC 9449 DPoP proofs (ES256 over P-256), RFC 7638 thumbprints and the
 //!   [`dpop::ProofKey`] abstraction for OS-protected installation keys.
 //! - [`access_jwt`]: regional Ed25519 `at+jwt` access tokens bound to a proof key.
+//! - [`share`]: share-link, invite and gateway-session secrets, their purpose-separated
+//!   keyed digests, Argon2id passcodes and one-time codes (S06-02).
 //! - [`sign`]: SHA-256 digests and verification-only ECDSA P-256 checks for Maktab Sign.
 //!   RSA and unknown algorithms are reported as unsupported, never valid.
+//! - [`wire`]: the strict deterministic CBOR subset used for authenticated contexts.
+//! - [`kdf`]: HKDF-SHA256 and the separated blob-address key derivation.
+//! - [`envelope`]: the Standard `MKS1` envelope (HKDF-SHA256 per-write keys, chunked
+//!   AES-256-GCM with scope-bound associated data) and local key wrapping.
 //!
 //! Randomness is always injected through [`SecureRandom`]. Native hosts may use
 //! [`OsRandom`]; browser builds supply their own source, so wasm32 needs no `getrandom`.
@@ -19,9 +25,13 @@ pub mod access_jwt;
 pub mod blob;
 pub mod blob_grant;
 pub mod dpop;
+pub mod envelope;
 pub mod jose;
+pub mod kdf;
 pub mod secret;
+pub mod share;
 pub mod sign;
+pub mod wire;
 
 pub use p256;
 pub use secret::{

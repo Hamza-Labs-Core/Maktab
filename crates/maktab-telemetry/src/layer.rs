@@ -19,9 +19,12 @@ struct SafeFields {
     fields: Map<String, Value>,
     allow_native: bool,
     allow_drive: bool,
+    allow_storage: bool,
     /// Set only while recording a `pack.verify` event, the one place the public
     /// release manifest digest is accepted.
     allow_manifest: bool,
+    /// Set only while recording an S06-02 sharing event.
+    allow_share: bool,
     allow_drive_gateway: bool,
     /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
     /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
@@ -79,6 +82,11 @@ impl Visit for SafeFields {
                         | "col_count"
                 ))
         {
+            self.fields.insert(field.name().into(), value.into());
+        }
+        // S06-02 sharing diagnostics add the ACL `epoch`. The link `generation` is the
+        // bounded counter already allowed above.
+        if self.allow_share && field.name() == "epoch" {
             self.fields.insert(field.name().into(), value.into());
         }
     }
@@ -175,6 +183,8 @@ impl Visit for SafeFields {
         ) || worker_code(field.name(), value, self.allow_manifest)
             || sign_code(field.name(), value)
             || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
+            || (self.allow_storage && storage_code(field.name(), value))
+            || (self.allow_share && share_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
             || (self.allow_pdf && pdf_code(field.name(), value))
             || (self.allow_sheet && sheet_code(field.name(), value))
@@ -268,6 +278,32 @@ fn drive_code(name: &str, value: &str, allow_gateway: bool) -> bool {
         }
         "method" if allow_gateway => BlobMethod::from_code(value).is_some(),
         "representation" if allow_gateway => BlobRepresentation::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// S04-04 storage events (`storage.authorize`, `kms.unwrap`, `envelope.open`,
+/// `envelope.seal`, `storage.blob` and `rotation.commit`) may carry only typed protocol
+/// codes. Keys, salts, blob names and key references never match a code and are dropped.
+fn storage_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::objects::{StorageOutcome, StorageReason};
+    match name {
+        "outcome" => StorageOutcome::from_code(value).is_some(),
+        "reason" => StorageReason::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// S06-02 sharing events (`acl.resolve`, `invite.accept`, `link.redeem` and
+/// `gateway.check`) allow only a typed `decision` code and a typed `channel` code in
+/// addition to shared correlation fields, `epoch` and `generation`. Tokens, mailbox
+/// addresses, passcodes, one-time codes and principal names never match a code and are
+/// dropped.
+fn share_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::sharing::{ShareChannel, ShareDecision};
+    match name {
+        "decision" => ShareDecision::from_code(value).is_some(),
+        "channel" => ShareChannel::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -455,7 +491,20 @@ impl Layer<Registry> for JsonLayer {
                     event_name,
                     "tree.move" | "quota.reserve" | "blob.finalize" | "trash.purge"
                 ),
+            allow_storage: matches!(
+                event_name,
+                "storage.authorize"
+                    | "kms.unwrap"
+                    | "envelope.open"
+                    | "envelope.seal"
+                    | "storage.blob"
+                    | "rotation.commit"
+            ),
             allow_manifest: event_name == "pack.verify",
+            allow_share: matches!(
+                event_name,
+                "acl.resolve" | "invite.accept" | "link.redeem" | "gateway.check"
+            ),
             allow_drive_gateway,
             allow_pdf: matches!(
                 event_name,

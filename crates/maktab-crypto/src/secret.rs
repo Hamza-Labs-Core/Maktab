@@ -213,10 +213,22 @@ pub enum KeyPurpose {
     RefreshHandle,
     DpopNonce,
     DeviceCodeBox,
+    ShareLinkToken,
+    ShareInviteToken,
+    ShareSession,
+    ShareMailbox,
+    ShareOtp,
+    ShareBrowser,
+    ShareWatermark,
+    ShareMailboxBox,
+    ShareOutboxBox,
+    ShareRequest,
+    ShareLinkSecret,
+    ShareSource,
 }
 
 impl KeyPurpose {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 25] = [
         Self::LoginState,
         Self::BrowserBinding,
         Self::SessionHandle,
@@ -230,6 +242,18 @@ impl KeyPurpose {
         Self::RefreshHandle,
         Self::DpopNonce,
         Self::DeviceCodeBox,
+        Self::ShareLinkToken,
+        Self::ShareInviteToken,
+        Self::ShareSession,
+        Self::ShareMailbox,
+        Self::ShareOtp,
+        Self::ShareBrowser,
+        Self::ShareWatermark,
+        Self::ShareMailboxBox,
+        Self::ShareOutboxBox,
+        Self::ShareRequest,
+        Self::ShareLinkSecret,
+        Self::ShareSource,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -247,6 +271,18 @@ impl KeyPurpose {
             Self::RefreshHandle => "maktab.auth.refresh_mac.v1",
             Self::DpopNonce => "maktab.auth.dpop_nonce.v1",
             Self::DeviceCodeBox => "maktab.auth.device_code_box.v1",
+            Self::ShareLinkToken => "maktab.share.link_mac.v1",
+            Self::ShareInviteToken => "maktab.share.invite_mac.v1",
+            Self::ShareSession => "maktab.share.session_mac.v1",
+            Self::ShareMailbox => "maktab.share.mailbox_mac.v1",
+            Self::ShareOtp => "maktab.share.otp_mac.v1",
+            Self::ShareBrowser => "maktab.share.browser_mac.v1",
+            Self::ShareWatermark => "maktab.share.watermark.v1",
+            Self::ShareMailboxBox => "maktab.share.mailbox_box.v1",
+            Self::ShareOutboxBox => "maktab.share.outbox_box.v1",
+            Self::ShareRequest => "maktab.share.request_mac.v1",
+            Self::ShareLinkSecret => "maktab.share.link_secret_box.v1",
+            Self::ShareSource => "maktab.share.source_mac.v1",
         }
     }
 
@@ -254,7 +290,12 @@ impl KeyPurpose {
     pub const fn is_aead(self) -> bool {
         matches!(
             self,
-            Self::VerifierBox | Self::UpstreamBox | Self::DeviceCodeBox
+            Self::VerifierBox
+                | Self::UpstreamBox
+                | Self::DeviceCodeBox
+                | Self::ShareMailboxBox
+                | Self::ShareOutboxBox
+                | Self::ShareLinkSecret
         )
     }
 
@@ -273,6 +314,18 @@ impl KeyPurpose {
             Self::RefreshHandle => 10,
             Self::DpopNonce => 11,
             Self::DeviceCodeBox => 12,
+            Self::ShareLinkToken => 13,
+            Self::ShareInviteToken => 14,
+            Self::ShareSession => 15,
+            Self::ShareMailbox => 16,
+            Self::ShareOtp => 17,
+            Self::ShareBrowser => 18,
+            Self::ShareWatermark => 19,
+            Self::ShareMailboxBox => 20,
+            Self::ShareOutboxBox => 21,
+            Self::ShareRequest => 22,
+            Self::ShareLinkSecret => 23,
+            Self::ShareSource => 24,
         }
     }
 }

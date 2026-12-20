@@ -6,20 +6,22 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_crypto::blob::{
-    DekContext, InMemoryKmsBroker, KmsKeyBroker, WorkspaceBlobKeys, DEK_LEN,
-};
+#[path = "support/drive_keys.rs"]
+mod drive_keys;
+
+use drive_keys::TestWorkspaceKeys;
+use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::{OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    BlobPurpose, DekId, DriveScope, ItemId, ItemKind, Revision, VersionId, VersionKind,
+    BlobPurpose, DriveScope, ItemId, ItemKind, Revision, VersionId, VersionKind,
 };
 use maktab_protocol::{ActorId, HomeRegion, OperationId, TenantId, WorkspaceId};
 use maktab_server::clock::ManualClock;
 use maktab_server::drive::blobs::{
     BlobStore, ByteStream, DriveBlobService, UploadLease, VersionParts,
 };
-use maktab_server::drive::pg::{apply_drive_migration, verify_runtime_login_role, PgDriveTx};
+use maktab_server::drive::pg::{apply_all_migrations, verify_runtime_login_role, PgDriveTx};
 use maktab_server::drive::quota::{DriveQuotaService, ReserveUpload};
 use maktab_server::drive::trash::DriveTrashService;
 use maktab_server::drive::tree::{
@@ -123,7 +125,7 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
         let (prefix, _) = base_url.rsplit_once('/').unwrap();
         let db_url = format!("{prefix}/{db_name}");
         let mut migrator = Client::connect(&db_url, NoTls).unwrap();
-        apply_drive_migration(&mut migrator).unwrap();
+        apply_all_migrations(&mut migrator).unwrap();
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} TO {TEST_APP_LOGIN}, {TEST_PURGE_LOGIN}, {TEST_ADMIN_LOGIN};"
@@ -166,28 +168,19 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
             &root_secret,
         )
         .unwrap();
-        let kms = Arc::new(
-            InMemoryKmsBroker::new(
-                sc.region,
-                SecretBytes::from_slice(&[0x11; DEK_LEN]),
-                Box::new(OsRandom),
-            )
-            .unwrap(),
-        );
-        let dek_id = DekId(Uuid::from_u128(99));
-        let dek = SecretBytes::random(&OsRandom, DEK_LEN).unwrap();
-        let wrapped = kms
-            .wrap_dek(
-                &DekContext {
-                    region: sc.region,
-                    tenant_id: sc.tenant_id,
-                    workspace_id: sc.workspace_id,
-                    dek_id,
-                    key_version: 1,
-                },
-                &dek,
-            )
-            .unwrap();
+        // Real key rows and the real key broker, on their own connections.
+        let connect = |login: &str, role: DriveDbRole| {
+            let mut client =
+                Client::connect(&role_url(&base_url, login, pass, db_name), NoTls).unwrap();
+            let verified = verify_runtime_login_role(&mut client, role).unwrap();
+            (client, verified)
+        };
+        let workspace_keys = Arc::new(TestWorkspaceKeys::new(
+            sc.region,
+            connect(TEST_APP_LOGIN, DriveDbRole::App),
+            connect(TEST_ADMIN_LOGIN, DriveDbRole::Admin),
+            clock.clone(),
+        ));
 
         let tree = DriveTreeService::new(
             auth.clone(),
@@ -200,12 +193,11 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
         let blobs = DriveBlobService::new(
             auth.clone(),
             holds.clone(),
-            kms,
+            workspace_keys,
             storage,
             clock.clone(),
             Arc::new(OsRandom),
             keys.clone(),
-            wrapped,
             64 * 1024 * 1024,
         );
         let trash = DriveTrashService::new(auth, holds, clock.clone(), Arc::new(OsRandom), keys);
