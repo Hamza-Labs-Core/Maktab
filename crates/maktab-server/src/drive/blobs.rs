@@ -266,6 +266,7 @@ impl DriveBlobService {
     /// envelope of `upload`. Its object ID is the upload ID, so the envelope can be
     /// opened again from the upload row alone, and its purpose is `Quarantine`, so it can
     /// never be opened as a version blob.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn stage_quarantine(
         &self,
         lease: &UploadLease,
@@ -286,6 +287,7 @@ impl DriveBlobService {
     /// Read back and authenticate the quarantine envelope of `upload`: the workspace
     /// storage MAC, the envelope context, every chunk tag and the exact length.
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn open_quarantined(
         &self,
         actor: ActorId,
@@ -323,6 +325,7 @@ impl DriveBlobService {
 
     /// Whether `actor` may still publish into `item_id`: the item is a live Standard
     /// file and the actor can edit it now, resolved in this transaction.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn may_publish(
         &self,
         tx: &mut ScopedTx<'_>,

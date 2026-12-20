@@ -10,7 +10,7 @@
 #![allow(dead_code)]
 
 use maktab_crypto::blob::MKS1_SCHEMA_VER;
-use maktab_crypto::{OsRandom, SecureRandom};
+use maktab_crypto::OsRandom;
 use maktab_protocol::drive::{BlobPurpose, DriveScope, StorageMac};
 use maktab_protocol::upload::{Engine, UploadId, Usage};
 use maktab_protocol::HomeRegion;

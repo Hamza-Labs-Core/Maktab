@@ -5,6 +5,8 @@
 //! Every test needs `MAKTAB_TEST_DATABASE_URL` (CI provides a throwaway PostgreSQL) and
 //! is skipped without it. All content is synthetic.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 #[path = "support/share_db.rs"]
 mod share_db;
 

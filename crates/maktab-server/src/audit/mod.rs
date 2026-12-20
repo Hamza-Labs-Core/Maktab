@@ -6,6 +6,7 @@
 
 pub mod chain;
 pub mod checkpoint;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pg;
 
 pub use chain::{
