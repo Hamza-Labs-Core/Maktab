@@ -20,6 +20,7 @@ pub mod icons;
 pub mod locale;
 pub mod overlay;
 pub mod recovery;
+pub mod region_picker;
 pub mod regions;
 pub mod selection;
 pub mod session;

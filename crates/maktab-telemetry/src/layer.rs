@@ -22,6 +22,7 @@ struct SafeFields {
     /// Set only while recording a `pack.verify` event, the one place the public
     /// release manifest digest is accepted.
     allow_manifest: bool,
+    allow_drive_gateway: bool,
 }
 
 impl Visit for SafeFields {
@@ -31,7 +32,8 @@ impl Visit for SafeFields {
         if matches!(
             field.name(),
             "request_id" | "tenant_id" | "workspace_id" | "doc_id" | "actor_id" | "op_id"
-        ) {
+        ) || (self.allow_drive_gateway && field.name() == "decision_id")
+        {
             self.fields.insert(
                 field.name().into(),
                 Uuid::from_u128(value).to_string().into(),
@@ -42,6 +44,7 @@ impl Visit for SafeFields {
     fn record_u64(&mut self, field: &Field, value: u64) {
         // S08-02 sign diagnostics carry revision indexes and trust/policy versions only.
         // S06-01 Drive diagnostics carry tree `depth` only.
+        // S03-01 Drive blob gateway diagnostics carry opaque counters only when gated.
         if matches!(
             field.name(),
             "duration_ms"
@@ -54,7 +57,8 @@ impl Visit for SafeFields {
                 | "generation"
                 | "byte_len"
                 | "replay_count"
-        ) {
+        ) || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
+        {
             self.fields.insert(field.name().into(), value.into());
         }
     }
@@ -150,7 +154,7 @@ impl Visit for SafeFields {
                 )
         ) || worker_code(field.name(), value, self.allow_manifest)
             || sign_code(field.name(), value)
-            || (self.allow_drive && drive_code(field.name(), value))
+            || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
             || (self.allow_native && native_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
@@ -219,15 +223,43 @@ fn sign_code(name: &str, value: &str) -> bool {
 /// S06-01 Drive events (`tree.move`, `quota.reserve`, `blob.finalize`, `trash.purge`)
 /// allow only typed `byte_bucket`, `hold_result`, `outcome` and `reason` codes in
 /// addition to shared correlation fields, `depth` and `dedup`.
-fn drive_code(name: &str, value: &str) -> bool {
+/// S03-01 Drive blob gateway events (`drive.blob_*`) additionally allow typed
+/// `method`, `representation`, gateway `reason`, and gateway `outcome` codes when
+/// `allow_gateway` is enabled by event name.
+fn drive_code(name: &str, value: &str, allow_gateway: bool) -> bool {
     use maktab_protocol::drive::{ByteBucket, DriveErrorCode, DriveOutcome, HoldResult};
+    use maktab_protocol::drive_gateway::{BlobDenyReason, BlobMethod, BlobRepresentation};
     match name {
         "byte_bucket" => ByteBucket::from_code(value).is_some(),
         "hold_result" => HoldResult::from_code(value).is_some(),
-        "outcome" => DriveOutcome::from_code(value).is_some(),
-        "reason" => DriveErrorCode::from_code(value).is_some(),
+        "outcome" => {
+            DriveOutcome::from_code(value).is_some()
+                || (allow_gateway
+                    && matches!(
+                        value,
+                        "granted" | "allowed" | "denied" | "finalized" | "revoked" | "reconciled"
+                    ))
+        }
+        "reason" => {
+            DriveErrorCode::from_code(value).is_some()
+                || (allow_gateway && BlobDenyReason::from_code(value).is_some())
+        }
+        "method" if allow_gateway => BlobMethod::from_code(value).is_some(),
+        "representation" if allow_gateway => BlobRepresentation::from_code(value).is_some(),
         _ => false,
     }
+}
+
+fn is_drive_gateway_event(name: &str) -> bool {
+    matches!(
+        name,
+        "drive.blob_grant"
+            | "drive.blob_authorize"
+            | "drive.blob_commit"
+            | "drive.blob_finalize"
+            | "drive.blob_revoke"
+            | "drive.blob_reconcile"
+    )
 }
 
 /// S04-02 native auth events (`native.start`, `native.exchange`, `native.device`,
@@ -296,7 +328,11 @@ fn timestamp_ms() -> u64 {
 
 impl Layer<Registry> for JsonLayer {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, Registry>) {
-        let mut fields = SafeFields::default();
+        let span_name = attrs.metadata().name();
+        let mut fields = SafeFields {
+            allow_drive_gateway: is_drive_gateway_event(span_name),
+            ..SafeFields::default()
+        };
         attrs.record(&mut fields);
         if let Some(span) = ctx.span(id) {
             span.extensions_mut().insert(fields);
@@ -315,15 +351,18 @@ impl Layer<Registry> for JsonLayer {
             }
         }
         let event_name = event.metadata().name();
+        let allow_drive_gateway = is_drive_gateway_event(event_name);
         let mut own = SafeFields {
             fields: Map::new(),
             allow_native: event_name.starts_with("native."),
-            allow_drive: event_name.starts_with("drive.")
+            allow_drive: allow_drive_gateway
+                || event_name.starts_with("drive.")
                 || matches!(
                     event_name,
                     "tree.move" | "quota.reserve" | "blob.finalize" | "trash.purge"
                 ),
             allow_manifest: event_name == "pack.verify",
+            allow_drive_gateway,
         };
         event.record(&mut own);
         fields.fields.extend(own.fields);

@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 pub mod auth;
 pub mod drive;
+pub mod drive_gateway;
 pub mod native;
 mod region;
 pub mod sign;
