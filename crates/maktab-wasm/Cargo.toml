@@ -20,9 +20,9 @@ shara2e7 = []
 brotli-decompressor = "5"
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
-nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "9ae03e2a26940187247e50dfd0a8710ab571c5aa", default-features = false, optional = true }
-nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "9ae03e2a26940187247e50dfd0a8710ab571c5aa", default-features = false, optional = true }
-nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "9ae03e2a26940187247e50dfd0a8710ab571c5aa", default-features = false, optional = true }
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
+nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
 maktab-protocol.workspace = true
 maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }
