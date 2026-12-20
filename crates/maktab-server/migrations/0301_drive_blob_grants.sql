@@ -321,6 +321,24 @@ CREATE TRIGGER drive_audit_immutable_trg
     FOR EACH ROW
     EXECUTE FUNCTION drive_audit_immutable();
 
+-- `drive_published_objects` grants UPDATE privilege only so PostgreSQL permits
+-- `SELECT ... FOR UPDATE OF o SKIP LOCKED` inside `drive_sweep_orphaned_published_objects`;
+-- this trigger blocks any actual row mutation so timestamps/keys remain immutable.
+CREATE FUNCTION drive_published_objects_no_update()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    RAISE EXCEPTION 'drive_published_objects rows are immutable; UPDATE is forbidden';
+END;
+$$;
+
+CREATE TRIGGER drive_published_objects_no_update_trg
+    BEFORE UPDATE ON drive_published_objects
+    FOR EACH ROW
+    EXECUTE FUNCTION drive_published_objects_no_update();
+
 -- Forced row-level security on all tenant/workspace tables reusing `drive_scope()` from 0601_drive.sql.
 ALTER TABLE drive_blob_authorizations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE drive_blob_authorizations FORCE ROW LEVEL SECURITY;
@@ -383,7 +401,9 @@ GRANT SELECT, INSERT ON drive_issued_grants TO maktab_drive_app;
 GRANT SELECT, INSERT ON drive_blob_nonces TO maktab_drive_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON drive_staged_parts TO maktab_drive_app;
 GRANT SELECT, INSERT, DELETE ON drive_pending_finalizes TO maktab_drive_app;
-GRANT SELECT, INSERT, DELETE ON drive_published_objects TO maktab_drive_app;
+-- UPDATE is granted for PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` in the GC sweep;
+-- `drive_published_objects_no_update_trg` forbids actual UPDATE mutations.
+GRANT SELECT, INSERT, UPDATE, DELETE ON drive_published_objects TO maktab_drive_app;
 GRANT SELECT, INSERT ON drive_audit_events TO maktab_drive_app;
 
 GRANT SELECT, DELETE ON drive_issued_grants TO maktab_preauth;
@@ -497,6 +517,7 @@ REVOKE ALL ON FUNCTION
     drive_enforce_monotonic_epoch(),
     drive_audit_verify_insert(),
     drive_audit_immutable(),
+    drive_published_objects_no_update(),
     drive_lookup_issued_grant(text, text),
     drive_lookup_pending_finalize(text, text),
     drive_prune_expired_nonces(timestamptz),
