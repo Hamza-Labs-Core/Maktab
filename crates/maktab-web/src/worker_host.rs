@@ -12,13 +12,16 @@ use crate::font_cache::{
 };
 use crate::recovery::DocSource;
 use crate::supervisor::{
-    diff_text_edit, Arrived, EngineStatus, Fault, HostAction, WorkerSupervisor,
+    diff_text_edit, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction,
+    WorkerSupervisor,
 };
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
-use maktab_protocol::web::frame::{Command, PixelMode, Viewport, MAX_HEADER_BYTES};
+use maktab_protocol::web::frame::{
+    Command, PixelMode, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
+};
 use maktab_protocol::web::patch::{Patch, PatchStatus};
-use maktab_protocol::web::{WebEngine, WebErrorCode};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -49,6 +52,10 @@ pub struct EngineView {
     pub pack_source: Option<PackSource>,
     pub substituted: bool,
     pub in_sync: bool,
+    /// The worker is ready but the shell text is not reaching it.
+    pub unsynced: bool,
+    /// The edit journal is almost full, or edits no longer fit: offer a checkpoint.
+    pub checkpoint: bool,
 }
 
 impl Default for EngineView {
@@ -64,6 +71,8 @@ impl Default for EngineView {
             pack_source: None,
             substituted: false,
             in_sync: true,
+            unsynced: false,
+            checkpoint: false,
         }
     }
 }
@@ -96,6 +105,11 @@ struct Inner {
     shadow: Option<String>,
     /// Latest committed text of the shell.
     latest: Option<String>,
+    /// Text the current source opens to. With the journal it gives the worker text.
+    base: Option<String>,
+    /// Format and direction of the session, for a checkpoint.
+    format: Option<LocalFormat>,
+    rtl: bool,
     pack_source: Option<PackSource>,
     substituted: bool,
     last_view: EngineView,
@@ -196,6 +210,9 @@ impl EngineHost {
             running: None,
             shadow: None,
             latest: None,
+            base: None,
+            format: None,
+            rtl: false,
             pack_source: None,
             substituted: false,
             last_view: EngineView::default(),
@@ -254,18 +271,32 @@ impl EngineHost {
         let (view, notify) = {
             let mut inner = self.0.borrow_mut();
             let view = match inner.supervisor.as_ref() {
-                Some(supervisor) => EngineView {
-                    active: true,
-                    status: supervisor.status(),
-                    generation: supervisor.generation(),
-                    rev: supervisor.rev(),
-                    frames: supervisor.ledger().presented(),
-                    drafts: !supervisor.drafts().is_empty(),
-                    mode: supervisor.caps().map(|caps| caps.pixel),
-                    pack_source: inner.pack_source,
-                    substituted: inner.substituted,
-                    in_sync: inner.shadow == inner.latest,
-                },
+                Some(supervisor) => {
+                    let in_sync = inner.shadow == inner.latest;
+                    let drafts = !supervisor.drafts().is_empty();
+                    // Only a ready worker that still misses shell text is out of sync:
+                    // while it starts or recovers, edits are simply waiting.
+                    let unsynced = !in_sync
+                        && inner.latest.is_some()
+                        && supervisor.status() == EngineStatus::Ready;
+                    EngineView {
+                        active: true,
+                        status: supervisor.status(),
+                        generation: supervisor.generation(),
+                        rev: supervisor.rev(),
+                        frames: supervisor.ledger().presented(),
+                        drafts,
+                        mode: supervisor.caps().map(|caps| caps.pixel),
+                        pack_source: inner.pack_source,
+                        substituted: inner.substituted,
+                        in_sync,
+                        unsynced,
+                        checkpoint: inner.latest.is_some()
+                            && inner.format.is_some()
+                            && supervisor.status() == EngineStatus::Ready
+                            && (supervisor.journal().needs_checkpoint() || (unsynced && !drafts)),
+                    }
+                }
                 None => EngineView::default(),
             };
             if inner.last_view == view {
@@ -291,12 +322,14 @@ impl EngineHost {
     }
 
     /// Start a worker for a newly opened document. `text` is the editable text of a
-    /// text engine, if the shell edits it through its own input surface.
+    /// text engine, if the shell edits it through its own input surface, and `format`
+    /// is the format a checkpoint of that text is reopened as.
     pub fn open(
         &self,
         engine: WebEngine,
         source: DocSource,
         text: Option<String>,
+        format: LocalFormat,
         session: [u8; 16],
     ) {
         self.close();
@@ -330,6 +363,7 @@ impl EngineHost {
             random_session(session),
             compositor::supports_bitmap(),
         );
+        let rtl = matches!(source, DocSource::Blank { rtl: true });
         let actions = supervisor.start(source);
         {
             let mut inner = self.0.borrow_mut();
@@ -338,7 +372,10 @@ impl EngineHost {
             }
             inner.supervisor = Some(supervisor);
             inner.shadow = text.clone();
+            inner.base = text.clone();
             inner.latest = text;
+            inner.format = Some(format);
+            inner.rtl = rtl;
             inner.pack_source = None;
             inner.substituted = false;
         }
@@ -363,6 +400,8 @@ impl EngineHost {
             inner.supervisor = None;
             inner.shadow = None;
             inner.latest = None;
+            inner.base = None;
+            inner.format = None;
         }
         clear_surface();
         self.publish();
@@ -389,6 +428,59 @@ impl EngineHost {
     /// Send the edits again that were in flight when a worker was lost.
     pub fn recover_edits(&self) {
         let actions = self.with_supervisor(WorkerSupervisor::retry_drafts);
+        self.run(actions, None);
+    }
+
+    /// Drop the edits that were lost with a worker, or that the worker refused, instead
+    /// of sending them again. Returns the text the worker holds, which the shell then
+    /// shows, so both sides agree again. `None` if nothing was changed.
+    pub fn discard_edits(&self) -> Option<String> {
+        let text = {
+            let mut inner = self.0.borrow_mut();
+            let inner = &mut *inner;
+            let supervisor = inner.supervisor.as_mut()?;
+            if !supervisor.is_idle() {
+                // An edit is still on its way. Its acknowledgement decides the text.
+                return None;
+            }
+            supervisor.discard_drafts();
+            let text = replay_text(inner.base.as_deref()?, supervisor.journal())?;
+            inner.shadow = Some(text.clone());
+            inner.latest = Some(text.clone());
+            text
+        };
+        self.run(Vec::new(), None);
+        Some(text)
+    }
+
+    /// Reopen the session from the current shell text. The journal starts empty again
+    /// and every edit the worker missed is part of the new original, so nothing is
+    /// lost and the shell and the worker agree again.
+    pub fn checkpoint(&self) {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let inner = &mut *inner;
+            let (Some(latest), Some(format), Some(supervisor)) = (
+                inner.latest.clone(),
+                inner.format,
+                inner.supervisor.as_mut(),
+            ) else {
+                return;
+            };
+            let source = if latest.is_empty() {
+                DocSource::Blank { rtl: inner.rtl }
+            } else {
+                DocSource::Bytes {
+                    format,
+                    bytes: Rc::from(latest.as_bytes()),
+                }
+            };
+            inner.base = Some(latest.clone());
+            inner.shadow = Some(latest);
+            inner.substituted = false;
+            supervisor.start(source)
+        };
+        clear_surface();
         self.run(actions, None);
     }
 
@@ -456,9 +548,14 @@ impl EngineHost {
         let Some(edit) = diff_text_edit(shadow, latest, 0) else {
             return Vec::new();
         };
-        // A refusal here leaves the shadow alone, so the next flush sends the whole
-        // difference again once the worker can take edits.
-        match supervisor.edit(Command::Text(edit)) {
+        // A large paste is sent as several bounded edits, all or none. A refusal
+        // leaves the shadow alone, so the next flush sends the whole difference again
+        // once the worker can take edits, and the view reports the gap until then.
+        let commands = split_text_edit(edit, MAX_COMMAND_TEXT_BYTES)
+            .into_iter()
+            .map(Command::Text)
+            .collect();
+        match supervisor.edit_all(commands) {
             Ok(actions) => {
                 inner.shadow = Some(latest.clone());
                 actions
@@ -547,7 +644,14 @@ impl EngineHost {
                         consumed = true;
                         match canvas() {
                             Some(canvas) => {
-                                let _ = compositor::draw(&canvas, &frame, payload, dx, dy);
+                                // A frame whose pixels do not match its own header
+                                // came from a broken worker.
+                                let drawn = compositor::draw(&canvas, &frame, payload, dx, dy);
+                                if drawn == Err(WebErrorCode::BadFrame) {
+                                    queue.extend(self.with_supervisor(|supervisor| {
+                                        supervisor.fault(supervisor.generation(), Fault::Transfer)
+                                    }));
+                                }
                             }
                             None => compositor::dispose(payload),
                         }

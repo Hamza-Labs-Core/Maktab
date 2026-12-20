@@ -18,15 +18,47 @@ fn be32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
+/// Byte range of a table or subtable inside the font data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Span {
+    start: usize,
+    len: usize,
+}
+
+impl Span {
+    fn of(self, data: &[u8]) -> Option<&[u8]> {
+        data.get(self.start..self.start.checked_add(self.len)?)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+    /// Segmented coverage of the whole repertoire: sequential map groups.
+    Groups { count: usize },
+    /// Segment mapping to delta values for the Basic Multilingual Plane.
+    Segments { doubled: usize },
+}
+
+/// Where the tables of one face are, found and bounds-checked once when a pack is
+/// installed. It holds offsets only, so a face can keep it next to its own bytes and
+/// look glyphs up without parsing the table directory again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Layout {
+    cmap: Span,
+    kind: Kind,
+    hmtx: Span,
+    long_metrics: u16,
+    glyphs: u16,
+    units_per_em: u16,
+}
+
 #[derive(Clone, Copy)]
 enum Coverage<'a> {
-    /// Segmented coverage of the whole repertoire: sequential map groups.
     Groups { table: &'a [u8], count: usize },
-    /// Segment mapping to delta values for the Basic Multilingual Plane.
     Segments { table: &'a [u8], doubled: usize },
 }
 
-/// One parsed face. It borrows the font data and owns nothing.
+/// One face ready for lookups. It borrows the font data and owns nothing.
 #[derive(Clone, Copy)]
 pub struct Sfnt<'a> {
     coverage: Coverage<'a>,
@@ -36,17 +68,19 @@ pub struct Sfnt<'a> {
     units_per_em: u16,
 }
 
-impl<'a> Sfnt<'a> {
-    /// Parse the face at `index`. `None` for anything malformed or unsupported.
-    pub fn parse(data: &'a [u8], index: u32) -> Option<Self> {
+impl Layout {
+    /// Locate the tables of the face at `index`. `None` for anything malformed or
+    /// unsupported.
+    pub fn parse(data: &[u8], index: u32) -> Option<Self> {
         let base = if data.get(..4)? == b"ttcf" {
             if index >= be32(data, 8)? {
                 return None;
             }
-            be32(
-                data,
-                12usize.checked_add(usize::try_from(index).ok()?.checked_mul(4)?)?,
-            )? as usize
+            let slot = usize::try_from(index)
+                .ok()?
+                .checked_mul(4)?
+                .checked_add(12)?;
+            be32(data, slot)? as usize
         } else if index == 0 {
             0
         } else {
@@ -60,31 +94,39 @@ impl<'a> Sfnt<'a> {
         if count == 0 || count > MAX_TABLES {
             return None;
         }
-        let table = |tag: &[u8; 4]| -> Option<&'a [u8]> {
+        let table = |tag: &[u8; 4]| -> Option<Span> {
             (0..count).find_map(|i| {
                 let at = base.checked_add(12)?.checked_add(i * 16)?;
                 if data.get(at..at.checked_add(4)?)? != tag {
                     return None;
                 }
-                let start = be32(data, at + 8)? as usize;
-                let len = be32(data, at + 12)? as usize;
-                data.get(start..start.checked_add(len)?)
+                let span = Span {
+                    start: be32(data, at + 8)? as usize,
+                    len: be32(data, at + 12)? as usize,
+                };
+                span.of(data).map(|_| span)
             })
         };
-        let units_per_em = be16(table(b"head")?, 18)?;
-        let glyphs = be16(table(b"maxp")?, 4)?;
-        let long_metrics = be16(table(b"hhea")?, 34)?;
+        let units_per_em = be16(table(b"head")?.of(data)?, 18)?;
+        let glyphs = be16(table(b"maxp")?.of(data)?, 4)?;
+        let long_metrics = be16(table(b"hhea")?.of(data)?, 34)?;
         let hmtx = table(b"hmtx")?;
         if !(16..=16384).contains(&units_per_em)
             || glyphs == 0
             || long_metrics == 0
             || long_metrics > glyphs
-            || hmtx.len() < usize::from(long_metrics) * 4
+            || hmtx.len < usize::from(long_metrics) * 4
         {
             return None;
         }
+        let whole = table(b"cmap")?;
+        let (offset, kind) = Self::coverage(whole.of(data)?)?;
         Some(Self {
-            coverage: Self::coverage(table(b"cmap")?)?,
+            cmap: Span {
+                start: whole.start + offset,
+                len: whole.len - offset,
+            },
+            kind,
             hmtx,
             long_metrics,
             glyphs,
@@ -92,40 +134,83 @@ impl<'a> Sfnt<'a> {
         })
     }
 
-    /// Pick the widest Unicode subtable this reader understands.
-    fn coverage(cmap: &'a [u8]) -> Option<Coverage<'a>> {
+    /// Pick the widest Unicode subtable this reader understands and return its offset
+    /// inside `cmap`. A subtable that is malformed or of another format is skipped, so
+    /// one bad record does not hide a good one.
+    fn coverage(cmap: &[u8]) -> Option<(usize, Kind)> {
         let records = usize::from(be16(cmap, 2)?).min(MAX_CMAP_RECORDS);
-        let mut best: Option<Coverage<'a>> = None;
+        let mut best = None;
         for i in 0..records {
-            let at = 4 + i * 8;
-            let platform = be16(cmap, at)?;
-            let encoding = be16(cmap, at + 2)?;
-            let table = cmap.get(be32(cmap, at + 4)? as usize..)?;
-            let unicode = matches!((platform, encoding), (0, 0..=4) | (0, 6) | (3, 1) | (3, 10));
-            if !unicode {
-                continue;
-            }
-            match be16(table, 0)? {
-                12 => {
-                    let count = be32(table, 12)? as usize;
-                    if table.len() < 16usize.checked_add(count.checked_mul(12)?)? {
-                        return None;
-                    }
-                    // Full-repertoire coverage wins over a BMP-only subtable.
-                    return Some(Coverage::Groups { table, count });
-                }
-                4 => {
-                    let doubled = usize::from(be16(table, 6)?);
-                    if doubled == 0 || !doubled.is_multiple_of(2) || table.len() < 16 + doubled * 4
-                    {
-                        return None;
-                    }
-                    best = Some(Coverage::Segments { table, doubled });
-                }
-                _ => {}
+            match Self::subtable(cmap, 4 + i * 8) {
+                // Full-repertoire coverage wins over a BMP-only subtable.
+                Some(found @ (_, Kind::Groups { .. })) => return Some(found),
+                Some(found) => best = best.or(Some(found)),
+                None => {}
             }
         }
         best
+    }
+
+    /// The subtable of the encoding record at `at`, if it is Unicode and well formed.
+    fn subtable(cmap: &[u8], at: usize) -> Option<(usize, Kind)> {
+        let platform = be16(cmap, at)?;
+        let encoding = be16(cmap, at + 2)?;
+        if !matches!((platform, encoding), (0, 0..=4) | (0, 6) | (3, 1) | (3, 10)) {
+            return None;
+        }
+        let offset = be32(cmap, at + 4)? as usize;
+        let table = cmap.get(offset..)?;
+        match be16(table, 0)? {
+            12 => {
+                let count = be32(table, 12)? as usize;
+                let end = count.checked_mul(12)?.checked_add(16)?;
+                (table.len() >= end).then_some((offset, Kind::Groups { count }))
+            }
+            4 => {
+                let doubled = usize::from(be16(table, 6)?);
+                let valid =
+                    doubled != 0 && doubled.is_multiple_of(2) && table.len() >= 16 + doubled * 4;
+                valid.then_some((offset, Kind::Segments { doubled }))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn units_per_em(&self) -> u16 {
+        self.units_per_em
+    }
+
+    /// Borrow `data`, which must be the bytes this layout was parsed from. `None` if
+    /// it is not: every range is checked again against the slice it is given.
+    pub fn view<'a>(&self, data: &'a [u8]) -> Option<Sfnt<'a>> {
+        let table = self.cmap.of(data)?;
+        let coverage = match self.kind {
+            Kind::Groups { count } => {
+                let end = count.checked_mul(12)?.checked_add(16)?;
+                (table.len() >= end).then_some(Coverage::Groups { table, count })?
+            }
+            Kind::Segments { doubled } => (table.len()
+                >= doubled.checked_mul(4)?.checked_add(16)?)
+            .then_some(Coverage::Segments { table, doubled })?,
+        };
+        let hmtx = self.hmtx.of(data)?;
+        if self.long_metrics == 0 || hmtx.len() < usize::from(self.long_metrics) * 4 {
+            return None;
+        }
+        Some(Sfnt {
+            coverage,
+            hmtx,
+            long_metrics: self.long_metrics,
+            glyphs: self.glyphs,
+            units_per_em: self.units_per_em,
+        })
+    }
+}
+
+impl<'a> Sfnt<'a> {
+    /// Parse the face at `index`. `None` for anything malformed or unsupported.
+    pub fn parse(data: &'a [u8], index: u32) -> Option<Self> {
+        Layout::parse(data, index)?.view(data)
     }
 
     pub fn units_per_em(&self) -> u16 {
@@ -245,8 +330,13 @@ mod tests {
         let hmtx: Vec<u8> = (0..32u16)
             .flat_map(|glyph| words(&[500 + glyph, 0]))
             .collect();
+        let (offset, kind) = Layout::coverage(&cmap).unwrap();
+        assert_eq!((offset, kind), (12, Kind::Segments { doubled: 6 }));
         let face = Sfnt {
-            coverage: Sfnt::coverage(&cmap).unwrap(),
+            coverage: Coverage::Segments {
+                table: &cmap[offset..],
+                doubled: 6,
+            },
             hmtx: &hmtx,
             long_metrics: 32,
             glyphs: 40,
@@ -269,6 +359,23 @@ mod tests {
         assert!(Sfnt::parse(&[0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], 0).is_none());
         assert!(Sfnt::parse(&[0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], 1).is_none());
         // A cmap whose subtable offset points past the table.
-        assert!(Sfnt::coverage(&words(&[0, 1, 3, 1, 0, 900])).is_none());
+        assert!(Layout::coverage(&words(&[0, 1, 3, 1, 0, 900])).is_none());
+    }
+
+    #[test]
+    fn a_malformed_subtable_is_skipped_for_a_good_one() {
+        // Three records: one pointing past the table, one format 4 subtable with an
+        // odd segment count, and a valid format 12 subtable with no groups.
+        let mut cmap = words(&[0, 3, 3, 1, 0, 900, 0, 3, 0, 28, 3, 10, 0, 44]);
+        cmap.extend(words(&[4, 16, 0, 5, 0, 0, 0, 0]));
+        cmap.extend(words(&[12, 0, 0, 16, 0, 0, 0, 0]));
+        assert_eq!(cmap.len(), 60);
+        assert_eq!(
+            Layout::coverage(&cmap),
+            Some((44, Kind::Groups { count: 0 }))
+        );
+        // Without the good record there is nothing usable.
+        cmap[3] = 2;
+        assert_eq!(Layout::coverage(&cmap), None);
     }
 }

@@ -5,7 +5,7 @@
 //! it runs, every face is validated, and a pack is registered atomically or not at all.
 //! No font is embedded in the worker binary and no system font is ever consulted.
 
-use crate::sfnt::Sfnt;
+use crate::sfnt::{Layout, Sfnt};
 use maktab_protocol::web::pack::{
     parse_container, FaceFamily, PackId, PackRef, MAX_PACK_COMPRESSED_BYTES, MAX_PACK_RAW_BYTES,
 };
@@ -31,6 +31,8 @@ pub struct Face {
     pub italic: bool,
     pub index: u32,
     pub units_per_em: u16,
+    /// Table offsets found once at installation. Lookups never parse the font again.
+    layout: Layout,
     data: Vec<u8>,
 }
 
@@ -114,7 +116,7 @@ fn validate_font_data(data: &[u8], index: u32) -> Result<(), WebErrorCode> {
 
 impl Face {
     fn parse(&self) -> Option<Sfnt<'_>> {
-        Sfnt::parse(&self.data, self.index)
+        self.layout.view(&self.data)
     }
 
     fn glyph(&self, ch: char) -> Option<Glyph> {
@@ -188,13 +190,14 @@ impl FontStore {
             if sha256(face.data) != face.sha256 {
                 return Err(WebErrorCode::CorruptPack);
             }
-            let parsed = Sfnt::parse(face.data, face.index).ok_or(WebErrorCode::CorruptPack)?;
+            let layout = Layout::parse(face.data, face.index).ok_or(WebErrorCode::CorruptPack)?;
             faces.push(Face {
                 family: face.family,
                 weight: face.weight,
                 italic: face.italic,
                 index: face.index,
-                units_per_em: parsed.units_per_em(),
+                units_per_em: layout.units_per_em(),
+                layout,
                 data: face.data.to_vec(),
             });
         }

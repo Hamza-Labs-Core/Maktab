@@ -248,6 +248,10 @@ pub struct LocaleStrings {
     pub engine_retry: String,
     pub engine_recover_edits: String,
     pub engine_substituted: String,
+    pub engine_unsynced: String,
+    pub engine_discard_edits: String,
+    pub engine_checkpoint_note: String,
+    pub engine_checkpoint: String,
 }
 
 impl LocaleStrings {

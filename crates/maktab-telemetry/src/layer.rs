@@ -14,9 +14,10 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 /// Never format arbitrary Debug/Display values, including the implicit message.
 /// Only typed correlation data and fixed diagnostic categories cross this boundary.
 #[derive(Default)]
-/// Safe fields; the flag is set only while recording a `native.*` event, the one place
-/// native outcome and reason codes are accepted.
-struct SafeFields(Map<String, Value>, bool);
+/// Safe fields; the first flag is set only while recording a `native.*` event, the one
+/// place native outcome and reason codes are accepted. The second is set only while
+/// recording a `pack.verify` event, the one place the manifest digest is accepted.
+struct SafeFields(Map<String, Value>, bool, bool);
 
 impl Visit for SafeFields {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
@@ -133,7 +134,7 @@ impl Visit for SafeFields {
                         | "timed_out"
                         | "cancelled"
                 )
-        ) || worker_code(field.name(), value)
+        ) || worker_code(field.name(), value, self.2)
             || sign_code(field.name(), value)
             || (self.1 && native_code(field.name(), value))
         {
@@ -145,7 +146,7 @@ impl Visit for SafeFields {
 /// S01-02 worker events (`worker.start`, `pack.verify`, `render.frame`, `worker.trap`
 /// and `worker.replay`) may carry only fixed public identifiers. Document fingerprints,
 /// font names from a document and JS stack text never match and are dropped.
-fn worker_code(name: &str, value: &str) -> bool {
+fn worker_code(name: &str, value: &str, pack_verify: bool) -> bool {
     match name {
         "pack_id" => maktab_protocol::web::pack::PackId::parse(value).is_some(),
         "source" => matches!(value, "cache" | "network" | "memory"),
@@ -158,9 +159,12 @@ fn worker_code(name: &str, value: &str) -> bool {
             "worker_error" | "message_error" | "bootstrap" | "decode" | "watchdog" | "transfer"
         ),
         "outcome" => matches!(value, "evicted" | "diverged" | "stopped"),
-        // Only the public release manifest digest, which is the same for every visitor.
+        // Only the public release manifest digest, which is the same for every visitor,
+        // and only on the event that reports a pack check. Anywhere else a 64-digit
+        // value could be a document or key digest.
         "manifest_sha256" => {
-            value.len() == 64
+            pack_verify
+                && value.len() == 64
                 && value
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -274,7 +278,12 @@ impl Layer<Registry> for JsonLayer {
                 }
             }
         }
-        let mut own = SafeFields(Map::new(), event.metadata().name().starts_with("native."));
+        let name = event.metadata().name();
+        let mut own = SafeFields(
+            Map::new(),
+            name.starts_with("native."),
+            name == "pack.verify",
+        );
         event.record(&mut own);
         fields.0.extend(own.0);
         // The nearest enclosing `maktab.request` span is authoritative over outer spans,

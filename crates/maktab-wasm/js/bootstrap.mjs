@@ -7,9 +7,16 @@
 // The shell waits for `booted` before it sends anything, because a module worker can
 // receive messages while its top-level await is still pending. On failure only a
 // fixed code is posted: the exception text and stack stay in this realm.
-export async function boot(init, wasm) {
+//
+// The WASM is fetched here, not by the glue, so the browser checks its bytes against
+// the full SHA-256 that staging pinned in the entry module before they are compiled.
+// The same digest is listed for the asset in the release manifest.
+export async function boot(init, wasm, integrity) {
   try {
-    await init({ module_or_path: wasm });
+    if (typeof integrity !== "string" || !/^sha256-[A-Za-z0-9+/]{43}=$/.test(integrity)) throw 0;
+    const response = await fetch(wasm, { integrity, credentials: "omit" });
+    if (!response.ok) throw 0;
+    await init({ module_or_path: await response.arrayBuffer() });
   } catch {
     self.postMessage({ fatal: "bootstrap" });
     self.close();

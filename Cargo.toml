@@ -9,7 +9,7 @@ members = [
     "crates/maktab-wasm",
     "crates/maktab-web",
 ]
-exclude = ["spikes/crdt-bench", "spikes/uniffi-swift6", "spikes/cranl-ops"]
+exclude = ["spikes/crdt-bench", "spikes/uniffi-swift6", "spikes/cranl-ops", "fuzz"]
 resolver = "2"
 
 [workspace.package]

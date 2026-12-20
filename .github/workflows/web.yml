@@ -60,8 +60,14 @@ jobs:
               fi
             done
           done
-          if cargo check -p maktab-wasm --features nosos,jadawel --target wasm32-unknown-unknown 2>/dev/null; then
+          if cargo check -p maktab-wasm --features nosos,jadawel --target wasm32-unknown-unknown 2> target/union-features.log; then
             echo "A worker build with two engines must be rejected" >&2
+            exit 1
+          fi
+          # It must fail for the intended reason, not for an unrelated build error.
+          if ! grep -Fq "builds exactly one engine per worker" target/union-features.log; then
+            cat target/union-features.log >&2
+            echo "The two-engine build failed without the single-engine error" >&2
             exit 1
           fi
       - name: Build the five independent engine workers
@@ -76,6 +82,12 @@ jobs:
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
+      # The same seeded mutation loops the workspace tests run on synthetic fonts,
+      # here over the real Base pack TrueType files.
+      - name: Mutate the real Base pack fonts against the font reader and pack parser
+        run: cargo test -p maktab-wasm --test mutation
+        env:
+          MAKTAB_BASE_FONTS_DIR: target/nosos-fonts/nosos-text/fonts
       - name: Stage the release and enforce the 750 KiB launcher and 4 MiB cold document limits
         run: |
           node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/web-bindgen workers/edge-gateway/public target/worker-bindgen target/nosos-fonts/nosos-text/fonts

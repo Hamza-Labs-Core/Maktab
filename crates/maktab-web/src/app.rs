@@ -313,7 +313,7 @@ pub fn AppShell() -> impl IntoView {
                     let shadow =
                         text.then(|| String::from_utf8_lossy(&source.original_bytes).into_owned());
                     let host = engine_host.get_value();
-                    host.open(source.engine, document, shadow, st.session);
+                    host.open(source.engine, document, shadow, source.format, st.session);
                 }
                 if text {
                     if let Ok(draft) = std::str::from_utf8(sup.draft_bytes()) {
@@ -655,6 +655,14 @@ pub fn AppShell() -> impl IntoView {
             announce_error(strings.get_untracked().save_failed);
         }
     };
+    // Dropping pending edits puts the worker's text back into the editor, so the
+    // shell and the preview agree again.
+    let engine_discard = move |_: ev::MouseEvent| {
+        if let Some(text) = engine_host.get_value().discard_edits() {
+            commit_text(text);
+        }
+    };
+    let engine_checkpoint = move |_: ev::MouseEvent| engine_host.get_value().checkpoint();
     let on_editor_input = move |ev: ev::Event| {
         if !is_composing.get_untracked() {
             commit_text(event_target_value(&ev));
@@ -1536,6 +1544,33 @@ pub fn AppShell() -> impl IntoView {
                                     on:click=engine_recover
                                 >
                                     {move || strings.get().engine_recover_edits}
+                                </button>
+                                <span class="engine-status" id="engineUnsynced" role="status" hidden=move || !engine_view.get().unsynced>
+                                    {move || strings.get().engine_unsynced}
+                                </span>
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    id="engineDiscard"
+                                    hidden=move || {
+                                        let view = engine_view.get();
+                                        view.status.is_terminal() || !(view.drafts || view.unsynced)
+                                    }
+                                    on:click=engine_discard
+                                >
+                                    {move || strings.get().engine_discard_edits}
+                                </button>
+                                <span class="engine-status" id="engineCheckpointNote" role="status" hidden=move || !engine_view.get().checkpoint>
+                                    {move || strings.get().engine_checkpoint_note}
+                                </span>
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    id="engineCheckpoint"
+                                    hidden=move || !engine_view.get().checkpoint
+                                    on:click=engine_checkpoint
+                                >
+                                    {move || strings.get().engine_checkpoint}
                                 </button>
                             </div>
                         </section>

@@ -214,6 +214,52 @@ mod native {
     }
 
     #[test]
+    fn the_manifest_digest_is_kept_only_on_pack_verification_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("packs");
+        let subscriber = subscriber(TelemetryConfig {
+            log_dir: log_dir.clone(),
+        })
+        .unwrap();
+        let digest = "ab".repeat(32);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                name: "pack.verify",
+                pack_id = "base",
+                source = "network",
+                manifest_sha256 = digest.as_str(),
+                outcome = "ok",
+                "pack verified"
+            );
+            // The same 64 hex digits on another event could be a document digest.
+            tracing::info!(
+                name: "render.frame",
+                manifest_sha256 = digest.as_str(),
+                outcome = "ok",
+                "frame"
+            );
+            tracing::info!(
+                name: "pack.verify",
+                pack_id = "base",
+                manifest_sha256 = "not-a-digest",
+                "pack verified"
+            );
+        });
+        let entry = fs::read_dir(log_dir).unwrap().next().unwrap().unwrap();
+        let output = fs::read_to_string(entry.path()).unwrap();
+        let lines: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["manifest_sha256"], digest);
+        assert_eq!(lines[0]["pack_id"], "base");
+        assert_eq!(lines[1]["event"], "render.frame");
+        assert!(lines[1].get("manifest_sha256").is_none());
+        assert!(lines[2].get("manifest_sha256").is_none());
+    }
+
+    #[test]
     fn auth_events_keep_allowlisted_codes_and_drop_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let log_dir = dir.path().join("auth");

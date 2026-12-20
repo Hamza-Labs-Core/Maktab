@@ -94,5 +94,9 @@
   "engineStopped": "توقفت المعاينة. تعديلاتك محفوظة في هذا التبويب.",
   "engineRetry": "إعادة المحاولة",
   "engineRecoverEdits": "استعادة التعديلات",
-  "engineSubstituted": "بعض النص يستخدم خطًا بديلًا."
+  "engineSubstituted": "بعض النص يستخدم خطًا بديلًا.",
+  "engineUnsynced": "المعاينة غير محدّثة. تعديلاتك لا تصل إليها.",
+  "engineDiscardEdits": "تجاهل التعديلات المعلّقة",
+  "engineCheckpointNote": "تحتاج المعاينة إلى نقطة حفظ لتواصل متابعة تعديلاتك.",
+  "engineCheckpoint": "إنشاء نقطة حفظ"
 }

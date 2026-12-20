@@ -1,12 +1,16 @@
 //! Shell-realm telemetry. This is the only test of its binary: a scoped subscriber
 //! misses events whose callsites another test thread registered first.
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(dead_code, unused_imports)]
 
 #[path = "../../maktab-wasm/tests/support/mod.rs"]
 mod support;
 
-include!("shared/worker.rs");
+// Each binary uses a different subset of the shared fixtures.
+#[allow(dead_code, unused_imports)]
+mod shared {
+    include!("shared/worker.rs");
+}
+use shared::*;
 
 #[test]
 fn shell_events_carry_only_allowlisted_codes_and_no_document_content() {

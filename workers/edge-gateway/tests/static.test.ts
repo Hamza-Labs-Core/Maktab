@@ -397,10 +397,19 @@ it("stages lazy engine workers and packs outside the launcher and pins every mod
     const specifiers = [...entry.matchAll(/"(\.\/[^"]+)"/g)].map(match => match[1]).sort();
     assert.deepEqual(specifiers, ["./bootstrap.mjs", `./maktab-wasm-${engine}.js`, `./maktab-wasm-${engine}_bg.wasm`]);
     assert.doesNotMatch(entry, /importScripts|https?:|location|searchParams/);
+    // The WASM is fetched under a full digest that staging fills in.
+    assert.equal(entry.split('"sha256-WASM_DIGEST"').length, 2);
   }
+  assert.match(stage, /if \(entry\.includes\("WASM_DIGEST"\)\) throw Error\("Unpinned worker WASM digest/);
+  assert.match(stage, /"sha256-" \+ Buffer\.from\(assets\[wasmPath\]\.sha256!, "hex"\)\.toString\("base64"\)/);
   const bootstrap = readFileSync(new URL("../../../crates/maktab-wasm/js/bootstrap.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(bootstrap, /\bimport\b|https?:|console\.|\.message|\.stack/);
   assert.match(bootstrap, /postMessage\(\{ fatal: "bootstrap" \}\)/);
+  // The bootstrap refuses to start without a well-formed digest and never lets the
+  // glue fetch the WASM unchecked.
+  assert.match(bootstrap, /fetch\(wasm, \{ integrity, credentials: "omit" \}\)/);
+  assert.match(bootstrap, /init\(\{ module_or_path: await response\.arrayBuffer\(\) \}\)/);
+  assert.doesNotMatch(bootstrap, /module_or_path: wasm\b/);
   // Committed default manifest and HTML agree on the release the workers are built for.
   const html = readFileSync(new URL("../../../crates/maktab-web/index.html", import.meta.url), "utf8");
   const frame = readFileSync(new URL("../../../crates/maktab-protocol/src/web/frame.rs", import.meta.url), "utf8");

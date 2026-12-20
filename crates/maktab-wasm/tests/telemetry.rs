@@ -1,11 +1,15 @@
 //! Worker-realm telemetry. This is the only test of its binary: a scoped subscriber
 //! misses events whose callsites another test thread registered first.
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(dead_code, unused_imports)]
 
 mod support;
 
-include!("shared/replay.rs");
+// Each binary uses a different subset of the shared fixtures.
+#[allow(dead_code, unused_imports)]
+mod shared {
+    include!("shared/replay.rs");
+}
+use shared::*;
 
 /// Worker-realm telemetry carries only allowlisted enums and bounded counters.
 #[test]

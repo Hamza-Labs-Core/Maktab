@@ -4,13 +4,16 @@
 //! Every fixture is synthetic. The supervisor and the loader are sans-I/O, so this
 //! file plays the host: it "spawns" a dispatcher per generation and delivers posts.
 #![cfg(not(target_arch = "wasm32"))]
-// The shared include also serves the telemetry binary, which uses a different subset.
-#![allow(dead_code, unused_imports)]
 
 #[path = "../../maktab-wasm/tests/support/mod.rs"]
 mod support;
 
-include!("shared/worker.rs");
+// Each binary uses a different subset of the shared fixtures.
+#[allow(dead_code, unused_imports)]
+mod shared {
+    include!("shared/worker.rs");
+}
+use shared::*;
 
 #[test]
 fn a_blank_document_boots_installs_fonts_opens_and_presents_one_frame() {
@@ -266,6 +269,159 @@ fn an_acknowledged_edit_ends_the_fault_episode() {
     rig.fault(Fault::WorkerError);
     assert_eq!(rig.sup.stage(), Stage::Ready);
     assert_eq!(rig.spawned, [1, 2, 3]);
+    assert_eq!(rig.sup.rev(), 1);
+
+    // The restart budget is bounded: after it is used up, even a fresh episode stops
+    // and waits for an explicit retry.
+    assert_eq!(MAX_AUTO_RESTARTS, 2);
+    rig.edit(insert(0, "more"));
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Failed);
+    assert_eq!(rig.spawned, [1, 2, 3]);
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.rev(), 2);
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready, "a retry renews the budget");
+}
+
+#[test]
+fn a_worker_that_traps_on_its_second_tile_stops_instead_of_looping() {
+    let mut rig = Rig::ready();
+    rig.trap_on_paint = Some(2);
+    // Two tiles: one full 4 MP tile and one more row.
+    let actions = rig.sup.set_viewport(view(2048, 2049));
+    rig.run(actions);
+
+    assert_eq!(rig.sup.stage(), Stage::Failed);
+    assert_eq!(rig.sup.status(), EngineStatus::Stopped(WebErrorCode::Trap));
+    assert_eq!(rig.spawned, [1, 2], "one automatic restart, then stop");
+    assert_eq!(
+        rig.drawn.len(),
+        2,
+        "each generation presented its first tile before it trapped"
+    );
+}
+
+#[test]
+fn a_presented_frame_does_not_end_the_fault_episode() {
+    let mut rig = Rig::ready();
+    let actions = rig.sup.set_viewport(view(64, 32));
+    rig.run(actions);
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.drawn.len(), 2, "the recovered worker repainted");
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Failed);
+    assert_eq!(rig.spawned, [1, 2]);
+}
+
+#[test]
+fn an_oversized_text_edit_is_refused_whole_or_sent_as_bounded_parts() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.start(DocSource::Bytes {
+        format: LocalFormat::PlainText,
+        bytes: Rc::from("one".as_bytes()),
+    });
+    rig.run(actions);
+    // Two bytes per character, two bytes over the per-command limit.
+    let big = "ع".repeat(MAX_COMMAND_TEXT_BYTES / 2 + 1);
+    let before = rig.applies();
+    assert_eq!(rig.sup.edit(insert(3, &big)), Err(WebErrorCode::Limit));
+    assert_eq!(
+        rig.applies(),
+        before,
+        "nothing oversized reaches the worker"
+    );
+    assert!(rig.sup.is_settled());
+
+    let parts = split_text_edit(
+        TextEdit {
+            block: 0,
+            start: 1,
+            end: 3,
+            text: big.clone(),
+        },
+        MAX_COMMAND_TEXT_BYTES,
+    );
+    assert_eq!(parts.len(), 2);
+    assert!(parts
+        .iter()
+        .all(|part| part.text.len() <= MAX_COMMAND_TEXT_BYTES));
+    assert_eq!((parts[0].start, parts[0].end), (1, 3));
+    assert_eq!(parts[1].start as usize, 1 + parts[0].text.len());
+    assert_eq!(parts[1].start, parts[1].end);
+    let joined: String = parts.iter().map(|part| part.text.as_str()).collect();
+    assert_eq!(joined, big);
+    // An odd limit never cuts a character in half.
+    let odd = split_text_edit(
+        TextEdit {
+            block: 0,
+            start: 0,
+            end: 0,
+            text: "عربي".to_owned(),
+        },
+        5,
+    );
+    let lengths: Vec<usize> = odd.iter().map(|part| part.text.len()).collect();
+    assert_eq!(lengths, [4, 4]);
+    // A small edit stays one edit.
+    let Command::Text(small) = insert(0, "x") else {
+        unreachable!()
+    };
+    assert_eq!(split_text_edit(small.clone(), 5), [small]);
+
+    // The parts are queued together and acknowledged in order.
+    let commands: Vec<Command> = parts.into_iter().map(Command::Text).collect();
+    let actions = rig.sup.edit_all(commands).unwrap();
+    rig.run(actions);
+    assert!(rig.rejected.is_empty());
+    assert_eq!(rig.sup.rev(), 2);
+    assert!(rig.sup.is_settled());
+    let actions = rig.sup.export(LocalFormat::PlainText).unwrap();
+    rig.run(actions);
+    assert_eq!(rig.exported, [format!("o{big}").into_bytes()]);
+
+    // A group that does not fit is refused whole.
+    let too_many = vec![insert(0, "x"); 65];
+    assert_eq!(rig.sup.edit_all(too_many), Err(WebErrorCode::Limit));
+    assert!(rig.sup.is_settled());
+}
+
+#[test]
+fn a_checkpoint_clears_the_journal_only_when_nothing_is_outstanding() {
+    let mut rig = Rig::ready();
+    rig.edit(insert(0, "kept"));
+    rig.hold = true;
+    rig.edit(insert(4, "!"));
+    let source = DocSource::Bytes {
+        format: LocalFormat::PlainText,
+        bytes: Rc::from("kept!".as_bytes()),
+    };
+    assert!(!rig.sup.checkpoint(source.clone()), "an edit is in flight");
+    assert_eq!(rig.sup.journal().len(), 1);
+    rig.release();
+    // The shell can always tell what text the worker holds from the journal.
+    assert_eq!(replay_text("", rig.sup.journal()).as_deref(), Some("kept!"));
+    assert_eq!(
+        replay_text("ab", rig.sup.journal()).as_deref(),
+        Some("kept!ab")
+    );
+    assert!(rig.sup.checkpoint(source));
+    assert!(rig.sup.journal().is_empty());
+    assert_eq!(rig.sup.journal().remaining(), JOURNAL_CAP_BYTES);
+
+    // Pending drafts can be dropped instead of sent again.
+    rig.hold = true;
+    rig.edit(insert(5, "?"));
+    rig.hold = false;
+    rig.held.clear();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.drafts().len(), 1);
+    rig.sup.discard_drafts();
+    assert!(rig.sup.is_settled());
+    rig.edit(insert(0, "new "));
     assert_eq!(rig.sup.rev(), 1);
 }
 
@@ -576,7 +732,7 @@ fn an_edit_that_cannot_be_journaled_is_never_sent() {
         SESSION,
         false,
     )
-    .with_journal(Journal::new(64));
+    .with_journal(Journal::new(Journal::cost(&op(0, "ok")) + 50));
     let actions = rig.sup.start(DocSource::Blank { rtl: true });
     rig.run(actions);
 
@@ -722,7 +878,10 @@ fn op(id: u8, text: &str) -> maktab_protocol::web::frame::Op {
 #[test]
 fn the_journal_reserves_before_send_and_never_exceeds_its_cap() {
     let first = op(1, "abcd");
-    let bytes = first.journal_bytes();
+    // An entry costs its struct plus the heap of its text, not its wire size.
+    let bytes = Journal::cost(&first);
+    assert_eq!(bytes, std::mem::size_of::<Entry>() + 4);
+    assert!(Journal::cost(&op(9, "")) >= std::mem::size_of::<Entry>());
     let mut journal = Journal::new(bytes * 2);
     assert_eq!(journal.remaining(), bytes * 2);
 

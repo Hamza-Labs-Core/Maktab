@@ -98,8 +98,11 @@ await init({ module_or_path: "${binary}" });
       const entry = readFileSync(join(sources, engine + ".mjs"), "utf8")
         .replace('"./bootstrap.mjs"', JSON.stringify(bootstrap))
         .replace(`"./${name}.js"`, JSON.stringify(gluePath))
-        .replace(`"./${name}_bg.wasm"`, JSON.stringify(wasmPath));
+        .replace(`"./${name}_bg.wasm"`, JSON.stringify(wasmPath))
+        // The bootstrap fetches the WASM under this full digest, the one the manifest lists.
+        .replace('"sha256-WASM_DIGEST"', JSON.stringify("sha256-" + Buffer.from(assets[wasmPath].sha256!, "hex").toString("base64")));
       if (entry.includes('"./')) throw Error("Unpinned worker import: " + engine);
+      if (entry.includes("WASM_DIGEST")) throw Error("Unpinned worker WASM digest: " + engine);
       workers[engine] = emitLazy("worker-" + engine, "js", jsType, entry);
     }
     const base = buildBasePack(engines.fonts);

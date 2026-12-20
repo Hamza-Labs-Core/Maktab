@@ -1,12 +1,15 @@
 //! Deterministic replay: a fresh worker that reopens the original and reapplies the
 //! acknowledged operations reaches the same revision, fingerprint, pixels and bytes.
 #![cfg(not(target_arch = "wasm32"))]
-// The shared include also serves the telemetry binary, which uses a different subset.
-#![allow(dead_code, unused_imports)]
 
 mod support;
 
-include!("shared/replay.rs");
+// Each binary uses a different subset of the shared fixtures.
+#[allow(dead_code, unused_imports)]
+mod shared {
+    include!("shared/replay.rs");
+}
+use shared::*;
 
 #[test]
 fn a_fresh_worker_replays_acknowledged_operations_to_the_same_state() {

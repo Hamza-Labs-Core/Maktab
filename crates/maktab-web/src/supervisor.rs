@@ -7,14 +7,20 @@
 //! The supervisor owns the immutable original and the journal of acknowledged
 //! operations. A worker that traps, stops answering or breaks the protocol is
 //! terminated, its generation is invalidated and a fresh one is started at most once
-//! per fault episode. The new worker reopens the original and replays the journal, and
-//! the replay must reproduce every acknowledged revision and state fingerprint.
+//! per fault episode. Only a user edit acknowledged by the recovered worker ends an
+//! episode: a painted frame does not, because a worker that traps on its second tile
+//! would otherwise restart forever. Automatic restarts are also capped between
+//! explicit starts and retries. The new worker reopens the original and replays the
+//! journal, and the replay must reproduce every acknowledged revision and fingerprint.
 
-use crate::compositor::{plan_tiles, FrameLedger, MAX_FRAME_CACHE_BYTES, MAX_SURFACE_PX};
+use crate::compositor::{
+    plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES, MAX_SURFACE_PX,
+};
 use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
 use maktab_protocol::web::frame::{
     check_attachment, release_tag, Attachment, Caps, Command, CommandFamily, Envelope, FrameMeta,
-    Meta, Op, Point, Reply, Request, TextEdit, Viewport, Window, PROTOCOL_VERSION, WEB_RELEASE,
+    Meta, Op, Point, Reply, Request, TextEdit, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
+    PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{Patch, Selection, MAX_PATCH_NODES};
@@ -33,6 +39,9 @@ pub const OPEN_WATCHDOG_MS: u32 = 30_000;
 pub const EDIT_WATCHDOG_MS: u32 = 5_000;
 /// Edits waiting behind the one in flight.
 pub const MAX_QUEUED_EDITS: usize = 64;
+/// Automatic restarts between explicit starts and retries. A worker that keeps
+/// failing after this many recoveries stops and waits for the user.
+pub const MAX_AUTO_RESTARTS: u8 = 2;
 
 /// Watchdog key of the boot and handshake phase.
 const BOOT_REQUEST: u32 = 0;
@@ -209,6 +218,52 @@ pub fn diff_text_edit(old: &str, new: &str, block: u32) -> Option<TextEdit> {
     })
 }
 
+/// Text of a single-block document after every acknowledged text edit of `journal` is
+/// applied to `base`, which is what the worker holds. `None` if an edit does not fit
+/// the text it is applied to.
+pub fn replay_text(base: &str, journal: &Journal) -> Option<String> {
+    let mut text = base.to_owned();
+    for entry in journal.entries() {
+        if let Command::Text(edit) = &entry.op.command {
+            let (start, end) = (edit.start as usize, edit.end as usize);
+            if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return None;
+            }
+            text.replace_range(start..end, &edit.text);
+        }
+    }
+    Some(text)
+}
+
+/// Split one text edit into edits whose text fits `max` bytes each. The first one
+/// replaces the original range and the rest insert right after it, so applying them in
+/// order gives the same text. Cuts fall on character boundaries.
+pub fn split_text_edit(edit: TextEdit, max: usize) -> Vec<TextEdit> {
+    if edit.text.len() <= max || max < 4 {
+        return vec![edit];
+    }
+    let mut parts = Vec::new();
+    let mut rest = edit.text.as_str();
+    let (mut start, mut end) = (edit.start, edit.end);
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(max);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (head, tail) = rest.split_at(cut);
+        parts.push(TextEdit {
+            block: edit.block,
+            start,
+            end,
+            text: head.to_owned(),
+        });
+        start = start.saturating_add(cut as u32);
+        end = start;
+        rest = tail;
+    }
+    parts
+}
+
 pub struct WorkerSupervisor {
     engine: WebEngine,
     worker_path: String,
@@ -240,6 +295,7 @@ pub struct WorkerSupervisor {
     paint_dirty: bool,
     recovering: bool,
     restarts_in_episode: u8,
+    auto_restarts: u8,
     waiting_pack: Option<PackId>,
 }
 
@@ -285,6 +341,7 @@ impl WorkerSupervisor {
             paint_dirty: false,
             recovering: false,
             restarts_in_episode: 0,
+            auto_restarts: 0,
             waiting_pack: None,
         }
     }
@@ -453,6 +510,7 @@ impl WorkerSupervisor {
         self.fingerprint = [0; 32];
         self.recovering = false;
         self.restarts_in_episode = 0;
+        self.auto_restarts = 0;
         self.spawn(&mut out);
         out
     }
@@ -667,7 +725,9 @@ impl WorkerSupervisor {
     }
 
     fn fail(&mut self, out: &mut Vec<HostAction>, fault: Fault) {
-        let restart = self.restarts_in_episode == 0 && self.source.is_some();
+        let restart = self.restarts_in_episode == 0
+            && self.auto_restarts < MAX_AUTO_RESTARTS
+            && self.source.is_some();
         {
             let _guard = self.context(self.next_request, None).span().entered();
             tracing::error!(
@@ -693,6 +753,7 @@ impl WorkerSupervisor {
         });
         self.invalidate(out);
         self.restarts_in_episode += 1;
+        self.auto_restarts += 1;
         self.recovering = true;
         self.spawn(out);
     }
@@ -736,8 +797,9 @@ impl WorkerSupervisor {
         if self.stage != Stage::Failed || self.source.is_none() {
             return out;
         }
-        // An explicit retry starts a new fault episode.
+        // An explicit retry starts a new fault episode and a new restart budget.
         self.restarts_in_episode = 0;
+        self.auto_restarts = 0;
         self.recovering = !self.journal.is_empty();
         self.spawn(&mut out);
         out
@@ -785,7 +847,15 @@ impl WorkerSupervisor {
     /// Queue one edit. Only one edit is outstanding at a time, and room in the journal
     /// is reserved before it is sent.
     pub fn edit(&mut self, command: Command) -> Result<Vec<HostAction>, WebErrorCode> {
-        if command.family() != CommandFamily::of_engine(self.engine) {
+        self.edit_all(vec![command])
+    }
+
+    /// Queue several edits that belong together, all or none. Each one is checked
+    /// against every limit the worker enforces before anything is queued, so an edit
+    /// the worker would refuse never leaves the shell.
+    pub fn edit_all(&mut self, commands: Vec<Command>) -> Result<Vec<HostAction>, WebErrorCode> {
+        let family = CommandFamily::of_engine(self.engine);
+        if commands.iter().any(|command| command.family() != family) {
             return Err(WebErrorCode::Unsupported);
         }
         if !matches!(self.stage, Stage::Ready | Stage::Replaying | Stage::Opening)
@@ -800,18 +870,26 @@ impl WorkerSupervisor {
         if !self.drafts.is_empty() {
             return Err(WebErrorCode::Conflict);
         }
-        if self.queued.len() >= MAX_QUEUED_EDITS {
-            return Err(WebErrorCode::Limit);
-        }
-        let op = Op {
-            id: self.next_op_id(),
-            command,
+        let oversized = |command: &Command| match command {
+            Command::Text(edit) => edit.text.len() > MAX_COMMAND_TEXT_BYTES,
+            Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
+            Command::Pdf(_) | Command::Scene(_) => false,
         };
-        let queued: usize = self.queued.iter().map(Op::journal_bytes).sum();
-        if op.journal_bytes() + queued > self.journal.remaining() {
+        if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
             return Err(WebErrorCode::Limit);
         }
-        self.queued.push_back(op);
+        let ops: Vec<Op> = commands
+            .into_iter()
+            .map(|command| Op {
+                id: self.next_op_id(),
+                command,
+            })
+            .collect();
+        let wanted: usize = self.queued.iter().chain(&ops).map(Journal::cost).sum();
+        if wanted > self.journal.remaining() {
+            return Err(WebErrorCode::Limit);
+        }
+        self.queued.extend(ops);
         let mut out = Vec::new();
         self.pump_edits(&mut out);
         Ok(out)
@@ -862,12 +940,26 @@ impl WorkerSupervisor {
         self.drafts.clear();
     }
 
-    /// A lossless checkpoint or a save and reopen made the journal redundant.
-    pub fn checkpoint(&mut self, source: DocSource) {
-        if self.in_flight.is_none() && self.queued.is_empty() && self.stage == Stage::Ready {
+    /// No edit is in flight or queued. Pending drafts may still exist.
+    pub fn is_idle(&self) -> bool {
+        self.in_flight.is_none() && self.queued.is_empty()
+    }
+
+    /// No edit is in flight, queued or waiting as a draft.
+    pub fn is_settled(&self) -> bool {
+        self.is_idle() && self.drafts.is_empty()
+    }
+
+    /// A verified lossless checkpoint made the journal redundant: `source` opens to
+    /// exactly the acknowledged state. Returns false, and changes nothing, while an
+    /// edit is outstanding. A save and reopen goes through [`Self::start`] instead.
+    pub fn checkpoint(&mut self, source: DocSource) -> bool {
+        let settled = self.is_settled() && self.stage == Stage::Ready;
+        if settled {
             self.source = Some(source);
             self.journal.clear();
         }
+        settled
     }
 
     /// The visible viewport changed. Requests for older views are collapsed.
@@ -1071,7 +1163,8 @@ impl WorkerSupervisor {
                 );
                 self.rev = next;
                 self.fingerprint = patch.fingerprint;
-                // An acknowledged edit is progress: the fault episode is over.
+                // A user edit acknowledged by this worker is the only progress that
+                // ends a fault episode. Replayed edits and painted frames do not count.
                 self.restarts_in_episode = 0;
                 out.push(HostAction::Patch(patch));
                 self.pump_edits(&mut out);
@@ -1129,7 +1222,9 @@ impl WorkerSupervisor {
             return self.stop(out, EngineStatus::Stopped(WebErrorCode::BadVersion));
         }
         self.caps = Some(caps);
-        self.ledger = FrameLedger::new(caps.frame_credits, MAX_FRAME_CACHE_BYTES);
+        // The worker's claim never raises the shell's own credit limit.
+        self.ledger =
+            FrameLedger::new(caps.frame_credits.min(FRAME_CREDITS), MAX_FRAME_CACHE_BYTES);
         {
             let _guard = self.context(request, None).span().entered();
             tracing::info!(
@@ -1170,8 +1265,6 @@ impl WorkerSupervisor {
                     dx: frame.x.saturating_sub(viewport.x),
                     dy: frame.y.saturating_sub(viewport.y),
                 });
-                // A presented frame is progress: the fault episode is over.
-                self.restarts_in_episode = 0;
             }
             None => out.push(HostAction::Discard),
         }

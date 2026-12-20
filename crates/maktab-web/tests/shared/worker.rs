@@ -1,31 +1,34 @@
 // Imports, the host rig and manifest fixtures shared by `worker.rs` and
-// `worker_telemetry.rs` through `include!`.
-use maktab_protocol::web::frame::{
+// `worker_telemetry.rs` through `include!` inside a `shared` module, so everything
+// here is visible to the including crate.
+pub(crate) use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, FrameMeta, PixelMode, Reply, Request, TextEdit, Viewport,
-    PROTOCOL_VERSION, WEB_RELEASE,
+    MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
-use maktab_protocol::web::pack::{hex, PackId, PackRef};
-use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use maktab_wasm::adapter::TestAdapter;
-use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
-use maktab_web::compositor::{plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES};
-use maktab_web::font_cache::{
+pub(crate) use maktab_protocol::web::pack::{hex, PackId, PackRef};
+pub(crate) use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+pub(crate) use maktab_wasm::adapter::TestAdapter;
+pub(crate) use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
+pub(crate) use maktab_web::compositor::{
+    plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES,
+};
+pub(crate) use maktab_web::font_cache::{
     verify_pack, LoadAction, PackLoader, PackSource, ReleaseManifest, PACK_DATABASE, PACK_STORE,
 };
-use maktab_web::recovery::{recovery_bundle, DocSource, Entry, Journal, JOURNAL_CAP_BYTES};
-use maktab_web::supervisor::{
-    diff_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage, WorkerSupervisor,
-    EDIT_WATCHDOG_MS,
+pub(crate) use maktab_web::recovery::{recovery_bundle, DocSource, Entry, Journal, JOURNAL_CAP_BYTES};
+pub(crate) use maktab_web::supervisor::{
+    diff_text_edit, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
+    WorkerSupervisor, EDIT_WATCHDOG_MS, MAX_AUTO_RESTARTS,
 };
-use std::collections::VecDeque;
-use std::rc::Rc;
-use support::{base_pack, BuiltPack};
+pub(crate) use std::collections::VecDeque;
+pub(crate) use std::rc::Rc;
+pub(crate) use crate::support::{base_pack, BuiltPack};
 
-const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
-const SESSION: [u8; 16] = *b"SESSION-NONCE-16";
-const WORKER_PATH: &str = "/assets/worker-nosos.0123456789ab.js";
+pub(crate) const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
+pub(crate) const SESSION: [u8; 16] = *b"SESSION-NONCE-16";
+pub(crate) const WORKER_PATH: &str = "/assets/worker-nosos.0123456789ab.js";
 
-fn view(w: u32, h: u32) -> Viewport {
+pub(crate) fn view(w: u32, h: u32) -> Viewport {
     Viewport {
         x: 0,
         y: 0,
@@ -36,7 +39,7 @@ fn view(w: u32, h: u32) -> Viewport {
     }
 }
 
-fn insert(at: u32, text: &str) -> Command {
+pub(crate) fn insert(at: u32, text: &str) -> Command {
     Command::Text(TextEdit {
         block: 0,
         start: at,
@@ -46,37 +49,40 @@ fn insert(at: u32, text: &str) -> Command {
 }
 
 /// Plays the browser host for one supervisor.
-struct Rig {
-    sup: WorkerSupervisor,
-    engine: WebEngine,
-    base: BuiltPack,
-    worker: Option<(u32, Dispatcher<TestAdapter>)>,
-    worker_release: &'static str,
-    bitmap: bool,
+pub(crate) struct Rig {
+    pub(crate) sup: WorkerSupervisor,
+    pub(crate) engine: WebEngine,
+    pub(crate) base: BuiltPack,
+    pub(crate) worker: Option<(u32, Dispatcher<TestAdapter>)>,
+    pub(crate) worker_release: &'static str,
+    pub(crate) bitmap: bool,
     /// Posts are queued instead of delivered, to keep requests in flight.
-    hold: bool,
-    held: VecDeque<HostAction>,
+    pub(crate) hold: bool,
+    pub(crate) held: VecDeque<HostAction>,
     /// The worker handles requests but its replies are lost.
-    drop_replies: bool,
+    pub(crate) drop_replies: bool,
     /// Replayed acknowledgements come back with a different state fingerprint.
-    tamper: bool,
-    auto_fonts: bool,
-    spawned: Vec<u32>,
-    terminated: Vec<u32>,
-    posts: Vec<(Request, bool)>,
-    watches: Vec<(u32, u32, u32)>,
-    pack_requests: Vec<PackId>,
-    statuses: Vec<EngineStatus>,
-    drawn: Vec<(FrameMeta, i32, i32)>,
-    discarded: usize,
-    rejected: Vec<WebErrorCode>,
-    export_failed: Vec<WebErrorCode>,
-    exported: Vec<Vec<u8>>,
-    patches: usize,
+    pub(crate) tamper: bool,
+    /// The worker traps when it receives this paint request of its generation.
+    pub(crate) trap_on_paint: Option<usize>,
+    pub(crate) paints: usize,
+    pub(crate) auto_fonts: bool,
+    pub(crate) spawned: Vec<u32>,
+    pub(crate) terminated: Vec<u32>,
+    pub(crate) posts: Vec<(Request, bool)>,
+    pub(crate) watches: Vec<(u32, u32, u32)>,
+    pub(crate) pack_requests: Vec<PackId>,
+    pub(crate) statuses: Vec<EngineStatus>,
+    pub(crate) drawn: Vec<(FrameMeta, i32, i32)>,
+    pub(crate) discarded: usize,
+    pub(crate) rejected: Vec<WebErrorCode>,
+    pub(crate) export_failed: Vec<WebErrorCode>,
+    pub(crate) exported: Vec<Vec<u8>>,
+    pub(crate) patches: usize,
 }
 
 impl Rig {
-    fn new(engine: WebEngine) -> Self {
+    pub(crate) fn new(engine: WebEngine) -> Self {
         let base = base_pack();
         Self {
             sup: WorkerSupervisor::new(
@@ -95,6 +101,8 @@ impl Rig {
             held: VecDeque::new(),
             drop_replies: false,
             tamper: false,
+            trap_on_paint: None,
+            paints: 0,
             auto_fonts: true,
             spawned: Vec::new(),
             terminated: Vec::new(),
@@ -112,7 +120,7 @@ impl Rig {
     }
 
     /// A blank right-to-left document, opened and ready.
-    fn ready() -> Self {
+    pub(crate) fn ready() -> Self {
         let mut rig = Self::new(WebEngine::Nosos);
         let actions = rig.sup.start(DocSource::Blank { rtl: true });
         rig.run(actions);
@@ -120,11 +128,11 @@ impl Rig {
         rig
     }
 
-    fn run(&mut self, actions: Vec<HostAction>) {
+    pub(crate) fn run(&mut self, actions: Vec<HostAction>) {
         self.run_with(actions, None);
     }
 
-    fn run_with(&mut self, actions: Vec<HostAction>, payload: Option<Payload>) {
+    pub(crate) fn run_with(&mut self, actions: Vec<HostAction>, payload: Option<Payload>) {
         let mut queue: VecDeque<HostAction> = actions.into();
         let mut payload = payload;
         while let Some(action) = queue.pop_front() {
@@ -138,6 +146,7 @@ impl Rig {
                     );
                     dispatcher.set_bitmap_capable(self.bitmap);
                     self.worker = Some((generation, dispatcher));
+                    self.paints = 0;
                     self.spawned.push(generation);
                     queue.extend(self.sup.booted(generation));
                 }
@@ -197,9 +206,17 @@ impl Rig {
         );
     }
 
-    fn deliver(&mut self, generation: u32, header: &[u8], attachment: Option<&[u8]>) {
+    pub(crate) fn deliver(&mut self, generation: u32, header: &[u8], attachment: Option<&[u8]>) {
         let request = Envelope::<Request>::decode(header).expect("the shell sends valid headers");
+        let paint = matches!(request.body, Request::Paint(_));
         self.posts.push((request.body, attachment.is_some()));
+        if paint {
+            self.paints += 1;
+            if self.trap_on_paint == Some(self.paints) {
+                let actions = self.sup.fault(generation, Fault::WorkerError);
+                return self.run(actions);
+            }
+        }
         let Some((live, dispatcher)) = self.worker.as_mut() else {
             return;
         };
@@ -231,27 +248,27 @@ impl Rig {
     }
 
     /// Deliver everything that was held back, in order.
-    fn release(&mut self) {
+    pub(crate) fn release(&mut self) {
         self.hold = false;
         let held: Vec<HostAction> = self.held.drain(..).collect();
         self.run(held);
     }
 
-    fn edit(&mut self, command: Command) {
+    pub(crate) fn edit(&mut self, command: Command) {
         let actions = self.sup.edit(command).expect("the edit is accepted");
         self.run(actions);
     }
 
-    fn fault(&mut self, fault: Fault) {
+    pub(crate) fn fault(&mut self, fault: Fault) {
         let actions = self.sup.fault(self.sup.generation(), fault);
         self.run(actions);
     }
 
-    fn dispatcher(&self) -> &Dispatcher<TestAdapter> {
+    pub(crate) fn dispatcher(&self) -> &Dispatcher<TestAdapter> {
         &self.worker.as_ref().expect("a live worker").1
     }
 
-    fn applies(&self) -> usize {
+    pub(crate) fn applies(&self) -> usize {
         self.posts
             .iter()
             .filter(|(request, _)| matches!(request, Request::Apply(_)))
@@ -259,7 +276,7 @@ impl Rig {
     }
 }
 
-fn pack_path(key: &PackRef) -> String {
+pub(crate) fn pack_path(key: &PackRef) -> String {
     format!(
         "/assets/pack-{}.{}.bin",
         key.id.as_str(),
@@ -267,7 +284,7 @@ fn pack_path(key: &PackRef) -> String {
     )
 }
 
-fn manifest_json(key: &PackRef, release: &str, path: &str) -> String {
+pub(crate) fn manifest_json(key: &PackRef, release: &str, path: &str) -> String {
     serde_json::json!({
         "schema": 1,
         "release": release,
@@ -294,9 +311,9 @@ fn manifest_json(key: &PackRef, release: &str, path: &str) -> String {
     .to_string()
 }
 
-const MANIFEST_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(crate) const MANIFEST_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn manifest(pack: &BuiltPack) -> ReleaseManifest {
+pub(crate) fn manifest(pack: &BuiltPack) -> ReleaseManifest {
     let json = manifest_json(&pack.key, WEB_RELEASE, &pack_path(&pack.key));
     ReleaseManifest::parse(&json, MANIFEST_SHA).unwrap()
 }

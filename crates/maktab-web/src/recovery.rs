@@ -5,11 +5,11 @@
 //! to IndexedDB, the public font cache or any network. Reload and process loss need a
 //! separately authorized regional store.
 
-use maktab_protocol::web::frame::Op;
+use maktab_protocol::web::frame::{Command, Op};
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::rc::Rc;
 
-/// Bytes of acknowledged operations kept per session (8 MiB).
+/// Memory held by acknowledged operations per session (8 MiB). See [`Journal::cost`].
 pub const JOURNAL_CAP_BYTES: usize = 8 * 1024 * 1024;
 
 /// What a session was opened from. Never mutated, so a restarted worker can be given a
@@ -58,10 +58,23 @@ impl Journal {
         }
     }
 
+    /// Memory one journaled operation holds: its entry plus the heap of its text. The
+    /// cap bounds what the tab keeps, not the wire size, so thousands of tiny edits
+    /// count as much as they cost. The spare capacity of the entry list itself is
+    /// not counted.
+    pub fn cost(op: &Op) -> usize {
+        let heap = match &op.command {
+            Command::Text(edit) => edit.text.capacity(),
+            Command::Sheet(edit) => edit.input.capacity(),
+            Command::Pdf(_) | Command::Scene(_) => 0,
+        };
+        std::mem::size_of::<Entry>() + heap
+    }
+
     /// Reserve room for an operation before it is sent. An edit that could not be
     /// journaled after acknowledgement must never leave the shell.
     pub fn reserve(&mut self, op: &Op) -> Result<usize, WebErrorCode> {
-        let bytes = op.journal_bytes();
+        let bytes = Self::cost(op);
         let total = self
             .used
             .checked_add(self.reserved)

@@ -94,5 +94,9 @@
   "engineStopped": "The preview stopped. Your edits are kept in this tab.",
   "engineRetry": "Retry",
   "engineRecoverEdits": "Recover edits",
-  "engineSubstituted": "Some text uses a substitute font."
+  "engineSubstituted": "Some text uses a substitute font.",
+  "engineUnsynced": "The preview is out of date. Your edits are not reaching it.",
+  "engineDiscardEdits": "Discard pending edits",
+  "engineCheckpointNote": "The preview needs a checkpoint to keep following your edits.",
+  "engineCheckpoint": "Create checkpoint"
 }

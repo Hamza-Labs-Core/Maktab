@@ -1,16 +1,17 @@
-// Imports and helpers shared by `replay.rs` and `telemetry.rs` through `include!`.
-use maktab_protocol::web::frame::{
+// Imports and helpers shared by `replay.rs` and `telemetry.rs` through `include!`
+// inside a `shared` module, so everything here is visible to the including crate.
+pub(crate) use maktab_protocol::web::frame::{
     Command, Meta, Op, PdfEdit, Point, Reply, Request, SceneEdit, SheetEdit, TextEdit, Viewport,
 };
-use maktab_protocol::web::pack::hex;
-use maktab_protocol::web::patch::{Affinity, PatchStatus};
-use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use maktab_wasm::dispatch::Payload;
-use support::{base_pack, Harness};
+pub(crate) use maktab_protocol::web::pack::hex;
+pub(crate) use maktab_protocol::web::patch::{Affinity, PatchStatus};
+pub(crate) use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+pub(crate) use maktab_wasm::dispatch::Payload;
+pub(crate) use crate::support::{base_pack, Harness};
 
-const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
+pub(crate) const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 
-fn text(id: u8, start: u32, end: u32, text: &str) -> Op {
+pub(crate) fn text(id: u8, start: u32, end: u32, text: &str) -> Op {
     Op {
         id: [id; 16],
         command: Command::Text(TextEdit {
@@ -22,7 +23,7 @@ fn text(id: u8, start: u32, end: u32, text: &str) -> Op {
     }
 }
 
-fn ops_for(engine: WebEngine) -> Vec<Op> {
+pub(crate) fn ops_for(engine: WebEngine) -> Vec<Op> {
     match engine {
         WebEngine::Nosos => vec![
             text(1, 0, 0, "العَرَبِيَّة A12 ٣٤"),
@@ -64,7 +65,7 @@ fn ops_for(engine: WebEngine) -> Vec<Op> {
     }
 }
 
-fn frame(worker: &mut Harness) -> Vec<u8> {
+pub(crate) fn frame(worker: &mut Harness) -> Vec<u8> {
     let view = Viewport {
         x: 0,
         y: 0,
@@ -83,7 +84,7 @@ fn frame(worker: &mut Harness) -> Vec<u8> {
 }
 
 /// Apply every operation and return the fingerprint acknowledged after each one.
-fn run(worker: &mut Harness, ops: &[Op]) -> Vec<[u8; 32]> {
+pub(crate) fn run(worker: &mut Harness, ops: &[Op]) -> Vec<[u8; 32]> {
     ops.iter()
         .enumerate()
         .map(
