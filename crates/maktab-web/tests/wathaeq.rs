@@ -206,6 +206,10 @@ impl PdfRig {
                             self.viewer.on_worker_restarted();
                         }
                     }
+                    // A PDF has no text caret: nothing here asks for one.
+                    HostAction::Caret(_) | HostAction::CaretFailed(_) => {
+                        panic!("the PDF viewer never asks where a text caret is")
+                    }
                     HostAction::Watch { .. }
                     | HostAction::Patch(_)
                     | HostAction::Selection(_)

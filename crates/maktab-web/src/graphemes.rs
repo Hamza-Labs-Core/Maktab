@@ -99,6 +99,10 @@ impl GraphemeIndex {
     /// Adopt the stops a window carries, after checking them against its text.
     pub fn of_window(window: &TextWindow) -> Result<Self, WebErrorCode> {
         window.validate()?;
+        // Well-formed stops are not enough: they must be the stops of this text.
+        if window.stops != stops(&window.text) {
+            return Err(WebErrorCode::BadFrame);
+        }
         Ok(Self {
             stops: window.stops.clone(),
         })
@@ -205,7 +209,12 @@ pub fn window(
         (0, paragraph.len())
     } else {
         let start = floor_boundary(paragraph, focus.saturating_sub(MAX_WINDOW_TEXT_BYTES / 2));
-        let end = floor_boundary(paragraph, start + MAX_WINDOW_TEXT_BYTES);
+        let mut end = floor_boundary(paragraph, start + MAX_WINDOW_TEXT_BYTES);
+        if end <= focus {
+            // One cluster is longer than a window. It is kept whole around the
+            // focus, so the window is never empty and never cuts it.
+            end = ceil_boundary(paragraph, focus);
+        }
         (start, end.max(start))
     };
     let text = &paragraph[start..end];
@@ -217,6 +226,32 @@ pub fn window(
         stops: stops(text),
         selection,
     }
+}
+
+/// The change from `old` to `new` as a range of `old` in UTF-16 units and the text
+/// that replaces it, on whole clusters: what a text field selects and types over, so
+/// its own undo can take the change back.
+pub fn surface_change(old: &str, new: &str) -> Option<(u32, u32, String)> {
+    let edit = diff_edit(old, new, 0)?;
+    let units = |end: u32| old[..end as usize].encode_utf16().count() as u32;
+    Some((units(edit.start), units(edit.end), edit.text))
+}
+
+/// The largest change, in bytes or UTF-16 units, a text field takes as typing.
+pub const MAX_TYPED_SURFACE_CHANGE: usize = 16 * 1024;
+
+/// The change from `old` to `new` that a text field may take as typing, so that its
+/// own undo can take it back: only when the field has focus, since typing goes to
+/// whatever has it, and only when small, since a browser takes long over a large
+/// one and nobody undoes it a keystroke at a time. Otherwise the value is set.
+pub fn typed_surface_change(old: &str, new: &str, focused: bool) -> Option<(u32, u32, String)> {
+    if !focused {
+        return None;
+    }
+    surface_change(old, new).filter(|(start, end, insert)| {
+        insert.len() <= MAX_TYPED_SURFACE_CHANGE
+            && end.saturating_sub(*start) as usize <= MAX_TYPED_SURFACE_CHANGE
+    })
 }
 
 /// The difference between two texts as one edit of whole clusters.

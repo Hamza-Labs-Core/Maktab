@@ -14,6 +14,7 @@ use crate::locale::{Locale, LocaleStrings};
 use crate::shara2e7::audience::{verify_port_nonce, AudienceReceiver};
 use crate::shara2e7::presenter::{BlankMode, PresentKeyDecoder};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
+use leptos::html::Main;
 use leptos::prelude::*;
 use maktab_protocol::web::scene::AudienceEvent;
 use std::cell::RefCell;
@@ -21,7 +22,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{HtmlCanvasElement, KeyboardEvent, MessageEvent, MessagePort};
+use web_sys::{Element, HtmlCanvasElement, KeyboardEvent, MessageEvent, MessagePort};
 
 const AUDIENCE_CANVAS_ID: &str = "audienceCanvas";
 
@@ -241,46 +242,126 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
     let waiting = strings.audience_waiting;
     let blanked = strings.audience_blanked;
     let ended = strings.audience_ended;
+    let host_ref = NodeRef::<Main>::new();
+    #[derive(Clone)]
+    struct AudienceDom {
+        stage: Element,
+        canvas: Element,
+        ended_ov: Element,
+        blank_ov: Element,
+        white_ov: Element,
+        wait_ov: Element,
+    }
+    let nodes: Rc<RefCell<Option<AudienceDom>>> = Rc::new(RefCell::new(None));
+
+    Effect::new(move |_| {
+        let Some(main_el) = host_ref.get() else {
+            return;
+        };
+        let root: Element = main_el.into();
+        if nodes.borrow().is_none() {
+            let Some(d) = web_sys::window().and_then(|w| w.document()) else {
+                return;
+            };
+            let _ = root.set_attribute("aria-label", &label);
+            let stage = d.create_element("div").expect("div");
+            stage.set_class_name("audience-stage");
+            let _ = stage.set_attribute("dir", "ltr");
+            let canvas = d.create_element("canvas").expect("canvas");
+            canvas.set_class_name("audience-canvas");
+            canvas.set_id(AUDIENCE_CANVAS_ID);
+            let _ = stage.append_child(&canvas);
+            let _ = root.append_child(&stage);
+
+            let mk_ov = |cls: &str, id: &str, txt: &str| {
+                let el = d.create_element("div").expect("div");
+                el.set_class_name(cls);
+                el.set_id(id);
+                let _ = el.set_attribute("role", "status");
+                if !txt.is_empty() {
+                    el.set_text_content(Some(txt));
+                }
+                el
+            };
+            let ended_ov = mk_ov("audience-overlay", "audienceEndedOverlay", &ended);
+            let blank_ov = mk_ov("audience-overlay", "audienceBlankOverlay", &blanked);
+            let white_ov = mk_ov(
+                "audience-overlay audience-overlay-white",
+                "audienceWhiteOverlay",
+                "",
+            );
+            let wait_ov = mk_ov("audience-overlay", "audienceWaitingOverlay", &waiting);
+            *nodes.borrow_mut() = Some(AudienceDom {
+                stage,
+                canvas,
+                ended_ov,
+                blank_ov,
+                white_ov,
+                wait_ov,
+            });
+        }
+
+        let Some(AudienceDom {
+            stage,
+            canvas,
+            ended_ov,
+            blank_ov,
+            white_ov,
+            wait_ov,
+        }) = nodes.borrow().clone()
+        else {
+            return;
+        };
+        let (connected, is_blanked, blank_mode, is_ended, frames) = receiver.with(|r| {
+            (
+                r.connected,
+                r.blanked,
+                r.blank_mode,
+                r.ended,
+                r.frames_received,
+            )
+        });
+        let is_white = blank_mode == BlankMode::White;
+        root.set_class_name(if is_white {
+            "audience-view audience-white"
+        } else {
+            "audience-view"
+        });
+        let _ = root.set_attribute("data-audience-connected", &connected.to_string());
+        let _ = root.set_attribute("data-audience-blanked", &is_blanked.to_string());
+        let _ = root.set_attribute("data-audience-blank-mode", blank_mode.as_str());
+        let _ = root.set_attribute("data-audience-ended", &is_ended.to_string());
+        let _ = root.set_attribute("data-audience-frames", &frames.to_string());
+
+        stage.set_class_name(if is_white {
+            "audience-stage audience-white"
+        } else {
+            "audience-stage"
+        });
+        if is_blanked || is_ended || frames == 0 {
+            let _ = canvas.set_attribute("hidden", "");
+        } else {
+            let _ = canvas.remove_attribute("hidden");
+        }
+
+        let sync = |child: &Element, show: bool| {
+            let attached = child.parent_element().as_ref() == Some(&stage);
+            if show && !attached {
+                let _ = stage.append_child(child);
+            } else if !show && attached {
+                let _ = stage.remove_child(child);
+            }
+        };
+        sync(&ended_ov, is_ended);
+        sync(
+            &blank_ov,
+            !is_ended && is_blanked && blank_mode == BlankMode::Black,
+        );
+        sync(&white_ov, !is_ended && is_blanked && is_white);
+        sync(&wait_ov, !is_ended && !is_blanked && frames == 0);
+    });
 
     view! {
-        <main
-            class="audience-view"
-            class:audience-white=move || receiver.with(|r| r.blank_mode == BlankMode::White)
-            id="audienceView"
-            role="main"
-            aria-label=label
-            data-audience-connected=move || receiver.with(|r| r.connected.to_string())
-            data-audience-blanked=move || receiver.with(|r| r.blanked.to_string())
-            data-audience-blank-mode=move || receiver.with(|r| r.blank_mode.as_str())
-            data-audience-ended=move || receiver.with(|r| r.ended.to_string())
-            data-audience-frames=move || receiver.with(|r| r.frames_received.to_string())
-        >
-            <div class="audience-stage" class:audience-white=move || receiver.with(|r| r.blank_mode == BlankMode::White) dir="ltr">
-                <canvas
-                    class="audience-canvas"
-                    id=AUDIENCE_CANVAS_ID
-                    hidden=move || receiver.with(|r| r.blanked || r.ended || r.frames_received == 0)
-                ></canvas>
-                <Show when=move || receiver.with(|r| r.ended)>
-                    <div class="audience-overlay" id="audienceEndedOverlay" role="status">
-                        {ended.clone()}
-                    </div>
-                </Show>
-                <Show when=move || receiver.with(|r| !r.ended && r.blanked && r.blank_mode == BlankMode::Black)>
-                    <div class="audience-overlay" id="audienceBlankOverlay" role="status">
-                        {blanked.clone()}
-                    </div>
-                </Show>
-                <Show when=move || receiver.with(|r| !r.ended && r.blanked && r.blank_mode == BlankMode::White)>
-                    <div class="audience-overlay audience-overlay-white" id="audienceWhiteOverlay" role="status">
-                    </div>
-                </Show>
-                <Show when=move || receiver.with(|r| !r.ended && !r.blanked && r.frames_received == 0)>
-                    <div class="audience-overlay" id="audienceWaitingOverlay" role="status">
-                        {waiting.clone()}
-                    </div>
-                </Show>
-            </div>
-        </main>
+        <main class="audience-view" id="audienceView" role="main" node_ref=host_ref></main>
     }
 }
