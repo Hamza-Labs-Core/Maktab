@@ -893,6 +893,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfPageInput").fill("590");
     await page.locator("#pdfPageInput").press("Enter");
     await page.locator('#wathaeqViewer[data-pdf-page="590"]').waitFor();
+    const slotPage590 = await page.locator("#wathaeqViewer").getAttribute("data-pdf-slot");
+    assert.ok(slotPage590);
     await page.waitForFunction(() => {
       const c = document.querySelector("#engineCanvas") as HTMLCanvasElement | null;
       if (!c || c.width < 150 || c.height < 150) return false;
@@ -901,6 +903,16 @@ for (const engine of [chromium, firefox, webkit]) {
       const d = ctx.getImageData(120, 120, 1, 1).data;
       return d[2] > 150 && d[0] < 80 && d[3] > 200;
     });
+
+    // Walk page 590 up twice with Alt+ArrowUp (590 -> 589 -> 588) and back down once (-> 589),
+    // proving active_slot stays locked onto the moved page past 512.
+    await page.locator("#pdfOrganizer").focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    await page.locator(`#wathaeqViewer[data-pdf-page="589"][data-pdf-slot="${slotPage590}"]`).waitFor();
+    await page.keyboard.press("Alt+ArrowUp");
+    await page.locator(`#wathaeqViewer[data-pdf-page="588"][data-pdf-slot="${slotPage590}"]`).waitFor();
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.locator(`#wathaeqViewer[data-pdf-page="589"][data-pdf-slot="${slotPage590}"]`).waitFor();
 
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

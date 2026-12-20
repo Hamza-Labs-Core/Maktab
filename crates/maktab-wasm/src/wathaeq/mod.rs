@@ -17,10 +17,10 @@ use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
 use maktab_protocol::web::pdf::{
-    sanitize_safe_external_link, CropKey, LinkKind, PageSummary, PartialReason, PdfCacheOutcome,
-    PdfDocumentSummary, PdfLink, PdfOpKind, PdfReadOnlyReason, PdfSaveMode, PdfSearchMatch,
-    PdfSearchQuery, PdfSearchResults, PdfTileRequest, RegionPx, SecurityReport, SlotRect,
-    UnlockInput, MAX_MATCH_RECTS, MAX_MATCH_SNIPPET_BYTES, MAX_PAGE_LABEL_BYTES,
+    sanitize_safe_external_link, CropKey, LinkKind, PageSlotId, PageSummary, PartialReason,
+    PdfCacheOutcome, PdfDocumentSummary, PdfLink, PdfOpKind, PdfReadOnlyReason, PdfSaveMode,
+    PdfSearchMatch, PdfSearchQuery, PdfSearchResults, PdfTileRequest, RegionPx, SecurityReport,
+    SlotRect, UnlockInput, MAX_MATCH_RECTS, MAX_MATCH_SNIPPET_BYTES, MAX_PAGE_LABEL_BYTES,
     MAX_PARTIAL_REASONS, MAX_PDF_SUMMARY_LINKS, MAX_PDF_SUMMARY_PAGES, MAX_SEARCH_MATCHES,
     TILE_SIZE_PX,
 };
@@ -275,36 +275,40 @@ impl WathaeqSession {
         cell.get().ok_or(WebErrorCode::Limit)
     }
 
-    fn preflight_page_lazy(&self, source_page: usize) -> &[PartialReason] {
+    fn preflight_page_lazy(&self, source_page: usize) -> Result<&[PartialReason], WebErrorCode> {
         self.cached_preflight(source_page)
-            .map_or(&[], |entry| entry.reasons.as_slice())
+            .map(|entry| entry.reasons.as_slice())
     }
 
     /// Lazily detect whether `source_page` has no extractable text and contains embedded images.
-    fn page_is_image_only_lazy(&self, source_page: usize) -> bool {
+    /// Propagates `Err(WebErrorCode::Cancelled)` without poisoning the per-page cache.
+    fn page_is_image_only_lazy(&self, source_page: usize) -> Result<bool, WebErrorCode> {
         let Some(cell) = self.page_image_only.get(source_page) else {
-            return false;
+            return Ok(false);
         };
-        *cell.get_or_init(|| {
-            let Some(doc) = self.base_document() else {
-                return false;
-            };
-            let Ok(pt) = doc.page_text(source_page) else {
-                return false;
-            };
-            if !pt.text.trim().is_empty() {
-                return false;
-            }
-            if self
-                .preflight_page_lazy(source_page)
-                .contains(&PartialReason::ImageLimit)
-            {
-                return true;
-            }
+        if let Some(&cached) = cell.get() {
+            return Ok(cached);
+        }
+        let Some(doc) = self.base_document() else {
+            return Ok(false);
+        };
+        let Ok(pt) = doc.page_text(source_page) else {
+            return Ok(false);
+        };
+        let image_only = if !pt.text.trim().is_empty() {
+            false
+        } else if self
+            .preflight_page_lazy(source_page)?
+            .contains(&PartialReason::ImageLimit)
+        {
+            true
+        } else {
             extract_embedded_images(doc, Some(&[source_page]))
                 .map(|imgs| !imgs.is_empty())
                 .unwrap_or(false)
-        })
+        };
+        let _ = cell.set(image_only);
+        Ok(image_only)
     }
 
     fn effective_crop_key(doc: &Document, source_page: usize) -> CropKey {
@@ -421,7 +425,7 @@ impl WathaeqSession {
                 }
 
                 let partial_reasons = if live_idx == 0 {
-                    self.preflight_page_lazy(src).to_vec()
+                    self.preflight_page_lazy(src)?.to_vec()
                 } else {
                     self.page_preflight
                         .get(src)
@@ -430,7 +434,7 @@ impl WathaeqSession {
                         .unwrap_or_default()
                 };
                 let image_only = if eager_page_details || live_idx == 0 {
-                    self.page_is_image_only_lazy(src)
+                    self.page_is_image_only_lazy(src)?
                 } else {
                     self.page_image_only
                         .get(src)
@@ -516,7 +520,7 @@ impl WathaeqSession {
         let mut any_partial = !self.doc_partial_reasons.is_empty();
         for slot in slots.live().iter().skip(start).take(len) {
             let src = slot.source_page as usize;
-            let reasons = self.preflight_page_lazy(src);
+            let reasons = self.preflight_page_lazy(src)?;
             if !reasons.is_empty() {
                 any_partial = true;
             }
@@ -1124,8 +1128,8 @@ impl EngineSession for WathaeqSession {
             .page_links(src)
             .map(|links| links.len().min(u16::MAX as usize) as u16)
             .unwrap_or(0);
-        let partial_reasons = self.preflight_page_lazy(src).to_vec();
-        let image_only = self.page_is_image_only_lazy(src);
+        let partial_reasons = self.preflight_page_lazy(src)?.to_vec();
+        let image_only = self.page_is_image_only_lazy(src)?;
         let edit_summaries = session.page_summaries();
         let raw_label = edit_summaries
             .get(live_idx)
@@ -1149,6 +1153,17 @@ impl EngineSession for WathaeqSession {
             partial_reasons,
             link_count,
         })
+    }
+
+    fn pdf_page_meta_by_slot(&self, slot: PageSlotId) -> Result<(u32, PageSummary), WebErrorCode> {
+        let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
+        if self.locked {
+            return Err(WebErrorCode::Permission);
+        }
+        let live_idx = slots.position_of(slot).ok_or(WebErrorCode::Conflict)?;
+        let index = u32::try_from(live_idx).map_err(|_| WebErrorCode::Limit)?;
+        let page = self.pdf_page_meta(index)?;
+        Ok((index, page))
     }
 
     fn pdf_unlock(&mut self, input: &UnlockInput) -> Result<PdfDocumentSummary, WebErrorCode> {

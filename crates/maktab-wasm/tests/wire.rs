@@ -217,6 +217,7 @@ fn every_request() -> Vec<Request> {
             thumbnail: false,
         })),
         Request::Pdf(PdfRequest::PageMeta { index: 589 }),
+        Request::Pdf(PdfRequest::PageMetaBySlot(PageSlotId([9; 16]))),
     ]
 }
 

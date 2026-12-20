@@ -32,7 +32,7 @@ use crate::wathaeq::organizer::{
 };
 use crate::wathaeq::search::WathaeqSearchState;
 use crate::wathaeq::semantics::{format_page_position, format_partial_reason, PdfSemanticsStore};
-use crate::wathaeq::viewer::{LinkActivation, PageNavOutcome, WathaeqViewerState};
+use crate::wathaeq::viewer::{LinkActivation, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
 use crate::worker_host::{EngineHost, EngineView, PdfHostEvent, CANVAS_ID, SEMANTICS_ID};
 use js_sys::Array;
 use leptos::ev;
@@ -331,21 +331,28 @@ pub fn AppShell() -> impl IntoView {
         .set_pdf_listener(move |event| match event {
             PdfHostEvent::Document(summary) => {
                 pdf_edit_pending.set_value(false);
-                let need_meta = pdf_viewer
+                let followup = pdf_viewer
                     .try_update(|viewer| viewer.on_summary(summary))
-                    .flatten();
-                if let Some(idx) = need_meta {
-                    engine_host.get_value().pdf_page_meta(idx);
-                } else {
-                    if let Some(idx) =
-                        pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
-                    {
-                        pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
+                    .unwrap_or(SummaryFollowup::None);
+                match followup {
+                    SummaryFollowup::NeedPageMetaBySlot(slot) => {
+                        engine_host.get_value().pdf_page_meta_by_slot(slot);
                     }
-                    if is_pdf_document.get_untracked() {
-                        render_pdf_tiles();
+                    SummaryFollowup::None => {
+                        if let Some(idx) =
+                            pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
+                        {
+                            pdf_page_input
+                                .set(format_localized_count(locale.get_untracked(), idx + 1));
+                        }
+                        if is_pdf_document.get_untracked() {
+                            render_pdf_tiles();
+                        }
                     }
                 }
+            }
+            PdfHostEvent::InspectFailed(_) => {
+                pdf_edit_pending.set_value(false);
             }
             PdfHostEvent::PageMeta { index, page } => {
                 let selected = pdf_viewer
@@ -360,6 +367,12 @@ pub fn AppShell() -> impl IntoView {
                         render_pdf_tiles();
                     }
                 }
+            }
+            PdfHostEvent::PageMetaFailed(_) => {
+                let outcome = pdf_viewer
+                    .try_update(WathaeqViewerState::on_page_meta_failed)
+                    .unwrap_or(PageNavOutcome::Unchanged);
+                handle_page_nav(outcome);
             }
             PdfHostEvent::Search(results) => {
                 let first_match = results

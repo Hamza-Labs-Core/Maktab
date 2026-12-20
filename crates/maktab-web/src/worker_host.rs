@@ -24,7 +24,8 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::patch::{Patch, PatchStatus};
 use maktab_protocol::web::pdf::{
-    PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest, UnlockInput,
+    PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
+    UnlockInput,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
@@ -49,10 +50,12 @@ const FALLBACK_SURFACE: (u32, u32) = (640, 160);
 #[derive(Clone, Debug)]
 pub enum PdfHostEvent {
     Document(PdfDocumentSummary),
+    InspectFailed(WebErrorCode),
     PageMeta {
         index: u32,
         page: PageSummary,
     },
+    PageMetaFailed(WebErrorCode),
     Search(PdfSearchResults),
     Patch(Patch),
     EditRejected(WebErrorCode),
@@ -485,6 +488,12 @@ impl EngineHost {
     /// Request on-demand metadata for any page index `0..page_count` (including past 512).
     pub fn pdf_page_meta(&self, index: u32) {
         let actions = self.with_supervisor(|supervisor| supervisor.pdf_page_meta(index));
+        self.run(actions, None);
+    }
+
+    /// Resolve a live page slot to its current index and metadata (used past 512 pages).
+    pub fn pdf_page_meta_by_slot(&self, slot: PageSlotId) {
+        let actions = self.with_supervisor(|supervisor| supervisor.pdf_page_meta_by_slot(slot));
         self.run(actions, None);
     }
 
@@ -940,8 +949,14 @@ impl EngineHost {
                     }
                     self.emit_pdf(PdfHostEvent::Document(summary));
                 }
+                HostAction::PdfInspectFailed(code) => {
+                    self.emit_pdf(PdfHostEvent::InspectFailed(code));
+                }
                 HostAction::PdfPageMeta { index, page } => {
                     self.emit_pdf(PdfHostEvent::PageMeta { index, page });
+                }
+                HostAction::PdfPageMetaFailed(code) => {
+                    self.emit_pdf(PdfHostEvent::PageMetaFailed(code));
                 }
                 HostAction::PdfSearch(results) => {
                     self.emit_pdf(PdfHostEvent::Search(results));

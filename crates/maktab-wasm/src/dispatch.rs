@@ -14,8 +14,8 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection};
 use maktab_protocol::web::pdf::{
-    PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery, PdfSearchResults,
-    PdfTileRequest, UnlockInput,
+    PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
+    PdfSearchResults, PdfTileRequest, UnlockInput,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
@@ -57,6 +57,10 @@ pub trait EngineSession {
     }
 
     fn pdf_page_meta(&self, _index: u32) -> Result<PageSummary, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn pdf_page_meta_by_slot(&self, _slot: PageSlotId) -> Result<(u32, PageSummary), WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 
@@ -307,6 +311,9 @@ impl<E: EngineSession> Dispatcher<E> {
 
     fn dispatch(&mut self, head: EnvelopeHead, request: Request, bytes: &[u8]) -> Option<Outbound> {
         let started = (self.clock)();
+        if !matches!(request, Request::Cancel(_) | Request::Close) {
+            self.document.reset_cancel();
+        }
         let result = match request {
             Request::Hello {
                 engine,
@@ -631,22 +638,29 @@ impl<E: EngineSession> Dispatcher<E> {
                     Payload::None,
                 )
             }),
+            PdfRequest::PageMetaBySlot(slot) => {
+                self.document
+                    .pdf_page_meta_by_slot(slot)
+                    .map(|(index, page)| {
+                        (
+                            Reply::Pdf(PdfReply::PageMeta { index, page }),
+                            Payload::None,
+                        )
+                    })
+            }
             PdfRequest::Unlock(input) => self
                 .document
                 .pdf_unlock(&input)
                 .map(|doc| (Reply::Pdf(PdfReply::Document(doc)), Payload::None)),
-            PdfRequest::Search(query) => {
-                self.document.reset_cancel();
-                self.document
-                    .pdf_search(&query)
-                    .map(|res| (Reply::Pdf(PdfReply::SearchResults(res)), Payload::None))
-            }
+            PdfRequest::Search(query) => self
+                .document
+                .pdf_search(&query)
+                .map(|res| (Reply::Pdf(PdfReply::SearchResults(res)), Payload::None)),
             PdfRequest::RenderTile(req) => {
                 if head.view < self.latest_pdf_view {
                     return Err(WebErrorCode::Cancelled);
                 }
                 self.latest_pdf_view = head.view;
-                self.document.reset_cancel();
                 if !self.fonts.has(PackId::Base) {
                     return Ok((Reply::NeedPack(PackId::Base), Payload::None));
                 }

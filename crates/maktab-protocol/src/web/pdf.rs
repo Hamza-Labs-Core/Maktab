@@ -1318,6 +1318,7 @@ pub enum PdfRequest {
     Search(PdfSearchQuery),
     RenderTile(PdfTileRequest),
     PageMeta { index: u32 },
+    PageMetaBySlot(PageSlotId),
 }
 
 impl PdfRequest {
@@ -1340,6 +1341,10 @@ impl PdfRequest {
                 w.u8(5);
                 w.u32(*index);
             }
+            Self::PageMetaBySlot(slot) => {
+                w.u8(6);
+                slot.write(w);
+            }
         }
     }
 
@@ -1350,6 +1355,7 @@ impl PdfRequest {
             3 => Self::Search(PdfSearchQuery::read(r)?),
             4 => Self::RenderTile(PdfTileRequest::read(r)?),
             5 => Self::PageMeta { index: r.u32()? },
+            6 => Self::PageMetaBySlot(PageSlotId::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }

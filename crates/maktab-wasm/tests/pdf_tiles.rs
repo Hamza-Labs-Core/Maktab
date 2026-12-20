@@ -5,6 +5,7 @@
 
 #[path = "support/pdf_fixtures.rs"]
 mod pdf_fixtures;
+mod support;
 
 use maktab_protocol::web::pdf::{
     sanitize_safe_external_link, CropKey, LinkKind, PartialReason, PdfSearchQuery, RegionPx,
@@ -627,4 +628,131 @@ fn session_cancel_token_cancels_preflight_tile_paint_and_search_without_poisonin
         })
         .unwrap();
     assert_eq!(hits.matches.len(), 1);
+}
+
+#[test]
+fn cancelled_preflight_never_reports_not_partial_and_dispatcher_clears_stale_cancel() {
+    use maktab_protocol::web::frame::{
+        release_tag, Envelope, Reply, Request, Window, PROTOCOL_VERSION, WEB_RELEASE,
+    };
+    use maktab_protocol::web::pack::PackId;
+    use maktab_protocol::web::patch::PatchStatus;
+    use maktab_protocol::web::pdf::{PdfReply, PdfRequest};
+    use maktab_protocol::web::WebEngine;
+    use maktab_wasm::dispatch::{Dispatcher, Inbound};
+    use maktab_wasm::fonts::FontStore;
+    use support::base_pack;
+
+    // Recursive Form XObject on page 1 -> preflight MUST report RecursionLimit, never empty.
+    let extra: Vec<(u32, Vec<u8>)> = vec![(
+        60,
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm0 60 0 R >> >> /Length 8 >>\nstream\n/Fm0 Do \nendstream".to_vec(),
+    )];
+    let pdf_bytes = build_flate_pdf(
+        &[
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "",
+                content: ascii_text_ops(40.0, 700.0, 12.0, "Clean page 0"),
+                inherit_media_box: false,
+            },
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "/XObject << /Fm0 60 0 R >>",
+                content: "/Fm0 Do".to_owned(),
+                inherit_media_box: false,
+            },
+        ],
+        "",
+        &extra,
+        "",
+        "",
+    );
+
+    // 1. Direct session: a set cancel token propagates Cancelled instead of reporting not-partial.
+    let mut sess = WathaeqSession::new();
+    sess.open(LocalFormat::Pdf, &pdf_bytes).unwrap();
+    let cancel = sess.cancel_token();
+    let fonts = FontStore::new();
+    cancel.store(true, Ordering::SeqCst);
+    assert_eq!(sess.pdf_page_meta(1), Err(WebErrorCode::Cancelled));
+    assert_eq!(
+        sess.describe(Window { start: 1, len: 1 }, &fonts),
+        Err(WebErrorCode::Cancelled)
+    );
+    cancel.store(false, Ordering::SeqCst);
+    let page1 = sess.pdf_page_meta(1).unwrap();
+    assert!(page1
+        .partial_reasons
+        .contains(&PartialReason::RecursionLimit));
+
+    // 2. Dispatcher: a prior Request::Cancel never leaks into a subsequent PageMeta or Describe.
+    let mut dispatcher = Dispatcher::new(
+        WebEngine::Wathaeq,
+        release_tag(WEB_RELEASE),
+        WathaeqSession::new(),
+    );
+    let session = *b"CANCEL-RESET-016";
+    let mut seq = 0u32;
+    let mut send = |body: Request, payload: Option<&[u8]>| -> Option<Reply> {
+        seq += 1;
+        let header = Envelope {
+            v: PROTOCOL_VERSION,
+            session,
+            generation: 1,
+            request: seq,
+            rev: 0,
+            view: 1,
+            body,
+        }
+        .encode()
+        .unwrap();
+        let inbound = payload.map_or(Inbound::None, Inbound::Bytes);
+        let out = dispatcher.handle(&header, inbound)?;
+        Some(Envelope::<Reply>::decode(&out.header).unwrap().body)
+    };
+    assert!(matches!(
+        send(
+            Request::Hello {
+                engine: WebEngine::Wathaeq,
+                release: release_tag(WEB_RELEASE),
+                bitmap: false,
+            },
+            None
+        ),
+        Some(Reply::Ready(_))
+    ));
+    let pack = base_pack();
+    assert_eq!(
+        send(Request::Install(pack.key), Some(&pack.compressed)),
+        Some(Reply::Installed(PackId::Base))
+    );
+    assert!(matches!(
+        send(
+            Request::Open {
+                format: LocalFormat::Pdf,
+                len: pdf_bytes.len() as u32,
+            },
+            Some(&pdf_bytes)
+        ),
+        Some(Reply::Opened(_))
+    ));
+    // Simulate a dangling Cancel sent when all tiles were cache hits.
+    assert_eq!(send(Request::Cancel(99), None), None);
+    let Some(Reply::Pdf(PdfReply::PageMeta { index, page })) =
+        send(Request::Pdf(PdfRequest::PageMeta { index: 1 }), None)
+    else {
+        panic!("expected PageMeta reply after Cancel");
+    };
+    assert_eq!(index, 1);
+    assert!(page
+        .partial_reasons
+        .contains(&PartialReason::RecursionLimit));
+
+    assert_eq!(send(Request::Cancel(100), None), None);
+    let Some(Reply::Semantics(patch)) = send(Request::Describe(Window { start: 1, len: 1 }), None)
+    else {
+        panic!("expected Semantics reply after Cancel");
+    };
+    assert_eq!(patch.status, PatchStatus::Partial);
 }

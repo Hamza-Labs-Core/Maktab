@@ -23,11 +23,13 @@ use maktab_web::locale::{Locale, LocaleStrings};
 use maktab_web::recovery::DocSource;
 use maktab_web::supervisor::{Arrived, Fault, HostAction, Stage, WorkerSupervisor};
 use maktab_web::wathaeq::organizer::{
-    delete_slot, handle_organizer_key, move_slot_earlier, move_slot_later, move_slot_later_at,
-    reorder_slot_to_index, OrganizerIntent,
+    delete_slot, handle_organizer_key, handle_organizer_key_at, move_slot_earlier, move_slot_later,
+    move_slot_later_at, reorder_slot_to_index, OrganizerIntent,
 };
 use maktab_web::wathaeq::semantics::{format_page_position, format_partial_reason};
-use maktab_web::wathaeq::viewer::{LinkActivation, PageNavOutcome, WathaeqViewerState};
+use maktab_web::wathaeq::viewer::{
+    LinkActivation, PageNavOutcome, SummaryFollowup, WathaeqViewerState,
+};
 use maktab_web::wathaeq::{
     classify_viewer_link, parse_page_jump, plan_viewport_tiles, sanitize_viewer_link, TileCache,
     TileCacheKey, MAX_LIVE_TILE_CACHE_BYTES,
@@ -49,6 +51,7 @@ struct PdfRig {
     held: VecDeque<HostAction>,
     trap_on_tile: Option<usize>,
     conflict_on_tile: Option<usize>,
+    fail_next_inspect: bool,
     tile_requests: usize,
     paint_requests: usize,
     spawned: Vec<u32>,
@@ -56,6 +59,7 @@ struct PdfRig {
     discarded: usize,
     exported: Vec<Vec<u8>>,
     export_failed: Vec<WebErrorCode>,
+    inspect_failed: Vec<WebErrorCode>,
     summaries: Vec<PdfDocumentSummary>,
     searches: Vec<PdfSearchResults>,
 }
@@ -78,6 +82,7 @@ impl PdfRig {
             held: VecDeque::new(),
             trap_on_tile: None,
             conflict_on_tile: None,
+            fail_next_inspect: false,
             tile_requests: 0,
             paint_requests: 0,
             spawned: Vec::new(),
@@ -85,6 +90,7 @@ impl PdfRig {
             discarded: 0,
             exported: Vec::new(),
             export_failed: Vec::new(),
+            inspect_failed: Vec::new(),
             summaries: Vec::new(),
             searches: Vec::new(),
         }
@@ -153,11 +159,21 @@ impl PdfRig {
                     }
                     HostAction::ExportFailed(code) => self.export_failed.push(code),
                     HostAction::PdfDocument(summary) => {
-                        let _ = self.viewer.on_summary(summary.clone());
+                        let followup = self.viewer.on_summary(summary.clone());
                         self.summaries.push(summary);
+                        if let SummaryFollowup::NeedPageMetaBySlot(slot) = followup {
+                            batches.push_back((self.sup.pdf_page_meta_by_slot(slot).into(), None));
+                        }
                     }
+                    HostAction::PdfInspectFailed(code) => self.inspect_failed.push(code),
                     HostAction::PdfPageMeta { index, page } => {
                         let _ = self.viewer.on_page_meta(index as usize, page);
+                    }
+                    HostAction::PdfPageMetaFailed(_) => {
+                        if let PageNavOutcome::NeedPageMeta(idx) = self.viewer.on_page_meta_failed()
+                        {
+                            batches.push_back((self.sup.pdf_page_meta(idx as u32).into(), None));
+                        }
                     }
                     HostAction::PdfSearch(res) => self.searches.push(res),
                     HostAction::PdfTileDiscarded => {
@@ -191,6 +207,23 @@ impl PdfRig {
         let req = Envelope::<Request>::decode(header).unwrap();
         if matches!(req.body, Request::Paint(_)) {
             self.paint_requests += 1;
+        }
+        if matches!(
+            req.body,
+            Request::Pdf(maktab_protocol::web::pdf::PdfRequest::Inspect)
+        ) && self.fail_next_inspect
+        {
+            self.fail_next_inspect = false;
+            let reply = req
+                .head()
+                .with(maktab_protocol::web::frame::Reply::Failed {
+                    code: WebErrorCode::Conflict,
+                    retryable: true,
+                })
+                .encode()
+                .unwrap();
+            let actions = self.sup.reply(generation, &reply, Arrived::None);
+            return Some((actions.into(), None));
         }
         if matches!(
             req.body,
@@ -694,4 +727,67 @@ fn wathaeq_never_sends_full_paint_retries_conflict_tiles_and_navigates_600_pages
     assert_eq!(rig.drawn.len(), expected_tiles);
     assert_eq!(rig.paint_requests, 0);
     assert_eq!(rig.sup.ledger().live(), 0);
+
+    // P2-B: Walk page 590 up 3 steps (Alt+ArrowUp) and down 2 steps (Alt+ArrowDown),
+    // proving active_slot stays locked onto the moved page past 512 instead of swapping back.
+    let slot_590 = rig.viewer.active_slot.unwrap();
+    for expected_idx in [588usize, 587, 586] {
+        let cur_idx = rig.viewer.active_page_index().unwrap();
+        let Some(OrganizerIntent::Edit(edit)) = handle_organizer_key_at(
+            "ArrowUp",
+            true,
+            false,
+            false,
+            false,
+            slot_590,
+            cur_idx,
+            rig.viewer.total_pages() as usize,
+            true,
+            false,
+        ) else {
+            panic!("expected Alt+ArrowUp Move edit");
+        };
+        let actions = rig.sup.edit(Command::Pdf(edit)).unwrap();
+        rig.run(actions);
+        assert_eq!(rig.viewer.active_slot, Some(slot_590));
+        assert_eq!(rig.viewer.active_page_index(), Some(expected_idx));
+        assert_eq!(rig.viewer.active_page().unwrap().source_page, 589);
+    }
+    for expected_idx in [587usize, 588] {
+        let cur_idx = rig.viewer.active_page_index().unwrap();
+        let Some(OrganizerIntent::Edit(edit)) = handle_organizer_key_at(
+            "ArrowDown",
+            true,
+            false,
+            false,
+            false,
+            slot_590,
+            cur_idx,
+            rig.viewer.total_pages() as usize,
+            true,
+            false,
+        ) else {
+            panic!("expected Alt+ArrowDown Move edit");
+        };
+        let actions = rig.sup.edit(Command::Pdf(edit)).unwrap();
+        rig.run(actions);
+        assert_eq!(rig.viewer.active_slot, Some(slot_590));
+        assert_eq!(rig.viewer.active_page_index(), Some(expected_idx));
+        assert_eq!(rig.viewer.active_page().unwrap().source_page, 589);
+    }
+
+    // P3-B: If the post-edit Inspect fails, supervisor emits PdfInspectFailed so the UI
+    // clears its in-flight edit guard and subsequent edits are not permanently dropped.
+    let rev_before = rig.sup.rev();
+    rig.fail_next_inspect = true;
+    let edit_a = PdfEdit::Rotate(vec![slot_590], 90);
+    let actions = rig.sup.edit(Command::Pdf(edit_a)).unwrap();
+    rig.run(actions);
+    assert_eq!(rig.sup.rev(), rev_before + 1);
+    assert_eq!(rig.inspect_failed, [WebErrorCode::Conflict]);
+
+    let edit_b = PdfEdit::Rotate(vec![slot_590], 90);
+    let actions = rig.sup.edit(Command::Pdf(edit_b)).unwrap();
+    rig.run(actions);
+    assert_eq!(rig.sup.rev(), rev_before + 2);
 }

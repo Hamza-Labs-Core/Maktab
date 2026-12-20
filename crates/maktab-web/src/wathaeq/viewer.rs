@@ -28,6 +28,13 @@ pub enum PageNavOutcome {
     NeedPageMeta(usize),
 }
 
+/// Follow-up fetch requested after applying a bounded [`PdfDocumentSummary`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SummaryFollowup {
+    None,
+    NeedPageMetaBySlot(PageSlotId),
+}
+
 /// Outcome of activating a PDF link annotation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LinkActivation {
@@ -44,6 +51,7 @@ pub struct WathaeqViewerState {
     pub active_slot: Option<PageSlotId>,
     pub active_index: Option<usize>,
     pub pending_page_index: Option<usize>,
+    pub pending_page_slot: Option<PageSlotId>,
     pub extra_pages: BTreeMap<usize, PageSummary>,
     pub zoom: f64,
     pub dpr: f64,
@@ -72,6 +80,7 @@ impl Default for WathaeqViewerState {
             active_slot: None,
             active_index: None,
             pending_page_index: None,
+            pending_page_slot: None,
             extra_pages: BTreeMap::new(),
             zoom: 1.0,
             dpr: 1.0,
@@ -101,9 +110,11 @@ impl WathaeqViewerState {
     }
 
     /// Apply a freshly inspected document summary. Preserves the active page by
-    /// `PageSlotId` across organizer edits and worker crash recoveries. Returns `Some(index)`
-    /// if the active page lies past the initial summary window and requires `PageMeta`.
-    pub fn on_summary(&mut self, summary: PdfDocumentSummary) -> Option<u32> {
+    /// `PageSlotId` across organizer edits and worker crash recoveries. When the active
+    /// slot lies beyond the initial 512-page summary window, returns
+    /// [`SummaryFollowup::NeedPageMetaBySlot`] so the shell resolves its new live index
+    /// by slot identity rather than guessing the old index.
+    pub fn on_summary(&mut self, summary: PdfDocumentSummary) -> SummaryFollowup {
         let rev_changed = self
             .summary
             .as_ref()
@@ -116,59 +127,74 @@ impl WathaeqViewerState {
             self.password_cancelled = false;
             self.password_error = false;
         }
-        let mut need_meta = None;
+        let mut followup = SummaryFollowup::None;
         if let Some(current) = self.active_slot {
             if let Some(pos) = summary.pages.iter().position(|p| p.slot == current) {
                 self.active_index = Some(pos);
                 self.pending_page_index = None;
+                self.pending_page_slot = None;
             } else if (summary.page_count as usize) > summary.pages.len() {
-                let target = self
-                    .active_index
-                    .unwrap_or(0)
-                    .min((summary.page_count as usize).saturating_sub(1));
-                if target >= summary.pages.len() {
-                    self.active_index = Some(target);
-                    self.pending_page_index = Some(target);
-                    need_meta = Some(target as u32);
-                } else {
-                    self.active_slot = summary.pages.first().map(|p| p.slot);
-                    self.active_index = (!summary.pages.is_empty()).then_some(0);
-                    self.pending_page_index = None;
-                }
+                self.pending_page_slot = Some(current);
+                self.pending_page_index = None;
+                followup = SummaryFollowup::NeedPageMetaBySlot(current);
             } else {
                 self.active_slot = summary.pages.first().map(|p| p.slot);
                 self.active_index = (!summary.pages.is_empty()).then_some(0);
                 self.pending_page_index = None;
+                self.pending_page_slot = None;
             }
         } else {
             self.active_slot = summary.pages.first().map(|p| p.slot);
             self.active_index = (!summary.pages.is_empty()).then_some(0);
             self.pending_page_index = None;
+            self.pending_page_slot = None;
         }
         self.pending_delete_slot = None;
         self.save_refused = false;
         self.summary = Some(summary);
-        need_meta
+        followup
     }
 
     /// Apply on-demand page metadata for a page beyond the initial summary window.
-    /// Returns `true` if this metadata satisfied the pending active page jump.
+    /// Returns `true` if this metadata satisfied the pending active page jump or slot resolve.
     pub fn on_page_meta(&mut self, index: usize, page: PageSummary) -> bool {
         if self.extra_pages.len() >= MAX_EXTRA_PAGE_META && !self.extra_pages.contains_key(&index) {
             self.extra_pages.clear();
         }
         let slot = page.slot;
         self.extra_pages.insert(index, page);
-        if self.pending_page_index == Some(index) || self.active_slot == Some(slot) {
+        if self.pending_page_slot == Some(slot)
+            || self.pending_page_index == Some(index)
+            || self.active_slot == Some(slot)
+        {
             self.active_slot = Some(slot);
             self.active_index = Some(index);
             self.pending_page_index = None;
+            self.pending_page_slot = None;
             self.scroll_x = 0;
             self.scroll_y = 0;
             true
         } else {
             false
         }
+    }
+
+    /// Handle a failed on-demand `PageMeta` or `PageMetaBySlot` fetch (for example when
+    /// an active slot beyond page 512 was deleted) by falling back to a valid page.
+    pub fn on_page_meta_failed(&mut self) -> PageNavOutcome {
+        let was_slot_lookup = self.pending_page_slot.take().is_some();
+        self.pending_page_index = None;
+        if !was_slot_lookup {
+            return PageNavOutcome::Unchanged;
+        }
+        let total = self.total_pages() as usize;
+        if total == 0 {
+            self.active_slot = None;
+            self.active_index = None;
+            return PageNavOutcome::Unchanged;
+        }
+        let fallback = self.active_index.unwrap_or(0).min(total - 1);
+        self.select_page_index(fallback)
     }
 
     /// Worker restarted after a trap: drop cached tile accounting, keep active slot and
@@ -227,11 +253,13 @@ impl WathaeqViewerState {
             self.active_slot = Some(slot);
             self.active_index = Some(index);
             self.pending_page_index = None;
+            self.pending_page_slot = None;
             self.scroll_x = 0;
             self.scroll_y = 0;
             PageNavOutcome::Selected(index)
         } else {
             self.pending_page_index = Some(index);
+            self.pending_page_slot = None;
             PageNavOutcome::NeedPageMeta(index)
         }
     }

@@ -25,8 +25,8 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{Patch, Selection, MAX_PATCH_NODES};
 use maktab_protocol::web::pdf::{
-    PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery, PdfSearchResults,
-    PdfTileRequest, RegionPx, TileKey, UnlockInput,
+    PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
+    PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
@@ -181,11 +181,15 @@ pub enum HostAction {
     Status(EngineStatus),
     /// Wathaeq PDF document metadata, security report and slot summaries.
     PdfDocument(PdfDocumentSummary),
+    /// A PDF inspect refresh failed without terminating the worker.
+    PdfInspectFailed(WebErrorCode),
     /// On-demand metadata for a page beyond the initial summary window.
     PdfPageMeta {
         index: u32,
         page: PageSummary,
     },
+    /// An on-demand `PageMeta` / `PageMetaBySlot` lookup failed.
+    PdfPageMetaFailed(WebErrorCode),
     /// Wathaeq PDF bounded search results.
     PdfSearch(PdfSearchResults),
     /// Transient PDF password unlock failed without terminating the worker.
@@ -215,6 +219,7 @@ enum Pending {
     Export(LocalFormat),
     PdfInspect,
     PdfPageMeta(u32),
+    PdfPageMetaBySlot(PageSlotId),
     PdfUnlock,
     PdfSearch,
     PdfTile { req: PdfTileRequest, retries: u8 },
@@ -1158,6 +1163,20 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Resolve a live page slot to its current index and metadata (used past 512 pages).
+    pub fn pdf_page_meta_by_slot(&mut self, slot: PageSlotId) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Wathaeq {
+            let _ = self.send(
+                &mut out,
+                Request::Pdf(PdfRequest::PageMetaBySlot(slot)),
+                None,
+                Some((Pending::PdfPageMetaBySlot(slot), EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
     /// Send a transient PDF unlock input. Never stored in the journal or source.
     pub fn pdf_unlock(&mut self, input: UnlockInput) -> Result<Vec<HostAction>, WebErrorCode> {
         if self.stage != Stage::Ready || self.engine != WebEngine::Wathaeq {
@@ -1405,8 +1424,20 @@ impl WorkerSupervisor {
             (Pending::PdfInspect, Reply::Pdf(PdfReply::Document(summary))) => {
                 out.push(HostAction::PdfDocument(summary));
             }
-            (Pending::PdfPageMeta(_), Reply::Pdf(PdfReply::PageMeta { index, page })) => {
+            (Pending::PdfInspect, Reply::Failed { code, .. }) => {
+                out.push(HostAction::PdfInspectFailed(code));
+            }
+            (
+                Pending::PdfPageMeta(_) | Pending::PdfPageMetaBySlot(_),
+                Reply::Pdf(PdfReply::PageMeta { index, page }),
+            ) => {
                 out.push(HostAction::PdfPageMeta { index, page });
+            }
+            (
+                Pending::PdfPageMeta(_) | Pending::PdfPageMetaBySlot(_),
+                Reply::Failed { code, .. },
+            ) => {
+                out.push(HostAction::PdfPageMetaFailed(code));
             }
             (Pending::PdfUnlock, Reply::Pdf(PdfReply::Document(summary))) => {
                 // Send `Describe` BEFORE emitting `HostAction::PdfDocument(summary)`: the UI
@@ -1431,10 +1462,7 @@ impl WorkerSupervisor {
             (Pending::PdfSearch, Reply::Pdf(PdfReply::SearchResults(results))) => {
                 out.push(HostAction::PdfSearch(results));
             }
-            (
-                Pending::PdfInspect | Pending::PdfPageMeta(_) | Pending::PdfSearch,
-                Reply::Failed { .. },
-            ) => {}
+            (Pending::PdfSearch, Reply::Failed { .. }) => {}
             (Pending::PdfTile { req, .. }, Reply::Frame(frame)) => {
                 self.on_pdf_tile_frame(&mut out, req, frame, envelope.rev, envelope.view);
             }

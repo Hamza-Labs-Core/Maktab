@@ -484,3 +484,177 @@ fn six_hundred_page_pdf_supports_o1_move_and_on_demand_page_meta_past_512() {
     assert_eq!(hits.matches.len(), 1);
     assert_eq!(hits.matches[0].page_index, 3);
 }
+
+#[test]
+fn hostile_move_and_page_meta_inputs_fail_closed() {
+    let fonts = FontStore::new();
+    let base_pdf = build_flate_pdf(
+        &[
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "",
+                content: ascii_text_ops(40.0, 700.0, 12.0, "Hostile 1"),
+                inherit_media_box: false,
+            },
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "",
+                content: ascii_text_ops(40.0, 700.0, 12.0, "Hostile 2"),
+                inherit_media_box: false,
+            },
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "",
+                content: ascii_text_ops(40.0, 700.0, 12.0, "Hostile 3"),
+                inherit_media_box: false,
+            },
+        ],
+        "",
+        &[],
+        "",
+        "",
+    );
+
+    let mut sess = WathaeqSession::new();
+    sess.open(LocalFormat::Pdf, &base_pdf).unwrap();
+    let initial = sess.pdf_inspect().unwrap();
+    let slot0 = initial.pages[0].slot;
+    let unknown = PageSlotId([0xEE; 16]);
+
+    // 1. Move with to >= count, unknown slot, and from == to are all rejected atomically.
+    for (idx, bad) in [
+        PdfEdit::Move { slot: slot0, to: 3 },
+        PdfEdit::Move {
+            slot: slot0,
+            to: u32::MAX,
+        },
+        PdfEdit::Move {
+            slot: unknown,
+            to: 1,
+        },
+        PdfEdit::Move { slot: slot0, to: 0 },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            sess.apply(
+                &Op {
+                    id: [(idx + 1) as u8; 16],
+                    command: Command::Pdf(bad),
+                },
+                &fonts
+            ),
+            Err(WebErrorCode::Conflict)
+        );
+    }
+    let unchanged = sess.pdf_inspect().unwrap();
+    assert_eq!(unchanged.pages, initial.pages);
+    assert!(!unchanged.can_undo);
+    assert!(!unchanged.dirty);
+
+    // 2. PageMeta past the end and PageMetaBySlot with an unknown slot fail closed.
+    assert_eq!(sess.pdf_page_meta(3), Err(WebErrorCode::Conflict));
+    assert_eq!(sess.pdf_page_meta(u32::MAX), Err(WebErrorCode::Conflict));
+    assert_eq!(
+        sess.pdf_page_meta_by_slot(unknown),
+        Err(WebErrorCode::Conflict)
+    );
+
+    // 3. Move refused on signed (classic + ObjStm), locked encrypted, unlocked encrypted, and restricted PDFs.
+    let signed_classic = build_flate_pdf(
+        &[
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "",
+                content: ascii_text_ops(40.0, 700.0, 12.0, "Sig 1"),
+                inherit_media_box: false,
+            },
+            PageSpec {
+                extra_dict: "",
+                extra_resources: "",
+                content: ascii_text_ops(40.0, 700.0, 12.0, "Sig 2"),
+                inherit_media_box: false,
+            },
+        ],
+        "",
+        &[
+            (60, b"<< /FT /Sig /T (Sig1) /V 61 0 R >>".to_vec()),
+            (
+                61,
+                b"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <3080> >>".to_vec(),
+            ),
+        ],
+        "/AcroForm << /SigFlags 3 /Fields [60 0 R] >>",
+        "",
+    );
+    let signed_objstm =
+        build_objstm_xrefstm_pdf(&ascii_text_ops(40.0, 700.0, 12.0, "ObjStm Sig"), true);
+    for signed in [signed_classic, signed_objstm] {
+        let mut s = WathaeqSession::new();
+        s.open(LocalFormat::Pdf, &signed).unwrap();
+        let sum = s.pdf_inspect().unwrap();
+        assert_eq!(
+            s.apply(
+                &Op {
+                    id: [10; 16],
+                    command: Command::Pdf(PdfEdit::Move {
+                        slot: sum.pages[0].slot,
+                        to: 1,
+                    }),
+                },
+                &fonts
+            ),
+            Err(WebErrorCode::Permission)
+        );
+    }
+
+    // 4. Locked encrypted PDF refuses Move AND refuses PageMeta / PageMetaBySlot with Permission.
+    let user_secret = ["hostile", "user", "r6"].join("-");
+    let owner_secret = ["hostile", "owner", "r6"].join("-");
+    let enc = build_aes256_r6_pdf(
+        &ascii_text_ops(40.0, 700.0, 12.0, "Encrypted Hostile"),
+        &user_secret,
+        &owner_secret,
+        -4,
+        "test-hostile-r6-locked",
+    );
+    let mut enc_sess = WathaeqSession::new();
+    enc_sess.open(LocalFormat::Pdf, &enc).unwrap();
+    assert_eq!(enc_sess.pdf_page_meta(0), Err(WebErrorCode::Permission));
+    assert_eq!(
+        enc_sess.pdf_page_meta_by_slot(unknown),
+        Err(WebErrorCode::Permission)
+    );
+    assert_eq!(
+        enc_sess.apply(
+            &Op {
+                id: [11; 16],
+                command: Command::Pdf(PdfEdit::Move {
+                    slot: unknown,
+                    to: 0,
+                }),
+            },
+            &fonts
+        ),
+        Err(WebErrorCode::Permission)
+    );
+
+    // 5. Unlocked encrypted PDF still refuses Move with Permission.
+    let unlocked = enc_sess
+        .pdf_unlock(&UnlockInput::new(user_secret).unwrap())
+        .unwrap();
+    assert_eq!(
+        enc_sess.apply(
+            &Op {
+                id: [12; 16],
+                command: Command::Pdf(PdfEdit::Move {
+                    slot: unlocked.pages[0].slot,
+                    to: 0,
+                }),
+            },
+            &fonts
+        ),
+        Err(WebErrorCode::Permission)
+    );
+}
