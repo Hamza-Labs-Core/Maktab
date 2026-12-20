@@ -883,3 +883,25 @@ fn wathaeq_never_sends_full_paint_retries_conflict_tiles_and_navigates_600_pages
     assert_eq!(rig.viewer.active_slot, Some(expected_next_slot));
     assert_eq!(rig.viewer.active_page().unwrap().source_page, 590);
 }
+
+#[test]
+fn blank_wathaeq_session_presents_frames_via_tiles_without_full_paint() {
+    let mut rig = PdfRig::new();
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(
+        rig.paint_requests, 0,
+        "Wathaeq must never send full-view Request::Paint"
+    );
+    assert_eq!(rig.viewer.total_pages(), 1);
+
+    let tiles = rig.viewer.plan_active_tiles();
+    assert!(!tiles.is_empty());
+    let tile_actions = rig.sup.set_pdf_tiles(tiles);
+    rig.run(tile_actions);
+    assert!(!rig.drawn.is_empty());
+    assert!(rig.sup.ledger().presented() >= 1);
+    assert_eq!(rig.sup.ledger().live(), 0);
+    assert_eq!(rig.paint_requests, 0);
+}

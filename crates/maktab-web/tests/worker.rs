@@ -1383,3 +1383,44 @@ fn a_full_cache_prunes_inactive_packs_once_then_stays_in_memory() {
         "the session keeps its fonts"
     );
 }
+
+#[test]
+fn non_wathaeq_engines_schedule_paint_and_present_frames_after_open() {
+    for engine in [
+        WebEngine::Nosos,
+        WebEngine::Jadawel,
+        WebEngine::Rosoom,
+        WebEngine::Shara2e7,
+    ] {
+        let mut rig = Rig::new(engine);
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        let actions = rig.sup.set_viewport(view(320, 96));
+        rig.run(actions);
+        assert!(
+            rig.posts
+                .iter()
+                .any(|(req, _)| matches!(req, Request::Paint(_))),
+            "{engine:?} must schedule Request::Paint after open"
+        );
+        assert_eq!(rig.drawn.len(), 1, "{engine:?} must draw one frame");
+        assert_eq!(rig.sup.ledger().presented(), 1);
+        assert_eq!(rig.sup.ledger().live(), 0);
+    }
+
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.start(DocSource::Bytes {
+        format: LocalFormat::PlainText,
+        bytes: Rc::from(b"Hello Maktab".as_slice()),
+    });
+    rig.run(actions);
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    assert!(rig
+        .posts
+        .iter()
+        .any(|(req, _)| matches!(req, Request::Paint(_))));
+    assert_eq!(rig.sup.ledger().presented(), 1);
+    assert_eq!(rig.sup.ledger().live(), 0);
+}

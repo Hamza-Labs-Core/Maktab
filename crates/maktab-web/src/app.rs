@@ -347,9 +347,10 @@ pub fn AppShell() -> impl IntoView {
                             pdf_page_input
                                 .set(format_localized_count(locale.get_untracked(), idx + 1));
                         }
-                        if is_pdf_document.get_untracked() {
-                            render_pdf_tiles();
-                        }
+                        // Render tiles for every Wathaeq session, including blank launcher docs
+                        // (which keep `is_pdf_document == false` for `#editorSurface` while
+                        // presenting frames exclusively through bounded PDF tiles).
+                        render_pdf_tiles();
                     }
                 }
             }
@@ -371,9 +372,7 @@ pub fn AppShell() -> impl IntoView {
                         locale.get_untracked(),
                         index as usize + 1,
                     ));
-                    if is_pdf_document.get_untracked() {
-                        render_pdf_tiles();
-                    }
+                    render_pdf_tiles();
                 }
             }
             PdfHostEvent::PageMetaFailed(_) => {
