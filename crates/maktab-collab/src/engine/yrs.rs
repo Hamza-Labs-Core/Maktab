@@ -2,15 +2,16 @@
 //!
 //! Emulates `MovableTree` and `MovableList` via immutable placement records keyed by
 //! `(entity, rank, peer, counter)` with deterministic cycle breaking (detaching the
-//! lowest-ranked cycle edge) and sibling ordering by `(order_key, entity_id)`.
-//! Preserves delete sets (`skip_gc: true`), buffers unresolved updates for replay, and
-//! returns `CollabError::UnsupportedCut` for shallow checkpoints.
+//! lowest-ranked cycle edge), descendant hiding on parent deletion (matching Loro), and
+//! sibling ordering by `(order_key, entity_id)`. Preserves delete sets (`skip_gc: true`),
+//! enforces strict count and byte caps on pending updates, runs `Intent::Compound` inside
+//! one single Yrs transaction, and returns `CollabError::UnsupportedCut` for shallow cuts.
 
 use crate::engine::{
     build_visible_effects, scalar_to_utf8_offset, validate_local_origin, validate_stamp_compat,
-    CollabEngine, EngineConfig, Result,
+    CollabEngine, EngineConfig, PreparedTransaction, Result,
 };
-use crate::identity::mint_op_id;
+use crate::identity::{mint_op_id, MAX_WRITER_PEER_ID};
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
 use crate::undo::ScopedUndoTracker;
 use maktab_protocol::collab::{
@@ -30,16 +31,17 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
     Any, ClientID, Doc, GetString, Map, MapRef, OffsetKind, Options as DocOptions, Origin, Out,
-    ReadTxn, StateVector, Text, Transact, Update,
+    ReadTxn, StateVector, Text, Transact, TransactionMut, Update,
 };
-
-/// Yrs 0.28 `ClientID` carries 53 significant bits (`1..=(2^53 - 1)`). Reject peers above
-/// this bound so two distinct `PeerId`s can never silently alias onto the same `ClientID`.
-const MAX_YRS_CLIENT_ID: u64 = (1u64 << 53) - 1;
 
 const LOCAL_ORIGIN: &[u8] = b"maktab:local";
 const EXCLUDED_ORIGIN: &[u8] = b"maktab:excluded";
 const REMOTE_ORIGIN: &[u8] = b"maktab:remote";
+
+/// Hard upper bound on buffered unresolved pending updates in `YrsEngine`.
+pub const MAX_YRS_PENDING_UPDATES: usize = 256;
+/// Hard upper bound on total buffered bytes across pending updates in `YrsEngine` (4 MiB).
+pub const MAX_YRS_PENDING_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct PlacementRecord {
@@ -75,6 +77,7 @@ pub struct YrsEngine {
     claim_counter: u64,
     undo_tracker: ScopedUndoTracker,
     pending_raw: Vec<Vec<u8>>,
+    pending_bytes: usize,
     scoped_texts: BTreeSet<EntityId>,
     // Declared BEFORE `doc` so `undo_mgr` drops while `doc` is still alive.
     undo_mgr: UndoManager<()>,
@@ -101,6 +104,7 @@ impl YrsEngine {
             claim_counter: 0,
             undo_tracker: ScopedUndoTracker::new(config.epoch),
             pending_raw: Vec::new(),
+            pending_bytes: 0,
             scoped_texts: BTreeSet::new(),
             undo_mgr,
             doc,
@@ -123,6 +127,7 @@ impl YrsEngine {
         while made_progress && !self.pending_raw.is_empty() {
             made_progress = false;
             let mut still_pending = Vec::new();
+            let mut still_bytes = 0usize;
             let current_batch = core::mem::take(&mut self.pending_raw);
             for raw in current_batch {
                 let Ok(update) = Update::decode_v1(&raw) else {
@@ -139,16 +144,18 @@ impl YrsEngine {
                     made_progress = true;
                 }
                 if !sv_covers(&sv_after, &upper) {
+                    still_bytes = still_bytes.saturating_add(raw.len());
                     still_pending.push(raw);
                 }
             }
             self.pending_raw = still_pending;
+            self.pending_bytes = still_bytes;
         }
     }
 }
 
 fn peer_to_client_id(peer: PeerId) -> Result<ClientID> {
-    if !peer.is_valid() || peer.0 > MAX_YRS_CLIENT_ID {
+    if !peer.is_valid() || peer.0 > MAX_WRITER_PEER_ID {
         return Err(CollabError::ReusedPeer { peer });
     }
     Ok(ClientID::new(peer.0))
@@ -169,8 +176,10 @@ fn init_yrs_doc_and_undo(client_id: ClientID) -> (Doc, UndoManager<()>) {
 
     let mut tracked_origins = std::collections::HashSet::new();
     tracked_origins.insert(Origin::from(LOCAL_ORIGIN));
+    // Large capture timeout with constant clock merges transactions in the same `action_group`
+    // into one StackItem until `undo_mgr.reset()` is called on group/remote/mode boundaries.
     let opts = UndoOptions::<()> {
-        capture_timeout_millis: 0,
+        capture_timeout_millis: u64::MAX / 2,
         tracked_origins,
         capture_transaction: None,
         timestamp: Arc::new(|| 0u64),
@@ -207,24 +216,53 @@ impl CollabEngine for YrsEngine {
         }
     }
 
-    fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch> {
+    fn prepare_transact(&self, origin: LocalOrigin, intent: Intent) -> Result<PreparedTransaction> {
         validate_local_origin(self.doc_id, self.peer, origin)?;
-
-        // Validate against an isolated clone first so any error leaves `self.doc` unchanged.
-        let scratch = clone_yrs_doc(&self.doc, self.peer)?;
-        let mut scratch_counter = self.claim_counter;
-        apply_yrs_intent(
-            &scratch,
-            self.peer,
-            &mut scratch_counter,
-            EXCLUDED_ORIGIN,
-            &intent,
-        )?;
 
         let base_stamp = self.stamp();
         let base_sv = self.doc.transact().state_vector();
+        let client_id = peer_to_client_id(self.peer)?;
 
-        // Ensure all referenced text containers are in UndoManager scope before mutating.
+        // Validate and export incremental diff on an isolated clone without mutating `self.doc`.
+        let scratch = clone_yrs_doc(&self.doc, self.peer)?;
+        let mut scratch_counter = self.claim_counter;
+        let txn_origin = if origin.source.is_undoable() {
+            LOCAL_ORIGIN
+        } else {
+            EXCLUDED_ORIGIN
+        };
+        apply_yrs_intent_atomic(
+            &scratch,
+            self.peer,
+            &mut scratch_counter,
+            txn_origin,
+            &intent,
+        )?;
+
+        let scratch_txn = scratch.transact();
+        let raw = scratch_txn.encode_diff_v1(&base_sv);
+        let post_engine_clock = u64::from(scratch_txn.state_vector().get(&client_id));
+        let next_counter = self.op_counter.saturating_add(1);
+        let op_id = mint_op_id(self.doc_id, self.peer, next_counter);
+
+        Ok(PreparedTransaction {
+            origin,
+            batch: Batch {
+                op_id,
+                peer: self.peer,
+                base: base_stamp,
+                intent,
+                raw,
+            },
+            post_engine_clock,
+        })
+    }
+
+    fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
+        validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
+        let origin = prepared.origin;
+        let intent = prepared.batch.intent.clone();
+
         for target in collect_text_targets(&intent) {
             self.ensure_text_scoped(target);
         }
@@ -244,17 +282,14 @@ impl CollabEngine for YrsEngine {
             EXCLUDED_ORIGIN
         };
 
-        apply_yrs_intent(
+        apply_yrs_intent_atomic(
             &self.doc,
             self.peer,
             &mut self.claim_counter,
             txn_origin,
             &intent,
         )?;
-
-        let raw = self.doc.transact().encode_diff_v1(&base_sv);
         self.op_counter = self.op_counter.saturating_add(1);
-        let op_id = mint_op_id(self.doc_id, self.peer, self.op_counter);
 
         tracing::info!(
             name: "engine.commit",
@@ -267,13 +302,12 @@ impl CollabEngine for YrsEngine {
             reason = "none",
         );
 
-        Ok(Batch {
-            op_id,
-            peer: self.peer,
-            base: base_stamp,
-            intent,
-            raw,
-        })
+        Ok(prepared.batch)
+    }
+
+    fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch> {
+        let prepared = self.prepare_transact(origin, intent)?;
+        self.commit_prepared(prepared)
     }
 
     fn import(&mut self, raw: &[u8]) -> Result<Applied> {
@@ -293,9 +327,19 @@ impl CollabEngine for YrsEngine {
         let lower = update.state_vector_lower();
 
         let sv_before = self.doc.transact().state_vector();
-        let before_doc = self.project()?;
-
         let missing_dep = !sv_covers(&sv_before, &lower);
+        let already_buffered = self.pending_raw.iter().any(|p| p == raw);
+
+        // Enforce pending count and byte caps BEFORE mutating live state.
+        if missing_dep
+            && !already_buffered
+            && (self.pending_raw.len() >= MAX_YRS_PENDING_UPDATES
+                || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES)
+        {
+            return Err(CollabError::BudgetExceeded);
+        }
+
+        let before_doc = self.project()?;
         self.doc
             .transact_mut_with(REMOTE_ORIGIN)
             .apply_update(update)
@@ -304,14 +348,18 @@ impl CollabEngine for YrsEngine {
             })?;
 
         let sv_mid = self.doc.transact().state_vector();
-        if (missing_dep || !sv_covers(&sv_mid, &upper))
-            && !self.pending_raw.iter().any(|p| p == raw)
-        {
+        if (missing_dep || !sv_covers(&sv_mid, &upper)) && !already_buffered {
+            if self.pending_raw.len() >= MAX_YRS_PENDING_UPDATES
+                || self.pending_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES
+            {
+                return Err(CollabError::BudgetExceeded);
+            }
+            self.pending_bytes = self.pending_bytes.saturating_add(raw.len());
             self.pending_raw.push(raw.to_vec());
         }
         self.replay_pending();
 
-        // Scope any newly discovered remote text containers so future local edits on them are undoable.
+        // Scope any newly discovered remote text containers so future local edits are undoable.
         let texts_reg = self.doc.get_or_insert_map("texts_registry");
         let text_ids: Vec<EntityId> = {
             let txn = self.doc.transact();
@@ -332,19 +380,11 @@ impl CollabEngine for YrsEngine {
         let changed = after_doc.dirty_entities(&before_doc);
         let mut effects = build_visible_effects(&before_doc, &after_doc, &changed);
 
-        if sv_after != sv_before && changed.is_empty() {
-            let fallback_entity = after_doc
-                .nodes
-                .keys()
-                .next()
-                .copied()
-                .unwrap_or(EntityId(self.doc_id.0));
-            effects.push(Effect {
-                entity: fallback_entity,
-                kind: EffectKind::AttrWrite,
-                field: None,
-                shadowed: true,
-            });
+        // Resolve shadowed writes directly from the decoded update's touched containers (no fallback).
+        if sv_after != sv_before {
+            for shadowed in probe_yrs_shadowed_writes(raw, &after_doc, &changed) {
+                effects.push(shadowed);
+            }
         }
 
         let pending = !self.pending_raw.is_empty();
@@ -420,6 +460,7 @@ impl CollabEngine for YrsEngine {
             })?;
 
         let mut restored_pending = Vec::new();
+        let mut restored_bytes = 0usize;
         if let Some(ref sidecar) = cp.pending {
             let chunks = decode_pending_sidecar(sidecar)?;
             for raw in chunks {
@@ -435,20 +476,29 @@ impl CollabEngine for YrsEngine {
                     })?;
                 let sv_now = fresh_doc.transact().state_vector();
                 if !sv_covers(&sv_now, &upper) {
+                    if restored_pending.len() >= MAX_YRS_PENDING_UPDATES
+                        || restored_bytes.saturating_add(raw.len()) > MAX_YRS_PENDING_BYTES
+                    {
+                        return Err(CollabError::BudgetExceeded);
+                    }
+                    restored_bytes = restored_bytes.saturating_add(raw.len());
                     restored_pending.push(raw);
                 }
             }
         }
 
-        if !cp.at.vector.is_empty()
-            && fresh_doc.transact().state_vector().encode_v1() != cp.at.vector
-        {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::DigestMismatch,
-            });
+        if !cp.at.vector.is_empty() {
+            let expected_sv =
+                StateVector::decode_v1(&cp.at.vector).map_err(|_| CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+            if fresh_doc.transact().state_vector() != expected_sv {
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::DigestMismatch,
+                });
+            }
         }
 
-        // Scope existing text containers in the restored doc.
         let mut scoped_texts = BTreeSet::new();
         let texts_reg = fresh_doc.get_or_insert_map("texts_registry");
         let existing_texts: Vec<EntityId> = {
@@ -468,6 +518,7 @@ impl CollabEngine for YrsEngine {
         self.doc = fresh_doc;
         self.scoped_texts = scoped_texts;
         self.pending_raw = restored_pending;
+        self.pending_bytes = restored_bytes;
         self.undo_tracker.reset_for_epoch(self.epoch);
         self.manifest = cp.manifest;
         Ok(())
@@ -576,6 +627,16 @@ impl CollabEngine for YrsEngine {
             raw,
         })
     }
+
+    fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64> {
+        validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, stamp)?;
+        if stamp.vector.is_empty() {
+            return Ok(0);
+        }
+        let sv = StateVector::decode_v1(&stamp.vector).map_err(|_| CollabError::MissingBase)?;
+        let cid = peer_to_client_id(peer)?;
+        Ok(u64::from(sv.get(&cid)))
+    }
 }
 
 fn clone_yrs_doc(doc: &Doc, peer: PeerId) -> Result<Doc> {
@@ -642,10 +703,11 @@ fn decode_pending_sidecar(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
         });
     }
     let count = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    if count > 4096 {
+    if count > MAX_YRS_PENDING_UPDATES {
         return Err(CollabError::BudgetExceeded);
     }
     let mut pos = 4usize;
+    let mut total_bytes = 0usize;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         if pos + 4 > bytes.len() {
@@ -660,6 +722,12 @@ fn decode_pending_sidecar(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             });
+        }
+        total_bytes = total_bytes
+            .checked_add(len)
+            .ok_or(CollabError::BudgetExceeded)?;
+        if total_bytes > MAX_YRS_PENDING_BYTES {
+            return Err(CollabError::BudgetExceeded);
         }
         out.push(bytes[pos..pos + len].to_vec());
         pos += len;
@@ -727,10 +795,32 @@ fn resolve_placements(records: &[PlacementRecord]) -> BTreeMap<EntityId, Placeme
             winners.insert(rec.entity, rec.clone());
         }
     }
-    // Omit deleted entities.
+
+    // 2. Track explicitly deleted nodes and hide their entire descendant subtrees (matching Loro).
+    let mut deleted_ids: BTreeSet<EntityId> = winners
+        .iter()
+        .filter_map(|(id, rec)| rec.deleted.then_some(*id))
+        .collect();
     winners.retain(|_, rec| !rec.deleted);
 
-    // 2. Break containment cycles deterministically by detaching the lowest-ranked cycle edge.
+    loop {
+        let hidden: Vec<EntityId> = winners
+            .iter()
+            .filter_map(|(id, rec)| {
+                rec.parent
+                    .and_then(|p| deleted_ids.contains(&p).then_some(*id))
+            })
+            .collect();
+        if hidden.is_empty() {
+            break;
+        }
+        for id in hidden {
+            winners.remove(&id);
+            deleted_ids.insert(id);
+        }
+    }
+
+    // 3. Break containment cycles deterministically by detaching the lowest-ranked cycle edge.
     loop {
         let mut cycle_edge: Option<EntityId> = None;
         let ids: Vec<EntityId> = winners.keys().copied().collect();
@@ -740,7 +830,6 @@ fn resolve_placements(records: &[PlacementRecord]) -> BTreeMap<EntityId, Placeme
             while let Some(node) = cur {
                 if let Some(pos) = path.iter().position(|&x| x == node) {
                     let cycle_nodes = &path[pos..];
-                    // Pick the edge with lowest (rank, peer, counter, entity) to detach.
                     cycle_edge = cycle_nodes.iter().copied().min_by_key(|id| {
                         let r = &winners[id];
                         (r.rank, r.peer, r.counter, r.entity)
@@ -764,7 +853,7 @@ fn resolve_placements(records: &[PlacementRecord]) -> BTreeMap<EntityId, Placeme
         }
     }
 
-    // 3. Detach any node whose parent no longer exists.
+    // 4. Detach any orphan whose parent was never created (not deleted).
     let live_ids: BTreeSet<EntityId> = winners.keys().copied().collect();
     for rec in winners.values_mut() {
         if let Some(p) = rec.parent {
@@ -819,7 +908,9 @@ fn resolve_lists(claims: &[ListClaim]) -> BTreeMap<EntityId, Vec<ListClaim>> {
     per_list
 }
 
-fn apply_yrs_intent(
+/// Apply an entire `Intent` (including nested `Intent::Compound`) inside ONE single `TransactionMut`
+/// so compound operations commit atomically and form a single undo step.
+fn apply_yrs_intent_atomic(
     doc: &Doc,
     peer: PeerId,
     claim_counter: &mut u64,
@@ -832,6 +923,40 @@ fn apply_yrs_intent(
     let texts_reg = doc.get_or_insert_map("texts_registry");
     let doc_meta = doc.get_or_insert_map("doc_meta");
 
+    // Pre-register every referenced text container before opening the single TransactionMut.
+    let mut text_refs = BTreeMap::new();
+    for target in collect_text_targets(intent) {
+        text_refs.insert(target, doc.get_or_insert_text(format!("text:{}", target.0)));
+    }
+
+    let mut txn = doc.transact_mut_with(txn_origin);
+    let ctx = YrsRoots {
+        nodes_meta: &nodes_meta,
+        tree_placements: &tree_placements,
+        list_claims: &list_claims,
+        texts_reg: &texts_reg,
+        doc_meta: &doc_meta,
+        text_refs: &text_refs,
+    };
+    apply_yrs_intent_in_txn(&mut txn, &ctx, peer, claim_counter, intent)
+}
+
+struct YrsRoots<'a> {
+    nodes_meta: &'a MapRef,
+    tree_placements: &'a MapRef,
+    list_claims: &'a MapRef,
+    texts_reg: &'a MapRef,
+    doc_meta: &'a MapRef,
+    text_refs: &'a BTreeMap<EntityId, yrs::TextRef>,
+}
+
+fn apply_yrs_intent_in_txn(
+    txn: &mut TransactionMut<'_>,
+    roots: &YrsRoots<'_>,
+    peer: PeerId,
+    claim_counter: &mut u64,
+    intent: &Intent,
+) -> Result<()> {
     match intent {
         Intent::CreateNode {
             id,
@@ -840,12 +965,9 @@ fn apply_yrs_intent(
             node_kind,
             attrs,
         } => {
-            let (live, max_rank) = {
-                let txn = doc.transact();
-                let all = read_placements(&tree_placements, &txn);
-                let mr = all.iter().map(|r| r.rank).max().unwrap_or(0);
-                (resolve_placements(&all), mr)
-            };
+            let all = read_placements(roots.tree_placements, txn);
+            let max_rank = all.iter().map(|r| r.rank).max().unwrap_or(0);
+            let live = resolve_placements(&all);
             if live.contains_key(id) {
                 return Err(CollabError::InvalidIntent {
                     code: IntentErrorCode::DuplicateEntityId,
@@ -883,11 +1005,14 @@ fn apply_yrs_intent(
             let val = serde_json::to_string(&record).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            tree_placements.insert(&mut txn, key, val);
-            nodes_meta.insert(&mut txn, format!("kind:{}", id.0), node_kind.as_str());
+            roots.tree_placements.insert(txn, key, val);
+            roots
+                .nodes_meta
+                .insert(txn, format!("kind:{}", id.0), node_kind.as_str());
             for (k, v) in attrs {
-                nodes_meta.insert(&mut txn, format!("attr:{}:{k}", id.0), v.as_str());
+                roots
+                    .nodes_meta
+                    .insert(txn, format!("attr:{}:{k}", id.0), v.as_str());
             }
             Ok(())
         }
@@ -896,12 +1021,9 @@ fn apply_yrs_intent(
             new_parent,
             index,
         } => {
-            let (live, max_rank) = {
-                let txn = doc.transact();
-                let all = read_placements(&tree_placements, &txn);
-                let mr = all.iter().map(|r| r.rank).max().unwrap_or(0);
-                (resolve_placements(&all), mr)
-            };
+            let all = read_placements(roots.tree_placements, txn);
+            let max_rank = all.iter().map(|r| r.rank).max().unwrap_or(0);
+            let live = resolve_placements(&all);
             if !live.contains_key(id) {
                 return Err(CollabError::InvalidIntent {
                     code: IntentErrorCode::TargetNotFound,
@@ -918,7 +1040,6 @@ fn apply_yrs_intent(
                         code: IntentErrorCode::TargetNotFound,
                     });
                 }
-                // Check local ancestor chain for immediate cycle.
                 let mut cur = Some(*p);
                 while let Some(anc) = cur {
                     if anc == *id {
@@ -954,17 +1075,13 @@ fn apply_yrs_intent(
             let val = serde_json::to_string(&record).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            tree_placements.insert(&mut txn, key, val);
+            roots.tree_placements.insert(txn, key, val);
             Ok(())
         }
         Intent::DeleteNode { id } => {
-            let (live, max_rank) = {
-                let txn = doc.transact();
-                let all = read_placements(&tree_placements, &txn);
-                let mr = all.iter().map(|r| r.rank).max().unwrap_or(0);
-                (resolve_placements(&all), mr)
-            };
+            let all = read_placements(roots.tree_placements, txn);
+            let max_rank = all.iter().map(|r| r.rank).max().unwrap_or(0);
+            let live = resolve_placements(&all);
             if !live.contains_key(id) {
                 return Err(CollabError::InvalidIntent {
                     code: IntentErrorCode::TargetNotFound,
@@ -988,44 +1105,48 @@ fn apply_yrs_intent(
             let val = serde_json::to_string(&record).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            tree_placements.insert(&mut txn, key, val);
+            roots.tree_placements.insert(txn, key, val);
             Ok(())
         }
         Intent::SetAttr { id, key, value } => {
-            let exists = {
-                let txn = doc.transact();
-                resolve_placements(&read_placements(&tree_placements, &txn)).contains_key(id)
-            };
-            if !exists {
+            let live = resolve_placements(&read_placements(roots.tree_placements, txn));
+            if !live.contains_key(id) {
                 return Err(CollabError::InvalidIntent {
                     code: IntentErrorCode::TargetNotFound,
                 });
             }
             let attr_key = format!("attr:{}:{key}", id.0);
-            let mut txn = doc.transact_mut_with(txn_origin);
             match value {
                 Some(v) => {
-                    nodes_meta.insert(&mut txn, attr_key, v.as_str());
+                    roots.nodes_meta.insert(txn, attr_key, v.as_str());
                 }
                 None => {
-                    nodes_meta.remove(&mut txn, &attr_key);
+                    roots.nodes_meta.remove(txn, &attr_key);
                 }
             }
             Ok(())
         }
         Intent::TextInsert { target, pos, text } => {
-            let text_ref = doc.get_or_insert_text(format!("text:{}", target.0));
-            let current = text_ref.get_string(&doc.transact());
+            let text_ref = roots
+                .text_refs
+                .get(target)
+                .ok_or(CollabError::InvalidIntent {
+                    code: IntentErrorCode::TargetNotFound,
+                })?;
+            let current = text_ref.get_string(txn);
             let byte_pos = scalar_to_utf8_offset(&current, *pos as usize)?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            texts_reg.insert(&mut txn, target.0.to_string(), true);
-            text_ref.insert(&mut txn, byte_pos as u32, text);
+            roots.texts_reg.insert(txn, target.0.to_string(), true);
+            text_ref.insert(txn, byte_pos as u32, text);
             Ok(())
         }
         Intent::TextDelete { target, pos, len } => {
-            let text_ref = doc.get_or_insert_text(format!("text:{}", target.0));
-            let current = text_ref.get_string(&doc.transact());
+            let text_ref = roots
+                .text_refs
+                .get(target)
+                .ok_or(CollabError::InvalidIntent {
+                    code: IntentErrorCode::TargetNotFound,
+                })?;
+            let current = text_ref.get_string(txn);
             let start_scalar = *pos as usize;
             let end_scalar =
                 start_scalar
@@ -1035,8 +1156,7 @@ fn apply_yrs_intent(
                     })?;
             let start_byte = scalar_to_utf8_offset(&current, start_scalar)?;
             let end_byte = scalar_to_utf8_offset(&current, end_scalar)?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            text_ref.remove_range(&mut txn, start_byte as u32, (end_byte - start_byte) as u32);
+            text_ref.remove_range(txn, start_byte as u32, (end_byte - start_byte) as u32);
             Ok(())
         }
         Intent::TextMark {
@@ -1051,14 +1171,18 @@ fn apply_yrs_intent(
                     code: IntentErrorCode::OutOfBounds,
                 });
             }
-            let text_ref = doc.get_or_insert_text(format!("text:{}", target.0));
-            let current = text_ref.get_string(&doc.transact());
+            let text_ref = roots
+                .text_refs
+                .get(target)
+                .ok_or(CollabError::InvalidIntent {
+                    code: IntentErrorCode::TargetNotFound,
+                })?;
+            let current = text_ref.get_string(txn);
             let start_byte = scalar_to_utf8_offset(&current, *start as usize)?;
             let end_byte = scalar_to_utf8_offset(&current, *end as usize)?;
             let attrs = Attrs::from([(Arc::from(key.as_str()), Any::from(value.as_str()))]);
-            let mut txn = doc.transact_mut_with(txn_origin);
             text_ref.format(
-                &mut txn,
+                txn,
                 start_byte as u32,
                 (end_byte - start_byte) as u32,
                 attrs,
@@ -1076,14 +1200,18 @@ fn apply_yrs_intent(
                     code: IntentErrorCode::OutOfBounds,
                 });
             }
-            let text_ref = doc.get_or_insert_text(format!("text:{}", target.0));
-            let current = text_ref.get_string(&doc.transact());
+            let text_ref = roots
+                .text_refs
+                .get(target)
+                .ok_or(CollabError::InvalidIntent {
+                    code: IntentErrorCode::TargetNotFound,
+                })?;
+            let current = text_ref.get_string(txn);
             let start_byte = scalar_to_utf8_offset(&current, *start as usize)?;
             let end_byte = scalar_to_utf8_offset(&current, *end as usize)?;
             let attrs = Attrs::from([(Arc::from(key.as_str()), Any::Null)]);
-            let mut txn = doc.transact_mut_with(txn_origin);
             text_ref.format(
-                &mut txn,
+                txn,
                 start_byte as u32,
                 (end_byte - start_byte) as u32,
                 attrs,
@@ -1096,12 +1224,9 @@ fn apply_yrs_intent(
             item_id,
             value,
         } => {
-            let (lists, max_rank) = {
-                let txn = doc.transact();
-                let all = read_list_claims(&list_claims, &txn);
-                let mr = all.iter().map(|c| c.rank).max().unwrap_or(0);
-                (resolve_lists(&all), mr)
-            };
+            let all = read_list_claims(roots.list_claims, txn);
+            let max_rank = all.iter().map(|c| c.rank).max().unwrap_or(0);
+            let lists = resolve_lists(&all);
             let keys: Vec<String> = lists
                 .get(list_id)
                 .map(|v| v.iter().map(|c| c.order_key.clone()).collect())
@@ -1126,17 +1251,13 @@ fn apply_yrs_intent(
             let val = serde_json::to_string(&claim).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            list_claims.insert(&mut txn, key, val);
+            roots.list_claims.insert(txn, key, val);
             Ok(())
         }
         Intent::ListMove { list_id, from, to } => {
-            let (lists, max_rank) = {
-                let txn = doc.transact();
-                let all = read_list_claims(&list_claims, &txn);
-                let mr = all.iter().map(|c| c.rank).max().unwrap_or(0);
-                (resolve_lists(&all), mr)
-            };
+            let all = read_list_claims(roots.list_claims, txn);
+            let max_rank = all.iter().map(|c| c.rank).max().unwrap_or(0);
+            let lists = resolve_lists(&all);
             let items = lists.get(list_id).ok_or(CollabError::InvalidIntent {
                 code: IntentErrorCode::TargetNotFound,
             })?;
@@ -1174,8 +1295,7 @@ fn apply_yrs_intent(
             let val = serde_json::to_string(&claim).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            list_claims.insert(&mut txn, key, val);
+            roots.list_claims.insert(txn, key, val);
             Ok(())
         }
         Intent::ListSet {
@@ -1183,12 +1303,9 @@ fn apply_yrs_intent(
             index,
             value,
         } => {
-            let (lists, max_rank) = {
-                let txn = doc.transact();
-                let all = read_list_claims(&list_claims, &txn);
-                let mr = all.iter().map(|c| c.rank).max().unwrap_or(0);
-                (resolve_lists(&all), mr)
-            };
+            let all = read_list_claims(roots.list_claims, txn);
+            let max_rank = all.iter().map(|c| c.rank).max().unwrap_or(0);
+            let lists = resolve_lists(&all);
             let items = lists.get(list_id).ok_or(CollabError::InvalidIntent {
                 code: IntentErrorCode::TargetNotFound,
             })?;
@@ -1216,17 +1333,13 @@ fn apply_yrs_intent(
             let val = serde_json::to_string(&claim).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            list_claims.insert(&mut txn, key, val);
+            roots.list_claims.insert(txn, key, val);
             Ok(())
         }
         Intent::ListDelete { list_id, index } => {
-            let (lists, max_rank) = {
-                let txn = doc.transact();
-                let all = read_list_claims(&list_claims, &txn);
-                let mr = all.iter().map(|c| c.rank).max().unwrap_or(0);
-                (resolve_lists(&all), mr)
-            };
+            let all = read_list_claims(roots.list_claims, txn);
+            let max_rank = all.iter().map(|c| c.rank).max().unwrap_or(0);
+            let lists = resolve_lists(&all);
             let items = lists.get(list_id).ok_or(CollabError::InvalidIntent {
                 code: IntentErrorCode::TargetNotFound,
             })?;
@@ -1254,18 +1367,16 @@ fn apply_yrs_intent(
             let val = serde_json::to_string(&claim).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
             })?;
-            let mut txn = doc.transact_mut_with(txn_origin);
-            list_claims.insert(&mut txn, key, val);
+            roots.list_claims.insert(txn, key, val);
             Ok(())
         }
         Intent::SetMetadata { key, value } => {
-            let mut txn = doc.transact_mut_with(txn_origin);
             match value {
                 Some(v) => {
-                    doc_meta.insert(&mut txn, key.as_str(), v.as_str());
+                    roots.doc_meta.insert(txn, key.as_str(), v.as_str());
                 }
                 None => {
-                    doc_meta.remove(&mut txn, key);
+                    roots.doc_meta.remove(txn, key);
                 }
             }
             Ok(())
@@ -1277,7 +1388,7 @@ fn apply_yrs_intent(
                 });
             }
             for item in items {
-                apply_yrs_intent(doc, peer, claim_counter, txn_origin, item)?;
+                apply_yrs_intent_in_txn(txn, roots, peer, claim_counter, item)?;
             }
             Ok(())
         }
@@ -1300,7 +1411,6 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
         let txn = doc.transact();
         let resolved = resolve_placements(&read_placements(&tree_placements, &txn));
 
-        // Collect kinds and attrs per entity.
         let mut kinds: BTreeMap<EntityId, String> = BTreeMap::new();
         let mut attrs_map: BTreeMap<EntityId, BTreeMap<String, String>> = BTreeMap::new();
         for (k, v) in nodes_meta.iter(&txn) {
@@ -1323,7 +1433,6 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
             }
         }
 
-        // Group live nodes by parent and sort deterministically by (order_key, entity_id).
         let mut by_parent: BTreeMap<Option<EntityId>, Vec<&PlacementRecord>> = BTreeMap::new();
         for rec in resolved.values() {
             by_parent.entry(rec.parent).or_default().push(rec);
@@ -1348,7 +1457,6 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
             }
         }
 
-        // Resolve lists.
         for (list_id, items) in resolve_lists(&read_list_claims(&list_claims, &txn)) {
             sem.lists.insert(
                 list_id,
@@ -1362,13 +1470,11 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
             );
         }
 
-        // Collect registered text entity IDs.
         text_ids = texts_reg
             .iter(&txn)
             .filter_map(|(k, _)| Uuid::parse_str(k).ok().map(EntityId))
             .collect();
 
-        // Project document metadata.
         for (k, v) in doc_meta.iter(&txn) {
             if let Out::Any(Any::String(s)) = v {
                 sem.metadata.insert(k.to_string(), s.to_string());
@@ -1376,7 +1482,6 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
         }
     }
 
-    // Project rich-text runs outside the earlier read txn (since `get_or_insert_text` borrows doc).
     for entity_id in text_ids {
         let text_ref = doc.get_or_insert_text(format!("text:{}", entity_id.0));
         let txn = doc.transact();
@@ -1405,6 +1510,96 @@ fn project_yrs_doc(doc: &Doc) -> Result<SemanticDoc> {
     }
 
     Ok(sem)
+}
+
+/// Resolve shadowed writes directly by applying `raw` into a disposable empty probe doc and
+/// inspecting the exact entities/keys touched by that update (no arbitrary fallback).
+fn probe_yrs_shadowed_writes(
+    raw: &[u8],
+    after_doc: &SemanticDoc,
+    changed: &[EntityId],
+) -> Vec<Effect> {
+    let mut out = Vec::new();
+    let Ok(upd) = Update::decode_v1(raw) else {
+        return out;
+    };
+    let probe = Doc::with_options(DocOptions {
+        client_id: ClientID::new(1),
+        offset_kind: OffsetKind::Bytes,
+        skip_gc: true,
+        ..DocOptions::default()
+    });
+    let nodes_meta = probe.get_or_insert_map("nodes_meta");
+    let tree_placements = probe.get_or_insert_map("tree_placements");
+    let list_claims = probe.get_or_insert_map("list_claims");
+    if probe.transact_mut().apply_update(upd).is_err() {
+        return out;
+    }
+
+    let txn = probe.transact();
+    let mut seen: BTreeSet<(EntityId, EffectKind, Option<String>)> = BTreeSet::new();
+
+    // 1. Exact node attribute writes (`attr:<uuid>:<key>`).
+    for (k, v) in nodes_meta.iter(&txn) {
+        let Some(rest) = k.strip_prefix("attr:") else {
+            continue;
+        };
+        let Some((uuid_str, attr_key)) = rest.split_once(':') else {
+            continue;
+        };
+        let Ok(uuid) = Uuid::parse_str(uuid_str) else {
+            continue;
+        };
+        let entity = EntityId(uuid);
+        let written = match v {
+            Out::Any(Any::String(s)) => Some(s.to_string()),
+            _ => None,
+        };
+        let current = after_doc
+            .nodes
+            .get(&entity)
+            .and_then(|n| n.attrs.get(attr_key))
+            .cloned();
+        if !changed.contains(&entity) || written != current {
+            let field = Some(attr_key.to_string());
+            if seen.insert((entity, EffectKind::AttrWrite, field.clone())) {
+                out.push(Effect {
+                    entity,
+                    kind: EffectKind::AttrWrite,
+                    field,
+                    shadowed: true,
+                });
+            }
+        }
+    }
+
+    // 2. Shadowed placement claims.
+    for rec in read_placements(&tree_placements, &txn) {
+        if !changed.contains(&rec.entity) && seen.insert((rec.entity, EffectKind::NodeMove, None)) {
+            out.push(Effect {
+                entity: rec.entity,
+                kind: EffectKind::NodeMove,
+                field: None,
+                shadowed: true,
+            });
+        }
+    }
+
+    // 3. Shadowed list claims.
+    for claim in read_list_claims(&list_claims, &txn) {
+        if !changed.contains(&claim.list_id)
+            && seen.insert((claim.list_id, EffectKind::ListEdit, None))
+        {
+            out.push(Effect {
+                entity: claim.list_id,
+                kind: EffectKind::ListEdit,
+                field: None,
+                shadowed: true,
+            });
+        }
+    }
+
+    out
 }
 
 fn yrs_any_to_string(v: &Any) -> Option<String> {

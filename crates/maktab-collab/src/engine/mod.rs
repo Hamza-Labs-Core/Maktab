@@ -8,7 +8,7 @@ pub mod yrs;
 use crate::semantic::SemanticDoc;
 use maktab_protocol::collab::{
     Applied, Batch, Checkpoint, Codec, CollabError, Cut, Digest, Effect, EffectKind, EffectSet,
-    EntityId, IntentErrorCode, LocalOrigin, PeerId, Stamp,
+    EntityId, Intent, IntentErrorCode, LocalOrigin, PeerId, Stamp,
 };
 use maktab_protocol::DocumentId;
 
@@ -70,6 +70,17 @@ pub struct EngineConfig {
     pub manifest: Digest,
 }
 
+/// A validated local transaction prepared on an isolated scratch state before journaling.
+///
+/// The live engine is untouched until [`CollabEngine::commit_prepared`] is called after the
+/// journal entry commits durably, eliminating per-keystroke checkpoints and rollbacks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PreparedTransaction {
+    pub origin: LocalOrigin,
+    pub batch: Batch,
+    pub post_engine_clock: u64,
+}
+
 /// Actor-local CRDT collaboration engine contract (`S05-01`).
 ///
 /// Intentionally carries no unconditional `Send + Sync` bounds: each instance lives inside
@@ -77,11 +88,7 @@ pub struct EngineConfig {
 /// boundaries.
 pub trait CollabEngine {
     fn stamp(&self) -> Stamp;
-    fn transact(
-        &mut self,
-        origin: LocalOrigin,
-        intent: maktab_protocol::collab::Intent,
-    ) -> Result<Batch>;
+    fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch>;
     fn import(&mut self, raw: &[u8]) -> Result<Applied>;
     fn delta(&mut self, since: &Stamp) -> Result<Vec<u8>>;
     fn checkpoint(&mut self, cut: Cut) -> Result<Checkpoint>;
@@ -89,6 +96,17 @@ pub trait CollabEngine {
     fn project(&self) -> Result<SemanticDoc>;
     fn undo(&mut self, origin: LocalOrigin) -> Result<Batch>;
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch>;
+
+    /// Validate and export an incremental delta from an isolated scratch fork WITHOUT
+    /// mutating live engine state. Callers journal the returned `PreparedTransaction`, then
+    /// apply it via [`Self::commit_prepared`].
+    fn prepare_transact(&self, origin: LocalOrigin, intent: Intent) -> Result<PreparedTransaction>;
+
+    /// Apply a previously prepared (and durably journaled) transaction to the live engine.
+    fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch>;
+
+    /// Inspect `stamp` and return the highest applied engine clock for `peer` (0 if absent).
+    fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64>;
 }
 
 /// Validate a UTF-16 code-unit offset against `text` and convert it to a logical Unicode

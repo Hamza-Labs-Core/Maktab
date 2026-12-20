@@ -2,14 +2,30 @@
 //!
 //! - Logical entity UUIDs are minted deterministically once at import or creation and
 //!   carried across epochs.
-//! - Persistent engine peers are allocated per exclusive local writer and committed
-//!   atomically with journal entries. Live `PeerLease` handles are intentionally non-`Clone`
-//!   so a cloned profile or second writer must allocate a fresh peer.
+//! - `GENESIS_PEER_ID` (`PeerId(1)`) is reserved exclusively for server-side canonical
+//!   genesis publication; live writers allocate cryptographically random 53-bit peer IDs
+//!   in `2..=(2^53 - 1)` so independent devices and restarts never collide and Yrs 0.28's
+//!   53-bit `ClientID` never aliases.
+//! - Live `PeerLease` handles are intentionally non-`Clone` so a cloned profile or second
+//!   writer must allocate a fresh peer.
 
-use maktab_protocol::collab::{CollabError, Digest, EntityId, PeerId};
+use maktab_protocol::collab::{CollabError, CorruptInputCode, Digest, EntityId, PeerId};
 use maktab_protocol::{DocumentId, OperationId};
 use std::collections::BTreeMap;
 use uuid::Uuid;
+
+/// Reserved peer ID used exclusively by server-side canonical genesis publication.
+/// Live client writers never allocate or claim this peer ID.
+pub const GENESIS_PEER_ID: PeerId = PeerId(1);
+
+/// Maximum valid peer ID (`2^53 - 1`), guaranteeing lossless 1:1 mapping into both
+/// Loro `PeerID` (`u64`) and Yrs 0.28 53-bit `ClientID` (as well as JS safe integers).
+pub const MAX_WRITER_PEER_ID: u64 = (1u64 << 53) - 1;
+
+/// Returns `true` if `peer` is a valid non-reserved writer peer (`2..=(2^53 - 1)`).
+pub const fn is_valid_writer_peer(peer: PeerId) -> bool {
+    peer.0 >= 2 && peer.0 <= MAX_WRITER_PEER_ID
+}
 
 /// Mint a deterministic, immutable logical entity UUID from `(doc_id, source_sha256, native_ref)`.
 ///
@@ -33,6 +49,21 @@ pub fn mint_op_id(doc_id: DocumentId, peer: PeerId, counter: u64) -> OperationId
     OperationId(Uuid::new_v5(&doc_id.0, &material))
 }
 
+/// Mint a cryptographically random writer `PeerId` in `2..=(2^53 - 1)`.
+pub fn mint_random_peer_id() -> Result<PeerId, CollabError> {
+    for _ in 0..64 {
+        let mut buf = [0u8; 8];
+        getrandom::getrandom(&mut buf).map_err(|_| CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        })?;
+        let candidate = PeerId(u64::from_le_bytes(buf) & MAX_WRITER_PEER_ID);
+        if is_valid_writer_peer(candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(CollabError::BudgetExceeded)
+}
+
 /// Exclusive local writer lease. Intentionally NOT `Clone` so a live peer can never be cloned.
 #[derive(Debug, Eq, PartialEq)]
 pub struct PeerLease {
@@ -50,7 +81,7 @@ impl PeerLease {
         initial_counter: u64,
         writer_id: impl Into<String>,
     ) -> Result<Self, CollabError> {
-        if !peer.is_valid() {
+        if !is_valid_writer_peer(peer) {
             return Err(CollabError::ReusedPeer { peer });
         }
         Ok(Self {
@@ -77,13 +108,21 @@ impl PeerLease {
         &self.writer_id
     }
 
+    /// Raise the lease counter to at least `persisted_counter` (used when reopening from a
+    /// durable journal so `op_id`s never repeat).
+    pub fn sync_min_counter(&mut self, persisted_counter: u64) {
+        if persisted_counter > self.counter {
+            self.counter = persisted_counter;
+        }
+    }
+
     /// Advance the local monotonic counter and return the newly allocated value.
     pub fn next_counter(&mut self) -> u64 {
         self.counter = self.counter.saturating_add(1);
         self.counter
     }
 
-    /// Roll back the local counter if an atomic journal write fails.
+    /// Roll back the local counter if an atomic journal write fails before engine commit.
     pub fn rollback_counter(&mut self, previous: u64) {
         self.counter = previous;
     }
@@ -93,54 +132,49 @@ impl PeerLease {
 #[derive(Debug, Default)]
 pub struct PeerRegistry {
     active: BTreeMap<(Uuid, PeerId), String>,
-    next_peer: u64,
 }
 
 impl PeerRegistry {
     pub fn new() -> Self {
         Self {
             active: BTreeMap::new(),
-            next_peer: 1,
         }
     }
 
-    /// Allocate a fresh exclusive peer ID for a local writer on `doc_id`.
+    /// Allocate a fresh cryptographically random 53-bit peer ID (`2..=(2^53 - 1)`) for a
+    /// local writer on `doc_id`. Never collides with `GENESIS_PEER_ID` or another active peer.
     pub fn allocate_exclusive(
         &mut self,
         doc_id: DocumentId,
         writer_id: impl Into<String>,
     ) -> Result<PeerLease, CollabError> {
         let writer = writer_id.into();
-        while self.next_peer == 0
-            || self
-                .active
-                .contains_key(&(doc_id.0, PeerId(self.next_peer)))
-        {
-            self.next_peer = self
-                .next_peer
-                .checked_add(1)
-                .ok_or(CollabError::BudgetExceeded)?;
+        for _ in 0..64 {
+            let peer = mint_random_peer_id()?;
+            if !self.active.contains_key(&(doc_id.0, peer)) {
+                self.active.insert((doc_id.0, peer), writer.clone());
+                return PeerLease::new(doc_id, peer, 0, writer);
+            }
         }
-        let peer = PeerId(self.next_peer);
-        self.next_peer = self.next_peer.saturating_add(1);
-        self.active.insert((doc_id.0, peer), writer.clone());
-        PeerLease::new(doc_id, peer, 0, writer)
+        Err(CollabError::BudgetExceeded)
     }
 
-    /// Attempt to claim an existing peer ID. Fails closed with `CollabError::ReusedPeer` if
-    /// the peer is invalid or currently held by any live writer.
+    /// Claim a previously persisted peer ID and restore its durable `persisted_counter`.
+    /// Fails closed with `CollabError::ReusedPeer` if the peer is `0`, `GENESIS_PEER_ID`,
+    /// exceeds `MAX_WRITER_PEER_ID`, or is currently held by another live writer.
     pub fn claim_existing(
         &mut self,
         doc_id: DocumentId,
         peer: PeerId,
+        persisted_counter: u64,
         writer_id: impl Into<String>,
     ) -> Result<PeerLease, CollabError> {
-        if !peer.is_valid() || self.active.contains_key(&(doc_id.0, peer)) {
+        if !is_valid_writer_peer(peer) || self.active.contains_key(&(doc_id.0, peer)) {
             return Err(CollabError::ReusedPeer { peer });
         }
         let writer = writer_id.into();
         self.active.insert((doc_id.0, peer), writer.clone());
-        PeerLease::new(doc_id, peer, 0, writer)
+        PeerLease::new(doc_id, peer, persisted_counter, writer)
     }
 
     /// Release an exclusive lease when a local writer actor closes cleanly.

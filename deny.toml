@@ -13,12 +13,25 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CDLA-Permissive-2.0",
-    "MPL-2.0", # Weak file-level copyleft (not GPL/AGPL/LGPL), used by imbl/bitmaps via loro 1.21.1.
 ]
 private = { ignore = true }
 # libFuzzer itself is under the permissive University of Illinois/NCSA licence. It is
 # linked only into the fuzz targets under `fuzz/`, never into a shipped binary.
 exceptions = [{ allow = ["NCSA"], crate = "libfuzzer-sys" }]
+
+# Weak file-level copyleft (not GPL/AGPL/LGPL), scoped strictly to Loro 1.21.1's transitive
+# persistent-collection crates.
+[[licenses.exceptions]]
+name = "imbl"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "imbl-sized-chunks"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "bitmaps"
+allow = ["MPL-2.0"]
 
 [bans]
 # RUSTSEC-2023-0071 (Marvin timing side channel) affects every `rsa` release before 0.10.

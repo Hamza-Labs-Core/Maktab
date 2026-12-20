@@ -153,6 +153,7 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
     )
     .unwrap();
     let req = ProjectionRequest {
+        doc_id: doc,
         source_bytes: &zip,
         manifest: &inv.manifest,
         baseline_doc: &inv.baseline_doc,
@@ -183,6 +184,20 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
         capability = secret_capability,
         vault_key = secret_vault_key,
         "genesis completed"
+    );
+
+    // A non-collab event must drop every collab-specific field.
+    tracing::info!(
+        name: "unrelated.event",
+        codec = "loro_v1",
+        export_route = "original",
+        schema = 1u64,
+        epoch = 1u64,
+        pending_count = 3u64,
+        changed_parts = 2u64,
+        outcome = "genesis_committed",
+        reason = "wrong_codec",
+        "non collab event"
     );
 
     let mut log_contents = String::new();
@@ -230,16 +245,38 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
         "duration_ms",
     ];
     let mut events = Vec::new();
+    let mut saw_unrelated = false;
     for line in log_contents.lines() {
         let entry: Value = serde_json::from_str(line).unwrap();
-        for key in entry.as_object().unwrap().keys() {
+        let obj = entry.as_object().unwrap();
+        for key in obj.keys() {
             assert!(
                 allowed.contains(&key.as_str()),
                 "unexpected telemetry field {key}"
             );
         }
-        events.push(entry["event"].as_str().unwrap_or_default().to_owned());
+        let ev = entry["event"].as_str().unwrap_or_default().to_owned();
+        if ev == "unrelated.event" {
+            saw_unrelated = true;
+            for collab_only in [
+                "codec",
+                "export_route",
+                "schema",
+                "epoch",
+                "pending_count",
+                "changed_parts",
+                "outcome",
+                "reason",
+            ] {
+                assert!(
+                    !obj.contains_key(collab_only),
+                    "non-collab event must drop collab field `{collab_only}`: {entry}"
+                );
+            }
+        }
+        events.push(ev);
     }
+    assert!(saw_unrelated, "expected unrelated.event entry in log");
 
     for required in [
         "collab.genesis",

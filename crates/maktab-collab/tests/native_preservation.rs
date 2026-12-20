@@ -8,16 +8,16 @@ use maktab_collab::preservation::projection::{
 };
 use maktab_collab::preservation::verify::{verify_export, VerifiedExport};
 use maktab_collab::preservation::zip_sandbox::{build_zip_archive, read_zip_archive};
-use maktab_collab::semantic::{SemanticDoc, SemanticNode};
 use maktab_protocol::collab::{
     BlobId, BlockReasonCode, Codec, CollabError, Digest, ExportPlan, NativeKind, NativeRef,
-    PartPolicy, SourceSpan,
+    SourceSpan,
 };
 use maktab_protocol::native::Locale;
 use maktab_protocol::DocumentId;
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
 use uuid::Uuid;
+
+const FULL_CONTENT_TYPES: &[u8] = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/></Types>"#;
 
 fn sha256(bytes: &[u8]) -> Digest {
     let mut h = Sha256::new();
@@ -27,10 +27,7 @@ fn sha256(bytes: &[u8]) -> Digest {
 
 fn docx_fixture() -> Vec<u8> {
     build_zip_archive(&[
-        (
-            "[Content_Types].xml",
-            br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#.as_slice(),
-        ),
+        ("[Content_Types].xml", FULL_CONTENT_TYPES),
         (
             "_rels/.rels",
             br#"<Relationships><Relationship Id="rId1" Target="word/document.xml"/></Relationships>"#,
@@ -53,7 +50,7 @@ fn docx_fixture() -> Vec<u8> {
 
 fn xlsx_fixture() -> Vec<u8> {
     build_zip_archive(&[
-        ("[Content_Types].xml", br#"<Types/>"#.as_slice()),
+        ("[Content_Types].xml", FULL_CONTENT_TYPES),
         (
             "_rels/.rels",
             br#"<Relationships><Relationship Id="rId1" Target="xl/workbook.xml"/></Relationships>"#,
@@ -76,10 +73,14 @@ fn xlsx_fixture() -> Vec<u8> {
 
 fn pptx_fixture() -> Vec<u8> {
     build_zip_archive(&[
-        ("[Content_Types].xml", br#"<Types/>"#.as_slice()),
+        ("[Content_Types].xml", FULL_CONTENT_TYPES),
+        (
+            "_rels/.rels",
+            br#"<Relationships><Relationship Id="rId1" Target="ppt/presentation.xml"/></Relationships>"#,
+        ),
         (
             "ppt/presentation.xml",
-            br#"<p:presentation><p:sldIdLst/></p:presentation>"#.as_slice(),
+            br#"<p:presentation><p:sldIdLst/></p:presentation>"#,
         ),
         (
             "ppt/slides/slide1.xml",
@@ -121,37 +122,6 @@ fn signed_pdf_fixture() -> Vec<u8> {
     pdf
 }
 
-fn baseline_doc_from_manifest(
-    manifest: &maktab_protocol::collab::Manifest,
-    entries: &BTreeMap<String, Vec<u8>>,
-) -> SemanticDoc {
-    let mut doc = SemanticDoc::default();
-    for part in &manifest.parts {
-        if let Some(id) = manifest.native_ids.get_entity(&part.key) {
-            let mut attrs = BTreeMap::new();
-            attrs.insert(String::from("policy"), format!("{:?}", part.policy));
-            doc.nodes.insert(
-                id,
-                SemanticNode {
-                    id,
-                    parent: None,
-                    order: doc.nodes.len() as u32,
-                    node_kind: String::from("native_part"),
-                    attrs,
-                },
-            );
-            if part.policy == PartPolicy::Editable {
-                if let Some(raw) = entries.get(part.key.as_str()) {
-                    if let Ok(s) = std::str::from_utf8(raw) {
-                        doc.set_plain_text(id, s);
-                    }
-                }
-            }
-        }
-    }
-    doc
-}
-
 #[test]
 fn all_five_clean_file_families_export_byte_identically() {
     let fixtures: [(NativeKind, Vec<u8>); 5] = [
@@ -172,12 +142,12 @@ fn all_five_clean_file_families_export_byte_identically() {
 
         let baseline = inv.baseline_doc.clone();
         let mut edited_then_undone = baseline.clone();
-        // Edit and undo back to exact baseline semantics (with ignored private metadata).
         edited_then_undone
             .private_views
             .insert(String::from("zoom"), String::from("125%"));
 
         let req = ProjectionRequest {
+            doc_id,
             source_bytes: &bytes,
             manifest: &inv.manifest,
             baseline_doc: &baseline,
@@ -208,7 +178,7 @@ fn all_five_clean_file_families_export_byte_identically() {
 }
 
 #[test]
-fn safe_part_patch_preserves_untouched_digests_and_reopens_cleanly() {
+fn safe_part_patch_re_inventories_validates_xml_rels_content_types_and_preserves_digests() {
     let bytes = pptx_fixture();
     let doc_id = DocumentId(Uuid::from_u128(0x5601));
     let blob_id = BlobId(Uuid::from_u128(0xBB01));
@@ -221,7 +191,6 @@ fn safe_part_patch_preserves_untouched_digests_and_reopens_cleanly() {
     )
     .unwrap();
 
-    // Mutate ONLY editable slide1.xml; slide2.xml (raster fallback) & image1.png stay untouched.
     let slide1_ref = NativeRef::new("ppt/slides/slide1.xml");
     let slide1_id = inv.manifest.native_ids.get_entity(&slide1_ref).unwrap();
     let mut current = inv.baseline_doc.clone();
@@ -231,6 +200,7 @@ fn safe_part_patch_preserves_untouched_digests_and_reopens_cleanly() {
     );
 
     let req = ProjectionRequest {
+        doc_id,
         source_bytes: &bytes,
         manifest: &inv.manifest,
         baseline_doc: &inv.baseline_doc,
@@ -244,11 +214,11 @@ fn safe_part_patch_preserves_untouched_digests_and_reopens_cleanly() {
     let patched = build_export(&req, &plan).expect("build patch");
     assert_ne!(patched, bytes);
 
-    // Independent reopen verification checks untouched digests & intended semantics.
+    // Independent re-inventory + XML + .rels + [Content_Types].xml verification passes.
     let verified = verify_export(&req, &plan, &patched).expect("verify patched pptx");
     assert_eq!(verified, VerifiedExport::Patched { changed_parts: 1 });
 
-    // Explicitly verify untouched protected slide2 and image1 PNG are byte-for-byte identical.
+    // Untouched protected slide2 and image1 PNG are byte-for-byte identical.
     let orig_entries = read_zip_archive(&bytes, SandboxBudgets::default()).unwrap();
     let new_entries = read_zip_archive(&patched, SandboxBudgets::default()).unwrap();
     assert_eq!(
@@ -259,14 +229,136 @@ fn safe_part_patch_preserves_untouched_digests_and_reopens_cleanly() {
         sha256(&orig_entries["ppt/media/image1.png"]),
         sha256(&new_entries["ppt/media/image1.png"])
     );
+
+    // Malformed XML in a patched part MUST be rejected by verify_export!
+    let mut malformed = inv.baseline_doc.clone();
+    malformed.set_plain_text(slide1_id, "<p:sld><unclosed></p:sld>");
+    let bad_xml_req = ProjectionRequest {
+        doc_id,
+        source_bytes: &bytes,
+        manifest: &inv.manifest,
+        baseline_doc: &inv.baseline_doc,
+        current_doc: &malformed,
+        codec: Codec::LoroV1,
+        schema: 1,
+        epoch: 1,
+    };
+    let bad_plan = plan_export(&bad_xml_req).unwrap();
+    let bad_bytes = build_export(&bad_xml_req, &bad_plan).unwrap();
+    assert!(
+        matches!(
+            verify_export(&bad_xml_req, &bad_plan, &bad_bytes),
+            Err(CollabError::UnsafeProjection { .. })
+        ),
+        "malformed XML in patched part must be blocked by independent verification"
+    );
+}
+
+#[test]
+fn verify_blocks_dangling_rels_and_undeclared_content_types() {
+    let doc_id = DocumentId(Uuid::from_u128(0x5650));
+    let blob_id = BlobId(Uuid::from_u128(0xBB50));
+
+    // 1. Archive with a dangling `.rels` Target fails verification on patch.
+    let broken_rels = build_zip_archive(&[
+        ("[Content_Types].xml", FULL_CONTENT_TYPES),
+        (
+            "_rels/.rels",
+            br#"<Relationships><Relationship Id="rId1" Target="word/missing.xml"/></Relationships>"#,
+        ),
+        ("word/document.xml", br#"<w:document><w:body/></w:document>"#),
+    ])
+    .unwrap();
+    let inv = inventory_source(
+        doc_id,
+        blob_id,
+        NativeKind::Docx,
+        &broken_rels,
+        SandboxBudgets::default(),
+    )
+    .unwrap();
+    let doc_entity = inv
+        .manifest
+        .native_ids
+        .get_entity(&NativeRef::new("word/document.xml"))
+        .unwrap();
+    let mut current = inv.baseline_doc.clone();
+    current.set_plain_text(
+        doc_entity,
+        "<w:document><w:body><w:p/></w:body></w:document>",
+    );
+    let req = ProjectionRequest {
+        doc_id,
+        source_bytes: &broken_rels,
+        manifest: &inv.manifest,
+        baseline_doc: &inv.baseline_doc,
+        current_doc: &current,
+        codec: Codec::LoroV1,
+        schema: 1,
+        epoch: 1,
+    };
+    let plan = plan_export(&req).unwrap();
+    let patched = build_export(&req, &plan).unwrap();
+    assert!(matches!(
+        verify_export(&req, &plan, &patched),
+        Err(CollabError::UnsafeProjection { .. })
+    ));
+
+    // 2. Archive with a part undeclared in `[Content_Types].xml` fails verification on patch.
+    let missing_ct = build_zip_archive(&[
+        (
+            "[Content_Types].xml",
+            br#"<Types><Default Extension="rels" ContentType="application/xml"/></Types>"#
+                .as_slice(),
+        ),
+        (
+            "word/document.xml",
+            br#"<w:document><w:body/></w:document>"#,
+        ),
+    ])
+    .unwrap();
+    let inv2 = inventory_source(
+        doc_id,
+        blob_id,
+        NativeKind::Docx,
+        &missing_ct,
+        SandboxBudgets::default(),
+    )
+    .unwrap();
+    let doc_entity2 = inv2
+        .manifest
+        .native_ids
+        .get_entity(&NativeRef::new("word/document.xml"))
+        .unwrap();
+    let mut current2 = inv2.baseline_doc.clone();
+    current2.set_plain_text(
+        doc_entity2,
+        "<w:document><w:body><w:p/></w:body></w:document>",
+    );
+    let req2 = ProjectionRequest {
+        doc_id,
+        source_bytes: &missing_ct,
+        manifest: &inv2.manifest,
+        baseline_doc: &inv2.baseline_doc,
+        current_doc: &current2,
+        codec: Codec::LoroV1,
+        schema: 1,
+        epoch: 1,
+    };
+    let plan2 = plan_export(&req2).unwrap();
+    let patched2 = build_export(&req2, &plan2).unwrap();
+    assert!(matches!(
+        verify_export(&req2, &plan2, &patched2),
+        Err(CollabError::UnsafeProjection { .. })
+    ));
 }
 
 #[test]
 fn modifying_protected_raster_or_signed_pdf_or_opaque_dep_is_blocked_with_bilingual_reason() {
-    // 1. PPTX rasterized fallback slide is protected.
+    let doc_id_pptx = DocumentId(Uuid::from_u128(0x5701));
     let pptx = pptx_fixture();
     let inv_pptx = inventory_source(
-        DocumentId(Uuid::from_u128(0x5701)),
+        doc_id_pptx,
         BlobId(Uuid::from_u128(0xBC01)),
         NativeKind::Pptx,
         &pptx,
@@ -282,6 +374,7 @@ fn modifying_protected_raster_or_signed_pdf_or_opaque_dep_is_blocked_with_biling
     bad_pptx.set_plain_text(slide2_id, "<p:sld>flattened</p:sld>");
 
     let req = ProjectionRequest {
+        doc_id: doc_id_pptx,
         source_bytes: &pptx,
         manifest: &inv_pptx.manifest,
         baseline_doc: &inv_pptx.baseline_doc,
@@ -307,7 +400,6 @@ fn modifying_protected_raster_or_signed_pdf_or_opaque_dep_is_blocked_with_biling
         Err(CollabError::UnsafeProjection { .. })
     ));
 
-    // Caller may explicitly request a separate derivative with a bilingual loss report.
     let deriv = export_derivative(&req, reasons).expect("explicit derivative");
     assert!(!deriv.loss_report_en.is_empty());
     assert!(deriv
@@ -316,10 +408,10 @@ fn modifying_protected_raster_or_signed_pdf_or_opaque_dep_is_blocked_with_biling
         .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)));
     assert_ne!(deriv.derivative_blob_id, inv_pptx.manifest.source.blob);
 
-    // 2. Signed PDF modification is blocked.
+    let doc_id_pdf = DocumentId(Uuid::from_u128(0x5702));
     let pdf = signed_pdf_fixture();
     let inv_pdf = inventory_source(
-        DocumentId(Uuid::from_u128(0x5702)),
+        doc_id_pdf,
         BlobId(Uuid::from_u128(0xBC02)),
         NativeKind::Pdf,
         &pdf,
@@ -330,6 +422,7 @@ fn modifying_protected_raster_or_signed_pdf_or_opaque_dep_is_blocked_with_biling
     let mut bad_pdf = inv_pdf.baseline_doc.clone();
     bad_pdf.set_plain_text(pdf_root, "tampered");
     let pdf_req = ProjectionRequest {
+        doc_id: doc_id_pdf,
         source_bytes: &pdf,
         manifest: &inv_pdf.manifest,
         baseline_doc: &inv_pdf.baseline_doc,
@@ -345,10 +438,10 @@ fn modifying_protected_raster_or_signed_pdf_or_opaque_dep_is_blocked_with_biling
         .iter()
         .any(|r| r.code == BlockReasonCode::SignedPdfModificationBlocked));
 
-    // 3. DOCX opaque dependency (word/customXml/item1.xml) blocked when touched.
+    let doc_id_docx = DocumentId(Uuid::from_u128(0x5703));
     let docx = docx_fixture();
     let inv_docx = inventory_source(
-        DocumentId(Uuid::from_u128(0x5703)),
+        doc_id_docx,
         BlobId(Uuid::from_u128(0xBC03)),
         NativeKind::Docx,
         &docx,
@@ -363,6 +456,7 @@ fn modifying_protected_raster_or_signed_pdf_or_opaque_dep_is_blocked_with_biling
     let mut bad_docx = inv_docx.baseline_doc.clone();
     bad_docx.set_plain_text(custom_id, "<custom:meta>altered</custom:meta>");
     let docx_req = ProjectionRequest {
+        doc_id: doc_id_docx,
         source_bytes: &docx,
         manifest: &inv_docx.manifest,
         baseline_doc: &inv_docx.baseline_doc,
@@ -378,10 +472,11 @@ fn modifying_protected_raster_or_signed_pdf_or_opaque_dep_is_blocked_with_biling
 }
 
 #[test]
-fn invalid_manifest_spans_cycles_missing_source_and_fuzz_inputs_fail_closed() {
+fn invalid_manifest_spans_cycles_pdf_cap_zip_name_mismatch_and_fuzz_fail_closed() {
+    let doc_id = DocumentId(Uuid::from_u128(0x5801));
     let docx = docx_fixture();
     let inv = inventory_source(
-        DocumentId(Uuid::from_u128(0x5801)),
+        doc_id,
         BlobId(Uuid::from_u128(0xBD01)),
         NativeKind::Docx,
         &docx,
@@ -410,12 +505,13 @@ fn invalid_manifest_spans_cycles_missing_source_and_fuzz_inputs_fail_closed() {
     let mut cyclic = inv.manifest.clone();
     let k0 = cyclic.parts[0].key.clone();
     let k1 = cyclic.parts[1].key.clone();
-    cyclic.parts[0].deps.push(k1.clone());
-    cyclic.parts[1].deps.push(k0.clone());
+    cyclic.parts[0].deps.push(k1);
+    cyclic.parts[1].deps.push(k0);
     assert!(validate_manifest(&cyclic, docx.len() as u64).is_err());
 
-    // 4. Missing/corrupt source bytes rejected cleanly.
+    // 4. Corrupt source bytes rejected cleanly.
     let req_corrupt = ProjectionRequest {
+        doc_id,
         source_bytes: b"wrong bytes",
         manifest: &inv.manifest,
         baseline_doc: &inv.baseline_doc,
@@ -431,6 +527,7 @@ fn invalid_manifest_spans_cycles_missing_source_and_fuzz_inputs_fail_closed() {
 
     // 5. Empty source bytes treated as MissingSource.
     let req_missing = ProjectionRequest {
+        doc_id,
         source_bytes: &[],
         manifest: &inv.manifest,
         baseline_doc: &inv.baseline_doc,
@@ -453,7 +550,35 @@ fn invalid_manifest_spans_cycles_missing_source_and_fuzz_inputs_fail_closed() {
         Err(CollabError::BudgetExceeded)
     );
 
-    // 7. Deterministic fuzz corpus never panics or allocates unboundedly.
+    // 7. ZIP local vs central header filename mismatch rejected.
+    let mut tampered_zip = build_zip_archive(&[("word/a.xml", b"<a/>".as_slice())]).unwrap();
+    // Flip local header filename 'a' -> 'b' (local filename starts at byte 30).
+    assert_eq!(&tampered_zip[30..40], b"word/a.xml");
+    tampered_zip[35] = b'b';
+    assert!(read_zip_archive(&tampered_zip, SandboxBudgets::default()).is_err());
+
+    // 8. PDF `%%EOF` revision count cap returns BudgetExceeded.
+    let mut many_revs = Vec::from(b"%PDF-1.7\n".as_slice());
+    for _ in 0..10 {
+        many_revs.extend_from_slice(b"%%EOF\n");
+    }
+    let pdf_cap = SandboxBudgets {
+        max_pdf_revisions: 5,
+        ..SandboxBudgets::default()
+    };
+    assert_eq!(
+        inventory_source(
+            doc_id,
+            BlobId(Uuid::from_u128(0xBD02)),
+            NativeKind::Pdf,
+            &many_revs,
+            pdf_cap,
+        )
+        .err(),
+        Some(CollabError::BudgetExceeded)
+    );
+
+    // 9. Deterministic fuzz corpus never panics or allocates unboundedly.
     let mut state = 0x5051_u64;
     for len in [0usize, 1, 4, 16, 36, 64, 256, 1024] {
         let mut buf = vec![0u8; len];
@@ -463,7 +588,4 @@ fn invalid_manifest_spans_cycles_missing_source_and_fuzz_inputs_fail_closed() {
         }
         fuzz_entry(&buf);
     }
-    // Also exercise helper so baseline_doc_from_manifest stays clean.
-    let entries = read_zip_archive(&docx, SandboxBudgets::default()).unwrap();
-    let _ = baseline_doc_from_manifest(&inv.manifest, &entries);
 }

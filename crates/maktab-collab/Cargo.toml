@@ -14,6 +14,7 @@ yrs-engine = ["dep:yrs"]
 
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+getrandom = "0.2"
 loro = { version = "=1.21.1", optional = true }
 maktab-protocol.workspace = true
 serde = { workspace = true, features = ["std"] }
@@ -23,9 +24,12 @@ tracing = { workspace = true, features = ["std"] }
 uuid = { workspace = true, features = ["v5"] }
 yrs = { version = "=0.28.2", optional = true }
 
+# `loro` / `yrs` / `maktab-collab` require Web Crypto entropy on `wasm32-unknown-unknown`.
+# Enable `js` for getrandom 0.2 and `wasm_js` for getrandom 0.4 (paired with
+# `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'` in CI's `wasm32-check` job).
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.4", features = ["wasm_js"] }
-getrandom_v2 = { version = "0.2", features = ["js"], package = "getrandom" }
+getrandom = { version = "0.2", features = ["js"] }
+getrandom_v4 = { version = "0.4", features = ["wasm_js"], package = "getrandom" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 maktab-telemetry.workspace = true

@@ -13,7 +13,11 @@ use uuid::Uuid;
 
 fn sample_docx() -> Vec<u8> {
     build_zip_archive(&[
-        ("[Content_Types].xml", b"<Types/>".as_slice()),
+        (
+            "[Content_Types].xml",
+            br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#
+                .as_slice(),
+        ),
         (
             "word/document.xml",
             b"<w:document><w:body><w:p><w:t>Hello</w:t></w:p></w:body></w:document>",

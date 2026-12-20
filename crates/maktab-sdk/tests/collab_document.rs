@@ -1,4 +1,5 @@
-//! S05-01 SDK `DocumentActor` ownership, atomic journal rollback, and OFFER+UPDATE wire tests.
+//! S05-01 SDK `DocumentActor` ownership, prepare/commit journaling, reopen op_id uniqueness,
+//! stale-checkpoint fresh-peer allocation, and OFFER+UPDATE wire tests.
 
 use maktab_collab::engine::{EngineCapabilities, EngineConfig};
 use maktab_collab::identity::PeerRegistry;
@@ -8,7 +9,7 @@ use maktab_protocol::collab::{
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole};
 use maktab_sdk::collab::{DocumentActor, InMemoryJournalStore, JournalStore};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 #[test]
@@ -65,7 +66,7 @@ fn interrupted_journal_and_checkpoint_writes_preserve_last_verified_state() {
     let cp1 = actor.checkpoint(Cut::Full).unwrap();
     let digest_before = actor.project().unwrap().canonical_digest();
 
-    // 2. Interrupt the next journal write -> state & peer counter roll back cleanly!
+    // 2. Interrupt the next journal write -> live engine was never mutated, counter rolls back!
     actor.store_mut().fail_next_append = true;
     assert!(actor
         .transact(
@@ -102,4 +103,123 @@ fn interrupted_journal_and_checkpoint_writes_preserve_last_verified_state() {
         &pair.update_frame[COLLAB_FRAME_HEADER_LEN..],
         batch1.raw.as_slice()
     );
+}
+
+#[test]
+fn reopen_never_repeats_op_ids_and_stale_checkpoint_allocates_fresh_peer() {
+    let doc_id = DocumentId(Uuid::from_u128(0x5D00_0002));
+    let actor_id = ActorId(Uuid::from_u128(0xAD00_0002));
+    let n1 = EntityId(Uuid::from_u128(0xED00_0002));
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    let mut reg = PeerRegistry::new();
+    let lease1 = reg.allocate_exclusive(doc_id, "desktop-1").unwrap();
+    let peer1 = lease1.peer();
+
+    let cfg = EngineConfig {
+        doc_id,
+        codec: Codec::LoroV1,
+        schema: COLLAB_SCHEMA_VERSION,
+        epoch: 1,
+        peer: peer1,
+        manifest: Digest([0x33; 32]),
+    };
+    let mut actor = DocumentActor::open(cfg, caps, lease1, InMemoryJournalStore::new()).unwrap();
+
+    let mut seen_op_ids = BTreeSet::new();
+    let b1 = actor
+        .transact(
+            LocalOrigin {
+                doc_id,
+                account_id: actor_id,
+                peer: peer1,
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Owner,
+            },
+            Intent::CreateNode {
+                id: n1,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    assert!(seen_op_ids.insert(b1.op_id.0));
+
+    // Take an earlier checkpoint BEFORE b2.
+    let earlier_cp = actor.checkpoint(Cut::Full).unwrap();
+
+    let b2 = actor
+        .transact(
+            LocalOrigin {
+                doc_id,
+                account_id: actor_id,
+                peer: peer1,
+                action_group: Uuid::from_u128(2),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Owner,
+            },
+            Intent::TextInsert {
+                target: n1,
+                pos: 0,
+                text: String::from("first"),
+            },
+        )
+        .unwrap();
+    assert!(seen_op_ids.insert(b2.op_id.0));
+    let latest_cp = actor.checkpoint(Cut::Full).unwrap();
+
+    // Close and reopen the actor using the persisted peer and journal.
+    let store = actor.close(&mut reg);
+    let persisted = store.load_peer_state(doc_id).expect("persisted peer");
+    assert_eq!(persisted.peer, peer1);
+    assert_eq!(persisted.counter, 2);
+
+    let lease2 = reg
+        .claim_existing(doc_id, persisted.peer, persisted.counter, "desktop-1")
+        .unwrap();
+    let mut reopened = DocumentActor::open(cfg, caps, lease2, store).unwrap();
+    assert_eq!(reopened.peer_counter(), 2);
+
+    // Restoring `latest_cp` (which covers our latest journaled clock) keeps `peer1`.
+    let peer_after_latest = reopened.restore(&latest_cp, &mut reg).unwrap();
+    assert_eq!(peer_after_latest, peer1);
+
+    // Next edit after reopen MUST mint a brand-new op_id (counter 3), never repeating b1 or b2.
+    let b3 = reopened
+        .transact(
+            LocalOrigin {
+                doc_id,
+                account_id: actor_id,
+                peer: peer1,
+                action_group: Uuid::from_u128(3),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Owner,
+            },
+            Intent::TextInsert {
+                target: n1,
+                pos: 5,
+                text: String::from(" second"),
+            },
+        )
+        .unwrap();
+    assert_eq!(reopened.peer_counter(), 3);
+    assert!(
+        seen_op_ids.insert(b3.op_id.0),
+        "reopened actor repeated an op_id"
+    );
+
+    // Restoring `earlier_cp` (which does NOT cover our journaled clock for peer1) MUST
+    // allocate a fresh random PeerId!
+    let fresh_peer = reopened.restore(&earlier_cp, &mut reg).unwrap();
+    assert_ne!(
+        fresh_peer, peer1,
+        "restoring a checkpoint behind the peer's journaled clock must allocate a fresh peer"
+    );
+    assert_eq!(reopened.peer(), fresh_peer);
 }

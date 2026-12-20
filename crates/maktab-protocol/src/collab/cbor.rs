@@ -474,6 +474,11 @@ pub fn decode_offer_cbor(bytes: &[u8]) -> Result<OfferMetadata, CollabError> {
     let mut map: BTreeMap<String, CborVal> = entries.into_iter().collect();
     let op_id = OperationId(take_uuid(&mut map, "op_id")?);
     let peer = PeerId(take_u64(&mut map, "peer")?);
+    if !peer.is_valid() {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidCbor,
+        });
+    }
     let base = decode_stamp(map.remove("base").ok_or(CollabError::CorruptInput {
         code: CorruptInputCode::InvalidCbor,
     })?)?;

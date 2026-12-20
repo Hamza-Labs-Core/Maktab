@@ -1,20 +1,25 @@
 //! S05-01 TDD contract, property, convergence, and cross-codec tests for `CollabEngine`.
 
+use maktab_collab::engine::yrs::MAX_YRS_PENDING_UPDATES;
 use maktab_collab::engine::{
     utf16_to_scalar_offset, CollabEngine, EngineCapabilities, EngineConfig, S00_03_VERDICT,
 };
-use maktab_collab::identity::{mint_entity_id, PeerRegistry};
+use maktab_collab::identity::{
+    is_valid_writer_peer, mint_entity_id, PeerRegistry, GENESIS_PEER_ID,
+};
 use maktab_collab::{migrate_codec, open_engine};
 use maktab_protocol::collab::{
     decode_frame_header, decode_offer_cbor, encode_frame_header, encode_offer_cbor, ActionSource,
-    Codec, CollabError, CollabMessage, CollabShortcut, Cut, Digest, EntityId, FrameHeader,
-    FrameKind, Intent, IntentErrorCode, LocalOrigin, OfferMetadata, PeerId, Stamp,
+    Codec, CollabError, CollabMessage, CollabShortcut, Cut, Digest, EffectKind, EntityId,
+    FrameHeader, FrameKind, Intent, IntentErrorCode, LocalOrigin, OfferMetadata, PeerId, Stamp,
     COLLAB_SCHEMA_VERSION,
 };
 use maktab_protocol::native::Locale;
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, OperationId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
+
+const _: () = assert!(S00_03_VERDICT.loro_approved);
 
 fn doc_id(n: u128) -> DocumentId {
     DocumentId(Uuid::from_u128(0x5010_0000 + n))
@@ -59,22 +64,30 @@ fn make_engine(codec: Codec, doc: DocumentId, peer: PeerId, epoch: u32) -> Box<d
 }
 
 #[test]
-fn s00_03_verdict_enables_loro_primary_and_disabled_codec_fails_explicitly() {
+fn s00_03_verdict_enables_loro_primary_and_yrs_is_off_by_default() {
     assert_eq!(S00_03_VERDICT.primary, Codec::LoroV1);
-    assert!(S00_03_VERDICT.loro_approved);
-    let disabled = EngineCapabilities {
-        loro_enabled: true,
-        yrs_enabled: false,
-    };
-    let cfg = EngineConfig {
+    let default_caps = EngineCapabilities::default();
+    assert!(default_caps.is_enabled(Codec::LoroV1));
+    assert!(!default_caps.is_enabled(Codec::YrsV1));
+
+    // Default capabilities open LoroV1 cleanly and reject YrsV1 with CodecDisabled.
+    let loro_cfg = EngineConfig {
         doc_id: doc_id(1),
-        codec: Codec::YrsV1,
+        codec: Codec::LoroV1,
         schema: COLLAB_SCHEMA_VERSION,
         epoch: 1,
         peer: PeerId(10),
         manifest: Digest::ZERO,
     };
-    let err = open_engine(cfg, disabled).err().expect("yrs disabled");
+    assert!(open_engine(loro_cfg, default_caps).is_ok());
+
+    let yrs_cfg = EngineConfig {
+        codec: Codec::YrsV1,
+        ..loro_cfg
+    };
+    let err = open_engine(yrs_cfg, default_caps)
+        .err()
+        .expect("yrs off by default");
     assert_eq!(
         err,
         CollabError::CodecDisabled {
@@ -92,7 +105,6 @@ fn round_trip_stamps_checkpoints_and_stable_ids_across_both_codecs() {
 
         let root_id = mint_entity_id(doc, Digest([7; 32]), "word/document.xml#root");
         let child_id = mint_entity_id(doc, Digest([7; 32]), "word/document.xml#p1");
-        // Deterministic across calls and peers.
         assert_eq!(
             root_id,
             mint_entity_id(doc, Digest([7; 32]), "word/document.xml#root")
@@ -281,21 +293,50 @@ fn typed_errors_leave_actor_state_unchanged() {
 }
 
 #[test]
-fn peer_registry_forbids_reused_or_cloned_live_peers() {
-    let mut reg = PeerRegistry::new();
+fn peer_registries_mint_non_colliding_random_peers_reserve_genesis_and_restore_counters() {
+    let mut reg_a = PeerRegistry::new();
+    let mut reg_b = PeerRegistry::new();
     let d = doc_id(30);
-    let lease_a = reg.allocate_exclusive(d, "writer-a").expect("first peer");
-    let lease_b = reg.allocate_exclusive(d, "writer-b").expect("second peer");
-    assert_ne!(lease_a.peer(), lease_b.peer());
-    assert!(lease_a.peer().is_valid());
 
-    // Claiming an already live peer fails closed with ReusedPeer.
+    // Two independent registries (e.g. two devices or restarts) allocate random 53-bit peers
+    // that never collide and never allocate PeerId(0) or GENESIS_PEER_ID.
+    let mut seen = BTreeSet::new();
+    for i in 0..32 {
+        let la = reg_a.allocate_exclusive(d, format!("dev-a-{i}")).unwrap();
+        let lb = reg_b.allocate_exclusive(d, format!("dev-b-{i}")).unwrap();
+        assert!(is_valid_writer_peer(la.peer()));
+        assert!(is_valid_writer_peer(lb.peer()));
+        assert_ne!(la.peer(), GENESIS_PEER_ID);
+        assert_ne!(lb.peer(), GENESIS_PEER_ID);
+        assert!(seen.insert(la.peer()), "collision in registry A");
+        assert!(
+            seen.insert(lb.peer()),
+            "collision across registries A and B"
+        );
+    }
+
+    // Reserved GENESIS_PEER_ID cannot be claimed by a writer.
     assert_eq!(
-        reg.claim_existing(d, lease_a.peer(), "cloned-profile"),
+        reg_a.claim_existing(d, GENESIS_PEER_ID, 0, "writer"),
         Err(CollabError::ReusedPeer {
-            peer: lease_a.peer()
+            peer: GENESIS_PEER_ID
         })
     );
+
+    // Claiming an already live peer fails closed with ReusedPeer.
+    let mut reg_c = PeerRegistry::new();
+    let lease_c = reg_c.allocate_exclusive(d, "writer-c").unwrap();
+    let peer_c = lease_c.peer();
+    assert_eq!(
+        reg_c.claim_existing(d, peer_c, 7, "cloned-profile"),
+        Err(CollabError::ReusedPeer { peer: peer_c })
+    );
+
+    // After clean release, claiming the persisted peer restores its persisted counter.
+    reg_c.release(lease_c);
+    let reopened = reg_c.claim_existing(d, peer_c, 42, "writer-c").unwrap();
+    assert_eq!(reopened.peer(), peer_c);
+    assert_eq!(reopened.counter(), 42);
 }
 
 #[test]
@@ -304,10 +345,9 @@ fn shallow_cut_works_on_loro_and_rejects_pending_or_yrs() {
     let a = actor_id(1);
     let n1 = entity(40);
 
-    // Yrs returns UnsupportedCut for shallow checkpoints.
-    let mut yrs = make_engine(Codec::YrsV1, doc, PeerId(1), 1);
+    let mut yrs = make_engine(Codec::YrsV1, doc, PeerId(10), 1);
     yrs.transact(
-        origin(doc, a, PeerId(1), 1),
+        origin(doc, a, PeerId(10), 1),
         Intent::CreateNode {
             id: n1,
             parent: None,
@@ -322,10 +362,9 @@ fn shallow_cut_works_on_loro_and_rejects_pending_or_yrs() {
         Err(CollabError::UnsupportedCut)
     );
 
-    // Loro supports shallow cuts when no pending updates exist and frontier is known.
-    let mut loro = make_engine(Codec::LoroV1, doc, PeerId(1), 1);
+    let mut loro = make_engine(Codec::LoroV1, doc, PeerId(10), 1);
     loro.transact(
-        origin(doc, a, PeerId(1), 1),
+        origin(doc, a, PeerId(10), 1),
         Intent::CreateNode {
             id: n1,
             parent: None,
@@ -336,7 +375,7 @@ fn shallow_cut_works_on_loro_and_rejects_pending_or_yrs() {
     )
     .unwrap();
     loro.transact(
-        origin(doc, a, PeerId(1), 2),
+        origin(doc, a, PeerId(10), 2),
         Intent::TextInsert {
             target: n1,
             pos: 0,
@@ -350,7 +389,7 @@ fn shallow_cut_works_on_loro_and_rejects_pending_or_yrs() {
             frontier: cut_frontier,
         })
         .expect("loro shallow checkpoint");
-    let mut restored = make_engine(Codec::LoroV1, doc, PeerId(2), 1);
+    let mut restored = make_engine(Codec::LoroV1, doc, PeerId(20), 1);
     restored.restore(&shallow_cp).expect("restore shallow");
     assert_eq!(
         restored.project().unwrap().plain_text(n1).as_deref(),
@@ -399,7 +438,6 @@ fn pending_b_before_a_checkpoint_restore_then_deliver_a_converges() {
             )
             .unwrap();
 
-        // Replica receives genesis, then B BEFORE A.
         let mut replica = make_engine(codec, doc, PeerId(20), 1);
         replica.import(&genesis.raw).unwrap();
         let applied_b = replica.import(&batch_b.raw).unwrap();
@@ -408,7 +446,6 @@ fn pending_b_before_a_checkpoint_restore_then_deliver_a_converges() {
             "B before A must be pending for {codec:?}"
         );
 
-        // Loro shallow cut must be rejected while pending updates exist.
         if codec == Codec::LoroV1 {
             let f = replica.stamp().frontier;
             assert_eq!(
@@ -417,14 +454,12 @@ fn pending_b_before_a_checkpoint_restore_then_deliver_a_converges() {
             );
         }
 
-        // Full checkpoint captures snapshot + pending sidecar together.
         let cp = replica.checkpoint(Cut::Full).unwrap();
         assert!(
             cp.pending.is_some(),
             "checkpoint must include pending sidecar for {codec:?}"
         );
 
-        // Restore into a fresh replica, then deliver missing A.
         let mut fresh = make_engine(codec, doc, PeerId(30), 1);
         fresh.restore(&cp).unwrap();
         let applied_a = fresh.import(&batch_a.raw).unwrap();
@@ -443,8 +478,68 @@ fn pending_b_before_a_checkpoint_restore_then_deliver_a_converges() {
 }
 
 #[test]
+fn yrs_pending_buffer_enforces_count_cap() {
+    let doc = doc_id(55);
+    let a = actor_id(1);
+    let n1 = entity(55);
+
+    let mut writer = make_engine(Codec::YrsV1, doc, PeerId(10), 1);
+    let genesis = writer
+        .transact(
+            origin(doc, a, PeerId(10), 1),
+            Intent::CreateNode {
+                id: n1,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    // Withhold `gap` so every subsequent update from `writer` is pending on `replica`.
+    let _gap = writer
+        .transact(
+            origin(doc, a, PeerId(10), 2),
+            Intent::TextInsert {
+                target: n1,
+                pos: 0,
+                text: String::from("g"),
+            },
+        )
+        .unwrap();
+
+    let mut replica = make_engine(Codec::YrsV1, doc, PeerId(20), 1);
+    replica.import(&genesis.raw).unwrap();
+
+    for i in 0..MAX_YRS_PENDING_UPDATES {
+        let b = writer
+            .transact(
+                origin(doc, a, PeerId(10), 10 + i as u128),
+                Intent::SetMetadata {
+                    key: format!("k{i}"),
+                    value: Some(String::from("v")),
+                },
+            )
+            .unwrap();
+        assert!(replica.import(&b.raw).unwrap().pending);
+    }
+    let overflow = writer
+        .transact(
+            origin(doc, a, PeerId(10), 99_999),
+            Intent::SetMetadata {
+                key: String::from("overflow"),
+                value: Some(String::from("v")),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        replica.import(&overflow.raw),
+        Err(CollabError::BudgetExceeded)
+    );
+}
+
+#[test]
 fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_converge() {
-    // Deterministic seeded PRNG (xorshift64*) for reproducible property schedules.
     fn next_u64(state: &mut u64) -> u64 {
         *state ^= *state >> 12;
         *state ^= *state << 25;
@@ -462,8 +557,7 @@ fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_conver
             let child_c = entity(1003);
             let list_id = entity(2000);
 
-            // Genesis setup shared by all 3 peers.
-            let mut gen = make_engine(codec, doc, PeerId(1), 1);
+            let mut gen = make_engine(codec, doc, PeerId(10), 1);
             for (g, intent) in [
                 (
                     1u128,
@@ -532,7 +626,7 @@ fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_conver
                     },
                 ),
             ] {
-                gen.transact(origin(doc, actor_id(1), PeerId(1), g), intent)
+                gen.transact(origin(doc, actor_id(1), PeerId(10), g), intent)
                     .unwrap();
             }
             let gen_cp = gen.checkpoint(Cut::Full).unwrap();
@@ -545,10 +639,8 @@ fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_conver
                 })
                 .collect();
 
-            // Each peer generates independent offline edits: moves, attrs, marks, text, lists.
             let mut updates_per_peer: Vec<Vec<Vec<u8>>> = vec![Vec::new(); 3];
 
-            // Peer 0: move child_c under child_b, mark text, insert Arabic text.
             updates_per_peer[0].push(
                 peers[0]
                     .transact(
@@ -591,7 +683,6 @@ fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_conver
                     .raw,
             );
 
-            // Peer 1: concurrent move of child_b under child_c (potential cycle!), text edit, attr conflict.
             updates_per_peer[1].push(
                 peers[1]
                     .transact(
@@ -632,7 +723,6 @@ fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_conver
                     .raw,
             );
 
-            // Peer 2: list move + text insert + list insert.
             updates_per_peer[2].push(
                 peers[2]
                     .transact(
@@ -674,21 +764,18 @@ fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_conver
                     .raw,
             );
 
-            // Deliver all remote updates to each peer in distinct shuffled + duplicated orders.
             for (target_idx, peer) in peers.iter_mut().enumerate() {
                 let mut inbox: Vec<Vec<u8>> = Vec::new();
                 for (src_idx, list) in updates_per_peer.iter().enumerate() {
                     if src_idx != target_idx {
                         for u in list {
                             inbox.push(u.clone());
-                            // Duplicate half the updates to verify idempotence.
-                            if next_u64(&mut rng) % 2 == 0 {
+                            if next_u64(&mut rng).is_multiple_of(2) {
                                 inbox.push(u.clone());
                             }
                         }
                     }
                 }
-                // Deterministic Fisher-Yates shuffle.
                 for i in (1..inbox.len()).rev() {
                     let j = (next_u64(&mut rng) as usize) % (i + 1);
                     inbox.swap(i, j);
@@ -703,7 +790,6 @@ fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_conver
             let d2 = peers[2].project().unwrap().canonical_digest();
             assert_eq!(d0, d1, "peers 0 and 1 diverged for {codec:?} seed={seed}");
             assert_eq!(d1, d2, "peers 1 and 2 diverged for {codec:?} seed={seed}");
-            // Verify tree remains acyclic after concurrent moves!
             assert!(
                 peers[0].project().unwrap().is_tree_acyclic(),
                 "tree must remain acyclic after concurrent moves ({codec:?}, seed={seed})"
@@ -713,16 +799,17 @@ fn property_three_offline_peers_reordered_duplicated_moves_marks_and_text_conver
 }
 
 #[test]
-fn shadowed_writes_are_reported_in_import_effects() {
+fn shadowed_writes_resolve_exact_entity_and_field_without_fallback() {
     for codec in [Codec::LoroV1, Codec::YrsV1] {
         let doc = doc_id(60);
+        let n0 = entity(59);
         let n1 = entity(60);
         let mut p_low = make_engine(codec, doc, PeerId(10), 1);
-        let gen = p_low
+        let gen0 = p_low
             .transact(
                 origin(doc, actor_id(1), PeerId(10), 1),
                 Intent::CreateNode {
-                    id: n1,
+                    id: n0,
                     parent: None,
                     index: Some(0),
                     node_kind: String::from("paragraph"),
@@ -730,13 +817,25 @@ fn shadowed_writes_are_reported_in_import_effects() {
                 },
             )
             .unwrap();
-        let mut p_high = make_engine(codec, doc, PeerId(900), 1);
-        p_high.import(&gen.raw).unwrap();
-
-        // Concurrent LWW writes to the same attr key on n1.
-        let b_low = p_low
+        let gen1 = p_low
             .transact(
                 origin(doc, actor_id(1), PeerId(10), 2),
+                Intent::CreateNode {
+                    id: n1,
+                    parent: None,
+                    index: Some(1),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let mut p_high = make_engine(codec, doc, PeerId(900), 1);
+        p_high.import(&gen0.raw).unwrap();
+        p_high.import(&gen1.raw).unwrap();
+
+        let b_low = p_low
+            .transact(
+                origin(doc, actor_id(1), PeerId(10), 3),
                 Intent::SetAttr {
                     id: n1,
                     key: String::from("status"),
@@ -746,7 +845,7 @@ fn shadowed_writes_are_reported_in_import_effects() {
             .unwrap();
         let _b_high = p_high
             .transact(
-                origin(doc, actor_id(2), PeerId(900), 2),
+                origin(doc, actor_id(2), PeerId(900), 3),
                 Intent::SetAttr {
                     id: n1,
                     key: String::from("status"),
@@ -755,17 +854,88 @@ fn shadowed_writes_are_reported_in_import_effects() {
             )
             .unwrap();
 
-        // Importing the losing concurrent write into p_high must still surface it in EffectSet.
         let applied = p_high.import(&b_low.raw).unwrap();
         assert!(
-            !applied.effects.is_empty(),
-            "shadowed write must be normalized into EffectSet for {codec:?}"
-        );
-        assert!(
-            applied.effects.has_shadowed(),
-            "losing concurrent write must be flagged as shadowed for {codec:?}"
+            applied.effects.effects.iter().any(|e| {
+                e.shadowed
+                    && e.entity == n1
+                    && e.kind == EffectKind::AttrWrite
+                    && e.field.as_deref() == Some("status")
+            }),
+            "shadowed write must resolve exact entity n1 and field 'status' for {codec:?}, got {:?}",
+            applied.effects.effects
         );
     }
+}
+
+#[test]
+fn cross_codec_deleted_parent_hides_descendants_identically() {
+    let doc = doc_id(65);
+    let a = actor_id(1);
+    let root = entity(650);
+    let parent = entity(651);
+    let child = entity(652);
+    let grandchild = entity(653);
+    let sibling = entity(654);
+
+    let intents = vec![
+        Intent::CreateNode {
+            id: root,
+            parent: None,
+            index: Some(0),
+            node_kind: String::from("doc"),
+            attrs: BTreeMap::new(),
+        },
+        Intent::CreateNode {
+            id: parent,
+            parent: Some(root),
+            index: Some(0),
+            node_kind: String::from("section"),
+            attrs: BTreeMap::new(),
+        },
+        Intent::CreateNode {
+            id: child,
+            parent: Some(parent),
+            index: Some(0),
+            node_kind: String::from("paragraph"),
+            attrs: BTreeMap::new(),
+        },
+        Intent::CreateNode {
+            id: grandchild,
+            parent: Some(child),
+            index: Some(0),
+            node_kind: String::from("span"),
+            attrs: BTreeMap::new(),
+        },
+        Intent::CreateNode {
+            id: sibling,
+            parent: Some(root),
+            index: Some(1),
+            node_kind: String::from("paragraph"),
+            attrs: BTreeMap::new(),
+        },
+        Intent::DeleteNode { id: parent },
+    ];
+
+    let mut loro = make_engine(Codec::LoroV1, doc, PeerId(17), 1);
+    let mut yrs = make_engine(Codec::YrsV1, doc, PeerId(17), 1);
+    for (idx, intent) in intents.into_iter().enumerate() {
+        loro.transact(origin(doc, a, PeerId(17), idx as u128 + 1), intent.clone())
+            .unwrap();
+        yrs.transact(origin(doc, a, PeerId(17), idx as u128 + 1), intent)
+            .unwrap();
+    }
+
+    let loro_sem = loro.project().unwrap();
+    let yrs_sem = yrs.project().unwrap();
+    assert!(!loro_sem.nodes.contains_key(&parent));
+    assert!(!loro_sem.nodes.contains_key(&child));
+    assert!(!loro_sem.nodes.contains_key(&grandchild));
+    assert!(loro_sem.nodes.contains_key(&sibling));
+    assert_eq!(
+        loro_sem, yrs_sem,
+        "Loro and Yrs must both hide deleted parent's entire subtree identically"
+    );
 }
 
 #[test]
@@ -819,7 +989,6 @@ fn cross_codec_fixture_and_epoch_migration_preserve_exact_semantics() {
         "Loro and Yrs must produce identical SemanticDoc on shared fixture"
     );
 
-    // Authorized frozen migration LoroV1 (epoch 1) -> YrsV1 (epoch 2).
     let migrated = migrate_codec(loro.as_mut(), Codec::YrsV1, doc, PeerId(8), both_caps())
         .expect("codec migration");
     assert_eq!(migrated.new_engine.stamp().codec, Codec::YrsV1);
@@ -834,7 +1003,6 @@ fn cross_codec_fixture_and_epoch_migration_preserve_exact_semantics() {
 
 #[test]
 fn utf16_surrogate_boundary_rejected_cleanly() {
-    // 😀 is U+1F600 (2 UTF-16 code units: surrogate pair). Offset 1 splits the surrogate!
     let text = "a😀b";
     assert_eq!(utf16_to_scalar_offset(text, 0), Ok(0));
     assert_eq!(utf16_to_scalar_offset(text, 1), Ok(1));
@@ -849,7 +1017,7 @@ fn utf16_surrogate_boundary_rejected_cleanly() {
 }
 
 #[test]
-fn cbor_offer_and_36_byte_frame_header_round_trip_and_reject_malformed() {
+fn cbor_offer_and_36_byte_frame_header_round_trip_and_reject_malformed_and_zero_peer() {
     let header = FrameHeader {
         kind: FrameKind::Offer,
         doc_id: doc_id(88),
@@ -862,7 +1030,6 @@ fn cbor_offer_and_36_byte_frame_header_round_trip_and_reject_malformed() {
     assert_eq!(&encoded_hdr[0..2], b"MK");
     assert_eq!(decode_frame_header(&encoded_hdr).unwrap(), header);
 
-    // Reject bad flags & bad magic.
     let mut bad_flags = encoded_hdr;
     bad_flags[5] = 1;
     assert!(decode_frame_header(&bad_flags).is_err());
@@ -887,9 +1054,15 @@ fn cbor_offer_and_36_byte_frame_header_round_trip_and_reject_malformed() {
     let cbor = encode_offer_cbor(&offer).unwrap();
     assert_eq!(decode_offer_cbor(&cbor).unwrap(), offer);
 
-    // Reject indefinite-length CBOR map (0xbf ... 0xff).
+    // Reject peer == 0 in decoded OFFER CBOR.
+    let zero_peer_offer = OfferMetadata {
+        peer: PeerId(0),
+        ..offer
+    };
+    let zero_peer_cbor = encode_offer_cbor(&zero_peer_offer).unwrap();
+    assert!(decode_offer_cbor(&zero_peer_cbor).is_err());
+
     assert!(decode_offer_cbor(&[0xbf, 0xff]).is_err());
-    // Reject truncated CBOR.
     assert!(decode_offer_cbor(&cbor[..cbor.len() - 3]).is_err());
 }
 

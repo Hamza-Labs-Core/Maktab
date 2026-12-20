@@ -75,7 +75,10 @@ pub fn read_zip_entries(
     let mut cursor = cd_offset;
 
     for _ in 0..total_entries {
-        if cursor + 46 > cd_end || read_u32(archive, cursor)? != CENTRAL_DIR_HEADER_SIG {
+        let header_end = cursor.checked_add(46).ok_or(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidArchive,
+        })?;
+        if header_end > cd_end || read_u32(archive, cursor)? != CENTRAL_DIR_HEADER_SIG {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidArchive,
             });
@@ -89,7 +92,7 @@ pub fn read_zip_entries(
         let comment_len = usize::from(read_u16(archive, cursor + 32)?);
         let local_offset = read_u32(archive, cursor + 42)? as usize;
 
-        let name_start = cursor + 46;
+        let name_start = header_end;
         let name_end = name_start
             .checked_add(name_len)
             .ok_or(CollabError::CorruptInput {
@@ -129,23 +132,36 @@ pub fn read_zip_entries(
             return Err(CollabError::BudgetExceeded);
         }
 
-        // Parse local file header.
-        if local_offset + 30 > cd_offset
-            || read_u32(archive, local_offset)? != LOCAL_FILE_HEADER_SIG
-        {
+        // Parse local file header with checked arithmetic and verify local/central name match.
+        let local_hdr_end = local_offset
+            .checked_add(30)
+            .ok_or(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidArchive,
+            })?;
+        if local_hdr_end > cd_offset || read_u32(archive, local_offset)? != LOCAL_FILE_HEADER_SIG {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidArchive,
             });
         }
         let local_name_len = usize::from(read_u16(archive, local_offset + 26)?);
         let local_extra_len = usize::from(read_u16(archive, local_offset + 28)?);
-        let data_start = local_offset
-            .checked_add(30)
-            .and_then(|v| v.checked_add(local_name_len))
-            .and_then(|v| v.checked_add(local_extra_len))
-            .ok_or(CollabError::CorruptInput {
+        let local_name_end =
+            local_hdr_end
+                .checked_add(local_name_len)
+                .ok_or(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidArchive,
+                })?;
+        let data_start =
+            local_name_end
+                .checked_add(local_extra_len)
+                .ok_or(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidArchive,
+                })?;
+        if data_start > cd_offset || &archive[local_hdr_end..local_name_end] != name.as_bytes() {
+            return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidArchive,
-            })?;
+            });
+        }
         let data_end = data_start
             .checked_add(comp_size)
             .ok_or(CollabError::CorruptInput {

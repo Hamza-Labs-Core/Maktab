@@ -2,14 +2,15 @@
 
 use crate::engine::{
     build_visible_effects, validate_local_origin, validate_stamp_compat, CollabEngine,
-    EngineConfig, Result,
+    EngineConfig, PreparedTransaction, Result,
 };
 use crate::identity::mint_op_id;
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
 use crate::undo::ScopedUndoTracker;
 use loro::{
-    CommitOptions, ExpandType, ExportMode, Frontiers, LoroDoc, LoroTree, LoroValue, StyleConfig,
-    StyleConfigMap, TextDelta, TreeID, TreeParentId, UndoManager, ValueOrContainer, VersionVector,
+    CommitOptions, ContainerTrait, ExpandType, ExportMode, Frontiers, LoroDoc, LoroTree, LoroValue,
+    StyleConfig, StyleConfigMap, TextDelta, TreeID, TreeParentId, UndoManager, ValueOrContainer,
+    VersionVector,
 };
 use maktab_protocol::collab::{
     Applied, Batch, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest, Effect,
@@ -22,6 +23,9 @@ use uuid::Uuid;
 
 const EXCLUDED_ORIGIN_PREFIX: &str = "maktab:excluded:";
 const LOCAL_ORIGIN_PREFIX: &str = "maktab:local:";
+/// Large merge interval so consecutive transactions sharing the same `LocalOrigin::action_group`
+/// merge into one undo step, while explicit `record_new_checkpoint()` breaks groups.
+const UNDO_MERGE_INTERVAL_MS: i64 = 3_600_000;
 
 /// Primary collaboration engine backed by Loro `=1.21.1`.
 pub struct LoroEngine {
@@ -111,9 +115,13 @@ fn init_loro_doc(peer: PeerId) -> Result<LoroDoc> {
 
 fn init_undo_manager(doc: &LoroDoc) -> UndoManager {
     let mut mgr = UndoManager::new(doc);
-    mgr.set_merge_interval(0);
+    mgr.set_merge_interval(UNDO_MERGE_INTERVAL_MS);
     mgr.add_exclude_origin_prefix(EXCLUDED_ORIGIN_PREFIX);
     mgr
+}
+
+fn peer_clock_from_vv(vv: &VersionVector, peer: PeerId) -> u64 {
+    vv.get(&peer.0).copied().unwrap_or(0).max(0) as u64
 }
 
 impl CollabEngine for LoroEngine {
@@ -127,17 +135,54 @@ impl CollabEngine for LoroEngine {
         }
     }
 
-    fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch> {
+    fn prepare_transact(&self, origin: LocalOrigin, intent: Intent) -> Result<PreparedTransaction> {
         validate_local_origin(self.doc_id, self.peer, origin)?;
 
-        // Validate and apply on an isolated fork first so any failure leaves `self.doc` untouched.
+        let base_stamp = self.stamp();
+        let base_vv = self.doc.oplog_vv();
+
+        // Fork and bind the SAME peer ID so the exported delta matches live commit exactly.
         let scratch = self.doc.fork();
+        scratch
+            .set_peer_id(self.peer.0)
+            .map_err(|_| CollabError::ReusedPeer { peer: self.peer })?;
         scratch.config_text_style(default_text_styles());
         scratch.get_tree("nodes").enable_fractional_index(0);
         apply_intent(&scratch, &intent)?;
 
-        let base_stamp = self.stamp();
-        let base_vv = self.doc.oplog_vv();
+        let origin_tag = if origin.source.is_undoable() {
+            format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
+        } else {
+            format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
+        };
+        scratch.commit_with(CommitOptions::new().origin(&origin_tag));
+
+        let raw = scratch.export(ExportMode::updates(&base_vv)).map_err(|_| {
+            CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            }
+        })?;
+        let post_engine_clock = peer_clock_from_vv(&scratch.oplog_vv(), self.peer);
+        let next_counter = self.op_counter.saturating_add(1);
+        let op_id = mint_op_id(self.doc_id, self.peer, next_counter);
+
+        Ok(PreparedTransaction {
+            origin,
+            batch: Batch {
+                op_id,
+                peer: self.peer,
+                base: base_stamp,
+                intent,
+                raw,
+            },
+            post_engine_clock,
+        })
+    }
+
+    fn commit_prepared(&mut self, prepared: PreparedTransaction) -> Result<Batch> {
+        validate_local_origin(self.doc_id, self.peer, prepared.origin)?;
+        let origin = prepared.origin;
+        let intent = prepared.batch.intent.clone();
 
         let origin_tag = if origin.source.is_undoable() {
             let (account_reset, new_group) = self.undo_tracker.record_local_edit(origin, &intent);
@@ -157,16 +202,7 @@ impl CollabEngine for LoroEngine {
         apply_intent(&self.doc, &intent)?;
         self.doc
             .commit_with(CommitOptions::new().origin(&origin_tag));
-
-        let raw = self
-            .doc
-            .export(ExportMode::updates(&base_vv))
-            .map_err(|_| CollabError::CorruptInput {
-                code: CorruptInputCode::InvalidUpdateBytes,
-            })?;
-
         self.op_counter = self.op_counter.saturating_add(1);
-        let op_id = mint_op_id(self.doc_id, self.peer, self.op_counter);
 
         tracing::info!(
             name: "engine.commit",
@@ -179,13 +215,12 @@ impl CollabEngine for LoroEngine {
             reason = "none",
         );
 
-        Ok(Batch {
-            op_id,
-            peer: self.peer,
-            base: base_stamp,
-            intent,
-            raw,
-        })
+        Ok(prepared.batch)
+    }
+
+    fn transact(&mut self, origin: LocalOrigin, intent: Intent) -> Result<Batch> {
+        let prepared = self.prepare_transact(origin, intent)?;
+        self.commit_prepared(prepared)
     }
 
     fn import(&mut self, raw: &[u8]) -> Result<Applied> {
@@ -226,32 +261,12 @@ impl CollabEngine for LoroEngine {
         let changed = after_doc.dirty_entities(&before_doc);
         let mut effects = build_visible_effects(&before_doc, &after_doc, &changed);
 
-        // Normalize shadowed writes: newly integrated ops whose effect was overwritten by a
-        // higher-ranked concurrent write still appear in `EffectSet` with `shadowed: true`.
+        // Resolve shadowed writes directly from each imported op's ContainerID (no fallback).
         if after_vv != before_vv {
-            let shadowed_entities =
-                detect_shadowed_loro_writes(&self.doc, &before_vv, &after_vv, &after_doc, &changed);
-            for (entity, field) in shadowed_entities {
-                effects.push(Effect {
-                    entity,
-                    kind: EffectKind::AttrWrite,
-                    field,
-                    shadowed: true,
-                });
-            }
-            if changed.is_empty() && !effects.has_shadowed() {
-                let fallback_entity = after_doc
-                    .nodes
-                    .keys()
-                    .next()
-                    .copied()
-                    .unwrap_or(EntityId(self.doc_id.0));
-                effects.push(Effect {
-                    entity: fallback_entity,
-                    kind: EffectKind::AttrWrite,
-                    field: None,
-                    shadowed: true,
-                });
+            for shadowed in
+                detect_shadowed_loro_writes(&self.doc, &before_vv, &after_vv, &after_doc, &changed)
+            {
+                effects.push(shadowed);
             }
         }
 
@@ -353,10 +368,17 @@ impl CollabEngine for LoroEngine {
                     code: CorruptInputCode::InvalidUpdateBytes,
                 })?;
         }
-        if !cp.at.vector.is_empty() && fresh.oplog_vv().encode() != cp.at.vector {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::DigestMismatch,
-            });
+        // Compare decoded VersionVectors rather than raw serialized bytes.
+        if !cp.at.vector.is_empty() {
+            let expected_vv =
+                VersionVector::decode(&cp.at.vector).map_err(|_| CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+            if fresh.oplog_vv() != expected_vv {
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::DigestMismatch,
+                });
+            }
         }
         let fresh_undo = init_undo_manager(&fresh);
         self.doc = fresh;
@@ -484,6 +506,15 @@ impl CollabEngine for LoroEngine {
             intent: Intent::RedoStep { group },
             raw,
         })
+    }
+
+    fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64> {
+        validate_stamp_compat(Codec::LoroV1, self.schema, self.epoch, stamp)?;
+        if stamp.vector.is_empty() {
+            return Ok(0);
+        }
+        let vv = VersionVector::decode(&stamp.vector).map_err(|_| CollabError::MissingBase)?;
+        Ok(peer_clock_from_vv(&vv, peer))
     }
 }
 
@@ -946,13 +977,16 @@ fn loro_value_to_string(v: &LoroValue) -> Option<String> {
     }
 }
 
+/// Resolve shadowed writes directly from each newly integrated op's `ContainerID`.
+///
+/// Never emits synthetic fallback effects for unresolved containers.
 fn detect_shadowed_loro_writes(
     doc: &LoroDoc,
     before_vv: &VersionVector,
     after_vv: &VersionVector,
     after_doc: &SemanticDoc,
     changed: &[EntityId],
-) -> Vec<(EntityId, Option<String>)> {
+) -> Vec<Effect> {
     let mut out = Vec::new();
     let Ok(schema) = doc.export_json_updates(before_vv, after_vv) else {
         return out;
@@ -963,25 +997,92 @@ fn detect_shadowed_loro_writes(
     let Some(changes) = json.get("changes").and_then(|v| v.as_array()) else {
         return out;
     };
-    let mut seen_keys = BTreeSet::new();
+
+    // Map every live (and tombstoned) tree node's meta ContainerID -> its exact EntityId.
+    let tree = doc.get_tree("nodes");
+    let mut meta_cid_to_entity: BTreeMap<String, EntityId> = BTreeMap::new();
+    for tid in tree.nodes() {
+        if let Ok(meta) = tree.get_meta(tid) {
+            if let Some(ValueOrContainer::Value(LoroValue::String(s))) = meta.get("entity_id") {
+                if let Ok(uuid) = Uuid::parse_str(s.as_ref()) {
+                    meta_cid_to_entity.insert(meta.id().to_string(), EntityId(uuid));
+                }
+            }
+        }
+    }
+
+    let mut seen: BTreeSet<(EntityId, EffectKind, Option<String>)> = BTreeSet::new();
     for change in changes {
         let Some(ops) = change.get("ops").and_then(|v| v.as_array()) else {
             continue;
         };
         for op in ops {
-            if let Some(content) = op.get("content") {
-                if let Some(key) = content.get("key").and_then(|k| k.as_str()) {
-                    if let Some(attr) = key.strip_prefix("attr:") {
-                        if seen_keys.insert(attr.to_string()) {
-                            let target = after_doc
+            let Some(cid) = op.get("container").and_then(|c| c.as_str()) else {
+                continue;
+            };
+            // 1. Node metadata map op (exact ContainerID match).
+            if let Some(&entity) = meta_cid_to_entity.get(cid) {
+                if let Some(content) = op.get("content") {
+                    if let Some(key) = content.get("key").and_then(|k| k.as_str()) {
+                        if let Some(attr) = key.strip_prefix("attr:") {
+                            let written = content.get("value").and_then(|v| v.as_str());
+                            let current = after_doc
                                 .nodes
-                                .values()
-                                .find(|n| n.attrs.contains_key(attr) && !changed.contains(&n.id))
-                                .map(|n| n.id);
-                            if let Some(entity) = target {
-                                out.push((entity, Some(attr.to_string())));
+                                .get(&entity)
+                                .and_then(|n| n.attrs.get(attr))
+                                .map(String::as_str);
+                            if !changed.contains(&entity) || written != current {
+                                let field = Some(attr.to_string());
+                                if seen.insert((entity, EffectKind::AttrWrite, field.clone())) {
+                                    out.push(Effect {
+                                        entity,
+                                        kind: EffectKind::AttrWrite,
+                                        field,
+                                        shadowed: true,
+                                    });
+                                }
                             }
                         }
+                    }
+                }
+                continue;
+            }
+            // 2. Root text container `cid:root-text:<uuid>:Text`.
+            if let Some(rest) = cid
+                .strip_prefix("cid:root-text:")
+                .and_then(|r| r.strip_suffix(":Text"))
+            {
+                if let Ok(uuid) = Uuid::parse_str(rest) {
+                    let entity = EntityId(uuid);
+                    if !changed.contains(&entity)
+                        && seen.insert((entity, EffectKind::TextEdit, None))
+                    {
+                        out.push(Effect {
+                            entity,
+                            kind: EffectKind::TextEdit,
+                            field: None,
+                            shadowed: true,
+                        });
+                    }
+                }
+                continue;
+            }
+            // 3. Root list container `cid:root-list:<uuid>:MovableList`.
+            if let Some(rest) = cid
+                .strip_prefix("cid:root-list:")
+                .and_then(|r| r.strip_suffix(":MovableList"))
+            {
+                if let Ok(uuid) = Uuid::parse_str(rest) {
+                    let entity = EntityId(uuid);
+                    if !changed.contains(&entity)
+                        && seen.insert((entity, EffectKind::ListEdit, None))
+                    {
+                        out.push(Effect {
+                            entity,
+                            kind: EffectKind::ListEdit,
+                            field: None,
+                            shadowed: true,
+                        });
                     }
                 }
             }

@@ -32,6 +32,18 @@ pub const PIN_SEARCH_PATH_SQL: &str =
 pub const BEGIN_APP_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_app; \
      SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
 
+/// The collaboration service role (`0501_collab_genesis.sql`).
+pub const COLLAB_SERVICE_ROLE: &str = "maktab_collab";
+
+/// First statement of every collaboration transaction: become `maktab_collab` until the
+/// transaction ends.
+pub const SET_COLLAB_ROLE_SQL: &str = "SET LOCAL ROLE maktab_collab";
+
+/// [`SET_COLLAB_ROLE_SQL`] and [`PIN_SEARCH_PATH_SQL`] as one string for simple-query
+/// execution (`batch_execute`).
+pub const BEGIN_COLLAB_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_collab; \
+     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
+
 /// Run outside any transaction when a connection returns to the pool, so no session
 /// state (role, settings, prepared statements, temporary objects) carries over.
 pub const RESET_ON_RETURN_SQL: &str = "DISCARD ALL";

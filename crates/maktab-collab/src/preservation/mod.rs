@@ -32,6 +32,7 @@ pub fn fuzz_entry(data: &[u8]) {
         max_entry_uncompressed_bytes: 64 * 1024,
         max_uncompressed_bytes: 256 * 1024,
         max_expansion_ratio: 32,
+        max_pdf_revisions: 64,
     };
 
     // 1. Frame header + CBOR OFFER decoder.

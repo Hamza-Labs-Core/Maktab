@@ -15,7 +15,7 @@ BEGIN;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maktab_collab') THEN
-        CREATE ROLE maktab_collab NOLOGIN NOINHERIT;
+        CREATE ROLE maktab_collab NOLOGIN NOINHERIT NOBYPASSRLS;
     END IF;
 END $$;
 

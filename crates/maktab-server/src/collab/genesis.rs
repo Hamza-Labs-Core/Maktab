@@ -8,6 +8,7 @@
 //!    refuses partial publication if any stage fails or is interrupted.
 
 use maktab_collab::engine::{EngineCapabilities, EngineConfig};
+use maktab_collab::identity::GENESIS_PEER_ID;
 use maktab_collab::open_engine;
 use maktab_collab::preservation::inventory::{inventory_source, sha256_bytes, SandboxBudgets};
 use maktab_collab::preservation::manifest::manifest_digest;
@@ -16,8 +17,28 @@ use maktab_collab::preservation::verify::verify_export;
 use maktab_collab::semantic::SemanticDoc;
 use maktab_protocol::collab::{
     ActionSource, Artifact, BlobId, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest,
-    Intent, LocalOrigin, Manifest, NativeKind, PeerId, COLLAB_SCHEMA_VERSION,
+    Intent, LocalOrigin, Manifest, NativeKind, COLLAB_SCHEMA_VERSION,
 };
+
+/// Parameterized SQL statements executed inside one PostgreSQL transaction by a regional
+/// `GenesisStore` adapter (`0501_collab_genesis.sql`).
+pub const INSERT_COLLAB_SOURCE_SQL: &str = "\
+INSERT INTO collab_sources \
+    (tenant_id, workspace_id, blob_id, native_kind, sha256, byte_len, storage_key) \
+VALUES ($1, $2, $3, $4, $5, $6, $7)";
+
+pub const INSERT_COLLAB_MANIFEST_SQL: &str = "\
+INSERT INTO collab_manifests \
+    (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, \
+     manifest_ver, baseline_digest, manifest_json) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)";
+
+pub const INSERT_COLLAB_GENESIS_SQL: &str = "\
+INSERT INTO collab_genesis \
+    (tenant_id, workspace_id, doc_id, epoch, codec, schema_ver, \
+     manifest_digest, projection_digest, checkpoint_bytes, \
+     stamp_vector, stamp_frontier) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, TenantId, WorkspaceId};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -203,8 +224,8 @@ impl<S: GenesisStore> GenesisService<S> {
 
         let m_digest = manifest_digest(&inv.manifest);
 
-        // Build canonical CRDT genesis using deterministic entity UUIDs from the manifest.
-        let genesis_peer = PeerId(1);
+        // Build canonical CRDT genesis using the reserved GENESIS_PEER_ID and deterministic UUIDs.
+        let genesis_peer = GENESIS_PEER_ID;
         let mut engine = match open_engine(
             EngineConfig {
                 doc_id: req.scope.doc_id,
@@ -272,6 +293,7 @@ impl<S: GenesisStore> GenesisService<S> {
 
         // Verify clean original export before publishing genesis.
         let proj_req = ProjectionRequest {
+            doc_id: req.scope.doc_id,
             source_bytes: req.source_bytes,
             manifest: &inv.manifest,
             baseline_doc: &inv.baseline_doc,

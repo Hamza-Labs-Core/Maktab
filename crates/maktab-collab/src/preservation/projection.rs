@@ -9,11 +9,13 @@ use maktab_protocol::collab::{
     PartPolicy, Reason,
 };
 use maktab_protocol::native::Locale;
+use maktab_protocol::DocumentId;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// Inputs required to plan, construct, or verify a native export at a pinned frontier.
 pub struct ProjectionRequest<'a> {
+    pub doc_id: DocumentId,
     pub source_bytes: &'a [u8],
     pub manifest: &'a Manifest,
     pub baseline_doc: &'a SemanticDoc,

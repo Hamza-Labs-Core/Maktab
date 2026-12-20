@@ -24,6 +24,7 @@ pub struct SandboxBudgets {
     pub max_entry_uncompressed_bytes: usize,
     pub max_uncompressed_bytes: usize,
     pub max_expansion_ratio: usize,
+    pub max_pdf_revisions: usize,
 }
 
 impl Default for SandboxBudgets {
@@ -34,6 +35,7 @@ impl Default for SandboxBudgets {
             max_entry_uncompressed_bytes: 16 * 1024 * 1024,
             max_uncompressed_bytes: 128 * 1024 * 1024,
             max_expansion_ratio: 100,
+            max_pdf_revisions: 512,
         }
     }
 }
@@ -64,6 +66,24 @@ pub fn inventory_source(
     if source_bytes.is_empty() {
         return Err(CollabError::MissingSource);
     }
+    let source_sha = sha256_bytes(source_bytes);
+    inventory_source_with_id_seed(doc_id, blob_id, kind, source_bytes, source_sha, budgets)
+}
+
+/// Same as [`inventory_source`], but derives logical `EntityId`s using `id_seed` (typically the
+/// original genesis source SHA-256) so independent reopen verification of a patched export maps
+/// onto the exact same logical identities.
+pub fn inventory_source_with_id_seed(
+    doc_id: DocumentId,
+    blob_id: BlobId,
+    kind: NativeKind,
+    source_bytes: &[u8],
+    id_seed: Digest,
+    budgets: SandboxBudgets,
+) -> Result<InventoryResult, CollabError> {
+    if source_bytes.is_empty() {
+        return Err(CollabError::MissingSource);
+    }
     if source_bytes.len() > budgets.max_archive_bytes {
         return Err(CollabError::BudgetExceeded);
     }
@@ -76,9 +96,9 @@ pub fn inventory_source(
     };
 
     let (parts, native_ids, baseline_doc) = match kind {
-        NativeKind::Pdf => inventory_pdf(doc_id, source_sha, source_bytes)?,
+        NativeKind::Pdf => inventory_pdf(doc_id, id_seed, source_bytes, budgets)?,
         NativeKind::Docx | NativeKind::Xlsx | NativeKind::Pptx | NativeKind::DiagramXml => {
-            inventory_zip_package(doc_id, source_sha, kind, source_bytes, budgets)?
+            inventory_zip_package(doc_id, id_seed, kind, source_bytes, budgets)?
         }
     };
 
@@ -289,6 +309,7 @@ fn inventory_pdf(
     doc_id: DocumentId,
     source_sha: Digest,
     source_bytes: &[u8],
+    budgets: SandboxBudgets,
 ) -> Result<(Vec<Part>, IdMap, SemanticDoc), CollabError> {
     if !source_bytes.starts_with(b"%PDF-") {
         return Err(CollabError::CorruptInput {
@@ -296,11 +317,14 @@ fn inventory_pdf(
         });
     }
 
-    // Split incremental PDF revisions at each `%%EOF` marker.
+    // Split incremental PDF revisions at each `%%EOF` marker, capped by `max_pdf_revisions`.
     let mut rev_ends: Vec<usize> = Vec::new();
     let marker = b"%%EOF";
     let mut search_from = 0usize;
     while let Some(rel) = find_subslice(&source_bytes[search_from..], marker) {
+        if rev_ends.len() >= budgets.max_pdf_revisions {
+            return Err(CollabError::BudgetExceeded);
+        }
         let mut end = search_from + rel + marker.len();
         while end < source_bytes.len() && (source_bytes[end] == b'\r' || source_bytes[end] == b'\n')
         {

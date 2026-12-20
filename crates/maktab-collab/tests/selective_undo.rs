@@ -423,3 +423,134 @@ fn account_change_resets_incompatible_undo_history() {
         );
     }
 }
+
+#[test]
+fn two_transactions_in_one_action_group_and_compound_revert_in_one_undo() {
+    for codec in [Codec::LoroV1, Codec::YrsV1] {
+        let doc = doc_id(5);
+        let alice = actor_id(1);
+        let p_node = entity(50);
+
+        let mut eng = make_engine(codec, doc, PeerId(10), 1);
+        eng.transact(
+            mk_origin(
+                doc,
+                alice,
+                PeerId(10),
+                1,
+                ActionSource::Import,
+                DocumentRole::Owner,
+            ),
+            Intent::CreateNode {
+                id: p_node,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+
+        // Two separate transact calls sharing action_group = 100 must merge into ONE undo step.
+        eng.transact(
+            mk_origin(
+                doc,
+                alice,
+                PeerId(10),
+                100,
+                ActionSource::ImeComposition,
+                DocumentRole::Editor,
+            ),
+            Intent::TextInsert {
+                target: p_node,
+                pos: 0,
+                text: String::from("Hello "),
+            },
+        )
+        .unwrap();
+        eng.transact(
+            mk_origin(
+                doc,
+                alice,
+                PeerId(10),
+                100,
+                ActionSource::ImeComposition,
+                DocumentRole::Editor,
+            ),
+            Intent::TextInsert {
+                target: p_node,
+                pos: 6,
+                text: String::from("World"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            eng.project().unwrap().plain_text(p_node).as_deref(),
+            Some("Hello World")
+        );
+
+        // One Compound in a new action_group = 200 forms a second independent undo step.
+        eng.transact(
+            mk_origin(
+                doc,
+                alice,
+                PeerId(10),
+                200,
+                ActionSource::UserEdit,
+                DocumentRole::Editor,
+            ),
+            Intent::Compound(vec![
+                Intent::TextInsert {
+                    target: p_node,
+                    pos: 11,
+                    text: String::from("!"),
+                },
+                Intent::SetAttr {
+                    id: p_node,
+                    key: String::from("tone"),
+                    value: Some(String::from("excited")),
+                },
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            eng.project().unwrap().plain_text(p_node).as_deref(),
+            Some("Hello World!")
+        );
+
+        // First undo reverts ONLY the Compound group (200).
+        eng.undo(mk_origin(
+            doc,
+            alice,
+            PeerId(10),
+            300,
+            ActionSource::Undo,
+            DocumentRole::Editor,
+        ))
+        .expect("undo compound group");
+        assert_eq!(
+            eng.project().unwrap().plain_text(p_node).as_deref(),
+            Some("Hello World"),
+            "first undo must revert only group 200 on {codec:?}"
+        );
+        assert!(!eng.project().unwrap().nodes[&p_node]
+            .attrs
+            .contains_key("tone"));
+
+        // Second undo reverts BOTH transactions in group 100 together!
+        eng.undo(mk_origin(
+            doc,
+            alice,
+            PeerId(10),
+            301,
+            ActionSource::Undo,
+            DocumentRole::Editor,
+        ))
+        .expect("undo grouped transactions");
+        assert_eq!(
+            eng.project().unwrap().plain_text(p_node).as_deref(),
+            Some(""),
+            "one undo must revert both grouped transactions on {codec:?}"
+        );
+    }
+}
