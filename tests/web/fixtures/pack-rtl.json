@@ -25,7 +25,11 @@
       "retry": "إعادة المحاولة",
       "recoverEdits": "استعادة التعديلات",
       "fontsUnavailable": "تعذّر تحميل الخطوط. ملفك ما زال مفتوحًا هنا.",
-      "stopped": "توقفت المعاينة. تعديلاتك محفوظة في هذا التبويب."
+      "stopped": "توقفت المعاينة. تعديلاتك محفوظة في هذا التبويب.",
+      "unsynced": "المعاينة غير محدّثة. تعديلاتك لا تصل إليها.",
+      "discardEdits": "تجاهل التعديلات المعلّقة",
+      "checkpointNote": "تحتاج المعاينة إلى نقطة حفظ لتواصل متابعة تعديلاتك.",
+      "checkpoint": "إنشاء نقطة حفظ"
     },
     "en": {
       "loadingFonts": "Loading fonts",
@@ -33,7 +37,11 @@
       "retry": "Retry",
       "recoverEdits": "Recover edits",
       "fontsUnavailable": "Fonts could not be loaded. Your file is still open here.",
-      "stopped": "The preview stopped. Your edits are kept in this tab."
+      "stopped": "The preview stopped. Your edits are kept in this tab.",
+      "unsynced": "The preview is out of date. Your edits are not reaching it.",
+      "discardEdits": "Discard pending edits",
+      "checkpointNote": "The preview needs a checkpoint to keep following your edits.",
+      "checkpoint": "Create checkpoint"
     }
   }
 }
