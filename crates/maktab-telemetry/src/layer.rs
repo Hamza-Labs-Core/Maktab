@@ -26,6 +26,9 @@ struct SafeFields {
     /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
     /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
     allow_pdf: bool,
+    /// Set only while recording exact S01-06 Rosoom/Shara2e7 events (`scene.open`,
+    /// `scene.commit`, `scene.partial`, `present.state`, `scene.export`).
+    allow_scene: bool,
 }
 
 impl Visit for SafeFields {
@@ -161,6 +164,7 @@ impl Visit for SafeFields {
             || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
             || (self.allow_native && native_code(field.name(), value))
             || (self.allow_pdf && pdf_code(field.name(), value))
+            || (self.allow_scene && scene_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -287,6 +291,23 @@ fn pdf_code(name: &str, value: &str) -> bool {
     }
 }
 
+/// S01-06 Rosoom/Shara2e7 events (`scene.open`, `scene.commit`, `scene.partial`,
+/// `present.state`, `scene.export`) allow only fixed enum values. Labels, SVG/XML,
+/// notes, media, raw pointers, windows, port nonces and audience messages are dropped.
+fn scene_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::web::scene::{is_valid_scene_action, SceneFallbackReason};
+    match name {
+        "action" => is_valid_scene_action(value),
+        "frame_mode" => matches!(value, "bitmap" | "straight_rgba8" | "none"),
+        "present_state" => matches!(
+            value,
+            "editing" | "starting" | "live" | "paused" | "recovering" | "ended"
+        ),
+        "fallback_reason" => SceneFallbackReason::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
 /// S04-02 native auth events (`native.start`, `native.exchange`, `native.device`,
 /// `native.poll`, `native.refresh`, `native.proof`, `native.revoke`, `native.callback`,
 /// `native.keyring`) carry fixed outcome and OAuth error codes only.
@@ -367,6 +388,18 @@ fn is_engine_internal_target(target: &str) -> bool {
         || target == "hayro"
         || target.starts_with("hayro::")
         || target.starts_with("hayro_")
+        || target == "rosoom_core"
+        || target.starts_with("rosoom_core::")
+        || target == "rosoom_render"
+        || target.starts_with("rosoom_render::")
+        || target == "shara2e7_core"
+        || target.starts_with("shara2e7_core::")
+        || target == "shara2e7_render"
+        || target.starts_with("shara2e7_render::")
+        || target == "usvg"
+        || target.starts_with("usvg::")
+        || target == "resvg"
+        || target.starts_with("resvg::")
 }
 
 impl Layer<Registry> for JsonLayer {
@@ -416,6 +449,10 @@ impl Layer<Registry> for JsonLayer {
             allow_pdf: matches!(
                 event_name,
                 "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"
+            ),
+            allow_scene: matches!(
+                event_name,
+                "scene.open" | "scene.commit" | "scene.partial" | "present.state" | "scene.export"
             ),
         };
         event.record(&mut own);

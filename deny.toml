@@ -29,6 +29,10 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "nosos-text" },
     { allow = ["MPL-2.0"], crate = "wathaeq-core" },
     { allow = ["MPL-2.0"], crate = "wathaeq-render" },
+    { allow = ["MPL-2.0"], crate = "rosoom-core" },
+    { allow = ["MPL-2.0"], crate = "rosoom-render" },
+    { allow = ["MPL-2.0"], crate = "shara2e7-core" },
+    { allow = ["MPL-2.0"], crate = "shara2e7-render" },
 ]
 
 [bans]
@@ -46,4 +50,6 @@ unknown-git = "deny"
 allow-git = [
     "https://github.com/Hamza-Labs-Core/Nosos",
     "https://github.com/Hamza-Labs-Core/Wathaeq",
+    "https://github.com/Hamza-Labs-Core/Rosoom",
+    "https://github.com/Hamza-Labs-Core/Shara2e7",
 ]

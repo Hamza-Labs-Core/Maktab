@@ -1637,6 +1637,257 @@ html[dir="rtl"] .icon-dir {
   }
 }
 
+/* S01-06: Rosoom Diagram Editor, Shara2e7 Slide Sorter, Presenter Console & Isolated Audience View */
+.compact-scene-surface {
+  min-height: 44px;
+  max-height: 52px;
+  padding-block: 6px;
+}
+
+.scene-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-block-end: 12px;
+}
+
+.scene-editor-body,
+.scene-deck-grid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.scene-outline,
+.scene-slide-rail,
+.scene-subpanel {
+  background: var(--bg-stage);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  padding: 8px;
+}
+
+.scene-outline,
+.scene-slide-rail {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.scene-outline-item.active {
+  border-color: var(--accent-rosoom);
+}
+
+.slide-sorter-item.active {
+  border-color: var(--accent-shara2e7);
+}
+
+.scene-outline-btn,
+.slide-select-btn {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scene-label-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.scene-text-input {
+  flex: 1 1 220px;
+  height: 32px;
+  padding-inline: 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-card);
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.scene-inspector-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.scene-notes-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-card);
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 13px;
+  resize: vertical;
+  margin-block-end: 6px;
+}
+
+.slide-thumb-wrap {
+  background: #0d1016;
+  border-radius: 4px;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.slide-thumb-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.scene-drag-ghost {
+  position: absolute;
+  inset: 0;
+  border: 2px dashed var(--accent-rosoom);
+  pointer-events: none;
+}
+
+.presenter-console,
+.inline-audience-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  background: var(--bg-stage);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+}
+
+.presenter-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.presenter-stage-col,
+.presenter-side-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.presenter-canvas-frame,
+.presenter-next-frame {
+  background: #0a0c10;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  aspect-ratio: 16 / 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.presenter-current-canvas,
+.presenter-next-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.presenter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.presenter-timer {
+  margin-inline-start: auto;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  padding: 2px 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+}
+
+.presenter-notes-card,
+.presenter-next-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  padding: 10px;
+}
+
+.presenter-notes-body {
+  white-space: pre-wrap;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+  min-height: 90px;
+}
+
+.presenter-end-card {
+  color: var(--ink-body);
+  font-size: 13px;
+  padding: 12px;
+  text-align: center;
+}
+
+/* Isolated /#audience full-viewport display */
+.audience-view {
+  min-height: 100vh;
+  width: 100vw;
+  background: #000000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.audience-stage {
+  position: relative;
+  width: 100%;
+  height: 100vh;
+  background: #000000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.inline-audience-stage {
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.audience-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+
+.audience-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000000;
+  color: #dce2ea;
+  font-size: 16px;
+}
+
 @media (max-width: 760px) {
   .titlebar {
     grid-template-columns: minmax(0, 1fr) auto auto;

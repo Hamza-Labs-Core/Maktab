@@ -210,7 +210,11 @@ impl PdfRig {
                     | HostAction::Patch(_)
                     | HostAction::Selection(_)
                     | HostAction::EditRejected(_)
-                    | HostAction::PdfUnlockFailed(_) => {}
+                    | HostAction::PdfUnlockFailed(_)
+                    | HostAction::SceneDiagram(_)
+                    | HostAction::SceneDeck(_)
+                    | HostAction::SceneHit(_)
+                    | HostAction::DrawSlideFrame { .. } => {}
                 }
             }
             assert!(

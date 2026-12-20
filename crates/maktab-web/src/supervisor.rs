@@ -28,6 +28,9 @@ use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
+use maktab_protocol::web::scene::{
+    DeckSummary, DiagramSummary, ScenePoint, SceneReply, SceneRequest, SceneTarget,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -204,6 +207,18 @@ pub enum HostAction {
     },
     /// A delayed PDF tile from an older view or revision was closed and discarded.
     PdfTileDiscarded,
+    /// Rosoom diagram summary (pages, nodes, live connector points, partial/simplified flags).
+    SceneDiagram(DiagramSummary),
+    /// Shara2e7 deck summary (slides, shapes, notes, flattened/truncated flags).
+    SceneDeck(DeckSummary),
+    /// Scene hit-test target.
+    SceneHit(Option<SceneTarget>),
+    /// Rendered Shara2e7 slide or thumbnail frame (bounded within the shared 32 MiB lease cache).
+    DrawSlideFrame {
+        slide: u64,
+        thumbnail: bool,
+        frame: FrameMeta,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -223,6 +238,9 @@ enum Pending {
     PdfUnlock,
     PdfSearch,
     PdfTile { req: PdfTileRequest, retries: u8 },
+    SceneInspect,
+    SceneHit,
+    SceneRenderSlide { slide: u64, thumbnail: bool },
 }
 
 struct InFlight {
@@ -741,6 +759,13 @@ impl WorkerSupervisor {
                 None,
                 Some((Pending::PdfInspect, OPEN_WATCHDOG_MS)),
             );
+        } else if matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7) {
+            let _ = self.send(
+                out,
+                Request::Scene(SceneRequest::Inspect),
+                None,
+                Some((Pending::SceneInspect, OPEN_WATCHDOG_MS)),
+            );
         }
         self.schedule_paint(out);
         self.pump_edits(out);
@@ -962,7 +987,7 @@ impl WorkerSupervisor {
             Command::Text(edit) => edit.text.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Pdf(edit) => !edit.is_within_limits(),
-            Command::Scene(_) => false,
+            Command::Scene(_) | Command::SceneOp(_) => false,
         };
         if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
             return Err(WebErrorCode::Limit);
@@ -1260,6 +1285,67 @@ impl WorkerSupervisor {
         }
     }
 
+    /// Request a fresh Rosoom diagram or Shara2e7 deck summary.
+    pub fn scene_inspect(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready
+            && matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
+        {
+            let _ = self.send(
+                &mut out,
+                Request::Scene(SceneRequest::Inspect),
+                None,
+                Some((Pending::SceneInspect, OPEN_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Run a rotation-aware hit-test inside the active Rosoom or Shara2e7 worker.
+    pub fn scene_hit_test(&mut self, page_or_slide: u64, point: ScenePoint) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready
+            && matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
+        {
+            let _ = self.send(
+                &mut out,
+                Request::Scene(SceneRequest::HitTest {
+                    page_or_slide,
+                    point,
+                }),
+                None,
+                Some((Pending::SceneHit, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Render a single Shara2e7 slide or thumbnail within the shared frame-credit budget.
+    pub fn scene_render_slide(
+        &mut self,
+        slide: u64,
+        long_edge: u32,
+        thumbnail: bool,
+    ) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Shara2e7 && self.visible {
+            let _ = self.send(
+                &mut out,
+                Request::Scene(SceneRequest::RenderSlide {
+                    slide,
+                    long_edge,
+                    thumbnail,
+                }),
+                None,
+                Some((
+                    Pending::SceneRenderSlide { slide, thumbnail },
+                    EDIT_WATCHDOG_MS,
+                )),
+            );
+        }
+        out
+    }
+
     /// One message from the worker of `generation`.
     pub fn reply(&mut self, generation: u32, header: &[u8], arrived: Arrived) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -1383,6 +1469,13 @@ impl WorkerSupervisor {
                         None,
                         Some((Pending::PdfInspect, EDIT_WATCHDOG_MS)),
                     );
+                } else if matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7) {
+                    let _ = self.send(
+                        &mut out,
+                        Request::Scene(SceneRequest::Inspect),
+                        None,
+                        Some((Pending::SceneInspect, EDIT_WATCHDOG_MS)),
+                    );
                 }
                 self.pump_edits(&mut out);
                 self.schedule_paint(&mut out);
@@ -1482,6 +1575,41 @@ impl WorkerSupervisor {
                 }
                 self.pump_pdf_tiles(&mut out);
             }
+            (Pending::SceneInspect, Reply::Scene(SceneReply::Diagram(summary))) => {
+                out.push(HostAction::SceneDiagram(summary));
+            }
+            (Pending::SceneInspect, Reply::Scene(SceneReply::Deck(summary))) => {
+                out.push(HostAction::SceneDeck(summary));
+            }
+            (Pending::SceneInspect, Reply::Failed { .. }) => {}
+            (Pending::SceneHit, Reply::Scene(SceneReply::Hit(target))) => {
+                out.push(HostAction::SceneHit(target));
+            }
+            (Pending::SceneHit, Reply::Failed { .. }) => {}
+            (Pending::SceneRenderSlide { slide, thumbnail }, Reply::Frame(frame)) => {
+                if self.ledger.admit(&frame).is_err() {
+                    out.push(HostAction::Discard);
+                    self.fail(&mut out, Fault::Transfer);
+                } else {
+                    let current = envelope.rev == self.rev;
+                    if current {
+                        out.push(HostAction::DrawSlideFrame {
+                            slide,
+                            thumbnail,
+                            frame,
+                        });
+                    } else {
+                        out.push(HostAction::Discard);
+                    }
+                    if self.ledger.settle(frame.lease, current) {
+                        let _ = self.send(&mut out, Request::Release(frame.lease), None, None);
+                    }
+                }
+            }
+            (Pending::SceneRenderSlide { .. }, Reply::NeedPack(id)) => {
+                self.want_pack(&mut out, id);
+            }
+            (Pending::SceneRenderSlide { .. }, Reply::Failed { .. }) => {}
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
                 if let Pending::Export(_) = pending {

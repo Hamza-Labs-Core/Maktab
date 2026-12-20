@@ -68,6 +68,7 @@ impl Journal {
             Command::Sheet(edit) => edit.input.capacity(),
             Command::Pdf(edit) => edit.heap_bytes(),
             Command::Scene(_) => 0,
+            Command::SceneOp(op) => op.heap_bytes(),
         };
         std::mem::size_of::<Entry>() + heap
     }

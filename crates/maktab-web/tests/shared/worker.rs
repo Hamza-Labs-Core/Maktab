@@ -207,7 +207,11 @@ impl Rig {
                 | HostAction::PdfSearch(_)
                 | HostAction::PdfUnlockFailed(_)
                 | HostAction::DrawPdfTile { .. }
-                | HostAction::PdfTileDiscarded => {}
+                | HostAction::PdfTileDiscarded
+                | HostAction::SceneDiagram(_)
+                | HostAction::SceneDeck(_)
+                | HostAction::SceneHit(_)
+                | HostAction::DrawSlideFrame { .. } => {}
             }
         }
         assert!(

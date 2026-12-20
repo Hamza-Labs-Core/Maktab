@@ -1,0 +1,376 @@
+//! Sans-I/O Shara2e7 presenter mode state machine (`S01-06`).
+//!
+//! Manages visible slide sequences (skipping hidden slides and rejecting empty
+//! sequences), monotonic elapsed timing with pause/resume, keyboard and clicker
+//! bindings outside IME, popup/fullscreen inline audience-only fallback, and
+//! worker-crash recovery that blanks the audience and requires explicit Resume.
+
+use crate::locale::{format_localized_count, Locale};
+use crate::shara2e7::slides::visible_slide_sequence;
+use maktab_protocol::web::scene::{AudienceEvent, DeckSummary, PresentState, SceneFallbackReason};
+use maktab_protocol::web::{WebEngine, WebErrorCode};
+
+/// Snapshot of presenter state matching the S01-06 specification.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Presenter {
+    pub state: PresentState,
+    pub current: u64,
+    pub elapsed_ms: u64,
+    pub rev: u32,
+}
+
+/// Action triggered by a keyboard or presentation clicker event outside IME.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresentKeyAction {
+    Next,
+    Prev,
+    ToggleBlank,
+    TogglePause,
+    End,
+}
+
+/// Presenter session controller owned strictly by the presenter window.
+#[derive(Clone, Debug, Default)]
+pub struct PresenterController {
+    state: PresentState,
+    sequence: Vec<u64>,
+    position: usize,
+    rev: u32,
+    elapsed_ms: u64,
+    timer_anchor_ms: Option<u64>,
+    blanked: bool,
+    inline_fallback: bool,
+    fallback_reason: SceneFallbackReason,
+    at_end_card: bool,
+}
+
+impl PresenterController {
+    pub fn snapshot(&self) -> Presenter {
+        Presenter {
+            state: self.state,
+            current: self.current_slide_id().unwrap_or(0),
+            elapsed_ms: self.elapsed_ms,
+            rev: self.rev,
+        }
+    }
+
+    pub fn state(&self) -> PresentState {
+        self.state
+    }
+
+    pub fn rev(&self) -> u32 {
+        self.rev
+    }
+
+    pub fn sequence(&self) -> &[u64] {
+        &self.sequence
+    }
+
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    pub fn current_slide_id(&self) -> Option<u64> {
+        self.sequence.get(self.position).copied()
+    }
+
+    pub fn next_slide_id(&self) -> Option<u64> {
+        if self.at_end_card {
+            None
+        } else {
+            self.sequence.get(self.position + 1).copied()
+        }
+    }
+
+    pub fn is_at_last_slide(&self) -> bool {
+        !self.sequence.is_empty() && self.position + 1 == self.sequence.len()
+    }
+
+    pub fn is_at_end_card(&self) -> bool {
+        self.at_end_card
+    }
+
+    pub fn is_blanked(&self) -> bool {
+        self.blanked
+    }
+
+    pub fn is_inline_fallback(&self) -> bool {
+        self.inline_fallback
+    }
+
+    pub fn fallback_reason(&self) -> SceneFallbackReason {
+        self.fallback_reason
+    }
+
+    pub fn is_presenting(&self) -> bool {
+        matches!(
+            self.state,
+            PresentState::Starting
+                | PresentState::Live
+                | PresentState::Paused
+                | PresentState::Recovering
+        )
+    }
+
+    /// Edits are paused while live presentation or recovery is active.
+    pub fn is_editing_locked(&self) -> bool {
+        self.is_presenting()
+    }
+
+    pub fn elapsed_ms(&self, now_ms: u64) -> u64 {
+        match (self.state, self.timer_anchor_ms) {
+            (PresentState::Live, Some(anchor)) => self
+                .elapsed_ms
+                .saturating_add(now_ms.saturating_sub(anchor)),
+            _ => self.elapsed_ms,
+        }
+    }
+
+    /// Start presentation from a user gesture at a committed revision.
+    ///
+    /// Resolves visible slides (skipping hidden slides) and refuses an empty visible sequence.
+    pub fn start(
+        &mut self,
+        summary: &DeckSummary,
+        requested_start: Option<u64>,
+        now_ms: u64,
+    ) -> Result<u64, WebErrorCode> {
+        let visible = visible_slide_sequence(summary);
+        if visible.is_empty() {
+            self.fallback_reason = SceneFallbackReason::EmptySequence;
+            self.emit_telemetry(
+                "present_start",
+                SceneFallbackReason::EmptySequence,
+                "failed",
+            );
+            return Err(WebErrorCode::Conflict);
+        }
+        let pos = requested_start
+            .and_then(|id| visible.iter().position(|&v| v == id))
+            .unwrap_or(0);
+        self.sequence = visible;
+        self.position = pos;
+        self.rev = summary.rev;
+        self.elapsed_ms = 0;
+        self.timer_anchor_ms = Some(now_ms);
+        self.blanked = false;
+        self.inline_fallback = false;
+        self.fallback_reason = SceneFallbackReason::None;
+        self.at_end_card = false;
+        self.state = PresentState::Starting;
+        self.emit_telemetry("present_start", SceneFallbackReason::None, "ok");
+        Ok(self.sequence[self.position])
+    }
+
+    /// Mark presentation live once either the dedicated audience channel or inline view is ready.
+    pub fn mark_live(&mut self, now_ms: u64) {
+        if matches!(self.state, PresentState::Starting | PresentState::Paused) {
+            self.state = PresentState::Live;
+            self.timer_anchor_ms = Some(now_ms);
+            self.emit_telemetry("present_resume", self.fallback_reason, "ok");
+        }
+    }
+
+    /// Switch to the inline audience-only view when popup or fullscreen is denied.
+    pub fn enter_inline_fallback(&mut self, reason: SceneFallbackReason, now_ms: u64) {
+        self.inline_fallback = true;
+        self.fallback_reason = reason;
+        if self.state == PresentState::Starting {
+            self.state = PresentState::Live;
+            self.timer_anchor_ms = Some(now_ms);
+        }
+        self.emit_telemetry("present_start", reason, "ok");
+    }
+
+    /// Advance to the next visible slide. Past the last slide enters the end-of-show blank card.
+    pub fn next_slide(&mut self) -> Option<u64> {
+        if !matches!(self.state, PresentState::Live | PresentState::Paused) {
+            return None;
+        }
+        if self.position + 1 < self.sequence.len() {
+            self.position += 1;
+            self.at_end_card = false;
+            self.blanked = false;
+            self.emit_telemetry("present_next", SceneFallbackReason::None, "ok");
+            self.current_slide_id()
+        } else {
+            self.at_end_card = true;
+            self.blanked = true;
+            self.emit_telemetry("present_next", SceneFallbackReason::None, "ok");
+            None
+        }
+    }
+
+    /// Go back to the previous visible slide (or leave the end card back to the last slide).
+    pub fn prev_slide(&mut self) -> Option<u64> {
+        if !matches!(self.state, PresentState::Live | PresentState::Paused) {
+            return None;
+        }
+        if self.at_end_card {
+            self.at_end_card = false;
+            self.blanked = false;
+            self.emit_telemetry("present_prev", SceneFallbackReason::None, "ok");
+            return self.current_slide_id();
+        }
+        if self.position > 0 {
+            self.position -= 1;
+            self.blanked = false;
+            self.emit_telemetry("present_prev", SceneFallbackReason::None, "ok");
+            self.current_slide_id()
+        } else {
+            None
+        }
+    }
+
+    pub fn pause(&mut self, now_ms: u64) {
+        if self.state == PresentState::Live {
+            self.elapsed_ms = self.elapsed_ms(now_ms);
+            self.timer_anchor_ms = None;
+            self.state = PresentState::Paused;
+            self.emit_telemetry("present_pause", SceneFallbackReason::None, "ok");
+        }
+    }
+
+    pub fn resume(&mut self, now_ms: u64) {
+        if self.state == PresentState::Paused {
+            self.timer_anchor_ms = Some(now_ms);
+            self.state = PresentState::Live;
+            self.emit_telemetry("present_resume", SceneFallbackReason::None, "ok");
+        }
+    }
+
+    pub fn toggle_pause(&mut self, now_ms: u64) {
+        match self.state {
+            PresentState::Live => self.pause(now_ms),
+            PresentState::Paused => self.resume(now_ms),
+            _ => {}
+        }
+    }
+
+    pub fn toggle_blank(&mut self) -> AudienceEvent {
+        self.blanked = !self.blanked;
+        self.emit_telemetry("present_blank", SceneFallbackReason::None, "ok");
+        AudienceEvent::Blank
+    }
+
+    /// Freeze/blank the audience and pause timing on worker trap or audience disconnect.
+    /// Never automatically resumes presentation.
+    pub fn on_worker_fault(&mut self, now_ms: u64) -> AudienceEvent {
+        if self.is_presenting() {
+            self.elapsed_ms = self.elapsed_ms(now_ms);
+            self.timer_anchor_ms = None;
+            self.blanked = true;
+            self.state = PresentState::Recovering;
+            self.fallback_reason = SceneFallbackReason::WorkerTrap;
+            self.emit_telemetry("present_recover", SceneFallbackReason::WorkerTrap, "ok");
+        }
+        AudienceEvent::Blank
+    }
+
+    /// Explicit user-triggered Resume after worker recovery and revision verification.
+    pub fn resume_after_recovery(
+        &mut self,
+        summary: &DeckSummary,
+        now_ms: u64,
+    ) -> Result<u64, WebErrorCode> {
+        if self.state != PresentState::Recovering {
+            return Err(WebErrorCode::Conflict);
+        }
+        if summary.rev != self.rev {
+            return Err(WebErrorCode::Conflict);
+        }
+        let visible = visible_slide_sequence(summary);
+        if visible.is_empty() {
+            return Err(WebErrorCode::Conflict);
+        }
+        let prev_slide = self.current_slide_id();
+        self.sequence = visible;
+        self.position = prev_slide
+            .and_then(|id| self.sequence.iter().position(|&v| v == id))
+            .unwrap_or(0);
+        self.blanked = false;
+        self.at_end_card = false;
+        self.timer_anchor_ms = Some(now_ms);
+        self.state = PresentState::Live;
+        self.fallback_reason = SceneFallbackReason::None;
+        self.emit_telemetry("present_resume", SceneFallbackReason::None, "ok");
+        Ok(self.sequence[self.position])
+    }
+
+    /// Exit presentation cleanly without losing edits.
+    pub fn end(&mut self, now_ms: u64) -> AudienceEvent {
+        self.elapsed_ms = self.elapsed_ms(now_ms);
+        self.timer_anchor_ms = None;
+        self.blanked = false;
+        self.inline_fallback = false;
+        self.at_end_card = false;
+        self.state = PresentState::Ended;
+        self.emit_telemetry("present_end", SceneFallbackReason::None, "ok");
+        self.state = PresentState::Editing;
+        AudienceEvent::End
+    }
+
+    fn emit_telemetry(&self, action: &str, reason: SceneFallbackReason, outcome: &str) {
+        tracing::info!(
+            name: "present.state",
+            engine = WebEngine::Shara2e7.as_str(),
+            action,
+            present_state = self.state.as_str(),
+            fallback_reason = reason.as_str(),
+            outcome,
+            "presenter state transition"
+        );
+    }
+}
+
+/// Map presenter keyboard and clicker keys outside IME composition.
+pub fn handle_present_key(key: &str, is_composing: bool) -> Option<PresentKeyAction> {
+    if is_composing {
+        return None;
+    }
+    match key {
+        " " | "PageDown" | "ArrowRight" | "ArrowDown" | "Enter" | "n" | "N" => {
+            Some(PresentKeyAction::Next)
+        }
+        "PageUp" | "ArrowLeft" | "ArrowUp" | "Backspace" | "p" | "P" => {
+            Some(PresentKeyAction::Prev)
+        }
+        "b" | "B" | "." => Some(PresentKeyAction::ToggleBlank),
+        "k" | "K" => Some(PresentKeyAction::TogglePause),
+        "Escape" => Some(PresentKeyAction::End),
+        _ => None,
+    }
+}
+
+/// Format monotonic elapsed presenter time (`MM:SS`) with localized digits.
+pub fn format_elapsed_timer(locale: Locale, elapsed_ms: u64) -> String {
+    let total_secs = (elapsed_ms / 1000) as usize;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    let mm = format!("{mins:02}");
+    let ss = format!("{secs:02}");
+    match locale {
+        Locale::En => format!("{mm}:{ss}"),
+        Locale::Ar => {
+            let m_loc = if mins < 10 {
+                format!(
+                    "{}{}",
+                    format_localized_count(Locale::Ar, 0),
+                    format_localized_count(Locale::Ar, mins)
+                )
+            } else {
+                format_localized_count(Locale::Ar, mins)
+            };
+            let s_loc = if secs < 10 {
+                format!(
+                    "{}{}",
+                    format_localized_count(Locale::Ar, 0),
+                    format_localized_count(Locale::Ar, secs)
+                )
+            } else {
+                format_localized_count(Locale::Ar, secs)
+            };
+            format!("{m_loc}:{s_loc}")
+        }
+    }
+}

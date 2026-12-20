@@ -11,6 +11,7 @@
 use super::pack::{PackId, PackRef};
 use super::patch::{Patch, Selection};
 pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
+pub use super::scene::{SceneOp, SceneReply, SceneRequest};
 use super::{LocalFormat, WebEngine, WebErrorCode};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -94,6 +95,8 @@ pub enum Command {
     Pdf(PdfEdit),
     Sheet(SheetEdit),
     Scene(SceneEdit),
+    /// Rich Rosoom/Shara2e7 scene mutations (`S01-06`), using fresh wire tag 40.
+    SceneOp(SceneOp),
 }
 
 /// Command family accepted by an engine.
@@ -122,7 +125,7 @@ impl Command {
             Self::Text(_) => CommandFamily::Text,
             Self::Pdf(_) => CommandFamily::Pdf,
             Self::Sheet(_) => CommandFamily::Sheet,
-            Self::Scene(_) => CommandFamily::Scene,
+            Self::Scene(_) | Self::SceneOp(_) => CommandFamily::Scene,
         }
     }
 }
@@ -240,6 +243,8 @@ pub enum Request {
     Release(u32),
     Close,
     Pdf(PdfRequest),
+    /// Rosoom/Shara2e7 inspect, hit-test, and bounded slide/page render requests (tag 40).
+    Scene(SceneRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -265,6 +270,8 @@ pub enum Reply {
     },
     Closed,
     Pdf(PdfReply),
+    /// Rosoom/Shara2e7 inspect and hit-test replies (tag 40).
+    Scene(SceneReply),
 }
 
 /// The typed transferable that accompanies one header.
@@ -303,6 +310,7 @@ impl Request {
             Self::Release(_) => "release",
             Self::Close => "close",
             Self::Pdf(_) => "pdf",
+            Self::Scene(_) => "scene",
         }
     }
 }
@@ -598,14 +606,20 @@ const FORMATS: [LocalFormat; 11] = [
     LocalFormat::PlainText,
 ];
 
-fn format_tag(format: LocalFormat) -> u8 {
+pub(crate) fn format_tag(format: LocalFormat) -> u8 {
+    if format == LocalFormat::Drawio {
+        return 40;
+    }
     FORMATS
         .iter()
         .position(|f| *f == format)
         .map_or(0, |i| i as u8 + 1)
 }
 
-fn format_from(tag: u8) -> Result<LocalFormat, WebErrorCode> {
+pub(crate) fn format_from(tag: u8) -> Result<LocalFormat, WebErrorCode> {
+    if tag == 40 {
+        return Ok(LocalFormat::Drawio);
+    }
     (tag as usize)
         .checked_sub(1)
         .and_then(|i| FORMATS.get(i))
@@ -685,6 +699,10 @@ fn write_op(w: &mut Writer, op: &Op) {
             w.i32(edit.dx);
             w.i32(edit.dy);
         }
+        Command::SceneOp(edit) => {
+            w.u8(40);
+            edit.write(w);
+        }
     }
 }
 
@@ -717,6 +735,7 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
             dx: r.i32()?,
             dy: r.i32()?,
         }),
+        40 => Command::SceneOp(SceneOp::read(r)?),
         _ => return Err(WebErrorCode::BadFrame),
     };
     Ok(Op { id, command })
@@ -808,6 +827,10 @@ impl WireBody for Request {
                 w.u8(13);
                 pdf.write(w);
             }
+            Self::Scene(scene) => {
+                w.u8(40);
+                scene.write(w);
+            }
         }
     }
 
@@ -839,6 +862,7 @@ impl WireBody for Request {
             11 => Self::Release(r.u32()?),
             12 => Self::Close,
             13 => Self::Pdf(PdfRequest::read(r)?),
+            40 => Self::Scene(SceneRequest::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -910,6 +934,10 @@ impl WireBody for Reply {
                 w.u8(12);
                 pdf.write(w);
             }
+            Self::Scene(scene) => {
+                w.u8(40);
+                scene.write(w);
+            }
         }
     }
 
@@ -970,6 +998,7 @@ impl WireBody for Reply {
             },
             11 => Self::Closed,
             12 => Self::Pdf(PdfReply::read(r)?),
+            40 => Self::Scene(SceneReply::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }

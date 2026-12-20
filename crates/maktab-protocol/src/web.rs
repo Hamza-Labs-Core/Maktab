@@ -12,6 +12,7 @@ pub mod frame;
 pub mod pack;
 pub mod patch;
 pub mod pdf;
+pub mod scene;
 pub mod text;
 
 /// Default tab memory allowance for local anonymous sessions (64 MiB).
@@ -107,6 +108,7 @@ pub enum LocalFormat {
     Odp,
     Svg,
     MaktabDiagram,
+    Drawio,
     PlainText,
 }
 
@@ -131,6 +133,7 @@ impl LocalFormat {
             Self::Odp => "odp",
             Self::Svg => "svg",
             Self::MaktabDiagram => "maktab_diagram",
+            Self::Drawio => "drawio",
             Self::PlainText => "plain_text",
         }
     }
@@ -149,6 +152,7 @@ impl LocalFormat {
             Self::Odp => "application/vnd.oasis.opendocument.presentation",
             Self::Svg => "image/svg+xml",
             Self::MaktabDiagram => "application/vnd.maktab.diagram+json",
+            Self::Drawio => "application/vnd.jgraph.mxfile",
             Self::PlainText => "text/plain;charset=utf-8",
         }
     }
@@ -165,6 +169,7 @@ impl LocalFormat {
             Self::Odp => "odp",
             Self::Svg => "svg",
             Self::MaktabDiagram => "mktb",
+            Self::Drawio => "drawio",
             Self::PlainText => "txt",
         }
     }
@@ -175,7 +180,7 @@ impl LocalFormat {
             Self::Docx | Self::Odt | Self::PlainText => WebEngine::Nosos,
             Self::Xlsx | Self::Ods | Self::Csv => WebEngine::Jadawel,
             Self::Pptx | Self::Odp => WebEngine::Shara2e7,
-            Self::Svg | Self::MaktabDiagram => WebEngine::Rosoom,
+            Self::Svg | Self::MaktabDiagram | Self::Drawio => WebEngine::Rosoom,
         }
     }
 }
@@ -378,6 +383,12 @@ pub fn detect_local_format(
             }
             LocalFormat::MaktabDiagram
         }
+        Some("drawio") => {
+            if !is_safe_drawio_prefix(prefix) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            LocalFormat::Drawio
+        }
         Some("csv") => {
             if !is_safe_plain_text_prefix(prefix) {
                 return Err(WebErrorCode::Unsupported);
@@ -454,6 +465,24 @@ fn is_safe_svg_prefix(prefix: &[u8]) -> bool {
         return false;
     }
     trimmed.starts_with("<svg") || trimmed.starts_with("<?xml")
+}
+
+fn is_safe_drawio_prefix(prefix: &[u8]) -> bool {
+    if prefix.is_empty() || prefix.contains(&0) || !validate_utf8_prefix(prefix) {
+        return false;
+    }
+    let text = match core::str::from_utf8(trim_incomplete_utf8_tail(prefix)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let lower = text.trim_start_matches('\u{feff}').to_ascii_lowercase();
+    let trimmed = lower.trim_start();
+    if trimmed.contains("<script") || trimmed.contains("javascript:") {
+        return false;
+    }
+    trimmed.starts_with("<mxfile")
+        || trimmed.starts_with("<mxgraphmodel")
+        || trimmed.starts_with("<?xml")
 }
 
 /// Accept a bounded prefix even if the truncation boundary splits a multi-byte UTF-8

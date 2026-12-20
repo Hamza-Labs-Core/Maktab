@@ -20,12 +20,15 @@ use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    Command, PdfEdit, PixelMode, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
+    Command, FrameMeta, PdfEdit, PixelMode, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
 use maktab_protocol::web::patch::{Patch, PatchStatus};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
     UnlockInput,
+};
+use maktab_protocol::web::scene::{
+    AudienceEvent, DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneTarget,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
@@ -35,7 +38,8 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
-    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, Worker, WorkerOptions, WorkerType,
+    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, Worker, WorkerOptions,
+    WorkerType,
 };
 use zeroize::Zeroize;
 
@@ -67,6 +71,27 @@ pub enum PdfHostEvent {
         tiles_drawn: u64,
     },
     TileDiscarded,
+    Exported {
+        format: LocalFormat,
+        bytes: Vec<u8>,
+    },
+    ExportFailed(WebErrorCode),
+    WorkerRestarted,
+}
+
+/// Events delivered from the engine host to Rosoom / Shara2e7 scene & presenter state.
+#[derive(Clone, Debug)]
+pub enum SceneHostEvent {
+    Diagram(DiagramSummary),
+    Deck(DeckSummary),
+    Hit(Option<SceneTarget>),
+    SlideFrame {
+        slide: u64,
+        thumbnail: bool,
+        w: u32,
+        h: u32,
+    },
+    EditRejected(WebErrorCode),
     Exported {
         format: LocalFormat,
         bytes: Vec<u8>,
@@ -161,6 +186,12 @@ struct Inner {
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
     on_pdf: Option<Rc<dyn Fn(PdfHostEvent)>>,
+    on_scene: Option<Rc<dyn Fn(SceneHostEvent)>>,
+    active_slide: Option<u64>,
+    presenter_current_slide: Option<u64>,
+    presenter_next_slide: Option<u64>,
+    presenter_blanked: bool,
+    audience_port: Option<MessagePort>,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -192,12 +223,16 @@ fn pinned_manifest() -> Result<ReleaseManifest, WebErrorCode> {
     ReleaseManifest::parse(&field("json")?, &field("sha256")?)
 }
 
-fn canvas() -> Option<HtmlCanvasElement> {
+fn canvas_by_id(id: &str) -> Option<HtmlCanvasElement> {
     web_sys::window()?
         .document()?
-        .get_element_by_id(CANVAS_ID)?
+        .get_element_by_id(id)?
         .dyn_into()
         .ok()
+}
+
+fn canvas() -> Option<HtmlCanvasElement> {
+    canvas_by_id(CANVAS_ID)
 }
 
 /// Project a bounded patch as text nodes. Nothing from a worker is parsed as markup.
@@ -268,6 +303,12 @@ impl EngineHost {
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
             on_pdf: None,
+            on_scene: None,
+            active_slide: None,
+            presenter_current_slide: None,
+            presenter_next_slide: None,
+            presenter_blanked: false,
+            audience_port: None,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -434,6 +475,13 @@ impl EngineHost {
             inner.partial = false;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
+            inner.active_slide = None;
+            inner.presenter_current_slide = None;
+            inner.presenter_next_slide = None;
+            inner.presenter_blanked = false;
+            if let Some(port) = inner.audience_port.take() {
+                port.close();
+            }
         }
         self.run(actions, None);
         if engine != WebEngine::Wathaeq {
@@ -450,11 +498,120 @@ impl EngineHost {
         self.0.borrow_mut().on_pdf = Some(Rc::new(listener));
     }
 
+    pub fn set_scene_listener(&self, listener: impl Fn(SceneHostEvent) + 'static) {
+        self.0.borrow_mut().on_scene = Some(Rc::new(listener));
+    }
+
     fn emit_pdf(&self, event: PdfHostEvent) {
         let cb = self.0.borrow().on_pdf.clone();
         if let Some(cb) = cb {
             cb(event);
         }
+    }
+
+    fn emit_scene(&self, event: SceneHostEvent) {
+        let cb = self.0.borrow().on_scene.clone();
+        if let Some(cb) = cb {
+            cb(event);
+        }
+    }
+
+    /// Submit one typed Rosoom or Shara2e7 scene edit to the active worker.
+    pub fn scene_edit(&self, op: SceneOp) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.edit(Command::SceneOp(op))?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Ask the active Rosoom or Shara2e7 worker for its latest structural summary.
+    pub fn scene_inspect(&self) {
+        let actions = self.with_supervisor(WorkerSupervisor::scene_inspect);
+        self.run(actions, None);
+    }
+
+    /// Perform page/slide-space hit testing inside the active scene worker.
+    pub fn scene_hit_test(&self, page_or_slide: u64, point: ScenePoint) {
+        let actions =
+            self.with_supervisor(|supervisor| supervisor.scene_hit_test(page_or_slide, point));
+        self.run(actions, None);
+    }
+
+    /// Request a bounded raster render of a specific Shara2e7 slide (full or thumbnail).
+    pub fn scene_render_slide(&self, slide: u64, long_edge: u32, thumbnail: bool) {
+        let actions = self.with_supervisor(|supervisor| {
+            supervisor.scene_render_slide(slide, long_edge, thumbnail)
+        });
+        self.run(actions, None);
+    }
+
+    /// Track which slide IDs correspond to editor stage, presenter current, and presenter next.
+    pub fn set_presenter_slides(
+        &self,
+        active_slide: Option<u64>,
+        presenter_current: Option<u64>,
+        presenter_next: Option<u64>,
+        blanked: bool,
+    ) {
+        let mut inner = self.0.borrow_mut();
+        inner.active_slide = active_slide;
+        inner.presenter_current_slide = presenter_current;
+        inner.presenter_next_slide = presenter_next;
+        inner.presenter_blanked = blanked;
+    }
+
+    /// Attach a verified same-origin `MessagePort` for forwarding rendered slides to `/#audience`.
+    pub fn attach_audience_port(&self, port: MessagePort) {
+        let previous = self.0.borrow_mut().audience_port.replace(port);
+        if let Some(prev) = previous {
+            prev.close();
+        }
+    }
+
+    /// Send a control event (`Blank` or `End`) over the attached audience `MessagePort`.
+    pub fn send_audience_event(&self, event: AudienceEvent) {
+        let port = self.0.borrow().audience_port.clone();
+        if let Some(port) = port {
+            let header_bytes = event.encode();
+            let msg = Object::new();
+            let transfer = Array::new();
+            let header: JsValue = Uint8Array::from(header_bytes.as_slice()).buffer().into();
+            let _ = Reflect::set(&msg, &"header".into(), &header);
+            transfer.push(&header);
+            let _ = port.post_message_with_transferable(&msg, &transfer);
+        }
+    }
+
+    /// Close and detach any connected audience `MessagePort`.
+    pub fn detach_audience_port(&self) {
+        if let Some(port) = self.0.borrow_mut().audience_port.take() {
+            port.close();
+        }
+    }
+
+    fn forward_audience_frame(&self, frame: FrameMeta, rgba: Vec<u8>) {
+        let port = self.0.borrow().audience_port.clone();
+        let Some(port) = port else {
+            return;
+        };
+        let meta = FrameMeta {
+            mode: PixelMode::StraightRgba8,
+            stride: frame.w.saturating_mul(4),
+            ..frame
+        };
+        let header_bytes = AudienceEvent::Frame(meta).encode();
+        let msg = Object::new();
+        let transfer = Array::new();
+        let header: JsValue = Uint8Array::from(header_bytes.as_slice()).buffer().into();
+        let payload: JsValue = Uint8Array::from(rgba.as_slice()).buffer().into();
+        let _ = Reflect::set(&msg, &"header".into(), &header);
+        let _ = Reflect::set(&msg, &"payload".into(), &payload);
+        transfer.push(&header);
+        transfer.push(&payload);
+        let _ = port.post_message_with_transferable(&msg, &transfer);
     }
 
     /// Submit one slot-based PDF organizer edit to the active Wathaeq worker.
@@ -569,6 +726,13 @@ impl EngineHost {
             inner.format = None;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
+            inner.active_slide = None;
+            inner.presenter_current_slide = None;
+            inner.presenter_next_slide = None;
+            inner.presenter_blanked = false;
+            if let Some(port) = inner.audience_port.take() {
+                port.close();
+            }
         }
         clear_surface();
         self.publish();
@@ -921,15 +1085,30 @@ impl EngineHost {
                     // instead of building on a state the user is not looking at.
                     self.0.borrow_mut().shadow = None;
                     self.emit_pdf(PdfHostEvent::EditRejected(code));
+                    self.emit_scene(SceneHostEvent::EditRejected(code));
                 }
                 HostAction::Exported { format, .. } => {
                     if let Some(payload) = payload.filter(|_| !consumed) {
                         consumed = true;
                         if let Some(buffer) = payload.dyn_ref::<ArrayBuffer>() {
                             let bytes = Uint8Array::new(buffer).to_vec();
-                            self.emit_pdf(PdfHostEvent::Exported { format, bytes });
+                            let engine = self
+                                .0
+                                .borrow()
+                                .supervisor
+                                .as_ref()
+                                .map(WorkerSupervisor::engine);
+                            match engine {
+                                Some(WebEngine::Rosoom | WebEngine::Shara2e7) => {
+                                    self.emit_scene(SceneHostEvent::Exported { format, bytes });
+                                }
+                                _ => {
+                                    self.emit_pdf(PdfHostEvent::Exported { format, bytes });
+                                }
+                            }
                         } else {
                             self.emit_pdf(PdfHostEvent::ExportFailed(WebErrorCode::BadFrame));
+                            self.emit_scene(SceneHostEvent::ExportFailed(WebErrorCode::BadFrame));
                         }
                     } else {
                         consumed = true;
@@ -938,6 +1117,7 @@ impl EngineHost {
                 HostAction::ExportFailed(code) => {
                     consumed = true;
                     self.emit_pdf(PdfHostEvent::ExportFailed(code));
+                    self.emit_scene(SceneHostEvent::ExportFailed(code));
                 }
                 HostAction::PdfDocument(summary) => {
                     {
@@ -967,6 +1147,81 @@ impl EngineHost {
                 HostAction::PdfTileDiscarded => {
                     self.emit_pdf(PdfHostEvent::TileDiscarded);
                 }
+                HostAction::SceneDiagram(summary) => {
+                    self.emit_scene(SceneHostEvent::Diagram(summary));
+                }
+                HostAction::SceneDeck(summary) => {
+                    self.emit_scene(SceneHostEvent::Deck(summary));
+                }
+                HostAction::SceneHit(target) => {
+                    self.emit_scene(SceneHostEvent::Hit(target));
+                }
+                HostAction::DrawSlideFrame {
+                    slide,
+                    thumbnail,
+                    frame,
+                } => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        let (targets, want_audience) = {
+                            let inner = self.0.borrow();
+                            let mut canvases = Vec::new();
+                            if thumbnail {
+                                if let Some(c) = canvas_by_id(&format!("slide-thumb-{slide}")) {
+                                    canvases.push(c);
+                                }
+                                if inner.presenter_next_slide == Some(slide) {
+                                    if let Some(c) = canvas_by_id("presenterNextCanvas") {
+                                        canvases.push(c);
+                                    }
+                                }
+                                (canvases, false)
+                            } else {
+                                if inner.active_slide == Some(slide) {
+                                    if let Some(c) = canvas() {
+                                        canvases.push(c);
+                                    }
+                                }
+                                let is_current = inner.presenter_current_slide == Some(slide);
+                                if is_current {
+                                    if let Some(c) = canvas_by_id("presenterCurrentCanvas") {
+                                        canvases.push(c);
+                                    }
+                                    if !inner.presenter_blanked {
+                                        if let Some(c) = canvas_by_id("inlineAudienceCanvas") {
+                                            canvases.push(c);
+                                        }
+                                    }
+                                }
+                                let forward = is_current
+                                    && !inner.presenter_blanked
+                                    && inner.audience_port.is_some();
+                                (canvases, forward)
+                            }
+                        };
+                        match compositor::draw_to_canvases(&targets, &frame, payload, want_audience)
+                        {
+                            Ok(rgba) => {
+                                self.0.borrow_mut().partial = frame.partial;
+                                if let Some(bytes) = rgba {
+                                    self.forward_audience_frame(frame, bytes);
+                                }
+                                self.emit_scene(SceneHostEvent::SlideFrame {
+                                    slide,
+                                    thumbnail,
+                                    w: frame.w,
+                                    h: frame.h,
+                                });
+                            }
+                            Err(WebErrorCode::BadFrame) => {
+                                queue.extend(self.with_supervisor(|supervisor| {
+                                    supervisor.fault(supervisor.generation(), Fault::Transfer)
+                                }));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
                 HostAction::Status(status) => {
                     if status == EngineStatus::Recovering {
                         {
@@ -974,7 +1229,9 @@ impl EngineHost {
                             inner.pdf_tile_cache.clear();
                             inner.pdf_cache_rev = None;
                         }
+                        self.send_audience_event(AudienceEvent::Blank);
                         self.emit_pdf(PdfHostEvent::WorkerRestarted);
+                        self.emit_scene(SceneHostEvent::WorkerRestarted);
                     }
                 }
                 HostAction::Selection(_) => {}
