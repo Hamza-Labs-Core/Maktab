@@ -1304,7 +1304,9 @@ impl AclTxBackend for PgDriveTx<'_> {
         let role = access.role.as_str();
         // The row exists only for an item whose blob storage is servable (the SELECT
         // finds it): a Standard item only once its original left quarantine and Drive
-        // committed it.
+        // committed it. A row revoked at this generation or a later one stays revoked: a
+        // restore reconcile revokes what the restored ACL may still grant, and only a
+        // change to the ACL after it (a newer epoch) can grant it again.
         self.tx
             .execute(
                 "INSERT INTO drive_access_grants \
@@ -1321,7 +1323,9 @@ impl AclTxBackend for PgDriveTx<'_> {
                         view_only = EXCLUDED.view_only, generation = EXCLUDED.generation, \
                         revoked = false, share_expires_at = EXCLUDED.share_expires_at, \
                         updated_at = now() \
-                  WHERE (drive_access_grants.actor_id, drive_access_grants.role, \
+                  WHERE NOT (drive_access_grants.revoked \
+                             AND drive_access_grants.generation >= EXCLUDED.generation) \
+                    AND (drive_access_grants.actor_id, drive_access_grants.role, \
                          drive_access_grants.view_only, drive_access_grants.generation, \
                          drive_access_grants.revoked, drive_access_grants.share_expires_at) \
                         IS DISTINCT FROM \

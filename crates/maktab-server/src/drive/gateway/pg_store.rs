@@ -336,17 +336,29 @@ impl PgDriveStore {
 
     /// Lock the workspace row (`FOR UPDATE`). Every sharing change takes it first.
     fn lock_workspace_tx(tx: &mut Transaction<'_>, scope: &RlsScope) -> Result<(), BlobDenyReason> {
+        if Self::lock_workspace_if_present_tx(tx, scope)? {
+            Ok(())
+        } else {
+            Err(BlobDenyReason::AccessDenied)
+        }
+    }
+
+    /// Lock the workspace row (`FOR UPDATE`) if it exists. `false` means there is none.
+    fn lock_workspace_if_present_tx(
+        tx: &mut Transaction<'_>,
+        scope: &RlsScope,
+    ) -> Result<bool, BlobDenyReason> {
         tx.query_opt(
             "SELECT 1 FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2 FOR UPDATE",
             &[&scope.tenant_id.0, &scope.workspace_id.0],
         )
-        .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
-        .map(|_| ())
-        .ok_or(BlobDenyReason::AccessDenied)
+        .map(|row| row.is_some())
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)
     }
 
     /// Revoke the share link itself and raise the workspace ACL epoch, so the sharing
-    /// side and the blob side agree. A link that is already revoked is left as it is.
+    /// side and the blob side agree. A link that is already revoked is left as it is;
+    /// the result says whether this call revoked it.
     ///
     /// The workspace row is locked before the link row, as `LinkService::revoke` does, so
     /// the two revocations wait for each other instead of deadlocking.
@@ -355,7 +367,7 @@ impl PgDriveStore {
         scope: &RlsScope,
         link_id: Uuid,
         now: UnixTime,
-    ) -> Result<(), BlobDenyReason> {
+    ) -> Result<bool, BlobDenyReason> {
         Self::lock_workspace_tx(tx, scope)?;
         let at = now.secs() as f64;
         let changed = tx
@@ -376,11 +388,16 @@ impl PgDriveStore {
             )
             .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
         }
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// Apply one revocation ledger entry in a transaction of its own. Lock order as in
     /// `append_audit_tx`: the link (workspace first), then the access row, then the chain.
+    ///
+    /// An entry whose workspace is not in this database (a restore older than the
+    /// workspace) has no link to undo: it is logged and skipped, so it cannot fail every
+    /// reconcile. An entry that changes nothing, such as one already applied by an
+    /// earlier attempt, writes no audit record, so a retry does not repeat them.
     fn reconcile_entry(
         &self,
         entry: &RevocationLedgerEntry,
@@ -398,23 +415,73 @@ impl PgDriveStore {
         };
         let mut client = self.client();
         let mut tx = begin_drive_tx(&mut client, Some(&scope))?;
-        if let Some(link) = self.acl.as_ref().and(link_of_subject(&entry.subject_id)) {
-            Self::revoke_link_tx(&mut tx, &scope, link, now)?;
+        let mut changed = false;
+        // The restored ACL may still grant what the ledger revoked. The revocation holds
+        // until the ACL changes after the restore: the workspace epoch is raised to at
+        // least the entry's generation, the access row is revoked at that epoch, and the
+        // projection only lifts a revocation for a newer epoch (`blob_access_project`).
+        let present = Self::lock_workspace_if_present_tx(&mut tx, &scope)?;
+        let mut revoke_at = entry.min_generation as i64;
+        if present {
+            let raised = tx
+                .execute(
+                    "UPDATE workspaces SET acl_epoch = $3 \
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND acl_epoch < $3",
+                    &[&scope.tenant_id.0, &scope.workspace_id.0, &revoke_at],
+                )
+                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+            changed |= raised > 0;
+            let epoch: i64 = tx
+                .query_one(
+                    "SELECT acl_epoch FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2",
+                    &[&scope.tenant_id.0, &scope.workspace_id.0],
+                )
+                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+                .get(0);
+            revoke_at = revoke_at.max(epoch);
         }
-        let min_gen_i64 = entry.min_generation as i64;
+        if let Some(link) = self.acl.as_ref().and(link_of_subject(&entry.subject_id)) {
+            if present {
+                changed |= Self::revoke_link_tx(&mut tx, &scope, link, now)?;
+            } else {
+                tracing::warn!(
+                    name: "drive.blob_reconcile_missing_workspace",
+                    region = self.region.as_str(),
+                    tenant_id = %entry.tenant_id.0,
+                    workspace_id = %entry.workspace_id.0,
+                    "revocation ledger names a workspace this database does not have; no link to undo"
+                );
+            }
+        }
+        let row_key = [
+            &entry.tenant_id.0 as &(dyn postgres::types::ToSql + Sync),
+            &entry.workspace_id.0,
+            &entry.doc_id.0,
+            &entry.subject_id,
+        ];
+        let live = tx
+            .query_opt(
+                "SELECT NOT revoked FROM drive_access_grants \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4 \
+                    FOR UPDATE",
+                &row_key,
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+            .is_some_and(|row| row.get::<_, bool>(0));
+        changed |= live;
         tx.execute(
             "UPDATE drive_access_grants \
              SET revoked = true, generation = GREATEST(generation, $5), updated_at = now() \
-             WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4",
-            &[
-                &entry.tenant_id.0,
-                &entry.workspace_id.0,
-                &entry.doc_id.0,
-                &entry.subject_id,
-                &min_gen_i64,
-            ],
+             WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND subject_id = $4 \
+               AND (NOT revoked OR generation < $5)",
+            &[row_key[0], row_key[1], row_key[2], row_key[3], &revoke_at],
         )
         .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        if !changed {
+            return tx
+                .commit()
+                .map_err(|_| BlobDenyReason::AuthorityUnavailable);
+        }
         Self::append_audit_tx(
             &mut tx,
             &AuditRecord {
@@ -1729,8 +1796,9 @@ impl DriveStore for PgDriveStore {
         )
         .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
 
-        // Append per-tenant hash-chained audit record (verified by PostgreSQL BEFORE INSERT
-        // trigger), last: the chain's locks come after every row lock of the change.
+        // The audit record comes last (see `append_audit_tx`): once the tenant's audit
+        // lock is held, this transaction locks no other row.
+        // Append the per-tenant hash-chained audit record (verified by PostgreSQL BEFORE INSERT trigger).
         Self::append_audit_tx(
             &mut tx,
             &AuditRecord {

@@ -2884,14 +2884,18 @@ fn failed_attempts_back_off_per_source_in_the_shared_store_and_never_lock_out_ot
         false,
     );
     let friend_id = identity(&friend, "friend@example.com");
-    let sources = || -> i64 {
+    // Each row is (source MAC, blocked?).
+    let sources = || -> Vec<(Vec<u8>, bool)> {
         w.db.connect_superuser()
-            .query_one(
-                "SELECT count(*) FROM link_failures WHERE link_id = $1",
+            .query(
+                "SELECT source_mac, blocked_until IS NOT NULL FROM link_failures \
+                 WHERE link_id = $1 ORDER BY source_mac",
                 &[&link_id.0],
             )
-            .expect("source count")
-            .get(0)
+            .expect("sources")
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect()
     };
     let before = sources();
     let friend_nonce = share_db::browser_nonce();
@@ -2908,7 +2912,15 @@ fn failed_attempts_back_off_per_source_in_the_shared_store_and_never_lock_out_ot
     assert!(try_passcode(&w, &w.gateway, location, friend_gate, &right)
         .granted()
         .is_some());
-    assert_eq!(sources(), before);
+    // The friend gains no back-off row of their own. The one new row is the
+    // per-account counter that caps their share of the link's daily ceiling,
+    // and nothing ever blocks it.
+    let after = sources();
+    let added: Vec<_> = after.iter().filter(|row| !before.contains(row)).collect();
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert!(!added[0].1, "the account counter is never blocked");
+    assert!(before.iter().all(|row| after.contains(row)));
 }
 
 #[test]
