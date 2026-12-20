@@ -24,6 +24,10 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{Patch, Selection, MAX_PATCH_NODES};
+use maktab_protocol::web::pdf::{
+    PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
+    PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -42,6 +46,9 @@ pub const MAX_QUEUED_EDITS: usize = 64;
 /// Automatic restarts between explicit starts and retries. A worker that keeps
 /// failing after this many recoveries stops and waits for the user.
 pub const MAX_AUTO_RESTARTS: u8 = 2;
+
+/// Maximum automatic retries when a PDF tile fails with transient `Conflict`.
+const MAX_PDF_TILE_CONFLICT_RETRIES: u8 = 4;
 
 /// Watchdog key of the boot and handshake phase.
 const BOOT_REQUEST: u32 = 0;
@@ -172,6 +179,31 @@ pub enum HostAction {
     /// An edit was refused and left the document unchanged.
     EditRejected(WebErrorCode),
     Status(EngineStatus),
+    /// Wathaeq PDF document metadata, security report and slot summaries.
+    PdfDocument(PdfDocumentSummary),
+    /// A PDF inspect refresh failed without terminating the worker.
+    PdfInspectFailed(WebErrorCode),
+    /// On-demand metadata for a page beyond the initial summary window.
+    PdfPageMeta {
+        index: u32,
+        page: PageSummary,
+    },
+    /// An on-demand `PageMeta` / `PageMetaBySlot` lookup failed.
+    PdfPageMetaFailed(WebErrorCode),
+    /// Wathaeq PDF bounded search results.
+    PdfSearch(PdfSearchResults),
+    /// Transient PDF password unlock failed without terminating the worker.
+    PdfUnlockFailed(WebErrorCode),
+    /// Draw one PDF tile frame and retain its pixels in the bounded 32 MiB LRU tile cache.
+    DrawPdfTile {
+        frame: FrameMeta,
+        dx: i32,
+        dy: i32,
+        key: TileKey,
+        region: RegionPx,
+    },
+    /// A delayed PDF tile from an older view or revision was closed and discarded.
+    PdfTileDiscarded,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,6 +217,12 @@ enum Pending {
     Describe,
     Hit,
     Export(LocalFormat),
+    PdfInspect,
+    PdfPageMeta(u32),
+    PdfPageMetaBySlot(PageSlotId),
+    PdfUnlock,
+    PdfSearch,
+    PdfTile { req: PdfTileRequest, retries: u8 },
 }
 
 struct InFlight {
@@ -308,6 +346,8 @@ pub struct WorkerSupervisor {
     tiles: VecDeque<Viewport>,
     painting: bool,
     paint_dirty: bool,
+    pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
+    pdf_in_flight: usize,
     recovering: bool,
     restarts_in_episode: u8,
     auto_restarts: u8,
@@ -354,6 +394,8 @@ impl WorkerSupervisor {
             tiles: VecDeque::new(),
             painting: false,
             paint_dirty: false,
+            pdf_tiles: VecDeque::new(),
+            pdf_in_flight: 0,
             recovering: false,
             restarts_in_episode: 0,
             auto_restarts: 0,
@@ -486,6 +528,8 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.pdf_tiles.clear();
+        self.pdf_in_flight = 0;
         self.caps = None;
         self.rev = 0;
         self.font_epoch = 0;
@@ -690,6 +734,14 @@ impl WorkerSupervisor {
             None,
             Some((Pending::Describe, EDIT_WATCHDOG_MS)),
         );
+        if self.engine == WebEngine::Wathaeq {
+            let _ = self.send(
+                out,
+                Request::Pdf(PdfRequest::Inspect),
+                None,
+                Some((Pending::PdfInspect, OPEN_WATCHDOG_MS)),
+            );
+        }
         self.schedule_paint(out);
         self.pump_edits(out);
     }
@@ -725,6 +777,8 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.pdf_tiles.clear();
+        self.pdf_in_flight = 0;
         self.waiting_pack = None;
     }
 
@@ -907,7 +961,8 @@ impl WorkerSupervisor {
         let oversized = |command: &Command| match command {
             Command::Text(edit) => edit.text.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
-            Command::Pdf(_) | Command::Scene(_) => false,
+            Command::Pdf(edit) => !edit.is_within_limits(),
+            Command::Scene(_) => false,
         };
         if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
             return Err(WebErrorCode::Limit);
@@ -985,8 +1040,12 @@ impl WorkerSupervisor {
     }
 
     /// The visible viewport changed. Requests for older views are collapsed.
+    /// Wathaeq renders strictly via bounded `PdfRequest::RenderTile` and ignores full-view paint.
     pub fn set_viewport(&mut self, viewport: Viewport) -> Vec<HostAction> {
         let mut out = Vec::new();
+        if self.engine == WebEngine::Wathaeq {
+            return out;
+        }
         if self.viewport != Some(viewport) {
             self.viewport = Some(viewport);
             self.view = self.view.wrapping_add(1);
@@ -1002,13 +1061,16 @@ impl WorkerSupervisor {
             self.visible = visible;
             if visible {
                 self.schedule_paint(&mut out);
+                if self.engine == WebEngine::Wathaeq {
+                    self.pump_pdf_tiles(&mut out);
+                }
             }
         }
         out
     }
 
     fn schedule_paint(&mut self, out: &mut Vec<HostAction>) {
-        if self.stage != Stage::Ready || !self.visible {
+        if self.stage != Stage::Ready || !self.visible || self.engine == WebEngine::Wathaeq {
             return;
         }
         let Some(viewport) = self.viewport else {
@@ -1071,6 +1133,131 @@ impl WorkerSupervisor {
             Some((Pending::Export(format), OPEN_WATCHDOG_MS)),
         )?;
         Ok(out)
+    }
+
+    /// Request a fresh Wathaeq PDF document summary and security report.
+    pub fn pdf_inspect(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Wathaeq {
+            let _ = self.send(
+                &mut out,
+                Request::Pdf(PdfRequest::Inspect),
+                None,
+                Some((Pending::PdfInspect, OPEN_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Request on-demand metadata for any page index `0..page_count` (including past 512).
+    pub fn pdf_page_meta(&mut self, index: u32) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Wathaeq {
+            let _ = self.send(
+                &mut out,
+                Request::Pdf(PdfRequest::PageMeta { index }),
+                None,
+                Some((Pending::PdfPageMeta(index), EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Resolve a live page slot to its current index and metadata (used past 512 pages).
+    pub fn pdf_page_meta_by_slot(&mut self, slot: PageSlotId) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Wathaeq {
+            let _ = self.send(
+                &mut out,
+                Request::Pdf(PdfRequest::PageMetaBySlot(slot)),
+                None,
+                Some((Pending::PdfPageMetaBySlot(slot), EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Send a transient PDF unlock input. Never stored in the journal or source.
+    pub fn pdf_unlock(&mut self, input: UnlockInput) -> Result<Vec<HostAction>, WebErrorCode> {
+        if self.stage != Stage::Ready || self.engine != WebEngine::Wathaeq {
+            return Err(WebErrorCode::Conflict);
+        }
+        let mut out = Vec::new();
+        self.send(
+            &mut out,
+            Request::Pdf(PdfRequest::Unlock(input)),
+            None,
+            Some((Pending::PdfUnlock, OPEN_WATCHDOG_MS)),
+        )?;
+        Ok(out)
+    }
+
+    /// Run a bounded in-memory search in the Wathaeq worker, cancelling any superseded search.
+    pub fn pdf_search(&mut self, query: PdfSearchQuery) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Wathaeq {
+            let old_searches: Vec<u32> = self
+                .pending
+                .iter()
+                .filter_map(|(&req_id, p)| matches!(p, Pending::PdfSearch).then_some(req_id))
+                .collect();
+            for req_id in old_searches {
+                let _ = self.send(&mut out, Request::Cancel(req_id), None, None);
+            }
+            let _ = self.send(
+                &mut out,
+                Request::Pdf(PdfRequest::Search(query)),
+                None,
+                Some((Pending::PdfSearch, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Replace the queued PDF region tiles for a new view. Increments `view` and sends
+    /// `Request::Cancel` for superseded in-flight tiles so delayed frames are discarded.
+    pub fn set_pdf_tiles(&mut self, tiles: Vec<PdfTileRequest>) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage != Stage::Ready || self.engine != WebEngine::Wathaeq || !self.visible {
+            return out;
+        }
+        let stale_tiles: Vec<u32> = self
+            .pending
+            .iter()
+            .filter_map(|(&req_id, p)| matches!(p, Pending::PdfTile { .. }).then_some(req_id))
+            .collect();
+        for req_id in stale_tiles {
+            let _ = self.send(&mut out, Request::Cancel(req_id), None, None);
+        }
+        self.view = self.view.wrapping_add(1);
+        self.pdf_tiles = tiles.into_iter().map(|req| (req, 0)).collect();
+        self.pump_pdf_tiles(&mut out);
+        out
+    }
+
+    fn pump_pdf_tiles(&mut self, out: &mut Vec<HostAction>) {
+        if self.stage != Stage::Ready || !self.visible {
+            return;
+        }
+        let max_credits = usize::from(self.ledger.credits().min(FRAME_CREDITS));
+        let available = max_credits.saturating_sub(self.ledger.live());
+        while self.pdf_in_flight < available {
+            let Some((tile, retries)) = self.pdf_tiles.pop_front() else {
+                break;
+            };
+            let sent = self.send(
+                out,
+                Request::Pdf(PdfRequest::RenderTile(tile)),
+                None,
+                Some((Pending::PdfTile { req: tile, retries }, EDIT_WATCHDOG_MS)),
+            );
+            if sent.is_ok() {
+                self.pdf_in_flight += 1;
+            } else {
+                self.pdf_tiles.clear();
+                break;
+            }
+        }
     }
 
     /// One message from the worker of `generation`.
@@ -1189,6 +1376,14 @@ impl WorkerSupervisor {
                 // ends a fault episode. Replayed edits and painted frames do not count.
                 self.restarts_in_episode = 0;
                 out.push(HostAction::Patch(patch));
+                if self.engine == WebEngine::Wathaeq {
+                    let _ = self.send(
+                        &mut out,
+                        Request::Pdf(PdfRequest::Inspect),
+                        None,
+                        Some((Pending::PdfInspect, EDIT_WATCHDOG_MS)),
+                    );
+                }
                 self.pump_edits(&mut out);
                 self.schedule_paint(&mut out);
             }
@@ -1225,6 +1420,67 @@ impl WorkerSupervisor {
             }
             (Pending::Export(_), Reply::Failed { code, .. }) => {
                 out.push(HostAction::ExportFailed(code));
+            }
+            (Pending::PdfInspect, Reply::Pdf(PdfReply::Document(summary))) => {
+                out.push(HostAction::PdfDocument(summary));
+            }
+            (Pending::PdfInspect, Reply::Failed { code, .. }) => {
+                out.push(HostAction::PdfInspectFailed(code));
+            }
+            (
+                Pending::PdfPageMeta(_) | Pending::PdfPageMetaBySlot(_),
+                Reply::Pdf(PdfReply::PageMeta { index, page }),
+            ) => {
+                out.push(HostAction::PdfPageMeta { index, page });
+            }
+            (
+                Pending::PdfPageMeta(_) | Pending::PdfPageMetaBySlot(_),
+                Reply::Failed { code, .. },
+            ) => {
+                out.push(HostAction::PdfPageMetaFailed(code));
+            }
+            (Pending::PdfUnlock, Reply::Pdf(PdfReply::Document(summary))) => {
+                // Send `Describe` BEFORE emitting `HostAction::PdfDocument(summary)`: the UI
+                // listener synchronously queues `RenderTile` requests when it receives the
+                // document summary, and posting `Describe` first preserves monotonic request
+                // ordering into the worker dispatcher.
+                let window = Window {
+                    start: 0,
+                    len: MAX_PATCH_NODES as u32,
+                };
+                let _ = self.send(
+                    &mut out,
+                    Request::Describe(window),
+                    None,
+                    Some((Pending::Describe, EDIT_WATCHDOG_MS)),
+                );
+                out.push(HostAction::PdfDocument(summary));
+            }
+            (Pending::PdfUnlock, Reply::Failed { code, .. }) => {
+                out.push(HostAction::PdfUnlockFailed(code));
+            }
+            (Pending::PdfSearch, Reply::Pdf(PdfReply::SearchResults(results))) => {
+                out.push(HostAction::PdfSearch(results));
+            }
+            (Pending::PdfSearch, Reply::Failed { .. }) => {}
+            (Pending::PdfTile { req, .. }, Reply::Frame(frame)) => {
+                self.on_pdf_tile_frame(&mut out, req, frame, envelope.rev, envelope.view);
+            }
+            (Pending::PdfTile { .. }, Reply::NeedPack(id)) => {
+                self.pdf_in_flight = self.pdf_in_flight.saturating_sub(1);
+                self.pdf_tiles.clear();
+                self.want_pack(&mut out, id);
+            }
+            (Pending::PdfTile { req, retries }, Reply::Failed { code, .. }) => {
+                self.pdf_in_flight = self.pdf_in_flight.saturating_sub(1);
+                if code == WebErrorCode::Conflict
+                    && envelope.view == self.view
+                    && envelope.rev == self.rev
+                    && retries < MAX_PDF_TILE_CONFLICT_RETRIES
+                {
+                    self.pdf_tiles.push_front((req, retries + 1));
+                }
+                self.pump_pdf_tiles(&mut out);
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
@@ -1299,5 +1555,41 @@ impl WorkerSupervisor {
             self.tiles.clear();
             self.schedule_paint(out);
         }
+    }
+
+    fn on_pdf_tile_frame(
+        &mut self,
+        out: &mut Vec<HostAction>,
+        req: PdfTileRequest,
+        frame: FrameMeta,
+        rev: u32,
+        view: u32,
+    ) {
+        self.pdf_in_flight = self.pdf_in_flight.saturating_sub(1);
+        let matches_tile = frame.x == req.canvas_x
+            && frame.y == req.canvas_y
+            && frame.w == req.region.width
+            && frame.h == req.region.height;
+        if !matches_tile || self.ledger.admit(&frame).is_err() {
+            out.push(HostAction::Discard);
+            return self.fail(out, Fault::Transfer);
+        }
+        let current = view == self.view && rev == self.rev;
+        if current {
+            out.push(HostAction::DrawPdfTile {
+                frame,
+                dx: frame.x,
+                dy: frame.y,
+                key: req.key,
+                region: req.region,
+            });
+        } else {
+            out.push(HostAction::Discard);
+            out.push(HostAction::PdfTileDiscarded);
+        }
+        if self.ledger.settle(frame.lease, current) {
+            let _ = self.send(out, Request::Release(frame.lease), None, None);
+        }
+        self.pump_pdf_tiles(out);
     }
 }

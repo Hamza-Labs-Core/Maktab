@@ -13,6 +13,11 @@ use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
 };
+use maktab_protocol::web::pdf::{
+    CropKey, LinkKind, PageSlotId, PageSummary, PartialReason, PdfDocumentSummary, PdfLink,
+    PdfReadOnlyReason, PdfReply, PdfRequest, PdfSearchMatch, PdfSearchQuery, PdfSearchResults,
+    PdfTileRequest, RegionPx, SecurityReport, SlotRect, TileKey, UnlockInput,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::Payload;
 use support::{base_pack, Harness};
@@ -111,10 +116,33 @@ fn every_request() -> Vec<Request> {
         Request::Apply(text_op(0xAA, 1, 2, "ع")),
         Request::Apply(Op {
             id: [1; 16],
-            command: Command::Pdf(PdfEdit {
-                page: 4,
-                quarter_turns: 3,
+            command: Command::Pdf(PdfEdit::Rotate(vec![PageSlotId([4; 16])], 270)),
+        }),
+        Request::Apply(Op {
+            id: [11; 16],
+            command: Command::Pdf(PdfEdit::Reorder(vec![
+                PageSlotId([2; 16]),
+                PageSlotId([1; 16]),
+            ])),
+        }),
+        Request::Apply(Op {
+            id: [15; 16],
+            command: Command::Pdf(PdfEdit::Move {
+                slot: PageSlotId([2; 16]),
+                to: 589,
             }),
+        }),
+        Request::Apply(Op {
+            id: [12; 16],
+            command: Command::Pdf(PdfEdit::Delete(vec![PageSlotId([3; 16])])),
+        }),
+        Request::Apply(Op {
+            id: [13; 16],
+            command: Command::Pdf(PdfEdit::Undo),
+        }),
+        Request::Apply(Op {
+            id: [14; 16],
+            command: Command::Pdf(PdfEdit::Redo),
         }),
         Request::Apply(Op {
             id: [2; 16],
@@ -150,6 +178,46 @@ fn every_request() -> Vec<Request> {
         Request::Cancel(41),
         Request::Release(7),
         Request::Close,
+        Request::Pdf(PdfRequest::Inspect),
+        Request::Pdf(PdfRequest::Unlock(
+            UnlockInput::new("demo-pass".into()).unwrap(),
+        )),
+        Request::Pdf(PdfRequest::Search(PdfSearchQuery {
+            query: "العقد".into(),
+            max_matches: 50,
+            ignore_diacritics: true,
+        })),
+        Request::Pdf(PdfRequest::RenderTile(PdfTileRequest {
+            key: TileKey {
+                slot: PageSlotId([5; 16]),
+                rev: 2,
+                scale_q: Viewport::UNIT_SCALE,
+                rotation: 90,
+                crop: CropKey {
+                    x0_q: 1000,
+                    y0_q: 2000,
+                    x1_q: 61_200,
+                    y1_q: 79_200,
+                },
+                x: 1,
+                y: 2,
+                options: 0,
+                font_epoch: 1,
+            },
+            region: RegionPx {
+                left: 512,
+                top: 512,
+                width: 256,
+                height: 256,
+                bleed: 1,
+            },
+            view_rotation: 90,
+            canvas_x: 0,
+            canvas_y: 0,
+            thumbnail: false,
+        })),
+        Request::Pdf(PdfRequest::PageMeta { index: 589 }),
+        Request::Pdf(PdfRequest::PageMetaBySlot(PageSlotId([9; 16]))),
     ]
 }
 
@@ -205,6 +273,97 @@ fn every_reply() -> Vec<Reply> {
             retryable: true,
         },
         Reply::Closed,
+        Reply::Pdf(PdfReply::Document(PdfDocumentSummary {
+            rev: 1,
+            page_count: 1,
+            security: SecurityReport {
+                encrypted: false,
+                password_required: false,
+                has_signatures: true,
+                signature_count: 1,
+                signature_verified: false,
+                allow_modify: false,
+                allow_copy: true,
+                allow_print: true,
+                restricted: false,
+                can_save_incremental: false,
+                read_only_reason: PdfReadOnlyReason::Signed,
+            },
+            pages: vec![PageSummary {
+                slot: PageSlotId([1; 16]),
+                source_page: 0,
+                label: "i".into(),
+                crop: CropKey {
+                    x0_q: 0,
+                    y0_q: 0,
+                    x1_q: 61_200,
+                    y1_q: 79_200,
+                },
+                width_pt_bits: 792.0f32.to_bits(),
+                height_pt_bits: 612.0f32.to_bits(),
+                initial_rotation: 90,
+                organizer_rotation: 0,
+                image_only: false,
+                partial_reasons: vec![PartialReason::RecursionLimit],
+                link_count: 1,
+            }],
+            links: vec![PdfLink {
+                id: 1,
+                slot: PageSlotId([1; 16]),
+                rect: SlotRect {
+                    x0: 100_000,
+                    y0: 100_000,
+                    x1: 300_000,
+                    y1: 200_000,
+                },
+                kind: LinkKind::SafeExternal,
+                target: "https://example.org/doc".into(),
+            }],
+            can_undo: false,
+            can_redo: false,
+            dirty: false,
+            has_deleted_pages: false,
+            partial_reasons: vec![],
+        })),
+        Reply::Pdf(PdfReply::SearchResults(PdfSearchResults {
+            rev: 1,
+            total_matches: 1,
+            capped: false,
+            matches: vec![PdfSearchMatch {
+                slot: PageSlotId([1; 16]),
+                page_index: 0,
+                byte_start: 0,
+                byte_end: 10,
+                rects: vec![SlotRect {
+                    x0: 10_000,
+                    y0: 20_000,
+                    x1: 90_000,
+                    y1: 50_000,
+                }],
+                snippet: "الْعَقْد".into(),
+            }],
+        })),
+        Reply::Pdf(PdfReply::PageMeta {
+            index: 589,
+            page: PageSummary {
+                slot: PageSlotId([9; 16]),
+                source_page: 589,
+                label: "590".into(),
+                crop: CropKey {
+                    x0_q: 0,
+                    y0_q: 0,
+                    x1_q: 61_200,
+                    y1_q: 79_200,
+                },
+                width_pt_bits: 612.0f32.to_bits(),
+                height_pt_bits: 792.0f32.to_bits(),
+                initial_rotation: 0,
+                organizer_rotation: 0,
+                image_only: false,
+                partial_reasons: vec![],
+                link_count: 0,
+            },
+        }),
     ]
 }
 
@@ -258,10 +417,19 @@ fn golden_wire_vectors_are_stable() {
     scene.extend_from_slice(&[8, 7, 6, 5, 4, 3, 2, 1]);
     scene.extend_from_slice(&(-40i32).to_le_bytes());
     scene.extend_from_slice(&i32::MAX.to_le_bytes());
-    assert_eq!(
-        envelope(every_request().remove(7)).encode().unwrap(),
-        golden(&scene)
-    );
+    let scene_req = every_request()
+        .into_iter()
+        .find(|r| {
+            matches!(
+                r,
+                Request::Apply(Op {
+                    command: Command::Scene(_),
+                    ..
+                })
+            )
+        })
+        .unwrap();
+    assert_eq!(envelope(scene_req).encode().unwrap(), golden(&scene));
 
     assert_eq!(
         envelope(Reply::Failed {
@@ -344,7 +512,7 @@ fn invalid_versions_tags_enums_and_lengths_are_rejected() {
         Err(WebErrorCode::BadVersion)
     );
 
-    for tag in [0u8, 13, 0x7F, 0xFF] {
+    for tag in [0u8, 14, 0x7F, 0xFF] {
         let mut unknown = close.clone();
         unknown[ENVELOPE_LEN] = tag;
         assert!(Envelope::<Request>::decode(&unknown).is_err());
@@ -412,7 +580,10 @@ fn invalid_versions_tags_enums_and_lengths_are_rejected() {
     );
     let mut turns = golden(&[0x05]);
     turns.extend_from_slice(&[9; 16]);
-    turns.extend_from_slice(&[2, 0, 0, 0, 0, 4]);
+    // PdfEdit::Rotate with 1 slot and invalid non-90-degree angle (45 deg).
+    turns.extend_from_slice(&[2, 2, 1, 0]);
+    turns.extend_from_slice(&[7; 16]);
+    turns.extend_from_slice(&45i16.to_le_bytes());
     assert_eq!(
         Envelope::<Request>::decode(&turns),
         Err(WebErrorCode::BadFrame)
