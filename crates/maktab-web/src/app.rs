@@ -1556,6 +1556,8 @@ pub fn AppShell() -> impl IntoView {
                                         let view = engine_view.get();
                                         view.status.is_terminal() || !(view.drafts || view.unsynced)
                                     }
+                                    // An edit that is still on its way decides the text.
+                                    disabled=move || engine_view.get().busy
                                     on:click=engine_discard
                                 >
                                     {move || strings.get().engine_discard_edits}
