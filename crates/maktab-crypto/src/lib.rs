@@ -17,11 +17,13 @@
 //! - [`kdf`]: HKDF-SHA256 and the separated blob-address key derivation.
 //! - [`envelope`]: the Standard `MKS1` envelope (HKDF-SHA256 per-write keys, chunked
 //!   AES-256-GCM with scope-bound associated data) and local key wrapping.
+//! - [`audit`]: deterministic audit record hashing and Ed25519 checkpoint signatures.
 //!
 //! Randomness is always injected through [`SecureRandom`]. Native hosts may use
 //! [`OsRandom`]; browser builds supply their own source, so wasm32 needs no `getrandom`.
 
 pub mod access_jwt;
+pub mod audit;
 pub mod blob;
 pub mod blob_grant;
 pub mod dpop;

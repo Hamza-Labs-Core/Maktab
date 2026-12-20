@@ -8,6 +8,8 @@
 
 #[path = "support/drive_keys.rs"]
 mod drive_keys;
+#[path = "support/intake.rs"]
+mod intake;
 
 use drive_keys::TestWorkspaceKeys;
 use maktab_crypto::blob::WorkspaceBlobKeys;
@@ -301,13 +303,14 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
             kind: VersionKind::Import,
             restored_from: None,
             frontier: vec![1],
-            original: blobs
-                .stage_sync(
-                    &lease,
-                    BlobPurpose::Original,
-                    ByteStream::from_bytes(canary_content.as_slice()),
-                )
-                .unwrap(),
+            original: intake::clear_original(
+                &blobs,
+                &mut app_client,
+                &app_verified,
+                sc,
+                &lease,
+                canary_content.as_slice(),
+            ),
             snapshot: blobs
                 .stage_sync(
                     &lease,

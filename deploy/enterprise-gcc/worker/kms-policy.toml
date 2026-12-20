@@ -1,0 +1,25 @@
+# Keys the worker and the audit checkpointer may use. Names only: the values live in
+# the customer's in-country HSM and in the deployment secret store.
+
+home_region = "me-ksa"
+
+[standard_data_keys]
+# Workspace data keys are wrapped under the regional key-encryption key (S04-04).
+kek_ref_name = "MAKTAB_STANDARD_KEK_REF"
+worker_rights = ["unwrap for quarantine staging", "unwrap for promotion"]
+denied = ["Vault keys", "keys of another region", "key export"]
+
+[audit_checkpoint_key]
+# Dedicated Ed25519 signing key. Separate from session, data and document signing keys.
+key_ref_name = "MAKTAB_AUDIT_CHECKPOINT_KEY_REF"
+algorithm = "Ed25519"
+usage = ["sign"]
+exportable = false
+holder = "audit checkpointer only"
+rotation = "keep every retired public key in the key history; never reuse a key name"
+local_signer_allowed = false
+
+[source_identifier_key]
+# Rotating HMAC key for rate-limit subjects (addresses, devices). Raw values are not kept.
+root_secret_name = "MAKTAB_LIMITS_SOURCE_ROOT"
+rotation = "new epoch at least monthly"

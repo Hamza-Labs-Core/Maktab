@@ -87,8 +87,8 @@ impl Rig {
     }
 }
 
-const RESERVATIONS: &str =
-    "SELECT count(*) FROM write_reservations WHERE tenant_id = $1 AND workspace_id = $2";
+const RESERVATIONS: &str = "SELECT count(*) FROM write_reservations \
+      WHERE tenant_id = $1 AND workspace_id = $2 AND purpose <> 12";
 const BLOBS: &str = "SELECT count(*) FROM blobs WHERE tenant_id = $1 AND workspace_id = $2";
 const UNRESERVED_BLOBS: &str = "SELECT count(*) FROM blobs b \
       WHERE b.tenant_id = $1 AND b.workspace_id = $2 AND NOT EXISTS ( \

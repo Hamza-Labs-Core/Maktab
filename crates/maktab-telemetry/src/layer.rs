@@ -20,6 +20,7 @@ struct SafeFields {
     allow_native: bool,
     allow_drive: bool,
     allow_storage: bool,
+    allow_upload: bool,
     /// Set only while recording a `pack.verify` event, the one place the public
     /// release manifest digest is accepted.
     allow_manifest: bool,
@@ -188,6 +189,7 @@ impl Visit for SafeFields {
             || sign_code(field.name(), value)
             || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
             || (self.allow_storage && storage_code(field.name(), value))
+            || (self.allow_upload && upload_code(field.name(), value))
             || (self.allow_share && share_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
             || (self.allow_pdf && pdf_code(field.name(), value))
@@ -298,6 +300,19 @@ fn storage_code(name: &str, value: &str) -> bool {
     match name {
         "outcome" => StorageOutcome::from_code(value).is_some(),
         "reason" => StorageReason::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// S04-05 upload, quota and audit events (`upload.reserve`, `upload.receive`,
+/// `upload.scan`, `upload.promote`, `quota.charge` and `audit.checkpoint`) may carry only
+/// typed protocol codes. File names, digests, source addresses and scanner output never
+/// match a code and are dropped.
+fn upload_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::upload::{UploadOutcome, UploadReason};
+    match name {
+        "outcome" => UploadOutcome::from_code(value).is_some(),
+        "reason" => UploadReason::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -507,6 +522,15 @@ impl Layer<Registry> for JsonLayer {
                     | "envelope.seal"
                     | "storage.blob"
                     | "rotation.commit"
+            ),
+            allow_upload: matches!(
+                event_name,
+                "upload.reserve"
+                    | "upload.receive"
+                    | "upload.scan"
+                    | "upload.promote"
+                    | "quota.charge"
+                    | "audit.checkpoint"
             ),
             allow_manifest: event_name == "pack.verify",
             allow_share: matches!(

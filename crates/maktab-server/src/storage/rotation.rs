@@ -339,6 +339,7 @@ impl KeyRotation {
             mode: EncryptionMode::Standard,
             tenant: admin.tenant(),
             workspace: admin.workspace(),
+            staging: false,
         }
     }
 

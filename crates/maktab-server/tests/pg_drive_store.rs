@@ -142,9 +142,13 @@ fn seed_drive_item(
         &[&tenant_id.0, &workspace_id.0, &root_id],
     )
     .unwrap();
+    // A Vault file: the gateway's direct upload exercised below is for client-sealed
+    // ciphertext only. A Standard item is written only through quarantine and served
+    // only from a committed original (0606_quarantine_audit.sql), which this store test
+    // does not stage.
     tx.execute(
         "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
-         VALUES ($1, $2, $3, $4, 'file', 'contract.mks1', $5, 'standard')",
+         VALUES ($1, $2, $3, $4, 'file', 'contract.mks1', $5, 'vault')",
         &[&tenant_id.0, &workspace_id.0, &doc_id.0, &root_id, &owner_id.0],
     )
     .unwrap();

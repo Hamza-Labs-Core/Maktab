@@ -7,6 +7,7 @@
 - **Wave** · 4A, P0, estimated 8–12 engineering days.
 - **Depends on** · S00-01 engine pins, S00-02 telemetry, S04-01 session identity and S04-04 authorization and envelopes. Expose audit and quota interfaces early for all Epic 4 consumers.
 - **Scope** · Standard intake and derivatives, regional rate enforcement and tamper-evident audit. Vault receives transport bounds only.
+- **Status** · **Not done.** In review as PR #18. The malware scanner, the engine sandbox, the HSM checkpoint signer and the WORM checkpoint archive are selected by configuration name only: tests run a stand-in scanner and sandbox, checkpoints are signed with a local key and named `worm://<region>/...` without a write-once store behind them. The story is not done until those backends are real and exercised.
 
 ## User/Security Story
 
@@ -16,6 +17,30 @@ As a tenant security administrator, I need untrusted uploads isolated until vali
 
 - `crates/maktab-protocol/src/{upload,audit}.rs`, `crates/maktab-server/src/{upload/quarantine,worker/supervisor,worker/budgets,middleware/limits,audit/chain,audit/checkpoint}.rs`.
 - `crates/maktab-server/migrations/0405_quarantine_audit.sql`, `tests/{quarantine,limits,audit_chain}.rs` and synthetic fixtures per engine.
+
+> Implementation note (PR #18). The schema is `migrations/0606_quarantine_audit.sql`, applied
+> after `0601_drive.sql` and `0605_storage.sql` (the `0405` name above predates the single
+> storage schema). A `quarantine_uploads` row belongs to one open Drive upload (`uploads`,
+> which holds the quota reservation) and to its `drive_items` row including the Standard
+> mode. Scan and derive work is queued on the Drive `outbox`. The states, the verdict, the
+> job leases and the publication run only through restricted functions; no runtime role
+> can write the upload tables. The lease, the verdict, a job's rejection and the
+> publication belong to the scanner worker's own role `maktab_scanner` (its own `NOINHERIT`
+> login, holding only that role `WITH INHERIT FALSE, SET TRUE`); the Drive request role
+> `maktab_drive_app` reserves, receives and withdraws its own receiving upload, and cannot
+> take the scanner's steps. Publishing promotes the validated original into `blobs` and moves its bytes from the reservation to
+> used bytes. A trigger on `versions` admits a version of a Standard item only when its
+> original is the final reference of a published upload of that item and version, and
+> `uploads.state = 'committed'` needs that version, so Drive cannot commit an upload that
+> did not leave quarantine. The R2 gateway serves a Standard item only from the original
+> of a committed version whose blob is ready (a trigger on `drive_blob_authorizations`
+> checks every write of a gateway row), and its direct upload is for Vault items only;
+> withdrawal and rejection remove a gateway row that no longer names servable bytes. The
+> gateway's own trail and Drive sharing records are folded into the regional chain by
+> exact event code; an unknown code is refused. Approved auditors read the chain only
+> through `audit_read_entries`, which appends an `audit_read` record first. The Postgres adapters are `upload/pg.rs`, `middleware/pg.rs`
+> and `audit/pg.rs`. Its SQL assertions are `tests/sql/0606_quarantine_audit_test.sql` and
+> `tests/quarantine_pg.rs`.
 - `crates/maktab-crypto/src/audit.rs`, `deploy/cranl/worker/` and `deploy/enterprise-gcc/worker/` sandbox, KMS and WORM policies.
 
 ## Concrete Technical Design
