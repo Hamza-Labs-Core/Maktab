@@ -4104,10 +4104,10 @@ fn a_right_code_keeps_the_passcode_back_off_until_the_passcode_passes() {
     );
     assert_eq!(most(), 3);
     // The right passcode passes, and only then is the run of failures over.
-    let with_passcode = GateRequest {
+    let right_attempt = GateRequest {
         passcode: Some(&right),
         ..gate
     };
-    assert!(attempt(with_passcode).granted().is_some());
+    assert!(attempt(right_attempt).granted().is_some());
     assert_eq!(most(), 1);
 }
