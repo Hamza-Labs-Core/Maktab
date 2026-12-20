@@ -314,7 +314,8 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const app of WORKER_ENGINES) {
       const mark = state.served.length;
       await page.locator('[data-app="' + app + '"]').click();
-      await page.locator("#editorSurface").waitFor();
+      // A new Nosos document is edited on the page, so the plain surface may be hidden.
+      await page.locator("#editorView.active").waitFor();
       await presented(page);
       const loaded = state.served.slice(mark).filter(x => lazy(x.path)).map(x => x.path);
       if (app !== "nosos") assert.ok(loaded.some(path => path.includes(`maktab-wasm-${app}_bg.`)), app);
@@ -496,8 +497,17 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(shown.length > 0 && first.accepted.startsWith(shown));
     assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.refused), true);
 
-    // Discard: the editor goes back to the worker's text and both sides agree.
-    await page.locator("#engineDiscard").click();
+    // Discard: the editor goes back to the worker's text and both sides agree. It
+    // is put into the editor, never into another field that has focus meanwhile.
+    await page.evaluate(() => {
+      const probe = document.createElement("input");
+      probe.id = "focusProbe";
+      document.body.append(probe);
+      probe.focus();
+    });
+    await page.locator("#engineDiscard").dispatchEvent("click");
+    assert.equal(await page.locator("#focusProbe").inputValue(), "");
+    await page.evaluate(() => document.querySelector("#focusProbe")?.remove());
     await panel(page, { status: "ready", sync: "true", generation: "1", rev: String(filled) }).waitFor();
     assert.equal(await editor.evaluate((el: HTMLTextAreaElement, text) => el.value === text, first.accepted), true);
     assert.equal(await page.locator("#engineUnsynced").isVisible(), false);

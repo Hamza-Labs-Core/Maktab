@@ -22,9 +22,9 @@ jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "2d12
 jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "2d121deaa9630acd24d22eaf27d4621797ab4429", default-features = false, optional = true }
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
-nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7c711e1824c8392f459d7e8879f23f80a1a4a063", default-features = false, optional = true }
-nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7c711e1824c8392f459d7e8879f23f80a1a4a063", default-features = false, optional = true }
-nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7c711e1824c8392f459d7e8879f23f80a1a4a063", default-features = false, optional = true }
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
+nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
 maktab-protocol.workspace = true
 maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }

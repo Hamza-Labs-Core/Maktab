@@ -100,7 +100,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: 7c711e1824c8392f459d7e8879f23f80a1a4a063
+          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
@@ -119,7 +119,7 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
           npx playwright install --with-deps chromium firefox webkit
-          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts
+          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts
 
   # The Nosos engine behind the worker session, natively, with the real Base pack
   # fonts. The workspace jobs build without the engine feature, so it is linted and
@@ -135,7 +135,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: 7c711e1824c8392f459d7e8879f23f80a1a4a063
+          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false

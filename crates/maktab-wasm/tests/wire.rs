@@ -4,9 +4,10 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    check_attachment, release_tag, Attachment, Caps, Command, Envelope, EnvelopeHead, FrameMeta,
-    Meta, Op, PdfEdit, PixelMode, Point, Reply, Request, SceneEdit, SheetEdit, TextEdit, Viewport,
-    Window, ENVELOPE_LEN, MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    check_attachment, marks, release_tag, Attachment, Caps, Caret, Command, DocEdit, Envelope,
+    EnvelopeHead, FormatPatch, FrameMeta, MarkRun, Meta, Op, PdfEdit, PixelMode, Point, Reply,
+    Request, SceneEdit, SheetEdit, TextEdit, Typed, Viewport, Window, ENVELOPE_LEN,
+    MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{
@@ -100,6 +101,36 @@ fn text_op(id: u8, start: u32, end: u32, text: &str) -> Op {
     }
 }
 
+fn doc_op(id: u8, edit: DocEdit) -> Request {
+    Request::Apply(Op {
+        id: [id; 16],
+        command: Command::Doc(edit),
+    })
+}
+
+fn caret() -> Caret {
+    Caret {
+        point: TextPoint {
+            block: 3,
+            byte: 2,
+            affinity: Affinity::Downstream,
+        },
+        rtl: true,
+        text: "\u{639}\u{644}\u{645}".into(),
+        bounds: [96, -40, 624, 19],
+        caret: [700, -40, 1, 19],
+        blocks: 72,
+        runs: vec![
+            MarkRun {
+                end: 2,
+                marks: marks::BOLD,
+            },
+            MarkRun { end: 6, marks: 0 },
+        ],
+        list: Some(2),
+    }
+}
+
 fn every_request() -> Vec<Request> {
     vec![
         Request::Hello {
@@ -178,6 +209,69 @@ fn every_request() -> Vec<Request> {
         Request::Cancel(41),
         Request::Release(7),
         Request::Close,
+        Request::Create {
+            format: LocalFormat::Docx,
+            rtl: true,
+        },
+        Request::Locate(TextPoint {
+            block: 3,
+            byte: 14,
+            affinity: Affinity::Upstream,
+        }),
+        doc_op(
+            0xD1,
+            DocEdit::Split {
+                block: 1,
+                offset: 6,
+            },
+        ),
+        doc_op(0xD2, DocEdit::MergePrevious { block: 2 }),
+        doc_op(
+            0xD3,
+            DocEdit::Format {
+                block: 1,
+                start: 0,
+                end: 6,
+                patch: FormatPatch {
+                    bold: Some(true),
+                    italic: Some(false),
+                    underline: None,
+                },
+            },
+        ),
+        doc_op(0xD4, DocEdit::Undo),
+        doc_op(0xD5, DocEdit::Redo),
+        doc_op(
+            0xD6,
+            DocEdit::List {
+                block: 2,
+                level: Some(1),
+            },
+        ),
+        doc_op(
+            0xD7,
+            DocEdit::List {
+                block: 2,
+                level: None,
+            },
+        ),
+        Request::Apply(Op {
+            id: [0xD8; 16],
+            command: Command::Type(Typed {
+                edit: TextEdit {
+                    block: 1,
+                    start: 6,
+                    end: 6,
+                    text: "\u{639}".into(),
+                },
+                join: true,
+                format: FormatPatch {
+                    bold: Some(true),
+                    italic: None,
+                    underline: Some(false),
+                },
+            }),
+        }),
         Request::Pdf(PdfRequest::Inspect),
         Request::Pdf(PdfRequest::Unlock(
             UnlockInput::new("demo-pass".into()).unwrap(),
@@ -273,6 +367,7 @@ fn every_reply() -> Vec<Reply> {
             retryable: true,
         },
         Reply::Closed,
+        Reply::Caret(caret()),
         Reply::Pdf(PdfReply::Document(PdfDocumentSummary {
             rev: 1,
             page_count: 1,
@@ -365,6 +460,134 @@ fn every_reply() -> Vec<Reply> {
             },
         }),
     ]
+}
+
+#[test]
+fn paragraph_edit_and_caret_vectors_are_stable() {
+    // Apply, the operation id, the document family, then the edit.
+    let op = |id: u8, tail: &[u8]| {
+        let mut bytes = vec![0x05];
+        bytes.extend_from_slice(&[id; 16]);
+        bytes.push(0x05);
+        bytes.extend_from_slice(tail);
+        golden(&bytes)
+    };
+    // Find the paragraph requests by value, not by their place at the end of the
+    // list: other engines append their own requests after them.
+    let requests = every_request();
+    let from = requests
+        .iter()
+        .position(|request| matches!(request, Request::Create { .. }))
+        .unwrap();
+    let encoded: Vec<Vec<u8>> = requests[from..from + 10]
+        .iter()
+        .map(|request| envelope(request.clone()).encode().unwrap())
+        .collect();
+    // Wathaeq owns request 13 and reply 12; Create, Locate and Caret come after.
+    assert_eq!(encoded[0], golden(&[0x0E, 2, 1]));
+    assert_eq!(encoded[1], golden(&[0x0F, 3, 0, 0, 0, 14, 0, 0, 0, 0]));
+    assert_eq!(encoded[2], op(0xD1, &[1, 1, 0, 0, 0, 6, 0, 0, 0]));
+    assert_eq!(encoded[3], op(0xD2, &[2, 2, 0, 0, 0]));
+    assert_eq!(
+        encoded[4],
+        op(0xD3, &[3, 1, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 2, 1, 0])
+    );
+    assert_eq!(encoded[5], op(0xD4, &[4]));
+    assert_eq!(encoded[6], op(0xD5, &[5]));
+    assert_eq!(encoded[7], op(0xD6, &[6, 2, 0, 0, 0, 1]));
+    assert_eq!(encoded[8], op(0xD7, &[6, 2, 0, 0, 0, 0xFF]));
+    // Typing is a text edit under its own tag, after the five main ships, then
+    // whether it joins the typing run and the switches it is typed with.
+    let mut typing = vec![0x05];
+    typing.extend_from_slice(&[0xD8; 16]);
+    typing.extend_from_slice(&[
+        6, 1, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0, 2, 0, 0, 0, 0xD8, 0xB9, 1, 2, 0, 1,
+    ]);
+    assert_eq!(encoded[9], golden(&typing));
+
+    // A format that changes nothing, a backwards range and an unknown switch or
+    // edit are refused before they reach an engine.
+    for tail in [
+        &[3u8, 1, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0][..],
+        &[3, 1, 0, 0, 0, 7, 0, 0, 0, 6, 0, 0, 0, 2, 0, 0],
+        &[3, 1, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0],
+        // A list level past the deepest one.
+        &[6, 2, 0, 0, 0, 9],
+        &[7],
+    ] {
+        assert_eq!(
+            Envelope::<Request>::decode(&op(1, tail)).err(),
+            Some(WebErrorCode::BadFrame)
+        );
+    }
+    // Typing that neither joins nor stands alone, or with an unknown switch.
+    let typed = |join: u8, bold: u8| {
+        let mut bytes = vec![0x05];
+        bytes.extend_from_slice(&[1; 16]);
+        bytes.extend_from_slice(&[6, 1, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, b'a']);
+        bytes.extend_from_slice(&[join, bold, 0, 0]);
+        golden(&bytes)
+    };
+    assert!(Envelope::<Request>::decode(&typed(0, 2)).is_ok());
+    for broken in [typed(2, 0), typed(1, 3)] {
+        assert_eq!(
+            Envelope::<Request>::decode(&broken).err(),
+            Some(WebErrorCode::BadFrame)
+        );
+    }
+
+    // A caret names a whole character and has a real size.
+    let sent = envelope(Reply::Caret(caret()));
+    let bytes = sent.encode().unwrap();
+    assert_eq!(Envelope::<Reply>::decode(&bytes).unwrap(), sent);
+    assert_eq!(&bytes[..=ENVELOPE_LEN], &golden(&[0x0D])[..]);
+    // Wathaeq's shipped request tag stays 13.
+    let inspect = envelope(Request::Pdf(PdfRequest::Inspect))
+        .encode()
+        .unwrap();
+    assert_eq!(&inspect[..=ENVELOPE_LEN], &golden(&[0x0D])[..]);
+    for broken in [
+        Caret {
+            point: TextPoint {
+                byte: 1,
+                ..caret().point
+            },
+            ..caret()
+        },
+        Caret {
+            bounds: [0, 0, -1, 4],
+            ..caret()
+        },
+        Caret {
+            caret: [0, 0, 1, -4],
+            ..caret()
+        },
+        // Formatting stretches must follow each other to the end of the text, on
+        // characters, with known marks, and a list level must exist.
+        Caret {
+            runs: vec![MarkRun { end: 4, marks: 0 }],
+            ..caret()
+        },
+        Caret {
+            runs: vec![MarkRun { end: 1, marks: 0 }, MarkRun { end: 6, marks: 0 }],
+            ..caret()
+        },
+        Caret {
+            runs: vec![MarkRun { end: 4, marks: 0 }, MarkRun { end: 2, marks: 0 }],
+            ..caret()
+        },
+        Caret {
+            runs: vec![MarkRun { end: 6, marks: 16 }],
+            ..caret()
+        },
+        Caret {
+            list: Some(9),
+            ..caret()
+        },
+    ] {
+        let bytes = envelope(Reply::Caret(broken)).encode();
+        assert!(bytes.is_err() || Envelope::<Reply>::decode(&bytes.unwrap()).is_err());
+    }
 }
 
 #[test]

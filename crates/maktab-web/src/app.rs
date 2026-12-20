@@ -11,11 +11,12 @@ use crate::browser::{
     MAX_QUEUE,
 };
 use crate::commands::{
-    dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_label, CommandId,
-    KeyEventInput,
+    dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_key, shortcut_label,
+    CommandId, KeyEventInput,
 };
 use crate::files::{PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
+use crate::graphemes::{typed_surface_change, GraphemeIndex, Snap};
 use crate::icons;
 use crate::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
 use crate::jadawel::grid::{GridKeyOutcome, JadawelGridState};
@@ -25,6 +26,10 @@ use crate::jadawel::semantics::{
 };
 use crate::jadawel::{a1_address, local_civil_date};
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
+use crate::nosos::document::Notice;
+use crate::nosos::semantics::{self, Mode};
+use crate::nosos::toolbar::RichToolbar;
+use crate::nosos::{canvas_point, DraftReview, RichEditor, RichOverlay};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
 use crate::regions::REGIONAL_TARGETS;
@@ -41,7 +46,7 @@ use crate::wathaeq::search::WathaeqSearchState;
 use crate::wathaeq::semantics::{format_page_position, format_partial_reason, PdfSemanticsStore};
 use crate::wathaeq::viewer::{LinkActivation, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
 use crate::worker_host::{
-    EngineHost, EngineView, PdfHostEvent, SheetHostEvent, CANVAS_ID, SEMANTICS_ID,
+    EngineEvent, EngineHost, EngineView, PdfHostEvent, SheetHostEvent, CANVAS_ID, SEMANTICS_ID,
 };
 use js_sys::Array;
 use leptos::ev;
@@ -135,11 +140,45 @@ struct PaletteItem {
 fn default_app_filename(engine: WebEngine) -> &'static str {
     match engine {
         WebEngine::Wathaeq => "Document.pdf",
-        WebEngine::Nosos => "Untitled.txt",
+        WebEngine::Nosos => "Untitled.docx",
         WebEngine::Jadawel => "Sheet1.csv",
         WebEngine::Shara2e7 => "Deck.pptx",
         WebEngine::Rosoom => "Diagram.mktb",
     }
+}
+
+/// Put `text` into a plain text surface. Typed text is there already, so nothing is
+/// written and the browser's undo history stays. A change the user asked for goes in
+/// as typing over the changed range, so undo can take it back. Anything else, such as
+/// another document, replaces the value and with it the history.
+fn write_surface(area: &web_sys::HtmlTextAreaElement, text: &str, undoable: bool) {
+    let old = area.value();
+    if old == text {
+        return;
+    }
+    // Typing goes to whatever has focus: only the surface itself takes it, never a
+    // field the user moved to meanwhile.
+    let element: &web_sys::Element = area.as_ref();
+    let focused = document()
+        .active_element()
+        .is_some_and(|active| &active == element);
+    if undoable {
+        if let Some((start, end, insert)) = typed_surface_change(&old, text, focused) {
+            let _ = area.set_selection_range(start, end);
+            let typed = document()
+                .dyn_into::<web_sys::HtmlDocument>()
+                .ok()
+                .and_then(|doc| {
+                    doc.exec_command_with_show_ui_and_value("insertText", false, &insert)
+                        .ok()
+                })
+                .unwrap_or(false);
+            if typed && area.value() == text {
+                return;
+            }
+        }
+    }
+    area.set_value(text);
 }
 
 fn count_words(text: &str) -> usize {
@@ -177,6 +216,12 @@ pub fn AppShell() -> impl IntoView {
     // cancelled one. `text_rev` counts replacements of the committed editor text.
     let reconciler = StoredValue::new_local(Reconciler::new());
     let text_rev = StoredValue::new_local(0u32);
+    // A text the plain surface is about to show because the user asked for it, so the
+    // browser's undo keeps the change. Any other text is another document, with a new
+    // history.
+    let surface_undoable = StoredValue::new(None::<String>);
+    // The shell is writing into the plain surface: its input events are its own.
+    let surface_writing = StoredValue::new(false);
     let (is_dragover, set_is_dragover) = signal(false);
     let (has_dirty_prompt, set_has_dirty_prompt) = signal(false);
     let (toast_message, set_toast_message) = signal(Option::<String>::None);
@@ -187,6 +232,16 @@ pub fn AppShell() -> impl IntoView {
     let engine_view = RwSignal::new(EngineView::default());
     let engine_host = StoredValue::new_local(EngineHost::new(move |view| engine_view.set(view)));
     let engine_session = StoredValue::new_local(None::<[u8; 16]>);
+    // A document the engine edits in place: one paragraph at a time, under a native
+    // textarea. The engine writes the file, so each acknowledged edit is followed by
+    // an export that the session keeps for saving.
+    let rich = RichEditor::new(engine_host);
+    // A composition that ended on text the user was not looking at. It is kept here
+    // until the user decides what to do with it.
+    let ime_draft = RwSignal::new(None::<String>);
+    let export_pending = StoredValue::new_local(None::<u32>);
+    let export_tick = RwSignal::new(0u32);
+    let engine_saved = RwSignal::new(true);
     let is_pdf_document = RwSignal::new(false);
     let pdf_viewer = RwSignal::new(WathaeqViewerState::default());
     let pdf_search = RwSignal::new(WathaeqSearchState::default());
@@ -288,7 +343,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             let id = if filename.with_untracked(Option::is_some) {
-                "editorSurface"
+                semantics::textbox_id(engine_view.get_untracked().rich)
             } else {
                 "btnOpenTop"
             };
@@ -485,6 +540,12 @@ pub fn AppShell() -> impl IntoView {
                 scrub_pdf_unlock_value();
             }
         });
+    let is_element_focused = |id: &str| -> bool {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|el| el.id() == id)
+    };
     let sync_sheet_viewport = move || {
         let dark = theme.get_untracked() == Theme::Dark;
         let vp = sheet_grid
@@ -501,11 +562,15 @@ pub fn AppShell() -> impl IntoView {
                 col: vp.active_col,
             });
         });
-        sheet_name_input.set(addr);
-        sheet_zoom_input.set(format!(
-            "{}%",
-            sheet_grid.with_untracked(JadawelGridState::zoom_percent)
-        ));
+        if !is_element_focused("sheetNameBox") {
+            sheet_name_input.set(addr);
+        }
+        if !is_element_focused("sheetZoomInput") {
+            sheet_zoom_input.set(format!(
+                "{}%",
+                sheet_grid.with_untracked(JadawelGridState::zoom_percent)
+            ));
+        }
         engine_host.get_value().sheet_sync_viewport(vp);
     };
     let apply_sheet_edit = move |edit: GridEdit| {
@@ -576,7 +641,9 @@ pub fn AppShell() -> impl IntoView {
                     .unwrap_or(false);
                 if accepted {
                     sheet_formula.update(|f| f.hydrate(active, &active_raw));
-                    sheet_name_input.set(addr);
+                    if !is_element_focused("sheetNameBox") {
+                        sheet_name_input.set(addr);
+                    }
                     sheet_live.set(announcement);
                 }
             }
@@ -742,9 +809,19 @@ pub fn AppShell() -> impl IntoView {
                     sheet_name_input.set(String::from("A1"));
                     sheet_zoom_input.set(String::from("100%"));
                     sheet_live.set(String::new());
+                    rich.reset();
+                    ime_draft.set(None);
+                    export_pending.set_value(None);
+                    let rtl = st.locale == Locale::Ar;
                     let document = if source.original_bytes.is_empty() {
-                        DocSource::Blank {
-                            rtl: st.locale == Locale::Ar,
+                        if source.format == LocalFormat::Docx {
+                            // A new document is a real one from its first keystroke.
+                            DocSource::New {
+                                format: source.format,
+                                rtl,
+                            }
+                        } else {
+                            DocSource::Blank { rtl }
                         }
                     } else {
                         DocSource::Bytes {
@@ -772,6 +849,9 @@ pub fn AppShell() -> impl IntoView {
                 }
                 if engine_session.get_value().is_some() {
                     engine_session.set_value(None);
+                    rich.reset();
+                    ime_draft.set(None);
+                    export_pending.set_value(None);
                     pdf_edit_pending.set_value(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
@@ -823,7 +903,13 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     let enabled = move |cmd| {
+        // An edit still on its way to the engine is not in the file yet.
+        let unsettled = cmd == CommandId::SaveCopy && {
+            let view = engine_view.get_untracked();
+            view.rich && (view.busy || rich.busy.get_untracked())
+        };
         !busy.get_untracked()
+            && !unsettled
             && is_command_enabled(
                 cmd,
                 supervisor
@@ -832,6 +918,9 @@ pub fn AppShell() -> impl IntoView {
             )
     };
     let save_enabled = Memo::new(move |_| {
+        export_tick.track();
+        engine_view.track();
+        rich.busy.track();
         phase.track();
         filename.track();
         has_dirty_prompt.track();
@@ -839,6 +928,141 @@ pub fn AppShell() -> impl IntoView {
         is_composing.track();
         enabled(CommandId::SaveCopy)
     });
+
+    // Ask the engine for the file whenever the kept one is older than the document.
+    let ensure_export = move || {
+        if export_pending.get_value().is_some() {
+            return;
+        }
+        let (stale, rev) = {
+            let sup = supervisor.read_value();
+            (sup.engine_draft_stale(), sup.state().rev)
+        };
+        if stale
+            && engine_view.get_untracked().status == EngineStatus::Ready
+            && engine_host.get_value().export_document()
+        {
+            export_pending.set_value(Some(rev));
+        }
+    };
+    let on_engine_event = move |event: EngineEvent| {
+        rich.event(&event);
+        match event {
+            EngineEvent::Advanced { .. } => {
+                if supervisor.write_value().record_engine_edit().is_ok() {
+                    sync();
+                }
+                ensure_export();
+            }
+            EngineEvent::Exported(bytes) => {
+                if let Some(rev) = export_pending.write_value().take() {
+                    // A file of an older revision is dropped and asked for again.
+                    let _ = supervisor.write_value().record_engine_draft(rev, bytes);
+                }
+                ensure_export();
+            }
+            EngineEvent::ExportFailed(_) => export_pending.set_value(None),
+            _ => {}
+        }
+        engine_saved.set(!supervisor.read_value().engine_draft_stale());
+        export_tick.update(|tick| *tick = tick.wrapping_add(1));
+    };
+    // Events are handled after the host is done, so a handler may call back into it.
+    engine_host
+        .get_value()
+        .set_events(move |event| spawn_local(async move { on_engine_event(event) }));
+    Effect::new(move |_| {
+        let view = engine_view.get();
+        rich.status(view);
+        let changed = {
+            let mut sup = supervisor.write_value();
+            let was = sup.engine_writer();
+            sup.set_engine_writer(view.rich);
+            was != sup.engine_writer()
+        };
+        if changed {
+            sync();
+        }
+        if view.status == EngineStatus::Ready {
+            ensure_export();
+        } else {
+            // A restarted worker never answers the old request.
+            export_pending.set_value(None);
+        }
+        engine_saved.set(!supervisor.read_value().engine_draft_stale());
+        export_tick.update(|tick| *tick = tick.wrapping_add(1));
+    });
+    Effect::new(move |_| {
+        if engine_view.get().rich {
+            set_is_composing.set(rich.composing.get());
+        }
+    });
+    Effect::new(move |_| {
+        let Some((notice, count)) = rich.notice.get() else {
+            return;
+        };
+        let s = strings.get_untracked();
+        if let Some(text) = semantics::notice_text(notice, &s, locale.get_untracked()) {
+            // Said, not shown. A repeat differs by an invisible mark, so it is said again.
+            let mark = if count % 2 == 0 { "" } else { "\u{200B}" };
+            rich.said.set(format!("{text}{mark}"));
+            return;
+        }
+        announce_error(match notice {
+            Notice::Conflict => s.ime_conflict,
+            Notice::TooLong => s.rich_too_long,
+            _ => s.rich_rejected,
+        });
+    });
+    let engine_mode = move || {
+        let view = engine_view.get();
+        semantics::mode(view.active, view.rich, editable.get())
+    };
+    let on_canvas_click = move |ev: ev::MouseEvent| {
+        if is_sheet_document.get_untracked() {
+            let Some(el) = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+            else {
+                return;
+            };
+            let rect = el.get_bounding_client_rect();
+            let x = (ev.client_x() as f64 - rect.left()).round() as i32;
+            let y = (ev.client_y() as f64 - rect.top()).round() as i32;
+            sheet_extend_next_hit.set_value(ev.shift_key());
+            let vp = sheet_grid
+                .try_update(|g| {
+                    g.viewport_w = rect.width().round().max(64.0) as u32;
+                    g.viewport_h = rect.height().round().max(64.0) as u32;
+                    g.to_viewport()
+                })
+                .unwrap_or_else(|| sheet_grid.with_untracked(JadawelGridState::to_viewport));
+            engine_host.get_value().sheet_hit_test(vp, x, y);
+            return;
+        }
+        let view = engine_view.get_untracked();
+        if view.rich {
+            let (x, y) = canvas_point(&ev, view.scroll);
+            rich.pointer(x, y);
+        }
+    };
+    let on_canvas_wheel = move |ev: ev::WheelEvent| {
+        if is_sheet_document.get_untracked() {
+            ev.prevent_default();
+            let dx = ev.delta_x().round() as i32;
+            let dy = ev.delta_y().round() as i32;
+            sheet_grid.update(|g| g.scroll_by(dx, dy));
+            sync_sheet_viewport();
+            return;
+        }
+        let view = engine_view.get_untracked();
+        if view.rich {
+            let delta = ev.delta_y().clamp(-2000.0, 2000.0) as i32;
+            engine_host
+                .get_value()
+                .scroll_to(view.scroll.saturating_add(delta));
+        }
+    };
 
     let changed_document = move |handle| {
         downloads.clear();
@@ -1070,16 +1294,12 @@ pub fn AppShell() -> impl IntoView {
         }
         sync();
     };
-    let launch_engine_action = move |engine| {
+    let launch_named = move |engine, name: &'static str| {
         if !enabled(CommandId::LaunchEngine(engine)) {
             return;
         }
         remember_focus();
-        if supervisor
-            .write_value()
-            .launch_engine(engine, default_app_filename(engine))
-            .is_ok()
-        {
+        if supervisor.write_value().launch_engine(engine, name).is_ok() {
             if supervisor.read_value().pending_replace().is_none() {
                 changed_document(None);
             } else {
@@ -1088,16 +1308,23 @@ pub fn AppShell() -> impl IntoView {
         }
         sync();
     };
+    let launch_engine_action = move |engine| launch_named(engine, default_app_filename(engine));
     let keep_editing_action = move || {
         if !enabled(CommandId::KeepEditing) {
             return;
         }
         if supervisor.read_value().active_source().is_none() {
-            launch_engine_action(WebEngine::Nosos);
+            // A quick note is plain text. A new document comes from the app itself.
+            launch_named(WebEngine::Nosos, "Untitled.txt");
         }
-        if let Some(area) = editor_ref.get_untracked() {
-            let _ = area.focus();
-        }
+        // After the editor is on screen: a surface that is not shown takes no focus.
+        request_animation_frame(move || {
+            if engine_view.get_untracked().rich {
+                rich.focus();
+            } else if let Some(area) = editor_ref.get_untracked() {
+                let _ = area.focus();
+            }
+        });
     };
     let toggle_locale_action = move |next| {
         supervisor.write_value().set_locale(next);
@@ -1143,6 +1370,7 @@ pub fn AppShell() -> impl IntoView {
     // shell and the preview agree again.
     let engine_discard = move |_: ev::MouseEvent| {
         if let Some(text) = engine_host.get_value().discard_edits() {
+            surface_undoable.set_value(Some(text.clone()));
             commit_text(text);
         }
     };
@@ -1152,11 +1380,74 @@ pub fn AppShell() -> impl IntoView {
     let settle = move |outcome: Outcome, value: String| match outcome {
         Outcome::Ignore => set_is_composing.set(reconciler.read_value().is_composing()),
         Outcome::Commit { .. } => commit_text(value),
-        Outcome::Conflict { .. } => {
-            // The surface shows what the user typed, so it is still committed, and
-            // the change underneath is announced.
-            commit_text(value);
+        Outcome::Conflict { draft, .. } => {
+            // The text changed under the composition, so nothing is committed. The
+            // draft is kept outside the document, the surface goes back to the
+            // committed text, and the user is told.
+            ime_draft.set(Some(draft));
+            if let Some(area) = editor_ref.get_untracked() {
+                surface_writing.set_value(true);
+                write_surface(&area, &editor_text.get_untracked(), true);
+                surface_writing.set_value(false);
+            }
+            set_is_composing.set(reconciler.read_value().is_composing());
             announce_error(strings.get_untracked().ime_conflict);
+        }
+    };
+    // One review bar for both surfaces: the caret overlay of a document edited in
+    // place, and the plain text surface.
+    let (rich_draft, rich_busy, rich_surface) = (rich.draft, rich.busy, rich.surface);
+    let draft_shown = Signal::derive(move || {
+        if engine_view.get().rich {
+            rich_draft.get()
+        } else {
+            ime_draft.get()
+        }
+    });
+    let draft_blocked = Signal::derive(move || {
+        if engine_view.get().rich {
+            rich_busy.get() || rich_surface.with(Option::is_none)
+        } else {
+            !editable.get() || is_composing.get()
+        }
+    });
+    let apply_draft = move || {
+        if engine_view.get_untracked().rich {
+            return rich.apply_draft();
+        }
+        let Some(area) = editor_ref.get_untracked() else {
+            return;
+        };
+        if !editable.get_untracked() || reconciler.read_value().is_composing() {
+            return;
+        }
+        let Some(draft) = ime_draft.get_untracked() else {
+            return;
+        };
+        // At the selection of the surface, snapped so no cluster is cut.
+        let text = editor_text.get_untracked();
+        let index = GraphemeIndex::new(&text);
+        let start = area.selection_start().ok().flatten().unwrap_or(0);
+        let end = area.selection_end().ok().flatten().unwrap_or(start);
+        let from = index.snap_utf16(start.min(end), Snap::Back).utf8 as usize;
+        let to = index.snap_utf16(start.max(end), Snap::Forward).utf8 as usize;
+        let mut value = String::with_capacity(text.len() + draft.len());
+        value.push_str(&text[..from]);
+        value.push_str(&draft);
+        value.push_str(&text[to.max(from)..]);
+        ime_draft.set(None);
+        surface_undoable.set_value(Some(value.clone()));
+        commit_text(value);
+        let _ = area.focus();
+    };
+    let discard_draft = move || {
+        if engine_view.get_untracked().rich {
+            rich.discard_draft();
+        } else {
+            ime_draft.set(None);
+            if let Some(area) = editor_ref.get_untracked() {
+                let _ = area.focus();
+            }
         }
     };
     let on_composition_start = move |_: ev::CompositionEvent| {
@@ -1165,7 +1456,23 @@ pub fn AppShell() -> impl IntoView {
         });
         set_is_composing.set(true);
     };
+    // The surface shows the committed text. Never through the value property while
+    // the user types: that would drop the browser's undo history at each keystroke.
+    Effect::new(move |_| {
+        let text = editor_text.get();
+        let Some(area) = editor_ref.get() else {
+            return;
+        };
+        let undoable = surface_undoable.get_value().as_deref() == Some(text.as_str());
+        surface_undoable.set_value(None);
+        surface_writing.set_value(true);
+        write_surface(&area, &text, undoable);
+        surface_writing.set_value(false);
+    });
     let on_editor_input = move |ev: ev::Event| {
+        if surface_writing.get_value() {
+            return;
+        }
         let value = event_target_value(&ev);
         let outcome =
             editor_text.with_untracked(|text| reconciler.write_value().input(&value, text));
@@ -1487,12 +1794,19 @@ pub fn AppShell() -> impl IntoView {
                             | "pdfSearchInput"
                             | "pdfPasswordInput"
                             | "pdfOrganizer"
-                    )
+                    ) || el.id() == semantics::OVERLAY_ID
                 });
             let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
+            let code = ev.code();
+            // A shortcut letter is the same under an Arabic layout.
+            let key = if ev.ctrl_key() || ev.meta_key() {
+                shortcut_key(&key_str, &code)
+            } else {
+                key_str.as_str()
+            };
             let input = KeyEventInput {
-                key: &key_str,
+                key,
                 ctrl: ev.ctrl_key(),
                 meta: ev.meta_key(),
                 alt: ev.alt_key(),
@@ -2025,12 +2339,17 @@ pub fn AppShell() -> impl IntoView {
                             class="editor-surface"
                             id="editorSurface"
                             node_ref=editor_ref
-                            hidden=move || is_pdf_document.get() || is_sheet_document.get()
+                            // A PDF or sheet has its own surface, and a document edited in place
+                            // has the caret overlay.
+                            hidden=move || {
+                                is_pdf_document.get()
+                                    || is_sheet_document.get()
+                                    || engine_view.get().rich
+                            }
                             spellcheck="false"
                             aria-label=move || strings.get().editor_label
                             readonly=move || !editable.get() || has_dirty_prompt.get()
                             placeholder=move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only }
-                            prop:value=move || editor_text.get()
                             on:compositionstart=on_composition_start
                             on:compositionend=on_composition_end
                             on:input=on_editor_input
@@ -2715,6 +3034,9 @@ pub fn AppShell() -> impl IntoView {
                                                 ev.prevent_default();
                                                 let raw = sheet_name_input.get_untracked();
                                                 if sheet_grid.try_update(|g| g.jump_to_a1(&raw)).unwrap_or(false) {
+                                                    if let Some(grid_el) = sheet_grid_ref.get_untracked() {
+                                                        let _ = grid_el.focus();
+                                                    }
                                                     sync_sheet_viewport();
                                                 }
                                             }
@@ -2729,6 +3051,10 @@ pub fn AppShell() -> impl IntoView {
                                                 aria-label=move || strings.get().sheet_name_box_label
                                                 prop:value=move || sheet_name_input.get()
                                                 on:input=move |ev| sheet_name_input.set(event_target_value(&ev))
+                                                on:blur=move |_| {
+                                                    let addr = sheet_grid.with_untracked(|g| a1_address(g.active_row, g.active_col));
+                                                    sheet_name_input.set(addr);
+                                                }
                                             />
                                         </form>
                                         <button
@@ -2750,6 +3076,9 @@ pub fn AppShell() -> impl IntoView {
                                                 ev.prevent_default();
                                                 let raw = sheet_zoom_input.get_untracked();
                                                 if sheet_grid.try_update(|g| g.set_zoom_percent_input(&raw)).unwrap_or(false) {
+                                                    if let Some(grid_el) = sheet_grid_ref.get_untracked() {
+                                                        let _ = grid_el.focus();
+                                                    }
                                                     sync_sheet_viewport();
                                                 }
                                             }
@@ -3281,9 +3610,17 @@ pub fn AppShell() -> impl IntoView {
                             data-engine-fonts=move || engine_view.get().pack_source.map_or("none", PackSource::as_str)
                             data-engine-drafts=move || engine_view.get().drafts.to_string()
                             data-engine-sync=move || engine_view.get().in_sync.to_string()
+                            data-engine-rich=move || engine_view.get().rich.to_string()
+                            data-engine-use=move || engine_mode().map_or("text", Mode::as_str)
+                            data-engine-scroll=move || engine_view.get().scroll.to_string()
+                            data-engine-saved=move || engine_saved.get().to_string()
                         >
+                            <div hidden=move || !engine_view.get().rich>
+                                <RichToolbar editor=rich strings=strings />
+                            </div>
                             <div
-                                class="engine-canvas-stage"
+                                class="engine-canvas-stage engine-stage"
+                                class:rich=move || engine_view.get().rich
                                 id="pdfViewport"
                                 dir="ltr"
                                 tabindex=move || if is_pdf_document.get() { "0" } else { "-1" }
@@ -3309,40 +3646,12 @@ pub fn AppShell() -> impl IntoView {
                                     class="engine-canvas"
                                     id=CANVAS_ID
                                     aria-hidden="true"
-                                    on:click=move |ev: ev::MouseEvent| {
-                                        if !is_sheet_document.get_untracked() {
-                                            return;
-                                        }
-                                        let Some(el) = ev
-                                            .target()
-                                            .and_then(|t| t.dyn_into::<web_sys::HtmlCanvasElement>().ok())
-                                        else {
-                                            return;
-                                        };
-                                        let rect = el.get_bounding_client_rect();
-                                        let x = (ev.client_x() as f64 - rect.left()).round() as i32;
-                                        let y = (ev.client_y() as f64 - rect.top()).round() as i32;
-                                        sheet_extend_next_hit.set_value(ev.shift_key());
-                                        let vp = sheet_grid
-                                            .try_update(|g| {
-                                                g.viewport_w = rect.width().round().max(64.0) as u32;
-                                                g.viewport_h = rect.height().round().max(64.0) as u32;
-                                                g.to_viewport()
-                                            })
-                                            .unwrap_or_else(|| sheet_grid.with_untracked(JadawelGridState::to_viewport));
-                                        engine_host.get_value().sheet_hit_test(vp, x, y);
-                                    }
-                                    on:wheel=move |ev: ev::WheelEvent| {
-                                        if !is_sheet_document.get_untracked() {
-                                            return;
-                                        }
-                                        ev.prevent_default();
-                                        let dx = ev.delta_x().round() as i32;
-                                        let dy = ev.delta_y().round() as i32;
-                                        sheet_grid.update(|g| g.scroll_by(dx, dy));
-                                        sync_sheet_viewport();
-                                    }
+                                    on:click=on_canvas_click
+                                    on:wheel=on_canvas_wheel
                                 ></canvas>
+                                <div class="engine-overlay" hidden=move || !engine_view.get().rich>
+                                    <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
+                                </div>
                                 <Show when=move || is_pdf_document.get()>
                                     <div class="pdf-overlay" id="pdfOverlay">
                                         {move || {
@@ -3452,9 +3761,23 @@ pub fn AppShell() -> impl IntoView {
                                     </div>
                                 </Show>
                             </div>
+                            <DraftReview
+                                draft=draft_shown
+                                blocked=draft_blocked
+                                on_apply=apply_draft
+                                on_discard=discard_draft
+                                strings=strings
+                            />
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
                             <div class="engine-bar">
                                 <span class="engine-status" id="engineStatus" role="status">{engine_status_text}</span>
+                                <span class="engine-status" id="engineMode" hidden=move || engine_mode().is_none()>
+                                    {move || match engine_mode() {
+                                        Some(Mode::Editing) => strings.get().rich_mode_editing,
+                                        Some(Mode::Reading) => strings.get().rich_mode_reading,
+                                        None => String::new(),
+                                    }}
+                                </span>
                                 <span class="engine-status" id="engineSubstituted" hidden=move || !engine_view.get().substituted>
                                     {move || strings.get().engine_substituted}
                                 </span>
@@ -3532,7 +3855,18 @@ pub fn AppShell() -> impl IntoView {
                                     class="btn btn-primary"
                                     id="btnSaveDoc"
                                     disabled=move || !save_enabled.get()
-                                    on:click=move |_| trigger_save_copy()
+                                    on:click=move |_| {
+                                        trigger_save_copy();
+                                        // A button that acts on the document gives the
+                                        // keyboard back to it, so the next key, such as
+                                        // undo, goes to the text. Tab still reaches the
+                                        // button: only activating it moves focus.
+                                        if engine_view.get_untracked().rich {
+                                            rich.focus();
+                                        } else if let Some(surface) = editor_ref.get_untracked() {
+                                            let _ = surface.focus();
+                                        }
+                                    }
                                 >
                                     {move || strings.get().save_copy}
                                 </button>

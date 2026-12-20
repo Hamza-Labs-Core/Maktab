@@ -114,6 +114,10 @@ impl LocalSource {
     /// Create an empty local draft for the selected engine.
     pub fn blank(engine: WebEngine, display_name: &str) -> Self {
         let format = match engine {
+            // A new document is a DOCX the engine writes. A quick note is plain text.
+            WebEngine::Nosos if display_name.to_ascii_lowercase().ends_with(".docx") => {
+                LocalFormat::Docx
+            }
             WebEngine::Nosos => LocalFormat::PlainText,
             WebEngine::Jadawel => LocalFormat::Csv,
             _ => engine.default_format(),

@@ -9,9 +9,10 @@
 //! This is not the 36-byte `maktab.collab.v1` frame, which remains an SDK concern.
 
 use super::pack::{PackId, PackRef};
-use super::patch::{Patch, Selection};
+use super::patch::{Patch, Selection, TextPoint};
 pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
 pub use super::sheet::{GridEdit, SheetReply, SheetRequest};
+use super::text::MAX_WINDOW_TEXT_BYTES;
 use super::{LocalFormat, WebEngine, WebErrorCode};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -88,10 +89,93 @@ pub struct SceneEdit {
     pub dy: i32,
 }
 
+/// One character-format switch: leave it, turn it off or turn it on.
+pub type Toggle = Option<bool>;
+
+/// Character formatting applied over a range. Unset switches are left as they are.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FormatPatch {
+    pub bold: Toggle,
+    pub italic: Toggle,
+    pub underline: Toggle,
+}
+
+impl FormatPatch {
+    pub const fn is_empty(&self) -> bool {
+        self.bold.is_none() && self.italic.is_none() && self.underline.is_none()
+    }
+}
+
+/// Structural edits of a paragraph document. Offsets are UTF-8 bytes of one body
+/// paragraph and fall on grapheme cluster boundaries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DocEdit {
+    /// End the paragraph at `offset` and start a new one with the rest.
+    Split {
+        block: u32,
+        offset: u32,
+    },
+    /// Join the paragraph with the one before it.
+    MergePrevious {
+        block: u32,
+    },
+    Format {
+        block: u32,
+        start: u32,
+        end: u32,
+        patch: FormatPatch,
+    },
+    Undo,
+    Redo,
+    /// Put a paragraph in a list at a level from 0 to [`MAX_LIST_LEVEL`], or take it
+    /// out of its list with `None`. Only a paragraph already in a list changes level.
+    List {
+        block: u32,
+        level: Option<u8>,
+    },
+}
+
+/// Text typed at the caret.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Typed {
+    pub edit: TextEdit,
+    /// The edit may join the undo step of the one before it, when both insert one
+    /// character right after the other.
+    pub join: bool,
+    /// Bold, italic or underline switched at the caret before typing, as Word keeps
+    /// them for the next typed text. Unset switches follow the text before.
+    pub format: FormatPatch,
+}
+
+/// Deepest list level a paragraph can be indented to, as in Word.
+pub const MAX_LIST_LEVEL: u8 = 8;
+
+/// Character formatting of a stretch of a paragraph, as bits.
+pub mod marks {
+    pub const BOLD: u8 = 1;
+    pub const ITALIC: u8 = 2;
+    pub const UNDERLINE: u8 = 4;
+    /// A list marker the reader drew, such as a bullet: not text the user wrote.
+    pub const MARKER: u8 = 8;
+    pub const ALL: u8 = BOLD | ITALIC | UNDERLINE | MARKER;
+}
+
+/// A stretch of a paragraph with one set of [`marks`], ending at byte `end`. The
+/// stretches of a caret follow each other from the start of its text to its end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarkRun {
+    pub end: u32,
+    pub marks: u8,
+}
+
 /// Commands are grouped under the family of the active engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
     Text(TextEdit),
+    /// Paragraph structure, formatting and history of a text engine.
+    Doc(DocEdit),
+    /// Typing at the caret, with the format set for the next typed text.
+    Type(Typed),
     Pdf(PdfEdit),
     Sheet(SheetEdit),
     Scene(SceneEdit),
@@ -122,7 +206,7 @@ impl CommandFamily {
 impl Command {
     pub const fn family(&self) -> CommandFamily {
         match self {
-            Self::Text(_) => CommandFamily::Text,
+            Self::Text(_) | Self::Doc(_) | Self::Type(_) => CommandFamily::Text,
             Self::Pdf(_) => CommandFamily::Pdf,
             Self::Sheet(_) | Self::Grid(_) => CommandFamily::Sheet,
             Self::Scene(_) => CommandFamily::Scene,
@@ -172,10 +256,37 @@ impl Viewport {
     }
 }
 
+/// A point of the document, in CSS pixels at scale one: the same units as
+/// [`Viewport::x`] and [`Viewport::y`] divided by the viewport's scale, measured from
+/// the top left of the first page with pages stacked downwards. It does not move
+/// with the scroll position or the device pixel ratio.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Point {
     pub x: i32,
     pub y: i32,
+}
+
+/// Where a caret is, with the paragraph it is in. Positions are CSS pixels of the
+/// whole document at scale 1, so the shell subtracts its own scroll offset. A caret
+/// is geometry of one revision: the shell drops it when the document changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Caret {
+    /// The requested point, moved onto a grapheme cluster boundary.
+    pub point: TextPoint,
+    pub rtl: bool,
+    /// The whole paragraph. A longer paragraph is not edited in place.
+    pub text: String,
+    /// Left, top, width and height of the paragraph's lines.
+    pub bounds: [i32; 4],
+    /// Left, top, width and height of the caret.
+    pub caret: [i32; 4],
+    /// Blocks in the document now. Edits change it, so it travels with the caret.
+    pub blocks: u32,
+    /// Character formatting of the paragraph, stretch by stretch. Empty when the
+    /// engine does not say.
+    pub runs: Vec<MarkRun>,
+    /// The list level of the paragraph, when it is a list item.
+    pub list: Option<u8>,
 }
 
 /// Bounded page of semantic nodes.
@@ -234,6 +345,13 @@ pub enum Request {
     New {
         rtl: bool,
     },
+    /// A blank document of a given format, where the engine can write that format.
+    Create {
+        format: LocalFormat,
+        rtl: bool,
+    },
+    /// Geometry and paragraph text for a caret position.
+    Locate(TextPoint),
     Apply(Op),
     Paint(Viewport),
     Hit(Point),
@@ -261,6 +379,7 @@ pub enum Reply {
     Frame(FrameMeta),
     Selection(Selection),
     Semantics(Patch),
+    Caret(Caret),
     Bytes {
         len: u32,
     },
@@ -300,7 +419,8 @@ impl Request {
             Self::Hello { .. } => "hello",
             Self::Install(_) => "install",
             Self::Open { .. } => "open",
-            Self::New { .. } => "new",
+            Self::New { .. } | Self::Create { .. } => "new",
+            Self::Locate(_) => "hit",
             Self::Apply(_) => "apply",
             Self::Paint(_) => "paint",
             Self::Hit(_) => "hit",
@@ -677,12 +797,20 @@ fn pixel_from(tag: u8) -> Result<PixelMode, WebErrorCode> {
 fn write_op(w: &mut Writer, op: &Op) {
     w.raw(&op.id);
     match &op.command {
-        Command::Text(edit) => {
-            w.u8(1);
+        Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
+            w.u8(if matches!(op.command, Command::Type(_)) {
+                6
+            } else {
+                1
+            });
             w.u32(edit.block);
             w.u32(edit.start);
             w.u32(edit.end);
             w.str(&edit.text);
+            if let Command::Type(typed) = &op.command {
+                w.bool(typed.join);
+                write_toggles(w, &typed.format);
+            }
         }
         Command::Pdf(edit) => {
             w.u8(2);
@@ -701,6 +829,39 @@ fn write_op(w: &mut Writer, op: &Op) {
             w.i32(edit.dx);
             w.i32(edit.dy);
         }
+        Command::Doc(edit) => {
+            w.u8(5);
+            match edit {
+                DocEdit::Split { block, offset } => {
+                    w.u8(1);
+                    w.u32(*block);
+                    w.u32(*offset);
+                }
+                DocEdit::MergePrevious { block } => {
+                    w.u8(2);
+                    w.u32(*block);
+                }
+                DocEdit::Format {
+                    block,
+                    start,
+                    end,
+                    patch,
+                } => {
+                    w.u8(3);
+                    w.u32(*block);
+                    w.u32(*start);
+                    w.u32(*end);
+                    write_toggles(w, patch);
+                }
+                DocEdit::Undo => w.u8(4),
+                DocEdit::Redo => w.u8(5),
+                DocEdit::List { block, level } => {
+                    w.u8(6);
+                    w.u32(*block);
+                    w.u8(level.unwrap_or(0xFF));
+                }
+            }
+        }
         Command::Grid(edit) => {
             w.u8(7);
             edit.write(w);
@@ -708,22 +869,143 @@ fn write_op(w: &mut Writer, op: &Op) {
     }
 }
 
+/// Stretches that follow each other to the end of `text`, each ending on a
+/// character, with known marks only.
+fn read_mark_runs(r: &mut Reader<'_>, text: &str) -> Result<Vec<MarkRun>, WebErrorCode> {
+    let count = r.u32()? as usize;
+    // At most one stretch per byte, and one for an empty paragraph.
+    if count > text.len().max(1) {
+        return Err(WebErrorCode::BadFrame);
+    }
+    let mut runs = Vec::with_capacity(count);
+    let mut last: Option<u32> = None;
+    for _ in 0..count {
+        let run = MarkRun {
+            end: r.u32()?,
+            marks: r.u8()?,
+        };
+        let end = run.end as usize;
+        if last.is_some_and(|last| run.end <= last)
+            || end > text.len()
+            || !text.is_char_boundary(end)
+            || run.marks & !marks::ALL != 0
+        {
+            return Err(WebErrorCode::BadFrame);
+        }
+        last = Some(run.end);
+        runs.push(run);
+    }
+    if last.is_some_and(|last| last as usize != text.len()) {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(runs)
+}
+
+fn write_toggles(w: &mut Writer, patch: &FormatPatch) {
+    for toggle in [patch.bold, patch.italic, patch.underline] {
+        w.u8(match toggle {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        });
+    }
+}
+
+fn read_toggle(r: &mut Reader<'_>) -> Result<Toggle, WebErrorCode> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(false)),
+        2 => Ok(Some(true)),
+        _ => Err(WebErrorCode::BadFrame),
+    }
+}
+
+fn read_doc_edit(r: &mut Reader<'_>) -> Result<DocEdit, WebErrorCode> {
+    Ok(match r.u8()? {
+        1 => DocEdit::Split {
+            block: r.u32()?,
+            offset: r.u32()?,
+        },
+        2 => DocEdit::MergePrevious { block: r.u32()? },
+        3 => {
+            let block = r.u32()?;
+            let start = r.u32()?;
+            let end = r.u32()?;
+            let patch = FormatPatch {
+                bold: read_toggle(r)?,
+                italic: read_toggle(r)?,
+                underline: read_toggle(r)?,
+            };
+            // A format that changes nothing, or runs backwards, is not canonical.
+            if end < start || patch.is_empty() {
+                return Err(WebErrorCode::BadFrame);
+            }
+            DocEdit::Format {
+                block,
+                start,
+                end,
+                patch,
+            }
+        }
+        4 => DocEdit::Undo,
+        5 => DocEdit::Redo,
+        6 => {
+            let block = r.u32()?;
+            let level = match r.u8()? {
+                0xFF => None,
+                level if level <= MAX_LIST_LEVEL => Some(level),
+                _ => return Err(WebErrorCode::BadFrame),
+            };
+            DocEdit::List { block, level }
+        }
+        _ => return Err(WebErrorCode::BadFrame),
+    })
+}
+
+fn write_rect(w: &mut Writer, rect: &[i32; 4]) {
+    for value in rect {
+        w.i32(*value);
+    }
+}
+
+fn read_rect(r: &mut Reader<'_>) -> Result<[i32; 4], WebErrorCode> {
+    let rect = [r.i32()?, r.i32()?, r.i32()?, r.i32()?];
+    // A width or a height is never negative.
+    if rect[2] < 0 || rect[3] < 0 {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(rect)
+}
+
 fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
     let id = r.array()?;
     let command = match r.u8()? {
-        1 => {
+        tag @ (1 | 6) => {
             let block = r.u32()?;
             let start = r.u32()?;
             let end = r.u32()?;
             if end < start {
                 return Err(WebErrorCode::BadFrame);
             }
-            Command::Text(TextEdit {
+            let edit = TextEdit {
                 block,
                 start,
                 end,
                 text: r.string(MAX_COMMAND_TEXT_BYTES)?,
-            })
+            };
+            if tag == 6 {
+                Command::Type(Typed {
+                    edit,
+                    join: r.bool()?,
+                    format: FormatPatch {
+                        bold: read_toggle(r)?,
+                        italic: read_toggle(r)?,
+                        underline: read_toggle(r)?,
+                    },
+                })
+            } else {
+                Command::Text(edit)
+            }
         }
         2 => Command::Pdf(PdfEdit::read(r)?),
         3 => Command::Sheet(SheetEdit {
@@ -737,6 +1019,7 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
             dx: r.i32()?,
             dy: r.i32()?,
         }),
+        5 => Command::Doc(read_doc_edit(r)?),
         7 => Command::Grid(GridEdit::read(r)?),
         _ => return Err(WebErrorCode::BadFrame),
     };
@@ -829,6 +1112,15 @@ impl WireBody for Request {
                 w.u8(13);
                 pdf.write(w);
             }
+            Self::Create { format, rtl } => {
+                w.u8(14);
+                w.u8(format_tag(*format));
+                w.bool(*rtl);
+            }
+            Self::Locate(point) => {
+                w.u8(15);
+                point.write(w);
+            }
             Self::Sheet(sheet) => {
                 w.u8(16);
                 sheet.write(w);
@@ -864,6 +1156,11 @@ impl WireBody for Request {
             11 => Self::Release(r.u32()?),
             12 => Self::Close,
             13 => Self::Pdf(PdfRequest::read(r)?),
+            14 => Self::Create {
+                format: format_from(r.u8()?)?,
+                rtl: r.bool()?,
+            },
+            15 => Self::Locate(TextPoint::read(r)?),
             16 => Self::Sheet(SheetRequest::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
@@ -936,6 +1233,21 @@ impl WireBody for Reply {
                 w.u8(12);
                 pdf.write(w);
             }
+            Self::Caret(caret) => {
+                w.u8(13);
+                caret.point.write(w);
+                w.bool(caret.rtl);
+                w.str(&caret.text);
+                write_rect(w, &caret.bounds);
+                write_rect(w, &caret.caret);
+                w.u32(caret.blocks);
+                w.u8(caret.list.unwrap_or(0xFF));
+                w.u32(u32::try_from(caret.runs.len()).unwrap_or(u32::MAX));
+                for run in &caret.runs {
+                    w.u32(run.end);
+                    w.u8(run.marks);
+                }
+            }
             Self::Sheet(sheet) => {
                 w.u8(14);
                 sheet.write(w);
@@ -1000,6 +1312,34 @@ impl WireBody for Reply {
             },
             11 => Self::Closed,
             12 => Self::Pdf(PdfReply::read(r)?),
+            13 => {
+                let point = TextPoint::read(r)?;
+                let rtl = r.bool()?;
+                let text = r.string(MAX_WINDOW_TEXT_BYTES)?;
+                // The caret sits on a character of the text it came with.
+                if !text.is_char_boundary(point.byte as usize) {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                let bounds = read_rect(r)?;
+                let caret = read_rect(r)?;
+                let blocks = r.u32()?;
+                let list = match r.u8()? {
+                    0xFF => None,
+                    level if level <= MAX_LIST_LEVEL => Some(level),
+                    _ => return Err(WebErrorCode::BadFrame),
+                };
+                let runs = read_mark_runs(r, &text)?;
+                Self::Caret(Caret {
+                    point,
+                    rtl,
+                    text,
+                    bounds,
+                    caret,
+                    blocks,
+                    runs,
+                    list,
+                })
+            }
             14 => Self::Sheet(SheetReply::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })

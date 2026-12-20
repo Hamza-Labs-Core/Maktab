@@ -150,6 +150,10 @@ pub struct SessionSupervisor<P: SessionPort> {
     pending_close: bool,
     restart_succeeded: bool,
     editable: bool,
+    /// The engine edits this document in place and writes the file itself.
+    engine_writer: bool,
+    /// Revision the retained engine-written file belongs to.
+    draft_rev: u32,
     in_flight_save: Option<SaveTicket>,
     automatic_restarts_in_episode: u8,
     focus: FocusRestoration,
@@ -179,6 +183,8 @@ impl<P: SessionPort> SessionSupervisor<P> {
             pending_close: false,
             restart_succeeded: false,
             editable: false,
+            engine_writer: false,
+            draft_rev: 0,
             in_flight_save: None,
             automatic_restarts_in_episode: 0,
             focus: FocusRestoration::new(FocusTarget::OpenFileButton),
@@ -252,10 +258,11 @@ impl<P: SessionPort> SessionSupervisor<P> {
     pub fn command_context(&self, is_composing: bool) -> CommandContext {
         CommandContext {
             has_document: self.active_source.is_some(),
-            can_export: self
-                .active_source
-                .as_ref()
-                .is_some_and(LocalSource::can_export),
+            can_export: !self.engine_draft_stale()
+                && self
+                    .active_source
+                    .as_ref()
+                    .is_some_and(|source| source.can_export() || self.engine_writer),
             is_dirty: self.state.is_dirty(),
             is_saving: self.state.phase == Phase::Saving,
             is_recovering: self.state.phase == Phase::Recovering,
@@ -404,6 +411,8 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 self.state.phase = Phase::Ready;
                 self.draft_bytes = source.original_bytes.clone();
                 self.editable = source.can_edit_text();
+                self.engine_writer = false;
+                self.draft_rev = 0;
                 self.restart_succeeded = false;
                 self.active_source = Some(source);
                 self.in_flight_save = None;
@@ -470,6 +479,51 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.record_edit(value.into_bytes())
     }
 
+    /// The engine edits the active document in place and writes its file. Its edits
+    /// arrive through [`Self::record_engine_edit`], not as a whole text.
+    pub fn set_engine_writer(&mut self, on: bool) {
+        self.engine_writer = on && self.active_source.is_some() && !self.editable;
+    }
+
+    pub fn engine_writer(&self) -> bool {
+        self.engine_writer
+    }
+
+    /// True while the retained file is older than the document. Saving waits for it.
+    pub fn engine_draft_stale(&self) -> bool {
+        self.engine_writer
+            && (self.draft_rev != self.state.rev
+                || (self.state.rev == 0 && self.draft_bytes.is_empty()))
+    }
+
+    /// The engine acknowledged an edit. The document is dirty from here, and the
+    /// retained file is stale until the engine writes it again.
+    pub fn record_engine_edit(&mut self) -> Result<u32, WebErrorCode> {
+        if self.active_source.is_none() || self.state.phase == Phase::Recovering {
+            return Err(WebErrorCode::Conflict);
+        }
+        if !self.engine_writer {
+            return Err(WebErrorCode::UnsafeExport);
+        }
+        let next_rev = self.state.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
+        self.state.rev = next_rev;
+        Ok(next_rev)
+    }
+
+    /// Keep the file the engine wrote for revision `rev`. An older file than the
+    /// document is refused, so a save never writes a stale one.
+    pub fn record_engine_draft(&mut self, rev: u32, bytes: Vec<u8>) -> Result<(), WebErrorCode> {
+        if self.active_source.is_none() || !self.engine_writer {
+            return Err(WebErrorCode::UnsafeExport);
+        }
+        if rev != self.state.rev || bytes.is_empty() {
+            return Err(WebErrorCode::Conflict);
+        }
+        self.draft_bytes = bytes;
+        self.draft_rev = rev;
+        Ok(())
+    }
+
     /// Record a committed local edit in tab memory while keeping `original_bytes` immutable.
     pub fn record_edit(&mut self, new_draft: Vec<u8>) -> Result<u32, WebErrorCode> {
         if self.active_source.is_none() || self.state.phase == Phase::Recovering {
@@ -506,8 +560,13 @@ impl<P: SessionPort> SessionSupervisor<P> {
         if self.in_flight_save.is_some() || self.pending_close || self.pending_replace.is_some() {
             return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Conflict));
         }
-        if !source.can_export() {
+        let engine_writer = self.engine_writer;
+        if !source.can_export() && !engine_writer {
             return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::UnsafeExport));
+        }
+        if self.engine_draft_stale() {
+            // The engine has not written this revision yet. Nothing older is saved.
+            return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Conflict));
         }
         let engine = source.engine;
         let format = source.format;
@@ -558,9 +617,11 @@ impl<P: SessionPort> SessionSupervisor<P> {
         }
 
         // 2. If edited, verify preservation flags before exporting.
-        let is_unchanged_original = self.state.rev == 0;
+        // A blank document has no original: the engine's file is the only copy.
+        let is_unchanged_original =
+            self.state.rev == 0 && !(engine_writer && source.original_bytes.is_empty());
         if !is_unchanged_original {
-            if !self.editable {
+            if !self.editable && !engine_writer {
                 return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::UnsafeExport));
             }
             if let Err(code) = source.preservation.check_edited_export() {
@@ -888,6 +949,8 @@ impl<P: SessionPort> SessionSupervisor<P> {
             return Err(WebErrorCode::Conflict);
         }
         self.editable = false;
+        self.engine_writer = false;
+        self.draft_rev = 0;
         self.restart_succeeded = false;
         self.last_announcement = None;
         self.active_source = None;
