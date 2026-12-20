@@ -21,6 +21,7 @@ pub mod links;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg;
 pub mod quota;
+pub mod share_blob;
 pub mod share_gateway;
 pub mod tiles;
 pub mod trash;

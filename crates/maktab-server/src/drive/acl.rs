@@ -24,7 +24,7 @@ use maktab_protocol::sharing::{
     ChallengeId, EpochResponse, GrantSource, GroupId, InviteId, LinkAudience, LinkId,
     PermissionsResponse, PutPermissionRequest, ShareAction, ShareDecision, ShareRole, SubjectKind,
 };
-use maktab_protocol::{ActorId, OperationId};
+use maktab_protocol::{ActorId, HomeRegion, OperationId};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -574,6 +574,19 @@ impl Permit {
     }
 }
 
+/// What one subject may fetch from the blob gateway right now, as decided by the ACL
+/// resolver or by a live share link. `generation` is the workspace ACL epoch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlobAccess {
+    /// The account, or the link for a link subject.
+    pub actor: Uuid,
+    pub role: ShareRole,
+    /// Watermarked tiles only, never the native bytes.
+    pub view_only: bool,
+    pub generation: u64,
+    pub expires_at: Option<UnixTime>,
+}
+
 /// Row lock taken when reading a share link.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowLock {
@@ -944,6 +957,49 @@ pub trait AclTxBackend {
         link_id: LinkId,
         day: u64,
     ) -> Result<u32, DriveError>;
+    /// Claim the link's one ceiling alert of `day`. `false` when it was already raised.
+    fn link_alert_claim(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        day: u64,
+    ) -> Result<bool, DriveError>;
+    /// Take one of the `limit` passcode checks the link may run in `minute`, counted
+    /// across every gateway process. `false` when the minute is used up.
+    fn link_lane_take(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        minute: u64,
+        limit: u32,
+    ) -> Result<bool, DriveError>;
+    /// Delete the failure counters whose last day is before `before_day` and that hold
+    /// no wait past `now`. Returns how many rows went.
+    fn link_counters_purge(
+        &mut self,
+        scope: DriveScope,
+        before_day: u64,
+        now: UnixTime,
+    ) -> Result<u64, DriveError>;
+
+    /// Write the blob gateway's row for `subject` on `item_id`: the given access, or
+    /// revoked when there is none. Nothing is written for an item without blob storage.
+    fn blob_access_project(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        subject: &str,
+        access: Option<&BlobAccess>,
+    ) -> Result<(), DriveError>;
+    /// Append one record to the tenant's hash-chained audit trail (`drive_audit_events`).
+    fn audit_chain_append(
+        &mut self,
+        scope: DriveScope,
+        event_code: &str,
+        actor: Option<ActorId>,
+        item_id: Option<ItemId>,
+        now: UnixTime,
+    ) -> Result<(), DriveError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -1646,7 +1702,17 @@ impl ShareOutbox {
             dedupe.to_vec(),
             &record.encode(),
             now,
-        )
+        )?;
+        // The same record joins the tenant's hash chain, next to the blob gateway's own.
+        // The chain exists in the EU and US regions and is written by the app role.
+        let scope = tx.scope();
+        if tx.role() == DriveDbRole::App && matches!(scope.region, HomeRegion::Eu | HomeRegion::Us)
+        {
+            let code = format!("share.{}", event.as_str());
+            tx.backend()
+                .audit_chain_append(scope, &code, actor, item_id, now)?;
+        }
+        Ok(())
     }
 
     /// Bind an idempotency key to its actor, operation, target and a keyed digest of the
@@ -2158,6 +2224,19 @@ pub fn purge_share_receipts(tx: &mut ScopedTx<'_>, now: UnixTime) -> Result<u64,
     let scope = tx.scope();
     let before = UnixTime(now.secs().saturating_sub(RECEIPT_RETENTION_SECS));
     tx.backend().receipts_purge(scope, before)
+}
+
+/// Sweeper step (`maktab_drive_purge`): delete the link failure counters of this scope
+/// (`link_failures` and `link_pressure`) that are more than a day old at `now`. A counter
+/// restarts each UTC day, so an older row holds nothing the back-off still needs, unless
+/// its wait runs past `now`. Returns how many rows were removed.
+pub fn purge_link_counters(tx: &mut ScopedTx<'_>, now: UnixTime) -> Result<u64, DriveError> {
+    if tx.role() != DriveDbRole::Purge {
+        return Err(DriveError::new(DriveErrorCode::Forbidden));
+    }
+    let scope = tx.scope();
+    let before_day = (now.secs() / 86_400).saturating_sub(1);
+    tx.backend().link_counters_purge(scope, before_day, now)
 }
 
 /// Synchronous identity fence (`maktab_drive_admin`): every membership or group change

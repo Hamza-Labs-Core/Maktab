@@ -210,6 +210,11 @@ impl TestDb {
         Client::connect(&self.db_url, NoTls).expect("connect test db superuser")
     }
 
+    /// Connection string of the application login, for a store that connects itself.
+    pub fn app_url(&self) -> &str {
+        &self.app_url
+    }
+
     pub fn connect_app_raw(&self) -> Client {
         Client::connect(&self.app_url, NoTls).expect("connect as app login")
     }
