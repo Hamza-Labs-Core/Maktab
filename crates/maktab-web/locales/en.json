@@ -155,5 +155,13 @@
   "pdfLinkConfirmOpen": "Open link",
   "pdfBlockedLink": "Blocked active link",
   "pdfSaveRefused": "Export refused for encrypted, signed or restricted PDF",
-  "pdfReadingLabel": "Document reading text"
+  "pdfReadingLabel": "Document reading text",
+  "driveSearchPlaceholder": "Search your permitted files in Arabic or English...",
+  "driveSearchLabel": "Search Maktab Drive",
+  "driveSearchNoResults": "No matching results",
+  "galleryTitle": "Templates Gallery",
+  "galleryAllCategories": "All categories",
+  "galleryUseTemplate": "Use template",
+  "galleryPreview": "Preview",
+  "galleryEmpty": "No templates available in this category"
 }

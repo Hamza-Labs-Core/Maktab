@@ -106,7 +106,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         assert_eq!(ids.iter().filter(|listed| **listed == id).count(), 1);
     }
     // The audit regions migration widens a table of 0301_drive_blob_grants, so it runs
-    // after it, and it is last.
+    // after it, and 0610_search_templates follows it.
     let blob = ids
         .iter()
         .position(|id| *id == "0301_drive_blob_grants")
@@ -116,7 +116,6 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         .position(|id| *id == "0604_share_audit_regions")
         .expect("0604_share_audit_regions is listed");
     assert!(blob < regions);
-    assert_eq!(regions, ids.len() - 1);
     assert_eq!(
         ids,
         [
@@ -128,6 +127,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0301_drive_blob_grants",
             "0802_sign_report",
             "0604_share_audit_regions",
+            "0610_search_templates",
         ]
     );
 }

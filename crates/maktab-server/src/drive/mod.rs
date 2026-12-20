@@ -16,13 +16,16 @@ pub mod acl;
 pub mod blobs;
 pub mod gateway;
 pub mod http;
+pub mod indexer;
 pub mod invites;
 pub mod links;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg;
 pub mod quota;
+pub mod search;
 pub mod share_blob;
 pub mod share_gateway;
+pub mod templates;
 pub mod tiles;
 pub mod trash;
 pub mod tree;
@@ -292,7 +295,9 @@ impl CounterReconciliation {
 }
 
 /// Low-level transactional database operations executed inside a scoped PostgreSQL transaction.
-pub trait DriveTxBackend: acl::AclTxBackend {
+pub trait DriveTxBackend:
+    acl::AclTxBackend + search::SearchTxBackend + templates::TemplateTxBackend
+{
     fn ensure_organization(&mut self, tenant_id: TenantId) -> Result<(), DriveError>;
     fn insert_workspace(&mut self, scope: DriveScope, quota_bytes: i64) -> Result<(), DriveError>;
     fn lock_workspace(&mut self, scope: DriveScope) -> Result<WorkspaceRow, DriveError>;

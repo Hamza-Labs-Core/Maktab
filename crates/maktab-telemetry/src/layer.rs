@@ -28,6 +28,9 @@ struct SafeFields {
     /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
     /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
     allow_pdf: bool,
+    /// Set only while recording exact S06-03 search and templates events (`index.publish`,
+    /// `search.authorize`, `search.rank`, `template.clone`).
+    allow_search_templates: bool,
 }
 
 impl Visit for SafeFields {
@@ -70,6 +73,12 @@ impl Visit for SafeFields {
         // S06-02 sharing diagnostics add the ACL `epoch`. The link `generation` is the
         // bounded counter already allowed above.
         if self.allow_share && field.name() == "epoch" {
+            self.fields.insert(field.name().into(), value.into());
+        }
+        // S06-03 search/template diagnostics add `index_revision` and `returned_count`.
+        if self.allow_search_templates
+            && matches!(field.name(), "index_revision" | "returned_count")
+        {
             self.fields.insert(field.name().into(), value.into());
         }
     }
@@ -169,6 +178,7 @@ impl Visit for SafeFields {
             || (self.allow_share && share_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
             || (self.allow_pdf && pdf_code(field.name(), value))
+            || (self.allow_search_templates && search_template_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -309,6 +319,22 @@ fn pdf_code(name: &str, value: &str) -> bool {
     }
 }
 
+/// S06-03 search and template events (`index.publish`, `search.authorize`, `search.rank`,
+/// `template.clone`) allow only `elapsed_bucket`, `clone_outcome` and `outcome` codes in
+/// addition to shared correlation fields, `index_revision` and `returned_count`.
+/// Queries, filenames, document bodies, snippets, template titles and cursors are dropped.
+fn search_template_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::search::{
+        SearchElapsedBucket, SearchTelemetryOutcome, TemplateCloneOutcome,
+    };
+    match name {
+        "elapsed_bucket" => SearchElapsedBucket::from_code(value).is_some(),
+        "clone_outcome" => TemplateCloneOutcome::from_code(value).is_some(),
+        "outcome" => SearchTelemetryOutcome::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
 /// S04-02 native auth events (`native.start`, `native.exchange`, `native.device`,
 /// `native.poll`, `native.refresh`, `native.proof`, `native.revoke`, `native.callback`,
 /// `native.keyring`) carry fixed outcome and OAuth error codes only.
@@ -442,6 +468,10 @@ impl Layer<Registry> for JsonLayer {
             allow_pdf: matches!(
                 event_name,
                 "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"
+            ),
+            allow_search_templates: matches!(
+                event_name,
+                "index.publish" | "search.authorize" | "search.rank" | "template.clone"
             ),
         };
         event.record(&mut own);

@@ -214,6 +214,21 @@ impl DriveTrashService {
             }
         };
 
+        if !item.vault && !item.kind.is_folder() {
+            if let Some(head_id) = item.head_id {
+                crate::drive::indexer::enqueue_index_event_in(
+                    tx.backend(),
+                    scope,
+                    &self.keys,
+                    self.rng.as_ref(),
+                    now,
+                    item.item_id,
+                    head_id,
+                    revision,
+                )?;
+            }
+        }
+
         Ok(revision)
     }
 

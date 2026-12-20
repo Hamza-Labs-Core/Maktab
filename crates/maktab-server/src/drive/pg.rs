@@ -24,8 +24,10 @@ use postgres::{Client, Row, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+mod search;
 mod share;
 
+pub use search::apply_search_templates_migration;
 pub use share::{
     apply_acl_migration, apply_share_hardening_migration, verify_locator_login, PgShareLocator,
     VerifiedLocator,
@@ -1102,6 +1104,42 @@ impl DriveTxBackend for PgDriveTx<'_> {
                 &[&scope.tenant_id.0, &scope.workspace_id.0, &uuids],
             )
             .map_err(map_pg_err)?;
+
+        // 2b. Remove search chunks and template bindings when S06-03 tables are present.
+        let has_search_chunks: bool = self
+            .tx
+            .query_one(
+                "SELECT pg_catalog.to_regclass('public.search_chunks') IS NOT NULL",
+                &[],
+            )
+            .map_err(map_pg_err)?
+            .get(0);
+        if has_search_chunks {
+            self.tx
+                .execute(
+                    "DELETE FROM search_chunks \
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = ANY($3)",
+                    &[&scope.tenant_id.0, &scope.workspace_id.0, &uuids],
+                )
+                .map_err(map_pg_err)?;
+        }
+        let has_templates: bool = self
+            .tx
+            .query_one(
+                "SELECT pg_catalog.to_regclass('public.templates') IS NOT NULL",
+                &[],
+            )
+            .map_err(map_pg_err)?
+            .get(0);
+        if has_templates {
+            self.tx
+                .execute(
+                    "DELETE FROM templates \
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = ANY($3)",
+                    &[&scope.tenant_id.0, &scope.workspace_id.0, &uuids],
+                )
+                .map_err(map_pg_err)?;
+        }
 
         // 3. Delete all versions of purged items as a single set (satisfying self-FKs).
         let ver_rows = self

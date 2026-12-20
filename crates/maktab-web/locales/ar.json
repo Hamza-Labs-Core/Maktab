@@ -155,5 +155,13 @@
   "pdfLinkConfirmOpen": "فتح الرابط",
   "pdfBlockedLink": "رابط نشط محظور",
   "pdfSaveRefused": "تم رفض التصدير لملف PDF مشفّر أو موقّع أو مقيّد",
-  "pdfReadingLabel": "نص المستند للقراءة"
+  "pdfReadingLabel": "نص المستند للقراءة",
+  "driveSearchPlaceholder": "ابحث في ملفاتك المتاحة بالعربية أو الإنجليزية...",
+  "driveSearchLabel": "البحث في ملفات مكتب",
+  "driveSearchNoResults": "لا توجد نتائج مطابقة",
+  "galleryTitle": "معرض القوالب",
+  "galleryAllCategories": "كل التصنيفات",
+  "galleryUseTemplate": "استخدام القالب",
+  "galleryPreview": "معاينة",
+  "galleryEmpty": "لا توجد قوالب متاحة في هذا التصنيف"
 }

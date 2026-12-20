@@ -309,6 +309,14 @@ pub struct LocaleStrings {
     pub pdf_blocked_link: String,
     pub pdf_save_refused: String,
     pub pdf_reading_label: String,
+    pub drive_search_placeholder: String,
+    pub drive_search_label: String,
+    pub drive_search_no_results: String,
+    pub gallery_title: String,
+    pub gallery_all_categories: String,
+    pub gallery_use_template: String,
+    pub gallery_preview: String,
+    pub gallery_empty: String,
 }
 
 impl LocaleStrings {

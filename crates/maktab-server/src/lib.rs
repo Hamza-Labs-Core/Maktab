@@ -45,6 +45,10 @@ pub const DRIVE_BLOB_GRANTS_MIGRATION_SQL: &str =
 pub const SHARE_AUDIT_REGIONS_MIGRATION_SQL: &str =
     include_str!("../migrations/0604_share_audit_regions.sql");
 
+/// Regional Arabic/English ACL-filtered search chunks and bilingual Templates Gallery (S06-03).
+pub const SEARCH_TEMPLATES_MIGRATION_SQL: &str =
+    include_str!("../migrations/0610_search_templates.sql");
+
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
 
@@ -60,7 +64,8 @@ pub struct Migration {
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
 /// (`0501_*` collab when merged) -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
-/// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions`.
+/// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
+/// `0610_search_templates`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0401_identity",
@@ -95,5 +100,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0604_share_audit_regions",
         sql: SHARE_AUDIT_REGIONS_MIGRATION_SQL,
+    },
+    // S06-03 search chunks and bilingual templates gallery (numbered 0610 to stay after
+    // concurrent open PRs using 0605..0609).
+    Migration {
+        id: "0610_search_templates",
+        sql: SEARCH_TEMPLATES_MIGRATION_SQL,
     },
 ];
