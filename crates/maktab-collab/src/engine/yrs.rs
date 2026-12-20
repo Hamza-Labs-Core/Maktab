@@ -167,15 +167,15 @@ struct PendingYrsFrame {
     upper: StateVector,
     /// Highest record rank the frame carries (0 when unknown).
     max_rank: u64,
+    /// Clients whose item or GC blocks this frame carries, wherever they start. (`upper`
+    /// only lists clients whose blocks start at clock 0, so it misses gap frames.)
+    writers: Vec<u64>,
 }
 
 impl PendingYrsFrame {
     /// Clients whose blocks this frame carries.
     fn writers(&self) -> impl Iterator<Item = u64> + '_ {
-        self.upper
-            .iter()
-            .filter(|&(c, &clock)| clock > self.lower.get(c))
-            .map(|(c, _)| c.get())
+        self.writers.iter().copied()
     }
 }
 
@@ -348,6 +348,58 @@ impl FrameScan {
         self.deletes
             .get(&client)
             .is_some_and(|ranges| ranges_contain(ranges, clock))
+    }
+
+    /// `true` iff the items of this frame can integrate in some order: every item depends on
+    /// the previous item of its client and on the in-frame items holding its origin, right
+    /// origin and parent ID, and that graph has no cycle. Items an honest peer created always
+    /// reference earlier items, so a cycle (including a forward or self reference within one
+    /// client) only comes from a forged frame, and Yrs would park it forever.
+    fn refs_acyclic(&self) -> bool {
+        let n = self.items.len();
+        // Items of one client are contiguous and ascending: sections are unique per client.
+        let mut spans: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+        for (i, it) in self.items.iter().enumerate() {
+            spans
+                .entry(it.client)
+                .and_modify(|span| span.1 = i + 1)
+                .or_insert((i, i + 1));
+        }
+        let holder = |client: u64, clock: u32| -> Option<usize> {
+            if !self.covers(client, clock) {
+                return None;
+            }
+            let &(lo, hi) = spans.get(&client)?;
+            let slice = &self.items[lo..hi];
+            let at = slice.partition_point(|it| it.clock <= clock);
+            // The item holding `clock`, or the last item before the GC block holding it.
+            at.checked_sub(1).map(|j| lo + j)
+        };
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut indegree = vec![0usize; n];
+        for (i, it) in self.items.iter().enumerate() {
+            let prev = (i > 0 && self.items[i - 1].client == it.client).then(|| i - 1);
+            let refs = [it.origin, it.right_origin, it.parent_id]
+                .into_iter()
+                .flatten()
+                .filter_map(|(c, clock)| holder(c, clock));
+            for dep in prev.into_iter().chain(refs) {
+                dependents[dep].push(i);
+                indegree[i] += 1;
+            }
+        }
+        let mut ready: Vec<usize> = (0..n).filter(|&i| indegree[i] == 0).collect();
+        let mut done = 0usize;
+        while let Some(i) = ready.pop() {
+            done += 1;
+            for &d in &dependents[i] {
+                indegree[d] -= 1;
+                if indegree[d] == 0 {
+                    ready.push(d);
+                }
+            }
+        }
+        done == n
     }
 
     /// `true` iff every origin and parent ID of every item is already integrated or carried by
@@ -2596,6 +2648,21 @@ impl YrsEngine {
             self.tx_shadow.staged = None;
             return Err(corrupt_update());
         }
+        // Backstop for the scan's acyclic-reference check: a frame whose references were all
+        // present must integrate completely. Blocks Yrs parks internally (a reference cycle,
+        // a forward origin) would stay pending forever and are never applied to `self.doc`.
+        if self
+            .tx_shadow
+            .doc
+            .transact()
+            .store()
+            .pending_update()
+            .is_some()
+        {
+            self.tx_shadow.dirty = true;
+            self.tx_shadow.staged = None;
+            return Err(corrupt_update());
+        }
         if let Err(err) = validate_shadow_probe_strict(&captured, &self.admitted) {
             self.tx_shadow.dirty = true;
             self.tx_shadow.staged = None;
@@ -2654,12 +2721,10 @@ impl YrsEngine {
                     return integrated;
                 };
                 if !applied_ok {
-                    self.quarantined_frames = self.quarantined_frames.saturating_add(1);
-                    self.tx_shadow.dirty = true;
-                    self.tx_shadow.staged = None;
-                    self.undo_shadow.dirty = true;
-                    self.undo_shadow.staged = None;
-                    continue;
+                    // The probe accepted the frame, so the live doc diverged from it: Yrs may
+                    // have integrated part of the update. Stop the engine, as for a panic.
+                    self.poison_on_commit_divergence();
+                    return integrated;
                 }
                 self.admitted.apply_probe(&captured);
                 self.item_index.commit(&resolved);
@@ -3589,6 +3654,7 @@ impl CollabEngine for YrsEngine {
             lower,
             upper: upper.clone(),
             max_rank,
+            writers: scan.covered.keys().copied().collect(),
         };
 
         let mut frames = Vec::new();
@@ -3606,15 +3672,12 @@ impl CollabEngine for YrsEngine {
             (YrsImportCollector::default(), YrsCacheDelta::default())
         } else {
             let captured = self.probe_frame(raw)?;
-            if !already_buffered
-                && !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper)
-                && !matches!(self.room_for_pending(&pending_frame), Ok(true))
-            {
-                // The probe already advanced `tx_shadow`: resync it from the live doc whether
-                // the writer is over its cap (`Err`) or the buffer is full (`Ok(false)`).
+            if !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper) {
+                // `probe_frame` already refused any frame Yrs could not fully integrate, so
+                // this is a backstop: never park part of a frame inside the live doc.
                 self.tx_shadow.dirty = true;
                 self.tx_shadow.staged = None;
-                return Err(CollabError::BudgetExceeded);
+                return Err(corrupt_update());
             }
             // Ensure no stale local delta sits unapplied before arming import observers.
             self.flush_local_cache_delta();
@@ -3628,17 +3691,13 @@ impl CollabEngine for YrsEngine {
                 return Err(self.poison_on_commit_divergence());
             };
             if !applied_ok {
+                // The probe accepted the frame, so the live doc diverged from it: Yrs may have
+                // integrated part of the update. Stop the engine, as for a panic.
                 *self
                     .import_collector
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
-                self.flush_local_cache_delta();
-                self.tx_shadow.dirty = true;
-                self.tx_shadow.staged = None;
-                self.undo_shadow.dirty = true;
-                self.undo_shadow.staged = None;
-                self.last_prepared = None;
-                return Err(corrupt_update());
+                return Err(self.poison_on_commit_divergence());
             }
             self.admitted.apply_probe(&captured);
             self.item_index.commit(&resolved);
@@ -3814,6 +3873,7 @@ impl CollabEngine for YrsEngine {
                         lower,
                         upper,
                         max_rank,
+                        writers: scan.covered.keys().copied().collect(),
                     });
                 }
             }
@@ -4436,8 +4496,17 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
                 code: CorruptInputCode::InvalidUpdateBytes,
             });
         }
+        // yrs 0.28.2 `IdSet::decode` inserts one range set per client, so a repeated client
+        // replaces the earlier one while a merge would keep both: reject it, as for sections.
+        // Yrs's encoder never writes a repeated client or an empty range.
+        let mut seen_ds_clients: BTreeSet<u64> = BTreeSet::new();
         for _ in 0..num_ds_clients {
             let ds_client = cur.read_client_id()?;
+            if !seen_ds_clients.insert(ds_client) {
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                });
+            }
             let num_ranges = cur.read_var_u32()? as usize;
             if num_ranges > cur.remaining() / 2 {
                 return Err(CollabError::CorruptInput {
@@ -4447,13 +4516,18 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
             for _ in 0..num_ranges {
                 let ds_clock = cur.read_var_u32()?;
                 let ds_len = cur.read_var_u32()?;
+                if ds_len == 0 {
+                    return Err(CollabError::CorruptInput {
+                        code: CorruptInputCode::InvalidUpdateBytes,
+                    });
+                }
                 // `Range::<u32>::decode` executes `clock..(clock + len)` without checked add.
                 ds_clock
                     .checked_add(ds_len)
                     .ok_or(CollabError::CorruptInput {
                         code: CorruptInputCode::InvalidUpdateBytes,
                     })?;
-                if collect && ds_len > 0 {
+                if collect {
                     scan.deletes
                         .entry(ds_client)
                         .or_default()
@@ -4468,6 +4542,11 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
         });
     }
     scan.normalize();
+    if collect && !scan.refs_acyclic() {
+        return Err(CollabError::CorruptInput {
+            code: CorruptInputCode::InvalidUpdateBytes,
+        });
+    }
     Ok(scan)
 }
 
@@ -7610,10 +7689,14 @@ mod tests {
         }
     }
 
-    /// P2-2: range lookups over a frame's covered clocks and delete set are logarithmic, so a
-    /// frame with tens of thousands of ranges and references is checked in bounded time.
+    /// P2-2: covered and delete ranges are sorted and merged per client, so `covers` and
+    /// `deletes_id` can binary search them.
     #[test]
-    fn yrs_frame_range_lookups_are_logarithmic() {
+    fn yrs_frame_ranges_are_sorted_and_merged_for_binary_search() {
+        let mut merged = vec![(5, 7), (0, 3), (3, 5), (2, 4)];
+        normalize_ranges(&mut merged);
+        assert_eq!(merged, vec![(0, 7)]);
+
         const N: u32 = 60_000;
         let mut scan = FrameScan::default();
         for i in 0..N {
@@ -7626,7 +7709,13 @@ mod tests {
                 .push((start + 2, start + 3));
         }
         scan.normalize();
-        let started = std::time::Instant::now();
+        for ranges in [&scan.covered[&7], &scan.deletes[&7]] {
+            assert_eq!(ranges.len(), N as usize);
+            assert!(
+                ranges.windows(2).all(|w| w[0].1 < w[1].0),
+                "sorted and disjoint"
+            );
+        }
         let mut hits = 0u32;
         for i in 0..N {
             let clock = i * 4;
@@ -7635,11 +7724,6 @@ mod tests {
             hits += u32::from(scan.covers(7, clock + 3) || scan.deletes_id(7, clock + 3));
         }
         assert_eq!(hits, 2 * N);
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "{N} lookups took {:?}",
-            started.elapsed()
-        );
     }
 
     /// P3: evicting an over-budget frame from a full pending buffer is counted, and the
@@ -7659,6 +7743,10 @@ mod tests {
         }
         assert_eq!(eng.pending_frame_count(), MAX_YRS_PENDING_UPDATES);
         assert_eq!(eng.evicted_pending_frames(), 0);
+        // A frame ranked above every buffered one finds no victim: the shared cap refuses it.
+        let higher = single_record_raw(6_000, EntityId(Uuid::from_u128(0x7f52)), 1_000_000, 1);
+        assert_eq!(eng.import(&higher), Err(CollabError::BudgetExceeded));
+        assert_eq!(eng.evicted_pending_frames(), 0);
         let lower = single_record_raw(5_000, EntityId(Uuid::from_u128(0x7f51)), 500, 1);
         assert!(eng.import(&lower).expect("evicts the highest rank").pending);
         assert_eq!(eng.evicted_pending_frames(), 1);
@@ -7669,5 +7757,277 @@ mod tests {
                 .all(|p| p.max_rank < 10_000 + MAX_YRS_PENDING_UPDATES as u64 - 1),
             "the highest rank was evicted"
         );
+    }
+
+    /// Appends a delete set to an update written by [`encode_raw_items`] /
+    /// [`encode_raw_sections`] (which end with an empty delete set).
+    fn with_delete_set(mut raw: Vec<u8>, sections: &[(u64, &[(u32, u32)])]) -> Vec<u8> {
+        assert_eq!(raw.pop(), Some(0), "update ends with an empty delete set");
+        let mut enc = EncoderV1::new();
+        enc.write_var(sections.len() as u32);
+        for (client, ranges) in sections {
+            enc.write_var(*client);
+            enc.write_var(ranges.len() as u32);
+            for &(start, len) in ranges.iter() {
+                enc.write_var(start);
+                enc.write_var(len);
+            }
+        }
+        raw.extend(enc.to_vec());
+        raw
+    }
+
+    /// Round-12 P2-A: yrs keeps the last delete-set entry of a repeated client while a merge
+    /// would keep both, so a repeated delete-set client (and an empty range) is corrupt.
+    #[test]
+    fn yrs_repeated_delete_set_client_is_corrupt() {
+        const DOC: u128 = 0x7e50;
+        let ent = Uuid::from_u128(0x7e51);
+        let key = format!("attr:{ent}:title");
+        let write = || {
+            encode_raw_items(
+                85,
+                0,
+                vec![RawItem {
+                    origin: None,
+                    right: None,
+                    parent: Some(("nodes_meta", Some(key.as_str()))),
+                    content: ItemContent::Any(vec![Any::String("T".into())]),
+                }],
+            )
+        };
+        let frames = [
+            (
+                "repeated client",
+                with_delete_set(write(), &[(85, &[(0, 1)]), (85, &[(0, 0)])]),
+            ),
+            (
+                "repeated client, both non-empty",
+                with_delete_set(write(), &[(85, &[(0, 1)]), (85, &[(0, 1)])]),
+            ),
+            ("empty range", with_delete_set(write(), &[(85, &[(0, 0)])])),
+        ];
+        for (label, raw) in frames {
+            assert!(
+                scan_yrs_update_v1(&raw, true).is_err(),
+                "{label}: scan rejects it"
+            );
+            let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+            let stamp = eng.stamp();
+            let res = eng.import(&raw);
+            assert!(is_corrupt(&res), "{label}: import rejects it, got {res:?}");
+            assert_eq!(eng.stamp(), stamp, "{label}: nothing integrates");
+        }
+        // The honest frame with a single delete-set entry still imports.
+        let honest = with_delete_set(write(), &[(85, &[(0, 1)])]);
+        let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+        assert!(!eng.import(&honest).expect("honest delete set").pending);
+    }
+
+    /// Unsorted and overlapping delete ranges of one client, and Skip / GC blocks inside a
+    /// section, are accepted without panicking and agree with Yrs.
+    #[test]
+    fn yrs_skip_gc_interleave_and_unsorted_delete_ranges_do_not_panic() {
+        let mut enc = EncoderV1::new();
+        enc.write_var(1u32);
+        enc.write_var(4u32);
+        enc.write_client(ClientID::new(85));
+        enc.write_var(0u32);
+        enc.write_info(0); // GC
+        enc.write_len(2);
+        enc.write_info(10); // Skip
+        enc.write_var(3u32);
+        enc.write_info(0); // GC
+        enc.write_len(1);
+        write_raw_items(
+            &mut enc,
+            vec![RawItem {
+                origin: None,
+                right: None,
+                parent: Some(("doc_meta", Some("k"))),
+                content: ItemContent::Any(vec![Any::String("v".into())]),
+            }],
+        );
+        enc.write_var(0u32);
+        let raw = with_delete_set(enc.to_vec(), &[(85, &[(6, 1), (0, 7), (3, 2), (6, 1)])]);
+        let mut eng = make_test_yrs_engine(0x7e20, PeerId(20));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eng.import(&raw)));
+        assert!(res.is_ok(), "import must not panic");
+    }
+
+    /// Round-12 P2-B: frames whose items reference each other in a cycle, or reference a later
+    /// clock of their own client, would park inside Yrs forever (every later import would
+    /// report `pending`). They are corrupt.
+    #[test]
+    fn yrs_reference_cycles_and_forward_origins_are_corrupt() {
+        const DOC: u128 = 0x7e40;
+        let item = |o: (u64, u32), s: &str| RawItem {
+            origin: Some(o),
+            right: None,
+            parent: None,
+            content: ItemContent::String(s.into()),
+        };
+        let root = |s: &str| RawItem {
+            origin: None,
+            right: None,
+            parent: Some(("content", None)),
+            content: ItemContent::String(s.into()),
+        };
+        let frames = [
+            (
+                "cross-client origin cycle",
+                encode_raw_sections(vec![
+                    (85, 0, vec![item((86, 0), "a")]),
+                    (86, 0, vec![item((85, 0), "b")]),
+                ]),
+            ),
+            (
+                "forward origin within one client",
+                encode_raw_items(85, 0, vec![item((85, 1), "x"), root("y")]),
+            ),
+            (
+                "origin inside the item itself",
+                encode_raw_items(85, 0, vec![item((85, 1), "xyz")]),
+            ),
+            (
+                "right origin cycle across clients",
+                encode_raw_sections(vec![
+                    (
+                        85,
+                        0,
+                        vec![RawItem {
+                            origin: None,
+                            right: Some((86, 0)),
+                            parent: None,
+                            content: ItemContent::String("a".into()),
+                        }],
+                    ),
+                    (86, 0, vec![item((85, 0), "b")]),
+                ]),
+            ),
+        ];
+        for (label, raw) in frames {
+            assert!(
+                scan_yrs_update_v1(&raw, true).is_err(),
+                "{label}: scan rejects it"
+            );
+            let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+            let res = eng.import(&raw);
+            assert!(is_corrupt(&res), "{label}: import rejects it, got {res:?}");
+            assert!(
+                !eng.doc.transact().has_missing_updates(),
+                "{label}: nothing parked"
+            );
+            for i in 0..3u128 {
+                let later = eng
+                    .import(&single_record_raw(
+                        30 + i as u64,
+                        EntityId(Uuid::from_u128(0x7e41 + i)),
+                        1,
+                        1,
+                    ))
+                    .expect("later import");
+                assert!(
+                    !later.pending,
+                    "{label}: later imports are not stuck pending"
+                );
+            }
+        }
+        // Honest cross-client references in one frame still integrate.
+        let honest = encode_raw_sections(vec![
+            (85, 0, vec![root("a")]),
+            (86, 0, vec![item((85, 0), "b")]),
+        ]);
+        let mut eng = make_test_yrs_engine(DOC, PeerId(20));
+        assert!(!eng.import(&honest).expect("honest frame").pending);
+    }
+
+    /// Round-12 P2-C: the per-writer pending cap counts gap frames (frames that do not start
+    /// at clock 0), not only clients listed in `Update::state_vector`.
+    #[test]
+    fn yrs_pending_cap_counts_gap_frames() {
+        let mut eng = make_test_yrs_engine(0x7e30, PeerId(20));
+        let mut buffered = 0;
+        let mut refused = 0;
+        for i in 0..(MAX_YRS_PENDING_PER_WRITER + 8) {
+            let s = format!("g{i}");
+            let raw = encode_raw_items(
+                86,
+                1000 + i as u32 * 10,
+                vec![RawItem {
+                    origin: None,
+                    right: None,
+                    parent: Some(("content", None)),
+                    content: ItemContent::String(s.as_str().into()),
+                }],
+            );
+            match eng.import(&raw) {
+                Ok(a) if a.pending => buffered += 1,
+                Err(CollabError::BudgetExceeded) => refused += 1,
+                other => panic!("gap frame {i}: {other:?}"),
+            }
+        }
+        assert_eq!(buffered, MAX_YRS_PENDING_PER_WRITER);
+        assert_eq!(refused, 8);
+        assert_eq!(eng.pending_frame_count(), MAX_YRS_PENDING_PER_WRITER);
+    }
+
+    /// Round-11 P2-1 path: writer 85 holds a full per-writer quota of frames that wait for
+    /// client 99, then sends the forward-origin frame. It used to pass the scan, partly park
+    /// in `tx_shadow` and then hit the cap. Now the scan refuses it before any probe, and
+    /// `tx_shadow` stays in lockstep with the live doc.
+    #[test]
+    fn yrs_refused_frame_at_writer_cap_leaves_shadow_in_lockstep() {
+        let mut eng = make_test_yrs_engine(0x7e30, PeerId(20));
+        for i in 0..MAX_YRS_PENDING_PER_WRITER {
+            let s = format!("w{i}");
+            let raw = encode_raw_items(
+                85,
+                0,
+                vec![RawItem {
+                    origin: Some((99, 0)),
+                    right: None,
+                    parent: None,
+                    content: ItemContent::String(s.as_str().into()),
+                }],
+            );
+            assert!(eng.import(&raw).expect("waits for client 99").pending);
+        }
+        let fwd = encode_raw_items(
+            85,
+            0,
+            vec![
+                RawItem {
+                    origin: Some((85, 1)),
+                    right: None,
+                    parent: None,
+                    content: ItemContent::String("a".into()),
+                },
+                RawItem {
+                    origin: None,
+                    right: None,
+                    parent: Some(("content", None)),
+                    content: ItemContent::String("b".into()),
+                },
+            ],
+        );
+        assert!(is_corrupt(&eng.import(&fwd)));
+        eng.import(&single_record_raw(
+            30,
+            EntityId(Uuid::from_u128(0x7e3f)),
+            1,
+            1,
+        ))
+        .expect("later import");
+        eng.ensure_tx_shadow_synced().expect("resync");
+        assert_eq!(
+            eng.tx_shadow.doc.transact().state_vector(),
+            eng.doc.transact().state_vector()
+        );
+        eng.transact(
+            test_origin(0x7e30, 20, 1),
+            create_node(EntityId(Uuid::from_u128(0x7e3e)), None),
+        )
+        .expect("local commit still has its base");
     }
 }

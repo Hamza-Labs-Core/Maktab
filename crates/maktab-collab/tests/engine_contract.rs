@@ -1,7 +1,7 @@
 //! S05-01 TDD contract, property, convergence, and cross-codec tests for `CollabEngine`.
 
 use maktab_collab::engine::loro::MAX_LORO_PENDING_UPDATES;
-use maktab_collab::engine::yrs::MAX_YRS_PENDING_UPDATES;
+use maktab_collab::engine::yrs::MAX_YRS_PENDING_PER_WRITER;
 use maktab_collab::engine::{
     utf16_to_scalar_offset, CollabEngine, EngineCapabilities, EngineConfig, S00_03_VERDICT,
 };
@@ -479,8 +479,10 @@ fn pending_b_before_a_checkpoint_restore_then_deliver_a_converges() {
     }
 }
 
+/// One writer's gap frames (each waits for the withheld `gap`) fill only its own per-writer
+/// share of the pending buffer; the shared count cap is covered by the engine's unit tests.
 #[test]
-fn yrs_pending_buffer_enforces_count_cap() {
+fn yrs_pending_buffer_enforces_per_writer_cap() {
     let doc = doc_id(55);
     let a = actor_id(1);
     let n1 = entity(55);
@@ -513,7 +515,7 @@ fn yrs_pending_buffer_enforces_count_cap() {
     let mut replica = make_engine(Codec::YrsV1, doc, PeerId(20), 1);
     replica.import(&genesis.raw).unwrap();
 
-    for i in 0..MAX_YRS_PENDING_UPDATES {
+    for i in 0..MAX_YRS_PENDING_PER_WRITER {
         let b = writer
             .transact(
                 origin(doc, a, PeerId(10), 10 + i as u128),
