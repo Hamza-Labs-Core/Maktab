@@ -287,11 +287,13 @@ SELECT storage_test_expect(
 SELECT storage_test_expect(
     $q$UPDATE workspace_keys SET kek_ref = 'kms://me-ksa/oci-riyadh/other'
         WHERE dek_id = tid(51)$q$, '42501');
--- Workspace policy belongs to the admin role.
-UPDATE workspaces SET ceiling_bits = 127 WHERE workspace_id = tid(20);
-UPDATE workspaces SET ceiling_bits = 255 WHERE workspace_id = tid(20);
+-- Workspace policy belongs to the admin role. A ceiling change moves the epoch with it
+-- (section 15).
+UPDATE workspaces SET ceiling_bits = 127, acl_epoch = acl_epoch + 1 WHERE workspace_id = tid(20);
+UPDATE workspaces SET ceiling_bits = 255, acl_epoch = acl_epoch + 1 WHERE workspace_id = tid(20);
 SELECT storage_test_expect(
-    $q$UPDATE workspaces SET ceiling_bits = 256 WHERE workspace_id = tid(20)$q$, '23514');
+    $q$UPDATE workspaces SET ceiling_bits = 256, acl_epoch = acl_epoch + 1
+        WHERE workspace_id = tid(20)$q$, '23514');
 RESET ROLE;
 
 SET LOCAL ROLE maktab_drive_app;
