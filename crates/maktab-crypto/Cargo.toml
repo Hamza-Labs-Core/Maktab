@@ -14,7 +14,7 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 ecdsa = { version = "0.17", default-features = false, features = ["der"] }
 # Regional Ed25519 access-token signing (S04-02). Strict verification, no RNG feature:
 # keys come from regional secret storage, so wasm32 still needs no `getrandom`.
-ed25519-dalek = { version = "2", default-features = false, features = ["fast", "std", "zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
 hmac = "0.12"
 maktab-protocol.workspace = true
 p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa"] }
