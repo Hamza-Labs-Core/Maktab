@@ -896,6 +896,17 @@ impl DriveTxBackend for PgDriveTx<'_> {
         item_id: ItemId,
         dest_id: ItemId,
     ) -> Result<Revision, DriveError> {
+        let revision = self.move_subtree_fenced(scope, item_id, dest_id)?;
+        self.bump_acl_epoch(scope)?;
+        Ok(revision)
+    }
+
+    fn move_subtree_fenced(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        dest_id: ItemId,
+    ) -> Result<Revision, DriveError> {
         self.tx
             .execute(
                 "DELETE FROM item_ancestors e USING item_ancestors a, item_ancestors d \
@@ -933,13 +944,6 @@ impl DriveTxBackend for PgDriveTx<'_> {
                     &item_id.0,
                     &dest_id.0,
                 ],
-            )
-            .map_err(map_pg_err)?;
-        self.tx
-            .execute(
-                "UPDATE workspaces SET acl_epoch = acl_epoch + 1 \
-                  WHERE tenant_id = $1 AND workspace_id = $2",
-                &[&scope.tenant_id.0, &scope.workspace_id.0],
             )
             .map_err(map_pg_err)?;
         Ok(Revision(rev_row.get(0)))

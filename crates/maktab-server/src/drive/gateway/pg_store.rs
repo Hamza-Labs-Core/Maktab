@@ -44,7 +44,8 @@ use maktab_crypto::blob_grant::{
 use maktab_crypto::SecretBytes;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    AccessBoundary, BlobId, BlobPurpose, DriveErrorCode, DriveScope, ItemId, StorageMac,
+    AccessBoundary, BlobId, BlobPurpose, Deadline, DriveErrorCode, DriveScope, ItemId, StorageMac,
+    MAX_TREE_DEPTH,
 };
 use maktab_protocol::drive_gateway::{
     pending_finalize_ttl_secs, BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation,
@@ -435,6 +436,23 @@ impl PgDriveStore {
         Ok(changed > 0)
     }
 
+    /// The links on an item itself that are not revoked.
+    fn links_of_item_tx(
+        tx: &mut Transaction<'_>,
+        scope: &RlsScope,
+        item_id: ItemId,
+    ) -> Result<Vec<Uuid>, BlobDenyReason> {
+        tx.query(
+            "SELECT link_id FROM share_links \
+              WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 \
+                AND revoked_at IS NULL \
+              ORDER BY link_id",
+            &[&scope.tenant_id.0, &scope.workspace_id.0, &item_id.0],
+        )
+        .map(|rows| rows.iter().map(|row| row.get(0)).collect())
+        .map_err(|_| BlobDenyReason::AuthorityUnavailable)
+    }
+
     /// Apply one revocation ledger entry of a store without the Drive ACL (the gateway's
     /// own tests) in a transaction of its own: revoke the access row at `floor`, the
     /// highest generation of any entry of the same workspace. Lock order as in
@@ -517,12 +535,14 @@ impl PgDriveStore {
     /// 1. A workspace with an entry to apply is fenced (`reconcile_pending`) if it is not
     ///    yet, in a transaction of its own, so nothing decides on the half-corrected state
     ///    and an attempt that stops partway is taken up again.
-    /// 2. Identity entries (a member, group or membership removed, a member deactivated
-    ///    or made a guest) run first, through the `maktab_drive_admin` connection, in one
+    /// 2. Identity entries (a member, group or membership removed, a member deactivated,
+    ///    made a guest or given an earlier end date) and a lowered organization ceiling
+    ///    run first, through the `maktab_drive_admin` connection, in one
     ///    transaction that records them applied, and which of them still owe an audit
     ///    record. With none left to apply, no admin connection is needed.
     /// 3. One `maktab_drive_app` transaction then removes or lowers ACL entries, restricts
-    ///    boundaries, gives transferred items back to their new owner and revokes links:
+    ///    boundaries, moves items to the folder they were moved to, puts items back in the
+    ///    Trash, leaves permanently deleted ones there for their owner alone, gives transferred items back to their new owner and revokes links:
     ///    every `share:` link revoked or blob-side revoked, and every link narrowed or
     ///    rotated that the database does not have. In a fenced workspace it also cancels
     ///    every pending invitation and ownership transfer: the restored one may have been
@@ -656,6 +676,11 @@ impl PgDriveStore {
                 Some(_) => None,
                 None => link_of_subject(&entry.subject_id),
             };
+            if let Some(AclRevocation::Purged { item_id }) = entry.acl.filter(|_| new) {
+                for link in Self::links_of_item_tx(tx.raw(), &scope, item_id)? {
+                    changed[index] |= Self::revoke_link_tx(tx.raw(), &scope, link, now, !pending)?;
+                }
+            }
             if let Some(link) = link {
                 changed[index] |= Self::revoke_link_tx(tx.raw(), &scope, link, now, !pending)?;
             }
@@ -2741,6 +2766,22 @@ fn redo_identity(tx: &mut ScopedTx<'_>, revocation: AclRevocation) -> Result<boo
             }
             _ => false,
         },
+        AclRevocation::MemberEnds { member, ends_at } => match backend.acl_member(scope, member)? {
+            Some(row)
+                if row
+                    .expires_at
+                    .is_none_or(|current| ends_at.secs() < current.secs()) =>
+            {
+                let row = MemberRow {
+                    expires_at: Some(ends_at),
+                    ..row
+                };
+                backend.acl_put_member(scope, member, &row)?;
+                true
+            }
+            _ => false,
+        },
+        AclRevocation::CeilingLowered { ceiling } => backend.ceiling_narrow(scope, ceiling)?,
         _ => false,
     })
 }
@@ -2754,6 +2795,79 @@ fn path_of(tx: &mut ScopedTx<'_>, item_id: ItemId) -> Result<Vec<PathNode>, Driv
         Err(err) if err.code == DriveErrorCode::NotFound => Ok(Vec::new()),
         Err(err) => Err(err),
     }
+}
+
+/// Put `item_id` under `parent` again, as the ledgered move did. If the restored database
+/// does not have that folder, or has it in the Trash, the item goes to the workspace root,
+/// restricted: what it inherited before the move must not come back, and it must not go
+/// to the Trash with its old folder. Where even that move is not allowed (a Private Vault
+/// item), it is restricted where it is.
+fn redo_move(tx: &mut ScopedTx<'_>, item_id: ItemId, parent: ItemId) -> Result<bool, DriveError> {
+    let scope = tx.scope();
+    let backend = tx.backend();
+    let Some(item) = backend.get_item(scope, item_id)? else {
+        return Ok(false);
+    };
+    // The workspace root has no parent and never moves.
+    if item.parent_id.is_none() || item.parent_id == Some(parent) {
+        return Ok(false);
+    }
+    let height = backend.subtree_height(scope, item_id)?;
+    let root = backend.get_root_id(scope)?;
+    for dest_id in [parent, root] {
+        let Some(dest) = backend.get_item(scope, dest_id)? else {
+            continue;
+        };
+        // The rules of `DriveTreeService::move_item` and `DriveTrashService::restore`.
+        let vault_ok = item.vault == dest.vault
+            || (item.vault && item.trashed_at.is_some() && dest.parent_id.is_none());
+        let allowed = dest.kind.is_folder()
+            && vault_ok
+            && backend.is_item_live(scope, dest_id)?
+            && !backend.is_ancestor(scope, item_id, dest_id)?
+            && backend
+                .item_depth(scope, dest_id)?
+                .saturating_add(1)
+                .saturating_add(height)
+                <= MAX_TREE_DEPTH;
+        if !allowed {
+            continue;
+        }
+        if item.parent_id != Some(dest_id) {
+            backend.move_subtree_fenced(scope, item_id, dest_id)?;
+        }
+        if dest_id == parent {
+            return Ok(true);
+        }
+        break;
+    }
+    if item.boundary != AccessBoundary::Restricted {
+        backend.acl_set_boundary(scope, item_id, AccessBoundary::Restricted)?;
+    }
+    tracing::warn!(
+        name: "drive.restore_move_restricted",
+        tenant_id = %scope.tenant_id.0,
+        workspace_id = %scope.workspace_id.0,
+        doc_id = %item_id.0,
+        "the folder an item was moved to is not in the restored database; the item is \
+         restricted, for its owner to share again"
+    );
+    Ok(true)
+}
+
+/// Put `item_id` in the Trash, unless it or a folder above it is there already. Its 30
+/// days start again.
+fn redo_trash(tx: &mut ScopedTx<'_>, item_id: ItemId, now: UnixTime) -> Result<bool, DriveError> {
+    let scope = tx.scope();
+    let backend = tx.backend();
+    let trashable = backend
+        .get_item(scope, item_id)?
+        .is_some_and(|item| item.parent_id.is_some() && item.trashed_at.is_none());
+    if !trashable {
+        return Ok(false);
+    }
+    backend.mark_item_trashed(scope, item_id, now, Deadline::from_trashed_at(now))?;
+    Ok(true)
 }
 
 /// Make an ACL, boundary or ownership revocation again on the restored state
@@ -2819,6 +2933,35 @@ fn redo_acl(
             }
             _ => Ok(false),
         },
+        AclRevocation::Moved { item_id, parent } => redo_move(tx, item_id, parent),
+        AclRevocation::Trashed { item_id } => redo_trash(tx, item_id, now),
+        AclRevocation::Purged { item_id } => {
+            // The database has the deleted item again. It goes back to the Trash, to be
+            // purged again, and nothing on it opens it to anyone but its owner, also if
+            // the owner takes it out. The caller revokes its links.
+            let Some(item) = tx.backend().get_item(scope, item_id)? else {
+                return Ok(false);
+            };
+            if item.parent_id.is_none() {
+                return Ok(false);
+            }
+            let mut changed = false;
+            if tx.backend().is_item_live(scope, item_id)? {
+                changed |= redo_trash(tx, item_id, now)?;
+            }
+            if item.boundary != AccessBoundary::Restricted {
+                tx.backend()
+                    .acl_set_boundary(scope, item_id, AccessBoundary::Restricted)?;
+                changed = true;
+            }
+            let entries = tx.backend().acl_path_entries(scope, item_id)?;
+            for entry in entries.iter().filter(|entry| entry.item_id == item_id) {
+                changed |= tx
+                    .backend()
+                    .acl_delete_entry(scope, item_id, entry.subject)?;
+            }
+            Ok(changed)
+        }
         AclRevocation::OwnerTransferred { item_id, from, to } => {
             match path_of(tx, item_id)?.first() {
                 Some(node) if node.owner_id == from => {

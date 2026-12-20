@@ -669,6 +669,18 @@ pub enum AclRevocation {
     MemberDeactivated { member: ActorId },
     /// The account was turned from a member into a guest.
     MemberToGuest { member: ActorId },
+    /// The account's access was set to end at `ends_at`, earlier than before.
+    MemberEnds { member: ActorId, ends_at: UnixTime },
+    /// The organization took permissions out of its ceiling, leaving `ceiling`.
+    CeilingLowered { ceiling: Permissions },
+    /// `item_id` was moved under `parent`, away from what it inherited before. Every move
+    /// is kept, whatever the two folders share: access to either can change later.
+    Moved { item_id: ItemId, parent: ItemId },
+    /// `item_id` was moved to the Trash.
+    Trashed { item_id: ItemId },
+    /// `item_id` was deleted permanently. Each item of a deleted folder has an entry of its
+    /// own: a restored database may still have it in another folder.
+    Purged { item_id: ItemId },
     /// The link on `item_id` was revoked. A revoked link is revoked again whatever the
     /// restored state.
     LinkRevoked { item_id: ItemId, link: LinkId },
@@ -689,6 +701,9 @@ impl AclRevocation {
         match self {
             Self::Grant { item_id, .. }
             | Self::Restricted { item_id }
+            | Self::Moved { item_id, .. }
+            | Self::Trashed { item_id }
+            | Self::Purged { item_id }
             | Self::OwnerTransferred { item_id, .. }
             | Self::LinkRevoked { item_id, .. }
             | Self::LinkChanged { item_id, .. }
@@ -698,12 +713,14 @@ impl AclRevocation {
             | Self::GroupMemberRemoved { .. }
             | Self::MemberRemoved { .. }
             | Self::MemberDeactivated { .. }
-            | Self::MemberToGuest { .. } => None,
+            | Self::MemberToGuest { .. }
+            | Self::MemberEnds { .. }
+            | Self::CeilingLowered { .. } => None,
         }
     }
 
-    /// Whether the correction changes the identity projection (`maktab_drive_admin`)
-    /// rather than the ACL, the items or the links (`maktab_drive_app`).
+    /// Whether the correction changes the identity projection or the organization ceiling
+    /// (`maktab_drive_admin`) rather than the ACL, the items or the links (`maktab_drive_app`).
     pub const fn is_identity(self) -> bool {
         matches!(
             self,
@@ -712,6 +729,8 @@ impl AclRevocation {
                 | Self::MemberRemoved { .. }
                 | Self::MemberDeactivated { .. }
                 | Self::MemberToGuest { .. }
+                | Self::MemberEnds { .. }
+                | Self::CeilingLowered { .. }
         )
     }
 
@@ -726,13 +745,19 @@ impl AclRevocation {
         };
         match self {
             Self::Grant { subject: s, .. } => subject(s),
-            Self::Restricted { .. } => subject(AclSubject::Workspace),
+            Self::Restricted { .. }
+            | Self::CeilingLowered { .. }
+            | Self::Moved { .. }
+            | Self::Trashed { .. }
+            | Self::Purged { .. } => subject(AclSubject::Workspace),
             Self::OwnerTransferred { from, .. } => subject(AclSubject::User(from)),
             Self::GroupRemoved { group } => subject(AclSubject::Group(group)),
             Self::GroupMemberRemoved { member, .. } | Self::MemberToGuest { member } => {
                 subject(AclSubject::User(member))
             }
-            Self::MemberRemoved { member } | Self::MemberDeactivated { member } => {
+            Self::MemberRemoved { member }
+            | Self::MemberDeactivated { member }
+            | Self::MemberEnds { member, .. } => {
                 format!("member:{}", member.0)
             }
             Self::LinkRevoked { link, .. } | Self::LinkChanged { link, .. } => {
@@ -943,6 +968,14 @@ pub trait AclTxBackend {
         &mut self,
         scope: DriveScope,
         principal: ActorId,
+    ) -> Result<bool, DriveError>;
+    /// Take every permission outside `ceiling` out of the organization ceiling, without
+    /// moving the epoch. Returns whether that changed it. Restore reconcile only: the
+    /// database refuses it in a workspace that is not fenced.
+    fn ceiling_narrow(
+        &mut self,
+        scope: DriveScope,
+        ceiling: Permissions,
     ) -> Result<bool, DriveError>;
     fn acl_put_group(&mut self, scope: DriveScope, group: GroupId) -> Result<(), DriveError>;
     fn acl_remove_group(&mut self, scope: DriveScope, group: GroupId) -> Result<bool, DriveError>;
@@ -1331,6 +1364,20 @@ impl AclAuthority {
         revocation: AclRevocation,
         epoch: AclEpoch,
     ) -> Result<(), DriveError> {
+        self.ledger_change(scope, revocation, epoch, || {
+            tx.backend().ledger_entry_applied(scope)
+        })
+    }
+
+    /// [`Self::ledger_revocation`] for a transaction that is not a Drive one: `record`
+    /// inserts the `drive_ledger_applied` row and returns its id.
+    pub(crate) fn ledger_change(
+        &self,
+        scope: DriveScope,
+        revocation: AclRevocation,
+        epoch: AclEpoch,
+        record: impl FnOnce() -> Result<Uuid, DriveError>,
+    ) -> Result<(), DriveError> {
         let region = match scope.region {
             HomeRegion::Eu => BlobRegion::Eu,
             HomeRegion::Us => BlobRegion::Us,
@@ -1346,7 +1393,7 @@ impl AclAuthority {
             .filter(|generation| *generation >= 1)
             .ok_or_else(|| DriveError::new(DriveErrorCode::Unavailable))?;
         // Recorded before the append: a failed record leaves nothing in the ledger.
-        let entry_id = tx.backend().ledger_entry_applied(scope)?;
+        let entry_id = record()?;
         ledger
             .append_locked(&RevocationLedgerEntry {
                 entry_id,
@@ -1612,6 +1659,16 @@ impl DriveAuthorizer for AclAuthority {
     ) -> bool {
         self.resolve_in(tx, scope, actor, item.item_id, true)
             .is_ok_and(|effective| effective.role == ShareRole::Owner)
+    }
+
+    fn record_revocation(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        revocation: AclRevocation,
+        epoch: AclEpoch,
+    ) -> Result<(), DriveError> {
+        let scope = tx.scope();
+        self.ledger_revocation(tx, scope, revocation, epoch)
     }
 }
 
@@ -2593,8 +2650,9 @@ impl IdentityFence {
         Ok(tx.scope())
     }
 
-    /// Deactivating a current member, or turning a member into a guest (who loses every
-    /// workspace grant), is ledgered as a revocation.
+    /// Deactivating a current member, bringing their end date forward, or turning a member
+    /// into a guest (who loses every workspace grant), is ledgered as a revocation. One call
+    /// can do the last two at once; each gets an entry.
     pub fn put_member(
         tx: &mut ScopedTx<'_>,
         authority: &AclAuthority,
@@ -2610,18 +2668,27 @@ impl IdentityFence {
             .filter(|before| before.is_current(now));
         tx.backend().acl_put_member(scope, principal, &member)?;
         let epoch = tx.backend().bump_acl_epoch(scope)?;
-        let revocation = match before {
-            Some(_) if !member.is_current(now) => {
-                Some(AclRevocation::MemberDeactivated { member: principal })
-            }
-            Some(before)
-                if before.standing == Standing::Member && member.standing == Standing::Guest =>
-            {
-                Some(AclRevocation::MemberToGuest { member: principal })
-            }
-            _ => None,
+        let Some(before) = before else {
+            return Ok(epoch);
         };
-        if let Some(revocation) = revocation {
+        if !member.is_current(now) {
+            let revocation = AclRevocation::MemberDeactivated { member: principal };
+            authority.ledger_revocation(tx, scope, revocation, epoch)?;
+            return Ok(epoch);
+        }
+        if before.standing == Standing::Member && member.standing == Standing::Guest {
+            let revocation = AclRevocation::MemberToGuest { member: principal };
+            authority.ledger_revocation(tx, scope, revocation, epoch)?;
+        }
+        if let Some(ends_at) = member.expires_at.filter(|ends_at| {
+            before
+                .expires_at
+                .is_none_or(|before| ends_at.secs() < before.secs())
+        }) {
+            let revocation = AclRevocation::MemberEnds {
+                member: principal,
+                ends_at,
+            };
             authority.ledger_revocation(tx, scope, revocation, epoch)?;
         }
         Ok(epoch)

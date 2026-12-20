@@ -20,6 +20,7 @@ use crate::drive::gateway::RlsScope;
 use crate::drive::share_gateway::ShareLocator;
 use crate::drive::DriveError;
 use maktab_crypto::Mac32;
+use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{AccessBoundary, DriveErrorCode, DriveScope, ItemId, Revision};
 use maktab_protocol::sharing::{
@@ -498,6 +499,25 @@ impl AclTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
         Ok(removed > 0)
+    }
+
+    fn ceiling_narrow(
+        &mut self,
+        scope: DriveScope,
+        ceiling: Permissions,
+    ) -> Result<bool, DriveError> {
+        let bits = i32::try_from(ceiling.bits())
+            .map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let narrowed = self
+            .tx
+            .execute(
+                "UPDATE workspaces SET ceiling_bits = ceiling_bits & $3 \
+                  WHERE tenant_id = $1 AND workspace_id = $2 \
+                    AND ceiling_bits & $3 <> ceiling_bits",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &bits],
+            )
+            .map_err(map_pg_err)?;
+        Ok(narrowed > 0)
     }
 
     fn acl_put_group(&mut self, scope: DriveScope, group: GroupId) -> Result<(), DriveError> {

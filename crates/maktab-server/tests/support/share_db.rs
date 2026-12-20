@@ -617,7 +617,7 @@ impl World {
         let mut tx =
             maktab_server::storage::pg::PgStorageTx::begin(client, verified, self.sc, None)
                 .expect("admin storage transaction");
-        tx.set_workspace_policy(ceiling, false)
+        tx.set_workspace_policy(&self.authority, ceiling, false)
             .expect("organization ceiling");
         tx.commit().expect("commit the ceiling");
     }

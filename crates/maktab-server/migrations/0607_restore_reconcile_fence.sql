@@ -4,7 +4,8 @@
 -- 0606_quarantine_audit.sql.
 -- Nothing here is replicated across regions.
 --
--- Every revocation made through Drive sharing or the identity fence appends an entry to
+-- Every revocation (Drive sharing, the identity fence, the organization ceiling, a move, the
+-- Trash, a permanent deletion) appends an entry to
 -- the object-locked revocation ledger before it commits, and records the entry's id in
 -- `drive_ledger_applied` in the same transaction. A database restored from a backup
 -- holds exactly the ids of the changes the backup has, so the restore reconcile makes
@@ -44,6 +45,25 @@ CREATE TRIGGER workspaces_reconcile_fence BEFORE UPDATE OF acl_epoch ON workspac
     FOR EACH ROW EXECUTE FUNCTION workspaces_reconcile_fence();
 REVOKE ALL ON FUNCTION workspaces_reconcile_fence() FROM PUBLIC;
 
+-- The reconcile narrows the organization ceiling again while the workspace is fenced, when
+-- the epoch may not move. Nothing is decided in a fenced workspace, and the fence is lifted
+-- only by a newer epoch, so no decision made under the wider ceiling survives.
+CREATE OR REPLACE FUNCTION workspaces_ceiling_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NEW.ceiling_bits IS DISTINCT FROM OLD.ceiling_bits
+       AND NEW.acl_epoch <= OLD.acl_epoch
+       AND NOT (OLD.reconcile_pending AND NEW.reconcile_pending
+                AND NEW.ceiling_bits & OLD.ceiling_bits = NEW.ceiling_bits) THEN
+        RAISE EXCEPTION 'a ceiling change must move acl_epoch' USING ERRCODE = 'MK409';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
 CREATE TABLE drive_ledger_applied (
     tenant_id    uuid NOT NULL,
     workspace_id uuid NOT NULL,
@@ -64,7 +84,7 @@ ALTER TABLE drive_ledger_applied ENABLE ROW LEVEL SECURITY;
 ALTER TABLE drive_ledger_applied FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY drive_ledger_applied_rls ON drive_ledger_applied
-    TO maktab_drive_app, maktab_drive_admin, maktab_storage_definer
+    TO maktab_drive_app, maktab_drive_purge, maktab_drive_admin, maktab_storage_definer
     USING (drive_scope(tenant_id, workspace_id))
     WITH CHECK (drive_scope(tenant_id, workspace_id));
 
@@ -72,7 +92,8 @@ REVOKE ALL ON drive_ledger_applied FROM PUBLIC;
 
 -- Append-only: a record is never changed or removed by the application. Only
 -- drive_reconcile_lift settles `audit_pending`.
-GRANT SELECT, INSERT ON drive_ledger_applied TO maktab_drive_app, maktab_drive_admin;
+GRANT SELECT, INSERT ON drive_ledger_applied
+    TO maktab_drive_app, maktab_drive_purge, maktab_drive_admin;
 
 -- Fence the bound workspace. True when it was not fenced yet.
 CREATE FUNCTION drive_reconcile_fence(p_tenant uuid, p_workspace uuid)
