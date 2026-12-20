@@ -18,8 +18,8 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use clock::{emit_clock_invalid, to_core_date, WorkerCalcClock};
 use grid::{
-    all_sheet_summaries, build_layout, cell_detail_at, hit_test_grid, project_grid_patch,
-    recalc_status, to_core_viewport, SheetIdMap, MAX_FILL_CELLS,
+    all_sheet_summaries, build_layout, cell_detail_at, find_data_edge, hit_test_grid,
+    project_grid_patch, recalc_status, to_core_viewport, SheetIdMap, MAX_FILL_CELLS,
 };
 use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate};
 use jadawel_core::edit::{EditSession, FillDirection};
@@ -36,8 +36,9 @@ use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, ColId, DeadlineOutcome, GridEdit, GridFillDirection, GridHit, GridPatch,
-    GridViewport, RowId, SheetCacheState, SheetExportMode, SheetId, WorkbookSummary,
+    CellDetail, CellRef, ColId, DeadlineOutcome, GridEdge, GridEdit, GridFillDirection, GridHit,
+    GridNavDirection, GridPatch, GridViewport, RowId, SheetCacheState, SheetExportMode, SheetId,
+    WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::sync::Arc;
@@ -232,6 +233,7 @@ impl JadawelSession {
                 sel_focus_row: 0,
                 sel_focus_col: 0,
                 dark: false,
+                nav_epoch: 1,
                 nav_seq: 0,
             },
             layout_cache: None,
@@ -350,16 +352,20 @@ impl JadawelSession {
         }
         let started = (self.telemetry_clock)();
         let sess = self.session_mut()?;
-        if sess
-            .workbook()
-            .sheets
-            .get(sheet_idx)
-            .is_none_or(|sh| sh.protected)
-        {
+        let Some(sheet) = sess.workbook().sheets.get(sheet_idx) else {
+            return Err(WebErrorCode::Permission);
+        };
+        if sheet.protected {
             return Err(WebErrorCode::Permission);
         }
+        // Typing or setting input on a merged cell ALWAYS targets its anchor, never a hidden cell.
+        let (target_row, target_col) = sheet
+            .merged_cells
+            .iter()
+            .find(|m| m.contains(row, col))
+            .map_or((row, col), |m| (m.start_row, m.start_col));
         let report = sess
-            .set_cell_input_on(sheet_idx, row, col, raw, date)
+            .set_cell_input_on(sheet_idx, target_row, target_col, raw, date)
             .map_err(|e| map_jadawel_error(&e))?;
         self.cache_only = false;
         self.layout_cache = None;
@@ -1037,8 +1043,41 @@ impl EngineSession for JadawelSession {
             sess.can_undo(),
             sess.can_redo(),
             fp,
+            vp.nav_epoch,
             vp.nav_seq,
         ))
+    }
+
+    fn sheet_find_edge(
+        &self,
+        sheet: SheetId,
+        from_row: RowId,
+        from_col: ColId,
+        direction: GridNavDirection,
+        extend: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    ) -> Result<GridEdge, WebErrorCode> {
+        let sheet_idx = self
+            .sheet_ids
+            .index_of(sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        if from_row.0 >= MAX_EXCEL_ROWS || from_col.0 >= MAX_EXCEL_COLS {
+            return Err(WebErrorCode::Conflict);
+        }
+        let sess = self.session()?;
+        let wb = sess.workbook();
+        let sh = wb.sheets.get(sheet_idx).ok_or(WebErrorCode::Conflict)?;
+        let layout = build_layout(sh, self.editable);
+        let (row_index, col_index) = find_data_edge(sh, &layout, from_row.0, from_col.0, direction);
+        Ok(GridEdge {
+            sheet,
+            row_index,
+            col_index,
+            extend,
+            nav_epoch,
+            nav_seq,
+        })
     }
 
     fn sheet_hit_test(

@@ -25,7 +25,7 @@ import { test, type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
 import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
-import { buildSparseWorkloadXlsx } from "./fixtures/generate-sparse.ts";
+import { buildKeyboardNavXlsx, buildSparseWorkloadXlsx } from "./fixtures/generate-sparse.ts";
 import {
   COLD_DOCUMENT_BUDGET_BYTES,
   LAUNCHER_BUDGET_BYTES,
@@ -41,6 +41,7 @@ const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url),
 const rtlFrozenXlsx = readFileSync(new URL("./fixtures/rtl-frozen.xlsx", import.meta.url));
 const calendarXlsx = readFileSync(new URL("./fixtures/calendar.xlsx", import.meta.url));
 const sparse500kXlsx = buildSparseWorkloadXlsx(500_000);
+const keyboardNavXlsx = buildKeyboardNavXlsx();
 
 async function serve(t: TestContext) {
   const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
@@ -144,7 +145,7 @@ function assertSheetTelemetryRedacted(log: string[]) {
   const joined = log.join("\n");
   assert.doesNotMatch(
     joined,
-    /الميزانية|محمية|التقويم|مَبْلَغ|CUSTOM_UNSUPPORTED|ExternalBook|Row500k|rtl-frozen\.xlsx|calendar\.xlsx|sparse-500k\.xlsx/,
+    /الميزانية|محمية|التقويم|مَبْلَغ|CUSTOM_UNSUPPORTED|ExternalBook|Row500k|NavSheet|rtl-frozen\.xlsx|calendar\.xlsx|sparse-500k\.xlsx|nav-keyboard\.xlsx/,
   );
   const telemetry = log.filter((line) => line.startsWith("{") && line.includes('"event"'));
   assert.ok(telemetry.length > 0, "expected structured telemetry lines");
@@ -345,6 +346,93 @@ for (const engine of [chromium, firefox, webkit]) {
       const hijriVal = await page.locator("#grid-cell-r1-c0").innerText();
       assert.notEqual(todayVal, "11111");
       assert.equal(todayVal, hijriVal, "TODAY() and HIJRI.TODAY() should agree on serial date");
+      await closeDoc(page);
+
+      // 3. Whole-sheet Ctrl+Arrow / Ctrl+Shift+Arrow / End+Arrow, merged-cell arrows, and leading `'` round-trip.
+      await openSheet(
+        page,
+        "nav-keyboard.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        keyboardNavXlsx,
+      );
+      // Verify A50 is beyond the initially projected viewport, then Ctrl+Down reaches A50.
+      assert.equal(await page.locator("#grid-cell-r49-c0").count(), 0);
+      await page.locator("#jadawelGrid").focus();
+      await page.keyboard.press("Control+ArrowDown");
+      await page.locator('#jadawelWorkspace[data-sheet-active="A50"]').waitFor();
+      assert.equal(await page.locator("#grid-cell-r49-c0").innerText(), "50");
+
+      // Ctrl+Shift+ArrowUp extends selection from A50 back up to A1 over the whole sheet.
+      await page.keyboard.press("Control+Shift+ArrowUp");
+      await page.locator('#grid-cell-r0-c0[aria-selected="true"]').waitFor();
+      assert.equal(await page.locator("#grid-cell-r1-c0").getAttribute("aria-selected"), "true");
+
+      // End then ArrowDown from A1 also jumps past the viewport to A50.
+      await page.locator("#sheetNameBox").fill("A1");
+      await page.locator("#sheetNameBox").press("Enter");
+      await page.locator('#jadawelWorkspace[data-sheet-active="A1"]').waitFor();
+      await page.locator("#jadawelGrid").focus();
+      await page.keyboard.press("End");
+      await page.keyboard.press("ArrowDown");
+      await page.locator('#jadawelWorkspace[data-sheet-active="A50"]').waitFor();
+
+      // Merged-cell arrows on vertical merge C2:C4: ArrowUp from C5 enters anchor C2 (not C4),
+      // ArrowDown leaves to C5 (not skipping C5:C6), and editing writes the anchor and advances to C5.
+      await page.locator("#sheetNameBox").fill("C5");
+      await page.locator("#sheetNameBox").press("Enter");
+      await page.locator('#jadawelWorkspace[data-sheet-active="C5"]').waitFor();
+      await page.locator("#jadawelGrid").focus();
+      await page.keyboard.press("ArrowUp");
+      await page.locator('#jadawelWorkspace[data-sheet-active="C2"]').waitFor();
+      assert.equal(await page.locator("#sheetFormulaInput").inputValue(), "MergeHead");
+      await page.keyboard.press("ArrowDown");
+      await page.locator('#jadawelWorkspace[data-sheet-active="C5"]').waitFor();
+      await page.keyboard.press("ArrowUp");
+      await page.locator('#jadawelWorkspace[data-sheet-active="C2"]').waitFor();
+      await page.locator("#sheetFormulaInput").fill("AnchorEdited");
+      await page.locator("#sheetFormulaInput").press("Enter");
+      await page.locator('#jadawelWorkspace[data-sheet-active="C5"]').waitFor();
+      await page.waitForFunction(
+        () => document.querySelector("#grid-cell-r1-c2")?.textContent === "AnchorEdited",
+      );
+
+      // Leading `'` round-trips `'00123`, `'TRUE`, and `'1/1/2026` through formula-bar edit & Enter.
+      for (const [addr, cellId, raw, display, editKey, editedRaw, editedDisplay] of [
+        ["E1", "#grid-cell-r0-c4", "'00123", "00123", "0", "'001230", "001230"],
+        ["E2", "#grid-cell-r1-c4", "'TRUE", "TRUE", "!", "'TRUE!", "TRUE!"],
+        ["E3", "#grid-cell-r2-c4", "'1/1/2026", "1/1/2026", "7", "'1/1/2027", "1/1/2027"],
+      ] as const) {
+        await page.locator("#sheetNameBox").fill(addr);
+        await page.locator("#sheetNameBox").press("Enter");
+        await page.locator(`#jadawelWorkspace[data-sheet-active="${addr}"]`).waitFor();
+        await page.locator("#sheetFormulaInput").fill(raw);
+        await page.locator("#sheetFormulaInput").press("Enter");
+        await page.waitForFunction(
+          ([sel, expected]) => document.querySelector(sel)?.textContent === expected,
+          [cellId, display] as const,
+        );
+        // Re-select and verify the formula bar restores the leading `'`.
+        await page.locator("#sheetNameBox").fill(addr);
+        await page.locator("#sheetNameBox").press("Enter");
+        await page.locator(`#jadawelWorkspace[data-sheet-active="${addr}"]`).waitFor();
+        assert.equal(await page.locator("#sheetFormulaInput").inputValue(), raw);
+        // Re-edit the hydrated value in place (keeping the restored `'`) and commit with Enter.
+        const formulaInput = page.locator("#sheetFormulaInput");
+        await formulaInput.focus();
+        await formulaInput.press("End");
+        if (addr === "E3") await formulaInput.press("Backspace");
+        await formulaInput.type(editKey);
+        await formulaInput.press("Enter");
+        await page.waitForFunction(
+          ([sel, expected]) => document.querySelector(sel)?.textContent === expected,
+          [cellId, editedDisplay] as const,
+        );
+        await page.locator("#sheetNameBox").fill(addr);
+        await page.locator("#sheetNameBox").press("Enter");
+        await page.locator(`#jadawelWorkspace[data-sheet-active="${addr}"]`).waitFor();
+        assert.equal(await page.locator(cellId).innerText(), editedDisplay);
+        assert.equal(await page.locator("#sheetFormulaInput").inputValue(), editedRaw);
+      }
       await closeDoc(page);
 
       // 3. Worker-crash recovery: fresh context so the immutable-cached worker from steps 1-2

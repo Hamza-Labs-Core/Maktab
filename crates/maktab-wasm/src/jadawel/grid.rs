@@ -6,9 +6,9 @@ use jadawel_core::layout::{DisplayList, GridLayout, SelectionRange, Viewport as 
 use jadawel_core::model::{CellError, CellValue, Sheet, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
 use maktab_protocol::web::frame::Viewport as WireViewport;
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, CellSpan, CellSummary, CellValueState, ColId, GridHit, GridPatch,
-    GridViewport, RecalcStatus, RowId, SheetId, SheetTabSummary, MAX_CELL_SUMMARY_TEXT_BYTES,
-    MAX_GRID_PATCH_CELLS, MAX_SHEETS_SUMMARY, MAX_SHEET_NAME_BYTES,
+    CellDetail, CellRef, CellSpan, CellSummary, CellValueState, ColId, GridHit, GridNavDirection,
+    GridPatch, GridViewport, RecalcStatus, RowId, SheetId, SheetTabSummary,
+    MAX_CELL_SUMMARY_TEXT_BYTES, MAX_GRID_PATCH_CELLS, MAX_SHEETS_SUMMARY, MAX_SHEET_NAME_BYTES,
 };
 use maktab_protocol::web::WebErrorCode;
 use std::collections::BTreeSet;
@@ -85,10 +85,12 @@ pub fn to_core_viewport(vp: &GridViewport) -> CoreViewport {
     }
 }
 
-/// Format the raw formula-bar input for `(row, col)`: formulas include their leading `=`,
-/// and literal text starting with `=` or `'` carries an Excel leading apostrophe so
-/// re-submitting from the formula bar preserves it as text.
-pub fn cell_raw_input(sheet: &Sheet, row: u32, col: u32) -> String {
+/// Format the raw formula-bar input for `(row, col)`:
+/// - formulas include their leading `=`;
+/// - literal text carries an Excel leading apostrophe `'` whenever `quotePrefix` is set
+///   on its style OR re-submitting the plain text without `'` would not round-trip as the
+///   exact same text (numbers, leading-zero numeric IDs, booleans, dates, errors, `=`, `'`).
+pub fn cell_raw_input(wb: &Workbook, sheet: &Sheet, row: u32, col: u32) -> String {
     let Some(cell) = sheet.get_cell(row, col) else {
         return String::new();
     };
@@ -98,7 +100,8 @@ pub fn cell_raw_input(sheet: &Sheet, row: u32, col: u32) -> String {
         out.push_str(formula);
         out
     } else if let CellValue::Text(text) = &cell.value {
-        if text.starts_with('=') || text.starts_with('\'') {
+        let has_qp = wb.style(cell.style_id).quote_prefix;
+        if has_qp || text_needs_quote_prefix(text) {
             let mut out = String::with_capacity(text.len() + 1);
             out.push('\'');
             out.push_str(text);
@@ -109,6 +112,61 @@ pub fn cell_raw_input(sheet: &Sheet, row: u32, col: u32) -> String {
     } else {
         cell.value.to_plain_string()
     }
+}
+
+fn text_needs_quote_prefix(text: &str) -> bool {
+    if text.starts_with('=') || text.starts_with('\'') {
+        return true;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case("TRUE") || trimmed.eq_ignore_ascii_case("FALSE") {
+        return true;
+    }
+    if CellError::from_code(trimmed).is_some() {
+        return true;
+    }
+    if trimmed.parse::<f64>().is_ok_and(f64::is_finite) {
+        return true;
+    }
+    looks_like_date_text(trimmed)
+}
+
+/// Detect common numeric date strings (`YYYY-MM-DD`, `M/D/YYYY`, `D/M/YYYY`, `M-D-YYYY`,
+/// `YYYY/MM/DD`) so quoted date literals keep their leading `'` when re-edited.
+fn looks_like_date_text(s: &str) -> bool {
+    for sep in ['/', '-'] {
+        let mut parts = s.split(sep);
+        let (Some(a), Some(b), Some(c), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if a.is_empty() || b.is_empty() || c.is_empty() {
+            continue;
+        }
+        if !a.bytes().all(|x| x.is_ascii_digit())
+            || !b.bytes().all(|x| x.is_ascii_digit())
+            || !c.bytes().all(|x| x.is_ascii_digit())
+        {
+            continue;
+        }
+        let (Ok(na), Ok(nb), Ok(nc)) = (a.parse::<u32>(), b.parse::<u32>(), c.parse::<u32>())
+        else {
+            continue;
+        };
+        // YYYY-MM-DD / YYYY/MM/DD or M/D/YYYY / D/M/YYYY / M/D/YY
+        let ymd = a.len() == 4 && (1..=12).contains(&nb) && (1..=31).contains(&nc);
+        let mdy_or_dmy = (c.len() == 2 || c.len() == 4)
+            && ((1..=12).contains(&na) && (1..=31).contains(&nb)
+                || (1..=31).contains(&na) && (1..=12).contains(&nb));
+        if ymd || mdy_or_dmy {
+            return true;
+        }
+    }
+    false
 }
 
 /// Determine whether a cell's value is literal, freshly calculated, cached, unsupported,
@@ -279,6 +337,9 @@ pub fn hit_test_grid(
             in_frozen_col: false,
         };
     };
+    let (row, col) = layout
+        .merged_range_at(row, col)
+        .map_or((row, col), |m| (m.start_row, m.start_col));
     let cell_ref = CellRef {
         sheet: sheet_id,
         row: RowId(row),
@@ -296,7 +357,7 @@ pub fn hit_test_grid(
         row_index: row,
         col_index: col,
         merge: merge_span_at(layout, row, col),
-        raw: cell_raw_input(sheet, row, col),
+        raw: cell_raw_input(wb, sheet, row, col),
         display,
         is_formula,
         state: cell_value_state(sheet_idx, row, col, sheet, recalc, cache_only),
@@ -336,7 +397,7 @@ pub fn cell_detail_at(
         },
         row_index: r,
         col_index: c,
-        raw: cell_raw_input(sheet, r, c),
+        raw: cell_raw_input(wb, sheet, r, c),
         display,
         is_formula,
         state: cell_value_state(sheet_idx, r, c, sheet, recalc, cache_only),
@@ -362,6 +423,7 @@ pub fn project_grid_patch(
     can_undo: bool,
     can_redo: bool,
     fingerprint: [u8; 32],
+    nav_epoch: u32,
     nav_seq: u64,
 ) -> GridPatch {
     let sheet = &wb.sheets[sheet_idx];
@@ -487,7 +549,7 @@ pub fn project_grid_patch(
         },
         active_row_index: active_r,
         active_col_index: active_c,
-        active_raw: cell_raw_input(sheet, active_r, active_c),
+        active_raw: cell_raw_input(wb, sheet, active_r, active_c),
         active_display,
         active_is_formula,
         active_state: cell_value_state(sheet_idx, active_r, active_c, sheet, recalc, cache_only),
@@ -508,8 +570,140 @@ pub fn project_grid_patch(
         can_redo,
         cells_truncated: truncated,
         fingerprint,
+        nav_epoch,
         nav_seq,
     }
+}
+
+fn cell_is_populated(sheet: &Sheet, row: u32, col: u32) -> bool {
+    sheet
+        .get_cell(row, col)
+        .is_some_and(|c| c.formula.is_some() || !c.value.is_empty())
+}
+
+/// Find the Excel data-region edge over the entire worksheet (`Ctrl+Arrow` / `End+Arrow` /
+/// `Ctrl+Shift+Arrow`):
+/// - Starting on a populated cell whose immediate neighbor in `direction` is also populated:
+///   jumps to the last contiguous populated cell before a blank (or the sheet edge).
+/// - Otherwise (blank current cell, or populated cell next to a blank):
+///   jumps to the next populated cell in `direction`, or the sheet edge if none exists.
+///
+/// Resolves any landed cell inside a merged range to its anchor.
+pub fn find_data_edge(
+    sheet: &Sheet,
+    layout: &GridLayout,
+    from_row: u32,
+    from_col: u32,
+    direction: GridNavDirection,
+) -> (u32, u32) {
+    let max_r = layout.extent_rows().saturating_sub(1);
+    let max_c = layout.extent_cols().saturating_sub(1);
+    let start_r = from_row.min(max_r);
+    let start_c = from_col.min(max_c);
+    // When starting from a merged cell, leave relative to the merge edge in `direction`.
+    let (edge_r, edge_c, start_populated) = match layout.merged_range_at(start_r, start_c) {
+        Some(m) => {
+            let pop = cell_is_populated(sheet, m.start_row, m.start_col);
+            let (er, ec) = match direction {
+                GridNavDirection::Up => (m.start_row, start_c),
+                GridNavDirection::Down => (m.end_row.min(max_r), start_c),
+                GridNavDirection::Left => (start_r, m.start_col),
+                GridNavDirection::Right => (start_r, m.end_col.min(max_c)),
+            };
+            (er, ec, pop)
+        }
+        None => (start_r, start_c, cell_is_populated(sheet, start_r, start_c)),
+    };
+
+    let (dr, dc): (i64, i64) = match direction {
+        GridNavDirection::Up => (-1, 0),
+        GridNavDirection::Down => (1, 0),
+        GridNavDirection::Left => (0, -1),
+        GridNavDirection::Right => (0, 1),
+    };
+    let step_once = |r: u32, c: u32| -> Option<(u32, u32)> {
+        let nr = i64::from(r) + dr;
+        let nc = i64::from(c) + dc;
+        if nr < 0 || nr > i64::from(max_r) || nc < 0 || nc > i64::from(max_c) {
+            None
+        } else {
+            Some((nr as u32, nc as u32))
+        }
+    };
+    let cell_effective_populated = |r: u32, c: u32| -> bool {
+        let (ar, ac) = layout
+            .merged_range_at(r, c)
+            .map_or((r, c), |m| (m.start_row, m.start_col));
+        cell_is_populated(sheet, ar, ac)
+    };
+
+    let Some((next_r, next_c)) = step_once(edge_r, edge_c) else {
+        return layout
+            .merged_range_at(start_r, start_c)
+            .map_or((start_r, start_c), |m| (m.start_row, m.start_col));
+    };
+
+    let landed = if start_populated && cell_effective_populated(next_r, next_c) {
+        let mut r = next_r;
+        let mut c = next_c;
+        while let Some((nr, nc)) = step_once(r, c) {
+            if !cell_effective_populated(nr, nc) {
+                break;
+            }
+            r = nr;
+            c = nc;
+        }
+        (r, c)
+    } else {
+        // Scan all populated cells in the entire sheet along this row/column line.
+        let found =
+            match direction {
+                GridNavDirection::Right => sheet
+                    .cells
+                    .range((edge_r, edge_c.saturating_add(1))..=(edge_r, max_c))
+                    .find_map(|(&(r, c), cell)| {
+                        (r == edge_r && (cell.formula.is_some() || !cell.value.is_empty()))
+                            .then_some((r, c))
+                    }),
+                GridNavDirection::Left => sheet
+                    .cells
+                    .range((edge_r, 0)..(edge_r, edge_c))
+                    .rev()
+                    .find_map(|(&(r, c), cell)| {
+                        (r == edge_r && (cell.formula.is_some() || !cell.value.is_empty()))
+                            .then_some((r, c))
+                    }),
+                GridNavDirection::Down => sheet
+                    .cells
+                    .range((edge_r.saturating_add(1), 0)..)
+                    .find_map(|(&(r, c), cell)| {
+                        (c == edge_c
+                            && r <= max_r
+                            && (cell.formula.is_some() || !cell.value.is_empty()))
+                        .then_some((r, c))
+                    }),
+                GridNavDirection::Up => {
+                    sheet
+                        .cells
+                        .range(..(edge_r, 0))
+                        .rev()
+                        .find_map(|(&(r, c), cell)| {
+                            (c == edge_c && (cell.formula.is_some() || !cell.value.is_empty()))
+                                .then_some((r, c))
+                        })
+                }
+            };
+        found.unwrap_or(match direction {
+            GridNavDirection::Up => (0, edge_c),
+            GridNavDirection::Down => (max_r, edge_c),
+            GridNavDirection::Left => (edge_r, 0),
+            GridNavDirection::Right => (edge_r, max_c),
+        })
+    };
+
+    layout
+        .merged_range_at(landed.0, landed.1)
+        .map_or(landed, |m| (m.start_row, m.start_col))
 }
 
 #[allow(clippy::too_many_arguments)]

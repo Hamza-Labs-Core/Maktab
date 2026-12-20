@@ -29,8 +29,8 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, GridHit, GridPatch, GridViewport, SheetId, SheetReply, SheetRequest,
-    WorkbookSummary,
+    CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
+    RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
@@ -218,6 +218,8 @@ pub enum HostAction {
     SheetHit(GridHit),
     /// Jadawel cell detail for formula bar hydration.
     SheetCell(CellDetail),
+    /// Jadawel whole-sheet data-edge navigation result (`Ctrl+Arrow` / `End+Arrow`).
+    SheetEdge(GridEdge),
     /// Replay after a Jadawel worker crash diverged from the acknowledged calculation outcome.
     SheetConflict,
 }
@@ -243,6 +245,7 @@ enum Pending {
     SheetSync,
     SheetHit,
     SheetCell,
+    SheetEdge,
 }
 
 struct InFlight {
@@ -1343,6 +1346,38 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Find the whole-sheet Excel data edge for `Ctrl+Arrow` / `End+Arrow` / `Ctrl+Shift+Arrow`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sheet_find_edge(
+        &mut self,
+        sheet: SheetId,
+        from_row: u32,
+        from_col: u32,
+        direction: GridNavDirection,
+        extend: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    ) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::FindEdge {
+                    sheet,
+                    from_row: RowId(from_row),
+                    from_col: ColId(from_col),
+                    direction,
+                    extend,
+                    nav_epoch,
+                    nav_seq,
+                }),
+                None,
+                Some((Pending::SheetEdge, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
     /// Explicitly export one Jadawel sheet as delimited text (CSV/TSV) with formula neutralization.
     pub fn sheet_export_delimited(
         &mut self,
@@ -1633,8 +1668,15 @@ impl WorkerSupervisor {
             (Pending::SheetCell, Reply::Sheet(SheetReply::Cell(cell))) => {
                 out.push(HostAction::SheetCell(cell));
             }
+            (Pending::SheetEdge, Reply::Sheet(SheetReply::Edge(edge))) => {
+                out.push(HostAction::SheetEdge(edge));
+            }
             (
-                Pending::SheetInspect | Pending::SheetSync | Pending::SheetHit | Pending::SheetCell,
+                Pending::SheetInspect
+                | Pending::SheetSync
+                | Pending::SheetHit
+                | Pending::SheetCell
+                | Pending::SheetEdge,
                 Reply::Failed { .. },
             ) => {}
             // A reply of the wrong kind for its request is a protocol violation.

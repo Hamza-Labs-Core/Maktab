@@ -28,7 +28,8 @@ use maktab_protocol::web::pdf::{
     UnlockInput,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, GridEdit, GridHit, GridPatch, GridViewport, SheetId, WorkbookSummary,
+    CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridNavDirection, GridPatch, GridViewport,
+    SheetId, WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
@@ -85,6 +86,7 @@ pub enum SheetHostEvent {
     Grid(GridPatch),
     Hit(GridHit),
     Cell(CellDetail),
+    Edge(GridEdge),
     EditRejected(WebErrorCode),
     Exported { format: LocalFormat, bytes: Vec<u8> },
     ExportFailed(WebErrorCode),
@@ -513,6 +515,26 @@ impl EngineHost {
     /// Request raw/display cell details for formula bar hydration.
     pub fn sheet_cell_detail(&self, at: CellRef) {
         let actions = self.with_supervisor(|supervisor| supervisor.sheet_cell_detail(at));
+        self.run(actions, None);
+    }
+
+    /// Find the whole-sheet Excel data edge for `Ctrl+Arrow` / `End+Arrow` / `Ctrl+Shift+Arrow`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sheet_find_edge(
+        &self,
+        sheet: SheetId,
+        from_row: u32,
+        from_col: u32,
+        direction: GridNavDirection,
+        extend: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    ) {
+        let actions = self.with_supervisor(|supervisor| {
+            supervisor.sheet_find_edge(
+                sheet, from_row, from_col, direction, extend, nav_epoch, nav_seq,
+            )
+        });
         self.run(actions, None);
     }
 
@@ -1076,6 +1098,9 @@ impl EngineHost {
                 }
                 HostAction::SheetCell(detail) => {
                     self.emit_sheet(SheetHostEvent::Cell(detail));
+                }
+                HostAction::SheetEdge(edge) => {
+                    self.emit_sheet(SheetHostEvent::Edge(edge));
                 }
                 HostAction::SheetConflict => {
                     self.emit_sheet(SheetHostEvent::Conflict);

@@ -999,9 +999,9 @@ fn cancel_and_release_are_silent_and_close_resets_the_link() {
 #[test]
 fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
     use maktab_protocol::web::sheet::{
-        CellDetail, CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdit,
-        GridFillDirection, GridHit, GridPatch, GridViewport, RecalcStatus, RowId, SheetId,
-        SheetReply, SheetRequest, SheetTabSummary, WorkbookSummary,
+        CellDetail, CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdge,
+        GridEdit, GridFillDirection, GridHit, GridNavDirection, GridPatch, GridViewport,
+        RecalcStatus, RowId, SheetId, SheetReply, SheetRequest, SheetTabSummary, WorkbookSummary,
     };
 
     let date = CivilDate::new(2024, 2, 29).unwrap();
@@ -1021,6 +1021,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
         sel_focus_row: 2,
         sel_focus_col: 1,
         dark: false,
+        nav_epoch: 2,
         nav_seq: 7,
     };
 
@@ -1081,6 +1082,15 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
         Request::Sheet(SheetRequest::ExportDelimited {
             sheet: SheetId(1),
             delimiter: b',',
+        }),
+        Request::Sheet(SheetRequest::FindEdge {
+            sheet: SheetId(1),
+            from_row: RowId(0),
+            from_col: ColId(0),
+            direction: GridNavDirection::Down,
+            extend: true,
+            nav_epoch: 2,
+            nav_seq: 9,
         }),
     ];
     for req in requests {
@@ -1174,6 +1184,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             can_redo: false,
             cells_truncated: false,
             fingerprint: [8; 32],
+            nav_epoch: 2,
             nav_seq: 7,
         })),
         Reply::Sheet(SheetReply::Hit(GridHit {
@@ -1198,6 +1209,14 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             state: CellValueState::Literal,
             protected: false,
             merge: None,
+        })),
+        Reply::Sheet(SheetReply::Edge(GridEdge {
+            sheet: SheetId(1),
+            row_index: 49,
+            col_index: 0,
+            extend: true,
+            nav_epoch: 2,
+            nav_seq: 9,
         })),
     ];
     for reply in replies {

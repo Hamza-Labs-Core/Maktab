@@ -527,11 +527,7 @@ pub fn AppShell() -> impl IntoView {
         } => {
             apply_sheet_edit(edit);
             if move_row != 0 || move_col != 0 {
-                sheet_grid.update(|g| {
-                    let nr = (i64::from(g.active_row) + i64::from(move_row)).max(0) as u32;
-                    let nc = (i64::from(g.active_col) + i64::from(move_col)).max(0) as u32;
-                    g.select_cell(nr, nc, false);
-                });
+                sheet_grid.update(|g| g.move_after_commit(move_row, move_col));
                 sync_sheet_viewport();
             }
             if let Some(grid_el) = sheet_grid_ref.get_untracked() {
@@ -540,11 +536,7 @@ pub fn AppShell() -> impl IntoView {
         }
         FormulaCommitAction::NoChange { move_row, move_col } => {
             if move_row != 0 || move_col != 0 {
-                sheet_grid.update(|g| {
-                    let nr = (i64::from(g.active_row) + i64::from(move_row)).max(0) as u32;
-                    let nc = (i64::from(g.active_col) + i64::from(move_col)).max(0) as u32;
-                    g.select_cell(nr, nc, false);
-                });
+                sheet_grid.update(|g| g.move_after_commit(move_row, move_col));
                 sync_sheet_viewport();
             }
             if let Some(grid_el) = sheet_grid_ref.get_untracked() {
@@ -604,6 +596,12 @@ pub fn AppShell() -> impl IntoView {
             SheetHostEvent::Cell(detail) => {
                 sheet_formula.update(|f| f.hydrate(detail.at, &detail.raw));
             }
+            SheetHostEvent::Edge(edge) => {
+                let moved = sheet_grid.try_update(|g| g.on_edge(&edge)).unwrap_or(false);
+                if moved {
+                    sync_sheet_viewport();
+                }
+            }
             SheetHostEvent::EditRejected(code) => {
                 let s = strings.get_untracked();
                 if code == WebErrorCode::Permission {
@@ -641,6 +639,7 @@ pub fn AppShell() -> impl IntoView {
                 announce_error(strings.get_untracked().sheet_conflict_banner);
             }
             SheetHostEvent::WorkerRestarted => {
+                sheet_grid.update(JadawelGridState::on_worker_restarted);
                 // Preserve any unsent draft as a visible conflict candidate without auto-replaying.
                 sheet_formula.update(|f| {
                     if f.editing && f.draft != f.committed_raw {
@@ -3067,6 +3066,22 @@ pub fn AppShell() -> impl IntoView {
                                             GridKeyOutcome::ViewportChanged => {
                                                 ev.prevent_default();
                                                 sync_sheet_viewport();
+                                            }
+                                            GridKeyOutcome::FindEdge {
+                                                from_row,
+                                                from_col,
+                                                direction,
+                                                extend,
+                                                nav_epoch,
+                                                nav_seq,
+                                            } => {
+                                                ev.prevent_default();
+                                                let sheet =
+                                                    sheet_grid.with_untracked(|g| g.active_sheet);
+                                                engine_host.get_value().sheet_find_edge(
+                                                    sheet, from_row, from_col, direction, extend,
+                                                    nav_epoch, nav_seq,
+                                                );
                                             }
                                             GridKeyOutcome::BeginInlineEdit { initial } => {
                                                 ev.prevent_default();

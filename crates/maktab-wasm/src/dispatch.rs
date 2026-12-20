@@ -18,8 +18,8 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, UnlockInput,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, GridHit, GridPatch, GridViewport, SheetId, SheetReply, SheetRequest,
-    WorkbookSummary,
+    CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
+    RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
@@ -111,6 +111,20 @@ pub trait EngineSession {
         _sheet: SheetId,
         _delimiter: u8,
     ) -> Result<Vec<u8>, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sheet_find_edge(
+        &self,
+        _sheet: SheetId,
+        _from_row: RowId,
+        _from_col: ColId,
+        _direction: GridNavDirection,
+        _extend: bool,
+        _nav_epoch: u32,
+        _nav_seq: u64,
+    ) -> Result<GridEdge, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 }
@@ -796,6 +810,20 @@ impl<E: EngineSession> Dispatcher<E> {
                 let len = u32::try_from(bytes.len()).map_err(|_| WebErrorCode::Limit)?;
                 Ok((Reply::Bytes { len }, Payload::Bytes(bytes)))
             }
+            SheetRequest::FindEdge {
+                sheet,
+                from_row,
+                from_col,
+                direction,
+                extend,
+                nav_epoch,
+                nav_seq,
+            } => self
+                .document
+                .sheet_find_edge(
+                    sheet, from_row, from_col, direction, extend, nav_epoch, nav_seq,
+                )
+                .map(|edge| (Reply::Sheet(SheetReply::Edge(edge)), Payload::None)),
         }
     }
 

@@ -328,6 +328,29 @@ export function buildSparseWorkloadXlsx(maxRow = 500_000): Buffer {
   });
 }
 
+/** Keyboard-navigation fixture: A1:A50 filled (past viewport), vertical merge C2:C4, C5/C6 below. */
+export function buildKeyboardNavXlsx(): Buffer {
+  const cells: XlsxCell[] = [];
+  for (let r = 1; r <= 50; r++) {
+    cells.push({ ref: `A${r}`, value: r });
+  }
+  cells.push(
+    { ref: "C2", value: "MergeHead" },
+    { ref: "C5", value: "BelowMerge" },
+    { ref: "C6", value: "Row6" },
+  );
+  return buildXlsx({
+    sheets: [
+      {
+        name: "NavSheet",
+        rtl: false,
+        merges: ["C2:C4"],
+        cells,
+      },
+    ],
+  });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const here = dirname(fileURLToPath(import.meta.url));
   writeFileSync(join(here, "rtl-frozen.xlsx"), buildRtlFrozenXlsx());

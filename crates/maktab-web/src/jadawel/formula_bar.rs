@@ -205,26 +205,20 @@ impl FormulaBarState {
     /// into spaces, and neutralize leading `=` as literal text unless formula entry is
     /// already explicit (`self.draft.starts_with('=')`).
     pub fn sanitize_paste(&self, pasted: &str) -> String {
-        let cleaned = clean_pasted_text(pasted);
-        let explicit_formula = self.draft.starts_with('=');
-        if !explicit_formula && cleaned.starts_with('=') {
-            format!("'{cleaned}")
-        } else {
-            cleaned
-        }
+        sanitize_paste_for_prefix(&self.draft, pasted)
     }
 
     /// Apply a clipboard paste event into the active draft at optional UTF-16 selection
-    /// bounds `(sel_start, sel_end)` from an `HTMLInputElement`. Neutralizes pasted
-    /// formulas (such as `=HYPERLINK(...)`) as literal text with a leading `'` unless the
-    /// user had already explicitly entered formula mode (`=`) before the paste site.
+    /// bounds `(sel_start, sel_end)` from an `HTMLInputElement`. Routes through the same
+    /// paste sanitizer as [`Self::sanitize_paste`], neutralizing pasted formulas (such as
+    /// `=HYPERLINK(...)`) as literal text with a leading `'` unless the user had already
+    /// explicitly entered formula mode (`=`) before the paste site.
     pub fn apply_paste(
         &mut self,
         pasted: &str,
         sel_start_utf16: Option<usize>,
         sel_end_utf16: Option<usize>,
     ) -> String {
-        let cleaned = clean_pasted_text(pasted);
         let start_byte = sel_start_utf16
             .map(|u| utf16_to_byte_index(&self.draft, u))
             .unwrap_or(self.draft.len());
@@ -234,12 +228,7 @@ impl FormulaBarState {
             .max(start_byte);
         let prefix = &self.draft[..start_byte];
         let suffix = &self.draft[end_byte..];
-        let explicit_formula = prefix.starts_with('=');
-        let inserted = if !explicit_formula && prefix.is_empty() && cleaned.starts_with('=') {
-            format!("'{cleaned}")
-        } else {
-            cleaned
-        };
+        let inserted = sanitize_paste_for_prefix(prefix, pasted);
         let mut next = String::with_capacity(prefix.len() + inserted.len() + suffix.len());
         next.push_str(prefix);
         next.push_str(&inserted);
@@ -250,15 +239,20 @@ impl FormulaBarState {
     }
 }
 
-fn clean_pasted_text(pasted: &str) -> String {
-    pasted
+fn sanitize_paste_for_prefix(prefix: &str, pasted: &str) -> String {
+    let cleaned: String = pasted
         .chars()
         .filter(|&c| c == '\t' || c == '\n' || c == '\r' || !c.is_control())
         .map(|c| match c {
             '\r' | '\n' | '\t' => ' ',
             other => other,
         })
-        .collect()
+        .collect();
+    if prefix.is_empty() && cleaned.starts_with('=') {
+        format!("'{cleaned}")
+    } else {
+        cleaned
+    }
 }
 
 fn utf16_to_byte_index(s: &str, utf16_offset: usize) -> usize {

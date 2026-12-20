@@ -13,8 +13,8 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
-    CellRef, CivilDate, ColId, GridEdit, GridFillDirection, GridViewport, RowId, SheetId,
-    SheetReply, SheetRequest, MAX_GRID_PATCH_CELLS,
+    CellRef, CivilDate, ColId, GridEdit, GridFillDirection, GridNavDirection, GridViewport, RowId,
+    SheetId, SheetReply, SheetRequest, MAX_GRID_PATCH_CELLS,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -246,6 +246,7 @@ fn rtl_frozen_pane_hit_merged_anchor_and_hidden_row_projection() {
         sel_focus_row: 0,
         sel_focus_col: 0,
         dark: false,
+        nav_epoch: 1,
         nav_seq: 1,
     };
 
@@ -382,6 +383,7 @@ fn sparse_large_sheet_projects_bounded_viewport_and_enforces_truncation_read_onl
                 sel_focus_row: 499_999,
                 sel_focus_col: 10,
                 dark: false,
+                nav_epoch: 1,
                 nav_seq: 2,
             })),
             None,
@@ -667,4 +669,292 @@ fn protected_sheet_zip_bomb_formula_delimited_export_and_fill_shifting() {
             retryable: false,
         }
     );
+}
+
+#[test]
+fn whole_sheet_find_edge_quote_prefix_round_trip_and_merge_write_guards() {
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    let mut wb = Workbook::new("EdgeQuoteMerge", SourceFormat::Xlsx);
+    let mut sh = Sheet::new("Sheet1");
+    // Fill A1:A50 (well past a 20-row viewport) and leave A51 blank, with A60 filled.
+    for r in 0..50u32 {
+        sh.set_cell(
+            r,
+            0,
+            Cell {
+                value: CellValue::Number(f64::from(r + 1)),
+                ..Default::default()
+            },
+        );
+    }
+    sh.set_cell(
+        59,
+        0,
+        Cell {
+            value: CellValue::text("AfterGap"),
+            ..Default::default()
+        },
+    );
+    // Horizontal run on row 0: A1, B1, C1 (cols 0..=2), gap at D1, E1 filled (col 4).
+    sh.set_cell(
+        0,
+        1,
+        Cell {
+            value: CellValue::Number(2.0),
+            ..Default::default()
+        },
+    );
+    sh.set_cell(
+        0,
+        2,
+        Cell {
+            value: CellValue::Number(3.0),
+            ..Default::default()
+        },
+    );
+    sh.set_cell(
+        0,
+        4,
+        Cell {
+            value: CellValue::Number(5.0),
+            ..Default::default()
+        },
+    );
+    // Vertical merge C2:C4 (rows 1..=3, col 2) with anchor C2.
+    sh.merged_cells.push(MergedRange::clamped(1, 2, 3, 2));
+    sh.set_cell(
+        1,
+        2,
+        Cell {
+            value: CellValue::text("MergedAnchor"),
+            ..Default::default()
+        },
+    );
+    wb.sheets.push(sh);
+    let bytes = write_xlsx(&wb).unwrap();
+
+    let mut rig = Rig::new(JadawelSession::new());
+    assert!(matches!(
+        rig.send(
+            Request::Open {
+                format: LocalFormat::Xlsx,
+                len: bytes.len() as u32,
+            },
+            Some(&bytes)
+        )
+        .0,
+        Reply::Opened(_)
+    ));
+
+    // 1. Whole-sheet FindEdge crosses beyond the visible 20-row viewport!
+    let find = |rig: &mut Rig, row: u32, col: u32, dir: GridNavDirection, extend: bool| match rig
+        .send(
+            Request::Sheet(SheetRequest::FindEdge {
+                sheet: SheetId(1),
+                from_row: RowId(row),
+                from_col: ColId(col),
+                direction: dir,
+                extend,
+                nav_epoch: 1,
+                nav_seq: 42,
+            }),
+            None,
+        )
+        .0
+    {
+        Reply::Sheet(SheetReply::Edge(e)) => e,
+        other => panic!("unexpected {other:?}"),
+    };
+    // Filled A1 -> Ctrl+Down lands on A50 (row 49), NOT row 19!
+    let e1 = find(&mut rig, 0, 0, GridNavDirection::Down, false);
+    assert_eq!((e1.row_index, e1.col_index, e1.extend), (49, 0, false));
+    // From A50 (edge of block, A51 blank) -> Ctrl+Down jumps across blank gap to A60 (row 59).
+    let e2 = find(&mut rig, 49, 0, GridNavDirection::Down, true);
+    assert_eq!((e2.row_index, e2.col_index, e2.extend), (59, 0, true));
+    // From A60 with nothing below -> Ctrl+Down jumps to the sheet bottom edge.
+    let e3 = find(&mut rig, 59, 0, GridNavDirection::Down, false);
+    assert_eq!((e3.row_index, e3.col_index), (1_048_575, 0));
+    // From bottom edge -> Ctrl+Up jumps back to A60 (row 59).
+    let e4 = find(&mut rig, 1_048_575, 0, GridNavDirection::Up, false);
+    assert_eq!((e4.row_index, e4.col_index), (59, 0));
+    // From A1 -> Ctrl+Right lands on C1 (col 2); from C1 -> Ctrl+Right lands on E1 (col 4).
+    let e5 = find(&mut rig, 0, 0, GridNavDirection::Right, false);
+    assert_eq!((e5.row_index, e5.col_index), (0, 2));
+    let e6 = find(&mut rig, 0, 2, GridNavDirection::Right, false);
+    assert_eq!((e6.row_index, e6.col_index), (0, 4));
+
+    // 2. Leading `'` round-trips `'00123`, `'TRUE`, and `'1/1/2026` through edit, CellDetail,
+    // re-commit, AND XLSX export/reopen!
+    let quoted_cases = [
+        (0u32, 6u32, "'00123", "00123"),
+        (1, 6, "'TRUE", "TRUE"),
+        (2, 6, "'1/1/2026", "1/1/2026"),
+    ];
+    for (idx, &(r, c, raw, display)) in quoted_cases.iter().enumerate() {
+        assert!(matches!(
+            rig.send(
+                Request::Apply(Op {
+                    id: [(100 + idx) as u8; 16],
+                    command: Command::Grid(GridEdit::SetInput {
+                        at: CellRef::new(1, r, c),
+                        raw: raw.into(),
+                        date,
+                    }),
+                }),
+                None,
+            )
+            .0,
+            Reply::Applied { .. }
+        ));
+        let detail = match rig
+            .send(
+                Request::Sheet(SheetRequest::CellDetail {
+                    at: CellRef::new(1, r, c),
+                }),
+                None,
+            )
+            .0
+        {
+            Reply::Sheet(SheetReply::Cell(d)) => d,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(detail.display, display, "display hides quote prefix");
+        assert_eq!(detail.raw, raw, "cell_raw_input preserves leading '");
+
+        // Re-committing `detail.raw` keeps it as text with exact same display and raw!
+        assert!(matches!(
+            rig.send(
+                Request::Apply(Op {
+                    id: [(110 + idx) as u8; 16],
+                    command: Command::Grid(GridEdit::SetInput {
+                        at: CellRef::new(1, r, c),
+                        raw: detail.raw.clone(),
+                        date,
+                    }),
+                }),
+                None,
+            )
+            .0,
+            Reply::Applied { .. }
+        ));
+        let detail2 = match rig
+            .send(
+                Request::Sheet(SheetRequest::CellDetail {
+                    at: CellRef::new(1, r, c),
+                }),
+                None,
+            )
+            .0
+        {
+            Reply::Sheet(SheetReply::Cell(d)) => d,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(detail2.display, display);
+        assert_eq!(detail2.raw, raw);
+    }
+
+    // Export to XLSX and reopen in a fresh worker: `quotePrefix="1"` survives!
+    let (exp_reply, exp_payload) = rig.send(Request::Export(LocalFormat::Xlsx), None);
+    assert!(matches!(exp_reply, Reply::Bytes { .. }));
+    let saved = match exp_payload {
+        Payload::Bytes(b) => b,
+        other => panic!("unexpected {other:?}"),
+    };
+    let mut rig2 = Rig::new(JadawelSession::new());
+    assert!(matches!(
+        rig2.send(
+            Request::Open {
+                format: LocalFormat::Xlsx,
+                len: saved.len() as u32,
+            },
+            Some(&saved),
+        )
+        .0,
+        Reply::Opened(_)
+    ));
+    for &(r, c, raw, display) in &quoted_cases {
+        let detail = match rig2
+            .send(
+                Request::Sheet(SheetRequest::CellDetail {
+                    at: CellRef::new(1, r, c),
+                }),
+                None,
+            )
+            .0
+        {
+            Reply::Sheet(SheetReply::Cell(d)) => d,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(detail.display, display);
+        assert_eq!(detail.raw, raw);
+    }
+
+    // 3. Attempting to write to hidden merged follower C4 (3, 2) redirects to anchor C2 (1, 2).
+    assert!(matches!(
+        rig.send(
+            Request::Apply(Op {
+                id: [120; 16],
+                command: Command::Grid(GridEdit::SetInput {
+                    at: CellRef::new(1, 3, 2),
+                    raw: "UpdatedAnchor".into(),
+                    date,
+                }),
+            }),
+            None,
+        )
+        .0,
+        Reply::Applied { .. }
+    ));
+    let anchor = match rig
+        .send(
+            Request::Sheet(SheetRequest::CellDetail {
+                at: CellRef::new(1, 1, 2),
+            }),
+            None,
+        )
+        .0
+    {
+        Reply::Sheet(SheetReply::Cell(d)) => d,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(anchor.display, "UpdatedAnchor");
+
+    // 4. FillRange over part of merge C2:C4 (e.g. C1:C3) is refused without mutating C2.
+    let partial_fill = rig
+        .send(
+            Request::Apply(Op {
+                id: [121; 16],
+                command: Command::Grid(GridEdit::FillRange {
+                    sheet: SheetId(1),
+                    start_row: RowId(0),
+                    start_col: ColId(2),
+                    end_row: RowId(2),
+                    end_col: ColId(2),
+                    direction: GridFillDirection::Down,
+                    date,
+                }),
+            }),
+            None,
+        )
+        .0;
+    assert_eq!(
+        partial_fill,
+        Reply::Failed {
+            code: WebErrorCode::Unsupported,
+            retryable: false,
+        }
+    );
+    let anchor_after = match rig
+        .send(
+            Request::Sheet(SheetRequest::CellDetail {
+                at: CellRef::new(1, 1, 2),
+            }),
+            None,
+        )
+        .0
+    {
+        Reply::Sheet(SheetReply::Cell(d)) => d,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(anchor_after.display, "UpdatedAnchor");
 }

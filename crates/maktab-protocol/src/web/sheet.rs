@@ -377,6 +377,36 @@ impl ClockFaultKind {
     }
 }
 
+/// Logical navigation direction for whole-sheet `Ctrl+Arrow` / `End+Arrow` edge search.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum GridNavDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl GridNavDirection {
+    fn wire(self) -> u8 {
+        match self {
+            Self::Up => 0,
+            Self::Down => 1,
+            Self::Left => 2,
+            Self::Right => 3,
+        }
+    }
+
+    fn from_wire(tag: u8) -> Result<Self, WebErrorCode> {
+        match tag {
+            0 => Ok(Self::Up),
+            1 => Ok(Self::Down),
+            2 => Ok(Self::Left),
+            3 => Ok(Self::Right),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
+
 /// Direction for a batched range fill (`Ctrl+D` / `Ctrl+R`).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum GridFillDirection {
@@ -570,6 +600,9 @@ pub struct GridViewport {
     pub sel_focus_row: u32,
     pub sel_focus_col: u32,
     pub dark: bool,
+    /// Client session/recovery epoch paired with `nav_seq` so resets after open or worker
+    /// recovery are distinguishable from stale replies.
+    pub nav_epoch: u32,
     /// Monotonic client navigation sequence echoed on the resulting [`GridPatch`] so late
     /// replies cannot overwrite a newer local active cell.
     pub nav_seq: u64,
@@ -590,6 +623,7 @@ impl GridViewport {
         w.u32(self.sel_focus_row);
         w.u32(self.sel_focus_col);
         w.bool(self.dark);
+        w.u32(self.nav_epoch);
         w.u64(self.nav_seq);
     }
 
@@ -608,6 +642,7 @@ impl GridViewport {
             sel_focus_row: r.u32()?,
             sel_focus_col: r.u32()?,
             dark: r.bool()?,
+            nav_epoch: r.u32()?,
             nav_seq: r.u64()?,
         };
         if vp.width_px == 0
@@ -639,6 +674,17 @@ pub enum SheetRequest {
     CellDetail { at: CellRef },
     /// Explicitly export a single sheet as delimited text (CSV/TSV) with formula neutralization.
     ExportDelimited { sheet: SheetId, delimiter: u8 },
+    /// Find the Excel data-region edge over the entire sheet (`Ctrl+Arrow` / `End+Arrow` /
+    /// `Ctrl+Shift+Arrow`), including populated cells beyond the currently visible viewport.
+    FindEdge {
+        sheet: SheetId,
+        from_row: RowId,
+        from_col: ColId,
+        direction: GridNavDirection,
+        extend: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
 }
 
 impl SheetRequest {
@@ -668,6 +714,24 @@ impl SheetRequest {
                 w.u32(sheet.0);
                 w.u8(*delimiter);
             }
+            Self::FindEdge {
+                sheet,
+                from_row,
+                from_col,
+                direction,
+                extend,
+                nav_epoch,
+                nav_seq,
+            } => {
+                w.u8(6);
+                w.u32(sheet.0);
+                w.u32(from_row.0);
+                w.u32(from_col.0);
+                w.u8(direction.wire());
+                w.bool(*extend);
+                w.u32(*nav_epoch);
+                w.u64(*nav_seq);
+            }
         }
     }
 
@@ -691,6 +755,15 @@ impl SheetRequest {
                 }
                 Self::ExportDelimited { sheet, delimiter }
             }
+            6 => Self::FindEdge {
+                sheet: SheetId(r.u32()?),
+                from_row: RowId(r.u32()?),
+                from_col: ColId(r.u32()?),
+                direction: GridNavDirection::from_wire(r.u8()?)?,
+                extend: r.bool()?,
+                nav_epoch: r.u32()?,
+                nav_seq: r.u64()?,
+            },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -899,6 +972,8 @@ pub struct GridPatch {
     pub can_redo: bool,
     pub cells_truncated: bool,
     pub fingerprint: [u8; 32],
+    /// Navigation epoch echoed from the [`GridViewport`] that produced this patch.
+    pub nav_epoch: u32,
     /// Navigation sequence echoed from the [`GridViewport`] that produced this patch.
     pub nav_seq: u64,
 }
@@ -938,6 +1013,7 @@ impl GridPatch {
         w.bool(self.can_redo);
         w.bool(self.cells_truncated);
         w.raw(&self.fingerprint);
+        w.u32(self.nav_epoch);
         w.u64(self.nav_seq);
     }
 
@@ -1003,6 +1079,7 @@ impl GridPatch {
             can_redo: r.bool()?,
             cells_truncated: r.bool()?,
             fingerprint: r.array()?,
+            nav_epoch: r.u32()?,
             nav_seq: r.u64()?,
         })
     }
@@ -1129,6 +1206,39 @@ impl CellDetail {
     }
 }
 
+/// Whole-sheet Excel data-edge reply for `Ctrl+Arrow` / `End+Arrow` / `Ctrl+Shift+Arrow`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GridEdge {
+    pub sheet: SheetId,
+    pub row_index: u32,
+    pub col_index: u32,
+    pub extend: bool,
+    pub nav_epoch: u32,
+    pub nav_seq: u64,
+}
+
+impl GridEdge {
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.u32(self.sheet.0);
+        w.u32(self.row_index);
+        w.u32(self.col_index);
+        w.bool(self.extend);
+        w.u32(self.nav_epoch);
+        w.u64(self.nav_seq);
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(Self {
+            sheet: SheetId(r.u32()?),
+            row_index: r.u32()?,
+            col_index: r.u32()?,
+            extend: r.bool()?,
+            nav_epoch: r.u32()?,
+            nav_seq: r.u64()?,
+        })
+    }
+}
+
 /// Spreadsheet replies carried in [`super::frame::Reply::Sheet`] (wire tag `14`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SheetReply {
@@ -1136,6 +1246,7 @@ pub enum SheetReply {
     Grid(GridPatch),
     Hit(GridHit),
     Cell(CellDetail),
+    Edge(GridEdge),
 }
 
 impl SheetReply {
@@ -1157,6 +1268,10 @@ impl SheetReply {
                 w.u8(4);
                 cell.write(w);
             }
+            Self::Edge(edge) => {
+                w.u8(5);
+                edge.write(w);
+            }
         }
     }
 
@@ -1166,6 +1281,7 @@ impl SheetReply {
             2 => Self::Grid(GridPatch::read(r)?),
             3 => Self::Hit(GridHit::read(r)?),
             4 => Self::Cell(CellDetail::read(r)?),
+            5 => Self::Edge(GridEdge::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }

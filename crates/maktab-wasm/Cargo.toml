@@ -18,8 +18,8 @@ shara2e7 = []
 
 [dependencies]
 brotli-decompressor = "5"
-jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "19fc6b0f721419a3a9899561e6877d47fe332de1", default-features = false, optional = true }
-jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "19fc6b0f721419a3a9899561e6877d47fe332de1", default-features = false, optional = true }
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "2d121deaa9630acd24d22eaf27d4621797ab4429", default-features = false, optional = true }
+jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "2d121deaa9630acd24d22eaf27d4621797ab4429", default-features = false, optional = true }
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
 nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7c711e1824c8392f459d7e8879f23f80a1a4a063", default-features = false, optional = true }

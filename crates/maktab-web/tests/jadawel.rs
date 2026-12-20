@@ -3,8 +3,9 @@
 //! paste sanitization, ARIA grid projection and bilingual strings.
 
 use maktab_protocol::web::sheet::{
-    CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdit, GridFillDirection,
-    GridPatch, RecalcStatus, RowId, SheetId, SheetTabSummary, WorkbookSummary,
+    CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdge, GridEdit,
+    GridFillDirection, GridNavDirection, GridPatch, RecalcStatus, RowId, SheetId, SheetTabSummary,
+    WorkbookSummary,
 };
 use maktab_protocol::web::LocalFormat;
 use maktab_web::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
@@ -285,6 +286,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
         can_redo: false,
         cells_truncated: false,
         fingerprint: [2; 32],
+        nav_epoch: 1,
         nav_seq: 1,
     };
 
@@ -369,6 +371,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         can_redo: false,
         cells_truncated: false,
         fingerprint: [3; 32],
+        nav_epoch: 1,
         nav_seq: 0,
     };
     assert!(grid.on_patch(patch.clone()));
@@ -380,7 +383,11 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
     );
     assert_eq!((grid.active_row, grid.active_col), (0, 3));
 
-    // A stale patch with an older nav_seq must NOT overwrite the newer active cell D1.
+    // A stale patch with nav_seq == 0 MUST NOT overwrite the newer active cell D1!
+    assert!(!grid.on_patch(patch.clone()));
+    assert_eq!((grid.active_row, grid.active_col), (0, 3));
+
+    // A stale patch with an older non-zero nav_seq must also be rejected.
     let mut stale = patch.clone();
     stale.nav_seq = grid.nav_seq.saturating_sub(1).max(1);
     if stale.nav_seq == grid.nav_seq {
@@ -391,23 +398,168 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
     assert!(!grid.on_patch(stale));
     assert_eq!((grid.active_row, grid.active_col), expected);
 
-    // Ctrl+Arrow and End+Arrow jump across data edges like Excel.
+    // Worker recovery / reset bumps nav_epoch so patches from older epochs are rejected.
+    let old_epoch = grid.nav_epoch;
+    grid.on_worker_restarted();
+    assert_ne!(grid.nav_epoch, old_epoch);
+    assert_eq!(grid.nav_seq, 0);
+    let mut old_epoch_patch = patch.clone();
+    old_epoch_patch.nav_epoch = old_epoch;
+    old_epoch_patch.nav_seq = 0;
+    assert!(!grid.on_patch(old_epoch_patch));
+    let mut new_epoch_patch = patch.clone();
+    new_epoch_patch.nav_epoch = grid.nav_epoch;
+    new_epoch_patch.nav_seq = 0;
+    assert!(grid.on_patch(new_epoch_patch));
+
+    // Ctrl+Arrow, Ctrl+Shift+Arrow, and End+Arrow request whole-sheet FindEdge from worker.
     grid.select_cell(0, 3, false);
+    let expected_seq = grid.nav_seq + 1;
     assert_eq!(
         grid.handle_key("ArrowRight", true, false, false, false, date),
-        GridKeyOutcome::ViewportChanged
+        GridKeyOutcome::FindEdge {
+            from_row: 0,
+            from_col: 3,
+            direction: GridNavDirection::Right,
+            extend: false,
+            nav_epoch: grid.nav_epoch,
+            nav_seq: expected_seq,
+        }
     );
+    // Stale edge reply with wrong seq is ignored; matching edge moves active cell.
+    assert!(!grid.on_edge(&GridEdge {
+        sheet: SheetId(1),
+        row_index: 0,
+        col_index: 9,
+        extend: false,
+        nav_epoch: grid.nav_epoch,
+        nav_seq: expected_seq - 1,
+    }));
+    assert!(grid.on_edge(&GridEdge {
+        sheet: SheetId(1),
+        row_index: 0,
+        col_index: 5,
+        extend: false,
+        nav_epoch: grid.nav_epoch,
+        nav_seq: expected_seq,
+    }));
     assert_eq!((grid.active_row, grid.active_col), (0, 5));
-    // End then ArrowLeft jumps back to D1 (0, 3).
+
+    // Ctrl+Shift+ArrowDown extends selection using whole-sheet FindEdge.
+    let shift_seq = grid.nav_seq + 1;
+    assert_eq!(
+        grid.handle_key("ArrowDown", true, true, false, false, date),
+        GridKeyOutcome::FindEdge {
+            from_row: 0,
+            from_col: 5,
+            direction: GridNavDirection::Down,
+            extend: true,
+            nav_epoch: grid.nav_epoch,
+            nav_seq: shift_seq,
+        }
+    );
+    assert!(grid.on_edge(&GridEdge {
+        sheet: SheetId(1),
+        row_index: 49,
+        col_index: 5,
+        extend: true,
+        nav_epoch: grid.nav_epoch,
+        nav_seq: shift_seq,
+    }));
+    assert_eq!(grid.selection_bounds(), (0, 5, 49, 5));
+
+    // End then ArrowLeft emits FindEdge Left.
+    grid.select_cell(0, 5, false);
     assert_eq!(
         grid.handle_key("End", false, false, false, false, date),
         GridKeyOutcome::ViewportChanged
     );
+    let end_seq = grid.nav_seq + 1;
     assert_eq!(
         grid.handle_key("ArrowLeft", false, false, false, false, date),
+        GridKeyOutcome::FindEdge {
+            from_row: 0,
+            from_col: 5,
+            direction: GridNavDirection::Left,
+            extend: false,
+            nav_epoch: grid.nav_epoch,
+            nav_seq: end_seq,
+        }
+    );
+
+    // Merged-cell entry from EVERY side selects the anchor; leaving moves past the merge edge.
+    let mut vmerge_grid = JadawelGridState::default();
+    vmerge_grid.on_summary(sample_summary(false, true, false));
+    let vmerge_patch = GridPatch {
+        sheet: SheetId(1),
+        rtl: false,
+        protected: false,
+        active: CellRef::new(1, 4, 0),
+        active_row_index: 4,
+        active_col_index: 0,
+        active_raw: "Below".into(),
+        active_display: "Below".into(),
+        active_is_formula: false,
+        active_state: CellValueState::Literal,
+        active_merge: None,
+        visible_row_start: 0,
+        visible_row_end: 10,
+        visible_col_start: 0,
+        visible_col_end: 10,
+        frozen_rows: 0,
+        frozen_cols: 0,
+        total_rows: 100,
+        total_cols: 26,
+        total_width_px: 1664,
+        total_height_px: 2400,
+        cells: vec![
+            make_cell(
+                1,
+                0,
+                "MergedA2A4",
+                Some(CellSpan {
+                    row_span: 3,
+                    col_span: 1,
+                }),
+            ),
+            make_cell(4, 0, "Below", None),
+        ],
+        recalc: RecalcStatus::default(),
+        can_undo: false,
+        can_redo: false,
+        cells_truncated: false,
+        fingerprint: [4; 32],
+        nav_epoch: 1,
+        nav_seq: 0,
+    };
+    assert!(vmerge_grid.on_patch(vmerge_patch));
+    assert_eq!((vmerge_grid.active_row, vmerge_grid.active_col), (4, 0));
+
+    // ArrowUp from A5 into merge A2:A4 lands on anchor A2 (row 1), NOT hidden A4 (row 3)!
+    assert_eq!(
+        vmerge_grid.handle_key("ArrowUp", false, false, false, false, date),
         GridKeyOutcome::ViewportChanged
     );
-    assert_eq!((grid.active_row, grid.active_col), (0, 3));
+    assert_eq!((vmerge_grid.active_row, vmerge_grid.active_col), (1, 0));
+
+    // ArrowDown from anchor A2 (merge A2:A4) lands on A5 (row 4), NOT skipping A5:A6 to A7!
+    assert_eq!(
+        vmerge_grid.handle_key("ArrowDown", false, false, false, false, date),
+        GridKeyOutcome::ViewportChanged
+    );
+    assert_eq!((vmerge_grid.active_row, vmerge_grid.active_col), (4, 0));
+
+    // Entering from the right (B4 -> ArrowLeft into hidden A4) also selects anchor A2 (1, 0)!
+    vmerge_grid.select_cell(3, 1, false);
+    assert_eq!(
+        vmerge_grid.handle_key("ArrowLeft", false, false, false, false, date),
+        GridKeyOutcome::ViewportChanged
+    );
+    assert_eq!((vmerge_grid.active_row, vmerge_grid.active_col), (1, 0));
+
+    // Committing an edit inside merge A2:A4 and moving down lands on A5 (row 4), not hidden A3!
+    vmerge_grid.move_after_commit(1, 0);
+    assert_eq!((vmerge_grid.active_row, vmerge_grid.active_col), (4, 0));
 
     // aria-selected marks EVERY cell in a Shift selection range.
     let rows = project_accessible_rows_with_selection(&patch, (0, 0, 4, 3));
