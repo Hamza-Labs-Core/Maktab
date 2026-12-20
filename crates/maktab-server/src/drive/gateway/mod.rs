@@ -23,6 +23,7 @@ pub mod grants;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg_store;
 
+use crate::drive::acl::AclRevocation;
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::blob_grant::{
     compute_parts_manifest_sha256, derive_staged_part_key as crypto_derive_staged_part_key,
@@ -40,6 +41,7 @@ use maktab_protocol::drive_gateway::{
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
+use uuid::Uuid;
 
 /// Canonical opaque workspace handle carried in signed grants (UUID string, never PII).
 pub fn workspace_handle_for(workspace_id: WorkspaceId) -> String {
@@ -130,13 +132,24 @@ pub struct PendingFinalizeRecord {
 /// cannot roll back revocations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevocationLedgerEntry {
+    /// The entry's id. A Drive database records the ids of the entries it has applied
+    /// (`drive_ledger_applied`) in the transaction of each change, so a restored database
+    /// names exactly the ledgered changes it already has.
+    pub entry_id: Uuid,
     pub region: BlobRegion,
     pub tenant_id: TenantId,
     pub workspace_id: WorkspaceId,
     pub doc_id: DocumentId,
     pub subject_id: String,
+    /// For a blob-side revocation (`revoke_subject`), the access row's next generation.
+    /// For a sharing-side revocation, the workspace ACL epoch the change raised.
     pub min_generation: u64,
     pub revoked_at: UnixTime,
+    /// The access change itself, written by the sharing side (the Drive permissions
+    /// service, the identity fence and the link service). The restore reconcile makes the
+    /// change again on a database restored from before it. `None` for a blob-side
+    /// revocation, which names only the access row and, for `share:`, the link.
+    pub acl: Option<AclRevocation>,
 }
 
 /// Independent in-region object-locked WORM store for revocation ledger entries.
@@ -1337,6 +1350,8 @@ impl DriveStore for InMemoryDriveStore {
 
         // 1. Write to external object-locked regional WORM ledger FIRST (survives DB restore!).
         self.ledger.append_locked(&RevocationLedgerEntry {
+            // This store keeps no database to restore: any distinct id will do.
+            entry_id: Uuid::from_u128((u128::from(now.secs()) << 64) | u128::from(next_gen)),
             region: self.region,
             tenant_id: scope.tenant_id,
             workspace_id: scope.workspace_id,
@@ -1344,6 +1359,7 @@ impl DriveStore for InMemoryDriveStore {
             subject_id: subject_id.to_owned(),
             min_generation: next_gen,
             revoked_at: now,
+            acl: None,
         })?;
 
         // 2. Write immutable per-tenant hash-chained audit record (fail closed on failure).

@@ -267,6 +267,7 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0604_share_audit_regions",
             "0605_storage",
             "0606_quarantine_audit",
+            "0607_restore_reconcile_fence",
             "0608_tile_cleanup",
         ]
     );
