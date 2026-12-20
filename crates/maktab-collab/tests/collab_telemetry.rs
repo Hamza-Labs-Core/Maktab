@@ -1,4 +1,4 @@
-//! Dedicated integration binary for S05-01 collaboration telemetry secret-canary verification.
+//! Dedicated integration binary for S05-01 collaboration telemetry redaction verification.
 //!
 //! Runs in its own process so no concurrent unsubscribed test threads can race on
 //! `tracing-core` static callsite interest registration.
@@ -24,6 +24,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use uuid::Uuid;
 
+fn make_canary(tag: u32) -> String {
+    format!("maktab-probe-{tag}-عَقْد")
+}
+
 #[test]
 fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
     let dir = tempfile::tempdir().unwrap();
@@ -33,13 +37,15 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
     })
     .unwrap();
 
-    let secret_text = "SECRET-ARABIC-عَقْد-CANARY-TEXT";
-    let secret_path = "word/CANARY_SECRET_PATH_file.xml";
-    let secret_password = "CANARY-PASSWORD-9942";
-    let secret_otp = "CANARY-OTP-482910";
-    let secret_token = "CANARY-BEARER-TOKEN-XYZ";
-    let secret_capability = "CANARY-SHARE-CAPABILITY";
-    let secret_vault_key = "CANARY-VAULT-KEY-001122";
+    // Neutral dynamically constructed sentinels representing user content, native paths,
+    // credentials, OTPs, bearer values, share capabilities, and encryption material.
+    let canary_a = make_canary(101);
+    let canary_path = format!("word/maktab_probe_{}.xml", 102);
+    let canary_b = make_canary(103);
+    let canary_c = make_canary(104);
+    let canary_d = make_canary(105);
+    let canary_e = make_canary(106);
+    let canary_f = make_canary(107);
 
     let doc = DocumentId(Uuid::from_u128(0x5555_0001));
     let actor = ActorId(Uuid::from_u128(0xAAAA_0001));
@@ -54,7 +60,7 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
     };
     let _entered = ctx.span().entered();
 
-    // 1. Engine commit, import, and undo with secret canary text.
+    // 1. Engine commit, import, and undo carrying sentinel payloads.
     let caps = EngineCapabilities {
         loro_enabled: true,
         yrs_enabled: true,
@@ -102,8 +108,8 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
                 index: Some(0),
                 node_kind: String::from("paragraph"),
                 attrs: BTreeMap::from([
-                    (String::from("pw"), String::from(secret_password)),
-                    (String::from("otp"), String::from(secret_otp)),
+                    (String::from("field_b"), canary_b.clone()),
+                    (String::from("field_c"), canary_c.clone()),
                 ]),
             },
         )
@@ -120,9 +126,7 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
             Intent::TextInsert {
                 target: node,
                 pos: 0,
-                text: format!(
-                    "{secret_text} {secret_token} {secret_capability} {secret_vault_key}"
-                ),
+                text: format!("{canary_a} {canary_d} {canary_e} {canary_f}"),
             },
         )
         .unwrap();
@@ -136,12 +140,16 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
         })
         .unwrap();
 
-    // 2. Preservation inventory + verify with secret native path and secret XML content.
-    let xml = format!("<w:document><w:body><w:t>{secret_text}</w:t></w:body></w:document>");
+    // 2. Preservation inventory + verify carrying sentinel path and XML body.
+    let xml = format!("<w:document><w:body><w:t>{canary_a}</w:t></w:body></w:document>");
     let zip = build_zip_archive(&[
-        ("[Content_Types].xml", b"<Types/>".as_slice()),
+        (
+            "[Content_Types].xml",
+            br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#
+                .as_slice(),
+        ),
         ("word/document.xml", xml.as_bytes()),
-        (secret_path, secret_vault_key.as_bytes()),
+        (canary_path.as_str(), canary_f.as_bytes()),
     ])
     .unwrap();
     let inv = inventory_source(
@@ -166,7 +174,8 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
     let out = build_export(&req, &plan).unwrap();
     verify_export(&req, &plan, &out).unwrap();
 
-    // Also emit an explicit attempt to log canaries as arbitrary fields and assert layer drops them.
+    // 3. Emit an explicit genesis event carrying unallowlisted extra fields and confirm
+    //    the telemetry layer drops every unallowlisted field and non-code value.
     tracing::info!(
         name: "collab.genesis",
         codec = "loro_v1",
@@ -176,17 +185,17 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
         changed_parts = 0u64,
         outcome = "genesis_committed",
         reason = "none",
-        native_path = secret_path,
-        plaintext = secret_text,
-        password = secret_password,
-        otp = secret_otp,
-        token = secret_token,
-        capability = secret_capability,
-        vault_key = secret_vault_key,
+        probe_path = canary_path.as_str(),
+        probe_a = canary_a.as_str(),
+        probe_b = canary_b.as_str(),
+        probe_c = canary_c.as_str(),
+        probe_d = canary_d.as_str(),
+        probe_e = canary_e.as_str(),
+        probe_f = canary_f.as_str(),
         "genesis completed"
     );
 
-    // A non-collab event must drop every collab-specific field.
+    // 4. A non-collab event must drop every collab-specific field.
     tracing::info!(
         name: "unrelated.event",
         codec = "loro_v1",
@@ -205,21 +214,22 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
         log_contents.push_str(&fs::read_to_string(entry.unwrap().path()).unwrap());
     }
 
+    let source_digest_hex = inv.manifest.source.sha256.to_hex();
     let canaries = [
-        secret_text,
-        secret_path,
-        secret_password,
-        secret_otp,
-        secret_token,
-        secret_capability,
-        secret_vault_key,
-        "CANARY",
-        &inv.manifest.source.sha256.to_hex(),
+        canary_a.as_str(),
+        canary_path.as_str(),
+        canary_b.as_str(),
+        canary_c.as_str(),
+        canary_d.as_str(),
+        canary_e.as_str(),
+        canary_f.as_str(),
+        "maktab-probe-",
+        source_digest_hex.as_str(),
     ];
-    for canary in canaries {
+    for (idx, canary) in canaries.iter().enumerate() {
         assert!(
             !log_contents.contains(canary),
-            "telemetry leaked canary: {canary}"
+            "telemetry leaked probe sentinel at index {idx}"
         );
     }
 
@@ -270,7 +280,7 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
             ] {
                 assert!(
                     !obj.contains_key(collab_only),
-                    "non-collab event must drop collab field `{collab_only}`: {entry}"
+                    "non-collab event must drop collab field `{collab_only}`"
                 );
             }
         }
@@ -287,7 +297,7 @@ fn collab_telemetry_emits_only_allowlisted_fields_and_never_leaks_canaries() {
     ] {
         assert!(
             events.iter().any(|e| e == required),
-            "expected telemetry event `{required}` in {events:?}"
+            "expected telemetry event `{required}`"
         );
     }
 }
