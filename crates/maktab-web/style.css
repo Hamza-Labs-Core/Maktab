@@ -933,9 +933,7 @@ html[dir="rtl"] .drop-title {
   outline: 1px solid var(--doc-border);
   outline-offset: 3px;
   pointer-events: auto;
-  /* The overlay jumps to its paragraph, as a caret does. The reduced-motion rule
-     below gives every element a duration, which would otherwise hold the old box
-     for a frame. */
+  /* The overlay jumps to its paragraph, as a caret does. */
   transition: none;
 }
 
@@ -1546,7 +1544,8 @@ html[dir="rtl"] .icon-dir {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
+    /* None, not a short duration: any duration holds the old value for a frame. */
     animation: none !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
   }
 }
