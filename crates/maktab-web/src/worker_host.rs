@@ -411,7 +411,9 @@ impl EngineHost {
     pub fn set_text(&self, text: &str) {
         {
             let mut inner = self.0.borrow_mut();
-            if inner.shadow.is_none() || inner.latest.as_deref() == Some(text) {
+            // The latest text is tracked even while edits are not being sent, so a
+            // checkpoint or a later flush starts from what the user sees.
+            if inner.latest.is_none() || inner.latest.as_deref() == Some(text) {
                 return;
             }
             inner.latest = Some(text.to_owned());
