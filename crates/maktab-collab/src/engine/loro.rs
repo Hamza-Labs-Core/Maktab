@@ -1732,7 +1732,7 @@ fn build_loro_import_effects(
         let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
-        if created_or_deleted.contains(&entity) || tree.is_node_deleted(tid).unwrap_or(false) {
+        if created_or_deleted.contains(&entity) || tree.is_node_deleted(&tid).unwrap_or(true) {
             continue;
         }
         changed.insert(entity);
