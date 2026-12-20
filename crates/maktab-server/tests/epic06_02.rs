@@ -4021,3 +4021,76 @@ fn sharing_records_join_the_hash_chain_in_every_region() {
         Some(DriveErrorCode::Forbidden)
     );
 }
+
+#[test]
+fn a_right_code_keeps_the_passcode_back_off_until_the_passcode_passes() {
+    let Some(w) = World::new("keepcount") else {
+        return;
+    };
+    to_before_midnight(&w, 3600);
+    let file = w.file(w.root, "عداد.docx");
+    let mut request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    request.passcode = Some(String::from("open sesame"));
+    request.expires_at = w.now().plus(3 * 24 * 3600);
+    let (link_id, token) = w.link(file, &request);
+    let location = w.locate_link(&token).expect("routable");
+    let right = SecretString::new("open sesame");
+    let wrong = SecretString::new("battery staple");
+    let mailbox = SecretString::new("visitor@example.com");
+    let pressed = w.gateway_with_ceiling(3);
+    // The most failures any counter of the link holds: here the network's.
+    let most = || -> i32 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT max(failures) FROM link_failures WHERE link_id = $1",
+                &[&link_id.0],
+            )
+            .expect("failure counters")
+            .get(0)
+    };
+
+    // Three wrong passcodes from one network, each from a new browser value, bring the
+    // link to its ceiling. The network has counted all three.
+    for _ in 0..3 {
+        let nonce = share_db::browser_nonce();
+        assert_eq!(
+            refused(try_passcode(
+                &w,
+                &pressed,
+                location,
+                w.gate(&token, &nonce),
+                &wrong
+            )),
+            Some(GateErrorCode::PasscodeRequired)
+        );
+    }
+    assert_eq!(most(), 3);
+
+    // The same network gets a code at the ceiling and redeems it right, without a
+    // passcode yet. The right code does not wipe the network's passcode failures.
+    let nonce = share_db::browser_nonce();
+    let gate = w.gate(&token, &nonce);
+    let (challenge, code, _) = w
+        .challenge_on(&pressed, location, gate, Some(&mailbox))
+        .expect("code at the ceiling");
+    let attempt = |gate: GateRequest<'_>| {
+        let input = Redemption {
+            gate,
+            otp: Some((challenge, &code)),
+        };
+        w.try_app(|tx| pressed.redeem(tx, location, &input))
+            .expect("redeem")
+    };
+    assert_eq!(
+        refused(attempt(gate)),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    assert_eq!(most(), 3);
+    // The right passcode passes, and only then is the run of failures over.
+    let with_passcode = GateRequest {
+        passcode: Some(&right),
+        ..gate
+    };
+    assert!(attempt(with_passcode).granted().is_some());
+    assert_eq!(most(), 1);
+}

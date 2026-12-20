@@ -1353,7 +1353,12 @@ impl ShareGateway {
             )?;
             return rejected(ShareDecision::OtpRejected);
         }
-        self.release(tx, link, &source, &attempt, true)?;
+        // A right code ends the source's run of failures only when nothing else is left to
+        // check. A code mailed without a passcode check gives its reservation back but
+        // keeps the count, so the passcode's back-off is not wiped before the passcode is
+        // looked at: the passcode clears it when it passes.
+        let settled = challenge.passcode_checked || link.passcode_phc.is_none();
+        self.release(tx, link, &source, &attempt, settled)?;
         Ok(Ok(VerifiedCode {
             challenge_id,
             mailbox_mac: challenge.email_mac,
@@ -1936,6 +1941,7 @@ mod tests {
             generation: 3,
             browser_mac: Mac32::from_bytes([4; 32]),
             expires_at: UnixTime(5),
+            passcode_checked: true,
             mailbox: SecretString::new("reviewer@example.test"),
         };
         let decoded = CodeMail::decode(&mail.encode()).expect("payload");
@@ -1945,7 +1951,22 @@ mod tests {
         );
         assert!(decoded.browser_mac == mail.browser_mac);
         assert_eq!(decoded.expires_at, mail.expires_at);
+        assert!(decoded.passcode_checked);
         assert!(decoded.mailbox.expose() == "reviewer@example.test");
+        // A code mailed at the ceiling, without a passcode check, says so after the trip.
+        let unchecked = CodeMail {
+            passcode_checked: false,
+            ..mail.clone()
+        };
+        assert!(
+            !CodeMail::decode(&unchecked.encode())
+                .expect("payload")
+                .passcode_checked
+        );
+        // The flag is one byte, 0 or 1, right before the mailbox. Anything else is refused.
+        let mut forged = mail.encode();
+        forged[80] = 2;
+        assert!(CodeMail::decode(&forged).is_none());
         assert!(!format!("{decoded:?}").contains("reviewer"));
         assert!(CodeMail::decode(&mail.encode()[..80]).is_none());
         assert!(CodeMail::decode(&[]).is_none());

@@ -1,7 +1,8 @@
 //! Shared PostgreSQL harness for the S06-02 sharing tests.
 //!
 //! Each [`World`] owns a fresh database with `0601_drive`, `0602_acl`,
-//! `0603_share_hardening` and `0301_drive_blob_grants` applied (the order of `MIGRATIONS`),
+//! `0603_share_hardening`, `0301_drive_blob_grants` and `0604_share_audit_regions` applied
+//! (the order of `MIGRATIONS`),
 //! one bootstrapped workspace, and the real services wired to the real backend. Connections
 //! use non-superuser, `NOINHERIT` logins that are members of exactly one service role.
 
@@ -185,6 +186,9 @@ impl TestDb {
         migrator
             .batch_execute(maktab_server::DRIVE_BLOB_GRANTS_MIGRATION_SQL)
             .expect("apply 0301_drive_blob_grants.sql");
+        migrator
+            .batch_execute(maktab_server::SHARE_AUDIT_REGIONS_MIGRATION_SQL)
+            .expect("apply 0604_share_audit_regions.sql");
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} \
@@ -430,6 +434,29 @@ impl World {
         )
         .expect("workspace blob keys");
         DriveTreeService::new(authority.clone(), clock.clone(), Arc::new(OsRandom), keys)
+    }
+
+    /// Create a file in another workspace `sc` of this world, as its owner.
+    pub fn file_in(&self, sc: DriveScope, parent: ItemId, name: &str) -> ItemId {
+        let tree = Self::tree_for(&self.authority, &self.clock, sc, &self.root_secret);
+        let item_id = ItemId(self.fresh());
+        let op_id = OperationId(self.fresh());
+        self.app_in(sc, |tx| {
+            tree.create_item(
+                tx,
+                CreateItem {
+                    actor_id: self.owner.actor_id,
+                    op_id,
+                    item_id,
+                    parent_id: parent,
+                    kind: ItemKind::Nosos,
+                    name: String::from(name),
+                    vault: false,
+                },
+            )
+        })
+        .expect("create item in another workspace");
+        item_id
     }
 
     /// Create a workspace in `sc` with `owner` as its root owner and first member.

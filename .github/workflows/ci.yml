@@ -22,6 +22,15 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # `test-support` builds constructors that skip the Drive ACL (a blob store whose
+      # access rows stand alone). Only tests may turn it on: no normal dependency edge of
+      # any shipped crate, on any target, may enable it.
+      - name: test-support stays out of shipped builds
+        run: |
+          if cargo tree --workspace -e normal,features --target all | grep -F 'feature "test-support"'; then
+            echo "::error::a shipped build enables the test-support feature"
+            exit 1
+          fi
 
   test-linux:
     runs-on: ubuntu-latest
