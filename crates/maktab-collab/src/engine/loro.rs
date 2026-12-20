@@ -533,7 +533,7 @@ fn apply_intent(doc: &LoroDoc, intent: &Intent) -> Result<()> {
             let tid = match index {
                 Some(idx) => {
                     let count = tree.children_num(parent_id).unwrap_or(0);
-                    let clamped = (idx as usize).min(count);
+                    let clamped = (*idx as usize).min(count);
                     tree.create_at(parent_id, clamped)
                 }
                 None => tree.create(parent_id),
@@ -588,7 +588,7 @@ fn apply_intent(doc: &LoroDoc, intent: &Intent) -> Result<()> {
             let res = match index {
                 Some(idx) => {
                     let count = tree.children_num(parent_id).unwrap_or(0);
-                    let clamped = (idx as usize).min(count);
+                    let clamped = (*idx as usize).min(count);
                     tree.mov_to(tid, parent_id, clamped)
                 }
                 None => tree.mov(tid, parent_id),

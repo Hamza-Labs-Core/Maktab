@@ -29,9 +29,13 @@ use yrs::undo::{Options as UndoOptions, UndoManager};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Any, Doc, GetString, Map, MapRef, OffsetKind, Options as DocOptions, Origin, Out, ReadTxn,
-    StateVector, Text, Transact, Update,
+    Any, ClientID, Doc, GetString, Map, MapRef, OffsetKind, Options as DocOptions, Origin, Out,
+    ReadTxn, StateVector, Text, Transact, Update,
 };
+
+/// Yrs 0.28 `ClientID` carries 53 significant bits (`1..=(2^53 - 1)`). Reject peers above
+/// this bound so two distinct `PeerId`s can never silently alias onto the same `ClientID`.
+const MAX_YRS_CLIENT_ID: u64 = (1u64 << 53) - 1;
 
 const LOCAL_ORIGIN: &[u8] = b"maktab:local";
 const EXCLUDED_ORIGIN: &[u8] = b"maktab:excluded";
@@ -85,10 +89,8 @@ impl YrsEngine {
                 actual: config.codec,
             });
         }
-        if !config.peer.is_valid() {
-            return Err(CollabError::ReusedPeer { peer: config.peer });
-        }
-        let (doc, undo_mgr) = init_yrs_doc_and_undo(config.peer);
+        let client_id = peer_to_client_id(config.peer)?;
+        let (doc, undo_mgr) = init_yrs_doc_and_undo(client_id);
         Ok(Self {
             doc_id: config.doc_id,
             schema: config.schema,
@@ -145,9 +147,16 @@ impl YrsEngine {
     }
 }
 
-fn init_yrs_doc_and_undo(peer: PeerId) -> (Doc, UndoManager<()>) {
+fn peer_to_client_id(peer: PeerId) -> Result<ClientID> {
+    if !peer.is_valid() || peer.0 > MAX_YRS_CLIENT_ID {
+        return Err(CollabError::ReusedPeer { peer });
+    }
+    Ok(ClientID::new(peer.0))
+}
+
+fn init_yrs_doc_and_undo(client_id: ClientID) -> (Doc, UndoManager<()>) {
     let doc = Doc::with_options(DocOptions {
-        client_id: peer.0,
+        client_id,
         offset_kind: OffsetKind::Bytes,
         skip_gc: true,
         ..DocOptions::default()
@@ -163,7 +172,10 @@ fn init_yrs_doc_and_undo(peer: PeerId) -> (Doc, UndoManager<()>) {
     let opts = UndoOptions::<()> {
         capture_timeout_millis: 0,
         tracked_origins,
-        ..UndoOptions::default()
+        capture_transaction: None,
+        timestamp: Arc::new(|| 0u64),
+        init_undo_stack: Vec::new(),
+        init_redo_stack: Vec::new(),
     };
     let mut undo_mgr = UndoManager::with_options(opts);
     undo_mgr.expand_scope(&doc, &nodes_meta);
@@ -394,7 +406,8 @@ impl CollabEngine for YrsEngine {
             });
         }
 
-        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(self.peer);
+        let client_id = peer_to_client_id(self.peer)?;
+        let (fresh_doc, mut fresh_undo) = init_yrs_doc_and_undo(client_id);
         let snap_update =
             Update::decode_v1(&cp.snapshot).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidUpdateBytes,
@@ -570,7 +583,7 @@ fn clone_yrs_doc(doc: &Doc, peer: PeerId) -> Result<Doc> {
         .transact()
         .encode_state_as_update_v1(&StateVector::default());
     let fresh = Doc::with_options(DocOptions {
-        client_id: peer.0,
+        client_id: peer_to_client_id(peer)?,
         offset_kind: OffsetKind::Bytes,
         skip_gc: true,
         ..DocOptions::default()
@@ -1402,8 +1415,7 @@ fn yrs_any_to_string(v: &Any) -> Option<String> {
         } else {
             String::from("false")
         }),
-        Any::BigInt(n) => Some(n.to_string()),
-        Any::Number(f) => Some(f.to_string()),
+        Any::Number(n) => Some(n.to_string()),
         _ => None,
     }
 }
