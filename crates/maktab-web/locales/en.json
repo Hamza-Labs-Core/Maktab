@@ -98,5 +98,16 @@
   "engineUnsynced": "The preview is out of date. Your edits are not reaching it.",
   "engineDiscardEdits": "Discard pending edits",
   "engineCheckpointNote": "The preview needs a checkpoint to keep following your edits.",
-  "engineCheckpoint": "Create checkpoint"
+  "engineCheckpoint": "Create checkpoint",
+  "driveTitle": "Drive",
+  "driveRoot": "Workspace",
+  "driveNewFolder": "New folder",
+  "driveMoveItem": "Move item",
+  "driveTrashTitle": "Trash",
+  "driveTrashRecoveryHint": "Deleted items can be restored for 30 days before permanent removal",
+  "driveRestore": "Restore",
+  "driveQuotaLabel": "Storage quota",
+  "driveQuotaExceeded": "Workspace storage quota has been exceeded",
+  "driveVaultBadge": "Private Vault",
+  "driveLegalHoldBadge": "Legal hold"
 }

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod auth;
+pub mod drive;
 pub mod native;
 mod region;
 pub mod sign;
@@ -16,7 +17,7 @@ pub use region::{HomeRegion, RegionConfig};
 
 macro_rules! ids {
     ($($name:ident),+ $(,)?) => {$(
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub Uuid);
     )+};

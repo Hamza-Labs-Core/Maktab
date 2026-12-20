@@ -98,5 +98,16 @@
   "engineUnsynced": "المعاينة غير محدّثة. تعديلاتك لا تصل إليها.",
   "engineDiscardEdits": "تجاهل التعديلات المعلّقة",
   "engineCheckpointNote": "تحتاج المعاينة إلى نقطة حفظ لتواصل متابعة تعديلاتك.",
-  "engineCheckpoint": "إنشاء نقطة حفظ"
+  "engineCheckpoint": "إنشاء نقطة حفظ",
+  "driveTitle": "الملفات",
+  "driveRoot": "مساحة العمل",
+  "driveNewFolder": "مجلد جديد",
+  "driveMoveItem": "نقل العنصر",
+  "driveTrashTitle": "سلة المحذوفات",
+  "driveTrashRecoveryHint": "تُحفظ العناصر المحذوفة لمدة ٣٠ يومًا قبل الحذف النهائي",
+  "driveRestore": "استعادة",
+  "driveQuotaLabel": "سعة التخزين",
+  "driveQuotaExceeded": "تم تجاوز حد التخزين المتاح لمساحة العمل",
+  "driveVaultBadge": "خزنة خاصة",
+  "driveLegalHoldBadge": "حفظ قانوني"
 }

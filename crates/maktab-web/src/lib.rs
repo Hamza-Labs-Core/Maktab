@@ -12,6 +12,7 @@ pub mod auth;
 mod browser;
 pub mod commands;
 pub mod compositor;
+pub mod drive;
 pub mod files;
 pub mod font_cache;
 pub mod icons;
