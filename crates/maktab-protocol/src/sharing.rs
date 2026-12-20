@@ -490,9 +490,9 @@ impl fmt::Debug for CreateLinkRequest {
     }
 }
 
-/// `POST I/links` 201 response. The regional URL is returned exactly once: a retry under
-/// the same `Idempotency-Key` returns the same link without it, because the server keeps
-/// only the secret's keyed digest. A caller that lost the URL rotates the secret.
+/// `POST I/links` response. `url` carries the link secret. A retry with the same
+/// `Idempotency-Key` by the same caller returns the same link with its current URL. It is
+/// absent only when the link was revoked in the meantime.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CreateLinkResponse {
     pub link_id: LinkId,
@@ -510,6 +510,33 @@ impl fmt::Debug for CreateLinkResponse {
             .field("generation", &self.generation)
             .field("epoch", &self.epoch)
             .finish()
+    }
+}
+
+/// `GET I/links/{id}` response, for holders of link management: the link's policy and its
+/// URL, so the owner can copy the link again without rotating it.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LinkResponse {
+    pub link_id: LinkId,
+    pub url: String,
+    pub audience: LinkAudience,
+    pub role: ShareRole,
+    pub expires_at: UnixTime,
+    pub has_passcode: bool,
+    pub otp_required: bool,
+    pub tiles_only: bool,
+    pub generation: u64,
+}
+
+impl fmt::Debug for LinkResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkResponse")
+            .field("link_id", &self.link_id)
+            .field("url", &REDACTED)
+            .field("audience", &self.audience)
+            .field("role", &self.role)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
     }
 }
 
@@ -774,6 +801,19 @@ mod tests {
             epoch: AclEpoch(2),
         };
         assert!(!format!("{created:?}").contains("CANARYURL"));
+
+        let copied = LinkResponse {
+            link_id: LinkId(Uuid::from_u128(1)),
+            url: String::from("https://eu.maktab.hamzalabs.dev/s/CANARYURL"),
+            audience: LinkAudience::Anyone,
+            role: ShareRole::Viewer,
+            expires_at: UnixTime(9),
+            has_passcode: true,
+            otp_required: false,
+            tiles_only: false,
+            generation: 1,
+        };
+        assert!(!format!("{copied:?}").contains("CANARYURL"));
 
         let redeem = ShareRedeemRequest {
             token: String::from("CANARYTOKEN"),

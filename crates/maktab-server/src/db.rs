@@ -276,6 +276,7 @@ mod tests {
             format!("{SET_APP_ROLE_SQL}; {PIN_SEARCH_PATH_SQL};")
         );
         assert!(SET_APP_ROLE_SQL.ends_with(APP_SERVICE_ROLE));
+        assert!(SET_DRIVE_APP_ROLE_SQL.ends_with(DRIVE_APP_SERVICE_ROLE));
         assert!(SET_DRIVE_LOCATOR_ROLE_SQL.ends_with(DRIVE_LOCATOR_SERVICE_ROLE));
         assert!(PIN_DRIVE_SEARCH_PATH_SQL.contains("'pg_catalog, public, pg_temp', true"));
         assert!(SET_LOOKUP_SQL.contains(LOOKUP_GUC));
@@ -291,8 +292,6 @@ mod tests {
         ] {
             assert!(role.starts_with("maktab_drive_"), "{role}");
         }
-        assert!(SET_DRIVE_APP_ROLE_SQL.ends_with(DRIVE_APP_SERVICE_ROLE));
-        assert!(PIN_DRIVE_SEARCH_PATH_SQL.contains("pg_catalog, public, pg_temp"));
         assert!(RUNTIME_ROLE_POSTURE_SQL.contains("session_user"));
         for attribute in [
             "rolsuper",

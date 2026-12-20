@@ -22,15 +22,16 @@ use maktab_protocol::sharing::{
 };
 use maktab_protocol::OperationId;
 use maktab_server::drive::acl::{
-    AclSubject, Actor, Authority, Authorizer, Denied, IdentityFence, MemberRow, Permit,
-    ShareAuditEvent, ShareOutbox, Standing, TRANSFER_OFFER_TTL_SECS,
+    purge_share_receipts, AclSubject, Actor, Authority, Authorizer, Denied, IdentityFence,
+    MemberRow, Permit, ShareAuditEvent, Standing, RECEIPT_RETENTION_SECS, TOPIC_LINK_ALERT,
+    TRANSFER_OFFER_TTL_SECS,
 };
-use maktab_server::drive::invites::{BasicMailboxCanonicalizer, InviteLocation};
+use maktab_server::drive::invites::InviteLocation;
 use maktab_server::drive::pg::{verify_locator_login, verify_runtime_login_role, PgDriveTx};
 use maktab_server::drive::share_gateway::{
-    inert_shell_response, ChallengeInput, FixedWindowLimiter, GateRequest, GatedRelease,
-    LinkLocation, PasscodeLanes, Redemption, ShareGateway, LINK_DAILY_FAILURE_CAP,
-    LINK_FREE_FAILURES,
+    inert_shell_response, ChallengeInput, Gate, GateRequest, GatedRelease, LinkLocation,
+    NetworkKey, OpaqueSession, Redemption, ShareGateway, LINK_DAILY_CEILING,
+    LINK_DAILY_FAILURE_CAP, LINK_FREE_FAILURES,
 };
 use maktab_server::drive::tiles::{
     carries_mark, decode_tile, encode_tile, read_mark, RgbaTile, TileCoord, TileService,
@@ -302,8 +303,20 @@ fn role_matrix_matches_direct_inherited_restricted_and_signer_only() {
     for other in [&editor, &guest, &w.owner, &unbound_successor] {
         assert_eq!(code_of(take(other)), Some(DriveErrorCode::NotFound));
     }
-    // An offer that was not accepted in time is dead.
-    w.clock.advance(TRANSFER_OFFER_TTL_SECS);
+    // The owner can take the offer back, and nobody else can.
+    let cancel = |who: &Actor, op_id: OperationId| {
+        w.try_app(|tx| w.perms.cancel_transfer(tx, who, op_id, file))
+    };
+    for other in [&editor, &plain, &guest] {
+        assert!(cancel(other, w.op()).is_err());
+    }
+    let cancel_op = w.op();
+    cancel(&w.owner, cancel_op).expect("the owner cancels");
+    cancel(&w.owner, cancel_op).expect("retried cancel");
+    assert_eq!(
+        code_of(cancel(&w.owner, w.op())),
+        Some(DriveErrorCode::NotFound)
+    );
     assert_eq!(code_of(take(&plain)), Some(DriveErrorCode::NotFound));
     assert_eq!(w.role_of(&plain, file), None);
     offer(&w.owner, &plain).expect("offer again");
@@ -1334,6 +1347,36 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
         link_id,
     };
     assert_ne!(tiles.mark_for(&other_viewer).pseudonym, mark.pseudonym);
+    // A permit serves only the session, link and workspace that passed the check.
+    assert_eq!(
+        tile_permit().expect("permit").session().map(|bound| (
+            bound.scope,
+            bound.link_id,
+            bound.session_mac
+        )),
+        Some((w.sc, link_id, viewer.session_mac))
+    );
+    let other_link = TileViewer {
+        link_id: LinkId(w.fresh()),
+        ..viewer
+    };
+    for (served_scope, served_to) in [
+        (w.sc, &other_viewer),
+        (w.sc, &other_link),
+        (scope(0x7E57_0002, 0x0000_0202), &viewer),
+    ] {
+        assert_eq!(
+            tiles
+                .serve(
+                    tile_permit().expect("permit"),
+                    served_scope,
+                    served_to,
+                    coord
+                )
+                .err(),
+            Some(Denied::Hidden)
+        );
+    }
     // A permit for anything else serves no tile, and an invalid address is hidden.
     assert_eq!(
         tiles
@@ -1732,7 +1775,7 @@ fn as_locator(
         .map_err(|err| err.code().cloned())
 }
 
-const SHARE_TABLES: [&str; 11] = [
+const SHARE_TABLES: [&str; 12] = [
     "workspace_members",
     "workspace_groups",
     "group_members",
@@ -1744,6 +1787,7 @@ const SHARE_TABLES: [&str; 11] = [
     "share_receipts",
     "ownership_transfers",
     "link_failures",
+    "link_pressure",
 ];
 
 #[test]
@@ -1931,8 +1975,13 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
         "UPDATE ownership_transfers SET successor = successor",
         "UPDATE ownership_transfers SET from_owner = from_owner",
         "UPDATE ownership_transfers SET item_id = item_id",
+        "UPDATE ownership_transfers SET expires_at = expires_at + interval '1 day'",
+        "SELECT 1 FROM ownership_transfers FOR UPDATE",
         "DELETE FROM link_failures",
         "UPDATE link_failures SET link_id = link_id",
+        "UPDATE link_failures SET source_mac = source_mac",
+        "DELETE FROM link_pressure",
+        "UPDATE link_pressure SET link_id = link_id",
     ] {
         assert_eq!(app_refuses(&mut app, w.sc, sql), denied, "{sql}");
     }
@@ -2034,7 +2083,7 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
         )
         .expect("rls flags")
         .get(0);
-    assert_eq!(forced, 11);
+    assert_eq!(forced, 12);
     // The link trigger resolves names with `pg_temp` last.
     let trigger_path: String = superuser
         .query_one(
@@ -2277,8 +2326,8 @@ fn a_retried_mutation_replays_its_receipt_and_never_repeats_its_effect() {
         (again.link_id, again.generation, again.epoch),
         (first.link_id, first.generation, first.epoch)
     );
-    // Only a keyed digest of the secret is stored, so a replay cannot return the URL.
-    assert!(again.url.is_none());
+    // The secret is stored sealed, so a replay returns the same URL.
+    assert_eq!(again.url.as_deref(), Some(url.as_str()));
     assert_eq!(stored(), before);
     let token = share_db::token_of(&url);
     assert_eq!(
@@ -2374,6 +2423,18 @@ fn a_retried_mutation_replays_its_receipt_and_never_repeats_its_effect() {
         accept(&w, &invited, &newcomer, "retry@example.com"),
         Err(DriveErrorCode::NotFound)
     );
+    // A replay never reports a grant the owner has removed since.
+    w.try_app(|tx| {
+        w.perms.delete(
+            tx,
+            &w.owner,
+            w.op(),
+            file,
+            AclSubject::User(newcomer.actor_id),
+        )
+    })
+    .expect("remove the accepted grant");
+    assert_eq!(code_of(accept_again()), Some(DriveErrorCode::NotFound));
 
     // A replay is authorized again first: a stored result is not a way back in.
     let co_owner = w.add_member(0xC0);
@@ -2394,9 +2455,45 @@ fn a_retried_mutation_replays_its_receipt_and_never_repeats_its_effect() {
         })
     };
     theirs_create().expect("co-owner link");
-    assert!(theirs_create().expect("retried").url.is_none());
+    assert!(theirs_create().expect("retried").url.is_some());
     w.admin(|tx| IdentityFence::remove_member(tx, co_owner.actor_id));
     assert_eq!(code_of(theirs_create()), Some(DriveErrorCode::NotFound));
+
+    // The sweeper retires receipts after seven days, and only the sweeper can. Until
+    // then a replay returns the stored result and does nothing: the grant stays removed.
+    w.try_app(|tx| w.perms.delete(tx, &w.owner, w.op(), file, subject))
+        .expect("remove the grant");
+    assert_eq!(
+        put(ShareRole::Viewer).expect("replayed grant").epoch,
+        granted
+    );
+    assert_eq!(w.role_of(&member, file), None);
+    let receipts = || -> i64 {
+        w.db.connect_superuser()
+            .query_one("SELECT count(*) FROM share_receipts", &[])
+            .expect("receipt count")
+            .get(0)
+    };
+    let kept = receipts();
+    assert!(kept > 0);
+    assert_eq!(
+        code_of(w.try_app(|tx| purge_share_receipts(tx, w.now()))),
+        Some(DriveErrorCode::Forbidden)
+    );
+    assert_eq!(
+        w.purge(|tx| purge_share_receipts(tx, w.now())).ok(),
+        Some(0)
+    );
+    assert_eq!(receipts(), kept);
+    w.clock.advance(RECEIPT_RETENTION_SECS + 1);
+    let swept = w
+        .purge(|tx| purge_share_receipts(tx, w.now()))
+        .expect("sweep");
+    assert_eq!(i64::try_from(swept).ok(), Some(kept));
+    assert_eq!(receipts(), 0);
+    // A key used again after the sweep is a new request: it runs again.
+    assert!(put(ShareRole::Viewer).expect("grant again").epoch.0 > granted.0);
+    assert_eq!(w.role_of(&member, file), Some(ShareRole::Viewer));
 }
 
 #[test]
@@ -2532,8 +2629,27 @@ fn sharing_changes_leave_audit_records_of_codes_and_opaque_ids() {
     }
 }
 
+/// One passcode attempt through `gateway`.
+fn try_passcode<'a>(
+    w: &World,
+    gateway: &ShareGateway,
+    location: LinkLocation,
+    gate: GateRequest<'a>,
+    passcode: &'a SecretString,
+) -> Gate<OpaqueSession> {
+    let input = Redemption {
+        gate: GateRequest {
+            passcode: Some(passcode),
+            ..gate
+        },
+        otp: None,
+    };
+    w.try_app(|tx| gateway.redeem(tx, location, &input))
+        .expect("redeem")
+}
+
 #[test]
-fn failed_attempts_back_off_per_link_in_the_shared_store_and_stop_at_a_daily_cap() {
+fn failed_attempts_back_off_per_source_in_the_shared_store_and_never_lock_out_others() {
     let Some(w) = World::new("backoff") else {
         return;
     };
@@ -2545,29 +2661,36 @@ fn failed_attempts_back_off_per_link_in_the_shared_store_and_stop_at_a_daily_cap
     let location = w.locate_link(&token).expect("routable");
     let right = SecretString::new("open sesame");
     let wrong = SecretString::new("battery staple");
-    // Every attempt comes from a new browser: the count belongs to the link.
+    // One guesser: the same browser on the same network.
+    let guesser = share_db::browser_nonce();
     let attempt_on = |gateway: &ShareGateway, passcode: &SecretString| {
-        let nonce = share_db::browser_nonce();
-        let input = Redemption {
-            gate: GateRequest {
-                passcode: Some(passcode),
-                ..w.gate(&token, &nonce)
-            },
-            otp: None,
-        };
-        w.try_app(|tx| gateway.redeem(tx, location, &input))
-            .expect("redeem")
+        try_passcode(&w, gateway, location, w.gate(&token, &guesser), passcode)
     };
     let attempt = |passcode: &SecretString| attempt_on(&w.gateway, passcode);
+    // Somebody else with the same link: another browser.
+    let recipient = share_db::browser_nonce();
+    let recipient_opens =
+        || try_passcode(&w, &w.gateway, location, w.gate(&token, &recipient), &right);
+    // The guesser's counters: the busiest source of the link.
     let counters = || -> (i32, i32) {
         let row =
             w.db.connect_superuser()
                 .query_one(
-                    "SELECT failures, day_failures FROM link_failures WHERE link_id = $1",
+                    "SELECT failures, day_failures FROM link_failures WHERE link_id = $1 \
+                      ORDER BY day_failures DESC, failures DESC LIMIT 1",
                     &[&link_id.0],
                 )
                 .expect("failure row");
         (row.get(0), row.get(1))
+    };
+    let pressure = || -> i32 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT day_failures FROM link_pressure WHERE link_id = $1",
+                &[&link_id.0],
+            )
+            .expect("pressure row")
+            .get(0)
     };
     let free = i32::try_from(LINK_FREE_FAILURES).expect("small");
     let cap = i32::try_from(LINK_DAILY_FAILURE_CAP).expect("small");
@@ -2586,7 +2709,8 @@ fn failed_attempts_back_off_per_link_in_the_shared_store_and_stop_at_a_daily_cap
         );
     }
     assert_eq!(counters(), (free - 1, free - 1));
-    // A successful redemption ends the run. The day's total stays.
+    // A successful redemption ends the run and gives its reservation back. The day's
+    // total of failures stays.
     assert!(attempt(&right).granted().is_some());
     assert_eq!(counters(), (0, free - 1));
     for _ in 1..free {
@@ -2609,19 +2733,23 @@ fn failed_attempts_back_off_per_link_in_the_shared_store_and_stop_at_a_daily_cap
         (GateErrorCode::RateLimited, Some(1))
     );
     // Another gateway process, with its own empty in-memory limiter, sees the same.
-    let elsewhere = ShareGateway::new(
-        w.authority.clone(),
-        ShareOutbox::new(w.keys.clone(), Arc::new(OsRandom)),
-        w.mailer.clone(),
-        Arc::new(BasicMailboxCanonicalizer),
-        Arc::new(FixedWindowLimiter::new(60, 100_000, 100_000, 100_000)),
-        Arc::new(PasscodeLanes::new(8)),
-    );
+    let elsewhere = w.gateway_with_ceiling(LINK_DAILY_CEILING);
     assert_eq!(
         refused(attempt_on(&elsewhere, &right)),
         Some(GateErrorCode::RateLimited)
     );
     // A blocked attempt is not verified, so it is not counted either.
+    assert_eq!(counters().0, free);
+    // The wait belongs to the guesser. The real recipient opens the link meanwhile, and
+    // so does the same browser from another network.
+    assert!(recipient_opens().granted().is_some());
+    let moved = GateRequest {
+        network: NetworkKey([7; 32]),
+        ..w.gate(&token, &guesser)
+    };
+    assert!(try_passcode(&w, &w.gateway, location, moved, &right)
+        .granted()
+        .is_some());
     assert_eq!(counters().0, free);
     // The wait doubles with each further failure.
     w.clock.advance(1);
@@ -2668,17 +2796,480 @@ fn failed_attempts_back_off_per_link_in_the_shared_store_and_stop_at_a_daily_cap
         }
     }
     assert_eq!(counters().1, cap);
+    // Every failure also counted toward the link's own total, far below its ceiling.
+    assert_eq!(pressure(), cap);
     let now = w.now().secs();
     let next_day = (now / 86_400 + 1) * 86_400;
-    let closed = attempt(&right).refusal().expect("closed for the day");
+    let closed = attempt(&right).refusal().expect("out for the day");
     assert_eq!(
         (closed.code, closed.retry_after_secs),
         (GateErrorCode::RateLimited, Some(next_day - now))
     );
+    // The link itself is not closed: the recipient still gets in.
+    assert!(recipient_opens().granted().is_some());
     w.clock.advance(next_day - now - 1);
     assert_eq!(refused(attempt(&right)), Some(GateErrorCode::RateLimited));
     w.clock.advance(1);
     assert!(attempt(&right).granted().is_some());
+
+    // A signed-in visitor is their account: a new browser or network is no fresh start.
+    let outsider = w.add_member(0x57A);
+    let outsider_id = identity(&outsider, "outsider@example.com");
+    for round in 0..LINK_FREE_FAILURES {
+        let nonce = share_db::browser_nonce();
+        let gate = GateRequest {
+            visitor: Some(&outsider_id),
+            network: NetworkKey([u8::try_from(round).unwrap_or(0); 32]),
+            ..w.gate(&token, &nonce)
+        };
+        assert_eq!(
+            refused(try_passcode(&w, &w.gateway, location, gate, &wrong)),
+            Some(GateErrorCode::PasscodeRequired)
+        );
+    }
+    let nonce = share_db::browser_nonce();
+    let gate = GateRequest {
+        visitor: Some(&outsider_id),
+        network: NetworkKey([200; 32]),
+        ..w.gate(&token, &nonce)
+    };
+    assert_eq!(
+        refused(try_passcode(&w, &w.gateway, location, gate, &right)),
+        Some(GateErrorCode::RateLimited)
+    );
+    // Their lockout record names the account, by its opaque ID.
+    assert!(w.audit_events().iter().any(|record| {
+        record.event == ShareAuditEvent::PasscodeLockout && record.actor == Some(outsider.actor_id)
+    }));
+
+    // Someone the owner shared the item with directly is never slowed.
+    let friend = w.add_member(0xF12E);
+    w.grant(
+        file,
+        AclSubject::User(friend.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+    let friend_id = identity(&friend, "friend@example.com");
+    let sources = || -> i64 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT count(*) FROM link_failures WHERE link_id = $1",
+                &[&link_id.0],
+            )
+            .expect("source count")
+            .get(0)
+    };
+    let before = sources();
+    let friend_nonce = share_db::browser_nonce();
+    let friend_gate = GateRequest {
+        visitor: Some(&friend_id),
+        ..w.gate(&token, &friend_nonce)
+    };
+    for _ in 0..(LINK_FREE_FAILURES + 5) {
+        assert_eq!(
+            refused(try_passcode(&w, &w.gateway, location, friend_gate, &wrong)),
+            Some(GateErrorCode::PasscodeRequired)
+        );
+    }
+    assert!(try_passcode(&w, &w.gateway, location, friend_gate, &right)
+        .granted()
+        .is_some());
+    assert_eq!(sources(), before);
+}
+
+#[test]
+fn a_link_under_pressure_asks_for_a_code_alerts_its_owner_and_stays_open() {
+    let Some(w) = World::new("ceiling") else {
+        return;
+    };
+    let file = w.file(w.root, "ضغط.docx");
+    let mut request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    request.passcode = Some(String::from("open sesame"));
+    request.expires_at = w.now().plus(3 * 24 * 3600);
+    let (link_id, token) = w.link(file, &request);
+    let location = w.locate_link(&token).expect("routable");
+    let right = SecretString::new("open sesame");
+    let wrong = SecretString::new("battery staple");
+    let mailbox = SecretString::new("visitor@example.com");
+    // A gateway with a ceiling of three failed attempts a day, for the test.
+    let pressed = w.gateway_with_ceiling(3);
+    let ceilings = || -> Vec<_> {
+        w.audit_events()
+            .into_iter()
+            .filter(|record| record.event == ShareAuditEvent::LinkCeiling)
+            .collect()
+    };
+
+    // Three strangers guess once each. Nobody is backed off, and the link's own total
+    // reaches the ceiling.
+    for expected in [0_usize, 0, 1] {
+        let nonce = share_db::browser_nonce();
+        assert_eq!(
+            refused(try_passcode(
+                &w,
+                &pressed,
+                location,
+                w.gate(&token, &nonce),
+                &wrong
+            )),
+            Some(GateErrorCode::PasscodeRequired)
+        );
+        assert_eq!(ceilings().len(), expected);
+        assert_eq!(
+            usize::try_from(w.queued(TOPIC_LINK_ALERT)).ok(),
+            Some(expected)
+        );
+    }
+    let reached = ceilings();
+    assert_eq!(
+        (reached[0].actor, reached[0].item_id, reached[0].object),
+        (None, Some(file), Some(link_id.0))
+    );
+
+    // The link is not closed and nobody waits. It now asks every visitor for a code.
+    let visitor = share_db::browser_nonce();
+    let gated = GateRequest {
+        passcode: Some(&right),
+        ..w.gate(&token, &visitor)
+    };
+    assert_eq!(
+        refused(try_passcode(
+            &w,
+            &pressed,
+            location,
+            w.gate(&token, &visitor),
+            &right
+        )),
+        Some(GateErrorCode::OtpRequired)
+    );
+    // The passcode still guards the code mail. A further failure raises no second alert.
+    assert_eq!(
+        w.challenge_on(
+            &pressed,
+            location,
+            GateRequest {
+                passcode: Some(&wrong),
+                ..w.gate(&token, &visitor)
+            },
+            Some(&mailbox),
+        )
+        .err(),
+        Some(GateErrorCode::PasscodeRequired)
+    );
+    assert_eq!(ceilings().len(), 1);
+    assert_eq!(w.queued(TOPIC_LINK_ALERT), 1);
+    let (challenge, code, _) = w
+        .challenge_on(&pressed, location, gated, Some(&mailbox))
+        .expect("code");
+    let with_code = Redemption {
+        gate: gated,
+        otp: Some((challenge, &code)),
+    };
+    assert!(w
+        .try_app(|tx| pressed.redeem(tx, location, &with_code))
+        .expect("redeem")
+        .granted()
+        .is_some());
+    // Nothing about the link itself changed.
+    let row =
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT otp_required, revoked_at IS NULL, generation FROM share_links \
+                  WHERE link_id = $1",
+                &[&link_id.0],
+            )
+            .expect("link row");
+    assert_eq!(
+        (
+            row.get::<_, bool>(0),
+            row.get::<_, bool>(1),
+            row.get::<_, i64>(2)
+        ),
+        (false, true, 1)
+    );
+
+    // The next day the passcode alone is enough again.
+    let now = w.now().secs();
+    w.clock.advance((now / 86_400 + 1) * 86_400 - now);
+    let tomorrow = share_db::browser_nonce();
+    assert!(
+        try_passcode(&w, &pressed, location, w.gate(&token, &tomorrow), &right)
+            .granted()
+            .is_some()
+    );
+}
+
+#[test]
+fn the_owner_can_copy_a_link_again_and_the_stored_secret_is_sealed() {
+    let Some(w) = World::new("copylink") else {
+        return;
+    };
+    let file = w.file(w.root, "نسخ.docx");
+    let other = w.file(w.root, "آخر.docx");
+    let viewer = w.add_member(0x71E3);
+    w.grant(
+        file,
+        AclSubject::User(viewer.actor_id),
+        ShareRole::Viewer,
+        false,
+    );
+    let request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    let link_id = LinkId(w.fresh());
+    let create_op = w.op();
+    let create = || {
+        w.try_app(|tx| {
+            w.links
+                .create(tx, &w.owner, create_op, file, link_id, &request)
+        })
+    };
+    let url = create().expect("create").url.expect("url");
+    assert_eq!(
+        create().expect("retried create").url.as_deref(),
+        Some(url.as_str())
+    );
+
+    // "Copy link": whoever may manage the item's links reads the URL again.
+    let copy = |who: &Actor, item: ItemId| w.try_app(|tx| w.links.get(tx, who, item, link_id));
+    let seen = copy(&w.owner, file).expect("copy link");
+    assert_eq!(
+        (
+            seen.link_id,
+            seen.url.as_str(),
+            seen.generation,
+            seen.has_passcode,
+            seen.otp_required,
+            seen.tiles_only
+        ),
+        (link_id, url.as_str(), 1, false, false, false)
+    );
+    assert_eq!(
+        (seen.audience, seen.role, seen.expires_at),
+        (LinkAudience::Anyone, ShareRole::Viewer, request.expires_at)
+    );
+    assert!(copy(&viewer, file).is_err());
+    assert_eq!(
+        code_of(copy(&actor(0x5747), file)),
+        Some(DriveErrorCode::NotFound)
+    );
+    assert_eq!(
+        code_of(copy(&w.owner, other)),
+        Some(DriveErrorCode::NotFound)
+    );
+
+    // At rest the secret is a sealed box, never the secret itself.
+    let boxed = || -> Vec<u8> {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT token_box FROM share_links WHERE link_id = $1",
+                &[&link_id.0],
+            )
+            .expect("link row")
+            .get(0)
+    };
+    let first_box = boxed();
+    let secret = share_db::token_of(&url);
+    let holds = |haystack: &[u8], needle: &[u8]| {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    };
+    assert!(first_box.len() > secret.expose().len());
+    assert!(!holds(&first_box, secret.expose()));
+    assert!(!holds(
+        &first_box,
+        secret.to_base64url().expose().as_bytes()
+    ));
+
+    // A change that keeps the secret seals it again for the new generation.
+    let patch = |op_id: OperationId, request: &PatchLinkRequest| {
+        w.try_app(|tx| w.links.patch(tx, &w.owner, op_id, file, link_id, request))
+    };
+    let later = PatchLinkRequest {
+        expires_at: Some(w.now().plus(3600)),
+        ..PatchLinkRequest::default()
+    };
+    assert_eq!(patch(w.op(), &later).expect("patch").generation, 2);
+    assert_ne!(boxed(), first_box);
+    let seen = copy(&w.owner, file).expect("copy link");
+    assert_eq!((seen.url.as_str(), seen.generation), (url.as_str(), 2));
+
+    // Rotation replaces the box with the secret. A retry returns the same new URL.
+    let rotate = PatchLinkRequest {
+        rotate_secret: true,
+        ..PatchLinkRequest::default()
+    };
+    let rotate_op = w.op();
+    let new_url = patch(rotate_op, &rotate)
+        .expect("rotate")
+        .url
+        .expect("new url");
+    assert_ne!(new_url, url);
+    assert_eq!(
+        patch(rotate_op, &rotate)
+            .expect("retried rotate")
+            .url
+            .as_deref(),
+        Some(new_url.as_str())
+    );
+    assert_eq!(copy(&w.owner, file).expect("copy link").url, new_url);
+    assert_eq!(w.locate_link(&secret), None);
+    assert_eq!(
+        w.locate_link(&share_db::token_of(&new_url))
+            .map(|location| location.link_id),
+        Some(link_id)
+    );
+    assert!(!holds(&boxed(), share_db::token_of(&new_url).expose()));
+
+    // A revoked link is gone: nothing to copy, and no replay returns its URL.
+    w.try_app(|tx| w.links.revoke(tx, &w.owner, w.op(), file, link_id))
+        .expect("revoke");
+    assert_eq!(
+        code_of(copy(&w.owner, file)),
+        Some(DriveErrorCode::NotFound)
+    );
+    assert!(create().expect("replayed create").url.is_none());
+    assert!(patch(rotate_op, &rotate)
+        .expect("replayed rotate")
+        .url
+        .is_none());
+}
+
+#[test]
+fn a_refused_gateway_step_persists_only_when_it_is_settled() {
+    let Some(w) = World::new("settle") else {
+        return;
+    };
+    let file = w.file(w.root, "تسوية.docx");
+    let mut request = w.link_request(LinkAudience::Anyone, ShareRole::Viewer);
+    request.passcode = Some(String::from("open sesame"));
+    let (link_id, token) = w.link(file, &request);
+    let location = w.locate_link(&token).expect("routable");
+    let wrong = SecretString::new("battery staple");
+    let nonce = share_db::browser_nonce();
+    let input = Redemption {
+        gate: GateRequest {
+            passcode: Some(&wrong),
+            ..w.gate(&token, &nonce)
+        },
+        otp: None,
+    };
+    let counted = || -> i64 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT count(*) FROM link_failures WHERE link_id = $1 AND failures = 1",
+                &[&link_id.0],
+            )
+            .expect("failure rows")
+            .get(0)
+    };
+    let (mut client, verified) = w.db.connect_app();
+
+    // A handler that rolls a refusal back loses the counted attempt.
+    let mut tx = PgDriveTx::begin(&mut client, &verified, w.sc, true).expect("begin");
+    let outcome = w
+        .gateway
+        .redeem(&mut tx.scoped(), location, &input)
+        .expect("redeem");
+    assert_eq!(refused(outcome), Some(GateErrorCode::PasscodeRequired));
+    tx.rollback().expect("rollback");
+    assert_eq!(counted(), 0);
+
+    // `Gate::settle` commits whatever the outcome, so the attempt stays counted.
+    let mut tx = PgDriveTx::begin(&mut client, &verified, w.sc, true).expect("begin");
+    let outcome = w
+        .gateway
+        .redeem(&mut tx.scoped(), location, &input)
+        .expect("redeem");
+    let outcome = outcome.settle(|| tx.commit()).expect("settle");
+    assert_eq!(refused(outcome), Some(GateErrorCode::PasscodeRequired));
+    assert_eq!(counted(), 1);
+}
+
+#[test]
+fn ownership_offers_expire_and_cannot_be_stretched_or_dated_ahead() {
+    let Some(w) = World::new("transfers") else {
+        return;
+    };
+    let file = w.file(w.root, "ملكية.docx");
+    let successor = w.add_member(0x5CC);
+    let offer = || {
+        w.try_app(|tx| {
+            w.perms
+                .offer_transfer(tx, &w.owner, w.op(), file, successor.actor_id)
+        })
+    };
+    let take = || w.try_app(|tx| w.perms.accept_transfer(tx, &successor, w.op(), file));
+
+    // A cancelled offer leaves one audit record naming the owner and the successor.
+    offer().expect("offer");
+    w.try_app(|tx| w.perms.cancel_transfer(tx, &w.owner, w.op(), file))
+        .expect("cancel");
+    assert_eq!(code_of(take()), Some(DriveErrorCode::NotFound));
+    let cancelled: Vec<_> = w
+        .audit_events()
+        .into_iter()
+        .filter(|record| record.event == ShareAuditEvent::TransferCancel)
+        .collect();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(
+        (
+            cancelled[0].actor,
+            cancelled[0].item_id,
+            cancelled[0].object
+        ),
+        (
+            Some(w.owner.actor_id),
+            Some(file),
+            Some(successor.actor_id.0)
+        )
+    );
+
+    // The store refuses an offer that lasts longer than seven days, or one dated ahead
+    // of its own clock, whoever writes it.
+    let mut superuser = w.db.connect_superuser();
+    let mut insert = |created_at: &str, expires_at: &str| {
+        superuser
+            .batch_execute(&format!(
+                "INSERT INTO ownership_transfers \
+                    (tenant_id, workspace_id, item_id, from_owner, successor, created_at, \
+                     expires_at) \
+                 VALUES ('{}', '{}', '{}', '{}', '{}', {created_at}, {expires_at})",
+                w.sc.tenant_id.0,
+                w.sc.workspace_id.0,
+                file.0,
+                w.owner.actor_id.0,
+                successor.actor_id.0,
+            ))
+            .err()
+            .and_then(|err| err.code().cloned())
+    };
+    assert_eq!(
+        insert("now()", "now() + interval '7 days 1 second'"),
+        Some(SqlState::CHECK_VIOLATION)
+    );
+    assert_eq!(
+        insert(
+            "now() + interval '1 hour'",
+            "now() + interval '1 hour 5 minutes'"
+        ),
+        Some(SqlState::RAISE_EXCEPTION)
+    );
+    assert_eq!(insert("now()", "now() + interval '7 days'"), None);
+    superuser
+        .batch_execute("DELETE FROM ownership_transfers")
+        .expect("clear");
+
+    // An offer nobody accepted in time is dead.
+    offer().expect("offer again");
+    w.clock.advance(TRANSFER_OFFER_TTL_SECS - 1);
+    w.clock.advance(1);
+    assert_eq!(code_of(take()), Some(DriveErrorCode::NotFound));
+    assert_eq!(w.role_of(&successor, file), None);
+    assert_eq!(
+        w.permissions(&w.owner, file).map(|seen| seen.role).ok(),
+        Some(ShareRole::Owner)
+    );
 }
 
 #[test]

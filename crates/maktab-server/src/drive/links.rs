@@ -1,16 +1,18 @@
-//! Share-link management (S06-02): `POST I/links`, `PATCH I/links/{id}` and
-//! `DELETE I/links/{id}`. Owner only.
+//! Share-link management (S06-02): `POST I/links`, `GET I/links/{id}`,
+//! `PATCH I/links/{id}` and `DELETE I/links/{id}`. Owner only.
 //!
-//! A link secret is 32 CSPRNG bytes in canonical unpadded base64url. The regional URL is
-//! returned once; only the secret's keyed digest is stored. Every policy or secret change
-//! raises the link generation, which invalidates its challenges and sessions, and bumps
-//! the workspace epoch in the same transaction. Links never grant signing or history, and
-//! Private Vault items cannot be linked.
+//! A link secret is 32 CSPRNG bytes in canonical unpadded base64url. The gateway looks a
+//! link up by the secret's keyed digest. The secret itself is kept only as an AES-256-GCM
+//! box under a regional key, bound to its tenant, workspace, link and generation, so a
+//! holder of link management can copy the URL again without rotating it. Every policy or
+//! secret change raises the link generation, which invalidates its challenges and
+//! sessions and re-seals the box, and bumps the workspace epoch in the same transaction.
+//! Links never grant signing or history, and Private Vault items cannot be linked.
 //!
 //! Every mutation takes the caller's `Idempotency-Key`. Its receipt and audit record are
 //! written in the same transaction as the change. A retry is authorized again under the
-//! workspace and item locks and then gets the stored result, without a second secret:
-//! the URL of a link is shown once and is not kept, so a replay carries no URL.
+//! workspace and item locks and then gets the stored result, without a second secret. A
+//! retried create returns the link's URL again, read from the box.
 //!
 //! The caller is authorized before any Argon2id work, and that work runs in a bounded
 //! lane ([`PasscodeLanes`]) before the workspace lock is taken.
@@ -22,11 +24,12 @@ use crate::drive::acl::{
 use crate::drive::share_gateway::PasscodeLanes;
 use crate::drive::{DriveError, ScopedTx};
 use maktab_crypto::share::{hash_passcode, PasscodeProfile, ShareToken};
+use maktab_crypto::SealedBox;
 use maktab_protocol::auth::UnixTime;
-use maktab_protocol::drive::{AclEpoch, DriveErrorCode, ItemId};
+use maktab_protocol::drive::{AclEpoch, DriveErrorCode, DriveScope, ItemId};
 use maktab_protocol::sharing::{
-    CreateLinkRequest, CreateLinkResponse, EpochResponse, LinkAudience, LinkId, PatchLinkRequest,
-    PatchLinkResponse, ShareAction, ShareRole, MAX_PASSCODE_BYTES,
+    CreateLinkRequest, CreateLinkResponse, EpochResponse, LinkAudience, LinkId, LinkResponse,
+    PatchLinkRequest, PatchLinkResponse, ShareAction, ShareRole, MAX_PASSCODE_BYTES,
 };
 use maktab_protocol::OperationId;
 use std::sync::Arc;
@@ -92,6 +95,100 @@ impl LinkService {
         format!("{}/s/{}", self.origin, token.to_base64url().expose())
     }
 
+    /// Seal a link secret for one generation of one link.
+    fn seal(
+        &self,
+        scope: DriveScope,
+        link_id: LinkId,
+        generation: u64,
+        token: &ShareToken,
+    ) -> Result<Vec<u8>, DriveError> {
+        self.outbox
+            .keys()
+            .seal_link_secret(
+                self.outbox.rng(),
+                &[
+                    scope.tenant_id.0.as_bytes(),
+                    scope.workspace_id.0.as_bytes(),
+                    link_id.0.as_bytes(),
+                    &generation.to_be_bytes(),
+                ],
+                token,
+            )
+            .map(|sealed| sealed.as_bytes().to_vec())
+            .map_err(|_| unavailable())
+    }
+
+    /// Open the stored secret of a link at its current generation.
+    fn unseal(&self, scope: DriveScope, link: &LinkRow) -> Result<ShareToken, DriveError> {
+        self.outbox
+            .keys()
+            .open_link_secret(
+                &[
+                    scope.tenant_id.0.as_bytes(),
+                    scope.workspace_id.0.as_bytes(),
+                    link.link_id.0.as_bytes(),
+                    &link.generation.to_be_bytes(),
+                ],
+                &SealedBox::from_bytes(link.token_box.clone()),
+            )
+            .map_err(|_| unavailable())
+    }
+
+    /// The current URL of a link of `item_id`, unless it is gone, revoked or (with
+    /// `at_generation`) has changed since.
+    fn current_url(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        item_id: ItemId,
+        link_id: LinkId,
+        at_generation: Option<u64>,
+    ) -> Result<Option<String>, DriveError> {
+        let scope = tx.scope();
+        let link = tx
+            .backend()
+            .link_get(scope, link_id, RowLock::None)?
+            .filter(|link| {
+                link.item_id == item_id
+                    && link.revoked_at.is_none()
+                    && at_generation.is_none_or(|generation| generation == link.generation)
+            });
+        match link {
+            Some(link) => Ok(Some(self.url(&self.unseal(scope, &link)?))),
+            None => Ok(None),
+        }
+    }
+
+    /// `GET I/links/{id}`: the link's policy and its URL, for "Copy link". Owner only.
+    /// A revoked link is gone.
+    pub fn get(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        actor: &Actor,
+        item_id: ItemId,
+        link_id: LinkId,
+    ) -> Result<LinkResponse, DriveError> {
+        self.may_manage(tx, actor, item_id)?;
+        let scope = tx.scope();
+        let link = tx
+            .backend()
+            .link_get(scope, link_id, RowLock::None)?
+            .filter(|link| link.item_id == item_id && link.revoked_at.is_none())
+            .ok_or_else(not_found)?;
+        let token = self.unseal(scope, &link)?;
+        Ok(LinkResponse {
+            link_id,
+            url: self.url(&token),
+            audience: link.audience,
+            role: link.role,
+            expires_at: link.expires_at,
+            has_passcode: link.passcode_phc.is_some(),
+            otp_required: link.otp_required,
+            tiles_only: link.tiles_only,
+            generation: link.generation,
+        })
+    }
+
     /// Hash a passcode in a bounded lane. With every lane busy the caller retries.
     fn hash(&self, passcode: &str) -> Result<String, DriveError> {
         if !passcode_is_valid(passcode) {
@@ -148,7 +245,7 @@ impl LinkService {
         Ok(())
     }
 
-    /// `POST I/links` -> 201 with the regional URL, once.
+    /// `POST I/links` -> 201 with the regional URL.
     pub fn create(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -222,7 +319,7 @@ impl LinkService {
             let (generation, epoch) = stored_link(&stored)?;
             return Ok(CreateLinkResponse {
                 link_id,
-                url: None,
+                url: self.current_url(tx, item_id, link_id, None)?,
                 generation,
                 epoch,
             });
@@ -244,6 +341,7 @@ impl LinkService {
             expires_at: request.expires_at,
             generation: 1,
             revoked_at: None,
+            token_box: self.seal(scope, link_id, 1, &token)?,
         };
         tx.backend().link_insert(scope, &link)?;
         let epoch = self.outbox.bump_epoch(tx, item_id, now)?;
@@ -343,8 +441,14 @@ impl LinkService {
         };
         if let Some(stored) = stored {
             let (generation, epoch) = stored_link(&stored)?;
+            // The rotated URL is returned again while that rotation is still current.
+            let url = if request.rotate_secret {
+                self.current_url(tx, item_id, link_id, Some(generation))?
+            } else {
+                None
+            };
             return Ok(PatchLinkResponse {
-                url: None,
+                url,
                 generation,
                 epoch,
             });
@@ -372,8 +476,14 @@ impl LinkService {
         if let Some(tiles_only) = request.tiles_only {
             link.tiles_only = tiles_only;
         }
-        if let Some(token) = &new_token {
-            link.token_mac = self.outbox.keys().link_token_mac(token);
+        // The box is bound to the generation, so it is sealed again on every change:
+        // with the new secret when rotating, otherwise with the one it already holds.
+        let token = match &new_token {
+            Some(token) => token.clone(),
+            None => self.unseal(scope, &link)?,
+        };
+        if new_token.is_some() {
+            link.token_mac = self.outbox.keys().link_token_mac(&token);
         }
         self.check_policy(
             link.audience,
@@ -383,6 +493,7 @@ impl LinkService {
             now,
         )?;
         link.generation = link.generation.checked_add(1).ok_or_else(unavailable)?;
+        link.token_box = self.seal(scope, link_id, link.generation, &token)?;
 
         tx.backend().link_update(scope, &link)?;
         tx.backend()
