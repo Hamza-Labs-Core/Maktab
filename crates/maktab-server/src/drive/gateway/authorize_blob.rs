@@ -127,7 +127,10 @@ impl BlobAuthorizer {
         };
 
         let now = self.clock.now();
-        let current_epoch = self.store.grant_epoch();
+        let current_epoch = match self.store.grant_epoch() {
+            Ok(epoch) => epoch,
+            Err(reason) => return self.denied(request, grant.method, reason),
+        };
         if let Err(reason) = grant.validate_for_region(self.region, current_epoch, now) {
             return self.denied(request, grant.method, reason);
         }
@@ -329,6 +332,7 @@ impl BlobAuthorizer {
         let next_gen = self
             .store
             .revoke_subject_locked(scope, doc_id, subject_id, actor_id, now)?;
+        let epoch = self.store.grant_epoch().unwrap_or(0);
         tracing::info!(
             name: "drive.blob_revoke",
             region = self.region.as_str(),
@@ -338,7 +342,7 @@ impl BlobAuthorizer {
             actor_id = actor_id.0.as_u128(),
             outcome = "revoked",
             generation = next_gen,
-            epoch = self.store.grant_epoch(),
+            epoch,
             "revoked blob authorization subject"
         );
         Ok(next_gen)

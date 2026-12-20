@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum single aligned chunk or upload part permitted per grant (4 MiB).
 pub const MAX_BLOB_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum number of staged parts permitted in one multi-part upload (within R2's 10,000-part limit).
+pub const MAX_STAGED_PARTS: u32 = 1024;
+/// Maximum total size in bytes of a single blob object (`MAX_STAGED_PARTS * MAX_BLOB_CHUNK_BYTES` = 4 GiB).
+pub const MAX_BLOB_OBJECT_BYTES: u64 = (MAX_STAGED_PARTS as u64) * MAX_BLOB_CHUNK_BYTES;
 /// Maximum signed grant lifetime (30 seconds).
 pub const BLOB_GRANT_TTL_SECS: u64 = 30;
 /// Bounded clock skew tolerated for short-lived grants and proofs.
@@ -255,7 +259,7 @@ impl ByteInterval {
         else {
             return Err(BlobDenyReason::RangeMismatch);
         };
-        if len == 0 || len > MAX_BLOB_CHUNK_BYTES {
+        if len == 0 || len > MAX_BLOB_CHUNK_BYTES || end_inclusive >= MAX_BLOB_OBJECT_BYTES {
             return Err(BlobDenyReason::OversizedBody);
         }
         if !start.is_multiple_of(MAX_BLOB_CHUNK_BYTES) {
@@ -924,6 +928,15 @@ mod tests {
         // Partial tail chunk aligned to chunk start is valid.
         let tail = ByteInterval::parse_http_range("bytes=4194304-4194400").unwrap();
         assert_eq!(tail.len(), 97);
+
+        // Intervals at or above MAX_BLOB_OBJECT_BYTES (4 GiB) are rejected.
+        let last_valid_start = (u64::from(MAX_STAGED_PARTS) - 1) * MAX_BLOB_CHUNK_BYTES;
+        let last_valid = ByteInterval::new(last_valid_start, MAX_BLOB_OBJECT_BYTES - 1).unwrap();
+        assert_eq!(last_valid.chunk_index(), MAX_STAGED_PARTS - 1);
+        assert_eq!(
+            ByteInterval::new(MAX_BLOB_OBJECT_BYTES, MAX_BLOB_OBJECT_BYTES + 1023),
+            Err(BlobDenyReason::OversizedBody)
+        );
 
         for invalid in [
             "bytes=0-4194304",       // 4 MiB + 1 byte

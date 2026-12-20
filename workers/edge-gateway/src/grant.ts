@@ -6,6 +6,8 @@
  */
 
 export const MAX_BLOB_CHUNK_BYTES = 4 * 1024 * 1024;
+export const MAX_STAGED_PARTS = 1024;
+export const MAX_BLOB_OBJECT_BYTES = MAX_STAGED_PARTS * MAX_BLOB_CHUNK_BYTES;
 export const BLOB_GRANT_TTL_SECS = 30;
 export const MAX_GRANT_CLOCK_SKEW_SECS = 5;
 export const MAX_COMPACT_JWS_BYTES = 16 * 1024;
@@ -39,6 +41,36 @@ export type BlobDenyReason =
   | "rollout_closed"
   | "authority_unavailable"
   | "storage_unavailable";
+
+export const VALID_DENY_REASONS: ReadonlySet<BlobDenyReason> = new Set<BlobDenyReason>([
+  "allowed",
+  "residency_violation",
+  "invalid_grant",
+  "expired_grant",
+  "wrong_region",
+  "wrong_audience",
+  "invalid_proof",
+  "replayed_nonce",
+  "method_mismatch",
+  "range_mismatch",
+  "version_mismatch",
+  "oversized_body",
+  "digest_mismatch",
+  "viewer_source_forbidden",
+  "revoked",
+  "epoch_mismatch",
+  "concurrent_chunk_limit",
+  "access_denied",
+  "rollout_closed",
+  "authority_unavailable",
+  "storage_unavailable",
+]);
+
+export function sanitizeDenyReason(raw: unknown): BlobDenyReason {
+  return typeof raw === "string" && VALID_DENY_REASONS.has(raw as BlobDenyReason)
+    ? (raw as BlobDenyReason)
+    : "access_denied";
+}
 
 export interface ByteInterval {
   readonly start: number;
@@ -271,7 +303,7 @@ export function validateByteInterval(range: unknown): ByteInterval | null {
     return null;
   }
   const len = end - start + 1;
-  if (len <= 0 || len > MAX_BLOB_CHUNK_BYTES) {
+  if (len <= 0 || len > MAX_BLOB_CHUNK_BYTES || end >= MAX_BLOB_OBJECT_BYTES) {
     return null;
   }
   if (start % MAX_BLOB_CHUNK_BYTES !== 0) {

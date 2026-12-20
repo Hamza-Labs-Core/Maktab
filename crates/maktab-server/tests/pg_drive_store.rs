@@ -49,7 +49,15 @@ use maktab_server::drive::pg::apply_all_migrations;
 use maktab_server::http::{Method, RequestHead};
 use postgres::{Client, NoTls};
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after unix epoch")
+        .as_secs()
+}
 
 const GATEWAY_LOGIN: &str = "maktab_test_gateway_login";
 
@@ -217,11 +225,21 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         )
         .unwrap(),
     );
+    // Before the region row exists, `grant_epoch()` MUST fail closed (`AuthorityUnavailable`),
+    // never silently fall back to epoch 1!
+    assert_eq!(
+        pg_store.grant_epoch(),
+        Err(BlobDenyReason::AuthorityUnavailable)
+    );
     pg_store
         .ensure_region_epoch(RolloutMode::Enabled, true)
         .unwrap();
+    assert_eq!(pg_store.grant_epoch(), Ok(1));
 
-    let clock = Arc::new(ManualClock::new(UnixTime(1_900_000_000)));
+    // Anchor clock 120 s before wall-clock `now()` so early grants/nonces expire naturally in
+    // PostgreSQL wall-clock time while fresh grants at `now()` remain live.
+    let base_wall = now_unix_secs();
+    let clock = Arc::new(ManualClock::new(UnixTime(base_wall.saturating_sub(120))));
     let signing = Es256KeyPair::generate(&OsRandom, "pg-eu-k1").unwrap();
     let keys = Arc::new(RwLock::new(GrantKeyRing::new(signing)));
     let channel_secret = base64url_encode(&OsRandom.generate(32).unwrap());
@@ -261,7 +279,23 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     )
     .unwrap();
 
-    // 0b. Composite FK `(tenant_id, workspace_id, doc_id) -> drive_items` rejects orphan doc_id!
+    // 0b. Composite FK `(tenant_id, workspace_id, doc_id) -> drive_items` rejects orphan doc_id,
+    //     and `home_region IN ('eu', 'us')` CHECK rejects `me-ksa` rows!
+    assert!(pg_store
+        .upsert_document(&BlobDocumentRow {
+            tenant_id: tenant_a,
+            workspace_id: ws_a,
+            doc_id: doc_a,
+            object_version: String::from("ver-ksa-forbidden"),
+            home_region: HomeRegion::MeKsa,
+            blob_id: ws_keys.compute_blob_id(BlobPurpose::Original, b"ksa"),
+            storage_mac: ws_keys.compute_storage_mac(b"ksa"),
+            total_bytes: 64,
+            watermarked_tile_blob_id: None,
+            watermarked_tile_storage_mac: None,
+            watermarked_tile_bytes: None,
+        })
+        .is_err());
     assert!(pg_store
         .upsert_document(&BlobDocumentRow {
             tenant_id: tenant_a,
@@ -586,7 +620,9 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
     // 4a. Without `SET LOCAL ROLE maktab_drive_app`, NOINHERIT login holds ZERO table privileges!
     assert!(rt.query("SELECT 1 FROM drive_grant_epochs", &[]).is_err());
 
-    // 4b. Under `maktab_drive_app`, direct DELETE on nonces is denied; prune-only function works!
+    // 4b. Under `maktab_drive_app`, direct DELETE on nonces is denied; prune-only function
+    //     prunes genuinely expired nonces (`expires_at < now()`), AND clamps future `p_now`
+    //     with `LEAST(p_now, now())` so live nonces/grants/finalizes can NEVER be wiped!
     {
         let mut tx = rt.transaction().unwrap();
         tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
@@ -594,6 +630,80 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         assert!(tx.execute("DELETE FROM drive_blob_nonces", &[]).is_err());
     }
     assert!(authorizer.prune_expired_nonces() >= 4);
+
+    // Issue and authorize one LIVE grant at wall-clock `now()` (`expires_at = now() + 30s`),
+    // then invoke `drive_prune_expired_nonces(now() + interval '1 hour')` and verify the live
+    // nonce is NOT deleted and replay is STILL rejected!
+    clock.set(UnixTime(now_unix_secs()));
+    let live_grant = issuer
+        .issue(
+            &owner_caller,
+            &IssueGrantRequest {
+                doc_id: doc_a,
+                method: BlobMethod::Get,
+                representation: BlobRepresentation::CiphertextChunk,
+                range,
+                cnf_jkt: client_key.jwk_thumbprint(),
+                expected_sha256: None,
+                upload_id: None,
+                target_version: None,
+            },
+        )
+        .unwrap();
+    let live_proof = proof_for(BlobMethod::Get, &live_grant.grant_token, "pg-live-nonce");
+    assert!(
+        authorizer
+            .handle_authorize(
+                &head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(104).to_string(),
+                    region: BlobRegion::Eu,
+                    grant_token: live_grant.grant_token.clone(),
+                    proof_token: live_proof.clone(),
+                    http_method: String::from("GET"),
+                    range: Some(range),
+                    content_length: None,
+                    content_sha256: None,
+                    staged_parts: None,
+                },
+            )
+            .allowed
+    );
+    {
+        let mut tx = rt.transaction().unwrap();
+        tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).unwrap();
+        tx.execute(PIN_DRIVE_SEARCH_PATH_SQL, &[]).unwrap();
+        let wiped: i64 = tx
+            .query_one(
+                "SELECT drive_prune_expired_nonces(now() + interval '1 hour')",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            wiped, 0,
+            "future p_now must be clamped to now() and wipe zero live nonces"
+        );
+    }
+    let replay_after_future_prune = authorizer.handle_authorize(
+        &head(INTERNAL_AUTHORIZE_PATH),
+        &AuthorizeBlobRequest {
+            decision_id: Uuid::from_u128(105).to_string(),
+            region: BlobRegion::Eu,
+            grant_token: live_grant.grant_token,
+            proof_token: live_proof,
+            http_method: String::from("GET"),
+            range: Some(range),
+            content_length: None,
+            content_sha256: None,
+            staged_parts: None,
+        },
+    );
+    assert!(!replay_after_future_prune.allowed);
+    assert_eq!(
+        replay_after_future_prune.reason,
+        BlobDenyReason::ReplayedNonce
+    );
 
     // 4c. Monotonic trigger forbids lowering drive_grant_epochs.epoch!
     let bumped = authorizer

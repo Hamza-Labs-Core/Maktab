@@ -15,6 +15,8 @@ import {
   BLOB_GRANT_TYP,
   BLOB_PROOF_TYP,
   MAX_BLOB_CHUNK_BYTES,
+  MAX_BLOB_OBJECT_BYTES,
+  MAX_STAGED_PARTS,
   base64UrlEncode,
   computeJwkThumbprint,
   computePartsManifestSha256,
@@ -45,9 +47,11 @@ import {
   type GatewayMetrics,
   type R2BucketBinding,
   type R2HeadResult,
+  type R2MultipartUpload,
   type R2ObjectResult,
   type R2PutOptions,
   type R2RangeOption,
+  type R2UploadedPart,
 } from "../src/blob.ts";
 
 const enc = new TextEncoder();
@@ -140,38 +144,77 @@ export class FakeClock {
   }
 }
 
+interface StoredR2Object {
+  readonly parts: readonly Uint8Array[];
+  readonly size: number;
+}
+
+function readPartsRange(obj: StoredR2Object, offset: number, length: number): Uint8Array {
+  const out = new Uint8Array(length);
+  let outPos = 0;
+  let cursor = 0;
+  const end = offset + length;
+  for (const part of obj.parts) {
+    const partEnd = cursor + part.byteLength;
+    if (partEnd > offset && cursor < end) {
+      const sliceStart = Math.max(0, offset - cursor);
+      const sliceEnd = Math.min(part.byteLength, end - cursor);
+      out.set(part.subarray(sliceStart, sliceEnd), outPos);
+      outPos += sliceEnd - sliceStart;
+    }
+    cursor = partEnd;
+    if (cursor >= end) break;
+  }
+  return out.subarray(0, outPos);
+}
+
 export class MockR2Bucket implements R2BucketBinding {
   readonly jurisdiction: string;
-  readonly objects = new Map<string, Uint8Array>();
-  readonly calls: Array<{ op: "get" | "head" | "put" | "delete"; key: string }> = [];
+  readonly objects = new Map<string, StoredR2Object>();
+  readonly calls: Array<{
+    op: "get" | "head" | "put" | "delete" | "multipart_create" | "multipart_part" | "multipart_complete" | "multipart_abort";
+    key: string;
+  }> = [];
   failAll = false;
   sizeOverride?: number;
   getHook?: (key: string) => Promise<void>;
   putHook?: (key: string) => Promise<void>;
+  multipartCreates = 0;
+  multipartPartsUploaded = 0;
+  multipartCompletes = 0;
+  multipartAborts = 0;
+  maxUploadPartBytes = 0;
 
   constructor(jurisdiction: string) {
     this.jurisdiction = jurisdiction;
+  }
+
+  setObject(key: string, data: Uint8Array): void {
+    this.objects.set(key, { parts: [data], size: data.byteLength });
   }
 
   async get(key: string, options?: { readonly range?: R2RangeOption }): Promise<R2ObjectResult | null> {
     this.calls.push({ op: "get", key });
     if (this.failAll) throw new Error("bucket unavailable");
     if (this.getHook) await this.getHook(key);
-    const data = this.objects.get(key);
-    if (!data) return null;
-    const slice = options?.range
-      ? data.subarray(options.range.offset, options.range.offset + options.range.length)
-      : data;
-    // Stream via ReadableStream in bounded slices to mirror real R2 streaming.
+    const stored = this.objects.get(key);
+    if (!stored) return null;
+    const range = options?.range;
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(slice);
+        if (range) {
+          controller.enqueue(readPartsRange(stored, range.offset, range.length));
+        } else {
+          for (const part of stored.parts) {
+            controller.enqueue(part);
+          }
+        }
         controller.close();
       },
     });
     return {
       body,
-      size: this.sizeOverride ?? data.byteLength,
+      size: this.sizeOverride ?? stored.size,
       etag: `"r2-${key.slice(-8)}"`,
     };
   }
@@ -179,17 +222,97 @@ export class MockR2Bucket implements R2BucketBinding {
   async head(key: string): Promise<R2HeadResult | null> {
     this.calls.push({ op: "head", key });
     if (this.failAll) throw new Error("bucket unavailable");
-    const data = this.objects.get(key);
-    if (!data) return null;
-    return { size: this.sizeOverride ?? data.byteLength, etag: `"r2-${key.slice(-8)}"` };
+    const stored = this.objects.get(key);
+    if (!stored) return null;
+    return { size: this.sizeOverride ?? stored.size, etag: `"r2-${key.slice(-8)}"` };
   }
 
   async put(key: string, value: Uint8Array, _options?: R2PutOptions): Promise<R2HeadResult> {
     this.calls.push({ op: "put", key });
     if (this.failAll) throw new Error("bucket unavailable");
     if (this.putHook) await this.putHook(key);
-    this.objects.set(key, new Uint8Array(value));
+    this.objects.set(key, { parts: [new Uint8Array(value)], size: value.byteLength });
     return { size: value.byteLength, etag: `"r2-${key.slice(-8)}"` };
+  }
+
+  async createMultipartUpload(key: string): Promise<R2MultipartUpload> {
+    this.calls.push({ op: "multipart_create", key });
+    if (this.failAll) throw new Error("bucket unavailable");
+    this.multipartCreates += 1;
+    const uploadId = `mp-${crypto.randomUUID()}`;
+    const stagedParts = new Map<number, { etag: string; bytes: Uint8Array }>();
+    let closed = false;
+    const bucket = this;
+
+    return {
+      key,
+      uploadId,
+      async uploadPart(
+        partNumber: number,
+        value: ReadableStream<Uint8Array> | Uint8Array,
+      ): Promise<R2UploadedPart> {
+        bucket.calls.push({ op: "multipart_part", key });
+        if (bucket.failAll || closed) throw new Error("multipart unavailable");
+        if (!Number.isSafeInteger(partNumber) || partNumber < 1 || partNumber > 10_000) {
+          throw new Error("invalid multipart partNumber");
+        }
+        let bytes: Uint8Array;
+        if (value instanceof Uint8Array) {
+          bytes = new Uint8Array(value);
+        } else {
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          const reader = value.getReader();
+          while (true) {
+            const { done, value: chunk } = await reader.read();
+            if (done) break;
+            if (!chunk) continue;
+            chunks.push(chunk);
+            total += chunk.byteLength;
+          }
+          bytes = new Uint8Array(total);
+          let off = 0;
+          for (const c of chunks) {
+            bytes.set(c, off);
+            off += c.byteLength;
+          }
+        }
+        bucket.multipartPartsUploaded += 1;
+        bucket.maxUploadPartBytes = Math.max(bucket.maxUploadPartBytes, bytes.byteLength);
+        const etag = `"mp-${partNumber}-${bytes.byteLength}"`;
+        stagedParts.set(partNumber, { etag, bytes });
+        return { partNumber, etag };
+      },
+      async abort(): Promise<void> {
+        bucket.calls.push({ op: "multipart_abort", key });
+        if (!closed) {
+          closed = true;
+          stagedParts.clear();
+          bucket.multipartAborts += 1;
+        }
+      },
+      async complete(uploadedParts: readonly R2UploadedPart[]): Promise<R2HeadResult> {
+        bucket.calls.push({ op: "multipart_complete", key });
+        if (bucket.failAll || closed || uploadedParts.length === 0) {
+          throw new Error("multipart complete failed");
+        }
+        const ordered: Uint8Array[] = [];
+        let totalSize = 0;
+        for (const ref of uploadedParts) {
+          const stored = stagedParts.get(ref.partNumber);
+          if (!stored || stored.etag !== ref.etag) {
+            throw new Error("missing multipart part");
+          }
+          ordered.push(stored.bytes);
+          totalSize += stored.bytes.byteLength;
+        }
+        closed = true;
+        bucket.multipartCompletes += 1;
+        // Store multipart segments directly without allocating a giant contiguous buffer.
+        bucket.objects.set(key, { parts: ordered, size: totalSize });
+        return { size: totalSize, etag: `"r2-mp-${key.slice(-8)}"` };
+      },
+    };
   }
 
   async delete(key: string): Promise<void> {
@@ -255,6 +378,7 @@ export class FakePrimaryAuthorizer {
     | "status_401"
     | "html_200" = "none";
   failOnce503 = false;
+  rawDenyReasonOverride?: string;
 
   constructor(
     region: BlobRegion,
@@ -448,6 +572,17 @@ export class FakePrimaryAuthorizer {
     const deny = (reason: AuthorizeBlobResponse["reason"]): Response =>
       respond({ decision_id: body.decision_id, allowed: false, reason, max_bytes: 0 });
 
+    if (this.rawDenyReasonOverride !== undefined) {
+      const injected = this.rawDenyReasonOverride;
+      this.rawDenyReasonOverride = undefined;
+      return respond({
+        decision_id: body.decision_id,
+        allowed: false,
+        reason: injected as AuthorizeBlobResponse["reason"],
+        max_bytes: 0,
+      });
+    }
+
     if (authHeader !== this.channelSecret) {
       return deny("access_denied");
     }
@@ -544,16 +679,25 @@ export class FakePrimaryAuthorizer {
 
     // finalize_upload (Phase 1 prepare — live pointer does NOT move until Phase 2 commit)
     const parts = body.staged_parts ?? [];
+    if (parts.length === 0 || parts.length > MAX_STAGED_PARTS) {
+      return deny("oversized_body");
+    }
     const stagedStorageKeys: string[] = [];
     const stagedMapKeys: string[] = [];
     let totalBytes = 0;
     for (const part of parts) {
+      if (part.part_index >= MAX_STAGED_PARTS) {
+        return deny("oversized_body");
+      }
       const mapKey = `${grant.object_version}:${part.part_index}`;
       const stored = this.stagedKeys.get(mapKey);
       if (!stored || stored.sha256 !== part.sha256 || stored.range.start !== totalBytes) {
         return deny("digest_mismatch");
       }
       totalBytes = stored.range.end_inclusive + 1;
+      if (totalBytes > MAX_BLOB_OBJECT_BYTES) {
+        return deny("oversized_body");
+      }
       stagedStorageKeys.push(stored.key);
       stagedMapKeys.push(mapKey);
     }
@@ -623,8 +767,8 @@ export async function createTestGateway(
   const tileKey = `workspaces/ws-opaque-01/blobs/${await sha256Hex(tilePayload)}`;
 
   const bucket = new MockR2Bucket(region);
-  bucket.objects.set(ciphertextKey, payload);
-  bucket.objects.set(tileKey, tilePayload);
+  bucket.setObject(ciphertextKey, payload);
+  bucket.setObject(tileKey, tilePayload);
 
   const row: PrimaryObjectRow = {
     workspaceHandle: "ws-opaque-01",

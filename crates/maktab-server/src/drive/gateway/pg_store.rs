@@ -39,7 +39,7 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{BlobId, BlobPurpose, StorageMac};
 use maktab_protocol::drive_gateway::{
     BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation, ByteInterval, R2CostCounters,
-    RolloutMode,
+    RolloutMode, MAX_BLOB_OBJECT_BYTES, MAX_STAGED_PARTS,
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use postgres::{Client, NoTls, Transaction};
@@ -472,56 +472,55 @@ impl PgDriveStore {
 }
 
 impl DriveStore for PgDriveStore {
-    fn grant_epoch(&self) -> u64 {
+    fn grant_epoch(&self) -> Result<u64, BlobDenyReason> {
         let mut client = self.client();
-        let Ok(mut tx) = begin_drive_tx(&mut client, None) else {
-            return 1;
-        };
-        let out = tx
+        let mut tx = begin_drive_tx(&mut client, None)?;
+        let Some(row) = tx
             .query_opt(
                 "SELECT epoch FROM drive_grant_epochs WHERE region = $1",
                 &[&self.region.as_str()],
             )
-            .ok()
-            .flatten()
-            .map_or(1, |row| row.get::<_, i64>(0) as u64);
-        let _ = tx.commit();
-        out
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?
+        else {
+            return Err(BlobDenyReason::AuthorityUnavailable);
+        };
+        let epoch = row.get::<_, i64>(0);
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        u64::try_from(epoch).map_err(|_| BlobDenyReason::AuthorityUnavailable)
     }
 
-    fn rollout_mode(&self) -> RolloutMode {
+    fn rollout_mode(&self) -> Result<RolloutMode, BlobDenyReason> {
         let mut client = self.client();
-        let Ok(mut tx) = begin_drive_tx(&mut client, None) else {
-            return RolloutMode::DenyFirst;
-        };
-        let out = tx
+        let mut tx = begin_drive_tx(&mut client, None)?;
+        let row = tx
             .query_opt(
                 "SELECT rollout_mode FROM drive_grant_epochs WHERE region = $1",
                 &[&self.region.as_str()],
             )
-            .ok()
-            .flatten()
-            .and_then(|row| str_to_rollout(&row.get::<_, String>(0)).ok())
-            .unwrap_or(RolloutMode::DenyFirst);
-        let _ = tx.commit();
-        out
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        let out = match row {
+            Some(r) => str_to_rollout(&r.get::<_, String>(0))?,
+            None => RolloutMode::DenyFirst,
+        };
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(out)
     }
 
-    fn issuance_enabled(&self) -> bool {
+    fn issuance_enabled(&self) -> Result<bool, BlobDenyReason> {
         let mut client = self.client();
-        let Ok(mut tx) = begin_drive_tx(&mut client, None) else {
-            return false;
-        };
-        let out = tx
+        let mut tx = begin_drive_tx(&mut client, None)?;
+        let row = tx
             .query_opt(
                 "SELECT issuance_enabled FROM drive_grant_epochs WHERE region = $1",
                 &[&self.region.as_str()],
             )
-            .ok()
-            .flatten()
-            .is_some_and(|row| row.get::<_, bool>(0));
-        let _ = tx.commit();
-        out
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        let out = row.is_some_and(|r| r.get::<_, bool>(0));
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(out)
     }
 
     fn is_canary_workspace(&self, workspace_handle: &str) -> bool {
@@ -879,7 +878,10 @@ impl DriveStore for PgDriveStore {
                     ),
                     BlobRepresentation::StagedPart => return Err(BlobDenyReason::AccessDenied),
                 };
-                if bytes == 0 || params.range.end_inclusive >= bytes {
+                if bytes == 0
+                    || bytes > MAX_BLOB_OBJECT_BYTES
+                    || params.range.end_inclusive >= bytes
+                {
                     return Err(BlobDenyReason::RangeMismatch);
                 }
                 let storage_key = workspace_blob_object_key(scope.workspace_id, &mac);
@@ -898,6 +900,12 @@ impl DriveStore for PgDriveStore {
             BlobMethod::PutPart => {
                 let up_id = upload_id.as_deref().ok_or(BlobDenyReason::InvalidGrant)?;
                 let part_idx = staged_part_index.ok_or(BlobDenyReason::InvalidGrant)?;
+                if part_idx < 0
+                    || (part_idx as u32) >= MAX_STAGED_PARTS
+                    || params.range.end_inclusive >= MAX_BLOB_OBJECT_BYTES
+                {
+                    return Err(BlobDenyReason::OversizedBody);
+                }
                 let Some(part_row) = tx
                     .query_opt(
                         "SELECT doc_id, target_version, range_start, range_end, storage_key, \
@@ -973,10 +981,16 @@ impl DriveStore for PgDriveStore {
                 if requested_parts.is_empty() {
                     return Err(BlobDenyReason::InvalidGrant);
                 }
+                if requested_parts.len() > MAX_STAGED_PARTS as usize {
+                    return Err(BlobDenyReason::OversizedBody);
+                }
 
                 let mut staged_keys = Vec::with_capacity(requested_parts.len());
                 let mut expected_offset: u64 = 0;
                 for (idx, part_ref) in requested_parts.iter().enumerate() {
+                    if part_ref.part_index >= MAX_STAGED_PARTS {
+                        return Err(BlobDenyReason::OversizedBody);
+                    }
                     if part_ref.part_index != idx as u32 {
                         return Err(BlobDenyReason::RangeMismatch);
                     }
@@ -1024,6 +1038,9 @@ impl DriveStore for PgDriveStore {
                         .end_inclusive
                         .checked_add(1)
                         .ok_or(BlobDenyReason::OversizedBody)?;
+                    if expected_offset > MAX_BLOB_OBJECT_BYTES {
+                        return Err(BlobDenyReason::OversizedBody);
+                    }
                     staged_keys.push(s_key);
                 }
 

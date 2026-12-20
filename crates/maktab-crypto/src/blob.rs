@@ -1260,6 +1260,136 @@ impl Mks1StreamOpener {
     }
 }
 
+/// Bounded streaming `MKS1` envelope sealer for multi-part uploads.
+///
+/// Produces byte-for-byte identical output to [`seal_standard_envelope`] while holding
+/// only one `<= 4 MiB` plaintext/ciphertext chunk in memory at a time.
+pub struct Mks1StreamSealer {
+    header: CborVal,
+    header_bytes: Option<Vec<u8>>,
+    cipher: Aes256Gcm,
+    chunk_size: usize,
+    chunk_count: u64,
+    total_len: u64,
+    next_index: u64,
+    plaintext_sealed: u64,
+}
+
+impl Mks1StreamSealer {
+    pub fn new(
+        dek: &SecretBytes,
+        salt: [u8; MKS1_SALT_LEN],
+        ctx: &BlobEnvelopeContext,
+        total_len: u64,
+        chunk_size: usize,
+    ) -> Result<Self, CryptoError> {
+        if chunk_size == 0 || chunk_size > MKS1_MAX_CHUNK_BYTES {
+            return Err(CryptoError::Seal);
+        }
+        let chunk_count = if total_len == 0 {
+            1u64
+        } else {
+            let chunks = total_len.div_ceil(chunk_size as u64);
+            if chunks > MKS1_MAX_CHUNKS {
+                return Err(CryptoError::Seal);
+            }
+            chunks
+        };
+        let mut write_key = ctx.derive_write_key(dek, &salt)?;
+        let cipher = <Aes256Gcm as KeyInit>::new_from_slice(&write_key)
+            .map_err(|_| CryptoError::InvalidKey)?;
+        write_key.zeroize();
+
+        let header = ctx.header_val(&salt, chunk_count, total_len);
+        let header_bytes = header.encode();
+        Ok(Self {
+            header,
+            header_bytes: Some(header_bytes),
+            cipher,
+            chunk_size,
+            chunk_count,
+            total_len,
+            next_index: 0,
+            plaintext_sealed: 0,
+        })
+    }
+
+    /// Take the canonical CBOR `MKS1` header bytes (once, before emitting chunk records).
+    pub fn take_header_bytes(&mut self) -> Option<Vec<u8>> {
+        self.header_bytes.take()
+    }
+
+    pub fn chunk_count(&self) -> u64 {
+        self.chunk_count
+    }
+
+    /// Seal the next sequential plaintext chunk (`<= chunk_size`) into one canonical
+    /// `MKS1` CBOR record `[index, ciphertext, tag]`.
+    pub fn seal_next_chunk(&mut self, plaintext_chunk: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        if self.next_index >= self.chunk_count || plaintext_chunk.len() > self.chunk_size {
+            return Err(CryptoError::Seal);
+        }
+        let is_final = self.next_index + 1 == self.chunk_count;
+        if self.total_len == 0 {
+            if !plaintext_chunk.is_empty() {
+                return Err(CryptoError::Seal);
+            }
+        } else if (!is_final && plaintext_chunk.len() != self.chunk_size)
+            || plaintext_chunk.is_empty()
+        {
+            return Err(CryptoError::Seal);
+        }
+        let new_total = self
+            .plaintext_sealed
+            .checked_add(plaintext_chunk.len() as u64)
+            .ok_or(CryptoError::Seal)?;
+        if new_total > self.total_len || (is_final && new_total != self.total_len) {
+            return Err(CryptoError::Seal);
+        }
+
+        let index = self.next_index;
+        let nonce = chunk_nonce(index);
+        let aad = chunk_aad(&self.header, index);
+        let encrypted = self
+            .cipher
+            .encrypt(
+                &nonce.into(),
+                Payload {
+                    msg: plaintext_chunk,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| CryptoError::Seal)?;
+        if encrypted.len() < MKS1_TAG_LEN {
+            return Err(CryptoError::Seal);
+        }
+        let split = encrypted.len() - MKS1_TAG_LEN;
+        let (ct, tag) = encrypted.split_at(split);
+        let mut out = Vec::with_capacity(ct.len() + MKS1_TAG_LEN + 32);
+        CborVal::Array(vec![
+            CborVal::Uint(index),
+            CborVal::Bytes(ct.to_vec()),
+            CborVal::Bytes(tag.to_vec()),
+        ])
+        .encode_into(&mut out);
+
+        self.next_index += 1;
+        self.plaintext_sealed = new_total;
+        Ok(out)
+    }
+
+    /// Verify all expected chunks and plaintext bytes were sealed.
+    pub fn finish(self) -> Result<(), CryptoError> {
+        if self.header_bytes.is_some()
+            || self.next_index != self.chunk_count
+            || self.plaintext_sealed != self.total_len
+        {
+            return Err(CryptoError::Seal);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;

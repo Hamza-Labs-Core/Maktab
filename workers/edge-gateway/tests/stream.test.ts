@@ -14,8 +14,10 @@ import {
 } from "../src/blob.ts";
 import {
   MAX_BLOB_CHUNK_BYTES,
+  MAX_STAGED_PARTS,
   computePartsManifestSha256,
   sha256Hex,
+  type StagedPartRef,
 } from "../src/grant.ts";
 import { createTestGateway } from "./helpers.ts";
 
@@ -256,8 +258,12 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     const finJson = (await finRes.json()) as { object_version: string; total_bytes: number };
     assert.equal(finJson.object_version, "ver-0002");
     assert.equal(finJson.total_bytes, MAX_BLOB_CHUNK_BYTES + 1024);
-    // 2 staged PUTs + 1 published object PUT = 3 Class A ops.
-    assert.equal(uploadCtx.metrics.r2ClassAOps, 3);
+    // 2 staged PUTs + 1 createMultipartUpload + 2 uploadPart + 1 complete = 6 Class A ops.
+    assert.equal(uploadCtx.metrics.r2ClassAOps, 6);
+    assert.equal(uploadCtx.bucket.multipartCreates, 1);
+    assert.equal(uploadCtx.bucket.multipartPartsUploaded, 2);
+    assert.equal(uploadCtx.bucket.multipartCompletes, 1);
+    assert.equal(uploadCtx.bucket.multipartAborts, 0);
 
     // End-to-end readback: GET both chunks of the newly finalized version returns the exact bytes!
     for (const [start, expectedBytes] of [
@@ -320,5 +326,223 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     const expired = uploadCtx.authorizer.expireAbandonedParts();
     assert.equal(expired.length, 1);
     assert.ok(expired[0].includes("ver-abandoned"));
+  });
+
+  it("finalizes >128 MiB (33 x 4 MiB = 132 MiB) via bounded R2 multipart without full-object buffering, enforces MAX_STAGED_PARTS, aborts on corruption, and sanitizes unknown authorizer deny reasons", async () => {
+    const partCount = 33; // 33 * 4 MiB = 132 MiB (> 128 MiB Worker memory limit)
+    const totalBytes = partCount * MAX_BLOB_CHUNK_BYTES;
+    const ctx = await createTestGateway("eu");
+    const blobUrl = "https://blobs.eu.maktab.hamzalabs.dev/v1/blob";
+    const finalizeUrl = "https://blobs.eu.maktab.hamzalabs.dev/v1/blob/finalize";
+
+    const stagedParts: StagedPartRef[] = [];
+    const sampleParts = new Map<number, Uint8Array>();
+
+    // Stage 33 distinct 4 MiB parts (132 MiB total); never hold all 33 in one contiguous buffer.
+    for (let i = 0; i < partCount; i++) {
+      const part = new Uint8Array(MAX_BLOB_CHUNK_BYTES);
+      part[0] = i & 0xff;
+      part[1] = (i * 37 + 11) & 0xff;
+      part[MAX_BLOB_CHUNK_BYTES - 1] = (i ^ 0x5c) & 0xff;
+      const sha = await sha256Hex(part);
+      const start = i * MAX_BLOB_CHUNK_BYTES;
+      const end = start + MAX_BLOB_CHUNK_BYTES - 1;
+
+      const putHdrs = await ctx.makeSignedHeaders("put_part", {
+        representation: "staged_part",
+        object_version: "ver-132mib",
+        range: { start, end_inclusive: end },
+        max_bytes: MAX_BLOB_CHUNK_BYTES,
+        expected_sha256: sha,
+      });
+      const putRes = await handleBlobRequest(
+        new Request(blobUrl, {
+          method: "PUT",
+          headers: {
+            Range: `bytes=${start}-${end}`,
+            [BLOB_GRANT_HEADER]: putHdrs.grantToken,
+            [BLOB_PROOF_HEADER]: putHdrs.proofToken,
+            [BLOB_DIGEST_HEADER]: sha,
+          },
+          body: part,
+        }),
+        ctx.env,
+      );
+      assert.equal(putRes.status, 201, `stage part ${i}`);
+      stagedParts.push({ part_index: i, range: { start, end_inclusive: end }, sha256: sha });
+      if (i === 0 || i === 16 || i === partCount - 1) {
+        sampleParts.set(i, part);
+      }
+    }
+
+    const manifestSha = await computePartsManifestSha256(stagedParts);
+    const finHdrs = await ctx.makeSignedHeaders("finalize_upload", {
+      representation: "staged_part",
+      object_version: "ver-132mib",
+      range: { start: 0, end_inclusive: MAX_BLOB_CHUNK_BYTES - 1 },
+      max_bytes: MAX_BLOB_CHUNK_BYTES,
+      expected_sha256: manifestSha,
+    });
+    const finRes = await handleBlobRequest(
+      new Request(finalizeUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [BLOB_GRANT_HEADER]: finHdrs.grantToken,
+          [BLOB_PROOF_HEADER]: finHdrs.proofToken,
+        },
+        body: JSON.stringify({ staged_parts: stagedParts }),
+      }),
+      ctx.env,
+    );
+    assert.equal(finRes.status, 200);
+    const finJson = (await finRes.json()) as { object_version: string; total_bytes: number };
+    assert.equal(finJson.object_version, "ver-132mib");
+    assert.equal(finJson.total_bytes, totalBytes);
+    assert.equal(ctx.bucket.multipartCreates, 1);
+    assert.equal(ctx.bucket.multipartPartsUploaded, partCount);
+    assert.equal(ctx.bucket.multipartCompletes, 1);
+    assert.equal(ctx.bucket.multipartAborts, 0);
+    assert.equal(ctx.bucket.maxUploadPartBytes, MAX_BLOB_CHUNK_BYTES);
+
+    // Read back part 0, middle part 16, and final part 32 via Range GET and verify byte equality.
+    for (const idx of [0, 16, partCount - 1]) {
+      const start = idx * MAX_BLOB_CHUNK_BYTES;
+      const end = start + MAX_BLOB_CHUNK_BYTES - 1;
+      const getHdrs = await ctx.makeSignedHeaders("get", {
+        object_version: "ver-132mib",
+        range: { start, end_inclusive: end },
+        max_bytes: MAX_BLOB_CHUNK_BYTES,
+      });
+      const getRes = await handleBlobRequest(
+        new Request(blobUrl, {
+          method: "GET",
+          headers: {
+            Range: `bytes=${start}-${end}`,
+            [BLOB_GRANT_HEADER]: getHdrs.grantToken,
+            [BLOB_PROOF_HEADER]: getHdrs.proofToken,
+          },
+        }),
+        ctx.env,
+      );
+      assert.equal(getRes.status, 206, `readback part ${idx}`);
+      assert.equal(getRes.headers.get("Content-Range"), `bytes ${start}-${end}/${totalBytes}`);
+      const got = new Uint8Array(await getRes.arrayBuffer());
+      assert.deepEqual(got, sampleParts.get(idx));
+    }
+
+    // parseFinalizeBody rejects > MAX_STAGED_PARTS with 400 before touching authorizer or R2.
+    const tooManyParts: StagedPartRef[] = [];
+    const dummySha = "0".repeat(64);
+    for (let i = 0; i <= MAX_STAGED_PARTS; i++) {
+      const start = i * MAX_BLOB_CHUNK_BYTES;
+      tooManyParts.push({
+        part_index: i,
+        range: { start, end_inclusive: start + MAX_BLOB_CHUNK_BYTES - 1 },
+        sha256: dummySha,
+      });
+    }
+    const callsBeforeTooMany = ctx.bucket.calls.length;
+    const tooManyHdrs = await ctx.makeSignedHeaders("finalize_upload", {
+      representation: "staged_part",
+      object_version: "ver-too-many",
+      range: { start: 0, end_inclusive: MAX_BLOB_CHUNK_BYTES - 1 },
+      max_bytes: MAX_BLOB_CHUNK_BYTES,
+      expected_sha256: dummySha,
+    });
+    const tooManyRes = await handleBlobRequest(
+      new Request(finalizeUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [BLOB_GRANT_HEADER]: tooManyHdrs.grantToken,
+          [BLOB_PROOF_HEADER]: tooManyHdrs.proofToken,
+        },
+        body: JSON.stringify({ staged_parts: tooManyParts }),
+      }),
+      ctx.env,
+    );
+    assert.equal(tooManyRes.status, 400);
+    assert.equal(ctx.bucket.calls.length, callsBeforeTooMany);
+
+    // Corrupted staged part in R2 aborts the multipart upload cleanly and never commits.
+    const corruptPart = new Uint8Array(1024).fill(0x11);
+    const corruptSha = await sha256Hex(corruptPart);
+    const cPutHdrs = await ctx.makeSignedHeaders("put_part", {
+      representation: "staged_part",
+      object_version: "ver-corrupt",
+      range: { start: 0, end_inclusive: 1023 },
+      max_bytes: 1024,
+      expected_sha256: corruptSha,
+    });
+    assert.equal(
+      (
+        await handleBlobRequest(
+          new Request(blobUrl, {
+            method: "PUT",
+            headers: {
+              Range: "bytes=0-1023",
+              [BLOB_GRANT_HEADER]: cPutHdrs.grantToken,
+              [BLOB_PROOF_HEADER]: cPutHdrs.proofToken,
+              [BLOB_DIGEST_HEADER]: corruptSha,
+            },
+            body: corruptPart,
+          }),
+          ctx.env,
+        )
+      ).status,
+      201,
+    );
+    const storedStaged = ctx.authorizer.stagedKeys.get("ver-corrupt:0")!;
+    ctx.bucket.setObject(storedStaged.key, new Uint8Array(1024).fill(0x22));
+    const corruptRef: StagedPartRef[] = [
+      { part_index: 0, range: { start: 0, end_inclusive: 1023 }, sha256: corruptSha },
+    ];
+    const corruptManifest = await computePartsManifestSha256(corruptRef);
+    const cFinHdrs = await ctx.makeSignedHeaders("finalize_upload", {
+      representation: "staged_part",
+      object_version: "ver-corrupt",
+      range: { start: 0, end_inclusive: 1023 },
+      max_bytes: 1024,
+      expected_sha256: corruptManifest,
+    });
+    const cFinRes = await handleBlobRequest(
+      new Request(finalizeUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [BLOB_GRANT_HEADER]: cFinHdrs.grantToken,
+          [BLOB_PROOF_HEADER]: cFinHdrs.proofToken,
+        },
+        body: JSON.stringify({ staged_parts: corruptRef }),
+      }),
+      ctx.env,
+    );
+    assert.equal(cFinRes.status, 503);
+    assert.equal(ctx.bucket.multipartAborts, 1);
+    assert.equal(ctx.authorizer.row.objectVersion, "ver-132mib");
+
+    // Authorizer returning an unknown or prototype-pollution deny reason is sanitized to access_denied.
+    const accessDeniedBefore = ctx.metrics.denialsByReason.access_denied ?? 0;
+    ctx.authorizer.rawDenyReasonOverride = "__proto__";
+    const badReasonHdrs = await ctx.makeSignedHeaders("get", {
+      object_version: "ver-132mib",
+      range: { start: 0, end_inclusive: MAX_BLOB_CHUNK_BYTES - 1 },
+      max_bytes: MAX_BLOB_CHUNK_BYTES,
+    });
+    const badReasonRes = await handleBlobRequest(
+      new Request(blobUrl, {
+        method: "GET",
+        headers: {
+          Range: `bytes=0-${MAX_BLOB_CHUNK_BYTES - 1}`,
+          [BLOB_GRANT_HEADER]: badReasonHdrs.grantToken,
+          [BLOB_PROOF_HEADER]: badReasonHdrs.proofToken,
+        },
+      }),
+      ctx.env,
+    );
+    assert.equal(badReasonRes.status, 403);
+    assert.equal(ctx.metrics.denialsByReason.access_denied, accessDeniedBefore + 1);
+    assert.equal(Object.hasOwn(ctx.metrics.denialsByReason, "__proto__"), false);
   });
 });

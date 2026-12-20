@@ -15,6 +15,7 @@ use maktab_protocol::drive_gateway::{
     AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims, BlobRegion,
     BlobRepresentation, ByteInterval, CommitBlobRequest, RolloutMode, StagedPartRef,
     CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, MAX_BLOB_CHUNK_BYTES,
+    MAX_STAGED_PARTS,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, MaktabErrorCode, RequestId, TenantId,
@@ -265,6 +266,12 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("REFERENCES drive_items"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("storage_mac"));
     assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("content_sha256"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("CHECK (home_region IN ('eu', 'us'))"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("LEAST(p_now, pg_catalog.now())"));
+    assert!(
+        DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("SET search_path = pg_catalog, public, pg_temp")
+    );
+    assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("SET search_path = pg_catalog, public\n"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_enforce_monotonic_epoch"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("UNIQUE (tenant_id, prev_hash)"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_audit_immutable"));
@@ -866,7 +873,79 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         &h.store.tenant_audit_log(h.scope.tenant_id)
     ));
 
-    // 4. Rollback disables issuance immediately.
+    // 4. Epoch read failure refuses to issue or authorize (never falls back to epoch 1).
+    h.store.set_epoch_read_failing(true);
+    assert_eq!(
+        h.issuer
+            .issue(
+                &h.caller(h.owner, &h.owner_subject),
+                &IssueGrantRequest {
+                    doc_id: h.doc_id,
+                    method: BlobMethod::Get,
+                    representation: BlobRepresentation::CiphertextChunk,
+                    range,
+                    cnf_jkt: h.client_key.jwk_thumbprint(),
+                    expected_sha256: None,
+                    upload_id: None,
+                    target_version: None,
+                },
+            )
+            .unwrap_err(),
+        BlobDenyReason::AuthorityUnavailable
+    );
+    h.store.set_epoch_read_failing(false);
+
+    // 5. Finalize rejects staged part lists exceeding MAX_STAGED_PARTS.
+    let too_many_parts: Vec<StagedPartRef> = (0..=MAX_STAGED_PARTS)
+        .map(|i| StagedPartRef {
+            part_index: i,
+            range,
+            sha256: sha256_hex(b"part"),
+        })
+        .collect();
+    let too_many_manifest = compute_parts_manifest_sha256(&too_many_parts);
+    let too_many_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::FinalizeUpload,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: Some(too_many_manifest),
+                upload_id: Some(String::from("up-too-many")),
+                target_version: Some(String::from("ver-too-many")),
+            },
+        )
+        .unwrap();
+    let too_many_proof = h.proof_for(
+        BlobMethod::FinalizeUpload,
+        &too_many_grant.grant_token,
+        "p-too-many",
+    );
+    assert_eq!(
+        h.authorizer
+            .handle_authorize(
+                &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(24).to_string(),
+                    region: BlobRegion::Us,
+                    grant_token: too_many_grant.grant_token,
+                    proof_token: too_many_proof,
+                    http_method: String::from("POST"),
+                    range: None,
+                    content_length: None,
+                    content_sha256: None,
+                    staged_parts: Some(too_many_parts),
+                },
+            )
+            .reason,
+        BlobDenyReason::OversizedBody
+    );
+
+    // 6. Rollback disables issuance immediately.
     h.store.set_rollout(RolloutMode::DenyFirst, false);
     assert_eq!(
         h.issuer

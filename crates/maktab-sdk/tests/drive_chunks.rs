@@ -19,8 +19,8 @@ use maktab_crypto::{base64url_encode, random_array, OsRandom, SecretBytes, Secur
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{BlobPurpose, DekId, ObjectId};
 use maktab_protocol::drive_gateway::{
-    AuthorizeBlobRequest, BlobRegion, CommitBlobRequest, RolloutMode, CHANNEL_AUTH_HEADER,
-    INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH,
+    AuthorizeBlobRequest, BlobDenyReason, BlobRegion, CommitBlobRequest, RolloutMode,
+    CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, MAX_BLOB_OBJECT_BYTES,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, RequestId, TenantId, WorkspaceId,
@@ -704,4 +704,27 @@ fn sdk_mks1_upload_finalize_then_get_reads_back_exact_bytes_and_per_share_revoca
         owner_summary.plaintext_bytes,
         (2 * MKS1_MAX_CHUNK_BYTES) as u64
     );
+
+    // Streaming uploader refuses objects exceeding MAX_BLOB_OBJECT_BYTES before issuing any grant.
+    let calls_before = transport2.r2_calls.load(Ordering::SeqCst);
+    let mut empty_reader = std::io::empty();
+    assert_eq!(
+        client2
+            .upload_encrypted_reader(
+                &StagedUploadDescriptor {
+                    doc_id: owner_desc2.doc_id,
+                    subject_id: String::from("owner:4001"),
+                    upload_id: String::from("up-too-big"),
+                    target_version: String::from("ver-too-big"),
+                    envelope_ctx: owner_desc2.envelope_ctx,
+                },
+                &dek2,
+                &mut empty_reader,
+                MAX_BLOB_OBJECT_BYTES + 1,
+                MKS1_MAX_CHUNK_BYTES,
+            )
+            .unwrap_err(),
+        SdkChunkError::Denied(BlobDenyReason::OversizedBody)
+    );
+    assert_eq!(transport2.r2_calls.load(Ordering::SeqCst), calls_before);
 }

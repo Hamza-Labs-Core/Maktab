@@ -17,6 +17,7 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive_gateway::{
     BlobDenyReason, BlobGrantClaims, BlobMethod, BlobRegion, BlobRepresentation, ByteInterval,
     RolloutMode, BLOB_GRANT_HEADER, BLOB_GRANT_TTL_SECS, MAX_BLOB_CHUNK_BYTES,
+    MAX_BLOB_OBJECT_BYTES, MAX_STAGED_PARTS,
 };
 use maktab_protocol::{ActorId, DocumentId, HomeRegion, MaktabErrorCode, RequestId};
 use std::sync::{Arc, RwLock};
@@ -130,7 +131,11 @@ impl BlobGrantIssuer {
         if caller.scope.region != self.region.home_region() {
             return self.deny(request, BlobDenyReason::ResidencyViolation);
         }
-        if !self.store.issuance_enabled() {
+        let issuance_enabled = self
+            .store
+            .issuance_enabled()
+            .map_err(|reason| self.emit_deny(request, reason))?;
+        if !issuance_enabled {
             return self.deny(request, BlobDenyReason::RolloutClosed);
         }
         if caller.subject_id.is_empty() || !is_valid_jkt(&request.cnf_jkt) {
@@ -155,7 +160,11 @@ impl BlobGrantIssuer {
         let workspace_handle = workspace_handle_for(doc.workspace_id);
 
         // Enforce rollout posture (DenyFirst / Canary / Enabled).
-        match self.store.rollout_mode() {
+        let rollout_mode = self
+            .store
+            .rollout_mode()
+            .map_err(|reason| self.emit_deny(request, reason))?;
+        match rollout_mode {
             RolloutMode::DenyFirst => return self.deny(request, BlobDenyReason::RolloutClosed),
             RolloutMode::Canary => {
                 if !self.store.is_canary_workspace(&workspace_handle) {
@@ -199,6 +208,9 @@ impl BlobGrantIssuer {
                         return self.deny(request, BlobDenyReason::AccessDenied);
                     }
                 };
+                if total > MAX_BLOB_OBJECT_BYTES || range.end_inclusive >= MAX_BLOB_OBJECT_BYTES {
+                    return self.deny(request, BlobDenyReason::OversizedBody);
+                }
                 if total == 0 || range.end_inclusive >= total {
                     return self.deny(request, BlobDenyReason::RangeMismatch);
                 }
@@ -223,6 +235,9 @@ impl BlobGrantIssuer {
                 let nonce: [u8; 16] = random_array(self.rng.as_ref())
                     .map_err(|_| self.emit_deny(request, BlobDenyReason::AuthorityUnavailable))?;
                 let part_index = range.chunk_index();
+                if part_index >= MAX_STAGED_PARTS || range.end_inclusive >= MAX_BLOB_OBJECT_BYTES {
+                    return self.deny(request, BlobDenyReason::OversizedBody);
+                }
                 let storage_key = self
                     .store
                     .derive_staged_part_key(&caller.scope, upload_id, part_index, &nonce)
@@ -277,7 +292,10 @@ impl BlobGrantIssuer {
         let jti_bytes: [u8; 16] = random_array(self.rng.as_ref())
             .map_err(|_| self.emit_deny(request, BlobDenyReason::AuthorityUnavailable))?;
         let jti = base64url_encode(&jti_bytes);
-        let epoch = self.store.grant_epoch();
+        let epoch = self
+            .store
+            .grant_epoch()
+            .map_err(|reason| self.emit_deny(request, reason))?;
         let expires_at = now.plus(BLOB_GRANT_TTL_SECS);
 
         let claims = BlobGrantClaims {

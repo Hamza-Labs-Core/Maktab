@@ -52,7 +52,7 @@ CREATE TABLE drive_grant_epochs (
 CREATE FUNCTION drive_enforce_monotonic_epoch()
 RETURNS trigger
 LANGUAGE plpgsql
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF NEW.epoch < OLD.epoch THEN
@@ -73,7 +73,7 @@ CREATE TABLE drive_blob_authorizations (
     tenant_id                    uuid NOT NULL,
     workspace_id                 uuid NOT NULL,
     doc_id                       uuid NOT NULL,
-    home_region                  text NOT NULL CHECK (home_region IN ('me-ksa', 'eu', 'us', 'ae')),
+    home_region                  text NOT NULL CHECK (home_region IN ('eu', 'us')),
     object_version               text COLLATE "C" NOT NULL,
     blob_id                      bytea NOT NULL CHECK (octet_length(blob_id) = 32),
     storage_mac                  bytea NOT NULL CHECK (octet_length(storage_mac) = 32),
@@ -217,7 +217,7 @@ CREATE TABLE drive_audit_events (
     tenant_id    uuid NOT NULL,
     seq          bigint NOT NULL CHECK (seq >= 1),
     occurred_at  bigint NOT NULL,
-    region       text NOT NULL CHECK (region IN ('me-ksa', 'eu', 'us', 'ae')),
+    region       text NOT NULL CHECK (region IN ('eu', 'us')),
     workspace_id uuid NOT NULL,
     doc_id       uuid NOT NULL,
     actor_id     uuid NOT NULL,
@@ -233,7 +233,7 @@ CREATE TABLE drive_audit_events (
 CREATE FUNCTION drive_audit_verify_insert()
 RETURNS trigger
 LANGUAGE plpgsql
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_last_seq  bigint;
@@ -285,7 +285,7 @@ $$;
 CREATE FUNCTION drive_audit_immutable()
 RETURNS trigger
 LANGUAGE plpgsql
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     RAISE EXCEPTION 'drive_audit_events is append-only; UPDATE and DELETE are forbidden';
@@ -368,7 +368,7 @@ GRANT SELECT, DELETE ON drive_blob_nonces TO maktab_preauth;
 CREATE FUNCTION drive_lookup_issued_grant(p_region text, p_grant_jti text)
 RETURNS SETOF drive_issued_grants
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT *
       FROM public.drive_issued_grants
@@ -380,7 +380,7 @@ $$;
 CREATE FUNCTION drive_lookup_pending_finalize(p_region text, p_decision_id text)
 RETURNS SETOF drive_pending_finalizes
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT *
       FROM public.drive_pending_finalizes
@@ -388,24 +388,26 @@ AS $$
        AND decision_id = p_decision_id COLLATE "C";
 $$;
 
--- Prune-only nonce/binding cleanup: deletes strictly expired entries (`expires_at < p_now`).
+-- Prune-only nonce/binding cleanup: clamps caller cutoff with LEAST(p_now, now()) so the
+-- app role can NEVER pass a future timestamp to wipe live nonces, grants, or pending finalizes.
 CREATE FUNCTION drive_prune_expired_nonces(p_now timestamptz)
 RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
+    v_cutoff  timestamptz := LEAST(p_now, pg_catalog.now());
     v_deleted bigint;
 BEGIN
     DELETE FROM public.drive_blob_nonces
-     WHERE expires_at < p_now;
+     WHERE expires_at < v_cutoff;
     GET DIAGNOSTICS v_deleted = ROW_COUNT;
 
     DELETE FROM public.drive_issued_grants
-     WHERE expires_at < p_now;
+     WHERE expires_at < v_cutoff;
 
     DELETE FROM public.drive_pending_finalizes
-     WHERE expires_at < p_now;
+     WHERE expires_at < v_cutoff;
 
     RETURN v_deleted;
 END;

@@ -34,7 +34,7 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{BlobId, BlobPurpose, StorageMac};
 use maktab_protocol::drive_gateway::{
     BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation, ByteInterval, R2CostCounters,
-    RolloutMode, StagedPartRef,
+    RolloutMode, StagedPartRef, MAX_BLOB_OBJECT_BYTES, MAX_STAGED_PARTS,
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -400,9 +400,9 @@ pub struct LockedCommitDecision {
 
 /// Storage backend for regional Drive blob grants, two-phase finalize, and per-share revocation.
 pub trait DriveStore: Send + Sync {
-    fn grant_epoch(&self) -> u64;
-    fn rollout_mode(&self) -> RolloutMode;
-    fn issuance_enabled(&self) -> bool;
+    fn grant_epoch(&self) -> Result<u64, BlobDenyReason>;
+    fn rollout_mode(&self) -> Result<RolloutMode, BlobDenyReason>;
+    fn issuance_enabled(&self) -> Result<bool, BlobDenyReason>;
     fn is_canary_workspace(&self, workspace_handle: &str) -> bool;
     fn read_document_and_grant_rls(
         &self,
@@ -481,6 +481,7 @@ struct StoreState {
     audit_logs: HashMap<TenantId, Vec<HashChainedAuditEntry>>,
     audit_prev_hashes: HashMap<TenantId, HashSet<String>>,
     audit_write_failing: bool,
+    epoch_read_failing: bool,
     counters: R2CostCounters,
     denials_by_reason: BTreeMap<BlobDenyReason, u64>,
 }
@@ -531,6 +532,7 @@ impl InMemoryDriveStore {
                 audit_logs: HashMap::new(),
                 audit_prev_hashes: HashMap::new(),
                 audit_write_failing: false,
+                epoch_read_failing: false,
                 counters: R2CostCounters::default(),
                 denials_by_reason: BTreeMap::new(),
             }),
@@ -604,6 +606,10 @@ impl InMemoryDriveStore {
 
     pub fn set_audit_write_failing(&self, failing: bool) {
         self.lock().audit_write_failing = failing;
+    }
+
+    pub fn set_epoch_read_failing(&self, failing: bool) {
+        self.lock().epoch_read_failing = failing;
     }
 
     pub fn bump_epoch(&self) -> u64 {
@@ -682,16 +688,28 @@ impl InMemoryDriveStore {
 }
 
 impl DriveStore for InMemoryDriveStore {
-    fn grant_epoch(&self) -> u64 {
-        self.lock().epoch
+    fn grant_epoch(&self) -> Result<u64, BlobDenyReason> {
+        let state = self.lock();
+        if state.epoch_read_failing {
+            return Err(BlobDenyReason::AuthorityUnavailable);
+        }
+        Ok(state.epoch)
     }
 
-    fn rollout_mode(&self) -> RolloutMode {
-        self.lock().rollout_mode
+    fn rollout_mode(&self) -> Result<RolloutMode, BlobDenyReason> {
+        let state = self.lock();
+        if state.epoch_read_failing {
+            return Err(BlobDenyReason::AuthorityUnavailable);
+        }
+        Ok(state.rollout_mode)
     }
 
-    fn issuance_enabled(&self) -> bool {
-        self.lock().issuance_enabled
+    fn issuance_enabled(&self) -> Result<bool, BlobDenyReason> {
+        let state = self.lock();
+        if state.epoch_read_failing {
+            return Err(BlobDenyReason::AuthorityUnavailable);
+        }
+        Ok(state.issuance_enabled)
     }
 
     fn is_canary_workspace(&self, workspace_handle: &str) -> bool {
@@ -880,7 +898,10 @@ impl DriveStore for InMemoryDriveStore {
                     ),
                     BlobRepresentation::StagedPart => return Err(BlobDenyReason::AccessDenied),
                 };
-                if total_bytes == 0 || params.range.end_inclusive >= total_bytes {
+                if total_bytes == 0
+                    || total_bytes > MAX_BLOB_OBJECT_BYTES
+                    || params.range.end_inclusive >= total_bytes
+                {
                     return Err(BlobDenyReason::RangeMismatch);
                 }
                 let storage_key = workspace_blob_object_key(doc.workspace_id, &storage_mac);
@@ -912,6 +933,11 @@ impl DriveStore for InMemoryDriveStore {
                 let part_index = binding
                     .staged_part_index
                     .ok_or(BlobDenyReason::InvalidGrant)?;
+                if part_index >= MAX_STAGED_PARTS
+                    || params.range.end_inclusive >= MAX_BLOB_OBJECT_BYTES
+                {
+                    return Err(BlobDenyReason::OversizedBody);
+                }
                 let part_key = (
                     binding.scope.tenant_id,
                     binding.scope.workspace_id,
@@ -983,10 +1009,16 @@ impl DriveStore for InMemoryDriveStore {
                 if requested_parts.is_empty() {
                     return Err(BlobDenyReason::InvalidGrant);
                 }
+                if requested_parts.len() > MAX_STAGED_PARTS as usize {
+                    return Err(BlobDenyReason::OversizedBody);
+                }
 
                 let mut staged_keys = Vec::with_capacity(requested_parts.len());
                 let mut expected_offset: u64 = 0;
                 for (expected_idx, part_ref) in requested_parts.iter().enumerate() {
+                    if part_ref.part_index >= MAX_STAGED_PARTS {
+                        return Err(BlobDenyReason::OversizedBody);
+                    }
                     if part_ref.part_index != expected_idx as u32 {
                         return Err(BlobDenyReason::RangeMismatch);
                     }
@@ -1021,6 +1053,9 @@ impl DriveStore for InMemoryDriveStore {
                         .end_inclusive
                         .checked_add(1)
                         .ok_or(BlobDenyReason::OversizedBody)?;
+                    if expected_offset > MAX_BLOB_OBJECT_BYTES {
+                        return Err(BlobDenyReason::OversizedBody);
+                    }
                     staged_keys.push(staged.storage_key.clone());
                 }
 

@@ -17,6 +17,8 @@
 
 import {
   MAX_BLOB_CHUNK_BYTES,
+  MAX_BLOB_OBJECT_BYTES,
+  MAX_STAGED_PARTS,
   computePartsManifestSha256,
   expectedBlobUrl,
   expectedHttpMethod,
@@ -25,6 +27,7 @@ import {
   isValidSha256Hex,
   parsePublicEs256Jwk,
   parseStrictByteRange,
+  sanitizeDenyReason,
   sha256Base64Url,
   sha256Hex,
   validateByteInterval,
@@ -77,11 +80,28 @@ export interface R2PutOptions {
   readonly sha256?: string;
 }
 
+export interface R2UploadedPart {
+  readonly partNumber: number;
+  readonly etag: string;
+}
+
+export interface R2MultipartUpload {
+  readonly key: string;
+  readonly uploadId: string;
+  uploadPart(
+    partNumber: number,
+    value: ReadableStream<Uint8Array> | Uint8Array,
+  ): Promise<R2UploadedPart>;
+  abort(): Promise<void>;
+  complete(uploadedParts: readonly R2UploadedPart[]): Promise<R2HeadResult>;
+}
+
 export interface R2BucketBinding {
   readonly jurisdiction?: string;
   get(key: string, options?: { readonly range?: R2RangeOption }): Promise<R2ObjectResult | null>;
   head(key: string): Promise<R2HeadResult | null>;
   put(key: string, value: Uint8Array, options?: R2PutOptions): Promise<R2HeadResult>;
+  createMultipartUpload(key: string): Promise<R2MultipartUpload>;
   delete?(key: string): Promise<void>;
 }
 
@@ -145,7 +165,7 @@ export function createGatewayMetrics(): GatewayMetrics {
     grantsVerified: 0,
     authorizeAllowed: 0,
     authorizeDenied: 0,
-    denialsByReason: {},
+    denialsByReason: Object.create(null) as Record<string, number>,
     originControlCalls: 0,
     r2ClassAOps: 0,
     r2ClassBOps: 0,
@@ -178,8 +198,17 @@ export interface BlobWorkerEnv {
 
 function recordDenial(metrics: GatewayMetrics | undefined, reason: BlobDenyReason): void {
   if (!metrics) return;
+  const safeReason = sanitizeDenyReason(reason);
   metrics.authorizeDenied += 1;
-  metrics.denialsByReason[reason] = (metrics.denialsByReason[reason] ?? 0) + 1;
+  metrics.denialsByReason[safeReason] = (metrics.denialsByReason[safeReason] ?? 0) + 1;
+}
+
+class FinalizeFailure extends Error {
+  readonly reason: BlobDenyReason;
+  constructor(reason: BlobDenyReason) {
+    super(reason);
+    this.reason = reason;
+  }
 }
 
 function expectedRegionConfig(region: BlobRegion): {
@@ -433,11 +462,18 @@ function parseFinalizeBody(raw: Uint8Array): StagedPartRef[] | null {
     const doc = JSON.parse(text) as Record<string, unknown>;
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
     const keys = Object.keys(doc);
-    if (keys.length !== 1 || !Array.isArray(doc.staged_parts) || doc.staged_parts.length === 0) {
+    if (
+      keys.length !== 1 ||
+      !Array.isArray(doc.staged_parts) ||
+      doc.staged_parts.length === 0 ||
+      doc.staged_parts.length > MAX_STAGED_PARTS
+    ) {
       return null;
     }
     const parts: StagedPartRef[] = [];
-    for (const item of doc.staged_parts) {
+    let expectedOffset = 0;
+    for (let i = 0; i < doc.staged_parts.length; i++) {
+      const item = doc.staged_parts[i];
       if (!item || typeof item !== "object" || Array.isArray(item)) return null;
       const obj = item as Record<string, unknown>;
       const partKeys = Object.keys(obj);
@@ -448,10 +484,17 @@ function parseFinalizeBody(raw: Uint8Array): StagedPartRef[] | null {
       if (
         typeof partIndex !== "number" ||
         !Number.isSafeInteger(partIndex) ||
-        partIndex < 0 ||
+        partIndex !== i ||
+        partIndex >= MAX_STAGED_PARTS ||
         !range ||
+        range.start !== expectedOffset ||
+        range.end_inclusive >= MAX_BLOB_OBJECT_BYTES ||
         !isValidSha256Hex(sha256)
       ) {
+        return null;
+      }
+      expectedOffset = range.end_inclusive + 1;
+      if (expectedOffset > MAX_BLOB_OBJECT_BYTES) {
         return null;
       }
       parts.push({ part_index: partIndex, range, sha256 });
@@ -712,7 +755,8 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
     putBody = bodyBytes;
     putDigestHex = actualDigest;
   } else if (method === "POST") {
-    const rawBody = await readBoundedBody(request, 64 * 1024);
+    // 256 KiB cap accommodates up to MAX_STAGED_PARTS (1024) JSON part descriptors safely.
+    const rawBody = await readBoundedBody(request, 256 * 1024);
     if (rawBody === null) {
       recordDenial(metrics, "oversized_body");
       return genericError(method, 413, "Payload Too Large", decisionId, corsOrigin);
@@ -769,10 +813,7 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
     typeof decision.storage_key !== "string" ||
     decision.storage_key.length === 0
   ) {
-    const denyReason: BlobDenyReason =
-      typeof decision.reason === "string"
-        ? (decision.reason as BlobDenyReason)
-        : "access_denied";
+    const denyReason = sanitizeDenyReason(decision.reason);
     recordDenial(metrics, denyReason);
     return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
   }
@@ -879,20 +920,23 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
       );
     }
 
-    // POST /v1/blob/finalize (Two-Phase Publish):
+    // POST /v1/blob/finalize (Two-Phase Bounded R2 Multipart Publish):
     // Phase 1 verified grants, part ownership, and server manifest digest without moving the live
-    // pointer. Now assemble and verify all staged parts, write the published R2 object, and call
-    // Phase 2 `POST /internal/blob/commit` to flip the live pointer atomically ONLY after storage confirms.
+    // pointer. Now publish via R2 multipart (`createMultipartUpload` -> `uploadPart` per <=4 MiB
+    // staged part while verifying each part's SHA-256 -> `complete`), keeping Worker memory O(1)
+    // (<= 4 MiB) even for objects >128 MiB, then call Phase 2 `POST /internal/blob/commit`.
     const stagedKeys = decision.staged_storage_keys ?? [];
     const expectedParts = stagedParts ?? [];
     const totalBytes = decision.total_bytes;
     const manifestSha = finalizeManifestSha!;
     if (
       stagedKeys.length === 0 ||
+      stagedKeys.length > MAX_STAGED_PARTS ||
       stagedKeys.length !== expectedParts.length ||
       typeof totalBytes !== "number" ||
       !Number.isSafeInteger(totalBytes) ||
       totalBytes <= 0 ||
+      totalBytes > MAX_BLOB_OBJECT_BYTES ||
       decision.expected_sha256 !== manifestSha
     ) {
       recordDenial(metrics, "storage_unavailable");
@@ -901,48 +945,47 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
       });
     }
 
-    const assembled = new Uint8Array(totalBytes);
-    for (let i = 0; i < stagedKeys.length; i++) {
-      const partKey = stagedKeys[i];
-      const partRef = expectedParts[i];
-      const expectedPartLen = partRef.range.end_inclusive - partRef.range.start + 1;
-      if (partRef.range.end_inclusive >= totalBytes) {
-        recordDenial(metrics, "storage_unavailable");
-        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
-          "Retry-After": "1",
-        });
-      }
-      if (metrics) metrics.r2ClassBOps += 1;
-      const obj = await env.BLOBS.get(partKey);
-      if (!obj || obj.body === null || obj.size !== expectedPartLen) {
-        if (obj?.body instanceof ReadableStream) {
-          await obj.body.cancel().catch(() => {});
-        }
-        recordDenial(metrics, "storage_unavailable");
-        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
-          "Retry-After": "1",
-        });
-      }
-      const partBytes = await readBodyBytes(obj.body, expectedPartLen);
-      if (!partBytes) {
-        recordDenial(metrics, "storage_unavailable");
-        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
-          "Retry-After": "1",
-        });
-      }
-      const actualPartSha = await sha256Hex(partBytes);
-      if (actualPartSha !== partRef.sha256) {
-        recordDenial(metrics, "digest_mismatch");
-        return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
-          "Retry-After": "1",
-        });
-      }
-      assembled.set(partBytes, partRef.range.start);
-    }
-
-    const publishedObjectSha = await sha256Hex(assembled);
     if (metrics) metrics.r2ClassAOps += 1;
-    await env.BLOBS.put(storageKey, assembled, { sha256: publishedObjectSha });
+    const multipart = await env.BLOBS.createMultipartUpload(storageKey);
+    const uploadedParts: R2UploadedPart[] = [];
+    try {
+      for (let i = 0; i < stagedKeys.length; i++) {
+        const partKey = stagedKeys[i];
+        const partRef = expectedParts[i];
+        const expectedPartLen = partRef.range.end_inclusive - partRef.range.start + 1;
+        if (expectedPartLen > MAX_BLOB_CHUNK_BYTES || partRef.range.end_inclusive >= totalBytes) {
+          throw new FinalizeFailure("storage_unavailable");
+        }
+        if (metrics) metrics.r2ClassBOps += 1;
+        const obj = await env.BLOBS.get(partKey);
+        if (!obj || obj.body === null || obj.size !== expectedPartLen) {
+          if (obj?.body instanceof ReadableStream) {
+            await obj.body.cancel().catch(() => {});
+          }
+          throw new FinalizeFailure("storage_unavailable");
+        }
+        const partBytes = await readBodyBytes(obj.body, expectedPartLen);
+        if (!partBytes) {
+          throw new FinalizeFailure("storage_unavailable");
+        }
+        const actualPartSha = await sha256Hex(partBytes);
+        if (actualPartSha !== partRef.sha256) {
+          throw new FinalizeFailure("digest_mismatch");
+        }
+        if (metrics) metrics.r2ClassAOps += 1;
+        const uploaded = await multipart.uploadPart(i + 1, partBytes);
+        uploadedParts.push(uploaded);
+      }
+      if (metrics) metrics.r2ClassAOps += 1;
+      await multipart.complete(uploadedParts);
+    } catch (err) {
+      await multipart.abort().catch(() => {});
+      const denyReason = err instanceof FinalizeFailure ? err.reason : "storage_unavailable";
+      recordDenial(metrics, denyReason);
+      return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+        "Retry-After": "1",
+      });
+    }
 
     const commitPayload: CommitBlobRequest = {
       decision_id: decisionId,
@@ -968,10 +1011,7 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
     }
     const commitDecision = commitResult.data;
     if (commitDecision.decision_id !== decisionId || commitDecision.committed !== true) {
-      const denyReason: BlobDenyReason =
-        typeof commitDecision.reason === "string"
-          ? (commitDecision.reason as BlobDenyReason)
-          : "access_denied";
+      const denyReason = sanitizeDenyReason(commitDecision.reason);
       recordDenial(metrics, denyReason);
       return genericError(method, 403, "Forbidden", decisionId, corsOrigin);
     }

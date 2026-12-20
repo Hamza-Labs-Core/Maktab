@@ -16,8 +16,7 @@
 
 use core::fmt;
 use maktab_crypto::blob::{
-    seal_standard_envelope, BlobEnvelopeContext, Mks1StreamOpener, MKS1_MAX_CHUNK_BYTES,
-    MKS1_SALT_LEN,
+    BlobEnvelopeContext, Mks1StreamOpener, Mks1StreamSealer, MKS1_MAX_CHUNK_BYTES, MKS1_SALT_LEN,
 };
 use maktab_crypto::blob_grant::{
     compute_parts_manifest_sha256, grant_token_hash, sha256_hex, Es256KeyPair,
@@ -26,11 +25,11 @@ use maktab_crypto::{base64url_encode, random_array, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive_gateway::{
     BlobDenyReason, BlobMethod, BlobProofClaims, BlobRegion, BlobRepresentation, ByteInterval,
-    StagedPartRef, MAX_BLOB_CHUNK_BYTES,
+    StagedPartRef, MAX_BLOB_CHUNK_BYTES, MAX_BLOB_OBJECT_BYTES, MAX_STAGED_PARTS,
 };
 use maktab_protocol::{DocumentId, HomeRegion};
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
 /// Maximum aligned R2 range transfer size (4 MiB).
@@ -282,6 +281,9 @@ impl ChunkedBlobClient {
         if desc.total_wire_bytes == 0 || !is_valid_sha256_hex(&desc.expected_plaintext_sha256) {
             return Err(SdkChunkError::DigestMismatch);
         }
+        if desc.total_wire_bytes > MAX_BLOB_OBJECT_BYTES {
+            return Err(SdkChunkError::Denied(BlobDenyReason::OversizedBody));
+        }
 
         let mut opener = Mks1StreamOpener::new(dek, desc.envelope_ctx, desc.expected_salt)
             .map_err(|_| SdkChunkError::CryptoError)?;
@@ -390,15 +392,16 @@ impl ChunkedBlobClient {
         Ok(response.body)
     }
 
-    /// Seal plaintext into an Epic 4 §4A `MKS1` chunked envelope (`chunk_size <= 4 MiB`),
-    /// upload aligned `<= 4 MiB` staged parts to unique workspace-scoped staged keys, and
-    /// two-phase finalize the published `workspaces/{ws}/blobs/{storage_mac}` object using
-    /// the server-verified manifest digest chain.
-    pub fn upload_encrypted_staged(
+    /// Stream plaintext from `reader` (`total_plaintext_bytes <= MAX_BLOB_OBJECT_BYTES`) into
+    /// an Epic 4 §4A `MKS1` chunked envelope one `<= 4 MiB` chunk at a time, uploading aligned
+    /// `<= 4 MiB` staged parts without buffering the entire object in memory, then two-phase
+    /// finalize the published `workspaces/{ws}/blobs/{storage_mac}` object.
+    pub fn upload_encrypted_reader<R: Read>(
         &self,
         desc: &StagedUploadDescriptor,
         dek: &SecretBytes,
-        plaintext: &[u8],
+        reader: &mut R,
+        total_plaintext_bytes: u64,
         mks1_chunk_size: usize,
     ) -> Result<UploadedMks1Object, SdkChunkError> {
         if desc.envelope_ctx.region != self.region.home_region() {
@@ -407,26 +410,122 @@ impl ChunkedBlobClient {
         if mks1_chunk_size == 0 || mks1_chunk_size > MKS1_MAX_CHUNK_BYTES {
             return Err(SdkChunkError::RangeOutOfBounds);
         }
+        if total_plaintext_bytes > MAX_BLOB_OBJECT_BYTES {
+            return Err(SdkChunkError::Denied(BlobDenyReason::OversizedBody));
+        }
         let salt: [u8; MKS1_SALT_LEN] =
             random_array(self.rng.as_ref()).map_err(|_| SdkChunkError::CryptoError)?;
-        let sealed =
-            seal_standard_envelope(dek, salt, &desc.envelope_ctx, plaintext, mks1_chunk_size)
-                .map_err(|_| SdkChunkError::CryptoError)?;
-        let total_wire_bytes = sealed.len() as u64;
+        let mut sealer = Mks1StreamSealer::new(
+            dek,
+            salt,
+            &desc.envelope_ctx,
+            total_plaintext_bytes,
+            mks1_chunk_size,
+        )
+        .map_err(|_| SdkChunkError::CryptoError)?;
 
-        let mut staged_refs = Vec::new();
-        for (idx, part_bytes) in sealed.chunks(CHUNK_WIRE_MAX_BYTES).enumerate() {
-            let part_index = idx as u32;
+        let mut staged_refs: Vec<StagedPartRef> = Vec::new();
+        let mut wire_buf: Vec<u8> = Vec::with_capacity(CHUNK_WIRE_MAX_BYTES);
+        let mut total_wire_bytes: u64 = 0;
+
+        let flush_part = |part_bytes: &[u8],
+                          staged_refs: &mut Vec<StagedPartRef>,
+                          total_wire_bytes: &mut u64|
+         -> Result<(), SdkChunkError> {
+            let part_index = u32::try_from(staged_refs.len())
+                .map_err(|_| SdkChunkError::Denied(BlobDenyReason::OversizedBody))?;
+            if part_index >= MAX_STAGED_PARTS {
+                return Err(SdkChunkError::Denied(BlobDenyReason::OversizedBody));
+            }
             let start = u64::from(part_index) * MAX_BLOB_CHUNK_BYTES;
-            let range = ByteInterval::new(start, start + (part_bytes.len() as u64) - 1)
-                .map_err(SdkChunkError::Denied)?;
+            let len = part_bytes.len() as u64;
+            let end_inclusive = start
+                .checked_add(len)
+                .and_then(|v| v.checked_sub(1))
+                .ok_or(SdkChunkError::Denied(BlobDenyReason::OversizedBody))?;
+            if end_inclusive >= MAX_BLOB_OBJECT_BYTES {
+                return Err(SdkChunkError::Denied(BlobDenyReason::OversizedBody));
+            }
+            let range = ByteInterval::new(start, end_inclusive).map_err(SdkChunkError::Denied)?;
             let part_sha = sha256_hex(part_bytes);
             self.upload_part_with_fresh_grant_retries(desc, range, &part_sha, part_bytes)?;
+            *total_wire_bytes = total_wire_bytes
+                .checked_add(len)
+                .ok_or(SdkChunkError::Denied(BlobDenyReason::OversizedBody))?;
+            if *total_wire_bytes > MAX_BLOB_OBJECT_BYTES {
+                return Err(SdkChunkError::Denied(BlobDenyReason::OversizedBody));
+            }
             staged_refs.push(StagedPartRef {
                 part_index,
                 range,
                 sha256: part_sha,
             });
+            Ok(())
+        };
+
+        let push_wire = |mut bytes: &[u8],
+                         wire_buf: &mut Vec<u8>,
+                         staged_refs: &mut Vec<StagedPartRef>,
+                         total_wire_bytes: &mut u64|
+         -> Result<(), SdkChunkError> {
+            while !bytes.is_empty() {
+                let space = CHUNK_WIRE_MAX_BYTES - wire_buf.len();
+                let take = space.min(bytes.len());
+                wire_buf.extend_from_slice(&bytes[..take]);
+                bytes = &bytes[take..];
+                if wire_buf.len() == CHUNK_WIRE_MAX_BYTES {
+                    flush_part(wire_buf, staged_refs, total_wire_bytes)?;
+                    wire_buf.clear();
+                }
+            }
+            Ok(())
+        };
+
+        if let Some(header) = sealer.take_header_bytes() {
+            push_wire(
+                &header,
+                &mut wire_buf,
+                &mut staged_refs,
+                &mut total_wire_bytes,
+            )?;
+        }
+
+        let mut plain_buf = vec![0u8; mks1_chunk_size];
+        let mut remaining = total_plaintext_bytes;
+        if total_plaintext_bytes == 0 {
+            let record = sealer
+                .seal_next_chunk(&[])
+                .map_err(|_| SdkChunkError::CryptoError)?;
+            push_wire(
+                &record,
+                &mut wire_buf,
+                &mut staged_refs,
+                &mut total_wire_bytes,
+            )?;
+        } else {
+            while remaining > 0 {
+                let want = (remaining as usize).min(mks1_chunk_size);
+                read_exact_bounded(reader, &mut plain_buf[..want])?;
+                let record = sealer
+                    .seal_next_chunk(&plain_buf[..want])
+                    .map_err(|_| SdkChunkError::CryptoError)?;
+                push_wire(
+                    &record,
+                    &mut wire_buf,
+                    &mut staged_refs,
+                    &mut total_wire_bytes,
+                )?;
+                remaining -= want as u64;
+            }
+        }
+        sealer.finish().map_err(|_| SdkChunkError::CryptoError)?;
+
+        if !wire_buf.is_empty() {
+            flush_part(&wire_buf, &mut staged_refs, &mut total_wire_bytes)?;
+            wire_buf.clear();
+        }
+        if staged_refs.is_empty() {
+            return Err(SdkChunkError::ProtocolViolation);
         }
 
         let manifest_digest = compute_parts_manifest_sha256(&staged_refs);
@@ -436,6 +535,24 @@ impl ChunkedBlobClient {
             total_wire_bytes,
             salt,
         })
+    }
+
+    /// Convenience wrapper sealing a plaintext slice via the streaming `MKS1` uploader.
+    pub fn upload_encrypted_staged(
+        &self,
+        desc: &StagedUploadDescriptor,
+        dek: &SecretBytes,
+        plaintext: &[u8],
+        mks1_chunk_size: usize,
+    ) -> Result<UploadedMks1Object, SdkChunkError> {
+        let mut cursor = Cursor::new(plaintext);
+        self.upload_encrypted_reader(
+            desc,
+            dek,
+            &mut cursor,
+            plaintext.len() as u64,
+            mks1_chunk_size,
+        )
     }
 
     fn fetch_chunk_with_fresh_grant_retries(
@@ -582,6 +699,18 @@ impl ChunkedBlobClient {
             .sign_blob_proof(&claims)
             .map_err(|_| SdkChunkError::CryptoError)
     }
+}
+
+fn read_exact_bounded<R: Read>(reader: &mut R, mut dst: &mut [u8]) -> Result<(), SdkChunkError> {
+    while !dst.is_empty() {
+        match reader.read(dst) {
+            Ok(0) => return Err(SdkChunkError::IoError),
+            Ok(n) => dst = &mut dst[n..],
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(SdkChunkError::IoError),
+        }
+    }
+    Ok(())
 }
 
 fn is_valid_sha256_hex(hex: &str) -> bool {

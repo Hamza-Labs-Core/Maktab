@@ -384,7 +384,8 @@ pub fn verify_blob_proof(token: &str, expected_jkt: &str) -> Result<BlobProofCla
 mod tests {
     use super::*;
     use crate::blob::{
-        seal_standard_envelope, BlobEnvelopeContext, Mks1StreamOpener, DEK_LEN, MKS1_SCHEMA_VER,
+        seal_standard_envelope, BlobEnvelopeContext, Mks1StreamOpener, Mks1StreamSealer, DEK_LEN,
+        MKS1_SCHEMA_VER,
     };
     use crate::OsRandom;
     use maktab_protocol::auth::UnixTime;
@@ -467,6 +468,24 @@ mod tests {
 
         let plaintext = b"Arabic+English MKS1 streaming payload 0123456789abcdef";
         let sealed = seal_standard_envelope(&dek, salt, &ctx, plaintext, 16).unwrap();
+
+        // Streaming sealer produces byte-for-byte identical MKS1 output to one-shot sealer.
+        let mut sealer =
+            Mks1StreamSealer::new(&dek, salt, &ctx, plaintext.len() as u64, 16).unwrap();
+        let mut streamed_sealed = sealer.take_header_bytes().unwrap();
+        for chunk in plaintext.chunks(16) {
+            streamed_sealed.extend_from_slice(&sealer.seal_next_chunk(chunk).unwrap());
+        }
+        sealer.finish().unwrap();
+        assert_eq!(streamed_sealed, sealed);
+
+        // Empty plaintext streaming sealer matches one-shot empty MKS1 envelope.
+        let empty_one_shot = seal_standard_envelope(&dek, salt, &ctx, b"", 16).unwrap();
+        let mut empty_sealer = Mks1StreamSealer::new(&dek, salt, &ctx, 0, 16).unwrap();
+        let mut empty_streamed = empty_sealer.take_header_bytes().unwrap();
+        empty_streamed.extend_from_slice(&empty_sealer.seal_next_chunk(b"").unwrap());
+        empty_sealer.finish().unwrap();
+        assert_eq!(empty_streamed, empty_one_shot);
         let mac = ws_keys.compute_storage_mac(&sealed);
         let obj_key = workspace_blob_object_key(ws, &mac);
         assert_eq!(obj_key, ws_keys.storage_object_key(&mac));
