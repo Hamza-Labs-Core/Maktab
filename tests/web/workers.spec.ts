@@ -19,6 +19,7 @@ import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/in
 import {
   COLD_DOCUMENT_BUDGET_BYTES, evaluateColdDocumentBudget, stagedDocument, stagedLauncher, WORKER_ENGINES,
 } from "./measure-transfer.ts";
+import { watchLifecycle } from "./lifecycle.ts";
 
 const dir = "workers/edge-gateway/public";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/pack-rtl.json", import.meta.url), "utf8"));
@@ -80,6 +81,7 @@ async function open(browser: Browser, origin: string) {
     locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce", acceptDownloads: true,
   });
   const page = await context.newPage();
+  watchLifecycle(page, browser.browserType().name() + " workers.spec");
   const log: string[] = [];
   const external: string[] = [];
   page.on("console", msg => log.push(msg.text()));
