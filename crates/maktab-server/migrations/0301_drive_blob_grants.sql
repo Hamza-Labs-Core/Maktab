@@ -62,6 +62,7 @@ END
 $$;
 
 GRANT USAGE ON SCHEMA public TO maktab_preauth, maktab_drive_gc;
+GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid) TO maktab_drive_gc;
 
 CREATE TABLE drive_grant_epochs (
     region            text PRIMARY KEY CHECK (region IN ('eu', 'us')),
