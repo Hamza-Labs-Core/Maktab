@@ -49,13 +49,16 @@ use maktab_server::drive::indexer::{
     BlockVisibility, DefaultSearchAdapter, ExtractableBlock, FrozenVersion, IndexerService, Limits,
     ProjectionDocument, TOPIC_INDEX_VERSION,
 };
-use maktab_server::drive::pg::{verify_runtime_login_role, PgDriveTx};
+use maktab_server::drive::pg::{verify_runtime_login_role, PgDriveTx, TemplateProgress};
 use maktab_server::drive::search::SearchService;
-use maktab_server::drive::templates::{CloneEdition, Gallery};
+use maktab_server::drive::templates::CloneEdition;
 use maktab_server::drive::trash::RestoreItem;
 use maktab_server::drive::tree::{BootstrapWorkspace, DriveTree, MoveItem, RenameItem, Trash};
 use maktab_server::drive::DriveDbRole;
+use maktab_server::upload::pg::JobResult;
+use maktab_server::worker::budgets::ScanResult;
 use maktab_server::MIGRATIONS;
+use search_db::files::{rels, slide, zip, P, W, X};
 use search_db::{actor, scope, SearchWorld};
 use serde_json::Value;
 
@@ -1050,13 +1053,20 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
     );
 
     // 1. Seed the 4 curated bilingual examples (contract, budget, pitch deck, flowchart).
-    let seeded = w
-        .app(|tx| {
-            w.templates
-                .seed_curated_templates(tx, &w.owner, tpl_folder, TemplateLocale::Ar)
-        })
-        .expect("seed curated templates");
+    //    They are scanned like any upload, and seeding again changes nothing.
+    let first = w
+        .seed_step(tpl_folder, TemplateLocale::Ar)
+        .expect("begin seeding");
+    assert_eq!(first.len(), 4);
+    for progress in &first {
+        let TemplateProgress::Pending { upload, .. } = progress else {
+            panic!("a curated template skipped the scan: {progress:?}");
+        };
+        w.scan(*upload, ScanResult::Clean);
+    }
+    let seeded = ready(w.seed_step(tpl_folder, TemplateLocale::Ar));
     assert_eq!(seeded.len(), 4);
+    assert_eq!(ready(w.seed_step(tpl_folder, TemplateLocale::Ar)), seeded);
 
     // List in Arabic and English with category/app filters.
     let ar_list = w
@@ -1107,7 +1117,7 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
         "acls": [{"user": "secret-admin"}],
         "history": [{"seq": 1}, {"seq": 2}]
     });
-    let (src_item, src_ver, _) = w.create_doc(
+    let (src_item, src_ver, _) = w.create_file(
         tpl_folder,
         ItemKind::Nosos,
         "مصدر عقد نظيف",
@@ -1122,8 +1132,10 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
             },
         ],
         Some(dirty_meta),
-        false,
-        false,
+        search_db::files::docx(
+            r#"<w:p><w:r><w:t>بند العقد العام للنسخ</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>SOURCE_DISCUSSION_SECRET</w:t></w:r></w:p>"#,
+            "",
+        ),
     );
     // Add a direct ACL entry on the source item that must NOT leak onto the cloned document!
     let source_only_user = w.add_member(0x5050);
@@ -1194,20 +1206,15 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
 
     // Viewer-only on destination folder cannot instantiate (403 Forbidden).
     let viewer_clone_err = w
-        .app(|tx| {
-            w.templates.instantiate_detailed(
-                tx,
-                CloneEdition {
-                    actor: viewer_only,
-                    op_id: w.op(),
-                    template_id: custom_tpl_id,
-                    edition: 1,
-                    request: InstantiateTemplateRequest {
-                        folder: work_folder,
-                        name: String::from("محاولة غير مصرح بها"),
-                    },
-                },
-            )
+        .clone_template(&CloneEdition {
+            actor: viewer_only,
+            op_id: w.op(),
+            template_id: custom_tpl_id,
+            edition: 1,
+            request: InstantiateTemplateRequest {
+                folder: work_folder,
+                name: String::from("محاولة غير مصرح بها"),
+            },
         })
         .expect_err("viewer cannot instantiate into folder");
     assert_eq!(viewer_clone_err.code, DriveErrorCode::Forbidden);
@@ -1224,9 +1231,7 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
             name: String::from("عقد عميل ٢٠٢٦"),
         },
     };
-    let cloned = w
-        .app(|tx| w.templates.instantiate_detailed(tx, clone_req.clone()))
-        .expect("instantiate template");
+    let cloned = w.clone_template(&clone_req).expect("instantiate template");
     assert_ne!(cloned.item_id, src_item);
     assert_ne!(cloned.version_id, src_ver);
 
@@ -1260,6 +1265,22 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
             "cloned manifest must strip `{stripped}`"
         );
     }
+
+    // The file itself was cleaned too, and carries the visible text.
+    let cloned_original = w
+        .app(|tx| {
+            w.blobs.read_version_blob(
+                tx,
+                author.actor_id,
+                cloned.item_id,
+                cloned.version_id,
+                BlobPurpose::Original,
+            )
+        })
+        .expect("read cloned original");
+    let original_text = String::from_utf8_lossy(cloned_original.expose());
+    assert!(original_text.contains("بند العقد العام للنسخ"));
+    assert!(!original_text.contains("SOURCE_DISCUSSION_SECRET"));
 
     let cloned_proj = w
         .app(|tx| {
@@ -1301,9 +1322,7 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
             )
             .expect("used_bytes")
             .get(0);
-    let replayed = w
-        .app(|tx| w.templates.instantiate_detailed(tx, clone_req))
-        .expect("idempotent replay");
+    let replayed = w.clone_template(&clone_req).expect("idempotent replay");
     assert_eq!(replayed, cloned);
     let used_after: i64 =
         w.db.connect_superuser()
@@ -1317,20 +1336,15 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
 
     // Reusing `clone_op` with different input returns 409 IdempotencyConflict!
     let conflict = w
-        .app(|tx| {
-            w.templates.instantiate_detailed(
-                tx,
-                CloneEdition {
-                    actor: author,
-                    op_id: clone_op,
-                    template_id: custom_tpl_id,
-                    edition: 1,
-                    request: InstantiateTemplateRequest {
-                        folder: work_folder,
-                        name: String::from("اسم مختلف"),
-                    },
-                },
-            )
+        .clone_template(&CloneEdition {
+            actor: author,
+            op_id: clone_op,
+            template_id: custom_tpl_id,
+            edition: 1,
+            request: InstantiateTemplateRequest {
+                folder: work_folder,
+                name: String::from("اسم مختلف"),
+            },
         })
         .expect_err("key reuse with different input -> 409");
     assert_eq!(conflict.code, DriveErrorCode::IdempotencyConflict);
@@ -1348,20 +1362,15 @@ fn bilingual_templates_gallery_seed_sanitize_retire_revoke_quota_and_replay() {
     assert_eq!(retired_preview.code, DriveErrorCode::NotFound);
 
     let retired_clone = w
-        .app(|tx| {
-            w.templates.instantiate(
-                tx,
-                CloneEdition {
-                    actor: author,
-                    op_id: w.op(),
-                    template_id: custom_tpl_id,
-                    edition: 1,
-                    request: InstantiateTemplateRequest {
-                        folder: work_folder,
-                        name: String::from("نسخة بعد التقاعد"),
-                    },
-                },
-            )
+        .clone_template(&CloneEdition {
+            actor: author,
+            op_id: w.op(),
+            template_id: custom_tpl_id,
+            edition: 1,
+            request: InstantiateTemplateRequest {
+                folder: work_folder,
+                name: String::from("نسخة بعد التقاعد"),
+            },
         })
         .expect_err("retired clone fails");
     assert_eq!(retired_clone.code, DriveErrorCode::NotFound);
@@ -1458,20 +1467,15 @@ fn template_clone_exhausting_destination_quota_fails_cleanly_with_409() {
     .expect("publish");
 
     let err = w
-        .app(|tx| {
-            w.templates.instantiate(
-                tx,
-                CloneEdition {
-                    actor: w.owner,
-                    op_id: w.op(),
-                    template_id: tpl_id,
-                    edition: 1,
-                    request: InstantiateTemplateRequest {
-                        folder,
-                        name: String::from("نسخة تفوق الحصة"),
-                    },
-                },
-            )
+        .clone_template(&CloneEdition {
+            actor: w.owner,
+            op_id: w.op(),
+            template_id: tpl_id,
+            edition: 1,
+            request: InstantiateTemplateRequest {
+                folder,
+                name: String::from("نسخة تفوق الحصة"),
+            },
         })
         .expect_err("quota exhausted");
     assert_eq!(err.code, DriveErrorCode::QuotaExceeded);
@@ -1622,6 +1626,19 @@ fn cross_tenant_and_sibling_workspace_rls_isolates_search_chunks_and_templates()
 // ---------------------------------------------------------------------------
 // Reviewer regression probes & P1/P2/P3 hardening tests
 // ---------------------------------------------------------------------------
+
+fn ready<T: std::fmt::Debug, E: std::fmt::Debug>(
+    result: Result<Vec<TemplateProgress<T>>, E>,
+) -> Vec<T> {
+    result
+        .expect("every template moves on")
+        .into_iter()
+        .map(|progress| match progress {
+            TemplateProgress::Ready(value) => value,
+            pending => panic!("not ready: {pending:?}"),
+        })
+        .collect()
+}
 
 fn search_req(q: &str) -> SearchRequest {
     SearchRequest {
@@ -2636,5 +2653,449 @@ fn search_uses_gin_indexes_and_purge_cascades_templates_without_delete_grant() {
     assert_eq!(
         remaining_tpls, 0,
         "versions ON DELETE CASCADE must remove template rows on purge"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Template copies and upload quarantine
+// ---------------------------------------------------------------------------
+
+const CLAUSE: &str = "<w:p><w:r><w:t>Clause one</w:t></w:r></w:p>";
+
+/// A published Word template of the owner, in a folder of its own, and a place to copy to.
+fn template_to_copy(w: &SearchWorld) -> (TemplateId, maktab_protocol::drive::ItemId) {
+    let folder = w.folder(w.root, "قوالب");
+    let (item, version, _) = w.create_file(
+        folder,
+        ItemKind::Nosos,
+        "قالب",
+        vec![SearchWorld::simple_block(ItemKind::Nosos, "Clause one")],
+        None,
+        search_db::files::docx(CLAUSE, ""),
+    );
+    let template_id = TemplateId(w.fresh());
+    w.app(|tx| {
+        w.templates.publish(
+            tx,
+            &w.owner,
+            w.op(),
+            item,
+            &PublishTemplateRequest {
+                template_id,
+                version_id: Some(version),
+                category: TemplateCategory::Contract,
+                title_ar: String::from("قالب"),
+                title_en: String::from("Template"),
+                description_ar: String::from("وصف"),
+                description_en: String::from("Description"),
+            },
+            TemplateLocale::En,
+        )
+    })
+    .expect("publish template");
+    (template_id, w.folder(w.root, "نسخ"))
+}
+
+fn copy_of(
+    w: &SearchWorld,
+    template_id: TemplateId,
+    folder: maktab_protocol::drive::ItemId,
+) -> CloneEdition {
+    CloneEdition {
+        actor: w.owner,
+        op_id: w.op(),
+        template_id,
+        edition: 1,
+        request: InstantiateTemplateRequest {
+            folder,
+            name: String::from("نسخة"),
+        },
+    }
+}
+
+fn pending(
+    progress: Result<
+        TemplateProgress<maktab_protocol::search::InstantiateTemplateResponse>,
+        maktab_server::drive::DriveError,
+    >,
+) -> (
+    maktab_protocol::drive::ItemId,
+    maktab_protocol::upload::UploadId,
+) {
+    match progress.expect("the copy is accepted") {
+        TemplateProgress::Pending { item_id, upload } => (item_id, upload),
+        ready => panic!("the copy skipped the scan: {ready:?}"),
+    }
+}
+
+/// Versions, trashed state, used bytes and reserved bytes.
+fn footprint(w: &SearchWorld, item: maktab_protocol::drive::ItemId) -> (i64, bool, i64, i64) {
+    let row =
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT (SELECT count(*) FROM versions v WHERE v.item_id = i.item_id), \
+                    i.trashed_at IS NOT NULL, w.used_bytes, w.reserved_bytes \
+               FROM drive_items i JOIN workspaces w USING (tenant_id, workspace_id) \
+              WHERE i.item_id = $1",
+                &[&item.0],
+            )
+            .expect("the copy's row");
+    (row.get(0), row.get(1), row.get(2), row.get(3))
+}
+
+#[test]
+fn a_template_copy_has_no_version_until_the_scanner_published_its_original() {
+    let Some(w) = SearchWorld::new("tpl_gate") else {
+        return;
+    };
+    let (template_id, folder) = template_to_copy(&w);
+    let cmd = copy_of(&w, template_id, folder);
+    let (item, upload) = pending(w.clone_step(&cmd));
+    let (versions, trashed, used, reserved) = footprint(&w, item);
+    assert!(versions == 0 && !trashed && reserved > 0);
+
+    // Asking again neither skips the scan nor starts a second one.
+    assert_eq!(pending(w.clone_step(&cmd)), (item, upload));
+    assert_eq!(footprint(&w, item), (0, false, used, reserved));
+
+    // The last step alone is refused while the original is unscanned.
+    let early = w.app(|tx| w.templates.finish_clone(tx, &cmd));
+    assert_eq!(early.unwrap_err().code, DriveErrorCode::Conflict);
+    assert_eq!(footprint(&w, item), (0, false, used, reserved));
+
+    // Another request under the same key is refused, and does not disturb the first.
+    let mut other = cmd.clone();
+    other.request.name = String::from("اسم آخر");
+    let refused = w.clone_step(&other).unwrap_err();
+    assert_eq!(refused.code, DriveErrorCode::IdempotencyConflict);
+    assert_eq!(footprint(&w, item), (0, false, used, reserved));
+
+    assert!(matches!(
+        w.scan(upload, ScanResult::Clean),
+        JobResult::Published { .. }
+    ));
+    let copy = w.clone_template(&cmd).expect("finish the copy");
+    assert_eq!(copy.item_id, item);
+    let (versions, trashed, used_after, reserved) = footprint(&w, item);
+    assert_eq!((versions, trashed, reserved), (1, false, 0));
+    assert!(used_after > used, "the copy is charged");
+    // Replaying charges nothing.
+    assert_eq!(w.clone_template(&cmd).expect("replay"), copy);
+    assert_eq!(footprint(&w, item), (1, false, used_after, 0));
+
+    // A second copy of the same template is scanned again.
+    let again = copy_of(&w, template_id, folder);
+    let (second, _) = pending(w.clone_step(&again));
+    assert_ne!(second, item);
+    assert_ne!(w.clone_template(&again).expect("second copy"), copy);
+}
+
+#[test]
+fn a_template_copy_the_scanner_rejects_leaves_no_version() {
+    let Some(w) = SearchWorld::new("tpl_reject") else {
+        return;
+    };
+    let (template_id, folder) = template_to_copy(&w);
+    let cmd = copy_of(&w, template_id, folder);
+    let (item, upload) = pending(w.clone_step(&cmd));
+    assert!(matches!(
+        w.scan(upload, ScanResult::Infected),
+        JobResult::Rejected(_)
+    ));
+    for _ in 0..2 {
+        let refused = w.clone_step(&cmd).unwrap_err();
+        assert_ne!(refused.code, DriveErrorCode::Unavailable);
+        let (versions, trashed, ..) = footprint(&w, item);
+        assert_eq!(
+            (versions, trashed),
+            (0, true),
+            "only an empty file in Trash"
+        );
+    }
+
+    // Access taken away while the scan runs: the copy is not finished either.
+    let editor = w.add_member(0xED17);
+    for target in [w.root, folder] {
+        w.grant(
+            target,
+            AclSubject::User(editor.actor_id),
+            ShareRole::Editor,
+            false,
+        );
+    }
+    let mut cmd = copy_of(&w, template_id, folder);
+    cmd.actor = editor;
+    let (item, upload) = pending(w.clone_step(&cmd));
+    w.scan(upload, ScanResult::Clean);
+    w.app(|tx| w.templates.retire(tx, &w.owner, w.op(), template_id, 1))
+        .expect("retire");
+    let refused = w.clone_step(&cmd).unwrap_err();
+    assert_eq!(refused.code, DriveErrorCode::NotFound);
+    let (versions, trashed, ..) = footprint(&w, item);
+    assert_eq!((versions, trashed), (0, true));
+}
+
+#[test]
+fn a_template_is_never_copied_into_the_vault_and_the_application_cannot_open_the_gate() {
+    let Some(w) = SearchWorld::new("tpl_vault") else {
+        return;
+    };
+    let (template_id, folder) = template_to_copy(&w);
+    let vault = w.folder_with_vault(w.root, "خزنة", true);
+    let refused = w.clone_step(&copy_of(&w, template_id, vault)).unwrap_err();
+    assert_eq!(refused.code, DriveErrorCode::VaultBoundaryViolation);
+
+    let cmd = copy_of(&w, template_id, folder);
+    let (item, upload) = pending(w.clone_step(&cmd));
+    let (mut client, _) = w.db.connect_app();
+    for step in [
+        "SELECT public.quarantine_lease($1, 1, $1)",
+        "SELECT public.quarantine_complete($1, $1, 'complete', 'none')",
+        "UPDATE quarantine_uploads SET state = 'published' WHERE upload_id = $1",
+    ] {
+        let mut tx = search_db::intake::request_tx(&mut client, w.sc, Some(w.owner.actor_id.0));
+        let error = tx.execute(step, &[&upload.0]).expect_err(step);
+        assert_eq!(
+            error.code(),
+            Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+            "{step}"
+        );
+    }
+
+    // Naming the source's published original, as the application role, does not help: it
+    // was published for another document.
+    let mut tx = search_db::intake::request_tx(&mut client, w.sc, Some(w.owner.actor_id.0));
+    let error = tx
+        .execute(
+            "INSERT INTO versions (tenant_id, workspace_id, item_id, version_id, seq, author_id, \
+                                   op_id, frontier, kind, original, snapshot, manifest, projection) \
+             SELECT v.tenant_id, v.workspace_id, $1, $2, 1, v.author_id, $3, v.frontier, \
+                    'template', v.original, v.snapshot, v.manifest, v.projection \
+               FROM versions v WHERE v.item_id <> $1 LIMIT 1",
+            &[&item.0, &w.fresh(), &cmd.op_id.0],
+        )
+        .expect_err("an original of another document");
+    assert!(error.code().is_some(), "{error}");
+    drop(tx);
+    assert_eq!(footprint(&w, item).0, 0);
+}
+
+#[test]
+fn interrupted_seeding_goes_on_and_one_that_ran_out_of_time_starts_again() {
+    let Some(w) = SearchWorld::new("tpl_seed") else {
+        return;
+    };
+    let folder = w.folder(w.root, "قوالب");
+    let steps = |progress: Vec<TemplateProgress<_>>| -> Vec<_> {
+        progress
+            .into_iter()
+            .map(|step| match step {
+                TemplateProgress::Pending { item_id, upload } => (item_id, upload),
+                TemplateProgress::Ready(edition) => panic!("ready unscanned: {edition:?}"),
+            })
+            .collect()
+    };
+    let first = steps(w.seed_step(folder, TemplateLocale::En).expect("begin"));
+    assert_eq!(
+        steps(w.seed_step(folder, TemplateLocale::En).expect("again")),
+        first
+    );
+    w.clock.advance(16 * 60);
+    let second = steps(w.seed_step(folder, TemplateLocale::En).expect("later"));
+    for ((old, _), (new, upload)) in first.iter().zip(&second) {
+        assert_ne!(old, new);
+        assert_eq!(footprint(&w, *old).0, 0);
+        assert!(footprint(&w, *old).1, "the first attempt is in Trash");
+        w.scan(*upload, ScanResult::Clean);
+    }
+    let editions = ready(w.seed_step(folder, TemplateLocale::En));
+    assert_eq!(editions.len(), 4);
+}
+
+// ---------------------------------------------------------------------------
+// Indexing after a restore, jobs that fail alone, and what the lookup may see
+// ---------------------------------------------------------------------------
+
+#[test]
+fn files_restored_from_trash_are_indexed_again() {
+    let Some(w) = SearchWorld::new("restore_index") else {
+        return;
+    };
+    let folder = w.folder(w.root, "outer");
+    let inner = w.folder(folder, "inner");
+    let doc = |parent, word: &str| {
+        let block = SearchWorld::simple_block(ItemKind::Nosos, word);
+        w.create_doc(
+            parent,
+            ItemKind::Nosos,
+            word,
+            vec![block],
+            None,
+            false,
+            false,
+        )
+        .0
+    };
+    let single = doc(w.root, "walrus");
+    let nested = doc(inner, "ostrich");
+    let apart = doc(inner, "pelican");
+    let trash = |item_id| {
+        w.app(|tx| {
+            w.tree.trash(
+                tx,
+                Trash {
+                    actor_id: w.owner.actor_id,
+                    op_id: w.op(),
+                    item_id,
+                },
+            )
+        })
+        .expect("trash");
+    };
+    let restore = |item_id, target_parent_id| {
+        w.app(|tx| {
+            w.trash.restore(
+                tx,
+                RestoreItem {
+                    actor_id: w.owner.actor_id,
+                    op_id: w.op(),
+                    item_id,
+                    target_parent_id,
+                },
+            )
+        })
+        .expect("restore");
+    };
+    let work = || w.app(|tx| w.worker.process_batch(tx)).expect("worker");
+
+    // `apart` was put in Trash by itself, before the folder around it.
+    trash(apart);
+    trash(single);
+    trash(folder);
+    let idle = work();
+    assert_eq!((idle.leased, idle.published, idle.discarded), (3, 0, 3));
+
+    restore(single, None);
+    restore(folder, None);
+    assert_eq!(work().published, 2);
+    assert_eq!(owner_hit_ids(&w, "walrus"), vec![single]);
+    assert_eq!(owner_hit_ids(&w, "ostrich"), vec![nested]);
+    assert!(owner_hit_ids(&w, "pelican").is_empty(), "still in Trash");
+
+    restore(apart, Some(w.root));
+    assert_eq!(work().published, 1);
+    assert_eq!(owner_hit_ids(&w, "pelican"), vec![apart]);
+
+    // Every restore queues again, although the content never changed.
+    trash(folder);
+    restore(folder, None);
+    assert_eq!(work().published, 1);
+    assert_eq!(owner_hit_ids(&w, "ostrich"), vec![nested]);
+}
+
+#[test]
+fn a_job_with_a_database_error_does_not_undo_the_others() {
+    let Some(w) = SearchWorld::new("job_isolation") else {
+        return;
+    };
+    let docs: Vec<_> = ["walrus", "ostrich", "pelican"]
+        .into_iter()
+        .map(|word| {
+            let block = SearchWorld::simple_block(ItemKind::Nosos, word);
+            w.create_doc(
+                w.root,
+                ItemKind::Nosos,
+                word,
+                vec![block],
+                None,
+                false,
+                false,
+            )
+            .0
+        })
+        .collect();
+    let mut su = w.db.connect_superuser();
+    su.batch_execute(&format!(
+        "CREATE FUNCTION fail_one() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF NEW.item_id = '{}' THEN RAISE EXCEPTION 'no'; END IF; RETURN NEW; END $$; \
+         CREATE TRIGGER fail_one BEFORE INSERT ON search_chunks \
+           FOR EACH ROW EXECUTE FUNCTION fail_one();",
+        docs[1].0
+    ))
+    .expect("break one item");
+
+    let report = w.app(|tx| w.worker.process_batch(tx)).expect("the batch");
+    assert_eq!((report.leased, report.published, report.retried), (3, 2, 1));
+    assert_eq!(owner_hit_ids(&w, "walrus"), vec![docs[0]]);
+    assert_eq!(owner_hit_ids(&w, "pelican"), vec![docs[2]]);
+    let attempts = |su: &mut postgres::Client| -> Vec<(i32, bool)> {
+        su.query(
+            "SELECT attempts, dead_at IS NOT NULL FROM outbox \
+              WHERE topic = $1 AND done_at IS NULL",
+            &[&TOPIC_INDEX_VERSION],
+        )
+        .expect("open jobs")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+    };
+    assert_eq!(
+        attempts(&mut su),
+        vec![(1, false)],
+        "the attempt is counted"
+    );
+
+    for _ in 0..4 {
+        w.clock.advance(400);
+        w.app(|tx| w.worker.process_batch(tx)).expect("later pass");
+    }
+    assert_eq!(attempts(&mut su), vec![(5, true)], "and it ends");
+}
+
+#[test]
+fn text_of_items_the_caller_may_not_read_is_never_matched() {
+    let Some(w) = SearchWorld::new("match_scope") else {
+        return;
+    };
+    let doc = |title: &str| {
+        let block = SearchWorld::simple_block(ItemKind::Nosos, "ostrich budget");
+        w.create_doc(
+            w.root,
+            ItemKind::Nosos,
+            title,
+            vec![block],
+            None,
+            false,
+            true,
+        )
+        .0
+    };
+    let (open, hidden) = (doc("open"), doc("hidden"));
+
+    // The lookup itself returns nothing outside the list it is given.
+    let (mut client, _) = w.db.connect_app();
+    let mut tx = search_db::intake::request_tx(&mut client, w.sc, Some(w.owner.actor_id.0));
+    for call in [
+        "SELECT DISTINCT item_id FROM search_chunks_match($1, 'ostrich', 'ostrich', 1, true)",
+        "SELECT DISTINCT item_id FROM search_chunks_suggest($1, 'ostrich', 1)",
+    ] {
+        let mut found = |items: Vec<uuid::Uuid>| -> Vec<uuid::Uuid> {
+            let rows = tx.query(call, &[&items]).expect(call);
+            rows.iter().map(|row| row.get(0)).collect()
+        };
+        assert_eq!(found(vec![open.0]), vec![open.0], "{call}");
+        assert_eq!(found(vec![hidden.0, open.0]).len(), 2, "{call}");
+        assert!(found(vec![]).is_empty(), "{call}");
+    }
+    drop(tx);
+
+    // And the query hands it the permitted items only: they are worked out first.
+    let plan = w
+        .app(|tx| w.search.explain_plan(tx, &w.owner, &search_req("ostrich")))
+        .expect("plan");
+    let at = |what: &str| plan.find(what).unwrap_or_else(|| panic!("{what}: {plan}"));
+    assert!(
+        at("CTE permitted_items") < at("CTE matched_chunks"),
+        "{plan}"
     );
 }

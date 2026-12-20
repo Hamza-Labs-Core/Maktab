@@ -123,6 +123,29 @@ pub struct StagedBlob {
     pub chunk_count: u32,
 }
 
+impl StagedBlob {
+    /// A blob that is already stored, to be named by a new version.
+    pub(crate) fn stored(row: &BlobRow) -> Result<Self, DriveError> {
+        Ok(Self {
+            blob_id: row.blob_id,
+            object_id: row.object_id,
+            dek_id: row.dek_id,
+            key_version: row.key_version,
+            salt: row.salt,
+            purpose: row.purpose,
+            object_version: row.object_version,
+            storage_mac: row.storage_mac,
+            content_bytes: u64::try_from(row.size_bytes)
+                .map_err(|_| DriveError::new(DriveErrorCode::Conflict))?,
+            // Counted when the blob was stored.
+            encryption_overhead_bytes: 0,
+            sealed_len: 0,
+            sealed_digest: row.sealed_digest,
+            chunk_count: 0,
+        })
+    }
+}
+
 /// Complete four-part immutable version commit payload (`POST I/uploads/{op}/commit`).
 #[derive(Clone, Debug)]
 pub struct VersionParts {

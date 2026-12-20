@@ -31,30 +31,109 @@ pub fn apply_search_templates_migration(client: &mut Client) -> Result<(), postg
     Ok(())
 }
 
+/// The placeholders [`permitted_items_sql`] is written with.
+struct AclParams {
+    app: &'static str,
+    folder: &'static str,
+    actor: &'static str,
+    groups: &'static str,
+    is_member: &'static str,
+    min_role: &'static str,
+}
+
+/// The `WITH` clauses that work out what the caller may read, before any text is looked at.
+///
+/// It is the S06-02 ACL path walk, from the root down instead of from every file up: a
+/// folder lets the caller in when they own it or hold a user, group or workspace grant
+/// `>= min_role` on it, or when its parent does and it is not `restricted`. Trashed folders
+/// are not entered. `permitted_items` then holds the live, non-vault files with a version,
+/// by the same rule, within the optional `app` and `folder` filters.
+///
+/// One pass over the folders and one join of the files: asking the path of every file
+/// separately takes seconds in a workspace of 50,000.
+fn permitted_items_sql(params: &AclParams) -> String {
+    let AclParams {
+        app,
+        folder,
+        actor,
+        groups,
+        is_member,
+        min_role,
+    } = params;
+    format!(
+        "WITH RECURSIVE granted AS MATERIALIZED ( \
+            SELECT DISTINCT e.item_id \
+              FROM acl_entries e \
+             WHERE e.tenant_id = $1 \
+               AND e.workspace_id = $2 \
+               AND e.role >= {min_role}::smallint \
+               AND ( \
+                   (e.subject_kind = 'user' AND e.subject_id = {actor}) \
+                   OR (e.subject_kind = 'group' AND e.subject_id = ANY({groups}::uuid[])) \
+                   OR ({is_member}::boolean AND e.subject_kind = 'workspace' AND e.subject_id = $2) \
+               ) \
+        ), folders AS ( \
+            SELECT r.item_id, \
+                   ({min_role}::smallint <= 4 AND r.owner_id = {actor}) \
+                       OR r.item_id IN (SELECT item_id FROM granted) AS allowed, \
+                   {folder}::uuid IS NULL OR r.item_id = {folder} AS within \
+              FROM drive_items r \
+             WHERE r.tenant_id = $1 \
+               AND r.workspace_id = $2 \
+               AND r.parent_id IS NULL \
+               AND r.trashed_at IS NULL \
+             UNION ALL \
+            SELECT f.item_id, \
+                   (f.boundary <> 'restricted' AND up.allowed) \
+                       OR ({min_role}::smallint <= 4 AND f.owner_id = {actor}) \
+                       OR f.item_id IN (SELECT item_id FROM granted), \
+                   up.within OR f.item_id = {folder} \
+              FROM folders up \
+              JOIN drive_items f \
+                ON f.tenant_id = $1 \
+               AND f.workspace_id = $2 \
+               AND f.parent_id = up.item_id \
+             WHERE f.kind = 'folder' \
+               AND f.trashed_at IS NULL \
+        ), permitted_items AS MATERIALIZED ( \
+            SELECT i.item_id, i.kind, i.head_id, i.content_revision \
+              FROM folders up \
+              JOIN drive_items i \
+                ON i.tenant_id = $1 \
+               AND i.workspace_id = $2 \
+               AND i.parent_id = up.item_id \
+             WHERE up.within \
+               AND i.kind <> 'folder' \
+               AND NOT i.vault \
+               AND i.trashed_at IS NULL \
+               AND i.head_id IS NOT NULL \
+               AND ({app}::text IS NULL OR i.kind = {app}) \
+               AND ( \
+                   (i.boundary <> 'restricted' AND up.allowed) \
+                   OR ({min_role}::smallint <= 4 AND i.owner_id = {actor}) \
+                   OR i.item_id IN (SELECT item_id FROM granted) \
+               ) \
+        )"
+    )
+}
+
 /// Build the single-SQL index-backed, ACL-filtered search query.
 ///
-/// 1. `matched_chunks` uses `search_ar` (GIN), `search_en` (GIN) and (when `fuzzy_eligible`)
-///    `search_trgm` (GIN via `<<%`) directly with inline indexable predicates — never a
-///    sequential scan or N+1 per-item round trip.
-/// 2. `candidate_items` restricts matched items to live, non-vault, non-folder current heads
-///    whose `source_revision = drive_items.content_revision` (unaffected by move, boundary,
-///    owner transfer or trash/restore), plus optional `app` and `folder` filters.
-/// 3. `permitted_items AS MATERIALIZED` enforces the exact S06-02 ACL path walk (no trashed
-///    ancestor, path reaches workspace root, owner or user/group/workspace grant `>= min_role`
-///    at or below the shallowest `boundary = 'restricted'` node) BEFORE any scoring, ranking,
-///    `DISTINCT ON` or keyset pagination runs.
+/// 1. `permitted_items` are the files the caller may read ([`permitted_items_sql`]).
+/// 2. `matched_chunks` looks for the query in the text of those files ONLY. The lookup has
+///    the `search_ar`, `search_en` and (when `fuzzy_eligible`) `search_trgm` GIN indexes.
+/// 3. Matches of the current head and `content_revision` (unaffected by move, boundary,
+///    owner transfer or trash/restore) are scored, ranked and paged.
 fn build_acl_search_sql(has_mixed: bool, fuzzy_eligible: bool) -> String {
-    let match_call = if has_mixed {
-        if fuzzy_eligible {
-            "public.search_chunks_match($3, $4, $5, true, $15, $16)"
-        } else {
-            "public.search_chunks_match($3, $4, $5, false, $15, $16)"
-        }
-    } else if fuzzy_eligible {
-        "public.search_chunks_match($3, $4, $5, true, NULL, NULL)"
-    } else {
-        "public.search_chunks_match($3, $4, $5, false, NULL, NULL)"
-    };
+    let permitted = permitted_items_sql(&AclParams {
+        app: "$6",
+        folder: "$7",
+        actor: "$8",
+        groups: "$9",
+        is_member: "$10",
+        min_role: "$11",
+    });
+    let mixed_args = if has_mixed { "$15, $16" } else { "NULL, NULL" };
 
     let mixed_rank = if has_mixed {
         " + ts_rank_cd(mc.ar, plainto_tsquery('pg_catalog.arabic', $15))::float8 \
@@ -70,114 +149,12 @@ fn build_acl_search_sql(has_mixed: bool, fuzzy_eligible: bool) -> String {
     };
 
     format!(
-        "WITH matched_chunks AS MATERIALIZED ( \
+        "{permitted}, matched_chunks AS MATERIALIZED ( \
             SELECT item_id, version_id, part, field, locator_json, \
                    original_text, folded, ar, en, source_revision, is_exact_or_stem \
-              FROM {match_call} \
-        ), candidate_items AS ( \
-            SELECT DISTINCT mc.item_id, i.kind \
-              FROM matched_chunks mc \
-              JOIN drive_items i \
-                ON i.tenant_id = $1 \
-               AND i.workspace_id = $2 \
-               AND i.item_id = mc.item_id \
-             WHERE mc.version_id = i.head_id \
-               AND mc.source_revision = i.content_revision \
-               AND i.kind <> 'folder' \
-               AND NOT i.vault \
-               AND i.trashed_at IS NULL \
-               AND ($6::text IS NULL OR i.kind = $6) \
-               AND ($7::uuid IS NULL OR EXISTS ( \
-                   SELECT 1 \
-                     FROM item_ancestors fa \
-                    WHERE fa.tenant_id = $1 \
-                      AND fa.workspace_id = $2 \
-                      AND fa.ancestor_id = $7 \
-                      AND fa.descendant_id = i.item_id \
-                      AND fa.depth > 0 \
-               )) \
-        ), permitted_items AS MATERIALIZED ( \
-            SELECT ci.item_id, ci.kind \
-              FROM candidate_items ci \
-             WHERE NOT EXISTS ( \
-                       SELECT 1 \
-                         FROM item_ancestors ia \
-                         JOIN drive_items anc \
-                           ON anc.tenant_id = ia.tenant_id \
-                          AND anc.workspace_id = ia.workspace_id \
-                          AND anc.item_id = ia.ancestor_id \
-                        WHERE ia.tenant_id = $1 \
-                          AND ia.workspace_id = $2 \
-                          AND ia.descendant_id = ci.item_id \
-                          AND anc.trashed_at IS NOT NULL \
-                   ) \
-               AND EXISTS ( \
-                       SELECT 1 \
-                         FROM item_ancestors ia \
-                         JOIN drive_items anc \
-                           ON anc.tenant_id = ia.tenant_id \
-                          AND anc.workspace_id = ia.workspace_id \
-                          AND anc.item_id = ia.ancestor_id \
-                        WHERE ia.tenant_id = $1 \
-                          AND ia.workspace_id = $2 \
-                          AND ia.descendant_id = ci.item_id \
-                          AND anc.parent_id IS NULL \
-                   ) \
-               AND ( \
-                       ($11::smallint <= 4 AND EXISTS ( \
-                           SELECT 1 \
-                             FROM item_ancestors ia \
-                             JOIN drive_items anc \
-                               ON anc.tenant_id = ia.tenant_id \
-                              AND anc.workspace_id = ia.workspace_id \
-                              AND anc.item_id = ia.ancestor_id \
-                            WHERE ia.tenant_id = $1 \
-                              AND ia.workspace_id = $2 \
-                              AND ia.descendant_id = ci.item_id \
-                              AND anc.owner_id = $8 \
-                              AND ia.depth <= COALESCE(( \
-                                  SELECT MIN(ra.depth) \
-                                    FROM item_ancestors ra \
-                                    JOIN drive_items ri \
-                                      ON ri.tenant_id = ra.tenant_id \
-                                     AND ri.workspace_id = ra.workspace_id \
-                                     AND ri.item_id = ra.ancestor_id \
-                                   WHERE ra.tenant_id = $1 \
-                                     AND ra.workspace_id = $2 \
-                                     AND ra.descendant_id = ci.item_id \
-                                     AND ri.boundary = 'restricted' \
-                              ), 2147483647) \
-                       )) \
-                       OR EXISTS ( \
-                           SELECT 1 \
-                             FROM item_ancestors ia \
-                             JOIN acl_entries e \
-                               ON e.tenant_id = ia.tenant_id \
-                              AND e.workspace_id = ia.workspace_id \
-                              AND e.item_id = ia.ancestor_id \
-                            WHERE ia.tenant_id = $1 \
-                              AND ia.workspace_id = $2 \
-                              AND ia.descendant_id = ci.item_id \
-                              AND e.role >= $11::smallint \
-                              AND ia.depth <= COALESCE(( \
-                                  SELECT MIN(ra.depth) \
-                                    FROM item_ancestors ra \
-                                    JOIN drive_items ri \
-                                      ON ri.tenant_id = ra.tenant_id \
-                                     AND ri.workspace_id = ra.workspace_id \
-                                     AND ri.item_id = ra.ancestor_id \
-                                   WHERE ra.tenant_id = $1 \
-                                     AND ra.workspace_id = $2 \
-                                     AND ra.descendant_id = ci.item_id \
-                                     AND ri.boundary = 'restricted' \
-                              ), 2147483647) \
-                              AND ( \
-                                  (e.subject_kind = 'user' AND e.subject_id = $8) \
-                                  OR (e.subject_kind = 'group' AND e.subject_id = ANY($9::uuid[])) \
-                                  OR ($10::boolean AND e.subject_kind = 'workspace' AND e.subject_id = $2) \
-                              ) \
-                       ) \
-                   ) \
+              FROM public.search_chunks_match( \
+                       ARRAY(SELECT item_id FROM permitted_items), \
+                       $3, $4, $5, {fuzzy_eligible}, {mixed_args}) \
         ), scored AS ( \
             SELECT p.item_id, mc.version_id, p.kind, mc.part, mc.field, \
                    mc.locator_json, mc.original_text, mc.is_exact_or_stem, \
@@ -188,13 +165,10 @@ fn build_acl_search_sql(has_mixed: bool, fuzzy_eligible: bool) -> String {
                      {fuzzy_rank} \
                      + CASE WHEN strpos(mc.folded, $4) > 0 THEN 1.0 ELSE 0.0 END))::float8 AS score \
               FROM permitted_items p \
-              JOIN matched_chunks mc ON mc.item_id = p.item_id \
-              JOIN drive_items i \
-                ON i.tenant_id = $1 \
-               AND i.workspace_id = $2 \
-               AND i.item_id = p.item_id \
-               AND mc.version_id = i.head_id \
-               AND mc.source_revision = i.content_revision \
+              JOIN matched_chunks mc \
+                ON mc.item_id = p.item_id \
+               AND mc.version_id = p.head_id \
+               AND mc.source_revision = p.content_revision \
         ), winners AS ( \
             SELECT DISTINCT ON (item_id) \
                    item_id, version_id, kind, part, field, locator_json, \
@@ -216,126 +190,31 @@ fn build_acl_search_sql(has_mixed: bool, fuzzy_eligible: bool) -> String {
 /// ACL-filtered suggestion query used strictly when exact/stem hits are absent and fuzzy
 /// search returned zero rows, reusing the exact same `permitted_items AS MATERIALIZED` ACL
 /// barrier so unauthorized items can never leak vocabulary into "Did you mean ...?".
-const ACL_SUGGESTION_SQL: &str = "\
-WITH matched_chunks AS MATERIALIZED ( \
+fn build_acl_suggestion_sql() -> String {
+    let permitted = permitted_items_sql(&AclParams {
+        app: "$5",
+        folder: "$6",
+        actor: "$7",
+        groups: "$8",
+        is_member: "$9",
+        min_role: "$10",
+    });
+    format!(
+        "{permitted}, matched_chunks AS MATERIALIZED ( \
     SELECT item_id, version_id, part, original_text, folded, source_revision \
-      FROM public.search_chunks_suggest($3, $4) \
-), candidate_items AS ( \
-    SELECT DISTINCT mc.item_id \
-      FROM matched_chunks mc \
-      JOIN drive_items i \
-        ON i.tenant_id = $1 \
-       AND i.workspace_id = $2 \
-       AND i.item_id = mc.item_id \
-     WHERE mc.version_id = i.head_id \
-       AND mc.source_revision = i.content_revision \
-       AND i.kind <> 'folder' \
-       AND NOT i.vault \
-       AND i.trashed_at IS NULL \
-       AND ($5::text IS NULL OR i.kind = $5) \
-       AND ($6::uuid IS NULL OR EXISTS ( \
-           SELECT 1 \
-             FROM item_ancestors fa \
-            WHERE fa.tenant_id = $1 \
-              AND fa.workspace_id = $2 \
-              AND fa.ancestor_id = $6 \
-              AND fa.descendant_id = i.item_id \
-              AND fa.depth > 0 \
-       )) \
-), permitted_items AS MATERIALIZED ( \
-    SELECT ci.item_id \
-      FROM candidate_items ci \
-     WHERE NOT EXISTS ( \
-               SELECT 1 \
-                 FROM item_ancestors ia \
-                 JOIN drive_items anc \
-                   ON anc.tenant_id = ia.tenant_id \
-                  AND anc.workspace_id = ia.workspace_id \
-                  AND anc.item_id = ia.ancestor_id \
-                WHERE ia.tenant_id = $1 \
-                  AND ia.workspace_id = $2 \
-                  AND ia.descendant_id = ci.item_id \
-                  AND anc.trashed_at IS NOT NULL \
-           ) \
-       AND EXISTS ( \
-               SELECT 1 \
-                 FROM item_ancestors ia \
-                 JOIN drive_items anc \
-                   ON anc.tenant_id = ia.tenant_id \
-                  AND anc.workspace_id = ia.workspace_id \
-                  AND anc.item_id = ia.ancestor_id \
-                WHERE ia.tenant_id = $1 \
-                  AND ia.workspace_id = $2 \
-                  AND ia.descendant_id = ci.item_id \
-                  AND anc.parent_id IS NULL \
-           ) \
-       AND ( \
-               ($10::smallint <= 4 AND EXISTS ( \
-                   SELECT 1 \
-                     FROM item_ancestors ia \
-                     JOIN drive_items anc \
-                       ON anc.tenant_id = ia.tenant_id \
-                      AND anc.workspace_id = ia.workspace_id \
-                      AND anc.item_id = ia.ancestor_id \
-                    WHERE ia.tenant_id = $1 \
-                      AND ia.workspace_id = $2 \
-                      AND ia.descendant_id = ci.item_id \
-                      AND anc.owner_id = $7 \
-                      AND ia.depth <= COALESCE(( \
-                          SELECT MIN(ra.depth) \
-                            FROM item_ancestors ra \
-                            JOIN drive_items ri \
-                              ON ri.tenant_id = ra.tenant_id \
-                             AND ri.workspace_id = ra.workspace_id \
-                             AND ri.item_id = ra.ancestor_id \
-                           WHERE ra.tenant_id = $1 \
-                             AND ra.workspace_id = $2 \
-                             AND ra.descendant_id = ci.item_id \
-                             AND ri.boundary = 'restricted' \
-                      ), 2147483647) \
-               )) \
-               OR EXISTS ( \
-                   SELECT 1 \
-                     FROM item_ancestors ia \
-                     JOIN acl_entries e \
-                       ON e.tenant_id = ia.tenant_id \
-                      AND e.workspace_id = ia.workspace_id \
-                      AND e.item_id = ia.ancestor_id \
-                    WHERE ia.tenant_id = $1 \
-                      AND ia.workspace_id = $2 \
-                      AND ia.descendant_id = ci.item_id \
-                      AND e.role >= $10::smallint \
-                      AND ia.depth <= COALESCE(( \
-                          SELECT MIN(ra.depth) \
-                            FROM item_ancestors ra \
-                            JOIN drive_items ri \
-                              ON ri.tenant_id = ra.tenant_id \
-                             AND ri.workspace_id = ra.workspace_id \
-                             AND ri.item_id = ra.ancestor_id \
-                           WHERE ra.tenant_id = $1 \
-                             AND ra.workspace_id = $2 \
-                             AND ra.descendant_id = ci.item_id \
-                             AND ri.boundary = 'restricted' \
-                      ), 2147483647) \
-                      AND ( \
-                          (e.subject_kind = 'user' AND e.subject_id = $7) \
-                          OR (e.subject_kind = 'group' AND e.subject_id = ANY($8::uuid[])) \
-                          OR ($9::boolean AND e.subject_kind = 'workspace' AND e.subject_id = $2) \
-                      ) \
-               ) \
-           ) \
+      FROM public.search_chunks_suggest( \
+               ARRAY(SELECT item_id FROM permitted_items), $3, $4) \
 ) \
 SELECT p.item_id, mc.original_text \
   FROM permitted_items p \
-  JOIN matched_chunks mc ON mc.item_id = p.item_id \
-  JOIN drive_items i \
-    ON i.tenant_id = $1 \
-   AND i.workspace_id = $2 \
-   AND i.item_id = p.item_id \
-   AND mc.version_id = i.head_id \
-   AND mc.source_revision = i.content_revision \
+  JOIN matched_chunks mc \
+    ON mc.item_id = p.item_id \
+   AND mc.version_id = p.head_id \
+   AND mc.source_revision = p.content_revision \
  ORDER BY public.strict_word_similarity($3, mc.folded) DESC, p.item_id ASC, mc.part ASC \
- LIMIT $11";
+ LIMIT $11"
+    )
+}
 
 fn corrupt() -> DriveError {
     DriveError::new(DriveErrorCode::Unavailable)
@@ -624,7 +503,7 @@ impl SearchTxBackend for PgDriveTx<'_> {
         let rows = self
             .tx
             .query(
-                ACL_SUGGESTION_SQL,
+                &build_acl_suggestion_sql(),
                 &[
                     &scope.tenant_id.0,
                     &scope.workspace_id.0,
@@ -716,6 +595,24 @@ impl SearchTxBackend for PgDriveTx<'_> {
             .map_err(map_pg_err)?
             .get(0);
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    fn savepoint(&mut self) -> Result<(), DriveError> {
+        self.tx
+            .batch_execute("SAVEPOINT search_job")
+            .map_err(map_pg_err)
+    }
+
+    fn release_savepoint(&mut self) -> Result<(), DriveError> {
+        self.tx
+            .batch_execute("RELEASE SAVEPOINT search_job")
+            .map_err(map_pg_err)
+    }
+
+    fn rollback_to_savepoint(&mut self) -> Result<(), DriveError> {
+        self.tx
+            .batch_execute("ROLLBACK TO SAVEPOINT search_job; RELEASE SAVEPOINT search_job")
+            .map_err(map_pg_err)
     }
 
     fn lease_outbox_events(

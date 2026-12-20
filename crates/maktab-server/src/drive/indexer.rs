@@ -600,6 +600,7 @@ impl IndexerService {
                 *item_id,
                 *head_id,
                 *revision,
+                &self.normalizer_rev.to_be_bytes(),
             )?;
         }
         Ok(outdated.len())
@@ -624,6 +625,10 @@ impl IndexerService {
 }
 
 /// Queue a revision-keyed encrypted outbox event for indexing a live standard item.
+///
+/// The same item, version and revision are queued once per `cause`. A job that was already
+/// consumed has to be asked for again under a cause of its own: an empty one stands for the
+/// change that made the revision.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue_index_event_in(
     backend: &mut dyn DriveTxBackend,
@@ -634,19 +639,22 @@ pub(crate) fn enqueue_index_event_in(
     item_id: ItemId,
     version_id: VersionId,
     revision: Revision,
+    cause: &[u8],
 ) -> Result<(), DriveError> {
     let event_bytes: [u8; 16] =
         maktab_crypto::random_array(rng).map_err(|_| DriveErrorCode::Unavailable)?;
     let event_id = EventId(Uuid::from_bytes(event_bytes));
+    let revision_bytes = revision.0.to_be_bytes();
+    let mut key: Vec<&[u8]> = vec![
+        item_id.0.as_bytes(),
+        version_id.0.as_bytes(),
+        &revision_bytes,
+    ];
+    if !cause.is_empty() {
+        key.push(cause);
+    }
     let dedupe = keys
-        .compute_request_mac(
-            TOPIC_INDEX_VERSION,
-            &[
-                item_id.0.as_bytes(),
-                version_id.0.as_bytes(),
-                &revision.0.to_be_bytes(),
-            ],
-        )
+        .compute_request_mac(TOPIC_INDEX_VERSION, &key)
         .as_bytes()
         .to_vec();
     let payload = serde_json::json!({
@@ -844,7 +852,16 @@ impl IndexWorker {
         };
 
         for event in leased {
-            match self.handle_event(tx, &event) {
+            // Each job stands alone: a database error in one would otherwise abort the
+            // transaction, and with it the results and retry counts of all the others.
+            tx.backend().savepoint()?;
+            let outcome = self.handle_event(tx, &event);
+            if outcome.is_ok() {
+                tx.backend().release_savepoint()?;
+            } else {
+                tx.backend().rollback_to_savepoint()?;
+            }
+            match outcome {
                 Ok(EventOutcome::Published) => {
                     tx.backend()
                         .complete_outbox_event(scope, event.event_id, lease_id, now)?;

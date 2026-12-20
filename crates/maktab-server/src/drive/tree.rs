@@ -232,6 +232,7 @@ impl DriveTreeService {
                     item.item_id,
                     head_id,
                     new_rev,
+                    &[],
                 )?;
             }
         }

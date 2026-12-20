@@ -190,6 +190,10 @@ search_codes! {
         QuotaExceeded => "quota_exceeded",
         Conflict => "conflict",
         Invalid => "invalid",
+        Pending => "pending",
+        Rejected => "rejected",
+        Expired => "expired",
+        Unavailable => "unavailable",
     }
 }
 

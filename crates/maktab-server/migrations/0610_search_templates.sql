@@ -1,8 +1,9 @@
 -- 0610_search_templates.sql - S06-03 Arabic/English ACL-filtered search chunks and
 -- bilingual Templates Gallery.
 --
--- Applied independently on each regional primary after 0604_share_audit_regions.sql
--- and 0605_storage.sql. Nothing here is replicated across regions.
+-- Applied independently on each regional primary after 0604_share_audit_regions.sql,
+-- 0605_storage.sql and 0606_quarantine_audit.sql. Nothing here is replicated across
+-- regions.
 --
 -- * Must run as a superuser (never a runtime login role): it installs `pg_trgm` into
 --   `public` and verifies the regional database provides `pg_catalog.arabic`,
@@ -143,9 +144,11 @@ CREATE TRIGGER check_search_chunk BEFORE INSERT OR UPDATE ON search_chunks
 -- exact `maktab.tenant_id`, `maktab.workspace_id` and `maktab.region` scope against
 -- `workspaces.home_region` before reading any row, returns only rows in that workspace,
 -- and is executable ONLY by `maktab_drive_app` (never `PUBLIC` or `maktab_drive_locator`).
--- All downstream `drive_items`, `item_ancestors` and `acl_entries` joins still execute
--- directly under `maktab_drive_app` with `FORCE ROW LEVEL SECURITY`.
+-- `p_items` are the items the caller may read. The query works them out first, under
+-- `maktab_drive_app` with `FORCE ROW LEVEL SECURITY` on `drive_items`, `item_ancestors`
+-- and `acl_entries`, so text of any other item is never matched, ranked or returned.
 CREATE FUNCTION search_chunks_match(
+    p_items uuid[],
     p_ar_light text,
     p_folded text,
     p_normalizer_rev integer,
@@ -198,6 +201,7 @@ BEGIN
              WHERE c.tenant_id = v_tenant
                AND c.workspace_id = v_workspace
                AND c.normalizer_rev = p_normalizer_rev
+               AND c.item_id = ANY (p_items)
                AND (
                    c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
                    OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
@@ -214,6 +218,7 @@ BEGIN
              WHERE c.tenant_id = v_tenant
                AND c.workspace_id = v_workspace
                AND c.normalizer_rev = p_normalizer_rev
+               AND c.item_id = ANY (p_items)
                AND (
                    c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
                    OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
@@ -232,6 +237,7 @@ BEGIN
              WHERE c.tenant_id = v_tenant
                AND c.workspace_id = v_workspace
                AND c.normalizer_rev = p_normalizer_rev
+               AND c.item_id = ANY (p_items)
                AND (
                    c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
                    OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
@@ -246,6 +252,7 @@ BEGIN
              WHERE c.tenant_id = v_tenant
                AND c.workspace_id = v_workspace
                AND c.normalizer_rev = p_normalizer_rev
+               AND c.item_id = ANY (p_items)
                AND (
                    c.ar @@ plainto_tsquery('pg_catalog.arabic', p_ar_light)
                    OR c.en @@ plainto_tsquery('pg_catalog.english', p_folded)
@@ -256,6 +263,7 @@ END;
 $$;
 
 CREATE FUNCTION search_chunks_suggest(
+    p_items uuid[],
     p_folded text,
     p_normalizer_rev integer
 ) RETURNS TABLE (
@@ -292,6 +300,7 @@ BEGIN
      WHERE c.tenant_id = v_tenant
        AND c.workspace_id = v_workspace
        AND c.normalizer_rev = p_normalizer_rev
+       AND c.item_id = ANY (p_items)
        AND p_folded OPERATOR(public.<<%) c.folded;
 END;
 $$;
@@ -376,6 +385,46 @@ $$;
 CREATE TRIGGER check_template_update BEFORE UPDATE ON templates
     FOR EACH ROW EXECUTE FUNCTION guard_template_update();
 
+-- The audit chain refuses a code it does not know (0606_quarantine_audit.sql), so the
+-- codes of the Templates Gallery join the list here. Everything else in the list is as
+-- 0606 left it, and the function keeps its owner and grants.
+CREATE OR REPLACE FUNCTION drive_audit_event_code(p_code text)
+RETURNS text
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT CASE p_code
+        -- The R2 blob gateway (0301).
+        WHEN 'drive.blob_grant' THEN 'access'
+        WHEN 'drive.blob_authorize' THEN 'access'
+        WHEN 'drive.blob_finalize' THEN 'access'
+        WHEN 'drive.blob_commit' THEN 'access'
+        WHEN 'drive.blob_reconcile' THEN 'access'
+        WHEN 'drive.blob_revoke' THEN 'revocation'
+        WHEN 'drive.epoch_reconcile' THEN 'revocation'
+        -- Drive sharing (0602): `share.` and drive::acl::ShareAuditEvent::as_str.
+        WHEN 'share.grant.put' THEN 'acl_change'
+        WHEN 'share.grant.delete' THEN 'acl_change'
+        WHEN 'share.boundary.set' THEN 'acl_change'
+        WHEN 'share.transfer.offer' THEN 'acl_change'
+        WHEN 'share.transfer.accept' THEN 'acl_change'
+        WHEN 'share.transfer.cancel' THEN 'acl_change'
+        WHEN 'share.link.create' THEN 'acl_change'
+        WHEN 'share.link.patch' THEN 'acl_change'
+        WHEN 'share.invite.accept' THEN 'acl_change'
+        WHEN 'share.invite.cancel' THEN 'acl_change'
+        WHEN 'share.link.revoke' THEN 'revocation'
+        WHEN 'share.passcode.lockout' THEN 'access_denied'
+        WHEN 'share.otp.lockout' THEN 'access_denied'
+        WHEN 'share.link.ceiling' THEN 'access_denied'
+        -- The Templates Gallery (0610). Publishing opens content to everyone who can
+        -- read the gallery, and retiring closes it again.
+        WHEN 'template.publish' THEN 'acl_change'
+        WHEN 'template.clone' THEN 'access'
+        WHEN 'template.retire' THEN 'revocation'
+    END;
+$$;
+
 -- Migration-only helper, as in 0601_drive.sql, 0602_acl.sql and 0603_share_hardening.sql.
 CREATE FUNCTION drive_rls(rel regclass) RETURNS void LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp
@@ -401,8 +450,8 @@ ALTER POLICY drive_only ON templates TO maktab_drive_app, maktab_drive_purge, ma
 REVOKE ALL ON FUNCTION
     bump_drive_content_revision(),
     guard_search_chunk(),
-    search_chunks_match(text, text, integer, boolean, text, text),
-    search_chunks_suggest(text, integer),
+    search_chunks_match(uuid[], text, text, integer, boolean, text, text),
+    search_chunks_suggest(uuid[], text, integer),
     guard_template_insert(),
     guard_template_update()
 FROM PUBLIC;
@@ -413,8 +462,8 @@ REVOKE ALL ON search_chunks, templates FROM PUBLIC;
 -- GIN-indexed scoped search helpers, immutable template publishing and column-scoped
 -- one-way retirement (`retired_at`).
 GRANT SELECT, INSERT, DELETE ON search_chunks TO maktab_drive_app;
-GRANT EXECUTE ON FUNCTION search_chunks_match(text, text, integer, boolean, text, text) TO maktab_drive_app;
-GRANT EXECUTE ON FUNCTION search_chunks_suggest(text, integer) TO maktab_drive_app;
+GRANT EXECUTE ON FUNCTION search_chunks_match(uuid[], text, text, integer, boolean, text, text) TO maktab_drive_app;
+GRANT EXECUTE ON FUNCTION search_chunks_suggest(uuid[], text, integer) TO maktab_drive_app;
 GRANT SELECT, INSERT ON templates TO maktab_drive_app;
 GRANT UPDATE (retired_at) ON templates TO maktab_drive_app;
 

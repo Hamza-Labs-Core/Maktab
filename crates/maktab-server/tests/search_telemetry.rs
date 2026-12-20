@@ -30,7 +30,7 @@ const FIELD_CANARY: &str = "CANARY_HOSTILE_FIELD_6611";
 
 fn drive_real_services(w: &SearchWorld) {
     let folder = w.folder(w.root, "مجلد القوالب");
-    let (doc_id, ver_id, _rev) = w.create_doc(
+    let (doc_id, _, _) = w.create_doc(
         folder,
         ItemKind::Nosos,
         TITLE_CANARY,
@@ -62,6 +62,19 @@ fn drive_real_services(w: &SearchWorld) {
     assert_eq!(res.hits.len(), 1);
     assert_eq!(res.hits[0].item_id, doc_id);
 
+    // A template source with a real original, so its copy passes the scanner.
+    let (source, ver_id, _) = w.create_file(
+        folder,
+        ItemKind::Nosos,
+        TITLE_CANARY,
+        vec![SearchWorld::simple_block(ItemKind::Nosos, BODY_CANARY)],
+        None,
+        search_db::files::docx(
+            &format!("<w:p><w:r><w:t>{BODY_CANARY}</w:t></w:r></w:p>"),
+            "",
+        ),
+    );
+
     // Real template publish + clone flow with template title canary.
     let tpl_id = TemplateId(w.fresh());
     w.app(|tx| {
@@ -69,7 +82,7 @@ fn drive_real_services(w: &SearchWorld) {
             tx,
             &w.owner,
             w.op(),
-            doc_id,
+            source,
             &PublishTemplateRequest {
                 template_id: tpl_id,
                 version_id: Some(ver_id),
@@ -85,20 +98,15 @@ fn drive_real_services(w: &SearchWorld) {
     .expect("publish template");
 
     let dest = w.folder(w.root, "الوجهة");
-    w.app(|tx| {
-        w.templates.instantiate_detailed(
-            tx,
-            CloneEdition {
-                actor: w.owner,
-                op_id: w.op(),
-                template_id: tpl_id,
-                edition: 1,
-                request: InstantiateTemplateRequest {
-                    folder: dest,
-                    name: format!("نسخة {TITLE_CANARY}"),
-                },
-            },
-        )
+    w.clone_template(&CloneEdition {
+        actor: w.owner,
+        op_id: w.op(),
+        template_id: tpl_id,
+        edition: 1,
+        request: InstantiateTemplateRequest {
+            folder: dest,
+            name: format!("نسخة {TITLE_CANARY}"),
+        },
     })
     .expect("clone template");
 }

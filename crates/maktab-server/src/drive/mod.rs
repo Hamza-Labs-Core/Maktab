@@ -26,6 +26,7 @@ pub mod search;
 pub mod share_blob;
 pub mod share_gateway;
 pub mod template_sanitize;
+mod template_seed;
 pub mod templates;
 pub mod tiles;
 pub mod trash;

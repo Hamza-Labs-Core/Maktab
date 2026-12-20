@@ -11,40 +11,41 @@
 //!   content to fresh document and CRDT identities, drops source ACLs, discussions, external
 //!   references, signatures and revision history, inherits only destination rights, enforces
 //!   destination Editor and quota atomically, and records an idempotency receipt.
-//! * [`TemplateService::seed_curated_templates`] seeds the four curated bilingual EN/AR
-//!   examples (contract, budget, pitch deck, flowchart) through the exact same publish
-//!   pipeline.
+//!
+//! A copy is made in two steps, because its original is a new file: it goes through the same
+//! upload quarantine as a file a person uploads, and nothing here can skip that. The first
+//! step creates the document and reserves its quota, the second commits its version once the
+//! scanner published the original. The four curated bilingual examples
+//! ([`CURATED_TEMPLATES`]) take the same two steps before they are published.
 
 use crate::clock::Clock;
 use crate::drive::acl::{
     decide, AclAuthority, Actor, Authority, Authorizer, ReceiptRow, ShareAuditEvent, Unwire, Wire,
 };
-use crate::drive::blobs::{ByteStream, DriveBlobService, StagedBlob, UploadLease};
-use crate::drive::indexer::{
-    enqueue_index_event_in, BlockVisibility, ExtractableBlock, ProjectionDocument,
-};
+use crate::drive::blobs::{ByteStream, DriveBlobService, StagedBlob, UploadLease, VersionParts};
+use crate::drive::indexer::{BlockVisibility, ProjectionDocument};
+use crate::drive::quota::{DriveQuotaService, ReserveUpload};
 pub use crate::drive::template_sanitize::{
     is_supported_template_kind, sanitize_template_blob, sanitize_template_bytes,
 };
-use crate::drive::{BlobRow, DriveDbRole, DriveError, NewDriveItem, NewVersionRow, ScopedTx};
+pub use crate::drive::template_seed::{CuratedTemplateSeed, CURATED_TEMPLATES};
+use crate::drive::{DriveDbRole, DriveError, NewDriveItem, ScopedTx};
 use core::fmt;
-use maktab_crypto::blob::{WorkspaceBlobKeys, MKS1_SCHEMA_VER};
-use maktab_crypto::{constant_time_eq, SecureRandom};
+use maktab_crypto::blob::WorkspaceBlobKeys;
+use maktab_crypto::constant_time_eq;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
-    AccessBoundary, BlobPurpose, BlobState, DriveErrorCode, DriveScope, ItemId, ItemKind, Revision,
-    VersionId, VersionKind, MAX_TREE_DEPTH,
+    AccessBoundary, BlobPurpose, BlobState, Deadline, DriveErrorCode, DriveScope, ItemId, ItemKind,
+    Revision, UploadState, VersionId, VersionKind, MAX_TREE_DEPTH,
 };
 use maktab_protocol::search::{
     escape_and_isolate_snippet, InstantiateTemplateRequest, InstantiateTemplateResponse,
     ListTemplatesQuery, ListTemplatesResponse, PublishTemplateRequest, SearchElapsedBucket,
-    SearchLocator, TemplateCategory, TemplateCloneOutcome, TemplateEditionRef,
-    TemplateEditionSummary, TemplateId, TemplateLocale, TemplatePreviewResponse, MAX_SNIPPET_CHARS,
+    TemplateCategory, TemplateCloneOutcome, TemplateEditionRef, TemplateEditionSummary, TemplateId,
+    TemplateLocale, TemplatePreviewResponse, MAX_SNIPPET_CHARS,
 };
 use maktab_protocol::sharing::{ShareAction, ShareRole};
 use maktab_protocol::{ActorId, OperationId};
-use serde_json::{Map, Value};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -170,13 +171,50 @@ impl fmt::Debug for CloneEdition {
     }
 }
 
-/// S06-03 Templates Gallery contract.
+/// Where a template document stands.
+#[derive(Clone, Debug)]
+pub enum TemplateStep<T> {
+    /// Nothing is left to do.
+    Done(T),
+    /// The document waits for its original to pass upload quarantine.
+    Intake(Box<TemplateIntake>),
+}
+
+/// The original of a template document, on its way into upload quarantine.
+#[derive(Clone)]
+pub struct TemplateIntake {
+    pub app: ItemKind,
+    /// The open Drive upload that holds the quota of the document.
+    pub lease: UploadLease,
+    pub original: Vec<u8>,
+    pub key_digest: [u8; 32],
+    pub request_digest: [u8; 32],
+}
+
+impl fmt::Debug for TemplateIntake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TemplateIntake")
+            .field("app", &self.app)
+            .field("item_id", &self.lease.item_id)
+            .field("bytes", &self.original.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// S06-03 Templates Gallery contract. Between the two steps the original of the new
+/// document passes upload quarantine.
 pub trait Gallery {
-    fn instantiate(
+    fn begin(
         &self,
         tx: &mut ScopedTx<'_>,
-        request: CloneEdition,
-    ) -> Result<ItemId, DriveError>;
+        request: &CloneEdition,
+    ) -> Result<TemplateStep<InstantiateTemplateResponse>, DriveError>;
+
+    fn finish(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        request: &CloneEdition,
+    ) -> Result<InstantiateTemplateResponse, DriveError>;
 }
 
 /// Extract a bounded, escaped, bidi-isolated preview excerpt from sanitized projection bytes.
@@ -197,79 +235,13 @@ fn build_preview_excerpt(sanitized_projection: &[u8]) -> Result<String, DriveErr
     Ok(escaped)
 }
 
-/// Curated bilingual template definition seeded through the normal publish pipeline.
-#[derive(Clone, Debug)]
-pub struct CuratedTemplateSeed {
-    pub category: TemplateCategory,
-    pub app: ItemKind,
-    pub source_file_name: &'static str,
-    pub title_ar: &'static str,
-    pub title_en: &'static str,
-    pub description_ar: &'static str,
-    pub description_en: &'static str,
-    pub body_ar: &'static str,
-    pub body_en: &'static str,
-}
-
-/// The four curated bilingual EN/AR examples required by S06-03: contract, budget, pitch
-/// deck and flowchart.
-pub const CURATED_TEMPLATES: &[CuratedTemplateSeed] = &[
-    CuratedTemplateSeed {
-        category: TemplateCategory::Contract,
-        app: ItemKind::Nosos,
-        source_file_name: "قالب عقد خدمات مهنية — Professional Services Contract.nosos",
-        title_ar: "عقد خدمات مهنية",
-        title_en: "Professional Services Contract",
-        description_ar: "اتفاقية خدمات ثنائية اللغة تشمل نطاق العمل والمدفوعات والسرية.",
-        description_en:
-            "Bilingual services agreement covering scope, payment terms and confidentiality.",
-        body_ar: "البند الأول: نطاق الخدمات المهنية والالتزامات التعاقدية بين الطرفين.",
-        body_en: "Clause 1: Scope of professional services and mutual contractual obligations.",
-    },
-    CuratedTemplateSeed {
-        category: TemplateCategory::Budget,
-        app: ItemKind::Jadawel,
-        source_file_name: "قالب ميزانية المشروع — Annual Project Budget.jadawel",
-        title_ar: "ميزانية مشروع سنوية",
-        title_en: "Annual Project Budget",
-        description_ar: "جدول مالي منظم للإيرادات والمصروفات التشغيلية والتدفق النقدي.",
-        description_en:
-            "Structured financial workbook for revenue, operating expenses and cash flow.",
-        body_ar: "البند المالي: إجمالي الميزانية المعتمدة للعام ٢٠٢٦ هو ٢٥٠٬٠٠٠ ريال.",
-        body_en: "Budget line: Total approved fiscal 2026 operating budget is 250,000 SAR.",
-    },
-    CuratedTemplateSeed {
-        category: TemplateCategory::PitchDeck,
-        app: ItemKind::Shara2e7,
-        source_file_name: "قالب العرض التقديمي — Project Pitch Deck.shara2e7",
-        title_ar: "عرض تقديمي للمشروع",
-        title_en: "Project Pitch Deck",
-        description_ar: "شرائح عرض تنفيذية للمشكلة والحل وحجم السوق وخارطة الطريق.",
-        description_en: "Executive slide deck for problem, solution, market sizing and roadmap.",
-        body_ar: "الشريحة الأولى: الرؤية الاستراتيجية والفرصة السوقية في المنطقة.",
-        body_en: "Slide 1: Strategic vision and regional market opportunity overview.",
-    },
-    CuratedTemplateSeed {
-        category: TemplateCategory::Flowchart,
-        app: ItemKind::Rosoom,
-        source_file_name: "قالب مخطط التدفق — Process Workflow Flowchart.rosoom",
-        title_ar: "مخطط تدفق إجراءات العمل",
-        title_en: "Process Workflow Flowchart",
-        description_ar: "مخطط مرئي لمراحل المراجعة والاعتماد والتنفيذ داخل الفريق.",
-        description_en:
-            "Visual diagram mapping review, approval and execution stages across teams.",
-        body_ar: "العقدة الأولى: استلام الطلب، المراجعة الفنية، ثم الاعتماد النهائي.",
-        body_en: "Node 1: Intake request, technical review and final sign-off.",
-    },
-];
-
 /// Bilingual Templates Gallery service wired to S06-02 [`AclAuthority`] and S06-01
 /// [`DriveBlobService`].
 pub struct TemplateService {
     authority: Arc<AclAuthority>,
     blobs: Arc<DriveBlobService>,
+    quota: Arc<DriveQuotaService>,
     clock: Arc<dyn Clock>,
-    rng: Arc<dyn SecureRandom>,
     keys: WorkspaceBlobKeys,
 }
 
@@ -277,15 +249,15 @@ impl TemplateService {
     pub fn new(
         authority: Arc<AclAuthority>,
         blobs: Arc<DriveBlobService>,
+        quota: Arc<DriveQuotaService>,
         clock: Arc<dyn Clock>,
-        rng: Arc<dyn SecureRandom>,
         keys: WorkspaceBlobKeys,
     ) -> Self {
         Self {
             authority,
             blobs,
+            quota,
             clock,
-            rng,
             keys,
         }
     }
@@ -594,13 +566,194 @@ impl TemplateService {
         Ok(())
     }
 
-    /// `POST W/templates/{id}/editions/{n}/instantiate {folder, name}` -> 201 new item and
-    /// first immutable `VersionKind::Template` version.
-    pub fn instantiate_detailed(
+    /// First step of `POST W/templates/{id}/editions/{n}/instantiate {folder, name}`.
+    ///
+    /// Checks every right, creates the new document without a version, and reserves its
+    /// quota in the same transaction. The cleaned original it returns still has to pass
+    /// upload quarantine: a template copy is new bytes, and no bytes become a Standard
+    /// original without a scan. [`TemplateService::finish_clone`] then commits the version.
+    ///
+    /// Repeating the request with the same `Idempotency-Key` goes on where it stopped: the
+    /// new document, its version and its contents follow from the key and the request.
+    pub fn begin_clone(
         &self,
         tx: &mut ScopedTx<'_>,
-        cmd: CloneEdition,
+        cmd: &CloneEdition,
+    ) -> Result<TemplateStep<InstantiateTemplateResponse>, DriveError> {
+        self.traced(tx, cmd, |tx| {
+            let source = match self.check_clone(tx, cmd)? {
+                Checked::Done(response) => {
+                    return Ok((TemplateStep::Done(response), TemplateCloneOutcome::Replayed))
+                }
+                Checked::Copy(source) => source,
+            };
+            let parts = self.copied_parts(tx, cmd, &source)?;
+            let intake = self.open_document(
+                tx,
+                &source.document,
+                source.app,
+                cmd.request.folder,
+                cmd.request.name.trim(),
+                parts,
+            )?;
+            Ok((
+                TemplateStep::Intake(Box::new(intake)),
+                TemplateCloneOutcome::Pending,
+            ))
+        })
+    }
+
+    /// Last step of an instantiation: the original left quarantine, so commit the first
+    /// immutable [`VersionKind::Template`] version, the receipt and the audit record.
+    ///
+    /// Every right is checked again. The database refuses the version unless the original
+    /// is the published one of this very document and version.
+    pub fn finish_clone(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        cmd: &CloneEdition,
     ) -> Result<InstantiateTemplateResponse, DriveError> {
+        self.traced(tx, cmd, |tx| {
+            let source = match self.check_clone(tx, cmd)? {
+                Checked::Done(response) => return Ok((response, TemplateCloneOutcome::Replayed)),
+                Checked::Copy(source) => source,
+            };
+            let parts = self.copied_parts(tx, cmd, &source)?;
+            let revision =
+                self.commit_document(tx, &source.document, VersionKind::Template, parts)?;
+            let response = InstantiateTemplateResponse {
+                item_id: source.document.item_id,
+                version_id: source.document.version_id,
+                revision,
+            };
+            let scope = tx.scope();
+            let now = self.clock.now();
+            tx.backend().receipt_insert(
+                scope,
+                &ReceiptRow {
+                    op_id: cmd.op_id,
+                    actor_id: cmd.actor.actor_id,
+                    operation: String::from("template.clone"),
+                    target: cmd.template_id.0,
+                    request_mac: clone_request_mac(
+                        &self.keys,
+                        cmd.template_id,
+                        cmd.edition,
+                        &cmd.request,
+                    ),
+                    result: Wire::new()
+                        .uuid(response.item_id.0)
+                        .uuid(response.version_id.0)
+                        .i64(response.revision.0)
+                        .done(),
+                },
+                now,
+            )?;
+            tx.backend().audit_chain_append(
+                scope,
+                ShareAuditEvent::TemplateClone.as_str(),
+                Some(cmd.actor.actor_id),
+                Some(response.item_id),
+                now,
+            )?;
+            Ok((response, TemplateCloneOutcome::Cloned))
+        })
+    }
+
+    /// Give up on an instantiation that cannot finish: move the document it created, which
+    /// never got a version, to Trash. Anything else is left alone.
+    pub fn abandon_clone(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        cmd: &CloneEdition,
+    ) -> Result<(), DriveError> {
+        self.abandon(tx, &self.cloned_document(cmd))
+    }
+
+    /// Report a copy that quarantine turned down.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn report_rejected(&self) {
+        self.emit_clone(self.clock.now(), TemplateCloneOutcome::Rejected);
+    }
+
+    /// First step of seeding one curated template into `folder`. [`TemplateStep::Done`]
+    /// holds the published edition once the document exists.
+    ///
+    /// Everything about the new document follows from the folder, the owner and the seed,
+    /// so seeding a folder twice changes nothing, and an interrupted seeding goes on.
+    pub fn begin_curated(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        owner: &Actor,
+        folder: ItemId,
+        seed: &CuratedTemplateSeed,
+        locale: TemplateLocale,
+    ) -> Result<TemplateStep<TemplateEditionSummary>, DriveError> {
+        let scope = tx.scope();
+        self.check_destination(tx, owner, folder)?;
+        let document = self.current_curated(tx, owner, folder, seed)?;
+        if let Some(item) = tx.backend().get_item(scope, document.item_id)? {
+            if item.head_id.is_some() {
+                let edition = self.publish_curated(tx, owner, &document, seed, locale)?;
+                return Ok(TemplateStep::Done(edition));
+            }
+        }
+        let parts = seed.parts(document.item_id, document.crdt_id)?;
+        let name = seed.source_file_name;
+        let intake = self.open_document(tx, &document, seed.app, folder, name, parts)?;
+        Ok(TemplateStep::Intake(Box::new(intake)))
+    }
+
+    /// Last step of seeding: commit the document whose original left quarantine, and
+    /// publish it through [`TemplateService::publish`] like any other template.
+    pub fn finish_curated(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        owner: &Actor,
+        folder: ItemId,
+        seed: &CuratedTemplateSeed,
+        locale: TemplateLocale,
+    ) -> Result<TemplateEditionSummary, DriveError> {
+        self.check_destination(tx, owner, folder)?;
+        let document = self.current_curated(tx, owner, folder, seed)?;
+        let parts = seed.parts(document.item_id, document.crdt_id)?;
+        self.commit_document(tx, &document, VersionKind::Named, parts)?;
+        self.publish_curated(tx, owner, &document, seed, locale)
+    }
+
+    fn publish_curated(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        owner: &Actor,
+        document: &NewDocument,
+        seed: &CuratedTemplateSeed,
+        locale: TemplateLocale,
+    ) -> Result<TemplateEditionSummary, DriveError> {
+        self.publish(
+            tx,
+            owner,
+            OperationId(self.derived(&document.seed, "publish")),
+            document.item_id,
+            &PublishTemplateRequest {
+                template_id: TemplateId(self.derived(&document.seed, "template")),
+                version_id: Some(document.version_id),
+                category: seed.category,
+                title_ar: String::from(seed.title_ar),
+                title_en: String::from(seed.title_en),
+                description_ar: String::from(seed.description_ar),
+                description_en: String::from(seed.description_en),
+            },
+            locale,
+        )
+    }
+
+    /// Run one step of an instantiation inside its span, and report how it went.
+    fn traced<T>(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        cmd: &CloneEdition,
+        step: impl FnOnce(&mut ScopedTx<'_>) -> Result<(T, TemplateCloneOutcome), CloneFailure>,
+    ) -> Result<T, DriveError> {
         let started = self.clock.now();
         let scope = tx.scope();
         let _span = tracing::info_span!(
@@ -612,524 +765,396 @@ impl TemplateService {
             op_id = cmd.op_id.0.as_u128(),
         )
         .entered();
+        match step(tx) {
+            Ok((value, outcome)) => {
+                self.emit_clone(started, outcome);
+                Ok(value)
+            }
+            Err(failure) => {
+                self.emit_clone(started, failure.outcome);
+                Err(failure.error)
+            }
+        }
+    }
 
+    /// Lock and authorize both ends of an instantiation. A finished one is answered from
+    /// its receipt, but only after the destination was authorized again.
+    fn check_clone(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        cmd: &CloneEdition,
+    ) -> Result<Checked, CloneFailure> {
         if tx.role() != DriveDbRole::App || !cmd.actor.tenant_bound {
-            self.emit_clone(started, TemplateCloneOutcome::Denied);
-            return Err(DriveError::new(DriveErrorCode::Forbidden));
+            return Err(DriveError::new(DriveErrorCode::Forbidden).into());
         }
         if cmd.edition <= 0 || cmd.request.validate().is_err() {
-            self.emit_clone(started, TemplateCloneOutcome::Invalid);
-            return Err(DriveError::new(DriveErrorCode::InvalidInput));
+            return Err(DriveError::new(DriveErrorCode::InvalidInput).into());
         }
-        let now = self.clock.now();
+        let scope = tx.scope();
+        let denied = || CloneFailure::from(DriveError::new(DriveErrorCode::NotFound));
+        let retired = || CloneFailure {
+            error: DriveError::new(DriveErrorCode::NotFound),
+            outcome: TemplateCloneOutcome::Retired,
+        };
 
-        // 1. Lock workspace first.
+        // 1. Workspace first, then the destination and the source in one sorted lock.
         let _ws = tx.backend().lock_workspace(scope)?;
-
-        // 2. Look up template edition and lock destination folder (+ source item if found) in
-        //    sorted UUID order.
-        let template_opt = tx
+        let template = tx
             .backend()
             .template_get(scope, cmd.template_id, cmd.edition)?;
         let mut to_lock = vec![cmd.request.folder];
-        if let Some((ref tpl, _)) = template_opt {
-            if tpl.item_id != cmd.request.folder {
-                to_lock.push(tpl.item_id);
+        if let Some((row, _)) = &template {
+            if row.item_id != cmd.request.folder {
+                to_lock.push(row.item_id);
             }
         }
         let locked = tx.backend().lock_items_sorted(scope, &to_lock)?;
-        let Some(dest_folder) = locked
-            .iter()
-            .find(|row| row.item_id == cmd.request.folder)
-            .cloned()
-        else {
-            self.emit_clone(started, TemplateCloneOutcome::Denied);
-            return Err(DriveError::new(DriveErrorCode::NotFound));
-        };
 
-        // 3. Fresh authorization on destination folder (Editor required).
-        if !tx.backend().is_item_live(scope, dest_folder.item_id)? {
-            self.emit_clone(started, TemplateCloneOutcome::Denied);
-            return Err(DriveError::new(DriveErrorCode::NotFound));
-        }
-        let dest_eff = self
-            .authority
-            .resolve(tx, &cmd.actor, dest_folder.item_id)
-            .map_err(|d| {
-                self.emit_clone(started, TemplateCloneOutcome::Denied);
-                DriveError::from(d)
-            })?;
-        let dest_auth = Authority::Account {
-            item_id: dest_folder.item_id,
-            effective: dest_eff,
-        };
-        decide(&dest_auth, ShareAction::Edit, self.authority.policy()).map_err(|d| {
-            self.emit_clone(started, TemplateCloneOutcome::Denied);
-            DriveError::from(d)
-        })?;
-        if !dest_folder.kind.is_folder() {
-            self.emit_clone(started, TemplateCloneOutcome::Invalid);
-            return Err(DriveError::new(DriveErrorCode::InvalidInput));
-        }
-        if dest_folder.vault {
-            self.emit_clone(started, TemplateCloneOutcome::Denied);
-            return Err(DriveError::new(DriveErrorCode::VaultBoundaryViolation));
-        }
+        // 2. The destination: a live Standard folder the actor may edit.
+        self.check_destination(tx, &cmd.actor, cmd.request.folder)?;
 
-        // 4. Idempotent replay check (ONLY after fresh destination authorization).
-        let req_mac = clone_request_mac(&self.keys, cmd.template_id, cmd.edition, &cmd.request);
+        // 3. A finished instantiation.
         if let Some(existing) = tx.backend().receipt_get(scope, cmd.op_id)? {
+            let req_mac = clone_request_mac(&self.keys, cmd.template_id, cmd.edition, &cmd.request);
             if existing.actor_id != cmd.actor.actor_id
                 || existing.operation != "template.clone"
                 || existing.target != cmd.template_id.0
                 || !constant_time_eq(existing.request_mac.as_bytes(), req_mac.as_bytes())
             {
-                self.emit_clone(started, TemplateCloneOutcome::Conflict);
-                return Err(DriveError::new(DriveErrorCode::IdempotencyConflict));
+                return Err(DriveError::new(DriveErrorCode::IdempotencyConflict).into());
             }
             let mut wire = Unwire::new(&existing.result);
-            let item_id = ItemId(wire.uuid()?);
-            let version_id = VersionId(wire.uuid()?);
-            let revision = Revision(wire.i64()?);
+            let response = InstantiateTemplateResponse {
+                item_id: ItemId(wire.uuid()?),
+                version_id: VersionId(wire.uuid()?),
+                revision: Revision(wire.i64()?),
+            };
             wire.finish()?;
-            self.emit_clone(started, TemplateCloneOutcome::Replayed);
-            return Ok(InstantiateTemplateResponse {
-                item_id,
-                version_id,
-                revision,
-            });
+            return Ok(Checked::Done(response));
         }
 
-        // 5. Verify template edition is active and source item is live, non-vault and readable.
-        let Some((template_row, source_kind)) = template_opt else {
-            self.emit_clone(started, TemplateCloneOutcome::Retired);
-            return Err(DriveError::new(DriveErrorCode::NotFound));
-        };
-        if template_row.retired_at.is_some() {
-            self.emit_clone(started, TemplateCloneOutcome::Retired);
-            return Err(DriveError::new(DriveErrorCode::NotFound));
+        // 4. The edition is offered, and its source is live, Standard and readable.
+        let (row, app) = template.ok_or_else(retired)?;
+        if row.retired_at.is_some() {
+            return Err(retired());
         }
-        let Some(source_item) = locked
-            .iter()
-            .find(|row| row.item_id == template_row.item_id)
-            .cloned()
-        else {
-            self.emit_clone(started, TemplateCloneOutcome::Denied);
-            return Err(DriveError::new(DriveErrorCode::NotFound));
-        };
-        if source_item.vault
-            || source_item.kind.is_folder()
-            || !tx.backend().is_item_live(scope, source_item.item_id)?
+        let source = locked
+            .into_iter()
+            .find(|item| item.item_id == row.item_id)
+            .ok_or_else(denied)?;
+        if source.vault
+            || source.kind.is_folder()
+            || !tx.backend().is_item_live(scope, source.item_id)?
         {
-            self.emit_clone(started, TemplateCloneOutcome::Denied);
-            return Err(DriveError::new(DriveErrorCode::NotFound));
+            return Err(denied());
         }
-        let src_eff = self
+        let effective = self
             .authority
-            .resolve(tx, &cmd.actor, source_item.item_id)
-            .map_err(|d| {
-                self.emit_clone(started, TemplateCloneOutcome::Denied);
-                DriveError::from(d)
-            })?;
-        let src_auth = Authority::Account {
-            item_id: source_item.item_id,
-            effective: src_eff,
+            .resolve(tx, &cmd.actor, source.item_id)
+            .map_err(DriveError::from)?;
+        let source_rights = Authority::Account {
+            item_id: source.item_id,
+            effective,
         };
-        decide(&src_auth, ShareAction::View, self.authority.policy()).map_err(|d| {
-            self.emit_clone(started, TemplateCloneOutcome::Denied);
-            DriveError::from(d)
-        })?;
-
-        let parent_depth = tx.backend().item_depth(scope, dest_folder.item_id)?;
-        if parent_depth >= MAX_TREE_DEPTH {
-            self.emit_clone(started, TemplateCloneOutcome::Invalid);
-            return Err(DriveError::new(DriveErrorCode::MaxDepthExceeded));
-        }
-
-        // 6. Mint fresh document, version and CRDT identities; read and sanitize all four parts.
-        let new_item_id = ItemId(Uuid::from_bytes(
-            maktab_crypto::random_array::<16>(self.rng.as_ref())
-                .map_err(|_| DriveErrorCode::Unavailable)?,
-        ));
-        let new_version_id = VersionId(Uuid::from_bytes(
-            maktab_crypto::random_array::<16>(self.rng.as_ref())
-                .map_err(|_| DriveErrorCode::Unavailable)?,
-        ));
-        let fresh_crdt_id = Uuid::from_bytes(
-            maktab_crypto::random_array::<16>(self.rng.as_ref())
-                .map_err(|_| DriveErrorCode::Unavailable)?,
-        );
-        let mut fresh_frontier = Vec::with_capacity(32);
-        fresh_frontier.extend_from_slice(fresh_crdt_id.as_bytes());
-        fresh_frontier.extend_from_slice(
-            &maktab_crypto::random_array::<16>(self.rng.as_ref())
-                .map_err(|_| DriveErrorCode::Unavailable)?,
-        );
-
-        let sanitized_parts = [
-            BlobPurpose::Original,
-            BlobPurpose::Snapshot,
-            BlobPurpose::Manifest,
-            BlobPurpose::Projection,
-        ]
-        .into_iter()
-        .map(|purpose| {
-            let raw = self.blobs.read_version_blob(
-                tx,
-                cmd.actor.actor_id,
-                template_row.item_id,
-                template_row.version_id,
-                purpose,
-            )?;
-            let clean = sanitize_template_blob(
-                source_kind,
-                purpose,
-                raw.expose(),
-                Some(new_item_id),
-                Some(fresh_crdt_id),
-            )?;
-            Ok((purpose, clean))
-        })
-        .collect::<Result<Vec<(BlobPurpose, Vec<u8>)>, DriveError>>()?;
-
-        let total_content_bytes: u64 = sanitized_parts
-            .iter()
-            .try_fold(0u64, |acc, (_, b)| acc.checked_add(b.len() as u64))
-            .ok_or_else(|| DriveError::new(DriveErrorCode::PayloadTooLarge))?;
-        let total_i64 = i64::try_from(total_content_bytes)
-            .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?;
-
-        // 7. Enforce destination workspace quota atomically before creating objects/rows.
-        if tx.backend().try_reserve_quota(scope, total_i64)?.is_none() {
-            self.emit_clone(started, TemplateCloneOutcome::QuotaExceeded);
-            return Err(DriveError::new(DriveErrorCode::QuotaExceeded));
-        }
-
-        // 8. Create the independent item first so `item_identities` exists in `tx` for
-        //    Standard `write_reservations` and `blobs` foreign keys, then stage & commit
-        //    its sanitized blobs and first immutable VersionKind::Template version.
-        let _new_row = tx.backend().insert_child_item(
-            scope,
-            &NewDriveItem {
-                item_id: new_item_id,
-                parent_id: dest_folder.item_id,
-                kind: source_kind,
-                name: cmd.request.name.trim().to_owned(),
-                owner_id: cmd.actor.actor_id,
-                boundary: AccessBoundary::Inherit,
-                vault: false,
-            },
-        )?;
-
-        let lease = UploadLease {
-            op_id: cmd.op_id,
-            actor_id: cmd.actor.actor_id,
-            item_id: new_item_id,
-            reserved_bytes: total_content_bytes.max(1),
-            expires_at: now.plus(300),
-            vault: false,
-        };
-        let mut staged: Vec<StagedBlob> = Vec::with_capacity(4);
-        for (purpose, bytes) in sanitized_parts {
-            staged.push(self.blobs.stage_sync_in(
-                tx,
-                &lease,
-                purpose,
-                ByteStream::from_bytes(bytes),
-            )?);
-        }
-
-        // Insert newly staged ready blobs and charge only newly stored content bytes while
-        // releasing the reservation atomically.
-        let mut unique_staged: BTreeMap<maktab_protocol::drive::BlobId, &StagedBlob> =
-            BTreeMap::new();
-        for s in &staged {
-            unique_staged.entry(s.blob_id).or_insert(s);
-        }
-        let mut newly_charged: i64 = 0;
-        for (blob_id, s) in unique_staged {
-            if let Some(existing) = tx.backend().get_blob(scope, blob_id)? {
-                if existing.state == BlobState::Deleting {
-                    return Err(DriveError::new(DriveErrorCode::Unavailable));
-                }
-            } else {
-                let size_i64 = i64::try_from(s.content_bytes)
-                    .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?;
-                let row = BlobRow {
-                    blob_id: s.blob_id,
-                    object_id: s.object_id,
-                    item_id: new_item_id,
-                    vault: false,
-                    dek_id: s.dek_id,
-                    key_version: s.key_version,
-                    salt: s.salt,
-                    purpose: s.purpose,
-                    object_version: s.object_version,
-                    storage_mac: s.storage_mac,
-                    size_bytes: size_i64,
-                    state: BlobState::Ready,
-                    schema_ver: MKS1_SCHEMA_VER as i16,
-                    sealed_digest: s.sealed_digest,
-                };
-                if tx.backend().insert_blob_ready(scope, &row)? {
-                    newly_charged = newly_charged
-                        .checked_add(size_i64)
-                        .ok_or_else(|| DriveError::new(DriveErrorCode::QuotaExceeded))?;
-                }
-            }
-        }
-        tx.backend()
-            .adjust_workspace_counters(scope, newly_charged, -total_i64)?;
-
-        let (_seq, revision) = tx.backend().insert_version_and_advance_head(
-            scope,
-            &NewVersionRow {
-                item_id: new_item_id,
-                version_id: new_version_id,
-                parent_version: None,
-                restored_from: None,
-                author_id: cmd.actor.actor_id,
-                op_id: cmd.op_id,
-                frontier: fresh_frontier,
-                kind: VersionKind::Template,
-                original: staged[0].blob_id,
-                snapshot: staged[1].blob_id,
-                manifest: staged[2].blob_id,
-                projection: staged[3].blob_id,
-            },
-        )?;
-
-        // 9. Queue search indexing, persist idempotency receipt and append hash-chained audit.
-        enqueue_index_event_in(
-            tx.backend(),
-            scope,
-            &self.keys,
-            self.rng.as_ref(),
-            now,
-            new_item_id,
-            new_version_id,
-            revision,
-        )?;
-        let result_bytes = Wire::new()
-            .uuid(new_item_id.0)
-            .uuid(new_version_id.0)
-            .i64(revision.0)
-            .done();
-        tx.backend().receipt_insert(
-            scope,
-            &ReceiptRow {
-                op_id: cmd.op_id,
-                actor_id: cmd.actor.actor_id,
-                operation: String::from("template.clone"),
-                target: cmd.template_id.0,
-                request_mac: req_mac,
-                result: result_bytes,
-            },
-            now,
-        )?;
-        tx.backend().audit_chain_append(
-            scope,
-            ShareAuditEvent::TemplateClone.as_str(),
-            Some(cmd.actor.actor_id),
-            Some(new_item_id),
-            now,
-        )?;
-
-        self.emit_clone(started, TemplateCloneOutcome::Cloned);
-        Ok(InstantiateTemplateResponse {
-            item_id: new_item_id,
-            version_id: new_version_id,
-            revision,
-        })
+        decide(&source_rights, ShareAction::View, self.authority.policy())
+            .map_err(DriveError::from)?;
+        Ok(Checked::Copy(Source {
+            item_id: row.item_id,
+            version_id: row.version_id,
+            app,
+            document: self.cloned_document(cmd),
+        }))
     }
 
-    /// Seed the four curated bilingual EN/AR examples (contract, budget, pitch deck,
-    /// flowchart) into `templates_folder` through the exact same publish pipeline.
-    pub fn seed_curated_templates(
+    /// `folder` must be a live Standard folder that `actor` may edit, with room below it.
+    fn check_destination(
         &self,
         tx: &mut ScopedTx<'_>,
-        owner: &Actor,
-        templates_folder: ItemId,
-        locale: TemplateLocale,
-    ) -> Result<Vec<TemplateEditionSummary>, DriveError> {
-        if tx.role() != DriveDbRole::App || !owner.tenant_bound {
+        actor: &Actor,
+        folder: ItemId,
+    ) -> Result<(), DriveError> {
+        if tx.role() != DriveDbRole::App || !actor.tenant_bound {
             return Err(DriveError::new(DriveErrorCode::Forbidden));
         }
         let scope = tx.scope();
-        let now = self.clock.now();
-        let mut summaries = Vec::with_capacity(CURATED_TEMPLATES.len());
+        let _ws = tx.backend().lock_workspace(scope)?;
+        let Some(row) = tx.backend().get_item(scope, folder)? else {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        };
+        if !tx.backend().is_item_live(scope, folder)? {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        }
+        let effective = self.authority.resolve(tx, actor, folder)?;
+        let rights = Authority::Account {
+            item_id: folder,
+            effective,
+        };
+        decide(&rights, ShareAction::Edit, self.authority.policy())?;
+        if !row.kind.is_folder() {
+            return Err(DriveError::new(DriveErrorCode::InvalidInput));
+        }
+        if row.vault {
+            return Err(DriveError::new(DriveErrorCode::VaultBoundaryViolation));
+        }
+        if tx.backend().item_depth(scope, folder)? >= MAX_TREE_DEPTH {
+            return Err(DriveError::new(DriveErrorCode::MaxDepthExceeded));
+        }
+        Ok(())
+    }
 
-        for seed in CURATED_TEMPLATES {
-            let item_id = ItemId(Uuid::from_bytes(
-                maktab_crypto::random_array::<16>(self.rng.as_ref())
-                    .map_err(|_| DriveErrorCode::Unavailable)?,
-            ));
-            let version_id = VersionId(Uuid::from_bytes(
-                maktab_crypto::random_array::<16>(self.rng.as_ref())
-                    .map_err(|_| DriveErrorCode::Unavailable)?,
-            ));
-            let template_id = TemplateId(Uuid::from_bytes(
-                maktab_crypto::random_array::<16>(self.rng.as_ref())
-                    .map_err(|_| DriveErrorCode::Unavailable)?,
-            ));
-            let create_op = OperationId(Uuid::from_bytes(
-                maktab_crypto::random_array::<16>(self.rng.as_ref())
-                    .map_err(|_| DriveErrorCode::Unavailable)?,
-            ));
-            let publish_op = OperationId(Uuid::from_bytes(
-                maktab_crypto::random_array::<16>(self.rng.as_ref())
-                    .map_err(|_| DriveErrorCode::Unavailable)?,
-            ));
-
-            let projection = ProjectionDocument::new(
-                seed.app,
-                vec![
-                    ExtractableBlock {
-                        locator: curated_locator(seed.app, 1),
-                        text: String::from(seed.body_ar),
-                        visibility: BlockVisibility::Visible,
-                    },
-                    ExtractableBlock {
-                        locator: curated_locator(seed.app, 2),
-                        text: String::from(seed.body_en),
-                        visibility: BlockVisibility::Visible,
-                    },
-                ],
-            );
-            let proj_bytes = projection.to_json_bytes();
-            let mut meta_obj = Map::new();
-            meta_obj.insert(
-                String::from("category"),
-                Value::String(String::from(seed.category.as_str())),
-            );
-            meta_obj.insert(
-                String::from("title_ar"),
-                Value::String(String::from(seed.title_ar)),
-            );
-            meta_obj.insert(
-                String::from("title_en"),
-                Value::String(String::from(seed.title_en)),
-            );
-            let meta_bytes = Value::Object(meta_obj).to_string().into_bytes();
-
-            let total_bytes = (proj_bytes.len() * 2 + meta_bytes.len() * 2) as i64;
-            let _ws = tx.backend().lock_workspace(scope)?;
-            if tx
-                .backend()
-                .try_reserve_quota(scope, total_bytes)?
-                .is_none()
-            {
-                return Err(DriveError::new(DriveErrorCode::QuotaExceeded));
-            }
-            let lease = UploadLease {
-                op_id: create_op,
-                actor_id: owner.actor_id,
-                item_id,
-                reserved_bytes: u64::try_from(total_bytes).unwrap_or(1).max(1),
-                expires_at: now.plus(300),
-                vault: false,
-            };
-            tx.backend().insert_child_item(
-                scope,
-                &NewDriveItem {
-                    item_id,
-                    parent_id: templates_folder,
-                    kind: seed.app,
-                    name: String::from(seed.source_file_name),
-                    owner_id: owner.actor_id,
-                    boundary: AccessBoundary::Inherit,
-                    vault: false,
-                },
+    /// The four cleaned parts of the pinned source version, under the copy's identities.
+    fn copied_parts(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        cmd: &CloneEdition,
+        source: &Source,
+    ) -> Result<[Vec<u8>; 4], DriveError> {
+        let mut parts: [Vec<u8>; 4] = Default::default();
+        for (part, purpose) in parts.iter_mut().zip(VERSION_PARTS) {
+            let raw = self.blobs.read_version_blob(
+                tx,
+                cmd.actor.actor_id,
+                source.item_id,
+                source.version_id,
+                purpose,
             )?;
-            let staged = [
-                self.blobs.stage_sync_in(
-                    tx,
-                    &lease,
-                    BlobPurpose::Original,
-                    ByteStream::from_bytes(proj_bytes.clone()),
-                )?,
-                self.blobs.stage_sync_in(
-                    tx,
-                    &lease,
-                    BlobPurpose::Snapshot,
-                    ByteStream::from_bytes(meta_bytes.clone()),
-                )?,
-                self.blobs.stage_sync_in(
-                    tx,
-                    &lease,
-                    BlobPurpose::Manifest,
-                    ByteStream::from_bytes(meta_bytes),
-                )?,
-                self.blobs.stage_sync_in(
-                    tx,
-                    &lease,
-                    BlobPurpose::Projection,
-                    ByteStream::from_bytes(proj_bytes),
-                )?,
-            ];
-            let mut newly_charged: i64 = 0;
-            for s in &staged {
-                if tx.backend().get_blob(scope, s.blob_id)?.is_none() {
-                    let size_i64 = i64::try_from(s.content_bytes)
-                        .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?;
-                    let row = BlobRow {
-                        blob_id: s.blob_id,
-                        object_id: s.object_id,
-                        item_id,
-                        vault: false,
-                        dek_id: s.dek_id,
-                        key_version: s.key_version,
-                        salt: s.salt,
-                        purpose: s.purpose,
-                        object_version: s.object_version,
-                        storage_mac: s.storage_mac,
-                        size_bytes: size_i64,
-                        state: BlobState::Ready,
-                        schema_ver: MKS1_SCHEMA_VER as i16,
-                        sealed_digest: s.sealed_digest,
-                    };
-                    if tx.backend().insert_blob_ready(scope, &row)? {
-                        newly_charged += size_i64;
-                    }
+            *part = sanitize_template_blob(
+                source.app,
+                purpose,
+                raw.expose(),
+                Some(source.document.item_id),
+                Some(source.document.crdt_id),
+            )?;
+        }
+        Ok(parts)
+    }
+
+    fn cloned_document(&self, cmd: &CloneEdition) -> NewDocument {
+        let request = clone_request_mac(&self.keys, cmd.template_id, cmd.edition, &cmd.request);
+        self.new_document(cmd.actor.actor_id, Some(cmd.op_id), request.as_bytes())
+    }
+
+    fn curated_document(
+        &self,
+        owner: &Actor,
+        folder: ItemId,
+        seed: &CuratedTemplateSeed,
+        attempt: u32,
+    ) -> NewDocument {
+        let mut what = folder.0.as_bytes().to_vec();
+        what.extend_from_slice(&attempt.to_be_bytes());
+        what.extend_from_slice(seed.category.as_str().as_bytes());
+        self.new_document(owner.actor_id, None, &what)
+    }
+
+    /// The document that seeding works on now: the first one whose upload did not run out
+    /// of time. What an earlier attempt left behind goes to Trash.
+    fn current_curated(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        owner: &Actor,
+        folder: ItemId,
+        seed: &CuratedTemplateSeed,
+    ) -> Result<NewDocument, DriveError> {
+        let scope = tx.scope();
+        let mut attempt = 0;
+        loop {
+            let document = self.curated_document(owner, folder, seed, attempt);
+            let upload = tx.backend().get_upload_for_update(scope, document.op_id)?;
+            let ran_out = upload.is_some_and(|upload| match upload.state {
+                UploadState::Committed => false,
+                UploadState::Open => self.clock.now() > upload.expires_at,
+                _ => true,
+            });
+            if !ran_out {
+                return Ok(document);
+            }
+            self.abandon(tx, &document)?;
+            attempt += 1;
+        }
+    }
+
+    fn new_document(&self, actor: ActorId, op_id: Option<OperationId>, what: &[u8]) -> NewDocument {
+        let op = op_id.map(|op| op.0.into_bytes()).unwrap_or_default();
+        let seed = *self
+            .keys
+            .compute_request_mac(
+                "drive.template.document.v1",
+                &[actor.0.as_bytes(), &op, what],
+            )
+            .as_bytes();
+        NewDocument {
+            actor,
+            op_id: op_id.unwrap_or_else(|| OperationId(self.derived(&seed, "create"))),
+            item_id: ItemId(self.derived(&seed, "item")),
+            version_id: VersionId(self.derived(&seed, "version")),
+            crdt_id: self.derived(&seed, "crdt"),
+            seed,
+        }
+    }
+
+    /// One identity of a new document. Nobody without the workspace key can guess it.
+    fn derived(&self, seed: &[u8; 32], what: &str) -> Uuid {
+        let mac = self
+            .keys
+            .compute_request_mac("drive.template.identity.v1", &[seed, what.as_bytes()]);
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&mac.as_bytes()[..16]);
+        Uuid::from_bytes(bytes)
+    }
+
+    /// Create the document and the open upload that reserves its quota, or find both again.
+    fn open_document(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        document: &NewDocument,
+        app: ItemKind,
+        folder: ItemId,
+        name: &str,
+        parts: [Vec<u8>; 4],
+    ) -> Result<TemplateIntake, DriveError> {
+        let scope = tx.scope();
+        let total = total_bytes(&parts)?;
+        match tx.backend().get_upload_for_update(scope, document.op_id)? {
+            Some(upload) => {
+                if upload.item_id != document.item_id || upload.actor_id != document.actor {
+                    return Err(DriveError::new(DriveErrorCode::IdempotencyConflict));
+                }
+                if upload.state != UploadState::Open || self.clock.now() > upload.expires_at {
+                    return Err(DriveError::new(DriveErrorCode::UploadExpired));
                 }
             }
-            tx.backend()
-                .adjust_workspace_counters(scope, newly_charged, -total_bytes)?;
-            let frontier = maktab_crypto::random_array::<16>(self.rng.as_ref())
-                .map_err(|_| DriveErrorCode::Unavailable)?
-                .to_vec();
-            tx.backend().insert_version_and_advance_head(
-                scope,
-                &NewVersionRow {
-                    item_id,
-                    version_id,
-                    parent_version: None,
-                    restored_from: None,
-                    author_id: owner.actor_id,
-                    op_id: create_op,
-                    frontier,
-                    kind: VersionKind::Named,
-                    original: staged[0].blob_id,
-                    snapshot: staged[1].blob_id,
-                    manifest: staged[2].blob_id,
-                    projection: staged[3].blob_id,
-                },
-            )?;
-
-            let publish_req = PublishTemplateRequest {
-                template_id,
-                version_id: Some(version_id),
-                category: seed.category,
-                title_ar: String::from(seed.title_ar),
-                title_en: String::from(seed.title_en),
-                description_ar: String::from(seed.description_ar),
-                description_en: String::from(seed.description_en),
-            };
-            let summary = self.publish(tx, owner, publish_op, item_id, &publish_req, locale)?;
-            summaries.push(summary);
+            None => {
+                tx.backend().insert_child_item(
+                    scope,
+                    &NewDriveItem {
+                        item_id: document.item_id,
+                        parent_id: folder,
+                        kind: app,
+                        name: name.to_owned(),
+                        owner_id: document.actor,
+                        boundary: AccessBoundary::Inherit,
+                        vault: false,
+                    },
+                )?;
+            }
         }
+        let upload = self.quota.reserve_upload(
+            tx,
+            ReserveUpload {
+                actor_id: document.actor,
+                op_id: document.op_id,
+                item_id: document.item_id,
+                max_bytes: total,
+                lease_ttl_secs: None,
+            },
+        )?;
+        let [original, ..] = parts;
+        let request_digest = *self
+            .keys
+            .compute_request_mac(
+                "drive.template.intake.v1",
+                &[document.item_id.0.as_bytes(), &original],
+            )
+            .as_bytes();
+        Ok(TemplateIntake {
+            app,
+            lease: UploadLease {
+                op_id: document.op_id,
+                actor_id: document.actor,
+                item_id: document.item_id,
+                reserved_bytes: total,
+                expires_at: upload.expires_at,
+                vault: false,
+            },
+            original,
+            key_digest: document.seed,
+            request_digest,
+        })
+    }
 
-        Ok(summaries)
+    /// Commit the first version of `document` with the original that left quarantine.
+    fn commit_document(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        document: &NewDocument,
+        kind: VersionKind,
+        parts: [Vec<u8>; 4],
+    ) -> Result<Revision, DriveError> {
+        let scope = tx.scope();
+        let total = total_bytes(&parts)?;
+        let upload = tx
+            .backend()
+            .get_upload_for_update(scope, document.op_id)?
+            .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
+        let lease = UploadLease {
+            op_id: document.op_id,
+            actor_id: document.actor,
+            item_id: document.item_id,
+            reserved_bytes: total,
+            expires_at: upload.expires_at,
+            vault: false,
+        };
+        let [original, snapshot, manifest, projection] = parts;
+        // Never stored here: only intake and the scanner put an original in place.
+        let blob_id = self.keys.compute_blob_id(BlobPurpose::Original, &original);
+        let stored = tx
+            .backend()
+            .get_blob(scope, blob_id)?
+            .filter(|blob| blob.state == BlobState::Ready)
+            .ok_or_else(|| DriveError::new(DriveErrorCode::Conflict))?;
+        let original = StagedBlob::stored(&stored)?;
+        let mut stage = |purpose, bytes| {
+            self.blobs
+                .stage_sync_in(tx, &lease, purpose, ByteStream::from_bytes(bytes))
+        };
+        let snapshot = stage(BlobPurpose::Snapshot, snapshot)?;
+        let manifest = stage(BlobPurpose::Manifest, manifest)?;
+        let projection = stage(BlobPurpose::Projection, projection)?;
+        let mut frontier = document.crdt_id.as_bytes().to_vec();
+        frontier.extend_from_slice(self.derived(&document.seed, "frontier").as_bytes());
+        let committed = self.blobs.finalize_version(
+            tx,
+            VersionParts {
+                op_id: document.op_id,
+                actor_id: document.actor,
+                item_id: document.item_id,
+                version_id: document.version_id,
+                expected_head: None,
+                kind,
+                restored_from: None,
+                frontier,
+                original,
+                snapshot,
+                manifest,
+                projection,
+            },
+        )?;
+        Ok(committed.revision)
+    }
+
+    fn abandon(&self, tx: &mut ScopedTx<'_>, document: &NewDocument) -> Result<(), DriveError> {
+        if tx.role() != DriveDbRole::App {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+        let scope = tx.scope();
+        let _ws = tx.backend().lock_workspace(scope)?;
+        // The upload ties the document to this request; without it nothing here is ours.
+        let ours = tx
+            .backend()
+            .get_upload_for_update(scope, document.op_id)?
+            .is_some_and(|u| u.item_id == document.item_id && u.actor_id == document.actor);
+        let locked = tx.backend().lock_items_sorted(scope, &[document.item_id])?;
+        let Some(item) = locked.into_iter().next() else {
+            return Ok(());
+        };
+        if ours && item.head_id.is_none() && item.trashed_at.is_none() {
+            let now = self.clock.now();
+            let deadline = Deadline::from_trashed_at(now);
+            tx.backend()
+                .mark_item_trashed(scope, item.item_id, now, deadline)?;
+        }
+        Ok(())
     }
 
     fn can_read_template_source(
@@ -1178,34 +1203,82 @@ impl TemplateService {
 }
 
 impl Gallery for TemplateService {
-    fn instantiate(
+    fn begin(
         &self,
         tx: &mut ScopedTx<'_>,
-        request: CloneEdition,
-    ) -> Result<ItemId, DriveError> {
-        Ok(self.instantiate_detailed(tx, request)?.item_id)
+        request: &CloneEdition,
+    ) -> Result<TemplateStep<InstantiateTemplateResponse>, DriveError> {
+        self.begin_clone(tx, request)
+    }
+
+    fn finish(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        request: &CloneEdition,
+    ) -> Result<InstantiateTemplateResponse, DriveError> {
+        self.finish_clone(tx, request)
     }
 }
 
-fn curated_locator(app: ItemKind, idx: u32) -> SearchLocator {
-    match app {
-        ItemKind::Nosos => SearchLocator::Nosos {
-            block_id: format!("p-{idx}"),
-        },
-        ItemKind::Jadawel => SearchLocator::Jadawel {
-            sheet_id: String::from("sheet-1"),
-            cell: format!("A{idx}"),
-        },
-        ItemKind::Shara2e7 => SearchLocator::Shara2e7 {
-            slide_id: format!("slide-{idx}"),
-            shape_id: String::from("title-1"),
-        },
-        ItemKind::Rosoom => SearchLocator::Rosoom {
-            node_id: format!("node-{idx}"),
-        },
-        ItemKind::Wathaeq => SearchLocator::Wathaeq { page: idx - 1 },
-        ItemKind::File | ItemKind::Folder => SearchLocator::File { section: idx },
+const VERSION_PARTS: [BlobPurpose; 4] = [
+    BlobPurpose::Original,
+    BlobPurpose::Snapshot,
+    BlobPurpose::Manifest,
+    BlobPurpose::Projection,
+];
+
+/// A document a template is about to become, and what its identities follow from.
+struct NewDocument {
+    actor: ActorId,
+    op_id: OperationId,
+    item_id: ItemId,
+    version_id: VersionId,
+    crdt_id: Uuid,
+    seed: [u8; 32],
+}
+
+/// The authorized source of a copy.
+struct Source {
+    item_id: ItemId,
+    version_id: VersionId,
+    app: ItemKind,
+    document: NewDocument,
+}
+
+enum Checked {
+    Done(InstantiateTemplateResponse),
+    Copy(Source),
+}
+
+/// An error and the telemetry outcome it is reported as.
+struct CloneFailure {
+    error: DriveError,
+    outcome: TemplateCloneOutcome,
+}
+
+impl From<DriveError> for CloneFailure {
+    fn from(error: DriveError) -> Self {
+        let outcome = match error.code {
+            DriveErrorCode::QuotaExceeded => TemplateCloneOutcome::QuotaExceeded,
+            DriveErrorCode::Forbidden
+            | DriveErrorCode::NotFound
+            | DriveErrorCode::VaultBoundaryViolation => TemplateCloneOutcome::Denied,
+            DriveErrorCode::InvalidInput
+            | DriveErrorCode::PayloadTooLarge
+            | DriveErrorCode::MaxDepthExceeded => TemplateCloneOutcome::Invalid,
+            DriveErrorCode::UploadExpired => TemplateCloneOutcome::Expired,
+            DriveErrorCode::Unavailable => TemplateCloneOutcome::Unavailable,
+            _ => TemplateCloneOutcome::Conflict,
+        };
+        Self { error, outcome }
     }
+}
+
+fn total_bytes(parts: &[Vec<u8>; 4]) -> Result<u64, DriveError> {
+    parts
+        .iter()
+        .try_fold(0u64, |sum, part| sum.checked_add(part.len() as u64))
+        .ok_or_else(|| DriveError::new(DriveErrorCode::PayloadTooLarge))
 }
 
 fn publish_request_mac(

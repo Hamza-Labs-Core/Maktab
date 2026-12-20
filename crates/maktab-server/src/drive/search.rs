@@ -145,6 +145,15 @@ pub trait SearchTxBackend {
     /// Count stored `search_chunks` rows for one item (used by verification and purge checks).
     fn count_item_chunks(&mut self, scope: DriveScope, item_id: ItemId) -> Result<u64, DriveError>;
 
+    /// Mark the point one job starts at, so a failed job can be undone on its own.
+    fn savepoint(&mut self) -> Result<(), DriveError>;
+
+    /// Keep what the job did since [`SearchTxBackend::savepoint`].
+    fn release_savepoint(&mut self) -> Result<(), DriveError>;
+
+    /// Undo what the job did since [`SearchTxBackend::savepoint`], database errors included.
+    fn rollback_to_savepoint(&mut self) -> Result<(), DriveError>;
+
     /// Lease up to `limit` due outbox events for `topic` using `FOR UPDATE SKIP LOCKED`,
     /// incrementing `attempts` and setting `lease_id` and `lease_until`.
     fn lease_outbox_events(

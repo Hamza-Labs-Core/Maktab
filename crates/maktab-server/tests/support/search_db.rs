@@ -10,6 +10,8 @@
 
 #[path = "drive_keys.rs"]
 mod drive_keys;
+#[path = "template_files.rs"]
+pub mod files;
 #[path = "intake.rs"]
 pub mod intake;
 
@@ -21,8 +23,11 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     BlobPurpose, DriveScope, ItemId, ItemKind, Revision, VersionId, VersionKind,
 };
-use maktab_protocol::search::SearchLocator;
+use maktab_protocol::search::{
+    InstantiateTemplateResponse, SearchLocator, TemplateEditionSummary, TemplateLocale,
+};
 use maktab_protocol::sharing::{GroupId, PutPermissionRequest, ShareRole};
+use maktab_protocol::upload::UploadId;
 use maktab_protocol::{ActorId, HomeRegion, OperationId, TenantId, WorkspaceId};
 use maktab_server::clock::ManualClock;
 use maktab_server::drive::acl::{
@@ -35,17 +40,19 @@ use maktab_server::drive::indexer::{
     ProjectionDocument,
 };
 use maktab_server::drive::pg::{
-    apply_all_migrations, verify_locator_login, verify_runtime_login_role, PgDriveTx,
-    VerifiedLocator, VerifiedLogin,
+    apply_all_migrations, verify_locator_login, verify_runtime_login_role, PgDriveTx, PgTemplates,
+    TemplateProgress, VerifiedLocator, VerifiedLogin,
 };
 use maktab_server::drive::quota::{DriveQuotaService, ReserveUpload};
 use maktab_server::drive::search::SearchService;
-use maktab_server::drive::templates::TemplateService;
+use maktab_server::drive::templates::{CloneEdition, TemplateService};
 use maktab_server::drive::trash::DriveTrashService;
 use maktab_server::drive::tree::{BootstrapWorkspace, CreateItem, DriveTreeService};
 use maktab_server::drive::{
     DriveDbRole, DriveError, InMemoryObjectStorage, InMemoryRetentionHolds, ScopedTx,
 };
+use maktab_server::upload::pg::{JobResult, PgIntake};
+use maktab_server::worker::budgets::{ScanResult, Scanner};
 use postgres::{Client, NoTls};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -251,6 +258,19 @@ pub fn actor(id: u128) -> Actor {
     Actor::bound(ActorId(Uuid::from_u128(id)))
 }
 
+/// A scanner of one region with a fixed answer.
+struct Verdict(HomeRegion, ScanResult);
+
+impl Scanner for Verdict {
+    fn region(&self) -> HomeRegion {
+        self.0
+    }
+
+    fn scan(&self, _bytes: &[u8]) -> ScanResult {
+        self.1
+    }
+}
+
 pub struct SearchWorld {
     pub sc: DriveScope,
     pub clock: Arc<ManualClock>,
@@ -260,7 +280,7 @@ pub struct SearchWorld {
     pub share_keys: ShareKeys,
     pub storage: Arc<InMemoryObjectStorage>,
     pub blobs: Arc<DriveBlobService>,
-    pub quota: DriveQuotaService,
+    pub quota: Arc<DriveQuotaService>,
     pub tree: DriveTreeService,
     pub trash: DriveTrashService,
     pub perms: PermissionsService,
@@ -339,12 +359,12 @@ impl SearchWorld {
             blob_keys.clone(),
             8 * 1024 * 1024,
         ));
-        let quota = DriveQuotaService::new(
+        let quota = Arc::new(DriveQuotaService::new(
             authority.clone(),
             clock.clone(),
             blob_keys.clone(),
             8 * 1024 * 1024,
-        );
+        ));
         let tree = DriveTreeService::new(
             authority.clone(),
             clock.clone(),
@@ -376,8 +396,8 @@ impl SearchWorld {
         let templates = TemplateService::new(
             authority.clone(),
             blobs.clone(),
+            quota.clone(),
             clock.clone(),
-            Arc::new(OsRandom),
             blob_keys.clone(),
         );
 
@@ -636,6 +656,124 @@ impl SearchWorld {
         (item_id, ver, rev)
     }
 
+    /// A live Standard file whose original is `original`, as a person would upload it.
+    pub fn create_file(
+        &self,
+        parent: ItemId,
+        kind: ItemKind,
+        title: &str,
+        body_blocks: Vec<ExtractableBlock>,
+        extra_meta: Option<serde_json::Value>,
+        original: Vec<u8>,
+    ) -> (ItemId, VersionId, Revision) {
+        let item_id = ItemId(self.fresh());
+        self.app(|tx| {
+            self.tree.create_item(
+                tx,
+                CreateItem {
+                    actor_id: self.owner.actor_id,
+                    op_id: self.op(),
+                    item_id,
+                    parent_id: parent,
+                    kind,
+                    name: String::from(title),
+                    vault: false,
+                },
+            )
+        })
+        .expect("create file");
+        let (version, revision) = self.commit_original(
+            item_id,
+            kind,
+            title,
+            None,
+            body_blocks,
+            extra_meta,
+            false,
+            false,
+            Some(original),
+        );
+        (item_id, version, revision)
+    }
+
+    /// One call of `instantiate`, as a request handler would make it.
+    pub fn clone_step(
+        &self,
+        cmd: &CloneEdition,
+    ) -> Result<TemplateProgress<InstantiateTemplateResponse>, DriveError> {
+        self.gallery(|gallery, client, verified| {
+            gallery.instantiate(client, verified, self.sc, cmd)
+        })
+    }
+
+    /// Instantiate to the end, with a scanner that finds nothing.
+    pub fn clone_template(
+        &self,
+        cmd: &CloneEdition,
+    ) -> Result<InstantiateTemplateResponse, DriveError> {
+        match self.clone_step(cmd)? {
+            TemplateProgress::Ready(response) => Ok(response),
+            TemplateProgress::Pending { upload, .. } => {
+                let scanned = self.scan(upload, ScanResult::Clean);
+                assert!(
+                    matches!(scanned, JobResult::Published { .. }),
+                    "{scanned:?}"
+                );
+                match self.clone_step(cmd)? {
+                    TemplateProgress::Ready(response) => Ok(response),
+                    pending => panic!("scanned, and still {pending:?}"),
+                }
+            }
+        }
+    }
+
+    /// One call of `seed_curated`.
+    pub fn seed_step(
+        &self,
+        folder: ItemId,
+        locale: TemplateLocale,
+    ) -> Result<Vec<TemplateProgress<TemplateEditionSummary>>, DriveError> {
+        self.gallery(|gallery, client, verified| {
+            gallery.seed_curated(client, verified, self.sc, &self.owner, folder, locale)
+        })
+    }
+
+    fn gallery<T>(&self, f: impl FnOnce(&PgTemplates<'_>, &mut Client, &VerifiedLogin) -> T) -> T {
+        let scanner = Verdict(self.sc.region, ScanResult::Clean);
+        let sandbox = intake::CleanSandbox(self.sc.region);
+        let intake = PgIntake {
+            blobs: &self.blobs,
+            scanner: &scanner,
+            sandbox: &sandbox,
+            rng: &OsRandom,
+        };
+        let gallery = PgTemplates {
+            templates: &self.templates,
+            intake: &intake,
+        };
+        let mut guard = self.app.lock().unwrap();
+        let (client, verified) = &mut *guard;
+        f(&gallery, client, verified)
+    }
+
+    /// Run the scanner worker's job for `upload`, on the scanner's own login.
+    pub fn scan(&self, upload: UploadId, finds: ScanResult) -> JobResult {
+        let scanner = Verdict(self.sc.region, finds);
+        let sandbox = intake::CleanSandbox(self.sc.region);
+        let intake = PgIntake {
+            blobs: &self.blobs,
+            scanner: &scanner,
+            sandbox: &sandbox,
+            rng: &OsRandom,
+        };
+        let mut guard = self.app.lock().unwrap();
+        let (client, verified) = &mut *guard;
+        let (mut worker, login) = intake::connect_scanner(client);
+        intake
+            .run_one(client, verified, &mut worker, &login, self.sc, upload)
+            .expect("scanner job")
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn commit_version(
         &self,
@@ -648,6 +786,32 @@ impl SearchWorld {
         vault: bool,
         publish_index: bool,
     ) -> (VersionId, Revision) {
+        self.commit_original(
+            item_id,
+            kind,
+            title,
+            expected_head,
+            body_blocks,
+            extra_meta,
+            vault,
+            publish_index,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_original(
+        &self,
+        item_id: ItemId,
+        kind: ItemKind,
+        title: &str,
+        expected_head: Option<VersionId>,
+        body_blocks: Vec<ExtractableBlock>,
+        extra_meta: Option<serde_json::Value>,
+        vault: bool,
+        publish_index: bool,
+        original_bytes: Option<Vec<u8>>,
+    ) -> (VersionId, Revision) {
         let op_id = self.op();
         let version_id = VersionId(self.fresh());
         let projection = ProjectionDocument::new(kind, body_blocks);
@@ -656,7 +820,8 @@ impl SearchWorld {
             .unwrap_or_else(|| serde_json::json!({ "doc_id": item_id.0.to_string() }))
             .to_string()
             .into_bytes();
-        let total = (proj_bytes.len() * 2 + meta_bytes.len() * 2) as u64;
+        let original_bytes = original_bytes.unwrap_or_else(|| proj_bytes.clone());
+        let total = (original_bytes.len() + proj_bytes.len() + meta_bytes.len() * 2) as u64;
 
         let lease_resp = self
             .app(|tx| {
@@ -685,7 +850,7 @@ impl SearchWorld {
             .stage_sync(
                 &lease,
                 BlobPurpose::Original,
-                ByteStream::from_bytes(proj_bytes.clone()),
+                ByteStream::from_bytes(original_bytes.clone()),
             )
             .expect("stage original");
         if !vault {
@@ -698,7 +863,7 @@ impl SearchWorld {
                 verified,
                 self.sc,
                 &lease,
-                &proj_bytes,
+                &original_bytes,
                 &original,
             );
         }

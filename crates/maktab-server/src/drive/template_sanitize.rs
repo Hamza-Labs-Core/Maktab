@@ -78,6 +78,18 @@ pub fn sanitize_template_bytes(
     sanitize_engine_json(kind, raw, fresh_doc_id, fresh_crdt_id)
 }
 
+/// Put the parts of a generated file into one package.
+pub(super) fn package(parts: &[(&str, String)]) -> Vec<u8> {
+    let entries: Vec<zip::ZipEntry> = parts
+        .iter()
+        .map(|(name, text)| zip::ZipEntry {
+            name: (*name).to_owned(),
+            data: text.clone().into_bytes(),
+        })
+        .collect();
+    zip::write_zip_stored(&entries)
+}
+
 /// Whether `kind` has a verified allowlist template sanitizer.
 pub const fn is_supported_template_kind(kind: ItemKind) -> bool {
     matches!(

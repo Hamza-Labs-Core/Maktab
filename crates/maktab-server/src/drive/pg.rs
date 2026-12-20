@@ -26,12 +26,14 @@ use uuid::Uuid;
 
 mod search;
 mod share;
+mod templates;
 
 pub use search::apply_search_templates_migration;
 pub use share::{
     apply_acl_migration, apply_share_hardening_migration, verify_locator_login, PgShareLocator,
     VerifiedLocator,
 };
+pub use templates::{PgTemplates, TemplateProgress};
 
 /// Apply the S06-01 Drive migration DDL on a PostgreSQL connection.
 pub fn apply_drive_migration(client: &mut Client) -> Result<(), postgres::Error> {
