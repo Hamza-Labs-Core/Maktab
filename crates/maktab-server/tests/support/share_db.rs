@@ -54,6 +54,7 @@ use uuid::Uuid;
 pub const APP_LOGIN: &str = "maktab_test_s0602_app_login";
 pub const ADMIN_LOGIN: &str = "maktab_test_s0602_admin_login";
 pub const LOCATOR_LOGIN: &str = "maktab_test_s0602_locator_login";
+pub const PURGE_LOGIN: &str = "maktab_test_s0602_purge_login";
 
 /// Cheap Argon2id profile so tests stay fast. Production uses `PasscodeProfile::INITIAL`.
 pub const TEST_PROFILE: PasscodeProfile = PasscodeProfile {
@@ -131,14 +132,14 @@ fn ensure_cluster_roles(base_url: &str) {
                  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; "
             ));
         }
-        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN] {
+        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN, PURGE_LOGIN] {
             sql.push_str(&format!(
                 "BEGIN CREATE ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; "
             ));
         }
         sql.push_str("END $$; ");
-        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN] {
+        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN, PURGE_LOGIN] {
             sql.push_str(&format!(
                 "ALTER ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{credential}'; "
             ));
@@ -146,7 +147,8 @@ fn ensure_cluster_roles(base_url: &str) {
         sql.push_str(&format!(
             "GRANT maktab_drive_app TO {APP_LOGIN} WITH INHERIT FALSE, SET TRUE; \
              GRANT maktab_drive_admin TO {ADMIN_LOGIN} WITH INHERIT FALSE, SET TRUE; \
-             GRANT maktab_drive_locator TO {LOCATOR_LOGIN} WITH INHERIT FALSE, SET TRUE;"
+             GRANT maktab_drive_locator TO {LOCATOR_LOGIN} WITH INHERIT FALSE, SET TRUE; \
+             GRANT maktab_drive_purge TO {PURGE_LOGIN} WITH INHERIT FALSE, SET TRUE;"
         ));
         admin
             .batch_execute(&sql)
@@ -162,6 +164,7 @@ pub struct TestDb {
     app_url: String,
     admin_role_url: String,
     locator_url: String,
+    purge_url: String,
 }
 
 impl TestDb {
@@ -186,7 +189,8 @@ impl TestDb {
         apply_all_migrations(&mut migrator).expect("apply every migration in order");
         migrator
             .batch_execute(&format!(
-                "GRANT CONNECT ON DATABASE {db_name} TO {APP_LOGIN}, {ADMIN_LOGIN}, {LOCATOR_LOGIN};"
+                "GRANT CONNECT ON DATABASE {db_name} \
+                 TO {APP_LOGIN}, {ADMIN_LOGIN}, {LOCATOR_LOGIN}, {PURGE_LOGIN};"
             ))
             .expect("grant connect to login roles");
         let credential = test_role_credential();
@@ -194,6 +198,7 @@ impl TestDb {
             app_url: role_url(&base_url, APP_LOGIN, credential, &db_name),
             admin_role_url: role_url(&base_url, ADMIN_LOGIN, credential, &db_name),
             locator_url: role_url(&base_url, LOCATOR_LOGIN, credential, &db_name),
+            purge_url: role_url(&base_url, PURGE_LOGIN, credential, &db_name),
             admin_url: base_url,
             db_name,
             db_url,
@@ -221,6 +226,13 @@ impl TestDb {
             Client::connect(&self.admin_role_url, NoTls).expect("connect as admin login");
         let verified =
             verify_runtime_login_role(&mut client, DriveDbRole::Admin).expect("verify admin login");
+        (client, verified)
+    }
+
+    pub fn connect_purge(&self) -> (Client, VerifiedLogin) {
+        let mut client = Client::connect(&self.purge_url, NoTls).expect("connect as purge login");
+        let verified =
+            verify_runtime_login_role(&mut client, DriveDbRole::Purge).expect("verify purge login");
         (client, verified)
     }
 
@@ -486,6 +498,42 @@ impl World {
         try_tx(client, verified, self.sc, f)
     }
 
+    /// One sweeper transaction under `maktab_drive_purge`, on a connection of its own.
+    pub fn purge<T>(
+        &self,
+        f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>,
+    ) -> Result<T, DriveError> {
+        let (mut client, verified) = self.db.connect_purge();
+        try_tx(&mut client, &verified, self.sc, f)
+    }
+
+    /// Another gateway process over the same database, with its own in-memory limiter
+    /// and the given per-link daily ceiling.
+    pub fn gateway_with_ceiling(&self, ceiling: u32) -> ShareGateway {
+        ShareGateway::new(
+            self.authority.clone(),
+            ShareOutbox::new(self.keys.clone(), Arc::new(OsRandom)),
+            self.mailer.clone(),
+            Arc::new(BasicMailboxCanonicalizer),
+            Arc::new(FixedWindowLimiter::new(60, 100_000, 100_000, 100_000)),
+            Arc::new(PasscodeLanes::new(8)),
+        )
+        .with_link_daily_ceiling(ceiling)
+    }
+
+    /// How many messages of `topic` this workspace has queued.
+    pub fn queued(&self, topic: &str) -> i64 {
+        self.db
+            .connect_superuser()
+            .query_one(
+                "SELECT count(*) FROM outbox \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND topic = $3",
+                &[&self.sc.tenant_id.0, &self.sc.workspace_id.0, &topic],
+            )
+            .expect("outbox count")
+            .get(0)
+    }
+
     /// One identity-projection transaction under `maktab_drive_admin`.
     pub fn admin<T>(&self, f: impl FnOnce(&mut ScopedTx<'_>) -> Result<T, DriveError>) -> T {
         let mut guard = self.admin.lock().unwrap_or_else(|e| e.into_inner());
@@ -721,6 +769,14 @@ impl World {
     /// The mail worker's step for one challenge: read its queued message and deliver it.
     /// `false` when nothing was mailed.
     pub fn deliver_code(&self, challenge_id: ChallengeId) -> Result<bool, DriveError> {
+        self.deliver_code_on(&self.gateway, challenge_id)
+    }
+
+    pub fn deliver_code_on(
+        &self,
+        gateway: &ShareGateway,
+        challenge_id: ChallengeId,
+    ) -> Result<bool, DriveError> {
         let row = self
             .db
             .connect_superuser()
@@ -739,8 +795,8 @@ impl World {
             return Ok(false);
         };
         let cipher: Vec<u8> = row.get(0);
-        let mail = self.gateway.open_code_mail(self.sc, &cipher)?;
-        self.try_app(|tx| self.gateway.deliver_code(tx, &mail))
+        let mail = gateway.open_code_mail(self.sc, &cipher)?;
+        self.try_app(|tx| gateway.deliver_code(tx, &mail))
     }
 
     pub fn folder(&self, parent: ItemId, name: &str) -> ItemId {
@@ -837,6 +893,16 @@ impl World {
         gate: GateRequest<'_>,
         mailbox: Option<&SecretString>,
     ) -> Result<(ChallengeId, SecretString, SecretString), GateErrorCode> {
+        self.challenge_on(&self.gateway, location, gate, mailbox)
+    }
+
+    pub fn challenge_on(
+        &self,
+        gateway: &ShareGateway,
+        location: LinkLocation,
+        gate: GateRequest<'_>,
+        mailbox: Option<&SecretString>,
+    ) -> Result<(ChallengeId, SecretString, SecretString), GateErrorCode> {
         let challenge_id = ChallengeId(self.fresh());
         let input = ChallengeInput {
             gate,
@@ -844,14 +910,16 @@ impl World {
             mailbox,
         };
         let outcome = self
-            .try_app(|tx| self.gateway.challenge(tx, location, &input))
+            .try_app(|tx| gateway.challenge(tx, location, &input))
             .expect("challenge");
         match outcome {
             Gate::Granted(issued) => {
                 assert_eq!(issued.challenge_id, challenge_id);
                 // Nothing is mailed, and no code exists, until the worker delivers.
                 assert_eq!(self.mailer.delivered_count(), 0);
-                assert!(self.deliver_code(challenge_id).expect("deliver code"));
+                assert!(self
+                    .deliver_code_on(gateway, challenge_id)
+                    .expect("deliver code"));
                 let mail = self.mailer.take().pop().expect("one-time code mail");
                 assert!(mail.is_code);
                 Ok((challenge_id, mail.secret, mail.mailbox))

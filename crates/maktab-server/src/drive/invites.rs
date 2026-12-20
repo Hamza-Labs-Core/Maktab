@@ -465,6 +465,15 @@ impl InviteService {
             &[token_mac.as_bytes()],
         );
         if let Some(stored) = self.outbox.replay(tx, &receipt)? {
+            // The stored result describes a grant. If the owner removed it since, a
+            // replay must not report it as held.
+            if !tx.backend().acl_entry_exists(
+                scope,
+                item_id,
+                AclSubject::User(identity.actor.actor_id),
+            )? {
+                return Err(refuse(Some(item_id), ShareDecision::Revoked));
+            }
             let mut wire = Unwire::new(&stored);
             let role = ShareRole::from_rank(i16::from_be_bytes([wire.byte()?, wire.byte()?]))
                 .ok_or_else(unavailable)?;

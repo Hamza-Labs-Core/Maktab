@@ -12,8 +12,8 @@ use crate::db::{
     SET_LOOKUP_SQL,
 };
 use crate::drive::acl::{
-    AclEntryRow, AclSubject, AclTxBackend, ChallengeRow, InviteRow, LinkRow, MemberRow, PathNode,
-    ReceiptRow, RowLock, SessionRow, Standing, TransferRow,
+    AclEntryRow, AclSubject, AclTxBackend, AttemptSlot, ChallengeRow, InviteRow, LinkRow,
+    MemberRow, PathNode, ReceiptRow, RowLock, SessionRow, Standing, TransferRow,
 };
 use crate::drive::share_gateway::ShareLocator;
 use crate::drive::DriveError;
@@ -112,7 +112,7 @@ fn row_to_invite(row: &Row) -> Result<InviteRow, DriveError> {
 
 const LINK_COLS: &str = "link_id, item_id, token_mac, audience, role, tiles_only, passcode_phc, \
      otp_required, EXTRACT(EPOCH FROM expires_at)::bigint, generation, \
-     EXTRACT(EPOCH FROM revoked_at)::bigint";
+     EXTRACT(EPOCH FROM revoked_at)::bigint, token_box";
 
 fn row_to_link(row: &Row) -> Result<LinkRow, DriveError> {
     let audience: String = row.get(3);
@@ -128,6 +128,7 @@ fn row_to_link(row: &Row) -> Result<LinkRow, DriveError> {
         expires_at: time(row.get(8)),
         generation: generation(row.get(9))?,
         revoked_at: opt_time(row.get(10)),
+        token_box: row.get(11),
     })
 }
 
@@ -320,6 +321,32 @@ impl AclTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
         Ok(())
+    }
+
+    fn acl_entry_exists(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        subject: AclSubject,
+    ) -> Result<bool, DriveError> {
+        let kind = subject.kind().as_str();
+        let subject_id = subject.id(scope);
+        let row = self
+            .tx
+            .query_opt(
+                "SELECT 1 FROM acl_entries \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 \
+                    AND subject_kind = $4 AND subject_id = $5",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &item_id.0,
+                    &kind,
+                    &subject_id,
+                ],
+            )
+            .map_err(map_pg_err)?;
+        Ok(row.is_some())
     }
 
     fn acl_delete_entry(
@@ -658,9 +685,10 @@ impl AclTxBackend for PgDriveTx<'_> {
             .execute(
                 "INSERT INTO share_links \
                     (tenant_id, workspace_id, link_id, item_id, token_mac, audience, role, \
-                     tiles_only, passcode_phc, otp_required, expires_at, generation, revoked_at) \
+                     tiles_only, passcode_phc, otp_required, expires_at, generation, revoked_at, \
+                     token_box) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, to_timestamp($11::float8), \
-                         $12, to_timestamp($13::float8))",
+                         $12, to_timestamp($13::float8), $14)",
                 &[
                     &scope.tenant_id.0,
                     &scope.workspace_id.0,
@@ -675,6 +703,7 @@ impl AclTxBackend for PgDriveTx<'_> {
                     &secs(link.expires_at),
                     &generation_param(link.generation)?,
                     &revoked,
+                    &link.token_box,
                 ],
             )
             .map_err(map_pg_err)?;
@@ -712,7 +741,7 @@ impl AclTxBackend for PgDriveTx<'_> {
                     SET token_mac = $4, audience = $5, role = $6, tiles_only = $7, \
                         passcode_phc = $8, otp_required = $9, \
                         expires_at = to_timestamp($10::float8), generation = $11, \
-                        revoked_at = to_timestamp($12::float8) \
+                        revoked_at = to_timestamp($12::float8), token_box = $13 \
                   WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3",
                 &[
                     &scope.tenant_id.0,
@@ -727,6 +756,7 @@ impl AclTxBackend for PgDriveTx<'_> {
                     &secs(link.expires_at),
                     &generation_param(link.generation)?,
                     &revoked,
+                    &link.token_box,
                 ],
             )
             .map_err(map_pg_err)?;
@@ -991,25 +1021,48 @@ impl AclTxBackend for PgDriveTx<'_> {
         Ok(())
     }
 
-    fn transfer_lock(
+    fn receipts_purge(&mut self, scope: DriveScope, before: UnixTime) -> Result<u64, DriveError> {
+        self.tx
+            .execute(
+                "DELETE FROM share_receipts \
+                  WHERE tenant_id = $1 AND workspace_id = $2 \
+                    AND created_at < to_timestamp($3::float8)",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &secs(before)],
+            )
+            .map_err(map_pg_err)
+    }
+
+    fn transfer_take(
         &mut self,
         scope: DriveScope,
         item_id: ItemId,
+        successor: ActorId,
+        from_owner: ActorId,
+        now: UnixTime,
     ) -> Result<Option<TransferRow>, DriveError> {
         let row = self
             .tx
             .query_opt(
-                "SELECT from_owner, successor, EXTRACT(EPOCH FROM expires_at)::bigint \
-                   FROM ownership_transfers \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 FOR UPDATE",
-                &[&scope.tenant_id.0, &scope.workspace_id.0, &item_id.0],
+                "DELETE FROM ownership_transfers \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 \
+                    AND successor = $4 AND from_owner = $5 \
+                    AND expires_at > to_timestamp($6::float8) \
+                  RETURNING EXTRACT(EPOCH FROM expires_at)::bigint",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &item_id.0,
+                    &successor.0,
+                    &from_owner.0,
+                    &secs(now),
+                ],
             )
             .map_err(map_pg_err)?;
         Ok(row.map(|row| TransferRow {
             item_id,
-            from_owner: ActorId(row.get(0)),
-            successor: ActorId(row.get(1)),
-            expires_at: time(row.get(2)),
+            from_owner,
+            successor,
+            expires_at: time(row.get(0)),
         }))
     }
 
@@ -1041,79 +1094,104 @@ impl AclTxBackend for PgDriveTx<'_> {
         Ok(())
     }
 
-    fn transfer_delete(&mut self, scope: DriveScope, item_id: ItemId) -> Result<bool, DriveError> {
-        let removed = self
-            .tx
-            .execute(
-                "DELETE FROM ownership_transfers \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
-                &[&scope.tenant_id.0, &scope.workspace_id.0, &item_id.0],
-            )
-            .map_err(map_pg_err)?;
-        Ok(removed > 0)
-    }
-
-    fn link_failure_count(
+    fn transfer_delete(
         &mut self,
         scope: DriveScope,
-        link_id: LinkId,
-        day: u64,
-    ) -> Result<(u32, u32), DriveError> {
-        let day = i64::try_from(day).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
-        let row = self
-            .tx
-            .query_one(
-                "INSERT INTO link_failures \
-                    (tenant_id, workspace_id, link_id, failures, day, day_failures) \
-                 VALUES ($1, $2, $3, 1, $4, 1) \
-                 ON CONFLICT (tenant_id, workspace_id, link_id) DO UPDATE SET \
-                    failures = LEAST(link_failures.failures + 1, 1000000), \
-                    day_failures = CASE WHEN link_failures.day = EXCLUDED.day \
-                                        THEN LEAST(link_failures.day_failures + 1, 1000000) \
-                                        ELSE 1 END, \
-                    day = EXCLUDED.day \
-                 RETURNING failures, day_failures",
-                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0, &day],
-            )
-            .map_err(map_pg_err)?;
-        let failures: i32 = row.get(0);
-        let day_failures: i32 = row.get(1);
-        Ok((
-            u32::try_from(failures).map_err(|_| corrupt())?,
-            u32::try_from(day_failures).map_err(|_| corrupt())?,
-        ))
-    }
-
-    fn link_blocked_until(
-        &mut self,
-        scope: DriveScope,
-        link_id: LinkId,
-    ) -> Result<Option<UnixTime>, DriveError> {
+        item_id: ItemId,
+    ) -> Result<Option<ActorId>, DriveError> {
         let row = self
             .tx
             .query_opt(
-                "SELECT EXTRACT(EPOCH FROM blocked_until)::bigint FROM link_failures \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3",
-                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0],
+                "DELETE FROM ownership_transfers \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3 \
+                  RETURNING successor",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &item_id.0],
             )
             .map_err(map_pg_err)?;
-        Ok(row.and_then(|row| opt_time(row.get(0))))
+        Ok(row.map(|row| ActorId(row.get(0))))
     }
 
-    fn link_failure_block(
+    fn attempt_reserve(
         &mut self,
         scope: DriveScope,
         link_id: LinkId,
-        until: UnixTime,
-    ) -> Result<(), DriveError> {
-        self.tx
-            .execute(
-                "UPDATE link_failures SET blocked_until = to_timestamp($4::float8) \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3",
+        source: &Mac32,
+        day: u64,
+        now: UnixTime,
+    ) -> Result<AttemptSlot, DriveError> {
+        let day = i64::try_from(day).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        // One statement: the attempt is counted only while the source is not blocked, and a
+        // concurrent attempt of the same source waits here for this transaction.
+        let row = self
+            .tx
+            .query_opt(
+                "INSERT INTO link_failures AS f \
+                    (tenant_id, workspace_id, link_id, source_mac, failures, day, day_failures) \
+                 VALUES ($1, $2, $3, $4, 1, $5, 1) \
+                 ON CONFLICT (tenant_id, workspace_id, link_id, source_mac) DO UPDATE SET \
+                    failures = LEAST(f.failures + 1, 1000000), \
+                    day_failures = CASE WHEN f.day = EXCLUDED.day \
+                                        THEN LEAST(f.day_failures + 1, 1000000) \
+                                        ELSE 1 END, \
+                    day = EXCLUDED.day \
+                  WHERE f.blocked_until IS NULL \
+                     OR f.blocked_until <= to_timestamp($6::float8) \
+                 RETURNING failures, day_failures",
                 &[
                     &scope.tenant_id.0,
                     &scope.workspace_id.0,
                     &link_id.0,
+                    &source.as_bytes().as_slice(),
+                    &day,
+                    &secs(now),
+                ],
+            )
+            .map_err(map_pg_err)?;
+        if let Some(row) = row {
+            let failures: i32 = row.get(0);
+            let day_failures: i32 = row.get(1);
+            return Ok(AttemptSlot::Reserved {
+                failures: u32::try_from(failures).map_err(|_| corrupt())?,
+                day_failures: u32::try_from(day_failures).map_err(|_| corrupt())?,
+            });
+        }
+        let until: Option<i64> = self
+            .tx
+            .query_opt(
+                "SELECT EXTRACT(EPOCH FROM blocked_until)::bigint FROM link_failures \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3 \
+                    AND source_mac = $4",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &link_id.0,
+                    &source.as_bytes().as_slice(),
+                ],
+            )
+            .map_err(map_pg_err)?
+            .and_then(|row| row.get(0));
+        Ok(AttemptSlot::Blocked {
+            until: opt_time(until).ok_or_else(corrupt)?,
+        })
+    }
+
+    fn attempt_block(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        source: &Mac32,
+        until: UnixTime,
+    ) -> Result<(), DriveError> {
+        self.tx
+            .execute(
+                "UPDATE link_failures SET blocked_until = to_timestamp($5::float8) \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3 \
+                    AND source_mac = $4",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &link_id.0,
+                    &source.as_bytes().as_slice(),
                     &secs(until),
                 ],
             )
@@ -1121,16 +1199,76 @@ impl AclTxBackend for PgDriveTx<'_> {
         Ok(())
     }
 
-    fn link_failure_reset(&mut self, scope: DriveScope, link_id: LinkId) -> Result<(), DriveError> {
+    fn attempt_refund(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        source: &Mac32,
+        passed: bool,
+    ) -> Result<(), DriveError> {
         self.tx
             .execute(
-                "UPDATE link_failures SET failures = 0, blocked_until = NULL \
+                "UPDATE link_failures \
+                    SET failures = CASE WHEN $5 THEN 0 ELSE GREATEST(failures - 1, 0) END, \
+                        day_failures = GREATEST(day_failures - 1, 0), \
+                        blocked_until = NULL \
                   WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3 \
-                    AND (failures > 0 OR blocked_until IS NOT NULL)",
-                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0],
+                    AND source_mac = $4",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &link_id.0,
+                    &source.as_bytes().as_slice(),
+                    &passed,
+                ],
             )
             .map_err(map_pg_err)?;
         Ok(())
+    }
+
+    fn link_pressure_add(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        day: u64,
+    ) -> Result<u32, DriveError> {
+        let day = i64::try_from(day).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let total: i32 = self
+            .tx
+            .query_one(
+                "INSERT INTO link_pressure AS p \
+                    (tenant_id, workspace_id, link_id, day, day_failures) \
+                 VALUES ($1, $2, $3, $4, 1) \
+                 ON CONFLICT (tenant_id, workspace_id, link_id) DO UPDATE SET \
+                    day_failures = CASE WHEN p.day = EXCLUDED.day \
+                                        THEN LEAST(p.day_failures + 1, 100000000) \
+                                        ELSE 1 END, \
+                    day = EXCLUDED.day \
+                 RETURNING day_failures",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0, &day],
+            )
+            .map_err(map_pg_err)?
+            .get(0);
+        u32::try_from(total).map_err(|_| corrupt())
+    }
+
+    fn link_pressure(
+        &mut self,
+        scope: DriveScope,
+        link_id: LinkId,
+        day: u64,
+    ) -> Result<u32, DriveError> {
+        let day = i64::try_from(day).map_err(|_| DriveError::new(DriveErrorCode::InvalidInput))?;
+        let total: Option<i32> = self
+            .tx
+            .query_opt(
+                "SELECT day_failures FROM link_pressure \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND link_id = $3 AND day = $4",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &link_id.0, &day],
+            )
+            .map_err(map_pg_err)?
+            .map(|row| row.get(0));
+        u32::try_from(total.unwrap_or(0)).map_err(|_| corrupt())
     }
 }
 

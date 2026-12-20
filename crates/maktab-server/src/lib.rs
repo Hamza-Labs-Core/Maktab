@@ -46,10 +46,6 @@ pub const NATIVE_MIGRATION_SQL: &str = include_str!("../migrations/0402_devices.
 /// Regional Drive schema, RLS, closure table and blob store (S06-01).
 pub const DRIVE_MIGRATION_SQL: &str = include_str!("../migrations/0601_drive.sql");
 
-/// Regional EU/US R2 signed blob gateway grants, nonces, staged uploads and audit chain (S03-01).
-pub const DRIVE_BLOB_GRANTS_MIGRATION_SQL: &str =
-    include_str!("../migrations/0301_drive_blob_grants.sql");
-
 /// Regional ACL entries, invitations, share links and the share gateway (S06-02).
 pub const ACL_MIGRATION_SQL: &str = include_str!("../migrations/0602_acl.sql");
 
@@ -57,6 +53,10 @@ pub const ACL_MIGRATION_SQL: &str = include_str!("../migrations/0602_acl.sql");
 /// and the Vault insert rule (S06-02 review hardening).
 pub const SHARE_HARDENING_MIGRATION_SQL: &str =
     include_str!("../migrations/0603_share_hardening.sql");
+
+/// Regional EU/US R2 signed blob gateway grants, nonces, staged uploads and audit chain (S03-01).
+pub const DRIVE_BLOB_GRANTS_MIGRATION_SQL: &str =
+    include_str!("../migrations/0301_drive_blob_grants.sql");
 
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
@@ -80,9 +80,10 @@ pub struct Migration {
 /// Explicit ordered list of regional PostgreSQL migrations.
 ///
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
-/// ordering is governed solely by this list: `0401_identity` -> `0402_devices` -> `0601_drive`
-/// -> `0301_drive_blob_grants` -> `0602_acl` -> `0603_share_hardening` -> `0604_storage` ->
-/// `0605_quarantine_audit` -> `0802_sign_report`.
+/// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
+/// (`0501_*` collab when merged) -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
+/// `0301_drive_blob_grants` -> `0604_storage` -> `0605_quarantine_audit` ->
+/// `0802_sign_report`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0401_identity",
@@ -98,16 +99,16 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: DRIVE_MIGRATION_SQL,
     },
     Migration {
-        id: "0301_drive_blob_grants",
-        sql: DRIVE_BLOB_GRANTS_MIGRATION_SQL,
-    },
-    Migration {
         id: "0602_acl",
         sql: ACL_MIGRATION_SQL,
     },
     Migration {
         id: "0603_share_hardening",
         sql: SHARE_HARDENING_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0301_drive_blob_grants",
+        sql: DRIVE_BLOB_GRANTS_MIGRATION_SQL,
     },
     Migration {
         id: "0604_storage",
