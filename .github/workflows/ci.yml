@@ -24,10 +24,17 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # `test-support` builds constructors that skip the Drive ACL (a blob store whose
       # access rows stand alone). Only tests may turn it on: no normal dependency edge of
-      # any shipped crate, on any target, may enable it.
+      # any shipped crate, on any target, may enable it. This reads Cargo.toml only: a
+      # `--features test-support` passed on a release script's command line is not
+      # covered here, and release scripts must never pass it.
       - name: test-support stays out of shipped builds
+        shell: bash
         run: |
-          if cargo tree --workspace -e normal,features --target all | grep -F 'feature "test-support"'; then
+          set -euo pipefail
+          tree="$RUNNER_TEMP/feature-tree.txt"
+          cargo tree --workspace -e normal,features --target all > "$tree"
+          test -s "$tree"
+          if grep -F 'feature "test-support"' "$tree"; then
             echo "::error::a shipped build enables the test-support feature"
             exit 1
           fi
