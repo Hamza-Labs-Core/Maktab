@@ -558,8 +558,49 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await page.locator(id).isVisible(), false, id);
     }
 
+    // TEMP worker probe: split each message's handling inside the worker realm into
+    // queueing, painting (OffscreenCanvas), posting and the rest (receive copy + WASM).
+    const engineWorker = page.workers().find(w => /\/assets\/worker-/.test(w.url()))!;
+    assert.ok(engineWorker, "engine worker");
+    await engineWorker.evaluate(() => {
+      const g = self as unknown as Record<string, any>;
+      const p = { n: 0, queued: 0, handler: 0, paint: 0, post: 0, worst: 0, first: [] as number[], last: [] as number[] };
+      g.workerProbe = p;
+      const time = (target: any, key: string, bucket: "paint" | "post") => {
+        const original = target[key];
+        target[key] = function (this: unknown, ...args: unknown[]) {
+          const t = performance.now();
+          try { return original.apply(this, args); } finally { p[bucket] += performance.now() - t; }
+        };
+      };
+      time(OffscreenCanvasRenderingContext2D.prototype, "putImageData", "paint");
+      time(OffscreenCanvas.prototype, "transferToImageBitmap", "paint");
+      time(OffscreenCanvas.prototype, "getContext", "paint");
+      time(g, "postMessage", "post");
+      const handler = g.onmessage;
+      g.onmessage = function (this: unknown, ev: MessageEvent) {
+        const t = performance.now();
+        p.queued += Math.max(0, t - ev.timeStamp);
+        try { return handler.call(this, ev); } finally {
+          const d = performance.now() - t;
+          p.handler += d;
+          p.worst = Math.max(p.worst, d);
+          (p.n < 3 ? p.first : p.last).push(Math.round(d));
+          if (p.last.length > 3) p.last.shift();
+          p.n++;
+        }
+      };
+    });
     // A refused edit is reported instead of being dropped silently.
     const first = await fill(0);
+    {
+      const w = await engineWorker.evaluate(() => (self as unknown as Record<string, any>).workerProbe);
+      const r = (x: number) => Math.round(x);
+      console.error("[timing] " + name + " in worker over " + w.n + " messages: queued " + r(w.queued)
+        + " ms, handler " + r(w.handler) + " ms (paint " + r(w.paint) + ", post " + r(w.post)
+        + ", wasm and copies " + r(w.handler - w.paint - w.post) + "), slowest " + r(w.worst)
+        + " ms, first " + w.first.join("/") + " ms, last " + w.last.join("/") + " ms");
+    }
     assert.notEqual(first.accepted, "");
     const filled = await rev();
     await panel(page, { status: "ready", sync: "false", drafts: "false" }).waitFor();
