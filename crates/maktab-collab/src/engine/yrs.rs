@@ -300,7 +300,7 @@ impl AdmittedRankState {
                             .insert(n.counter, n.rank);
                     }
                 }
-                RawListClaimEvent::Removed { old: Some(o), .. } => {
+                RawListClaimEvent::Removed { old: Some(o) } => {
                     if let Some(m) = self.peer_list_ranks.get_mut(&o.peer) {
                         m.remove(&o.counter);
                         if m.is_empty() {
@@ -380,7 +380,6 @@ enum RawListClaimEvent {
         new: Option<ListClaim>,
     },
     Removed {
-        key: String,
         old: Option<ListClaim>,
     },
 }
@@ -605,7 +604,7 @@ fn validate_shadow_probe_strict(
                     });
                 }
             }
-            RawListClaimEvent::Removed { old, .. } => {
+            RawListClaimEvent::Removed { old } => {
                 if let Some(old_c) = old {
                     list_removed_by_peer
                         .entry(old_c.peer)
@@ -2056,10 +2055,9 @@ impl YrsEngine {
                             } else {
                                 validate_shadow_probe_strict(&captured, stats, &self.admitted, true)
                                     .map(|()| captured)
-                                    .map_err(|err| {
+                                    .inspect_err(|_| {
                                         self.tx_shadow.dirty = true;
                                         self.tx_shadow.staged = None;
-                                        err
                                     })
                             }
                         }
@@ -2240,7 +2238,6 @@ fn init_yrs_tx_shadow_doc(client_id: ClientID, probe: &SharedTxShadowProbe) -> D
                     new: parse_list_claim_out(n),
                 }),
                 EntryChange::Removed(o) => p.list_claims.push(RawListClaimEvent::Removed {
-                    key: k.to_string(),
                     old: parse_list_claim_out(o),
                 }),
             }

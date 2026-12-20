@@ -198,7 +198,7 @@ impl IntentQuery for LoroIntentQuery<'_> {
         let tree = self.doc.get_tree("nodes");
         let mut tid_to_entity: BTreeMap<TreeID, EntityId> = BTreeMap::new();
         for tid in tree.nodes() {
-            if tree.is_node_deleted(&tid).unwrap_or(true) {
+            if !loro_after_live(&tree, tid) {
                 continue;
             }
             if let Ok(meta) = tree.get_meta(tid) {
@@ -1139,7 +1139,7 @@ fn find_tree_id(tree: &LoroTree, entity: EntityId) -> Option<TreeID> {
     let target = entity.0.to_string();
     let mut matches: Vec<TreeID> = Vec::new();
     for tid in tree.nodes() {
-        if tree.is_node_deleted(&tid).unwrap_or(true) {
+        if !loro_after_live(tree, tid) {
             continue;
         }
         if let Ok(meta) = tree.get_meta(tid) {
@@ -1629,6 +1629,50 @@ fn parse_loro_tree_meta_cid(cid: &str) -> Option<TreeID> {
     Some(TreeID::new(peer, counter))
 }
 
+type NetTreePos = Option<(TreeParentId, usize)>;
+type NetTreeMap = BTreeMap<TreeID, (NetTreePos, NetTreePos)>;
+
+/// Returns `true` iff `tid` is effectively live in the post-import `LoroTree`
+/// (not deleted itself and reachable from `TreeParentId::Root` through non-deleted ancestors).
+fn loro_after_live(tree: &LoroTree, mut cur: TreeID) -> bool {
+    let mut seen = BTreeSet::new();
+    while seen.insert(cur) {
+        if tree.is_node_deleted(&cur).unwrap_or(true) {
+            return false;
+        }
+        match tree.parent(cur) {
+            Some(TreeParentId::Root) => return true,
+            Some(TreeParentId::Node(pid)) => cur = pid,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Returns `tid`'s direct parent immediately BEFORE this import, combining `net_tree`'s
+/// pre-import `before_pos` for touched nodes with `tree.parent(tid)` for untouched nodes.
+fn loro_before_parent(tree: &LoroTree, net_tree: &NetTreeMap, tid: TreeID) -> Option<TreeParentId> {
+    if let Some((before_pos, _)) = net_tree.get(&tid) {
+        before_pos.map(|(p, _)| p)
+    } else {
+        tree.parent(tid)
+    }
+}
+
+/// Returns `true` iff `tid` was effectively live immediately BEFORE this import
+/// (its pre-import ancestor chain reached `TreeParentId::Root`).
+fn loro_before_live(tree: &LoroTree, net_tree: &NetTreeMap, mut cur: TreeID) -> bool {
+    let mut seen = BTreeSet::new();
+    while seen.insert(cur) {
+        match loro_before_parent(tree, net_tree, cur) {
+            Some(TreeParentId::Root) => return true,
+            Some(TreeParentId::Node(pid)) => cur = pid,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn build_loro_import_effects(
     doc: &LoroDoc,
     tid_cache: &mut BTreeMap<TreeID, EntityId>,
@@ -1644,8 +1688,7 @@ fn build_loro_import_effects(
     // recorded `before` slot across subsequent sibling creates/deletes/moves under the same
     // parent so deleting or inserting an earlier sibling never causes a false `NodeMove`, and
     // no-op round-trips (`X -> Q -> X`) or cycle replays (`before == after`) emit nothing.
-    type NetTreePos = Option<(TreeParentId, usize)>;
-    let mut net_tree: BTreeMap<TreeID, (NetTreePos, NetTreePos)> = BTreeMap::new();
+    let mut net_tree: NetTreeMap = BTreeMap::new();
     let mut saw_create_or_delete: BTreeSet<TreeID> = BTreeSet::new();
     for (tid, action) in captured.tree_items {
         let (step_before, step_after) = match action {
@@ -1695,7 +1738,7 @@ fn build_loro_import_effects(
         }
     }
 
-    for (tid, (before_pos, after_pos)) in net_tree {
+    for (&tid, &(before_pos, after_pos)) in &net_tree {
         let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
@@ -1705,26 +1748,91 @@ fn build_loro_import_effects(
         if saw_create_or_delete.contains(&tid) {
             created_or_deleted.insert(entity);
         }
-        let kind = match (before_pos, after_pos) {
-            (None, Some(_)) => {
+
+        let was_live = loro_before_live(&tree, &net_tree, tid);
+        let now_live = loro_after_live(&tree, tid);
+        match (was_live, now_live) {
+            (false, true) => {
                 created_or_deleted.insert(entity);
-                EffectKind::NodeCreate
+                changed.insert(entity);
+                if seen.insert((entity, EffectKind::NodeCreate)) {
+                    effects.push(Effect {
+                        entity,
+                        kind: EffectKind::NodeCreate,
+                        field: None,
+                        shadowed: false,
+                    });
+                }
+                // Walk live descendants that also transitioned from hidden/deleted to live
+                // (e.g. reviving a deleted ancestor or moving a subtree out from under a
+                // deleted parent, where Loro only emits a tree event for the moved/revived root).
+                let mut stack: Vec<TreeID> =
+                    tree.children(TreeParentId::Node(tid)).unwrap_or_default();
+                let mut visited_desc: BTreeSet<TreeID> = BTreeSet::new();
+                while let Some(desc_tid) = stack.pop() {
+                    if !visited_desc.insert(desc_tid) {
+                        continue;
+                    }
+                    if !loro_after_live(&tree, desc_tid) {
+                        continue;
+                    }
+                    if loro_before_live(&tree, &net_tree, desc_tid) {
+                        continue;
+                    }
+                    if let Some(desc_entity) = resolve_tree_meta_entity(&tree, tid_cache, desc_tid)
+                    {
+                        created_or_deleted.insert(desc_entity);
+                        changed.insert(desc_entity);
+                        if seen.insert((desc_entity, EffectKind::NodeCreate)) {
+                            effects.push(Effect {
+                                entity: desc_entity,
+                                kind: EffectKind::NodeCreate,
+                                field: None,
+                                shadowed: false,
+                            });
+                        }
+                    }
+                    if let Some(grand_children) = tree.children(TreeParentId::Node(desc_tid)) {
+                        stack.extend(grand_children);
+                    }
+                }
             }
-            (Some(_), None) => {
+            (true, false) => {
                 created_or_deleted.insert(entity);
-                EffectKind::NodeDelete
+                // Root-only subtree-delete contract: suppress `NodeDelete` when the node's
+                // pre-import parent also disappeared (became non-live) in the same import.
+                let parent_also_deleted = matches!(
+                    before_pos,
+                    Some((TreeParentId::Node(pid), _)) if !loro_after_live(&tree, pid)
+                );
+                if !parent_also_deleted {
+                    changed.insert(entity);
+                    if seen.insert((entity, EffectKind::NodeDelete)) {
+                        effects.push(Effect {
+                            entity,
+                            kind: EffectKind::NodeDelete,
+                            field: None,
+                            shadowed: false,
+                        });
+                    }
+                }
             }
-            (Some(b), Some(a)) if b != a => EffectKind::NodeMove,
-            _ => continue,
-        };
-        changed.insert(entity);
-        if seen.insert((entity, kind)) {
-            effects.push(Effect {
-                entity,
-                kind,
-                field: None,
-                shadowed: false,
-            });
+            (true, true) => {
+                if before_pos != after_pos {
+                    changed.insert(entity);
+                    if seen.insert((entity, EffectKind::NodeMove)) {
+                        effects.push(Effect {
+                            entity,
+                            kind: EffectKind::NodeMove,
+                            field: None,
+                            shadowed: false,
+                        });
+                    }
+                }
+            }
+            (false, false) => {
+                created_or_deleted.insert(entity);
+            }
         }
     }
 
@@ -1732,7 +1840,7 @@ fn build_loro_import_effects(
         let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
-        if created_or_deleted.contains(&entity) || tree.is_node_deleted(&tid).unwrap_or(true) {
+        if created_or_deleted.contains(&entity) || !loro_after_live(&tree, tid) {
             continue;
         }
         changed.insert(entity);
@@ -1841,7 +1949,7 @@ fn detect_shadowed_loro_writes(
                             if let Some(key) = content.get("key").and_then(|k| k.as_str()) {
                                 if let Some(attr) = key.strip_prefix("attr:") {
                                     let written = content.get("value").and_then(|v| v.as_str());
-                                    let current = if tree.is_node_deleted(&tid).unwrap_or(true) {
+                                    let current = if !loro_after_live(&tree, tid) {
                                         None
                                     } else {
                                         match meta.get(key) {
