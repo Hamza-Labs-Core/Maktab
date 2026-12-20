@@ -64,23 +64,19 @@ use serde_json::Value;
 
 #[test]
 fn migration_order_and_postgres_rls_and_trigger_invariants() {
+    // The exact full list is checked in epic06_02.rs. Here: only what 0610 relies on.
     let ids: Vec<&str> = MIGRATIONS.iter().map(|m| m.id).collect();
-    assert_eq!(
-        ids,
-        [
-            "0401_identity",
-            "0402_devices",
-            "0601_drive",
-            "0602_acl",
-            "0603_share_hardening",
-            "0301_drive_blob_grants",
-            "0802_sign_report",
-            "0604_share_audit_regions",
-            "0605_storage",
-            "0606_quarantine_audit",
-            "0610_search_templates",
-        ]
-    );
+    let at = |id: &str| {
+        let found: Vec<usize> = (0..ids.len()).filter(|&i| ids[i] == id).collect();
+        assert_eq!(found.len(), 1, "{id} is listed exactly once: {ids:?}");
+        found[0]
+    };
+    for id in &ids {
+        at(id);
+    }
+    let search = at("0610_search_templates");
+    assert!(at("0605_storage") < search);
+    assert!(at("0606_quarantine_audit") < search);
 
     let Some(w) = SearchWorld::new("catalog") else {
         return;
