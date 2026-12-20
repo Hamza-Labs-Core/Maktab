@@ -7,6 +7,7 @@
 - **Wave** · 4A, P0, estimated 7–9 engineering days.
 - **Depends on** · S00-02 region and telemetry contracts, S04-01 authenticated actor and S04-03 binding policy for enterprise tenants. Provides typed storage boundary for S04-05 quarantine and S04-06 Vault.
 - **Scope** · TLS 1.3, Standard workspace keys, tenant authorization, authenticated storage, rotation and fail-closed mode enforcement.
+- **Status** · **Not done.** In review as PR #14. The regional KMS/HSM backends are selected by configuration name only (`kms://<region>/<provider>/<key>`; no real KMS or HSM is contacted, `LocalKms` is a refused-in-production stand-in), and the scanner, sandbox, HSM signer and WORM backends this story feeds (S04-05) are likewise names only. The story is not done until those backends are real and exercised.
 
 ## User/Security Story
 
@@ -17,6 +18,32 @@ As a workspace owner, I want every Standard version and derivative encrypted wit
 - `crates/maktab-protocol/src/{objects,acl}.rs`, `crates/maktab-crypto/src/{envelope,kdf,wire}.rs`.
 - `crates/maktab-server/src/{authz/policy,storage/kms,storage/blobs,storage/rotation,drive/versions}.rs`, `migrations/0404_storage.sql` and `tests/{rls_isolation,envelope}.rs` under the server crate.
 - `crates/maktab-sdk/src/drive/mode.rs`, `workers/edge-gateway/src/blobs.rs` for EU/US only and domestic KMS/S3 deployment configuration.
+
+> Implementation note (PR #14). The storage schema is `migrations/0605_storage.sql`, applied
+> after `0603_share_hardening.sql`. It adds no second workspace, item, closure or version table: the
+> mode lives in `drive_items.encryption_mode`, envelope pointers in `blobs`, the single
+> grant generation in `workspaces.acl_epoch`. Its SQL assertions are
+> `tests/sql/0605_storage_test.sql` and the PostgreSQL path is
+> `crates/maktab-server/src/storage/pg.rs` (`tests/storage_pg.rs`).
+>
+> Sharing is the one model of S06-02 (PR #22): `acl_entries`, `workspace_members`,
+> `group_members`, share links and `drive::acl::resolve_path`. This story adds no `doc_acl`
+> and no second resolver. `authz/policy.rs` maps the role that resolver returns to rights
+> and intersects it with the organization ceiling. The creator grant is ownership
+> (`drive_items.owner_id`); Owner is never an `acl_entries` row. That model has no explicit
+> deny rows and no per-grant expiry, so task 3 below is met by removing or lowering a
+> grant, by a restricted boundary and by invite and membership expiry. Link visitors are
+> served by the S06-02 share gateway under a link session, not by this policy.
+>
+> The Drive blob path holds no key. `drive::blobs` asks the key broker
+> (`storage::pg::PgWorkspaceKeys`) for the generation each `blobs.dek_id` names, so blobs
+> sealed before a rotation stay readable, and it reserves `(dek_id, salt)` in
+> `write_reservations` before sealing (`tests/storage_drive_pg.rs`).
+>
+> The EU/US ciphertext-only edge gateway of this list is not built here. It is the gateway
+> of S03-01 (PR #12): `workers/edge-gateway/src/blob.ts` with its regional `wrangler.eu.toml`
+> and `wrangler.us.toml`, backed by `crates/maktab-server/src/drive/gateway`. S04-04 reuses
+> that gateway and does not fork it; `me-ksa` has no global worker.
 
 ## Concrete Technical Design
 

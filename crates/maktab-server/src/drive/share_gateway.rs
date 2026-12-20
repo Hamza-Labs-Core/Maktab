@@ -49,9 +49,9 @@
 
 use crate::drive::acl::AttemptSlot;
 use crate::drive::acl::{
-    decide, AclAuthority, Authority, Authorizer, ChallengeRow, Denied, LinkCap, LinkRow, PathNode,
-    Permit, PermitSession, RowLock, SessionRow, ShareAuditEvent, ShareOutbox, Standing, Unwire,
-    Wire, TOPIC_CODE_MAIL, TOPIC_LINK_ALERT,
+    cap_role, decide, AclAuthority, Authority, Authorizer, ChallengeRow, Denied, LinkCap, LinkRow,
+    PathNode, Permit, PermitSession, RowLock, SessionRow, ShareAuditEvent, ShareOutbox, Standing,
+    Unwire, Wire, TOPIC_CODE_MAIL, TOPIC_LINK_ALERT,
 };
 use crate::drive::invites::{InviteLocation, MailboxCanonicalizer, ShareMailer, VerifiedIdentity};
 use crate::drive::{DriveDbRole, DriveError, ScopedTx};
@@ -1577,8 +1577,13 @@ impl ShareGateway {
             return Err(hidden(ShareDecision::OutOfScope));
         }
 
-        let epoch = AclAuthority::primary_epoch(tx.backend(), scope)
+        let (epoch, ceiling) = AclAuthority::primary_policy(tx.backend(), scope)
             .map_err(|denied| (denied, denied.decision()))?;
+        // The organization ceiling caps a link as it caps every account grant.
+        let role = cap_role(role, ceiling);
+        if role == ShareRole::None {
+            return Err(hidden(ShareDecision::AudienceDenied));
+        }
         let authority = Authority::Link {
             item_id: target,
             cap: LinkCap {
