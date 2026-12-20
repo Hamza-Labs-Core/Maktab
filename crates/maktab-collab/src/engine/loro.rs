@@ -283,6 +283,24 @@ fn fork_loro_doc(doc: &LoroDoc, peer: PeerId) -> Result<LoroDoc> {
     Ok(fresh)
 }
 
+/// Bring `shadow` up to the changes `live` has applied. Changes `live` still holds back stay
+/// out of it: Loro refuses local edits in a document whose waiting changes name later edits
+/// of the same writer, so a hostile waiting change could otherwise block all typing.
+/// Returns whether both now hold the same changes.
+fn catch_up(shadow: &LoroDoc, live: &LoroDoc) -> bool {
+    let have = shadow.oplog_vv();
+    if have == live.oplog_vv() {
+        return true;
+    }
+    live.export(ExportMode::updates(&have))
+        .is_ok_and(|missing| {
+            shadow
+                .import_with(&missing, "maktab:excluded:remote")
+                .is_ok()
+        })
+        && shadow.oplog_vv() == live.oplog_vv()
+}
+
 fn init_undo_manager(doc: &LoroDoc) -> UndoManager {
     let mut mgr = UndoManager::new(doc);
     // Disable time-based merging and use explicit `group_start()` / `group_end()` keyed by
@@ -766,13 +784,7 @@ impl CollabEngine for LoroEngine {
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.undo_shadow.staged = None;
                 self.undo_shadow.dirty = false;
-                if !self.tx_shadow.dirty
-                    && self
-                        .tx_shadow
-                        .doc
-                        .import_with(&prepared.batch.raw, "maktab:excluded:undo_sync")
-                        .is_err()
-                {
+                if !self.tx_shadow.dirty && !catch_up(&self.tx_shadow.doc, &self.doc) {
                     self.tx_shadow.dirty = true;
                 }
                 self.tx_shadow.staged = None;
@@ -807,13 +819,7 @@ impl CollabEngine for LoroEngine {
                 self.min_op_seq = self.next_op_seq(actual_clock);
                 self.undo_shadow.staged = None;
                 self.undo_shadow.dirty = false;
-                if !self.tx_shadow.dirty
-                    && self
-                        .tx_shadow
-                        .doc
-                        .import_with(&prepared.batch.raw, "maktab:excluded:redo_sync")
-                        .is_err()
-                {
+                if !self.tx_shadow.dirty && !catch_up(&self.tx_shadow.doc, &self.doc) {
                     self.tx_shadow.dirty = true;
                 }
                 self.tx_shadow.staged = None;
@@ -942,22 +948,13 @@ impl CollabEngine for LoroEngine {
         self.last_prepared = None;
         self.tx_shadow.staged = None;
         self.undo_shadow.staged = None;
-        if !self.tx_shadow.dirty
-            && self
-                .tx_shadow
-                .doc
-                .import_with(raw, "maktab:excluded:remote")
-                .is_err()
-        {
+        // The shadows get what the live document applied, not the raw frame: a frame may also
+        // have released changes that only the live document was holding back.
+        if !self.tx_shadow.dirty && !catch_up(&self.tx_shadow.doc, &self.doc) {
             self.tx_shadow.dirty = true;
         }
         if !self.undo_shadow.dirty {
-            if self
-                .undo_shadow
-                .doc
-                .import_with(raw, "maktab:excluded:remote")
-                .is_ok()
-            {
+            if catch_up(&self.undo_shadow.doc, &self.doc) {
                 self.undo_shadow.undo_mgr.group_end();
             } else {
                 self.undo_shadow.dirty = true;

@@ -361,6 +361,7 @@ impl Model {
 
     fn edit(&mut self, w: usize) {
         let doc = self.project(w);
+        let typed = self.typed.clone();
         let mut intent = self.intent(&doc);
         if self.rng.chance(10) {
             intent = Intent::Compound(vec![
@@ -378,14 +379,16 @@ impl Model {
         };
         let origin = self.origin(w, source);
         self.log.push(format!("{w} edit {intent:?}"));
-        let typed = self.typed.clone();
+        // Only a move can be invalid: the model does not avoid moving a node under itself.
+        let may_refuse = matches!(&intent, Intent::MoveNode { .. })
+            || matches!(&intent, Intent::Compound(all) if matches!(all[0], Intent::MoveNode { .. }));
         match self.actor(w).transact(origin, intent) {
             Ok(batch) => self.broadcast(Some(w), batch.raw, &format!("from {w}")),
-            Err(CollabError::InvalidIntent { .. }) => {
+            Err(CollabError::InvalidIntent { .. }) if may_refuse => {
                 self.typed = typed;
                 self.log.push("  refused".into());
             }
-            Err(err) => panic!("local edit failed: {err:?}"),
+            Err(err) => panic!("valid local edit refused: {err:?}"),
         }
     }
 
@@ -652,7 +655,7 @@ impl Forger {
     fn frames(&mut self, rng: &mut Rng, honest: &[u64]) -> (&'static str, Vec<Vec<u8>>) {
         match self.codec {
             Codec::YrsV1 => self.yrs(rng, honest),
-            Codec::LoroV1 => self.loro(rng),
+            Codec::LoroV1 => self.loro(rng, honest),
         }
     }
 
@@ -766,12 +769,12 @@ impl Forger {
         }
     }
 
-    fn loro(&mut self, rng: &mut Rng) -> (&'static str, Vec<Vec<u8>>) {
+    fn loro(&mut self, rng: &mut Rng, honest: &[u64]) -> (&'static str, Vec<Vec<u8>>) {
         let doc = LoroDoc::new();
         let client = self.client();
         doc.set_peer_id(client).expect("peer");
         let tree = doc.get_tree("nodes");
-        let name = match rng.below(6) {
+        let name = match rng.below(7) {
             0 => {
                 let node = tree.create(None).expect("node");
                 let _ = tree.create(node).expect("child");
@@ -805,6 +808,23 @@ impl Forger {
                 let len = 1 + rng.below(60);
                 let raw = (0..len).map(|_| rng.next() as u8).collect();
                 return ("noise", vec![raw]);
+            }
+            5 => {
+                // Claims to have seen edits its victim has not made.
+                let ahead = LoroDoc::new();
+                let victim = honest[rng.below(honest.len())];
+                ahead.set_peer_id(victim).expect("peer");
+                for n in 0..1 + rng.below(400) as i64 {
+                    ahead.get_map("doc_meta").insert("n", n).expect("insert");
+                }
+                ahead.commit();
+                let seen = ahead.oplog_vv();
+                doc.import(&ahead.export(ExportMode::all_updates()).expect("export"))
+                    .expect("import");
+                doc.get_map("doc_meta").insert("forged", "v").expect("insert");
+                doc.commit();
+                let raw = doc.export(ExportMode::updates(&seen)).expect("export");
+                return ("change built on edits nobody made", vec![raw]);
             }
             _ => {
                 doc.get_map("doc_meta").insert("forged", "v").expect("insert");
