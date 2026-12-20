@@ -93,6 +93,8 @@ struct Model {
     /// Unique characters honest writers typed (forged variant only).
     typed: BTreeSet<char>,
     forger: Option<Forger>,
+    /// Writers that were told to fetch what they miss.
+    resynced: BTreeSet<usize>,
     log: Vec<String>,
 }
 
@@ -192,6 +194,7 @@ impl Model {
             next_id: 1,
             sent: 0,
             typed: BTreeSet::new(),
+            resynced: BTreeSet::new(),
             log: Vec::new(),
         }
     }
@@ -454,8 +457,23 @@ impl Model {
         );
     }
 
+    /// A host that is told a waiting change was dropped fetches what it misses.
+    fn resync(&mut self, w: usize) {
+        if !self.actor(w).take_resync_request() {
+            return;
+        }
+        self.log.push(format!("{w} resync"));
+        self.resynced.insert(w);
+        for other in (0..self.writers.len()).filter(|&o| o != w) {
+            let since = self.actor(w).stamp();
+            let delta = self.actor(other).delta(&since).expect("delta");
+            self.actor(w).import(&delta).expect("resync");
+        }
+    }
+
     /// A copy of the writer's store opens with the content the writer sees.
     fn check_saved(&mut self, w: usize) {
+        self.resync(w);
         let (codec, doc_id, peer) = (self.codec, self.doc_id, self.writers[w].peer);
         pump(self.actor(w));
         let live = self.project(w);
@@ -502,6 +520,7 @@ impl Model {
         while self.writers.iter().any(|w| !w.inbox.is_empty()) {
             for w in 0..self.writers.len() {
                 self.deliver(w);
+                self.resync(w);
             }
             rounds += 1;
             assert!(rounds < 20_000, "delivery never finishes");
@@ -534,9 +553,12 @@ impl Model {
                 "writers 0 and {w} differ after full delivery:\n{}",
                 difference(&first, &doc)
             );
+            let resynced = self.resynced.contains(&w);
             let actor = self.actor(w);
-            assert_eq!(actor.dropped_remote_changes(), 0, "writer {w} dropped changes");
-            assert!(!actor.take_resync_request(), "writer {w} asks for a resync");
+            // A writer that reopened and fetched what it missed may still count the drop.
+            if !resynced {
+                assert_eq!(actor.dropped_remote_changes(), 0, "writer {w} dropped changes");
+            }
             let cp = actor.checkpoint(Cut::Full).expect("final checkpoint");
             assert_eq!(cp.pending, None, "writer {w} still has waiting changes");
         }
@@ -544,18 +566,6 @@ impl Model {
 
     fn finish_forged(&mut self) {
         self.deliver_everything();
-        // Hosts that were told a waiting change was dropped fetch what they miss.
-        for w in 0..self.writers.len() {
-            if self.actor(w).take_resync_request() {
-                self.log.push(format!("{w} resync"));
-                for other in (0..self.writers.len()).filter(|&o| o != w) {
-                    let since = self.actor(w).stamp();
-                    let delta = self.actor(other).delta(&since).expect("delta");
-                    self.actor(w).import(&delta).expect("resync");
-                }
-                self.check_saved(w);
-            }
-        }
         let honest = |doc: &SemanticDoc| -> BTreeMap<EntityId, Option<String>> {
             doc.nodes
                 .keys()

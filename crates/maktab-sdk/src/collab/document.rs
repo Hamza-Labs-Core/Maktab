@@ -738,6 +738,11 @@ impl<S: JournalStore> DocumentActor<S> {
 /// Replay stored local edits and remote changes in their original order. Remote changes the
 /// engine refuses are added to `skipped`. Returns the index of a remote change that broke the
 /// engine, if any; errors concern the writer's own edits.
+///
+/// The engine's buffer for waiting changes fills and empties at other moments than it did live
+/// (there, time passed and refused changes were sent again), so a change that was applied live
+/// can be turned away at first here. Such changes are offered again before an edit that needs
+/// them, and at the end.
 fn replay_journal(
     engine: &mut dyn CollabEngine,
     log: &[JournalRecord],
@@ -746,6 +751,7 @@ fn replay_journal(
     skipped: &mut BTreeSet<usize>,
 ) -> Result<Option<usize>, CollabError> {
     let mut last_remote = None;
+    let mut full = BTreeSet::new();
     for (i, record) in log.iter().enumerate() {
         match record {
             JournalRecord::Remote(change) => {
@@ -753,8 +759,15 @@ fn replay_journal(
                     continue;
                 }
                 last_remote = Some(i);
-                if engine.import(&change.raw).is_err() && !engine.is_poisoned() {
-                    skipped.insert(i);
+                match engine.import(&change.raw) {
+                    Ok(_) => {}
+                    Err(_) if engine.is_poisoned() => {}
+                    Err(CollabError::BudgetExceeded) => {
+                        full.insert(i);
+                    }
+                    Err(_) => {
+                        skipped.insert(i);
+                    }
                 }
             }
             JournalRecord::Local(entry) => {
@@ -770,7 +783,15 @@ fn replay_journal(
                 let only_deletes =
                     engine.peer_clock_in_stamp(&entry.batch.base, peer)? == post;
                 if current < post || (current == post && only_deletes) {
-                    match engine.import(&entry.batch.raw) {
+                    let mut result = engine.import(&entry.batch.raw);
+                    if matches!(result, Err(CollabError::MissingBase)) {
+                        if let Some(bad) = offer_again(engine, &log[..i], epoch, skipped, &mut full)
+                        {
+                            return Ok(Some(bad));
+                        }
+                        result = engine.import(&entry.batch.raw);
+                    }
+                    match result {
                         Ok(_) => {}
                         Err(_) if engine.is_poisoned() && last_remote.is_some() => {}
                         // One of our own edits builds on remote work that was never stored.
@@ -793,7 +814,50 @@ fn replay_journal(
             };
         }
     }
+    if !full.is_empty() || engine.dropped_waiting_changes() > 0 {
+        if let Some(bad) = offer_again(engine, log, epoch, skipped, &mut full) {
+            return Ok(Some(bad));
+        }
+        while engine.has_pending_replay() {
+            engine.replay_step()?;
+        }
+    }
+    skipped.append(&mut full);
     Ok(None)
+}
+
+/// Import the stored remote changes again until that applies nothing new. Changes the buffer of
+/// waiting changes still has no room for end up in `full`. Returns the index of a change that
+/// broke the engine, if any.
+fn offer_again(
+    engine: &mut dyn CollabEngine,
+    log: &[JournalRecord],
+    epoch: u32,
+    skipped: &BTreeSet<usize>,
+    full: &mut BTreeSet<usize>,
+) -> Option<usize> {
+    loop {
+        let before = engine.stamp();
+        full.clear();
+        for (i, record) in log.iter().enumerate() {
+            let JournalRecord::Remote(change) = record else {
+                continue;
+            };
+            if change.epoch != epoch || skipped.contains(&i) {
+                continue;
+            }
+            let refused = engine.import(&change.raw).is_err();
+            if engine.is_poisoned() {
+                return Some(i);
+            }
+            if refused {
+                full.insert(i);
+            }
+        }
+        if engine.stamp() == before {
+            return None;
+        }
+    }
 }
 
 fn sha256(bytes: &[u8]) -> Digest {

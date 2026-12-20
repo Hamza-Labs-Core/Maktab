@@ -3424,8 +3424,10 @@ fn round15_released_waiting_change_is_editable_and_keeps_undo_history() {
         let saved = a.checkpoint(Cut::Full).expect("checkpoint");
         let mut a = make_engine(codec, doc, alice, 1);
         a.restore(&saved).expect("restore");
-        a.transact(origin(doc, actor_id(1), alice, 1), set_meta("k", "v"))
+        let meanwhile = a
+            .transact(origin(doc, actor_id(1), alice, 1), set_meta("k", "v"))
             .expect("edit while a change waits");
+        b.import(&meanwhile.raw).expect("bob gets the edit");
         assert!(!a.import(&first).expect("missing past").pending);
 
         let batch = a
@@ -3439,7 +3441,8 @@ fn round15_released_waiting_change_is_editable_and_keeps_undo_history() {
         for group in [3, 4] {
             let mut undo = origin(doc, actor_id(1), alice, group);
             undo.source = ActionSource::Undo;
-            a.undo(undo).expect("undo");
+            a.undo(undo)
+                .unwrap_or_else(|err| panic!("{codec:?}: undo {group}: {err:?}"));
         }
         let after = a.project().expect("project");
         assert_eq!(after.plain_text(node).as_deref(), Some("hello world"));
@@ -3473,7 +3476,8 @@ fn round15_change_built_on_unmade_edits_does_not_block_its_victim() {
             .unwrap_or_else(|err| panic!("{codec:?}: blocked by a hostile change: {err:?}"));
         let mut undo = origin(doc, actor_id(1), victim, 2);
         undo.source = ActionSource::Undo;
-        v.undo(undo).expect("undo");
+        v.undo(undo)
+            .unwrap_or_else(|err| panic!("{codec:?}: undo: {err:?}"));
         v.transact(origin(doc, actor_id(1), victim, 3), set_meta("mine", "2"))
             .expect("edit after undo");
         let saved = v.checkpoint(Cut::Full).expect("checkpoint");

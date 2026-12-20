@@ -1681,12 +1681,15 @@ impl YrsResolvedCache {
         let mut component: BTreeSet<EntityId> = BTreeSet::new();
         for (&entity, before) in &touched_before {
             let was_live = before.was_live;
-            let prev_applied_parent = before.prev.as_ref().and_then(|r| r.parent);
+            let now = self.applied.get(&entity);
             component.insert(entity);
-            let now_effective_live = self.applied.contains_key(&entity)
+            let now_effective_live = now.is_some()
                 && !is_deleted_or_under_deleted_memo(entity, &self.applied, &mut deleted_memo);
-            let new_applied_parent = self.applied.get(&entity).and_then(|r| r.parent);
-            if was_live != now_effective_live || prev_applied_parent != new_applied_parent {
+            // A deleted node hides its children but a missing one leaves them orphaned, so
+            // going from one to the other changes the children although the node itself was
+            // and stays invisible.
+            let hides = |r: Option<&PlacementRecord>| r.map(|r| (r.parent, r.deleted));
+            if was_live != now_effective_live || hides(before.prev.as_ref()) != hides(now) {
                 desc_stack.push(entity);
             }
         }
@@ -9238,6 +9241,65 @@ mod tests {
     /// Round 15: what the randomised model in `maktab-sdk/tests/collab_model.rs` stands on.
     mod review_r15 {
         use super::*;
+
+        /// Whatever records come and go, in any order and grouping, the incrementally updated
+        /// tree is the one a rebuild from the same records gives. Writers rebuild when they
+        /// reopen, so any difference makes them diverge.
+        #[test]
+        fn incremental_tree_matches_a_rebuild() {
+            let id = |n: u64| EntityId(Uuid::from_u128(0xB050 + u128::from(n)));
+            for seed in 1..=300u64 {
+                let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                let mut below = |n: u64| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    (state >> 20) % n
+                };
+                let mut live = YrsResolvedCache::default();
+                let mut records: BTreeMap<String, PlacementRecord> = BTreeMap::new();
+                let mut counter = 0;
+                for step in 0..30 {
+                    let mut delta = YrsCacheDelta::default();
+                    for _ in 0..=below(3) {
+                        let old = records.keys().nth(below(12) as usize).cloned();
+                        if let (Some(key), true) = (old, below(2) == 0) {
+                            let gone = records.remove(&key);
+                            delta.placements.push(PlacementChange {
+                                key,
+                                old: gone,
+                                new: None,
+                            });
+                            continue;
+                        }
+                        counter += 1;
+                        let record = PlacementRecord {
+                            entity: id(below(5)),
+                            parent: (below(3) > 0).then(|| id(below(5))),
+                            order_key: ["a", "b", "c"][below(3) as usize].into(),
+                            rank: 1 + below(20),
+                            peer: 1 + below(3),
+                            counter,
+                            deleted: below(4) == 0,
+                        };
+                        let key = canonical_placement_key(&record);
+                        records.insert(key.clone(), record.clone());
+                        delta.placements.push(PlacementChange {
+                            key,
+                            old: None,
+                            new: Some(record),
+                        });
+                    }
+                    let _ = live.apply_delta(delta);
+                    let rebuilt = YrsResolvedCache::from_maps(records.clone(), BTreeMap::new());
+                    let at = format!("seed {seed}, step {step}");
+                    assert_eq!(live.resolved_nodes, rebuilt.resolved_nodes, "{at}");
+                    assert_eq!(live.resolved_children, rebuilt.resolved_children, "{at}");
+                    assert_eq!(live.orphan_parent, rebuilt.orphan_parent, "{at}");
+                    assert_eq!(live.orphans_by_parent, rebuilt.orphans_by_parent, "{at}");
+                }
+            }
+        }
 
         /// An edit carries its own deletions only, never the document's whole delete set.
         #[test]
