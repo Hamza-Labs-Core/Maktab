@@ -107,7 +107,9 @@ fn provider_of(value: &str, region: HomeRegion) -> Option<&str> {
     }
 }
 
-/// Mirror of the `workspace_keys.kek_ref` check constraint.
+/// The region allowlist `workspace_keys` enforces through `storage_kek_ref_approved`, plus
+/// the local provider. PostgreSQL never accepts the local provider: it exists only for
+/// the in-memory KMS of tests outside production.
 pub fn kek_ref_is_approved(value: &str, region: HomeRegion) -> bool {
     provider_of(value, region).is_some()
 }

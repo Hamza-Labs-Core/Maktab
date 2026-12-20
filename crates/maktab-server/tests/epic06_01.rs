@@ -130,6 +130,46 @@ fn ensure_cluster_roles(base_url: &str) {
     });
 }
 
+/// Test-only: every new workspace gets an active key generation whose `dek_id` is the one
+/// the test blob service uses, so Standard blobs satisfy `blobs_key_fk`. The key reference
+/// is a name only and the wrapped bytes are synthetic.
+const TEST_WORKSPACE_KEY_SQL: &str = r#"
+CREATE FUNCTION test_register_workspace_key() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $f$
+BEGIN
+    INSERT INTO public.workspace_keys
+        (tenant_id, workspace_id, dek_id, generation, kek_ref, kek_version, wrapped_dek)
+    VALUES (
+        NEW.tenant_id,
+        NEW.workspace_id,
+        (right(replace(NEW.tenant_id::text, '-', ''), 16)
+            || lpad(to_hex(('x' || right(replace(NEW.workspace_id::text, '-', ''), 16))::bit(64)::bigint
+                           + 9000), 16, '0'))::uuid,
+        1,
+        CASE NEW.home_region
+            WHEN 'me-ksa' THEN 'kms://me-ksa/cranl-ksa/test-workspace-key'
+            WHEN 'eu' THEN 'kms://eu/cranl-eu/test-workspace-key'
+            ELSE 'kms://us/cranl-us/test-workspace-key'
+        END,
+        1,
+        decode(repeat('ab', 60), 'hex'));
+    RETURN NULL;
+END
+$f$;
+CREATE TRIGGER test_register_workspace_key AFTER INSERT ON workspaces
+    FOR EACH ROW EXECUTE FUNCTION test_register_workspace_key();
+"#;
+
+/// `dek_id` registered by [`TEST_WORKSPACE_KEY_SQL`] for a workspace.
+fn test_dek_id(scope: DriveScope) -> DekId {
+    let mask = u128::from(u64::MAX);
+    let tenant = scope.tenant_id.0.as_u128() & mask;
+    let workspace = (scope.workspace_id.0.as_u128() & mask) + 9_000;
+    DekId(Uuid::from_u128((tenant << 64) | (workspace & mask)))
+}
+
 struct TestDb {
     _role_guard: RwLockReadGuard<'static, ()>,
     admin_url: String,
@@ -142,7 +182,8 @@ struct TestDb {
 
 impl TestDb {
     fn create(suffix: &str) -> Option<Self> {
-        Self::create_with(suffix, false)
+        // Drive runs on the unified schema: 0601_drive.sql plus 0603_storage.sql.
+        Self::create_with(suffix, true)
     }
 
     fn create_with(suffix: &str, all_migrations: bool) -> Option<Self> {
@@ -166,6 +207,9 @@ impl TestDb {
         let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
         if all_migrations {
             apply_all_migrations(&mut migrator).expect("apply all ordered migrations");
+            migrator
+                .batch_execute(TEST_WORKSPACE_KEY_SQL)
+                .expect("install the test workspace key trigger");
         } else {
             apply_drive_migration(&mut migrator).expect("apply 0601_drive.sql");
         }
@@ -252,7 +296,7 @@ fn new_blob_service(
     let kek = SecretBytes::from_slice(&[0x42; DEK_LEN]);
     let kms = Arc::new(InMemoryKmsBroker::new(scope.region, kek, Box::new(OsRandom)).unwrap());
     let dek = SecretBytes::random(&OsRandom, DEK_LEN).unwrap();
-    let dek_id = DekId(Uuid::from_u128(scope.workspace_id.0.as_u128() + 9_000));
+    let dek_id = test_dek_id(scope);
     let wrapped = kms
         .wrap_dek(
             &DekContext {
@@ -676,8 +720,8 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
         // Attempt cross-workspace insert -> RLS WITH CHECK violation.
         assert!(raw
             .execute(
-                "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-                 VALUES ($1, $2, $3, $4, 'file', 'escape.txt', $5)",
+                "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 'file', 'escape.txt', $5, 'standard')",
                 &[
                     &sc_t1_w2.tenant_id.0,
                     &sc_t1_w2.workspace_id.0,
@@ -805,8 +849,8 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
         let insert_err = raw
             .execute(
                 "INSERT INTO drive_items \
-                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, trashed_at, purge_after) \
-                 VALUES ($1, $2, $3, $4, 'file', 'pre-trashed.txt', $5, now(), now() + interval '720 hours')",
+                    (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, trashed_at, purge_after, encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 'file', 'pre-trashed.txt', $5, now(), now() + interval '720 hours', 'standard')",
                 &[
                     &sc_t1_w1.tenant_id.0,
                     &sc_t1_w1.workspace_id.0,
@@ -1304,8 +1348,8 @@ fn migration_rls_roles_scope_isolation_and_fk_invariants() {
         .unwrap();
         raw.execute(
             "INSERT INTO drive_items \
-                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id) \
-             VALUES ($1, $2, $3, $4, 'file', 'missing-root-depth3.txt', $5)",
+                (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+             VALUES ($1, $2, $3, $4, 'file', 'missing-root-depth3.txt', $5, 'standard')",
             &[
                 &sc_t1_w1.tenant_id.0,
                 &sc_t1_w1.workspace_id.0,

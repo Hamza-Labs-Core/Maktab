@@ -1,8 +1,13 @@
 //! Regional storage contract and an atomic in-memory implementation.
 //!
-//! Each method maps onto one statement or restricted function in
-//! `migrations/0404_storage.sql`. Every call carries the transaction-local [`TxScope`]
-//! (`SET LOCAL maktab.tenant_id`, `maktab.actor_id`). Rows of another tenant are never
+//! This is the unit-test model of the storage rules. The PostgreSQL path is
+//! [`crate::storage::pg::PgStorageTx`] on `migrations/0603_storage.sql`, which keeps
+//! those rules in the Drive tables: `workspaces` (policy and `acl_epoch`), `drive_items`
+//! (the mode), `item_ancestors`, `blobs` and `versions` (envelope pointers), plus
+//! `workspace_keys`, `write_reservations` and `doc_acl`. There the scope is bound with
+//! parameterized `pg_catalog.set_config('maktab.tenant_id' | 'maktab.workspace_id' |
+//! 'maktab.region' | 'maktab.actor_id', $n, true)` after `SET LOCAL ROLE`; here
+//! [`TxScope`] stands for that binding. Rows of another tenant are never
 //! visible, a missing scope matches no rows and rejects every write, and pooled
 //! connections carry no scope between transactions. Conditional updates
 //! (`publish_version`, `swap_envelope`, `swap_wrapped_key`, `rotate_active_key`) are single
@@ -72,7 +77,7 @@ impl core::fmt::Debug for BlobName {
     }
 }
 
-/// `storage_workspaces` row.
+/// Workspace policy (`workspaces` in PostgreSQL; `acl_generation` is `acl_epoch`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkspaceRow {
     pub tenant_id: TenantId,
@@ -109,7 +114,8 @@ impl core::fmt::Debug for WorkspaceKeyRow {
     }
 }
 
-/// `objects` row. `mode`, the scope IDs and the workspace never change.
+/// Item row (`drive_items` in PostgreSQL). `mode`, the scope IDs and the workspace never
+/// change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObjectRow {
     pub tenant_id: TenantId,
@@ -133,7 +139,7 @@ pub struct EnvelopePointer {
     pub sealed_digest: [u8; 32],
 }
 
-/// `object_versions` row in the published state.
+/// Published envelope pointer (a `blobs` row referenced by `versions` in PostgreSQL).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VersionRow {
     pub scope: ObjectScope,
@@ -166,7 +172,7 @@ pub trait StorageStore: Send + Sync {
         workspace: WorkspaceId,
     ) -> Result<Option<WorkspaceRow>, StoreError>;
     fn insert_workspace(&self, tx: &TxScope, row: WorkspaceRow) -> Result<(), StoreError>;
-    /// `UPDATE storage_workspaces SET acl_generation = acl_generation + 1 ... RETURNING`.
+    /// `UPDATE workspaces SET acl_epoch = acl_epoch + 1 ... RETURNING`.
     fn bump_acl_generation(&self, tx: &TxScope, workspace: WorkspaceId) -> Result<u64, StoreError>;
 
     fn membership(&self, tx: &TxScope, actor: ActorId) -> Result<Option<Membership>, StoreError>;
@@ -178,7 +184,7 @@ pub trait StorageStore: Send + Sync {
         workspace: WorkspaceId,
         object: ObjectId,
     ) -> Result<Option<ObjectRow>, StoreError>;
-    /// `object_ancestors` for `object`, nearest first.
+    /// `item_ancestors` for `object`, nearest first.
     fn ancestors(
         &self,
         tx: &TxScope,
