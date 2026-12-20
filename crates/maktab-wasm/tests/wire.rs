@@ -1000,8 +1000,8 @@ fn cancel_and_release_are_silent_and_close_resets_the_link() {
 fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
     use maktab_protocol::web::sheet::{
         CellDetail, CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdit,
-        GridHit, GridPatch, GridViewport, RecalcStatus, RowId, SheetId, SheetReply, SheetRequest,
-        SheetTabSummary, WorkbookSummary,
+        GridFillDirection, GridHit, GridPatch, GridViewport, RecalcStatus, RowId, SheetId,
+        SheetReply, SheetRequest, SheetTabSummary, WorkbookSummary,
     };
 
     let date = CivilDate::new(2024, 2, 29).unwrap();
@@ -1021,6 +1021,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
         sel_focus_row: 2,
         sel_focus_col: 1,
         dark: false,
+        nav_seq: 7,
     };
 
     let requests = [
@@ -1059,12 +1060,11 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             id: [96; 16],
             command: Command::Grid(GridEdit::FillRange {
                 sheet: SheetId(1),
-                src_row: RowId(0),
-                src_col: ColId(0),
-                dst_start_row: RowId(0),
-                dst_start_col: ColId(0),
-                dst_end_row: RowId(5),
-                dst_end_col: ColId(0),
+                start_row: RowId(0),
+                start_col: ColId(0),
+                end_row: RowId(5),
+                end_col: ColId(2),
+                direction: GridFillDirection::Down,
                 date,
             }),
         }),
@@ -1174,6 +1174,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             can_redo: false,
             cells_truncated: false,
             fingerprint: [8; 32],
+            nav_seq: 7,
         })),
         Reply::Sheet(SheetReply::Hit(GridHit {
             hit: Some(CellRef::new(1, 1, 1)),

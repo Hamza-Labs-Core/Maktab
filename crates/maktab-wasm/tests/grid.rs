@@ -13,12 +13,11 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
-    CellRef, CivilDate, ColId, GridEdit, GridViewport, RowId, SheetId, SheetReply, SheetRequest,
-    MAX_GRID_PATCH_CELLS,
+    CellRef, CivilDate, ColId, GridEdit, GridFillDirection, GridViewport, RowId, SheetId,
+    SheetReply, SheetRequest, MAX_GRID_PATCH_CELLS,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
-use maktab_wasm::jadawel::grid::shift_formula_for_fill;
 use maktab_wasm::jadawel::JadawelSession;
 use std::sync::atomic::{AtomicU64, Ordering};
 use support::base_pack;
@@ -247,6 +246,7 @@ fn rtl_frozen_pane_hit_merged_anchor_and_hidden_row_projection() {
         sel_focus_row: 0,
         sel_focus_col: 0,
         dark: false,
+        nav_seq: 1,
     };
 
     // In RTL, row header sits on the RIGHT edge (~72px wide). Frozen column A sits immediately
@@ -382,6 +382,7 @@ fn sparse_large_sheet_projects_bounded_viewport_and_enforces_truncation_read_onl
                 sel_focus_row: 499_999,
                 sel_focus_col: 10,
                 dark: false,
+                nav_seq: 2,
             })),
             None,
         )
@@ -446,15 +447,140 @@ fn sparse_large_sheet_projects_bounded_viewport_and_enforces_truncation_read_onl
             retryable: false,
         }
     );
+    // F9 Recalculate must also be refused on read-only / truncated workbooks.
+    let f9_refused = trunc_rig
+        .send(
+            Request::Apply(Op {
+                id: [56; 16],
+                command: Command::Grid(GridEdit::Recalculate {
+                    date: CivilDate::new(2026, 6, 1).unwrap(),
+                }),
+            }),
+            None,
+        )
+        .0;
+    assert_eq!(
+        f9_refused,
+        Reply::Failed {
+            code: WebErrorCode::Permission,
+            retryable: false,
+        }
+    );
 }
 
 #[test]
 fn protected_sheet_zip_bomb_formula_delimited_export_and_fill_shifting() {
-    // Fill formula shifting preserves absolute anchors and quoted strings.
-    assert_eq!(
-        shift_formula_for_fill("=SUM($A$1:B2)+C$1+$D2+\"A1\"", 2, 1),
-        "=SUM($A$1:C4)+D$1+$D4+\"A1\""
-    );
+    // Batched multi-column Fill Down fills each column from its own top cell, preserves `$`
+    // absolute refs & quoted strings, undoes in one step, and hides leading `'` text prefix.
+    let date = CivilDate::new(2026, 6, 1).unwrap();
+    let mut fill_rig = Rig::new(JadawelSession::new());
+    assert!(matches!(
+        fill_rig.send(Request::New { rtl: false }, None).0,
+        Reply::Opened(_)
+    ));
+    for (id, r, c, raw) in [
+        (1u8, 0u32, 0u32, "10"),
+        (2, 1, 0, "20"),
+        (3, 2, 0, "30"),
+        (4, 0, 1, "=A1*2"),
+        (5, 0, 2, "=$A$1+A1"),
+        (6, 0, 3, "'=HYPERLINK(\"https://evil.example\")"),
+    ] {
+        assert!(matches!(
+            fill_rig
+                .send(
+                    Request::Apply(Op {
+                        id: [id; 16],
+                        command: Command::Grid(GridEdit::SetInput {
+                            at: CellRef::new(1, r, c),
+                            raw: raw.into(),
+                            date,
+                        }),
+                    }),
+                    None,
+                )
+                .0,
+            Reply::Applied { .. }
+        ));
+    }
+    // Leading `'` stores literal text with prefix hidden in display and preserved in raw.
+    let quoted = match fill_rig
+        .send(
+            Request::Sheet(SheetRequest::CellDetail {
+                at: CellRef::new(1, 0, 3),
+            }),
+            None,
+        )
+        .0
+    {
+        Reply::Sheet(SheetReply::Cell(c)) => c,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert!(!quoted.is_formula);
+    assert_eq!(quoted.display, "=HYPERLINK(\"https://evil.example\")");
+    assert_eq!(quoted.raw, "'=HYPERLINK(\"https://evil.example\")");
+
+    // B1:C3 Fill Down: column B gets A2*2/A3*2; column C gets $A$1+A2/$A$1+A3 (not B1!).
+    assert!(matches!(
+        fill_rig
+            .send(
+                Request::Apply(Op {
+                    id: [7; 16],
+                    command: Command::Grid(GridEdit::FillRange {
+                        sheet: SheetId(1),
+                        start_row: RowId(0),
+                        start_col: ColId(1),
+                        end_row: RowId(2),
+                        end_col: ColId(2),
+                        direction: GridFillDirection::Down,
+                        date,
+                    }),
+                }),
+                None,
+            )
+            .0,
+        Reply::Applied { .. }
+    ));
+    let c3 = match fill_rig
+        .send(
+            Request::Sheet(SheetRequest::CellDetail {
+                at: CellRef::new(1, 2, 2),
+            }),
+            None,
+        )
+        .0
+    {
+        Reply::Sheet(SheetReply::Cell(c)) => c,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(c3.raw, "=$A$1+A3");
+    assert_eq!(c3.display, "40");
+    // Single undo reverts all filled cells at once.
+    assert!(matches!(
+        fill_rig
+            .send(
+                Request::Apply(Op {
+                    id: [8; 16],
+                    command: Command::Grid(GridEdit::Undo),
+                }),
+                None,
+            )
+            .0,
+        Reply::Applied { .. }
+    ));
+    let c3_after = match fill_rig
+        .send(
+            Request::Sheet(SheetRequest::CellDetail {
+                at: CellRef::new(1, 2, 2),
+            }),
+            None,
+        )
+        .0
+    {
+        Reply::Sheet(SheetReply::Cell(c)) => c,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(c3_after.display, "");
 
     // Protected sheet refuses edits with Permission.
     let mut wb = Workbook::new("Protected", SourceFormat::Xlsx);

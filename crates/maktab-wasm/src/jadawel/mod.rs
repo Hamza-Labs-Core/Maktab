@@ -18,12 +18,11 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use clock::{emit_clock_invalid, to_core_date, WorkerCalcClock};
 use grid::{
-    all_sheet_summaries, build_layout, cell_detail_at, cell_raw_input, hit_test_grid,
-    project_grid_patch, recalc_status, shift_formula_for_fill, to_core_viewport, SheetIdMap,
-    MAX_FILL_CELLS,
+    all_sheet_summaries, build_layout, cell_detail_at, hit_test_grid, project_grid_patch,
+    recalc_status, to_core_viewport, SheetIdMap, MAX_FILL_CELLS,
 };
 use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate};
-use jadawel_core::edit::EditSession;
+use jadawel_core::edit::{EditSession, FillDirection};
 use jadawel_core::error::JadawelError;
 use jadawel_core::formula::{EvalLimits, RecalcReport};
 use jadawel_core::layout::GridLayout;
@@ -37,8 +36,8 @@ use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, ColId, DeadlineOutcome, GridEdit, GridHit, GridPatch, GridViewport, RowId,
-    SheetCacheState, SheetExportMode, SheetId, WorkbookSummary,
+    CellDetail, CellRef, ColId, DeadlineOutcome, GridEdit, GridFillDirection, GridHit, GridPatch,
+    GridViewport, RowId, SheetCacheState, SheetExportMode, SheetId, WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::sync::Arc;
@@ -190,6 +189,8 @@ pub struct JadawelSession {
     eval_limits: EvalLimits,
     calc_clock: Arc<dyn CalcClock>,
     telemetry_clock: fn() -> u64,
+    /// Last journaled civil date observed in this session (reused by legacy `Command::Sheet`).
+    journaled_date: Option<CoreCivilDate>,
 }
 
 fn zero_clock() -> u64 {
@@ -231,6 +232,7 @@ impl JadawelSession {
                 sel_focus_row: 0,
                 sel_focus_col: 0,
                 dark: false,
+                nav_seq: 0,
             },
             layout_cache: None,
             renderer: Renderer::new(),
@@ -239,6 +241,7 @@ impl JadawelSession {
             eval_limits: EvalLimits::default(),
             calc_clock,
             telemetry_clock: zero_clock,
+            journaled_date: None,
         }
     }
 
@@ -368,19 +371,18 @@ impl JadawelSession {
     fn apply_fill_range(
         &mut self,
         sheet_idx: usize,
-        src_row: u32,
-        src_col: u32,
-        dst_r0: u32,
-        dst_c0: u32,
-        dst_r1: u32,
-        dst_c1: u32,
+        start_row: u32,
+        start_col: u32,
+        end_row: u32,
+        end_col: u32,
+        direction: GridFillDirection,
         date: CoreCivilDate,
     ) -> Result<RecalcReport, WebErrorCode> {
         if !self.editable {
             return Err(WebErrorCode::Permission);
         }
-        let (r_lo, r_hi) = (dst_r0.min(dst_r1), dst_r0.max(dst_r1));
-        let (c_lo, c_hi) = (dst_c0.min(dst_c1), dst_c0.max(dst_c1));
+        let (r_lo, r_hi) = (start_row.min(end_row), start_row.max(end_row));
+        let (c_lo, c_hi) = (start_col.min(end_col), start_col.max(end_col));
         if r_hi >= MAX_EXCEL_ROWS || c_hi >= MAX_EXCEL_COLS {
             return Err(WebErrorCode::Conflict);
         }
@@ -388,7 +390,7 @@ impl JadawelSession {
         if area == 0 || area > MAX_FILL_CELLS as u64 {
             return Err(WebErrorCode::Limit);
         }
-        let raw_src = {
+        {
             let sess = self.session()?;
             let sh = sess
                 .workbook()
@@ -398,28 +400,21 @@ impl JadawelSession {
             if sh.protected {
                 return Err(WebErrorCode::Permission);
             }
-            cell_raw_input(sh, src_row, src_col)
+        }
+        let core_dir = match direction {
+            GridFillDirection::Down => FillDirection::Down,
+            GridFillDirection::Right => FillDirection::Right,
         };
         let started = (self.telemetry_clock)();
-        let mut last_report = RecalcReport::default();
-        for r in r_lo..=r_hi {
-            for c in c_lo..=c_hi {
-                if r == src_row && c == src_col {
-                    continue;
-                }
-                let dr = i64::from(r) - i64::from(src_row);
-                let dc = i64::from(c) - i64::from(src_col);
-                let target_raw = shift_formula_for_fill(&raw_src, dr, dc);
-                last_report = self
-                    .session_mut()?
-                    .set_cell_input_on(sheet_idx, r, c, &target_raw, date)
-                    .map_err(|e| map_jadawel_error(&e))?;
-            }
-        }
+        let report = self
+            .session_mut()?
+            .fill_range_on(sheet_idx, r_lo, c_lo, r_hi, c_hi, core_dir, date)
+            .map_err(|e| map_jadawel_error(&e))?;
+        self.journaled_date = Some(date);
         self.cache_only = false;
         self.layout_cache = None;
-        self.emit_recalc_event(&last_report, started);
-        Ok(last_report)
+        self.emit_recalc_event(&report, started);
+        Ok(report)
     }
 }
 
@@ -464,7 +459,9 @@ impl EngineSession for JadawelSession {
         self.active_viewport.sel_anchor_col = 0;
         self.active_viewport.sel_focus_row = 0;
         self.active_viewport.sel_focus_col = 0;
+        self.active_viewport.nav_seq = 0;
         self.layout_cache = None;
+        self.journaled_date = None;
 
         tracing::info!(
             name: "grid.open",
@@ -540,10 +537,17 @@ impl EngineSession for JadawelSession {
         let (focus_node, patch_status) = match &op.command {
             Command::Sheet(edit) => {
                 let sheet_idx = edit.sheet as usize;
-                let date = self.calc_clock.local_date().map_err(|err| {
-                    emit_clock_invalid(err);
-                    WebErrorCode::Conflict
-                })?;
+                let date = match self.journaled_date {
+                    Some(d) => d,
+                    None => {
+                        let sampled = self.calc_clock.local_date().map_err(|err| {
+                            emit_clock_invalid(err);
+                            WebErrorCode::Conflict
+                        })?;
+                        self.journaled_date = Some(sampled);
+                        sampled
+                    }
+                };
                 let report =
                     self.apply_set_input(sheet_idx, edit.row, edit.col, &edit.input, date)?;
                 let sess = self.session()?;
@@ -575,6 +579,7 @@ impl EngineSession for JadawelSession {
                 GridEdit::SetInput { at, raw, date } => {
                     let (sheet_idx, row, col) = self.sheet_ids.resolve_cell(*at)?;
                     let core_date = to_core_date(*date)?;
+                    self.journaled_date = Some(core_date);
                     let report = self.apply_set_input(sheet_idx, row, col, raw, core_date)?;
                     let sess = self.session()?;
                     let sh = &sess.workbook().sheets[sheet_idx];
@@ -592,7 +597,11 @@ impl EngineSession for JadawelSession {
                     (Some(node), status)
                 }
                 GridEdit::Recalculate { date } => {
+                    if !self.editable {
+                        return Err(WebErrorCode::Permission);
+                    }
                     let core_date = to_core_date(*date)?;
+                    self.journaled_date = Some(core_date);
                     let started = (self.telemetry_clock)();
                     let report = self
                         .session_mut()?
@@ -634,11 +643,20 @@ impl EngineSession for JadawelSession {
                     }
                     if let Some(d) = date {
                         let core_date = to_core_date(*d)?;
+                        self.journaled_date = Some(core_date);
                         let started = (self.telemetry_clock)();
-                        let report = self
+                        // Recalculate in place without pushing an undo checkpoint so the
+                        // remaining redo stack stays intact for consecutive redos.
+                        let res = self
                             .session_mut()?
-                            .recalculate_with_date(Some(core_date))
-                            .map_err(|e| map_jadawel_error(&e))?;
+                            .recalculate_in_place_with_date(Some(core_date));
+                        let report = match res {
+                            Ok(report) => report,
+                            Err(e) => {
+                                let _ = self.session_mut().map(EditSession::undo);
+                                return Err(map_jadawel_error(&e));
+                            }
+                        };
                         self.cache_only = false;
                         self.emit_recalc_event(&report, started);
                     }
@@ -694,12 +712,11 @@ impl EngineSession for JadawelSession {
                 }
                 GridEdit::FillRange {
                     sheet,
-                    src_row,
-                    src_col,
-                    dst_start_row,
-                    dst_start_col,
-                    dst_end_row,
-                    dst_end_col,
+                    start_row,
+                    start_col,
+                    end_row,
+                    end_col,
+                    direction,
                     date,
                 } => {
                     let sheet_idx = self
@@ -709,12 +726,11 @@ impl EngineSession for JadawelSession {
                     let core_date = to_core_date(*date)?;
                     let report = self.apply_fill_range(
                         sheet_idx,
-                        src_row.0,
-                        src_col.0,
-                        dst_start_row.0,
-                        dst_start_col.0,
-                        dst_end_row.0,
-                        dst_end_col.0,
+                        start_row.0,
+                        start_col.0,
+                        end_row.0,
+                        end_col.0,
+                        *direction,
                         core_date,
                     )?;
                     let status = if report.incomplete() {
@@ -1021,6 +1037,7 @@ impl EngineSession for JadawelSession {
             sess.can_undo(),
             sess.can_redo(),
             fp,
+            vp.nav_seq,
         ))
     }
 

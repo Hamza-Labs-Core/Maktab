@@ -4,7 +4,6 @@
 use jadawel_core::formula::RecalcReport;
 use jadawel_core::layout::{DisplayList, GridLayout, SelectionRange, Viewport as CoreViewport};
 use jadawel_core::model::{CellError, CellValue, Sheet, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
-use jadawel_core::write::col_index_to_letters;
 use maktab_protocol::web::frame::Viewport as WireViewport;
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, CellSpan, CellSummary, CellValueState, ColId, GridHit, GridPatch,
@@ -18,8 +17,8 @@ use std::collections::BTreeSet;
 pub const OVERSCAN_ROWS: u32 = 2;
 pub const OVERSCAN_COLS: u32 = 2;
 
-/// Maximum cells rewritten in a single `FillRange` operation.
-pub const MAX_FILL_CELLS: usize = 10_000;
+/// Maximum cells rewritten in a single batched `FillRange` operation.
+pub const MAX_FILL_CELLS: usize = jadawel_core::edit::MAX_RANGE_EDIT_CELLS;
 
 /// Session-scoped mapping from stable [`SheetId`] values to live engine sheet indices.
 #[derive(Debug, Clone, Default)]
@@ -86,7 +85,9 @@ pub fn to_core_viewport(vp: &GridViewport) -> CoreViewport {
     }
 }
 
-/// Format the raw formula-bar input for `(row, col)`: formulas include their leading `=`.
+/// Format the raw formula-bar input for `(row, col)`: formulas include their leading `=`,
+/// and literal text starting with `=` or `'` carries an Excel leading apostrophe so
+/// re-submitting from the formula bar preserves it as text.
 pub fn cell_raw_input(sheet: &Sheet, row: u32, col: u32) -> String {
     let Some(cell) = sheet.get_cell(row, col) else {
         return String::new();
@@ -96,6 +97,15 @@ pub fn cell_raw_input(sheet: &Sheet, row: u32, col: u32) -> String {
         out.push('=');
         out.push_str(formula);
         out
+    } else if let CellValue::Text(text) = &cell.value {
+        if text.starts_with('=') || text.starts_with('\'') {
+            let mut out = String::with_capacity(text.len() + 1);
+            out.push('\'');
+            out.push_str(text);
+            out
+        } else {
+            text.to_string()
+        }
     } else {
         cell.value.to_plain_string()
     }
@@ -352,6 +362,7 @@ pub fn project_grid_patch(
     can_undo: bool,
     can_redo: bool,
     fingerprint: [u8; 32],
+    nav_seq: u64,
 ) -> GridPatch {
     let sheet = &wb.sheets[sheet_idx];
     let max_row = layout.extent_rows().saturating_sub(1);
@@ -381,12 +392,14 @@ pub fn project_grid_patch(
             rows.insert(r);
         }
     }
+    let mut truncated = dl.cells_truncated;
     for r in over_r0..=over_r1 {
         if !sheet.is_row_hidden(r) {
+            if rows.len() >= 64 && !rows.contains(&r) {
+                truncated = true;
+                break;
+            }
             rows.insert(r);
-        }
-        if rows.len() >= 64 {
-            break;
         }
     }
     rows.insert(active_r);
@@ -404,10 +417,11 @@ pub fn project_grid_patch(
     }
     for c in over_c0..=over_c1 {
         if !sheet.is_col_hidden(c) {
+            if cols.len() >= 32 && !cols.contains(&c) {
+                truncated = true;
+                break;
+            }
             cols.insert(c);
-        }
-        if cols.len() >= 32 {
-            break;
         }
     }
     cols.insert(active_c);
@@ -415,7 +429,6 @@ pub fn project_grid_patch(
     let mut cells = Vec::new();
     let mut seen_anchors = BTreeSet::new();
     let mut active_included = false;
-    let mut truncated = dl.cells_truncated;
 
     // Reserve one slot so the active cell is always projected even at capacity.
     let soft_cap = MAX_GRID_PATCH_CELLS.saturating_sub(1);
@@ -495,6 +508,7 @@ pub fn project_grid_patch(
         can_redo,
         cells_truncated: truncated,
         fingerprint,
+        nav_seq,
     }
 }
 
@@ -538,144 +552,4 @@ fn make_cell_summary(
         rtl,
         merge,
     }
-}
-
-/// Translate relative A1 cell references in a formula by `(dr, dc)` for Excel-compatible
-/// fill operations while preserving `$` absolute markers and quoted strings/sheet names.
-pub fn shift_formula_for_fill(raw: &str, dr: i64, dc: i64) -> String {
-    if !raw.starts_with('=') || (dr == 0 && dc == 0) {
-        return raw.to_owned();
-    }
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len() + 8);
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        // Preserve double-quoted strings and single-quoted sheet names verbatim.
-        if b == b'"' || b == b'\'' {
-            let quote = b;
-            out.push(quote as char);
-            i += 1;
-            while i < bytes.len() {
-                let c = bytes[i];
-                if c == quote {
-                    out.push(quote as char);
-                    i += 1;
-                    if i < bytes.len() && bytes[i] == quote {
-                        out.push(quote as char);
-                        i += 1;
-                        continue;
-                    }
-                    break;
-                }
-                let ch = raw[i..].chars().next().unwrap();
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-            continue;
-        }
-
-        // Check for optional `$` + 1..=3 ASCII letters + optional `$` + digits not preceded
-        // by an identifier char and not followed by `(` (function call) or identifier char.
-        let prev_ident = i > 0
-            && (bytes[i - 1].is_ascii_alphanumeric()
-                || bytes[i - 1] == b'_'
-                || bytes[i - 1] == b'.');
-        if !prev_ident && (b == b'$' || b.is_ascii_alphabetic()) {
-            if let Some((end, replacement)) = try_shift_a1_token(raw, i, dr, dc) {
-                out.push_str(&replacement);
-                i = end;
-                continue;
-            }
-        }
-
-        let ch = raw[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn try_shift_a1_token(raw: &str, start: usize, dr: i64, dc: i64) -> Option<(usize, String)> {
-    let bytes = raw.as_bytes();
-    let mut p = start;
-    let abs_col = if p < bytes.len() && bytes[p] == b'$' {
-        p += 1;
-        true
-    } else {
-        false
-    };
-    let col_start = p;
-    while p < bytes.len() && bytes[p].is_ascii_alphabetic() {
-        p += 1;
-    }
-    let col_len = p - col_start;
-    if col_len == 0 || col_len > 3 {
-        return None;
-    }
-    let abs_row = if p < bytes.len() && bytes[p] == b'$' {
-        p += 1;
-        true
-    } else {
-        false
-    };
-    let row_start = p;
-    while p < bytes.len() && bytes[p].is_ascii_digit() {
-        p += 1;
-    }
-    if p == row_start {
-        return None;
-    }
-    // Reject function calls (`LOG10(`), identifiers (`A1_foo`), or sheet prefixes (`Sheet1!`).
-    if p < bytes.len()
-        && (bytes[p] == b'('
-            || bytes[p] == b'!'
-            || bytes[p].is_ascii_alphanumeric()
-            || bytes[p] == b'_'
-            || bytes[p] == b'.')
-    {
-        return None;
-    }
-
-    let col_idx = letters_to_col_index(&raw[col_start..col_start + col_len])?;
-    let row_1based: i64 = raw[row_start..p].parse().ok()?;
-    if row_1based < 1 || row_1based > i64::from(MAX_EXCEL_ROWS) {
-        return None;
-    }
-    let new_col = if abs_col {
-        i64::from(col_idx)
-    } else {
-        i64::from(col_idx) + dc
-    };
-    let new_row = if abs_row { row_1based } else { row_1based + dr };
-    if new_col < 0
-        || new_col >= i64::from(MAX_EXCEL_COLS)
-        || new_row < 1
-        || new_row > i64::from(MAX_EXCEL_ROWS)
-    {
-        return Some((p, "#REF!".to_owned()));
-    }
-    let mut out = String::new();
-    if abs_col {
-        out.push('$');
-    }
-    out.push_str(&col_index_to_letters(new_col as u32));
-    if abs_row {
-        out.push('$');
-    }
-    out.push_str(&new_row.to_string());
-    Some((p, out))
-}
-
-fn letters_to_col_index(letters: &str) -> Option<u32> {
-    let mut acc: u32 = 0;
-    for b in letters.bytes() {
-        let up = b.to_ascii_uppercase();
-        if !up.is_ascii_uppercase() {
-            return None;
-        }
-        acc = acc.checked_mul(26)?.checked_add(u32::from(up - b'A') + 1)?;
-    }
-    let idx = acc.checked_sub(1)?;
-    (idx < MAX_EXCEL_COLS).then_some(idx)
 }

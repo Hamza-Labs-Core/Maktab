@@ -36,11 +36,30 @@ pub struct ProjectedCell {
     pub is_formula: bool,
     pub rtl: bool,
     pub active: bool,
+    pub selected: bool,
 }
 
 /// Group flat [`GridPatch::cells`] into sorted accessible rows with one-based ARIA
 /// indices, merge spans, and exact active-descendant tracking.
 pub fn project_accessible_rows(patch: &GridPatch) -> Vec<ProjectedRow> {
+    project_accessible_rows_with_selection(
+        patch,
+        (
+            patch.active_row_index,
+            patch.active_col_index,
+            patch.active_row_index,
+            patch.active_col_index,
+        ),
+    )
+}
+
+/// Group flat [`GridPatch::cells`] into sorted accessible rows, marking `selected` on every
+/// cell inside the inclusive Shift-range selection `(r0, c0, r1, c1)`.
+pub fn project_accessible_rows_with_selection(
+    patch: &GridPatch,
+    selection: (u32, u32, u32, u32),
+) -> Vec<ProjectedRow> {
+    let (sel_r0, sel_c0, sel_r1, sel_c1) = selection;
     let mut by_row: BTreeMap<u32, Vec<&CellSummary>> = BTreeMap::new();
     for cell in &patch.cells {
         by_row.entry(cell.row_index).or_default().push(cell);
@@ -54,6 +73,17 @@ pub fn project_accessible_rows(patch: &GridPatch) -> Vec<ProjectedRow> {
                 .map(|c| {
                     let active = c.row_index == patch.active_row_index
                         && c.col_index == patch.active_col_index;
+                    let r_end = c.merge.map_or(c.row_index, |m| {
+                        c.row_index.saturating_add(m.row_span.saturating_sub(1))
+                    });
+                    let c_end = c.merge.map_or(c.col_index, |m| {
+                        c.col_index.saturating_add(m.col_span.saturating_sub(1))
+                    });
+                    let selected = active
+                        || (c.row_index <= sel_r1
+                            && r_end >= sel_r0
+                            && c.col_index <= sel_c1
+                            && c_end >= sel_c0);
                     ProjectedCell {
                         dom_id: cell_dom_id(c.row_index, c.col_index),
                         row_index: c.row_index,
@@ -67,6 +97,7 @@ pub fn project_accessible_rows(patch: &GridPatch) -> Vec<ProjectedRow> {
                         is_formula: c.is_formula,
                         rtl: c.rtl,
                         active,
+                        selected,
                     }
                 })
                 .collect();

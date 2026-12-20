@@ -7,10 +7,11 @@ mod support;
 use jadawel_core::model::{Cell, CellValue, Sheet, SourceFormat, Workbook};
 use jadawel_core::write::write_xlsx;
 use maktab_protocol::web::frame::{
-    release_tag, Command, Envelope, Op, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
+    release_tag, Command, Envelope, Op, Reply, Request, SheetEdit, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
-    CellRef, CellValueState, CivilDate, ColId, GridEdit, RowId, SheetId, SheetReply, SheetRequest,
+    CellRef, CellValueState, CivilDate, ColId, GridEdit, GridFillDirection, RowId, SheetId,
+    SheetReply, SheetRequest,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -292,12 +293,11 @@ fn edit_fill_undo_redo_and_xlsx_reopen_round_trip() {
                 id: [6; 16],
                 command: Command::Grid(GridEdit::FillRange {
                     sheet: SheetId(1),
-                    src_row: RowId(2),
-                    src_col: ColId(0),
-                    dst_start_row: RowId(2),
-                    dst_start_col: ColId(0),
-                    dst_end_row: RowId(2),
-                    dst_end_col: ColId(1),
+                    start_row: RowId(2),
+                    start_col: ColId(0),
+                    end_row: RowId(2),
+                    end_col: ColId(1),
+                    direction: GridFillDirection::Right,
                     date,
                 }),
             }),
@@ -310,7 +310,7 @@ fn edit_fill_undo_redo_and_xlsx_reopen_round_trip() {
     assert_eq!(b3.raw, "=B1+B2");
     assert_eq!(b3.display, "12");
 
-    // Undo restores B3 empty, Redo brings 12 back.
+    // Multi-step Undo + Redo with explicit date must work repeatedly (not clear redo stack!).
     assert!(matches!(
         rig.send(
             Request::Apply(Op {
@@ -326,6 +326,19 @@ fn edit_fill_undo_redo_and_xlsx_reopen_round_trip() {
     assert!(matches!(
         rig.send(
             Request::Apply(Op {
+                id: [17; 16],
+                command: Command::Grid(GridEdit::Undo),
+            }),
+            None
+        )
+        .0,
+        Reply::Applied { .. }
+    ));
+    assert_eq!(rig.cell(1, 1, 1).display, "");
+    // First redo restores B2=7; second redo restores B3=12!
+    assert!(matches!(
+        rig.send(
+            Request::Apply(Op {
                 id: [8; 16],
                 command: Command::Grid(GridEdit::Redo { date: Some(date) }),
             }),
@@ -334,7 +347,39 @@ fn edit_fill_undo_redo_and_xlsx_reopen_round_trip() {
         .0,
         Reply::Applied { .. }
     ));
+    assert_eq!(rig.cell(1, 1, 1).display, "7");
+    assert!(matches!(
+        rig.send(
+            Request::Apply(Op {
+                id: [18; 16],
+                command: Command::Grid(GridEdit::Redo { date: Some(date) }),
+            }),
+            None
+        )
+        .0,
+        Reply::Applied { .. }
+    ));
     assert_eq!(rig.cell(1, 2, 1).display, "12");
+
+    // Legacy Command::Sheet reuses the session's journaled date instead of live clock.
+    assert!(matches!(
+        rig.send(
+            Request::Apply(Op {
+                id: [19; 16],
+                command: Command::Sheet(SheetEdit {
+                    sheet: 0,
+                    row: 5,
+                    col: 0,
+                    input: "=TODAY()".into(),
+                }),
+            }),
+            None
+        )
+        .0,
+        Reply::Applied { .. }
+    ));
+    let today_serial = rig.cell(1, 5, 0).display;
+    assert_eq!(today_serial, "46188");
 
     // Export edited XLSX and reopen in a fresh worker.
     let (exp_reply, exp_payload) = rig.send(Request::Export(LocalFormat::Xlsx), None);

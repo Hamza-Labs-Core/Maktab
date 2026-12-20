@@ -377,6 +377,30 @@ impl ClockFaultKind {
     }
 }
 
+/// Direction for a batched range fill (`Ctrl+D` / `Ctrl+R`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum GridFillDirection {
+    Down,
+    Right,
+}
+
+impl GridFillDirection {
+    fn wire(self) -> u8 {
+        match self {
+            Self::Down => 0,
+            Self::Right => 1,
+        }
+    }
+
+    fn from_wire(tag: u8) -> Result<Self, WebErrorCode> {
+        match tag {
+            0 => Ok(Self::Down),
+            1 => Ok(Self::Right),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
+
 /// Journaled spreadsheet mutations carried in [`super::frame::Command::Grid`] (wire tag `7`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GridEdit {
@@ -401,15 +425,16 @@ pub enum GridEdit {
         end_col: ColId,
         date: CivilDate,
     },
-    /// Fill from a source anchor cell across a destination range (Excel Ctrl+D / Ctrl+R / fill).
+    /// Fill an inclusive rectangular selection down (`Ctrl+D`) or right (`Ctrl+R`) matching Excel:
+    /// each column fills from its own top cell (or single selected row from the row above), and
+    /// each row fills from its own left cell (or single selected column from the column left).
     FillRange {
         sheet: SheetId,
-        src_row: RowId,
-        src_col: ColId,
-        dst_start_row: RowId,
-        dst_start_col: ColId,
-        dst_end_row: RowId,
-        dst_end_col: ColId,
+        start_row: RowId,
+        start_col: ColId,
+        end_row: RowId,
+        end_col: ColId,
+        direction: GridFillDirection,
         date: CivilDate,
     },
 }
@@ -465,22 +490,20 @@ impl GridEdit {
             }
             Self::FillRange {
                 sheet,
-                src_row,
-                src_col,
-                dst_start_row,
-                dst_start_col,
-                dst_end_row,
-                dst_end_col,
+                start_row,
+                start_col,
+                end_row,
+                end_col,
+                direction,
                 date,
             } => {
                 w.u8(6);
                 w.u32(sheet.0);
-                w.u32(src_row.0);
-                w.u32(src_col.0);
-                w.u32(dst_start_row.0);
-                w.u32(dst_start_col.0);
-                w.u32(dst_end_row.0);
-                w.u32(dst_end_col.0);
+                w.u32(start_row.0);
+                w.u32(start_col.0);
+                w.u32(end_row.0);
+                w.u32(end_col.0);
+                w.u8(direction.wire());
                 date.write(w);
             }
         }
@@ -516,12 +539,11 @@ impl GridEdit {
             },
             6 => Self::FillRange {
                 sheet: SheetId(r.u32()?),
-                src_row: RowId(r.u32()?),
-                src_col: ColId(r.u32()?),
-                dst_start_row: RowId(r.u32()?),
-                dst_start_col: ColId(r.u32()?),
-                dst_end_row: RowId(r.u32()?),
-                dst_end_col: ColId(r.u32()?),
+                start_row: RowId(r.u32()?),
+                start_col: ColId(r.u32()?),
+                end_row: RowId(r.u32()?),
+                end_col: ColId(r.u32()?),
+                direction: GridFillDirection::from_wire(r.u8()?)?,
                 date: CivilDate::read(r)?,
             },
             _ => return Err(WebErrorCode::BadFrame),
@@ -548,6 +570,9 @@ pub struct GridViewport {
     pub sel_focus_row: u32,
     pub sel_focus_col: u32,
     pub dark: bool,
+    /// Monotonic client navigation sequence echoed on the resulting [`GridPatch`] so late
+    /// replies cannot overwrite a newer local active cell.
+    pub nav_seq: u64,
 }
 
 impl GridViewport {
@@ -565,6 +590,7 @@ impl GridViewport {
         w.u32(self.sel_focus_row);
         w.u32(self.sel_focus_col);
         w.bool(self.dark);
+        w.u64(self.nav_seq);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
@@ -582,6 +608,7 @@ impl GridViewport {
             sel_focus_row: r.u32()?,
             sel_focus_col: r.u32()?,
             dark: r.bool()?,
+            nav_seq: r.u64()?,
         };
         if vp.width_px == 0
             || vp.height_px == 0
@@ -872,6 +899,8 @@ pub struct GridPatch {
     pub can_redo: bool,
     pub cells_truncated: bool,
     pub fingerprint: [u8; 32],
+    /// Navigation sequence echoed from the [`GridViewport`] that produced this patch.
+    pub nav_seq: u64,
 }
 
 impl GridPatch {
@@ -909,6 +938,7 @@ impl GridPatch {
         w.bool(self.can_redo);
         w.bool(self.cells_truncated);
         w.raw(&self.fingerprint);
+        w.u64(self.nav_seq);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
@@ -973,6 +1003,7 @@ impl GridPatch {
             can_redo: r.bool()?,
             cells_truncated: r.bool()?,
             fingerprint: r.array()?,
+            nav_seq: r.u64()?,
         })
     }
 }

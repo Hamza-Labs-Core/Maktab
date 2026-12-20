@@ -347,36 +347,44 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(todayVal, hijriVal, "TODAY() and HIJRI.TODAY() should agree on serial date");
       await closeDoc(page);
 
-      // 3. Worker-crash recovery: trap after edit, verify auto-recovery to generation 2 replays edit.
-      state.traps = [10];
+      // 3. Worker-crash recovery: fresh context so the immutable-cached worker from steps 1-2
+      // does not bypass the injected trap; verify auto-recovery to generation 2 replays edit.
+      assert.deepEqual(errors, []);
+      assert.deepEqual(external, []);
+      assertSheetTelemetryRedacted(log);
+
+      // Trap after message 15 so open (~8 msgs) + click (~2 msgs) + edit commit & ack (~3 msgs)
+      // complete on generation 1 before the zoom loop triggers the trap and generation 2 replay.
+      state.traps = [15];
+      const crash = await openApp(browser, origin, true);
       await openSheet(
-        page,
+        crash.page,
         "calendar.xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         calendarXlsx,
       );
-      await page.locator("#grid-cell-r0-c1").click();
-      await page.locator("#sheetFormulaInput").fill("بعد التعديل");
-      await page.locator("#sheetFormulaInput").press("Enter");
-      await page.waitForFunction(
+      await crash.page.locator("#grid-cell-r0-c1").click();
+      await crash.page.locator("#sheetFormulaInput").fill("بعد التعديل");
+      await crash.page.locator("#sheetFormulaInput").press("Enter");
+      await crash.page.waitForFunction(
         () => document.querySelector("#grid-cell-r0-c1")?.textContent === "بعد التعديل",
       );
       // Trigger additional viewport messages until the injected trap fires and generation 2 recovers.
-      for (let i = 0; i < 8; i++) {
-        if ((await page.locator("#enginePanel").getAttribute("data-engine-generation")) === "2") break;
-        await page.locator("#sheetZoomIn").click();
-        await page.waitForTimeout(100);
+      for (let i = 0; i < 12; i++) {
+        if ((await crash.page.locator("#enginePanel").getAttribute("data-engine-generation")) === "2") break;
+        await crash.page.locator("#sheetZoomIn").click();
+        await crash.page.waitForTimeout(100);
       }
-      await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
-      await page.waitForFunction(
+      await crash.page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+      await crash.page.waitForFunction(
         () => document.querySelector("#grid-cell-r0-c1")?.textContent === "بعد التعديل",
       );
-      assert.match(log.join("\n"), /worker\.trap/);
-      assert.match(log.join("\n"), /worker\.replay/);
+      assert.match(crash.log.join("\n"), /worker\.trap/);
+      assert.match(crash.log.join("\n"), /worker\.replay/);
 
-      assert.deepEqual(errors, []);
-      assert.deepEqual(external, []);
-      assertSheetTelemetryRedacted(log);
+      assert.deepEqual(crash.errors, []);
+      assert.deepEqual(crash.external, []);
+      assertSheetTelemetryRedacted(crash.log);
     },
   );
 }

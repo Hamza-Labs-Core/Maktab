@@ -4,9 +4,9 @@
 use crate::jadawel::{normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump};
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::sheet::{
-    CellRef, CivilDate, ColId, GridEdit, GridHit, GridPatch, GridViewport, RowId, SheetId,
-    SheetTabSummary, WorkbookSummary, MAX_GRID_COLS, MAX_GRID_ROWS, MAX_GRID_ZOOM_Q,
-    MIN_GRID_ZOOM_Q,
+    CellRef, CivilDate, ColId, GridEdit, GridFillDirection, GridHit, GridPatch, GridViewport,
+    RowId, SheetId, SheetTabSummary, WorkbookSummary, MAX_GRID_COLS, MAX_GRID_ROWS,
+    MAX_GRID_ZOOM_Q, MIN_GRID_ZOOM_Q,
 };
 
 /// Default zoom steps matching Excel presets (25% to 400%).
@@ -41,6 +41,11 @@ pub struct JadawelGridState {
     pub dark: bool,
     pub recovery_conflict: bool,
     pub pending_csv_confirm: Option<SheetId>,
+    /// Monotonic local navigation sequence echoed on `GridViewport` / `GridPatch` so late
+    /// worker replies cannot overwrite a newer active cell.
+    pub nav_seq: u64,
+    /// Excel `End` mode toggle: the next arrow key jumps to the data edge.
+    pub end_mode: bool,
 }
 
 impl Default for JadawelGridState {
@@ -63,6 +68,8 @@ impl Default for JadawelGridState {
             dark: false,
             recovery_conflict: false,
             pending_csv_confirm: None,
+            nav_seq: 0,
+            end_mode: false,
         }
     }
 }
@@ -215,9 +222,23 @@ impl JadawelGridState {
         };
     }
 
+    fn bump_nav_seq(&mut self) {
+        self.nav_seq = self.nav_seq.wrapping_add(1).max(1);
+    }
+
+    /// Confirmed active cell `(row, col)` whose worker `GridPatch` (including formula bar
+    /// raw text) has landed; falls back to the local active cell before the first patch.
+    pub fn confirmed_active_coords(&self) -> (u32, u32) {
+        match &self.patch {
+            Some(patch) => (patch.active_row_index, patch.active_col_index),
+            None => (self.active_row, self.active_col),
+        }
+    }
+
     pub fn select_cell(&mut self, row: u32, col: u32, extend: bool) {
         let r = row.min(self.max_rows().saturating_sub(1));
         let c = col.min(self.max_cols().saturating_sub(1));
+        self.end_mode = false;
         if extend {
             self.sel_focus_row = r;
             self.sel_focus_col = c;
@@ -229,6 +250,7 @@ impl JadawelGridState {
             self.sel_focus_row = r;
             self.sel_focus_col = c;
         }
+        self.bump_nav_seq();
         self.ensure_cell_in_scroll_view(r, c);
     }
 
@@ -260,6 +282,8 @@ impl JadawelGridState {
         self.sel_focus_col = 0;
         self.scroll_x = 0;
         self.scroll_y = 0;
+        self.end_mode = false;
+        self.bump_nav_seq();
         true
     }
 
@@ -276,11 +300,25 @@ impl JadawelGridState {
         self.summary = Some(summary);
     }
 
-    pub fn on_patch(&mut self, patch: GridPatch) {
+    /// Apply a worker [`GridPatch`]. Returns `false` and leaves the active cell untouched
+    /// when `patch` is stale (`patch.nav_seq != 0 && patch.nav_seq < self.nav_seq`).
+    pub fn on_patch(&mut self, patch: GridPatch) -> bool {
+        if patch.nav_seq != 0 && patch.nav_seq < self.nav_seq {
+            return false;
+        }
+        let has_range =
+            self.sel_anchor_row != self.sel_focus_row || self.sel_anchor_col != self.sel_focus_col;
         self.active_sheet = patch.sheet;
         self.active_row = patch.active_row_index;
         self.active_col = patch.active_col_index;
+        if !has_range {
+            self.sel_anchor_row = patch.active_row_index;
+            self.sel_anchor_col = patch.active_col_index;
+            self.sel_focus_row = patch.active_row_index;
+            self.sel_focus_col = patch.active_col_index;
+        }
         self.patch = Some(patch);
+        true
     }
 
     pub fn on_hit(&mut self, hit: &GridHit, extend: bool) -> bool {
@@ -318,6 +356,7 @@ impl JadawelGridState {
             sel_focus_row: self.sel_focus_row,
             sel_focus_col: self.sel_focus_col,
             dark: self.dark,
+            nav_seq: self.nav_seq,
         }
     }
 
@@ -370,40 +409,40 @@ impl JadawelGridState {
                     return GridKeyOutcome::Ignored;
                 }
                 "d" | "D" => {
-                    // Excel Fill Down from top row of selection.
+                    // Excel Fill Down: multi-row fills each column from its own top cell;
+                    // single-row (row > 0) fills from the row directly above.
                     if !self.is_editable() {
                         return GridKeyOutcome::Ignored;
                     }
                     let (r0, c0, r1, c1) = self.selection_bounds();
-                    if r1 > r0 {
+                    if r1 > r0 || r0 > 0 {
                         return GridKeyOutcome::ApplyEdit(GridEdit::FillRange {
                             sheet: self.active_sheet,
-                            src_row: RowId(r0),
-                            src_col: ColId(c0),
-                            dst_start_row: RowId(r0),
-                            dst_start_col: ColId(c0),
-                            dst_end_row: RowId(r1),
-                            dst_end_col: ColId(c1),
+                            start_row: RowId(r0),
+                            start_col: ColId(c0),
+                            end_row: RowId(r1),
+                            end_col: ColId(c1),
+                            direction: GridFillDirection::Down,
                             date,
                         });
                     }
                     return GridKeyOutcome::Ignored;
                 }
                 "r" | "R" => {
-                    // Excel Fill Right / Fill Across from leading column of selection.
+                    // Excel Fill Right: multi-col fills each row from its own left cell;
+                    // single-col (col > 0) fills from the column directly left.
                     if !self.is_editable() {
                         return GridKeyOutcome::Ignored;
                     }
                     let (r0, c0, r1, c1) = self.selection_bounds();
-                    if c1 > c0 {
+                    if c1 > c0 || c0 > 0 {
                         return GridKeyOutcome::ApplyEdit(GridEdit::FillRange {
                             sheet: self.active_sheet,
-                            src_row: RowId(r0),
-                            src_col: ColId(c0),
-                            dst_start_row: RowId(r0),
-                            dst_start_col: ColId(c0),
-                            dst_end_row: RowId(r1),
-                            dst_end_col: ColId(c1),
+                            start_row: RowId(r0),
+                            start_col: ColId(c0),
+                            end_row: RowId(r1),
+                            end_col: ColId(c1),
+                            direction: GridFillDirection::Right,
                             date,
                         });
                     }
@@ -411,6 +450,33 @@ impl JadawelGridState {
                 }
                 "Home" => {
                     self.select_cell(0, 0, shift);
+                    return GridKeyOutcome::ViewportChanged;
+                }
+                "End" => {
+                    let (last_r, last_c) = self.used_last_cell();
+                    self.select_cell(last_r, last_c, shift);
+                    return GridKeyOutcome::ViewportChanged;
+                }
+                "ArrowUp" => {
+                    let (nr, nc) = self.jump_data_edge(cur_r, cur_c, -1, 0);
+                    self.select_cell(nr, nc, shift);
+                    return GridKeyOutcome::ViewportChanged;
+                }
+                "ArrowDown" => {
+                    let (nr, nc) = self.jump_data_edge(cur_r, cur_c, 1, 0);
+                    self.select_cell(nr, nc, shift);
+                    return GridKeyOutcome::ViewportChanged;
+                }
+                "ArrowLeft" => {
+                    let dc = if rtl { 1 } else { -1 };
+                    let (nr, nc) = self.jump_data_edge(cur_r, cur_c, 0, dc);
+                    self.select_cell(nr, nc, shift);
+                    return GridKeyOutcome::ViewportChanged;
+                }
+                "ArrowRight" => {
+                    let dc = if rtl { -1 } else { 1 };
+                    let (nr, nc) = self.jump_data_edge(cur_r, cur_c, 0, dc);
+                    self.select_cell(nr, nc, shift);
                     return GridKeyOutcome::ViewportChanged;
                 }
                 "+" | "=" => {
@@ -433,48 +499,80 @@ impl JadawelGridState {
             }
         }
 
+        if key == "End" {
+            self.end_mode = !self.end_mode;
+            return GridKeyOutcome::ViewportChanged;
+        }
+        let end_jump = self.end_mode;
+        self.end_mode = false;
+        let (mr0, mc0, mr1, mc1) = self.merge_bounds_at(cur_r, cur_c);
+
         match key {
             "ArrowUp" => {
-                self.select_cell(cur_r.saturating_sub(1), cur_c, shift);
+                let (nr, nc) = if end_jump {
+                    self.jump_data_edge(cur_r, cur_c, -1, 0)
+                } else {
+                    let base = if shift { cur_r } else { mr0 };
+                    (base.saturating_sub(1), cur_c)
+                };
+                self.select_cell(nr, nc, shift);
                 GridKeyOutcome::ViewportChanged
             }
             "ArrowDown" => {
-                self.select_cell(cur_r.saturating_add(1).min(max_r), cur_c, shift);
+                let (nr, nc) = if end_jump {
+                    self.jump_data_edge(cur_r, cur_c, 1, 0)
+                } else {
+                    let base = if shift { cur_r } else { mr1 };
+                    (base.saturating_add(1).min(max_r), cur_c)
+                };
+                self.select_cell(nr, nc, shift);
                 GridKeyOutcome::ViewportChanged
             }
             // Visual arrows respect RTL sheet direction: in RTL, ArrowLeft advances logically.
             "ArrowLeft" => {
-                let next_c = if rtl {
-                    cur_c.saturating_add(1).min(max_c)
+                let (nr, nc) = if end_jump {
+                    let dc = if rtl { 1 } else { -1 };
+                    self.jump_data_edge(cur_r, cur_c, 0, dc)
+                } else if rtl {
+                    let base = if shift { cur_c } else { mc1 };
+                    (cur_r, base.saturating_add(1).min(max_c))
                 } else {
-                    cur_c.saturating_sub(1)
+                    let base = if shift { cur_c } else { mc0 };
+                    (cur_r, base.saturating_sub(1))
                 };
-                self.select_cell(cur_r, next_c, shift);
+                self.select_cell(nr, nc, shift);
                 GridKeyOutcome::ViewportChanged
             }
             "ArrowRight" => {
-                let next_c = if rtl {
-                    cur_c.saturating_sub(1)
+                let (nr, nc) = if end_jump {
+                    let dc = if rtl { -1 } else { 1 };
+                    self.jump_data_edge(cur_r, cur_c, 0, dc)
+                } else if rtl {
+                    let base = if shift { cur_c } else { mc0 };
+                    (cur_r, base.saturating_sub(1))
                 } else {
-                    cur_c.saturating_add(1).min(max_c)
+                    let base = if shift { cur_c } else { mc1 };
+                    (cur_r, base.saturating_add(1).min(max_c))
                 };
-                self.select_cell(cur_r, next_c, shift);
+                self.select_cell(nr, nc, shift);
                 GridKeyOutcome::ViewportChanged
             }
             "Tab" => {
+                let (_, amc0, _, amc1) = self.merge_bounds_at(self.active_row, self.active_col);
                 let next_c = if shift {
-                    self.active_col.saturating_sub(1)
+                    amc0.saturating_sub(1)
                 } else {
-                    self.active_col.saturating_add(1).min(max_c)
+                    amc1.saturating_add(1).min(max_c)
                 };
                 self.select_cell(self.active_row, next_c, false);
                 GridKeyOutcome::ViewportChanged
             }
             "Enter" => {
+                let (amr0, _, amr1, _) = self.merge_bounds_at(self.active_row, self.active_col);
                 let next_r = if shift {
-                    self.active_row.saturating_sub(1)
+                    amr0.saturating_sub(1)
                 } else {
-                    self.active_row.saturating_add(1).min(max_r)
+                    amr1.saturating_add(1).min(max_r)
                 };
                 self.select_cell(next_r, self.active_col, false);
                 GridKeyOutcome::ViewportChanged
@@ -500,7 +598,13 @@ impl JadawelGridState {
                     GridKeyOutcome::Ignored
                 }
             }
-            "F9" => GridKeyOutcome::ApplyEdit(GridEdit::Recalculate { date }),
+            "F9" => {
+                if self.is_editable() {
+                    GridKeyOutcome::ApplyEdit(GridEdit::Recalculate { date })
+                } else {
+                    GridKeyOutcome::Ignored
+                }
+            }
             "Delete" | "Backspace" => {
                 if !self.is_editable() {
                     return GridKeyOutcome::Ignored;
@@ -526,6 +630,171 @@ impl JadawelGridState {
             }
             _ => GridKeyOutcome::Ignored,
         }
+    }
+
+    fn merge_bounds_at(&self, row: u32, col: u32) -> (u32, u32, u32, u32) {
+        if let Some(patch) = &self.patch {
+            if row == patch.active_row_index && col == patch.active_col_index {
+                if let Some(span) = patch.active_merge {
+                    return (
+                        row,
+                        col,
+                        row.saturating_add(span.row_span.saturating_sub(1)),
+                        col.saturating_add(span.col_span.saturating_sub(1)),
+                    );
+                }
+            }
+            for cell in &patch.cells {
+                if let Some(span) = cell.merge {
+                    let r1 = cell
+                        .row_index
+                        .saturating_add(span.row_span.saturating_sub(1));
+                    let c1 = cell
+                        .col_index
+                        .saturating_add(span.col_span.saturating_sub(1));
+                    if row >= cell.row_index && row <= r1 && col >= cell.col_index && col <= c1 {
+                        return (cell.row_index, cell.col_index, r1, c1);
+                    }
+                }
+            }
+        }
+        (row, col, row, col)
+    }
+
+    fn used_last_cell(&self) -> (u32, u32) {
+        let mut last_r = 0u32;
+        let mut last_c = 0u32;
+        if let Some(patch) = &self.patch {
+            for cell in &patch.cells {
+                if !cell.display.is_empty() || cell.is_formula {
+                    last_r = last_r.max(cell.row_index);
+                    last_c = last_c.max(cell.col_index);
+                }
+            }
+        }
+        if let Some(tab) = self.active_tab() {
+            if tab.row_count > 0 {
+                last_r = last_r.max(tab.row_count.saturating_sub(1));
+            }
+            if tab.col_count > 0 {
+                last_c = last_c.max(tab.col_count.saturating_sub(1));
+            }
+        }
+        (
+            last_r.min(self.max_rows().saturating_sub(1)),
+            last_c.min(self.max_cols().saturating_sub(1)),
+        )
+    }
+
+    fn is_cell_populated(&self, row: u32, col: u32) -> bool {
+        let Some(patch) = &self.patch else {
+            return false;
+        };
+        patch.cells.iter().any(|c| {
+            c.row_index == row && c.col_index == col && (!c.display.is_empty() || c.is_formula)
+        })
+    }
+
+    /// Excel `Ctrl+Arrow` / `End+Arrow` edge jump across contiguous populated regions or
+    /// across gaps to the next populated cell / sheet edge.
+    fn jump_data_edge(&self, cur_r: u32, cur_c: u32, dr: i32, dc: i32) -> (u32, u32) {
+        let max_r = self.max_rows().saturating_sub(1);
+        let max_c = self.max_cols().saturating_sub(1);
+        let Some(patch) = &self.patch else {
+            let nr = if dr < 0 {
+                0
+            } else if dr > 0 {
+                max_r
+            } else {
+                cur_r
+            };
+            let nc = if dc < 0 {
+                0
+            } else if dc > 0 {
+                max_c
+            } else {
+                cur_c
+            };
+            return (nr, nc);
+        };
+        let step_once = |r: u32, c: u32| -> Option<(u32, u32)> {
+            let nr = i64::from(r) + i64::from(dr);
+            let nc = i64::from(c) + i64::from(dc);
+            if nr < 0 || nr > i64::from(max_r) || nc < 0 || nc > i64::from(max_c) {
+                None
+            } else {
+                Some((nr as u32, nc as u32))
+            }
+        };
+        let Some((next_r, next_c)) = step_once(cur_r, cur_c) else {
+            return (cur_r, cur_c);
+        };
+        if self.is_cell_populated(cur_r, cur_c) && self.is_cell_populated(next_r, next_c) {
+            let mut r = next_r;
+            let mut c = next_c;
+            while let Some((nr, nc)) = step_once(r, c) {
+                if !self.is_cell_populated(nr, nc) {
+                    break;
+                }
+                r = nr;
+                c = nc;
+            }
+            return (r, c);
+        }
+        // Jump across empty cells to the next populated cell in direction (dr, dc),
+        // or to the sheet boundary if no populated cell lies ahead.
+        let mut best: Option<(u32, u32)> = None;
+        for cell in &patch.cells {
+            if cell.display.is_empty() && !cell.is_formula {
+                continue;
+            }
+            let in_line = if dr != 0 {
+                cell.col_index == cur_c
+                    && ((dr > 0 && cell.row_index > cur_r) || (dr < 0 && cell.row_index < cur_r))
+            } else {
+                cell.row_index == cur_r
+                    && ((dc > 0 && cell.col_index > cur_c) || (dc < 0 && cell.col_index < cur_c))
+            };
+            if !in_line {
+                continue;
+            }
+            best = match best {
+                None => Some((cell.row_index, cell.col_index)),
+                Some((br, bc)) => {
+                    let closer = if dr > 0 {
+                        cell.row_index < br
+                    } else if dr < 0 {
+                        cell.row_index > br
+                    } else if dc > 0 {
+                        cell.col_index < bc
+                    } else {
+                        cell.col_index > bc
+                    };
+                    if closer {
+                        Some((cell.row_index, cell.col_index))
+                    } else {
+                        Some((br, bc))
+                    }
+                }
+            };
+        }
+        best.unwrap_or_else(|| {
+            let nr = if dr < 0 {
+                0
+            } else if dr > 0 {
+                max_r
+            } else {
+                cur_r
+            };
+            let nc = if dc < 0 {
+                0
+            } else if dc > 0 {
+                max_c
+            } else {
+                cur_c
+            };
+            (nr, nc)
+        })
     }
 
     fn visible_row_step(&self) -> u32 {

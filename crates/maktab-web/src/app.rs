@@ -21,7 +21,7 @@ use crate::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
 use crate::jadawel::grid::{GridKeyOutcome, JadawelGridState};
 use crate::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
-    project_accessible_rows,
+    project_accessible_rows_with_selection,
 };
 use crate::jadawel::{a1_address, local_civil_date};
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
@@ -49,7 +49,9 @@ use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
 use maktab_protocol::web::pdf::{LinkKind, PageSlotId, PdfReadOnlyReason, UnlockInput};
-use maktab_protocol::web::sheet::{CellValueState, GridEdit, RowId};
+use maktab_protocol::web::sheet::{
+    CellRef, CellValueState, ColId, GridEdit, GridFillDirection, RowId,
+};
 use maktab_protocol::web::{
     LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
@@ -492,6 +494,13 @@ pub fn AppShell() -> impl IntoView {
             })
             .unwrap_or_else(|| sheet_grid.with_untracked(JadawelGridState::to_viewport));
         let addr = a1_address(vp.active_row.0, vp.active_col.0);
+        sheet_formula.update(|f| {
+            f.set_active_cell(CellRef {
+                sheet: vp.sheet,
+                row: vp.active_row,
+                col: vp.active_col,
+            });
+        });
         sheet_name_input.set(addr);
         sheet_zoom_input.set(format!(
             "{}%",
@@ -570,10 +579,14 @@ pub fn AppShell() -> impl IntoView {
                     patch.active_state,
                 );
                 let addr = a1_address(patch.active_row_index, patch.active_col_index);
-                sheet_grid.update(|g| g.on_patch(patch));
-                sheet_formula.update(|f| f.hydrate(active, &active_raw));
-                sheet_name_input.set(addr);
-                sheet_live.set(announcement);
+                let accepted = sheet_grid
+                    .try_update(|g| g.on_patch(patch))
+                    .unwrap_or(false);
+                if accepted {
+                    sheet_formula.update(|f| f.hydrate(active, &active_raw));
+                    sheet_name_input.set(addr);
+                    sheet_live.set(announcement);
+                }
             }
             SheetHostEvent::Hit(hit) => {
                 let extend = sheet_extend_next_hit.get_value();
@@ -2683,7 +2696,10 @@ pub fn AppShell() -> impl IntoView {
                                 data-sheet-editable=move || sheet_grid.with(|g| g.is_editable().to_string())
                                 data-sheet-protected=move || sheet_grid.with(|g| g.is_protected().to_string())
                                 data-sheet-truncated=move || sheet_grid.with(|g| g.is_truncated().to_string())
-                                data-sheet-active=move || sheet_grid.with(|g| a1_address(g.active_row, g.active_col))
+                                data-sheet-active=move || sheet_grid.with(|g| {
+                                    let (r, c) = g.confirmed_active_coords();
+                                    a1_address(r, c)
+                                })
                                 data-sheet-zoom=move || sheet_grid.with(|g| g.zoom_percent().to_string())
                                 data-sheet-cache-only=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.cache_only).to_string())
                                 data-sheet-incomplete=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.incomplete).to_string())
@@ -2768,10 +2784,13 @@ pub fn AppShell() -> impl IntoView {
                                             type="button"
                                             class="btn btn-secondary btn-xs"
                                             id="sheetRecalcBtn"
+                                            disabled=move || sheet_grid.with(|g| !g.is_editable())
                                             on:click=move |_| {
-                                                apply_sheet_edit(GridEdit::Recalculate {
-                                                    date: local_civil_date(),
-                                                });
+                                                if sheet_grid.with_untracked(JadawelGridState::is_editable) {
+                                                    apply_sheet_edit(GridEdit::Recalculate {
+                                                        date: local_civil_date(),
+                                                    });
+                                                }
                                             }
                                         >
                                             {move || strings.get().sheet_recalc}
@@ -2800,22 +2819,21 @@ pub fn AppShell() -> impl IntoView {
                                             id="sheetFillDownBtn"
                                             disabled=move || sheet_grid.with(|g| {
                                                 let (r0, _, r1, _) = g.selection_bounds();
-                                                !g.is_editable() || r1 <= r0
+                                                !g.is_editable() || (r1 <= r0 && r0 == 0)
                                             })
                                             on:click=move |_| {
                                                 let (sheet, r0, c0, r1, c1) = sheet_grid.with_untracked(|g| {
                                                     let (r0, c0, r1, c1) = g.selection_bounds();
                                                     (g.active_sheet, r0, c0, r1, c1)
                                                 });
-                                                if r1 > r0 {
+                                                if r1 > r0 || r0 > 0 {
                                                     apply_sheet_edit(GridEdit::FillRange {
                                                         sheet,
-                                                        src_row: RowId(r0),
-                                                        src_col: maktab_protocol::web::sheet::ColId(c0),
-                                                        dst_start_row: RowId(r0),
-                                                        dst_start_col: maktab_protocol::web::sheet::ColId(c0),
-                                                        dst_end_row: RowId(r1),
-                                                        dst_end_col: maktab_protocol::web::sheet::ColId(c1),
+                                                        start_row: RowId(r0),
+                                                        start_col: ColId(c0),
+                                                        end_row: RowId(r1),
+                                                        end_col: ColId(c1),
+                                                        direction: GridFillDirection::Down,
                                                         date: local_civil_date(),
                                                     });
                                                 }
@@ -2879,6 +2897,28 @@ pub fn AppShell() -> impl IntoView {
                                         on:input=move |ev| {
                                             let val = event_target_value(&ev);
                                             sheet_formula.update(|f| f.on_input(val));
+                                        }
+                                        on:paste=move |ev: ev::ClipboardEvent| {
+                                            let pasted = ev
+                                                .clipboard_data()
+                                                .and_then(|dt| dt.get_data("text/plain").ok())
+                                                .unwrap_or_default();
+                                            if !pasted.is_empty() {
+                                                ev.prevent_default();
+                                                let (sel_start, sel_end) = ev
+                                                    .target()
+                                                    .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                                    .map(|el| {
+                                                        (
+                                                            el.selection_start().ok().flatten().map(|n| n as usize),
+                                                            el.selection_end().ok().flatten().map(|n| n as usize),
+                                                        )
+                                                    })
+                                                    .unwrap_or((None, None));
+                                                sheet_formula.update(|f| {
+                                                    let _ = f.apply_paste(&pasted, sel_start, sel_end);
+                                                });
+                                            }
                                         }
                                         on:keydown=move |ev: ev::KeyboardEvent| {
                                             let rtl = sheet_grid.with_untracked(JadawelGridState::is_rtl);
@@ -3046,7 +3086,11 @@ pub fn AppShell() -> impl IntoView {
                                 >
                                     {move || {
                                         let rows = sheet_grid.with(|g| {
-                                            g.patch.as_ref().map(project_accessible_rows).unwrap_or_default()
+                                            let sel = g.selection_bounds();
+                                            g.patch
+                                                .as_ref()
+                                                .map(|p| project_accessible_rows_with_selection(p, sel))
+                                                .unwrap_or_default()
                                         });
                                         rows.into_iter().map(|row| {
                                             view! {
@@ -3066,13 +3110,14 @@ pub fn AppShell() -> impl IntoView {
                                                             <div
                                                                 class="sheet-a11y-cell"
                                                                 class:active=cell.active
+                                                                class:selected=cell.selected
                                                                 id=cell.dom_id
                                                                 role="gridcell"
                                                                 dir=dir
                                                                 aria-colindex=cell.aria_colindex.to_string()
                                                                 aria-rowspan=rowspan
                                                                 aria-colspan=colspan
-                                                                aria-selected=if cell.active { "true" } else { "false" }
+                                                                aria-selected=if cell.selected { "true" } else { "false" }
                                                                 data-cell-addr=cell.address
                                                                 data-cell-state=state_str
                                                                 on:click=move |ev: ev::MouseEvent| {
@@ -3128,6 +3173,28 @@ pub fn AppShell() -> impl IntoView {
                                             on:input=move |ev| {
                                                 let val = event_target_value(&ev);
                                                 sheet_formula.update(|f| f.on_input(val));
+                                            }
+                                            on:paste=move |ev: ev::ClipboardEvent| {
+                                                let pasted = ev
+                                                    .clipboard_data()
+                                                    .and_then(|dt| dt.get_data("text/plain").ok())
+                                                    .unwrap_or_default();
+                                                if !pasted.is_empty() {
+                                                    ev.prevent_default();
+                                                    let (sel_start, sel_end) = ev
+                                                        .target()
+                                                        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                                        .map(|el| {
+                                                            (
+                                                                el.selection_start().ok().flatten().map(|n| n as usize),
+                                                                el.selection_end().ok().flatten().map(|n| n as usize),
+                                                            )
+                                                        })
+                                                        .unwrap_or((None, None));
+                                                    sheet_formula.update(|f| {
+                                                        let _ = f.apply_paste(&pasted, sel_start, sel_end);
+                                                    });
+                                                }
                                             }
                                             on:keydown=move |ev: ev::KeyboardEvent| {
                                                 let rtl = sheet_grid.with_untracked(JadawelGridState::is_rtl);

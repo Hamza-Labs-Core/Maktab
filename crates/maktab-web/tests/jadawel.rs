@@ -3,15 +3,15 @@
 //! paste sanitization, ARIA grid projection and bilingual strings.
 
 use maktab_protocol::web::sheet::{
-    CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdit, GridPatch,
-    RecalcStatus, RowId, SheetId, SheetTabSummary, WorkbookSummary,
+    CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdit, GridFillDirection,
+    GridPatch, RecalcStatus, RowId, SheetId, SheetTabSummary, WorkbookSummary,
 };
 use maktab_protocol::web::LocalFormat;
 use maktab_web::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
 use maktab_web::jadawel::grid::{GridKeyOutcome, JadawelGridState};
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
-    project_accessible_rows,
+    project_accessible_rows, project_accessible_rows_with_selection,
 };
 use maktab_web::jadawel::{
     a1_address, normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump,
@@ -99,20 +99,47 @@ fn rtl_visual_arrows_and_shift_range_selection_match_excel() {
     );
     assert_eq!(grid.selection_bounds(), (0, 1, 1, 1));
 
-    // Ctrl+D emits FillRange from top row to bottom of selection.
+    // Ctrl+D emits batched FillRange Down for the full selection.
     assert_eq!(
         grid.handle_key("d", true, false, false, false, date),
         GridKeyOutcome::ApplyEdit(GridEdit::FillRange {
             sheet: SheetId(1),
-            src_row: RowId(0),
-            src_col: ColId(1),
-            dst_start_row: RowId(0),
-            dst_start_col: ColId(1),
-            dst_end_row: RowId(1),
-            dst_end_col: ColId(1),
+            start_row: RowId(0),
+            start_col: ColId(1),
+            end_row: RowId(1),
+            end_col: ColId(1),
+            direction: GridFillDirection::Down,
             date,
         })
     );
+    // Single-row Ctrl+D on row > 0 fills from the row above.
+    grid.select_cell(2, 1, false);
+    assert_eq!(
+        grid.handle_key("d", true, false, false, false, date),
+        GridKeyOutcome::ApplyEdit(GridEdit::FillRange {
+            sheet: SheetId(1),
+            start_row: RowId(2),
+            start_col: ColId(1),
+            end_row: RowId(2),
+            end_col: ColId(1),
+            direction: GridFillDirection::Down,
+            date,
+        })
+    );
+    // Single-col Ctrl+R on col > 0 fills from the column left.
+    assert_eq!(
+        grid.handle_key("r", true, false, false, false, date),
+        GridKeyOutcome::ApplyEdit(GridEdit::FillRange {
+            sheet: SheetId(1),
+            start_row: RowId(2),
+            start_col: ColId(1),
+            end_row: RowId(2),
+            end_col: ColId(1),
+            direction: GridFillDirection::Right,
+            date,
+        })
+    );
+    grid.select_cell(0, 1, false);
 
     // ArrowRight moves visually right = logically col - 1 (B1 -> A1).
     assert_eq!(
@@ -258,6 +285,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
         can_redo: false,
         cells_truncated: false,
         fingerprint: [2; 32],
+        nav_seq: 1,
     };
 
     let rows = project_accessible_rows(&patch);
@@ -277,5 +305,146 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
     assert!(announce_recalc_status(Locale::Ar, patch.recalc).contains("لم تكتمل إعادة الحساب"));
     assert!(
         announce_active_cell(Locale::En, 1, 1, "42", CellValueState::Cached).contains("Cached")
+    );
+}
+
+#[test]
+fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() {
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    let mut grid = JadawelGridState::default();
+    grid.on_summary(sample_summary(false, true, false));
+
+    // Merged A1:C1 (row 0, col 0..=2) plus populated cells at A1, D1, F1, A5.
+    let make_cell = |r: u32, c: u32, text: &str, merge: Option<CellSpan>| CellSummary {
+        at: CellRef::new(1, r, c),
+        row_index: r,
+        col_index: c,
+        display: text.into(),
+        is_formula: false,
+        state: CellValueState::Literal,
+        rtl: false,
+        merge,
+    };
+    let patch = GridPatch {
+        sheet: SheetId(1),
+        rtl: false,
+        protected: false,
+        active: CellRef::new(1, 0, 0),
+        active_row_index: 0,
+        active_col_index: 0,
+        active_raw: "Merged".into(),
+        active_display: "Merged".into(),
+        active_is_formula: false,
+        active_state: CellValueState::Literal,
+        active_merge: Some(CellSpan {
+            row_span: 1,
+            col_span: 3,
+        }),
+        visible_row_start: 0,
+        visible_row_end: 10,
+        visible_col_start: 0,
+        visible_col_end: 10,
+        frozen_rows: 0,
+        frozen_cols: 0,
+        total_rows: 100,
+        total_cols: 26,
+        total_width_px: 1664,
+        total_height_px: 2400,
+        cells: vec![
+            make_cell(
+                0,
+                0,
+                "Merged",
+                Some(CellSpan {
+                    row_span: 1,
+                    col_span: 3,
+                }),
+            ),
+            make_cell(0, 3, "D1", None),
+            make_cell(0, 5, "F1", None),
+            make_cell(4, 0, "A5", None),
+        ],
+        recalc: RecalcStatus::default(),
+        can_undo: false,
+        can_redo: false,
+        cells_truncated: false,
+        fingerprint: [3; 32],
+        nav_seq: 0,
+    };
+    assert!(grid.on_patch(patch.clone()));
+
+    // ArrowRight from merged A1:C1 jumps directly to D1 (col 3), never trapped in A1:C1!
+    assert_eq!(
+        grid.handle_key("ArrowRight", false, false, false, false, date),
+        GridKeyOutcome::ViewportChanged
+    );
+    assert_eq!((grid.active_row, grid.active_col), (0, 3));
+
+    // A stale patch with an older nav_seq must NOT overwrite the newer active cell D1.
+    let mut stale = patch.clone();
+    stale.nav_seq = grid.nav_seq.saturating_sub(1).max(1);
+    if stale.nav_seq == grid.nav_seq {
+        grid.select_cell(0, 4, false);
+        stale.nav_seq = grid.nav_seq - 1;
+    }
+    let expected = (grid.active_row, grid.active_col);
+    assert!(!grid.on_patch(stale));
+    assert_eq!((grid.active_row, grid.active_col), expected);
+
+    // Ctrl+Arrow and End+Arrow jump across data edges like Excel.
+    grid.select_cell(0, 3, false);
+    assert_eq!(
+        grid.handle_key("ArrowRight", true, false, false, false, date),
+        GridKeyOutcome::ViewportChanged
+    );
+    assert_eq!((grid.active_row, grid.active_col), (0, 5));
+    // End then ArrowLeft jumps back to D1 (0, 3).
+    assert_eq!(
+        grid.handle_key("End", false, false, false, false, date),
+        GridKeyOutcome::ViewportChanged
+    );
+    assert_eq!(
+        grid.handle_key("ArrowLeft", false, false, false, false, date),
+        GridKeyOutcome::ViewportChanged
+    );
+    assert_eq!((grid.active_row, grid.active_col), (0, 3));
+
+    // aria-selected marks EVERY cell in a Shift selection range.
+    let rows = project_accessible_rows_with_selection(&patch, (0, 0, 4, 3));
+    let selected_addrs: Vec<&str> = rows
+        .iter()
+        .flat_map(|r| r.cells.iter())
+        .filter(|c| c.selected)
+        .map(|c| c.address.as_str())
+        .collect();
+    assert_eq!(selected_addrs, vec!["A1", "D1", "A5"]);
+
+    // F9 is refused on read-only / truncated workbooks.
+    let mut ro = JadawelGridState::default();
+    ro.on_summary(sample_summary(false, false, false));
+    assert_eq!(
+        ro.handle_key("F9", false, false, false, false, date),
+        GridKeyOutcome::Ignored
+    );
+
+    // FormulaBarState::apply_paste neutralizes `=HYPERLINK(...)` unless explicit formula mode,
+    // and set_active_cell immediately updates target cell before async patch returns.
+    let mut fb = FormulaBarState::default();
+    fb.set_active_cell(CellRef::new(1, 0, 1));
+    assert_eq!(
+        fb.apply_paste("=HYPERLINK(\"https://evil.example\")", Some(0), Some(0)),
+        "'=HYPERLINK(\"https://evil.example\")"
+    );
+    assert_eq!(
+        fb.commit(date, 1, 0),
+        FormulaCommitAction::Commit {
+            edit: GridEdit::SetInput {
+                at: CellRef::new(1, 0, 1),
+                raw: "'=HYPERLINK(\"https://evil.example\")".into(),
+                date,
+            },
+            move_row: 1,
+            move_col: 0,
+        }
     );
 }
