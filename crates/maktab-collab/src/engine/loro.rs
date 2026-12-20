@@ -1640,18 +1640,26 @@ fn build_loro_import_effects(
     let mut seen: BTreeSet<(EntityId, EffectKind)> = BTreeSet::new();
     let mut created_or_deleted = BTreeSet::new();
 
-    // Fold tree events per TreeID into a net `(first_before, last_after)` transition so
-    // no-op moves emitted during Kleppmann cycle replay (`before == after`) never produce
-    // spurious visible `NodeMove` effects or pollute `changed`.
+    // Fold tree events per TreeID into a net `(before, after)` transition, adjusting each
+    // recorded `before` slot across subsequent sibling creates/deletes/moves under the same
+    // parent so deleting or inserting an earlier sibling never causes a false `NodeMove`, and
+    // no-op round-trips (`X -> Q -> X`) or cycle replays (`before == after`) emit nothing.
     type NetTreePos = Option<(TreeParentId, usize)>;
     let mut net_tree: BTreeMap<TreeID, (NetTreePos, NetTreePos)> = BTreeMap::new();
+    let mut saw_create_or_delete: BTreeSet<TreeID> = BTreeSet::new();
     for (tid, action) in captured.tree_items {
         let (step_before, step_after) = match action {
-            TreeExternalDiff::Create { parent, index, .. } => (None, Some((parent, index))),
+            TreeExternalDiff::Create { parent, index, .. } => {
+                saw_create_or_delete.insert(tid);
+                (None, Some((parent, index)))
+            }
             TreeExternalDiff::Delete {
                 old_parent,
                 old_index,
-            } => (Some((old_parent, old_index)), None),
+            } => {
+                saw_create_or_delete.insert(tid);
+                (Some((old_parent, old_index)), None)
+            }
             TreeExternalDiff::Move {
                 parent,
                 index,
@@ -1664,12 +1672,39 @@ fn build_loro_import_effects(
             .entry(tid)
             .and_modify(|(_, after)| *after = step_after)
             .or_insert((step_before, step_after));
+
+        // Project every other node's original `before` slot forward through this step's
+        // sibling removal/insertion so `before` and `after` are compared in the same post-batch
+        // coordinate frame (relative order among surviving siblings).
+        for (&other_tid, (other_before, _)) in &mut net_tree {
+            if other_tid == tid {
+                continue;
+            }
+            if let Some((ref p, ref mut idx)) = other_before {
+                if let Some((rm_p, rm_idx)) = step_before {
+                    if *p == rm_p && rm_idx < *idx {
+                        *idx = idx.saturating_sub(1);
+                    }
+                }
+                if let Some((ins_p, ins_idx)) = step_after {
+                    if *p == ins_p && ins_idx <= *idx {
+                        *idx = idx.saturating_add(1);
+                    }
+                }
+            }
+        }
     }
 
     for (tid, (before_pos, after_pos)) in net_tree {
         let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
+        // Mark `created_or_deleted` whenever ANY step for `tid` was Create or Delete,
+        // including net `(None, None)` (`create -> attr -> delete` in one import), so
+        // transient attribute writes never leak as visible `AttrWrite`.
+        if saw_create_or_delete.contains(&tid) {
+            created_or_deleted.insert(entity);
+        }
         let kind = match (before_pos, after_pos) {
             (None, Some(_)) => {
                 created_or_deleted.insert(entity);
@@ -1697,7 +1732,7 @@ fn build_loro_import_effects(
         let Some(entity) = resolve_tree_meta_entity(&tree, tid_cache, tid) else {
             continue;
         };
-        if created_or_deleted.contains(&entity) {
+        if created_or_deleted.contains(&entity) || tree.is_node_deleted(tid).unwrap_or(false) {
             continue;
         }
         changed.insert(entity);
