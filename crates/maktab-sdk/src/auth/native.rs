@@ -2,15 +2,18 @@
 //! strict validation of the redirect the system browser delivers.
 //!
 //! The verifier never leaves the installation until the exchange request; the state and
-//! nonce are sent once in `/auth/native/start`. A callback is accepted only with exactly
-//! one `code`, the exact `state` (compared in constant time) and the exact pinned `iss`
-//! (RFC 9207). Error text from the browser is never surfaced.
+//! nonce are sent once in `/auth/native/start`, whose response is recorded with
+//! [`NativeAttempt::set_start`]. A callback is accepted only after that, with exactly one
+//! `code`, the exact `state` (compared in constant time) and the exact pinned `iss`
+//! (RFC 9207, required whenever the start response says so). Error text from the browser
+//! is never surfaced.
 
 use core::fmt;
 use maktab_crypto::{
     base64url_encode, constant_time_eq, pkce_s256_challenge, random_array, CryptoError,
     SecretString, SecureRandom,
 };
+use maktab_protocol::native::NativeStartResponse;
 
 /// Bytes of entropy in each per-attempt value.
 pub const ATTEMPT_VALUE_BYTES: usize = 32;
@@ -44,6 +47,9 @@ pub struct NativeAttempt {
     state: SecretString,
     nonce: SecretString,
     challenge: String,
+    /// From the start response: whether the callback must carry `iss`. `None` until
+    /// [`NativeAttempt::set_start`]; no callback is accepted before then.
+    iss_required: Option<bool>,
 }
 
 impl fmt::Debug for NativeAttempt {
@@ -66,7 +72,14 @@ impl NativeAttempt {
             state: random_value(rng)?,
             nonce: random_value(rng)?,
             challenge,
+            iss_required: None,
         })
+    }
+
+    /// Record the `/auth/native/start` response for this attempt. The issuer's RFC 9207
+    /// requirement is taken from here, once, rather than from each callback call.
+    pub fn set_start(&mut self, response: &NativeStartResponse) {
+        self.iss_required = Some(response.iss_required);
     }
 
     /// S256 challenge sent to `/auth/native/start`.
@@ -89,14 +102,17 @@ impl NativeAttempt {
 
     /// Validate a callback query string and return the authorization code. A present
     /// `iss` must equal the pinned issuer; it is required when the issuer advertises
-    /// RFC 9207 (`iss_required` from `/auth/native/start`), as for the web client.
+    /// RFC 9207 (`iss_required` in the start response), as for the web client. Before
+    /// [`NativeAttempt::set_start`] every callback is refused.
     pub fn accept_callback(
         &self,
         query: &str,
         expected_issuer: &str,
-        iss_required: bool,
     ) -> Result<SecretString, CallbackError> {
-        let result = self.check_callback(query, expected_issuer, iss_required);
+        let result = match self.iss_required {
+            Some(iss_required) => self.check_callback(query, expected_issuer, iss_required),
+            None => Err(CallbackError::Invalid),
+        };
         let (outcome, reason) = match &result {
             Ok(_) => ("accepted", "none"),
             Err(CallbackError::Denied) => ("rejected", "access_denied"),
@@ -191,6 +207,17 @@ mod tests {
 
     const ISSUER: &str = "https://auth.qa.hamzalabs.dev";
 
+    fn started(iss_required: bool) -> NativeAttempt {
+        let mut attempt = NativeAttempt::new(&OsRandom).unwrap();
+        attempt.set_start(&NativeStartResponse {
+            tx: uuid::Uuid::from_u128(1),
+            authorization_url: String::from("https://auth.qa.hamzalabs.dev/authorize"),
+            expires_at: maktab_protocol::auth::UnixTime(1_900_000_000),
+            iss_required,
+        });
+        attempt
+    }
+
     fn query(attempt: &NativeAttempt, extra: &str) -> String {
         format!(
             "code=abc-123&state={}&iss={}{extra}",
@@ -225,42 +252,41 @@ mod tests {
 
     #[test]
     fn callback_requires_exact_state_and_issuer() {
-        let attempt = NativeAttempt::new(&OsRandom).unwrap();
+        let attempt = started(true);
         let code = attempt
-            .accept_callback(&query(&attempt, ""), ISSUER, true)
+            .accept_callback(&query(&attempt, ""), ISSUER)
             .unwrap();
         assert_eq!(code.expose(), "abc-123");
 
-        let other = NativeAttempt::new(&OsRandom).unwrap();
+        let other = started(true);
         assert_eq!(
             other
-                .accept_callback(&query(&attempt, ""), ISSUER, true)
+                .accept_callback(&query(&attempt, ""), ISSUER)
                 .unwrap_err(),
             CallbackError::Invalid
         );
+        let lenient = started(false);
         assert_eq!(
-            attempt
-                .accept_callback(&query(&attempt, ""), "https://evil.example", false)
+            lenient
+                .accept_callback(&query(&lenient, ""), "https://evil.example")
                 .unwrap_err(),
             CallbackError::Invalid
         );
-        // No issuer at all: refused only when the issuer advertises RFC 9207.
+        // No issuer at all: refused only when the start response says RFC 9207 applies.
         let no_iss = format!("code=abc&state={}", attempt.state().expose());
         assert_eq!(
-            attempt.accept_callback(&no_iss, ISSUER, true).unwrap_err(),
+            attempt.accept_callback(&no_iss, ISSUER).unwrap_err(),
             CallbackError::Invalid
         );
+        let no_iss = format!("code=abc&state={}", lenient.state().expose());
         assert_eq!(
-            attempt
-                .accept_callback(&no_iss, ISSUER, false)
-                .unwrap()
-                .expose(),
+            lenient.accept_callback(&no_iss, ISSUER).unwrap().expose(),
             "abc"
         );
         for extra in ["&code=again", "&state=x", "&unexpected=1", "&iss=x", "&bad"] {
             assert_eq!(
                 attempt
-                    .accept_callback(&query(&attempt, extra), ISSUER, true)
+                    .accept_callback(&query(&attempt, extra), ISSUER)
                     .unwrap_err(),
                 CallbackError::Invalid,
                 "{extra}"
@@ -268,9 +294,20 @@ mod tests {
         }
         assert_eq!(
             attempt
-                .accept_callback(&query(&attempt, "&error=access_denied"), ISSUER, true)
+                .accept_callback(&query(&attempt, "&error=access_denied"), ISSUER)
                 .unwrap_err(),
             CallbackError::Denied
+        );
+    }
+
+    #[test]
+    fn no_callback_is_accepted_before_the_start_response() {
+        let attempt = NativeAttempt::new(&OsRandom).unwrap();
+        assert_eq!(
+            attempt
+                .accept_callback(&query(&attempt, ""), ISSUER)
+                .unwrap_err(),
+            CallbackError::Invalid
         );
     }
 

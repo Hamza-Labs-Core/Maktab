@@ -217,7 +217,11 @@ impl super::session::UpstreamSidRevocation for NativeSidRevocation {
         now: UnixTime,
     ) -> Result<Vec<Uuid>, super::store::StoreError> {
         let revoked = self.store.revoke_families_for_sid(sid_mac, now)?;
-        native_event!("native.revoke", NativeOutcome::Revoked, "none", self.region);
+        // Only a logout that actually ended native families is a native revocation;
+        // most upstream sessions never had a native client.
+        if !revoked.is_empty() {
+            native_event!("native.revoke", NativeOutcome::Revoked, "none", self.region);
+        }
         Ok(revoked)
     }
 }
