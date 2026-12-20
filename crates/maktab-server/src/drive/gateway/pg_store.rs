@@ -38,8 +38,8 @@ use maktab_crypto::SecretBytes;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{BlobId, BlobPurpose, StorageMac};
 use maktab_protocol::drive_gateway::{
-    BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation, ByteInterval, R2CostCounters,
-    RolloutMode, MAX_BLOB_OBJECT_BYTES, MAX_STAGED_PARTS,
+    pending_finalize_ttl_secs, BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation,
+    ByteInterval, R2CostCounters, RolloutMode, MAX_BLOB_OBJECT_BYTES, MAX_STAGED_PARTS,
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use postgres::{Client, NoTls, Transaction};
@@ -894,6 +894,7 @@ impl DriveStore for PgDriveStore {
                     total_bytes: bytes,
                     expected_sha256: None,
                     chunk_sha256: None,
+                    finalize_expires_at: None,
                     max_bytes: params.range.len(),
                 }
             }
@@ -966,6 +967,7 @@ impl DriveStore for PgDriveStore {
                     total_bytes: size_bytes,
                     expected_sha256: Some(expected_sha),
                     chunk_sha256: None,
+                    finalize_expires_at: None,
                     max_bytes: size_bytes,
                 }
             }
@@ -1059,9 +1061,27 @@ impl DriveStore for PgDriveStore {
                 let total_i64 = expected_offset as i64;
                 let gen_i64 = generation as i64;
                 let epoch_i64 = current_epoch as i64;
-                let pending_exp = params.now.plus(60).secs() as f64;
+                let finalize_expires_at = params
+                    .now
+                    .plus(pending_finalize_ttl_secs(requested_parts.len()));
+                let pending_exp = finalize_expires_at.secs() as f64;
+                let created_f64 = params.now.secs() as f64;
                 let blob_id_bytes = published_blob_id.as_bytes().as_slice();
                 let storage_mac_bytes = published_storage_mac.as_bytes().as_slice();
+                tx.execute(
+                    "INSERT INTO drive_published_objects \
+                     (tenant_id, workspace_id, storage_mac, storage_key, created_at) \
+                     VALUES ($1, $2, $3, $4, to_timestamp($5::double precision)) \
+                     ON CONFLICT (tenant_id, workspace_id, storage_mac) DO NOTHING",
+                    &[
+                        &scope.tenant_id.0,
+                        &scope.workspace_id.0,
+                        &storage_mac_bytes,
+                        &published_key,
+                        &created_f64,
+                    ],
+                )
+                .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
                 tx.execute(
                     "INSERT INTO drive_pending_finalizes \
                      (decision_id, region, tenant_id, workspace_id, doc_id, subject_id, actor_id, \
@@ -1100,6 +1120,7 @@ impl DriveStore for PgDriveStore {
                     total_bytes: expected_offset,
                     expected_sha256: Some(server_manifest_sha),
                     chunk_sha256: None,
+                    finalize_expires_at: Some(finalize_expires_at),
                     max_bytes: expected_offset,
                 }
             }
@@ -1447,6 +1468,32 @@ impl DriveStore for PgDriveStore {
             .map_or(0, |row| row.get::<_, i64>(0).max(0) as usize);
         let _ = tx.commit();
         deleted
+    }
+
+    fn sweep_orphaned_published_objects(
+        &self,
+        scope: &RlsScope,
+        older_than: UnixTime,
+        _now: UnixTime,
+        limit: usize,
+    ) -> Result<Vec<String>, BlobDenyReason> {
+        if scope.region != self.region.home_region() {
+            return Err(BlobDenyReason::ResidencyViolation);
+        }
+        let mut client = self.client();
+        let mut tx = begin_drive_tx(&mut client, Some(scope))?;
+        let cutoff_f64 = older_than.secs() as f64;
+        let limit_i32 = limit.clamp(1, 1000) as i32;
+        let rows = tx
+            .query(
+                "SELECT storage_key \
+                 FROM drive_sweep_orphaned_published_objects(to_timestamp($1::double precision), $2)",
+                &[&cutoff_f64, &limit_i32],
+            )
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        tx.commit()
+            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+        Ok(rows.into_iter().map(|r| r.get(0)).collect())
     }
 
     fn record_grant_issued(&self) {

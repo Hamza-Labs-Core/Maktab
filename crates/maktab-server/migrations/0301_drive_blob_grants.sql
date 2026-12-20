@@ -211,6 +211,25 @@ CREATE TABLE drive_pending_finalizes (
 
 CREATE INDEX drive_pending_finalizes_expires_idx ON drive_pending_finalizes (expires_at);
 
+-- Content-derived published R2 object keys tracked across Phase-1 finalize prepare so that
+-- if Phase-2 commit fails (or an older version is superseded), a GC sweep can safely delete
+-- ONLY objects with zero live authorization or unexpired pending-finalize references.
+CREATE TABLE drive_published_objects (
+    tenant_id      uuid NOT NULL,
+    workspace_id   uuid NOT NULL,
+    storage_mac    bytea NOT NULL CHECK (octet_length(storage_mac) = 32),
+    storage_key    text COLLATE "C" NOT NULL,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, workspace_id, storage_mac),
+    CONSTRAINT drive_published_objects_ws_fk
+        FOREIGN KEY (tenant_id, workspace_id)
+        REFERENCES workspaces (tenant_id, workspace_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX drive_published_objects_created_idx
+    ON drive_published_objects (tenant_id, workspace_id, created_at);
+
 -- Per-tenant immutable hash-chained security audit trail (retained >= 12 months domestically).
 -- `UNIQUE (tenant_id, seq)` and `UNIQUE (tenant_id, prev_hash)` make chain forks impossible.
 CREATE TABLE drive_audit_events (
@@ -313,6 +332,8 @@ ALTER TABLE drive_staged_parts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE drive_staged_parts FORCE ROW LEVEL SECURITY;
 ALTER TABLE drive_pending_finalizes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE drive_pending_finalizes FORCE ROW LEVEL SECURITY;
+ALTER TABLE drive_published_objects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE drive_published_objects FORCE ROW LEVEL SECURITY;
 ALTER TABLE drive_audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE drive_audit_events FORCE ROW LEVEL SECURITY;
 
@@ -336,6 +357,10 @@ CREATE POLICY drive_pending_finalizes_rls ON drive_pending_finalizes TO maktab_d
     USING (drive_scope(tenant_id, workspace_id))
     WITH CHECK (drive_scope(tenant_id, workspace_id));
 
+CREATE POLICY drive_published_objects_rls ON drive_published_objects TO maktab_drive_app
+    USING (drive_scope(tenant_id, workspace_id))
+    WITH CHECK (drive_scope(tenant_id, workspace_id));
+
 CREATE POLICY drive_audit_events_rls ON drive_audit_events TO maktab_drive_app
     USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::pg_catalog.uuid)
     WITH CHECK (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::pg_catalog.uuid);
@@ -348,7 +373,7 @@ CREATE POLICY drive_pending_finalizes_preauth ON drive_pending_finalizes TO makt
 
 REVOKE ALL ON drive_grant_epochs, drive_blob_authorizations, drive_access_grants,
     drive_issued_grants, drive_blob_nonces, drive_staged_parts, drive_pending_finalizes,
-    drive_audit_events FROM PUBLIC;
+    drive_published_objects, drive_audit_events FROM PUBLIC;
 
 GRANT SELECT, INSERT, UPDATE ON drive_grant_epochs TO maktab_drive_app;
 GRANT SELECT, INSERT, UPDATE ON drive_blob_authorizations TO maktab_drive_app;
@@ -358,6 +383,7 @@ GRANT SELECT, INSERT ON drive_issued_grants TO maktab_drive_app;
 GRANT SELECT, INSERT ON drive_blob_nonces TO maktab_drive_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON drive_staged_parts TO maktab_drive_app;
 GRANT SELECT, INSERT, DELETE ON drive_pending_finalizes TO maktab_drive_app;
+GRANT SELECT, INSERT, DELETE ON drive_published_objects TO maktab_drive_app;
 GRANT SELECT, INSERT ON drive_audit_events TO maktab_drive_app;
 
 GRANT SELECT, DELETE ON drive_issued_grants TO maktab_preauth;
@@ -413,6 +439,56 @@ BEGIN
 END;
 $$;
 
+-- Scoped GC sweep for orphaned published R2 keys (e.g. multipart completed before a failed
+-- Phase-2 commit, or superseded versions). Runs under caller's forced RLS (`SECURITY INVOKER`),
+-- clamps cutoff to `LEAST(p_older_than, now())`, and deletes ONLY rows not referenced by any
+-- live `drive_blob_authorizations` row or unexpired `drive_pending_finalizes` row.
+CREATE FUNCTION drive_sweep_orphaned_published_objects(
+    p_older_than timestamptz,
+    p_limit      integer DEFAULT 100
+)
+RETURNS TABLE (storage_key text)
+LANGUAGE plpgsql VOLATILE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_cutoff timestamptz := LEAST(p_older_than, pg_catalog.now());
+    v_limit  integer     := LEAST(GREATEST(COALESCE(p_limit, 100), 1), 1000);
+BEGIN
+    RETURN QUERY
+    WITH candidates AS (
+        SELECT o.tenant_id, o.workspace_id, o.storage_mac
+          FROM public.drive_published_objects o
+         WHERE o.created_at < v_cutoff
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM public.drive_blob_authorizations a
+                WHERE a.tenant_id = o.tenant_id
+                  AND a.workspace_id = o.workspace_id
+                  AND (a.storage_mac = o.storage_mac
+                       OR a.watermarked_tile_storage_mac = o.storage_mac)
+           )
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM public.drive_pending_finalizes p
+                WHERE p.tenant_id = o.tenant_id
+                  AND p.workspace_id = o.workspace_id
+                  AND p.storage_mac = o.storage_mac
+                  AND p.expires_at >= pg_catalog.now()
+           )
+         ORDER BY o.created_at ASC
+         LIMIT v_limit
+         FOR UPDATE OF o SKIP LOCKED
+    )
+    DELETE FROM public.drive_published_objects o
+     USING candidates c
+     WHERE o.tenant_id = c.tenant_id
+       AND o.workspace_id = c.workspace_id
+       AND o.storage_mac = c.storage_mac
+    RETURNING o.storage_key;
+END;
+$$;
+
 ALTER FUNCTION drive_lookup_issued_grant(text, text) OWNER TO maktab_preauth;
 ALTER FUNCTION drive_lookup_pending_finalize(text, text) OWNER TO maktab_preauth;
 ALTER FUNCTION drive_prune_expired_nonces(timestamptz) OWNER TO maktab_preauth;
@@ -423,13 +499,15 @@ REVOKE ALL ON FUNCTION
     drive_audit_immutable(),
     drive_lookup_issued_grant(text, text),
     drive_lookup_pending_finalize(text, text),
-    drive_prune_expired_nonces(timestamptz)
+    drive_prune_expired_nonces(timestamptz),
+    drive_sweep_orphaned_published_objects(timestamptz, integer)
 FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION
     drive_lookup_issued_grant(text, text),
     drive_lookup_pending_finalize(text, text),
-    drive_prune_expired_nonces(timestamptz)
+    drive_prune_expired_nonces(timestamptz),
+    drive_sweep_orphaned_published_objects(timestamptz, integer)
 TO maktab_drive_app;
 
 COMMIT;

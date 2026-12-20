@@ -224,6 +224,7 @@ impl BlobAuthorizer {
                     total_bytes: Some(allowed.total_bytes),
                     expected_sha256: allowed.expected_sha256,
                     chunk_sha256: allowed.chunk_sha256,
+                    finalize_expires_at: allowed.finalize_expires_at,
                     max_bytes: allowed.max_bytes,
                 }
             }
@@ -375,6 +376,21 @@ impl BlobAuthorizer {
         self.store.prune_expired_nonces(self.clock.now())
     }
 
+    /// Background GC sweep hook: returns published R2 object keys in `scope` older than
+    /// `grace_secs` that are referenced by neither a live authorization nor an unexpired
+    /// pending finalize (e.g. multipart uploads completed before a failed Phase-2 commit).
+    pub fn sweep_orphaned_published_objects(
+        &self,
+        scope: &RlsScope,
+        grace_secs: u64,
+        limit: usize,
+    ) -> Result<Vec<String>, BlobDenyReason> {
+        let now = self.clock.now();
+        let older_than = maktab_protocol::auth::UnixTime(now.secs().saturating_sub(grace_secs));
+        self.store
+            .sweep_orphaned_published_objects(scope, older_than, now, limit)
+    }
+
     fn denied(
         &self,
         request: &AuthorizeBlobRequest,
@@ -403,6 +419,7 @@ impl BlobAuthorizer {
             total_bytes: None,
             expected_sha256: None,
             chunk_sha256: None,
+            finalize_expires_at: None,
             max_bytes: 0,
         }
     }

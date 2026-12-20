@@ -17,11 +17,13 @@ import {
   MAX_BLOB_CHUNK_BYTES,
   MAX_BLOB_OBJECT_BYTES,
   MAX_STAGED_PARTS,
+  R2_MIN_MULTIPART_PART_BYTES,
   base64UrlEncode,
   computeJwkThumbprint,
   computePartsManifestSha256,
   expectedBlobUrl,
   expectedHttpMethod,
+  pendingFinalizeTtlSecs,
   sha256Base64Url,
   sha256Hex,
   verifyGrantToken,
@@ -296,17 +298,48 @@ export class MockR2Bucket implements R2BucketBinding {
         if (bucket.failAll || closed || uploadedParts.length === 0) {
           throw new Error("multipart complete failed");
         }
-        if (bucket.putHook) await bucket.putHook(key);
         const ordered: Uint8Array[] = [];
         let totalSize = 0;
-        for (const ref of uploadedParts) {
+        let prevPartNumber = 0;
+        let nonFinalSize: number | null = null;
+        for (let i = 0; i < uploadedParts.length; i++) {
+          const ref = uploadedParts[i];
+          if (ref.partNumber <= prevPartNumber) {
+            throw new Error("InvalidPart (10048): multipart part numbers must strictly increase");
+          }
+          prevPartNumber = ref.partNumber;
           const stored = stagedParts.get(ref.partNumber);
           if (!stored || stored.etag !== ref.etag) {
             throw new Error("missing multipart part");
           }
+          const isFinal = i === uploadedParts.length - 1;
+          if (uploadedParts.length > 1) {
+            if (!isFinal) {
+              if (stored.bytes.byteLength < R2_MIN_MULTIPART_PART_BYTES) {
+                throw new Error(
+                  `EntityTooSmall (10011): non-final part ${ref.partNumber} is ${stored.bytes.byteLength} bytes (< ${R2_MIN_MULTIPART_PART_BYTES})`,
+                );
+              }
+              if (nonFinalSize === null) {
+                nonFinalSize = stored.bytes.byteLength;
+              } else if (stored.bytes.byteLength !== nonFinalSize) {
+                throw new Error(
+                  `InvalidPart (10048): non-final part ${ref.partNumber} size ${stored.bytes.byteLength} != expected ${nonFinalSize}`,
+                );
+              }
+            } else if (
+              stored.bytes.byteLength === 0 ||
+              (nonFinalSize !== null && stored.bytes.byteLength > nonFinalSize)
+            ) {
+              throw new Error(
+                `InvalidPart (10048): final part ${ref.partNumber} size ${stored.bytes.byteLength} exceeds non-final size ${nonFinalSize}`,
+              );
+            }
+          }
           ordered.push(stored.bytes);
           totalSize += stored.bytes.byteLength;
         }
+        if (bucket.putHook) await bucket.putHook(key);
         closed = true;
         bucket.multipartCompletes += 1;
         // Store multipart segments directly without allocating a giant contiguous buffer.
@@ -364,6 +397,7 @@ export class FakePrimaryAuthorizer {
       stagedMapKeys: string[];
       subjectId: string;
       generation: number;
+      expiresAt: number;
     }
   >();
   readonly audit: ControlPlaneAuditRecord[] = [];
@@ -521,6 +555,13 @@ export class FakePrimaryAuthorizer {
         });
       }
       this.pendingFinalizes.delete(commitReq.decision_id);
+      if (this.clock.nowSecs > pending.expiresAt) {
+        return respondCommit({
+          decision_id: commitReq.decision_id,
+          committed: false,
+          reason: "expired_grant",
+        });
+      }
       if (
         this.row.revoked ||
         this.revokedSubjects.has(pending.subjectId) ||
@@ -707,6 +748,7 @@ export class FakePrimaryAuthorizer {
       return deny("digest_mismatch");
     }
     const publishedKey = `workspaces/${grant.workspace_handle}/blobs/${manifestSha}`;
+    const finalizeExpiresAt = this.clock.nowSecs + pendingFinalizeTtlSecs(parts.length);
     this.consumedProofs.add(p.claims.jti);
     this.consumedGrants.add(grant.jti);
     this.pendingFinalizes.set(body.decision_id, {
@@ -717,6 +759,7 @@ export class FakePrimaryAuthorizer {
       stagedMapKeys,
       subjectId: grant.subject_id,
       generation: grant.generation,
+      expiresAt: finalizeExpiresAt,
     });
     return respond({
       decision_id: body.decision_id,
@@ -727,6 +770,7 @@ export class FakePrimaryAuthorizer {
       total_bytes: totalBytes,
       expected_sha256: manifestSha,
       max_bytes: totalBytes,
+      finalize_expires_at: finalizeExpiresAt,
     });
   };
 }

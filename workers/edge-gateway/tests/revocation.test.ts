@@ -584,5 +584,10 @@ describe("S03-01 revocation barrier across edge locations & chaos/DR", () => {
     );
     assert.equal(revokedFin.status, 403);
     assert.equal(finCtx.authorizer.row.objectVersion, "ver-0001");
+    // Published content-derived key is NOT deleted inline on commit failure (GC sweep handles orphans).
+    assert.equal(
+      finCtx.bucket.calls.filter((c) => c.op === "delete").length,
+      0,
+    );
   });
 });

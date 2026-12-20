@@ -6,14 +6,45 @@
  */
 
 export const MAX_BLOB_CHUNK_BYTES = 4 * 1024 * 1024;
-export const MAX_STAGED_PARTS = 1024;
+/**
+ * Cloudflare R2 requires every non-final multipart part to be >= 5 MiB and uniform in size
+ * (`EntityTooSmall 10011` / `InvalidPart 10048`). Combining two contiguous 4 MiB staged parts
+ * produces exact 8 MiB R2 parts with a shorter final part <= 8 MiB.
+ */
+export const R2_MIN_MULTIPART_PART_BYTES = 5 * 1024 * 1024;
+export const R2_STAGED_PARTS_PER_MULTIPART = 2;
+/**
+ * Maximum staged 4 MiB parts per object (`512 * 4 MiB = 2 GiB`).
+ *
+ * Worst-case finalize subrequest budget (2 staged parts combined per R2 multipart part):
+ *   1 POST /internal/blob/authorize
+ * + 1 createMultipartUpload
+ * + 512 BLOBS.get (staged parts)
+ * + 256 uploadPart (8 MiB combined parts)
+ * + 1 complete
+ * + 1 POST /internal/blob/commit
+ * = 772 subrequests — fits under both the legacy 1,000 Paid Worker subrequest ceiling and
+ * Cloudflare's current 10,000 Paid Worker default, with <= 256 R2 parts and <= 8 MiB peak memory.
+ */
+export const MAX_STAGED_PARTS = 512;
 export const MAX_BLOB_OBJECT_BYTES = MAX_STAGED_PARTS * MAX_BLOB_CHUNK_BYTES;
+export const PENDING_FINALIZE_BASE_TTL_SECS = 60;
+export const PENDING_FINALIZE_PER_PART_TTL_SECS = 2;
+export const PENDING_FINALIZE_MAX_TTL_SECS = 900;
 export const BLOB_GRANT_TTL_SECS = 30;
 export const MAX_GRANT_CLOCK_SKEW_SECS = 5;
 export const MAX_COMPACT_JWS_BYTES = 16 * 1024;
 export const MAX_KID_BYTES = 256;
 export const BLOB_GRANT_TYP = "maktab-blob-grant+jwt";
 export const BLOB_PROOF_TYP = "maktab-blob-proof+jwt";
+
+export function pendingFinalizeTtlSecs(partCount: number): number {
+  const count = Math.max(0, Math.floor(partCount));
+  return Math.min(
+    PENDING_FINALIZE_BASE_TTL_SECS + count * PENDING_FINALIZE_PER_PART_TTL_SECS,
+    PENDING_FINALIZE_MAX_TTL_SECS,
+  );
+}
 
 export type BlobRegion = "eu" | "us";
 export type BlobMethod = "get" | "head" | "put_part" | "finalize_upload";

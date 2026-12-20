@@ -19,6 +19,8 @@ import {
   MAX_BLOB_CHUNK_BYTES,
   MAX_BLOB_OBJECT_BYTES,
   MAX_STAGED_PARTS,
+  R2_MIN_MULTIPART_PART_BYTES,
+  R2_STAGED_PARTS_PER_MULTIPART,
   computePartsManifestSha256,
   expectedBlobUrl,
   expectedHttpMethod,
@@ -127,6 +129,7 @@ export interface AuthorizeBlobResponse {
   readonly expected_sha256?: string | null;
   readonly chunk_sha256?: string | null;
   readonly max_bytes: number;
+  readonly finalize_expires_at?: number | null;
 }
 
 export interface CommitBlobRequest {
@@ -755,7 +758,7 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
     putBody = bodyBytes;
     putDigestHex = actualDigest;
   } else if (method === "POST") {
-    // 256 KiB cap accommodates up to MAX_STAGED_PARTS (1024) JSON part descriptors safely.
+    // 256 KiB cap accommodates up to MAX_STAGED_PARTS (512) JSON part descriptors safely.
     const rawBody = await readBoundedBody(request, 256 * 1024);
     if (rawBody === null) {
       recordDenial(metrics, "oversized_body");
@@ -922,13 +925,19 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
 
     // POST /v1/blob/finalize (Two-Phase Bounded R2 Multipart Publish):
     // Phase 1 verified grants, part ownership, and server manifest digest without moving the live
-    // pointer. Now publish via R2 multipart (`createMultipartUpload` -> `uploadPart` per <=4 MiB
-    // staged part while verifying each part's SHA-256 -> `complete`), keeping Worker memory O(1)
-    // (<= 4 MiB) even for objects >128 MiB, then call Phase 2 `POST /internal/blob/commit`.
+    // pointer, and returned a part-count-scaled `finalize_expires_at` deadline.
+    // Combine every two contiguous <=4 MiB staged parts into one 8 MiB R2 multipart part
+    // (verifying each staged part's SHA-256 BEFORE appending), satisfying R2's >=5 MiB uniform
+    // non-final part rule (`EntityTooSmall 10011` / `InvalidPart 10048`) while keeping peak
+    // Worker memory <= 8 MiB and <= 256 R2 parts (<= 772 total subrequests for 2 GiB).
+    // Check `finalize_expires_at` before `complete()` and abort instead of completing after expiry.
     const stagedKeys = decision.staged_storage_keys ?? [];
     const expectedParts = stagedParts ?? [];
     const totalBytes = decision.total_bytes;
     const manifestSha = finalizeManifestSha!;
+    const finalizeDeadline = decision.finalize_expires_at;
+    const currentNowSecs = (): number =>
+      env.NOW_SECS ? env.NOW_SECS() : Math.floor(Date.now() / 1000);
     if (
       stagedKeys.length === 0 ||
       stagedKeys.length > MAX_STAGED_PARTS ||
@@ -937,44 +946,84 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
       !Number.isSafeInteger(totalBytes) ||
       totalBytes <= 0 ||
       totalBytes > MAX_BLOB_OBJECT_BYTES ||
-      decision.expected_sha256 !== manifestSha
+      decision.expected_sha256 !== manifestSha ||
+      typeof finalizeDeadline !== "number" ||
+      !Number.isSafeInteger(finalizeDeadline)
     ) {
       recordDenial(metrics, "storage_unavailable");
       return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
         "Retry-After": "1",
       });
     }
+    if (currentNowSecs() >= finalizeDeadline) {
+      recordDenial(metrics, "expired_grant");
+      return genericError(method, 503, "Service Unavailable", decisionId, corsOrigin, {
+        "Retry-After": "1",
+      });
+    }
+
+    const fetchVerifiedStagedPart = async (index: number): Promise<Uint8Array> => {
+      if (currentNowSecs() >= finalizeDeadline) {
+        throw new FinalizeFailure("expired_grant");
+      }
+      const partKey = stagedKeys[index];
+      const partRef = expectedParts[index];
+      const expectedPartLen = partRef.range.end_inclusive - partRef.range.start + 1;
+      if (expectedPartLen > MAX_BLOB_CHUNK_BYTES || partRef.range.end_inclusive >= totalBytes) {
+        throw new FinalizeFailure("storage_unavailable");
+      }
+      if (metrics) metrics.r2ClassBOps += 1;
+      const obj = await env.BLOBS.get(partKey);
+      if (!obj || obj.body === null || obj.size !== expectedPartLen) {
+        if (obj?.body instanceof ReadableStream) {
+          await obj.body.cancel().catch(() => {});
+        }
+        throw new FinalizeFailure("storage_unavailable");
+      }
+      const partBytes = await readBodyBytes(obj.body, expectedPartLen);
+      if (!partBytes) {
+        throw new FinalizeFailure("storage_unavailable");
+      }
+      const actualPartSha = await sha256Hex(partBytes);
+      if (actualPartSha !== partRef.sha256) {
+        throw new FinalizeFailure("digest_mismatch");
+      }
+      return partBytes;
+    };
 
     if (metrics) metrics.r2ClassAOps += 1;
     const multipart = await env.BLOBS.createMultipartUpload(storageKey);
     const uploadedParts: R2UploadedPart[] = [];
     try {
-      for (let i = 0; i < stagedKeys.length; i++) {
-        const partKey = stagedKeys[i];
-        const partRef = expectedParts[i];
-        const expectedPartLen = partRef.range.end_inclusive - partRef.range.start + 1;
-        if (expectedPartLen > MAX_BLOB_CHUNK_BYTES || partRef.range.end_inclusive >= totalBytes) {
+      let r2PartNumber = 1;
+      for (let i = 0; i < stagedKeys.length; i += R2_STAGED_PARTS_PER_MULTIPART) {
+        const firstPart = await fetchVerifiedStagedPart(i);
+        let uploadPayload: Uint8Array;
+        if (i + 1 < stagedKeys.length) {
+          const secondPart = await fetchVerifiedStagedPart(i + 1);
+          const combined = new Uint8Array(firstPart.byteLength + secondPart.byteLength);
+          combined.set(firstPart, 0);
+          combined.set(secondPart, firstPart.byteLength);
+          uploadPayload = combined;
+        } else {
+          uploadPayload = firstPart;
+        }
+        const isFinalR2Part = i + R2_STAGED_PARTS_PER_MULTIPART >= stagedKeys.length;
+        if (!isFinalR2Part && uploadPayload.byteLength < R2_MIN_MULTIPART_PART_BYTES) {
           throw new FinalizeFailure("storage_unavailable");
         }
-        if (metrics) metrics.r2ClassBOps += 1;
-        const obj = await env.BLOBS.get(partKey);
-        if (!obj || obj.body === null || obj.size !== expectedPartLen) {
-          if (obj?.body instanceof ReadableStream) {
-            await obj.body.cancel().catch(() => {});
-          }
-          throw new FinalizeFailure("storage_unavailable");
-        }
-        const partBytes = await readBodyBytes(obj.body, expectedPartLen);
-        if (!partBytes) {
-          throw new FinalizeFailure("storage_unavailable");
-        }
-        const actualPartSha = await sha256Hex(partBytes);
-        if (actualPartSha !== partRef.sha256) {
-          throw new FinalizeFailure("digest_mismatch");
+        if (currentNowSecs() >= finalizeDeadline) {
+          throw new FinalizeFailure("expired_grant");
         }
         if (metrics) metrics.r2ClassAOps += 1;
-        const uploaded = await multipart.uploadPart(i + 1, partBytes);
+        const uploaded = await multipart.uploadPart(r2PartNumber, uploadPayload);
         uploadedParts.push(uploaded);
+        r2PartNumber += 1;
+      }
+      // Re-check pending finalize deadline right before complete(); abort rather than publishing
+      // an object whose Phase-2 commit window has already expired.
+      if (currentNowSecs() >= finalizeDeadline) {
+        throw new FinalizeFailure("expired_grant");
       }
       if (metrics) metrics.r2ClassAOps += 1;
       await multipart.complete(uploadedParts);
@@ -987,6 +1036,9 @@ export async function handleBlobRequest(request: Request, env: BlobWorkerEnv): P
       });
     }
 
+    // Do NOT delete `storageKey` inline if Phase 2 commit fails: the published key is
+    // content-derived and may already be live for another document/version. Unreferenced
+    // published keys are reclaimed asynchronously by `drive_sweep_orphaned_published_objects`.
     const commitPayload: CommitBlobRequest = {
       decision_id: decisionId,
       region,

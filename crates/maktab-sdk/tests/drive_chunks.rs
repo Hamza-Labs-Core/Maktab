@@ -705,26 +705,30 @@ fn sdk_mks1_upload_finalize_then_get_reads_back_exact_bytes_and_per_share_revoca
         (2 * MKS1_MAX_CHUNK_BYTES) as u64
     );
 
-    // Streaming uploader refuses objects exceeding MAX_BLOB_OBJECT_BYTES before issuing any grant.
+    // Streaming uploader computes exact MKS1 wire size (header + per-chunk CBOR + tags) up front
+    // and rejects even plaintext == MAX_BLOB_OBJECT_BYTES (whose sealed wire size exceeds the cap)
+    // BEFORE issuing any grant or staging a single byte.
     let calls_before = transport2.r2_calls.load(Ordering::SeqCst);
     let mut empty_reader = std::io::empty();
-    assert_eq!(
-        client2
-            .upload_encrypted_reader(
-                &StagedUploadDescriptor {
-                    doc_id: owner_desc2.doc_id,
-                    subject_id: String::from("owner:4001"),
-                    upload_id: String::from("up-too-big"),
-                    target_version: String::from("ver-too-big"),
-                    envelope_ctx: owner_desc2.envelope_ctx,
-                },
-                &dek2,
-                &mut empty_reader,
-                MAX_BLOB_OBJECT_BYTES + 1,
-                MKS1_MAX_CHUNK_BYTES,
-            )
-            .unwrap_err(),
-        SdkChunkError::Denied(BlobDenyReason::OversizedBody)
-    );
+    for oversized_plaintext in [MAX_BLOB_OBJECT_BYTES, MAX_BLOB_OBJECT_BYTES + 1] {
+        assert_eq!(
+            client2
+                .upload_encrypted_reader(
+                    &StagedUploadDescriptor {
+                        doc_id: owner_desc2.doc_id,
+                        subject_id: String::from("owner:4001"),
+                        upload_id: String::from("up-too-big"),
+                        target_version: String::from("ver-too-big"),
+                        envelope_ctx: owner_desc2.envelope_ctx,
+                    },
+                    &dek2,
+                    &mut empty_reader,
+                    oversized_plaintext,
+                    MKS1_MAX_CHUNK_BYTES,
+                )
+                .unwrap_err(),
+            SdkChunkError::Denied(BlobDenyReason::OversizedBody)
+        );
+    }
     assert_eq!(transport2.r2_calls.load(Ordering::SeqCst), calls_before);
 }

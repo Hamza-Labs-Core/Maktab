@@ -85,6 +85,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
     assert.match(euToml, /^WEB_ORIGIN = "https:\/\/eu\.maktab\.hamzalabs\.dev"$/m);
     assert.match(euToml, /^bucket_name = "maktab-eu-private"$/m);
     assert.match(euToml, /^jurisdiction = "eu"$/m);
+    assert.match(euToml, /\[limits\]\r?\ncpu_ms = 60000/m);
     assert.doesNotMatch(euToml, /maktab-us-private|blobs\.us\.|us\.maktab\.hamzalabs\.dev/);
 
     // US binds ONLY US R2 bucket with US jurisdiction and US auth origin (independent from EU).
@@ -96,6 +97,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
     assert.match(usToml, /^WEB_ORIGIN = "https:\/\/us\.maktab\.hamzalabs\.dev"$/m);
     assert.match(usToml, /^bucket_name = "maktab-us-private"$/m);
     assert.match(usToml, /^jurisdiction = "us"$/m);
+    assert.match(usToml, /\[limits\]\r?\ncpu_ms = 60000/m);
     assert.doesNotMatch(usToml, /maktab-eu-private|blobs\.eu\.|eu\.maktab\.hamzalabs\.dev/);
   });
 
@@ -142,6 +144,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
       "expected_sha256",
       "chunk_sha256",
       "max_bytes",
+      "finalize_expires_at",
     ]);
     for (const resp of golden.authorize_responses) {
       for (const k of Object.keys(resp)) {

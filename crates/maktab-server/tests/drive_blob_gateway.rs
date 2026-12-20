@@ -12,8 +12,8 @@ use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::BlobPurpose;
 use maktab_protocol::drive_gateway::{
-    AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims, BlobRegion,
-    BlobRepresentation, ByteInterval, CommitBlobRequest, RolloutMode, StagedPartRef,
+    pending_finalize_ttl_secs, AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims,
+    BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, RolloutMode, StagedPartRef,
     CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH, MAX_BLOB_CHUNK_BYTES,
     MAX_STAGED_PARTS,
 };
@@ -275,6 +275,8 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_enforce_monotonic_epoch"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("UNIQUE (tenant_id, prev_hash)"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_audit_immutable"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_published_objects"));
+    assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_sweep_orphaned_published_objects"));
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("drive_prune_expired_nonces"));
     assert!(!DRIVE_BLOB_GRANTS_MIGRATION_SQL
         .contains("GRANT SELECT, INSERT, DELETE ON drive_blob_nonces"));
@@ -785,6 +787,10 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
         },
     );
     assert!(prep.allowed);
+    assert_eq!(
+        prep.finalize_expires_at,
+        Some(h.clock.now().plus(pending_finalize_ttl_secs(1)))
+    );
     let published_key = prep.storage_key.clone().unwrap();
     // Live version MUST STILL be `ver-0001` before Phase-2 commit!
     let (doc_before_commit, _) = h
@@ -815,9 +821,112 @@ fn two_phase_finalize_server_digest_chain_part_ownership_committed_gc_and_worm_d
     assert_eq!(doc_after_commit.object_version, "ver-0002");
 
     // Committed parts MUST NOT expire; ONLY the 1 abandoned uncommitted part expires!
+    // Also prepare one orphaned finalize whose Phase-2 commit never arrives, and confirm the
+    // GC sweep deletes ONLY the unreferenced orphan key while preserving live `published_key`.
+    let orphan_sha = sha256_hex(b"orphan-published-object");
+    let orphan_put_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::PutPart,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: Some(orphan_sha.clone()),
+                upload_id: Some(String::from("up-orphan-pub")),
+                target_version: Some(String::from("ver-orphan-pub")),
+            },
+        )
+        .unwrap();
+    let orphan_put_proof = h.proof_for(
+        BlobMethod::PutPart,
+        &orphan_put_grant.grant_token,
+        "p-orphan-put",
+    );
+    assert!(
+        h.authorizer
+            .handle_authorize(
+                &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(25).to_string(),
+                    region: BlobRegion::Us,
+                    grant_token: orphan_put_grant.grant_token,
+                    proof_token: orphan_put_proof,
+                    http_method: String::from("PUT"),
+                    range: Some(range),
+                    content_length: Some(1024),
+                    content_sha256: Some(orphan_sha.clone()),
+                    staged_parts: None,
+                },
+            )
+            .allowed
+    );
+    let orphan_parts = vec![StagedPartRef {
+        part_index: 0,
+        range,
+        sha256: orphan_sha,
+    }];
+    let orphan_manifest = compute_parts_manifest_sha256(&orphan_parts);
+    let orphan_fin_grant = h
+        .issuer
+        .issue(
+            &h.caller(h.owner, &h.owner_subject),
+            &IssueGrantRequest {
+                doc_id: h.doc_id,
+                method: BlobMethod::FinalizeUpload,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: h.client_key.jwk_thumbprint(),
+                expected_sha256: Some(orphan_manifest),
+                upload_id: Some(String::from("up-orphan-pub")),
+                target_version: Some(String::from("ver-orphan-pub")),
+            },
+        )
+        .unwrap();
+    let orphan_fin_proof = h.proof_for(
+        BlobMethod::FinalizeUpload,
+        &orphan_fin_grant.grant_token,
+        "p-orphan-fin",
+    );
+    let orphan_prep = h.authorizer.handle_authorize(
+        &h.auth_head(INTERNAL_AUTHORIZE_PATH),
+        &AuthorizeBlobRequest {
+            decision_id: Uuid::from_u128(26).to_string(),
+            region: BlobRegion::Us,
+            grant_token: orphan_fin_grant.grant_token,
+            proof_token: orphan_fin_proof,
+            http_method: String::from("POST"),
+            range: None,
+            content_length: None,
+            content_sha256: None,
+            staged_parts: Some(orphan_parts),
+        },
+    );
+    assert!(orphan_prep.allowed);
+    let orphan_pub_key = orphan_prep.storage_key.unwrap();
+    // While pending finalize is still unexpired, GC MUST NOT sweep the orphan key.
+    assert!(h
+        .authorizer
+        .sweep_orphaned_published_objects(&h.scope, 0, 100)
+        .unwrap()
+        .is_empty());
+
     h.clock.advance(16 * 60);
     let expired = h.store.expire_abandoned_parts(h.clock.now());
-    assert_eq!(expired.len(), 1);
+    assert_eq!(expired.len(), 2); // `up-abandoned` + uncommitted `up-orphan-pub`
+                                  // After expiry, GC sweeps ONLY the unreferenced `orphan_pub_key`, never live `published_key`.
+    let swept = h
+        .authorizer
+        .sweep_orphaned_published_objects(&h.scope, 60, 100)
+        .unwrap();
+    assert_eq!(swept, vec![orphan_pub_key]);
+    assert!(h
+        .authorizer
+        .sweep_orphaned_published_objects(&h.scope, 60, 100)
+        .unwrap()
+        .is_empty());
 
     // 3. DR older DB restore: external WORM ledger survives restore -> reconcile + rotate epoch.
     let stale_grant = h

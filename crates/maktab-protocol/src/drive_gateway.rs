@@ -14,10 +14,37 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum single aligned chunk or upload part permitted per grant (4 MiB).
 pub const MAX_BLOB_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
-/// Maximum number of staged parts permitted in one multi-part upload (within R2's 10,000-part limit).
-pub const MAX_STAGED_PARTS: u32 = 1024;
-/// Maximum total size in bytes of a single blob object (`MAX_STAGED_PARTS * MAX_BLOB_CHUNK_BYTES` = 4 GiB).
+/// Minimum byte size for every non-final Cloudflare R2 multipart upload part (5 MiB).
+pub const R2_MIN_MULTIPART_PART_BYTES: u64 = 5 * 1024 * 1024;
+/// Number of 4 MiB staged parts combined into each 8 MiB R2 multipart upload part.
+pub const R2_STAGED_PARTS_PER_MULTIPART: u32 = 2;
+/// Maximum number of 4 MiB staged parts permitted in one multi-part upload.
+///
+/// Finalize combines pairs of staged parts into 8 MiB R2 multipart parts (<= 256 R2 parts,
+/// << R2's 10,000-part limit) and executes `4 + N + ceil(N / 2) <= 772` subrequests per
+/// finalize invocation — safely below both Cloudflare Paid Workers' conservative 1,000
+/// subrequest baseline and the current 10,000 default subrequest limit.
+/// Measured maximum object size: `512 * 4 MiB = 2 GiB` (`2_147_483_648` bytes).
+pub const MAX_STAGED_PARTS: u32 = 512;
+/// Maximum total wire size in bytes of a single blob object (`MAX_STAGED_PARTS * 4 MiB` = 2 GiB).
 pub const MAX_BLOB_OBJECT_BYTES: u64 = (MAX_STAGED_PARTS as u64) * MAX_BLOB_CHUNK_BYTES;
+/// Base TTL (seconds) for a Phase-1 pending finalize record before Phase-2 commit.
+pub const PENDING_FINALIZE_BASE_TTL_SECS: u64 = 60;
+/// Additional TTL allowance (seconds) per staged part during multipart finalize.
+pub const PENDING_FINALIZE_PER_PART_TTL_SECS: u64 = 2;
+/// Maximum TTL cap (seconds) for a Phase-1 pending finalize record (15 minutes).
+pub const PENDING_FINALIZE_MAX_TTL_SECS: u64 = 15 * 60;
+
+/// Compute the bounded Phase-1 pending finalize TTL scaled by staged part count.
+pub const fn pending_finalize_ttl_secs(part_count: usize) -> u64 {
+    let scaled = PENDING_FINALIZE_BASE_TTL_SECS
+        .saturating_add((part_count as u64).saturating_mul(PENDING_FINALIZE_PER_PART_TTL_SECS));
+    if scaled > PENDING_FINALIZE_MAX_TTL_SECS {
+        PENDING_FINALIZE_MAX_TTL_SECS
+    } else {
+        scaled
+    }
+}
 /// Maximum signed grant lifetime (30 seconds).
 pub const BLOB_GRANT_TTL_SECS: u64 = 30;
 /// Bounded clock skew tolerated for short-lived grants and proofs.
@@ -598,6 +625,9 @@ pub struct AuthorizeBlobResponse {
     pub expected_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunk_sha256: Option<String>,
+    /// Unix deadline (seconds) by which Phase-2 finalize commit must arrive (`FinalizeUpload` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalize_expires_at: Option<UnixTime>,
     pub max_bytes: u64,
 }
 
@@ -929,13 +959,19 @@ mod tests {
         let tail = ByteInterval::parse_http_range("bytes=4194304-4194400").unwrap();
         assert_eq!(tail.len(), 97);
 
-        // Intervals at or above MAX_BLOB_OBJECT_BYTES (4 GiB) are rejected.
+        // Intervals at or above MAX_BLOB_OBJECT_BYTES (2 GiB) are rejected.
         let last_valid_start = (u64::from(MAX_STAGED_PARTS) - 1) * MAX_BLOB_CHUNK_BYTES;
         let last_valid = ByteInterval::new(last_valid_start, MAX_BLOB_OBJECT_BYTES - 1).unwrap();
         assert_eq!(last_valid.chunk_index(), MAX_STAGED_PARTS - 1);
         assert_eq!(
             ByteInterval::new(MAX_BLOB_OBJECT_BYTES, MAX_BLOB_OBJECT_BYTES + 1023),
             Err(BlobDenyReason::OversizedBody)
+        );
+        assert_eq!(pending_finalize_ttl_secs(1), 62);
+        assert_eq!(pending_finalize_ttl_secs(33), 126);
+        assert_eq!(
+            pending_finalize_ttl_secs(MAX_STAGED_PARTS as usize),
+            PENDING_FINALIZE_MAX_TTL_SECS
         );
 
         for invalid in [

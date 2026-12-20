@@ -1260,6 +1260,70 @@ impl Mks1StreamOpener {
     }
 }
 
+/// Compute the exact canonical CBOR wire length (bytes) of an `MKS1` envelope for
+/// `total_plaintext_len` bytes sealed with `chunk_size` (header + all chunk CBOR headers + tags).
+///
+/// Runs without allocating the payload so streaming uploaders can reject oversized wire objects
+/// before issuing any grant or staging any part.
+pub fn mks1_exact_wire_len(
+    ctx: &BlobEnvelopeContext,
+    total_plaintext_len: u64,
+    chunk_size: usize,
+) -> Result<u64, CryptoError> {
+    fn cbor_uint_len(n: u64) -> u64 {
+        match n {
+            0..=23 => 1,
+            24..=0xff => 2,
+            0x100..=0xffff => 3,
+            0x1_0000..=0xffff_ffff => 5,
+            _ => 9,
+        }
+    }
+
+    if chunk_size == 0 || chunk_size > MKS1_MAX_CHUNK_BYTES {
+        return Err(CryptoError::Seal);
+    }
+    let chunk_size_u64 = chunk_size as u64;
+    let chunk_count = if total_plaintext_len == 0 {
+        1u64
+    } else {
+        let chunks = total_plaintext_len.div_ceil(chunk_size_u64);
+        if chunks > MKS1_MAX_CHUNKS {
+            return Err(CryptoError::Seal);
+        }
+        chunks
+    };
+    let header_len = ctx
+        .header_val(&[0u8; MKS1_SALT_LEN], chunk_count, total_plaintext_len)
+        .encode()
+        .len() as u64;
+    let mut total = header_len;
+    let tag_item_len = 1u64 + (MKS1_TAG_LEN as u64); // 1-byte CBOR header (16 <= 23) + 16-byte tag
+    for index in 0..chunk_count {
+        let ct_len = if total_plaintext_len == 0 {
+            0u64
+        } else if index + 1 < chunk_count {
+            chunk_size_u64
+        } else {
+            let rem = total_plaintext_len % chunk_size_u64;
+            if rem == 0 {
+                chunk_size_u64
+            } else {
+                rem
+            }
+        };
+        // Record = Array(3) [1 byte] + Uint(index) + Bytes(ct_len) + Bytes(16).
+        let record_len = 1u64
+            .checked_add(cbor_uint_len(index))
+            .and_then(|v| v.checked_add(cbor_uint_len(ct_len)))
+            .and_then(|v| v.checked_add(ct_len))
+            .and_then(|v| v.checked_add(tag_item_len))
+            .ok_or(CryptoError::Seal)?;
+        total = total.checked_add(record_len).ok_or(CryptoError::Seal)?;
+    }
+    Ok(total)
+}
+
 /// Bounded streaming `MKS1` envelope sealer for multi-part uploads.
 ///
 /// Produces byte-for-byte identical output to [`seal_standard_envelope`] while holding

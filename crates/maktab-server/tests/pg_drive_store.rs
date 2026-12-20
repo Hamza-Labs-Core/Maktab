@@ -27,8 +27,8 @@ use maktab_crypto::{base64url_encode, OsRandom, SecretBytes, SecureRandom};
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::BlobPurpose;
 use maktab_protocol::drive_gateway::{
-    AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims, BlobRegion,
-    BlobRepresentation, ByteInterval, CommitBlobRequest, RolloutMode, StagedPartRef,
+    pending_finalize_ttl_secs, AuthorizeBlobRequest, BlobDenyReason, BlobMethod, BlobProofClaims,
+    BlobRegion, BlobRepresentation, ByteInterval, CommitBlobRequest, RolloutMode, StagedPartRef,
     CHANNEL_AUTH_HEADER, INTERNAL_AUTHORIZE_PATH, INTERNAL_COMMIT_PATH,
 };
 use maktab_protocol::{
@@ -509,8 +509,96 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         },
     );
     assert!(prep.allowed);
+    assert_eq!(
+        prep.finalize_expires_at,
+        Some(clock.now().plus(pending_finalize_ttl_secs(1)))
+    );
     let published_key = prep.storage_key.unwrap();
     assert!(published_key.starts_with(&format!("workspaces/{}/blobs/", ws_a.0)));
+
+    // Also prepare a second finalize whose Phase-2 commit never arrives (simulating commit failure
+    // after multipart complete), so `drive_sweep_orphaned_published_objects` can sweep ONLY it.
+    let orphan_sha = sha256_hex(b"pg-orphan-published");
+    let orphan_put = issuer
+        .issue(
+            &owner_caller,
+            &IssueGrantRequest {
+                doc_id: doc_a,
+                method: BlobMethod::PutPart,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: client_key.jwk_thumbprint(),
+                expected_sha256: Some(orphan_sha.clone()),
+                upload_id: Some(String::from("pg-up-orphan-pub")),
+                target_version: Some(String::from("ver-pg-orphan-pub")),
+            },
+        )
+        .unwrap();
+    let orphan_put_proof = proof_for(
+        BlobMethod::PutPart,
+        &orphan_put.grant_token,
+        "pg-p-orphan-put",
+    );
+    assert!(
+        authorizer
+            .handle_authorize(
+                &head(INTERNAL_AUTHORIZE_PATH),
+                &AuthorizeBlobRequest {
+                    decision_id: Uuid::from_u128(190).to_string(),
+                    region: BlobRegion::Eu,
+                    grant_token: orphan_put.grant_token,
+                    proof_token: orphan_put_proof,
+                    http_method: String::from("PUT"),
+                    range: Some(range),
+                    content_length: Some(1024),
+                    content_sha256: Some(orphan_sha.clone()),
+                    staged_parts: None,
+                },
+            )
+            .allowed
+    );
+    let orphan_parts = vec![StagedPartRef {
+        part_index: 0,
+        range,
+        sha256: orphan_sha,
+    }];
+    let orphan_manifest = compute_parts_manifest_sha256(&orphan_parts);
+    let orphan_fin = issuer
+        .issue(
+            &owner_caller,
+            &IssueGrantRequest {
+                doc_id: doc_a,
+                method: BlobMethod::FinalizeUpload,
+                representation: BlobRepresentation::StagedPart,
+                range,
+                cnf_jkt: client_key.jwk_thumbprint(),
+                expected_sha256: Some(orphan_manifest),
+                upload_id: Some(String::from("pg-up-orphan-pub")),
+                target_version: Some(String::from("ver-pg-orphan-pub")),
+            },
+        )
+        .unwrap();
+    let orphan_fin_proof = proof_for(
+        BlobMethod::FinalizeUpload,
+        &orphan_fin.grant_token,
+        "pg-p-orphan-fin",
+    );
+    let orphan_prep = authorizer.handle_authorize(
+        &head(INTERNAL_AUTHORIZE_PATH),
+        &AuthorizeBlobRequest {
+            decision_id: Uuid::from_u128(191).to_string(),
+            region: BlobRegion::Eu,
+            grant_token: orphan_fin.grant_token,
+            proof_token: orphan_fin_proof,
+            http_method: String::from("POST"),
+            range: None,
+            content_length: None,
+            content_sha256: None,
+            staged_parts: Some(orphan_parts),
+        },
+    );
+    assert!(orphan_prep.allowed);
+    let orphan_pub_key = orphan_prep.storage_key.unwrap();
 
     let commit = authorizer.handle_commit(
         &head(INTERNAL_COMMIT_PATH),
@@ -562,12 +650,22 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
         Some(published_key.as_str())
     );
 
-    // Committed part MUST NOT expire; only the 1 abandoned part expires!
+    // Committed part MUST NOT expire; only the 2 uncommitted parts (`pg-up-abandoned` +
+    // uncommitted `pg-up-orphan-pub`) expire! And the orphaned published key is swept while
+    // the live committed `published_key` is preserved.
     clock.advance(16 * 60);
     let expired = pg_store
         .expire_abandoned_parts_for_scope(&scope_a, clock.now())
         .unwrap();
-    assert_eq!(expired.len(), 1);
+    assert_eq!(expired.len(), 2);
+    let swept = authorizer
+        .sweep_orphaned_published_objects(&scope_a, 0, 100)
+        .unwrap();
+    assert_eq!(swept, vec![orphan_pub_key]);
+    assert!(authorizer
+        .sweep_orphaned_published_objects(&scope_a, 0, 100)
+        .unwrap()
+        .is_empty());
 
     // 3. Per-share revocation blocks share link while owner keeps access, and writes WORM ledger.
     authorizer

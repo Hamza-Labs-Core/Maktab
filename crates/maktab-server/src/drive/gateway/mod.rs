@@ -33,8 +33,9 @@ use maktab_crypto::SecretBytes;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{BlobId, BlobPurpose, StorageMac};
 use maktab_protocol::drive_gateway::{
-    BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation, ByteInterval, R2CostCounters,
-    RolloutMode, StagedPartRef, MAX_BLOB_OBJECT_BYTES, MAX_STAGED_PARTS,
+    pending_finalize_ttl_secs, BlobDenyReason, BlobMethod, BlobRegion, BlobRepresentation,
+    ByteInterval, R2CostCounters, RolloutMode, StagedPartRef, MAX_BLOB_OBJECT_BYTES,
+    MAX_STAGED_PARTS,
 };
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -373,6 +374,7 @@ pub struct LockedAuthorizeDecision {
     pub total_bytes: u64,
     pub expected_sha256: Option<String>,
     pub chunk_sha256: Option<String>,
+    pub finalize_expires_at: Option<UnixTime>,
     pub max_bytes: u64,
 }
 
@@ -449,6 +451,15 @@ pub trait DriveStore: Send + Sync {
     fn expire_abandoned_parts(&self, now: UnixTime) -> Vec<String>;
     /// Prune consumed nonces and bindings past `expires_at`.
     fn prune_expired_nonces(&self, now: UnixTime) -> usize;
+    /// Sweep orphaned published R2 keys older than `older_than` that are not referenced by any
+    /// live authorization or unexpired pending finalize (safe for content-derived keys).
+    fn sweep_orphaned_published_objects(
+        &self,
+        scope: &RlsScope,
+        older_than: UnixTime,
+        now: UnixTime,
+        limit: usize,
+    ) -> Result<Vec<String>, BlobDenyReason>;
     fn record_grant_issued(&self);
     fn record_authorize_metric(
         &self,
@@ -464,7 +475,13 @@ pub trait DriveStore: Send + Sync {
 type DocKey = (TenantId, WorkspaceId, DocumentId);
 type GrantKey = (TenantId, WorkspaceId, DocumentId, String);
 type StagedPartKey = (TenantId, WorkspaceId, String, u32);
+type PublishedObjectKey = (TenantId, WorkspaceId, StorageMac);
 type NonceKey = (&'static str, String);
+
+struct PublishedObjectRecord {
+    storage_key: String,
+    created_at: UnixTime,
+}
 
 struct StoreState {
     epoch: u64,
@@ -477,6 +494,7 @@ struct StoreState {
     consumed_nonces: HashMap<NonceKey, UnixTime>,
     staged_parts: HashMap<StagedPartKey, StagedPartRecord>,
     pending_finalizes: HashMap<String, PendingFinalizeRecord>,
+    published_objects: HashMap<PublishedObjectKey, PublishedObjectRecord>,
     /// Per-tenant append-only hash chains (`UNIQUE (tenant_id, prev_hash)`).
     audit_logs: HashMap<TenantId, Vec<HashChainedAuditEntry>>,
     audit_prev_hashes: HashMap<TenantId, HashSet<String>>,
@@ -529,6 +547,7 @@ impl InMemoryDriveStore {
                 consumed_nonces: HashMap::new(),
                 staged_parts: HashMap::new(),
                 pending_finalizes: HashMap::new(),
+                published_objects: HashMap::new(),
                 audit_logs: HashMap::new(),
                 audit_prev_hashes: HashMap::new(),
                 audit_write_failing: false,
@@ -922,6 +941,7 @@ impl DriveStore for InMemoryDriveStore {
                     total_bytes,
                     expected_sha256: None,
                     chunk_sha256: None,
+                    finalize_expires_at: None,
                     max_bytes: params.range.len(),
                 })
             }
@@ -987,6 +1007,7 @@ impl DriveStore for InMemoryDriveStore {
                     total_bytes: size_bytes,
                     expected_sha256: Some(expected_sha256),
                     chunk_sha256: None,
+                    finalize_expires_at: None,
                     max_bytes: size_bytes,
                 })
             }
@@ -1074,6 +1095,20 @@ impl DriveStore for InMemoryDriveStore {
                 let published_key = ws_keys.storage_object_key(&published_storage_mac);
 
                 let expected_epoch = state.epoch;
+                let finalize_expires_at = params
+                    .now
+                    .plus(pending_finalize_ttl_secs(requested_parts.len()));
+                state
+                    .published_objects
+                    .entry((
+                        binding.scope.tenant_id,
+                        binding.scope.workspace_id,
+                        published_storage_mac,
+                    ))
+                    .or_insert_with(|| PublishedObjectRecord {
+                        storage_key: published_key.clone(),
+                        created_at: params.now,
+                    });
                 state.pending_finalizes.insert(
                     params.decision_id.to_owned(),
                     PendingFinalizeRecord {
@@ -1091,7 +1126,7 @@ impl DriveStore for InMemoryDriveStore {
                         total_bytes: expected_offset,
                         expected_generation: access.generation,
                         expected_epoch,
-                        expires_at: params.now.plus(60),
+                        expires_at: finalize_expires_at,
                     },
                 );
 
@@ -1111,6 +1146,7 @@ impl DriveStore for InMemoryDriveStore {
                     total_bytes: expected_offset,
                     expected_sha256: Some(server_manifest_sha256),
                     chunk_sha256: None,
+                    finalize_expires_at: Some(finalize_expires_at),
                     max_bytes: expected_offset,
                 })
             }
@@ -1344,6 +1380,58 @@ impl DriveStore for InMemoryDriveStore {
             .pending_finalizes
             .retain(|_, pending| now.secs() <= pending.expires_at.secs());
         before.saturating_sub(state.consumed_nonces.len())
+    }
+
+    fn sweep_orphaned_published_objects(
+        &self,
+        scope: &RlsScope,
+        older_than: UnixTime,
+        now: UnixTime,
+        limit: usize,
+    ) -> Result<Vec<String>, BlobDenyReason> {
+        if scope.region != self.region.home_region() {
+            return Err(BlobDenyReason::ResidencyViolation);
+        }
+        let cutoff = older_than.secs().min(now.secs());
+        let cap = limit.clamp(1, 1000);
+        let mut state = self.lock();
+        let mut live_macs: HashSet<StorageMac> = HashSet::new();
+        for doc in state.docs.values() {
+            if doc.tenant_id == scope.tenant_id && doc.workspace_id == scope.workspace_id {
+                live_macs.insert(doc.storage_mac);
+                if let Some(tile_mac) = doc.watermarked_tile_storage_mac {
+                    live_macs.insert(tile_mac);
+                }
+            }
+        }
+        for pending in state.pending_finalizes.values() {
+            if pending.scope.tenant_id == scope.tenant_id
+                && pending.scope.workspace_id == scope.workspace_id
+                && pending.expires_at.secs() >= now.secs()
+            {
+                live_macs.insert(pending.storage_mac);
+            }
+        }
+        let mut to_remove: Vec<(PublishedObjectKey, u64)> = state
+            .published_objects
+            .iter()
+            .filter(|((t, w, mac), rec)| {
+                *t == scope.tenant_id
+                    && *w == scope.workspace_id
+                    && rec.created_at.secs() < cutoff
+                    && !live_macs.contains(mac)
+            })
+            .map(|(k, rec)| (*k, rec.created_at.secs()))
+            .collect();
+        to_remove.sort_by_key(|(_, ts)| *ts);
+        to_remove.truncate(cap);
+        let mut swept = Vec::with_capacity(to_remove.len());
+        for (key, _) in to_remove {
+            if let Some(rec) = state.published_objects.remove(&key) {
+                swept.push(rec.storage_key);
+            }
+        }
+        Ok(swept)
     }
 
     fn record_grant_issued(&self) {

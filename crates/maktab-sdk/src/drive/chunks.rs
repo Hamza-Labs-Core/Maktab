@@ -16,7 +16,8 @@
 
 use core::fmt;
 use maktab_crypto::blob::{
-    BlobEnvelopeContext, Mks1StreamOpener, Mks1StreamSealer, MKS1_MAX_CHUNK_BYTES, MKS1_SALT_LEN,
+    mks1_exact_wire_len, BlobEnvelopeContext, Mks1StreamOpener, Mks1StreamSealer,
+    MKS1_MAX_CHUNK_BYTES, MKS1_SALT_LEN,
 };
 use maktab_crypto::blob_grant::{
     compute_parts_manifest_sha256, grant_token_hash, sha256_hex, Es256KeyPair,
@@ -410,7 +411,12 @@ impl ChunkedBlobClient {
         if mks1_chunk_size == 0 || mks1_chunk_size > MKS1_MAX_CHUNK_BYTES {
             return Err(SdkChunkError::RangeOutOfBounds);
         }
-        if total_plaintext_bytes > MAX_BLOB_OBJECT_BYTES {
+        let exact_wire_len =
+            mks1_exact_wire_len(&desc.envelope_ctx, total_plaintext_bytes, mks1_chunk_size)
+                .map_err(|_| SdkChunkError::Denied(BlobDenyReason::OversizedBody))?;
+        if exact_wire_len > MAX_BLOB_OBJECT_BYTES
+            || exact_wire_len.div_ceil(MAX_BLOB_CHUNK_BYTES) > u64::from(MAX_STAGED_PARTS)
+        {
             return Err(SdkChunkError::Denied(BlobDenyReason::OversizedBody));
         }
         let salt: [u8; MKS1_SALT_LEN] =
@@ -504,7 +510,7 @@ impl ChunkedBlobClient {
             )?;
         } else {
             while remaining > 0 {
-                let want = (remaining as usize).min(mks1_chunk_size);
+                let want = remaining.min(mks1_chunk_size as u64) as usize;
                 read_exact_bounded(reader, &mut plain_buf[..want])?;
                 let record = sealer
                     .seal_next_chunk(&plain_buf[..want])

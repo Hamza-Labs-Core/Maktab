@@ -76,7 +76,8 @@
       ],
       "total_bytes": 4195328,
       "expected_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "max_bytes": 4195328
+      "max_bytes": 4195328,
+      "finalize_expires_at": 1900000064
     }
   ],
   "commit_requests": [

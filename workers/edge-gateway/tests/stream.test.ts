@@ -15,11 +15,14 @@ import {
 import {
   MAX_BLOB_CHUNK_BYTES,
   MAX_STAGED_PARTS,
+  R2_MIN_MULTIPART_PART_BYTES,
+  R2_STAGED_PARTS_PER_MULTIPART,
   computePartsManifestSha256,
+  pendingFinalizeTtlSecs,
   sha256Hex,
   type StagedPartRef,
 } from "../src/grant.ts";
-import { createTestGateway } from "./helpers.ts";
+import { MockR2Bucket, createTestGateway } from "./helpers.ts";
 
 describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cost counters", () => {
   it("streams 64 MiB as 16 x 4 MiB aligned chunks with digest verification, retry on 503, and zero object bytes in API auth calls", async () => {
@@ -258,10 +261,10 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     const finJson = (await finRes.json()) as { object_version: string; total_bytes: number };
     assert.equal(finJson.object_version, "ver-0002");
     assert.equal(finJson.total_bytes, MAX_BLOB_CHUNK_BYTES + 1024);
-    // 2 staged PUTs + 1 createMultipartUpload + 2 uploadPart + 1 complete = 6 Class A ops.
-    assert.equal(uploadCtx.metrics.r2ClassAOps, 6);
+    // 2 staged PUTs + 1 createMultipartUpload + 1 combined uploadPart + 1 complete = 5 Class A ops.
+    assert.equal(uploadCtx.metrics.r2ClassAOps, 5);
     assert.equal(uploadCtx.bucket.multipartCreates, 1);
-    assert.equal(uploadCtx.bucket.multipartPartsUploaded, 2);
+    assert.equal(uploadCtx.bucket.multipartPartsUploaded, 1);
     assert.equal(uploadCtx.bucket.multipartCompletes, 1);
     assert.equal(uploadCtx.bucket.multipartAborts, 0);
 
@@ -400,10 +403,11 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     assert.equal(finJson.object_version, "ver-132mib");
     assert.equal(finJson.total_bytes, totalBytes);
     assert.equal(ctx.bucket.multipartCreates, 1);
-    assert.equal(ctx.bucket.multipartPartsUploaded, partCount);
+    // 33 staged 4 MiB parts combine 2-to-1 into 16 x 8 MiB non-final parts + 1 x 4 MiB final part = 17 R2 parts.
+    assert.equal(ctx.bucket.multipartPartsUploaded, Math.ceil(partCount / R2_STAGED_PARTS_PER_MULTIPART));
     assert.equal(ctx.bucket.multipartCompletes, 1);
     assert.equal(ctx.bucket.multipartAborts, 0);
-    assert.equal(ctx.bucket.maxUploadPartBytes, MAX_BLOB_CHUNK_BYTES);
+    assert.equal(ctx.bucket.maxUploadPartBytes, R2_STAGED_PARTS_PER_MULTIPART * MAX_BLOB_CHUNK_BYTES);
 
     // Read back part 0, middle part 16, and final part 32 via Range GET and verify byte equality.
     for (const idx of [0, 16, partCount - 1]) {
@@ -544,5 +548,200 @@ describe("S03-01 64 MiB streaming, viewer tile isolation, staged upload, and cos
     assert.equal(badReasonRes.status, 403);
     assert.equal(ctx.metrics.denialsByReason.access_denied, accessDeniedBefore + 1);
     assert.equal(Object.hasOwn(ctx.metrics.denialsByReason, "__proto__"), false);
+  });
+
+  it("finalizes 4+4+1 MiB as 8+1 MiB R2 multipart parts under strict R2 rules, enforces strict MockR2Bucket validation, and aborts on pending finalize expiry before complete()", async () => {
+    // 1. Verify MockR2Bucket itself rejects non-final parts < 5 MiB (EntityTooSmall 10011)
+    //    and non-uniform non-final sizes (InvalidPart 10048), matching real Cloudflare R2.
+    const strictBucket = new MockR2Bucket("eu");
+    const mpSmall = await strictBucket.createMultipartUpload("k-small");
+    const pSmall1 = await mpSmall.uploadPart(1, new Uint8Array(MAX_BLOB_CHUNK_BYTES));
+    const pSmall2 = await mpSmall.uploadPart(2, new Uint8Array(1024 * 1024));
+    await assert.rejects(() => mpSmall.complete([pSmall1, pSmall2]), /EntityTooSmall \(10011\)/);
+
+    const mpNonUniform = await strictBucket.createMultipartUpload("k-nonuniform");
+    const pNu1 = await mpNonUniform.uploadPart(1, new Uint8Array(6 * 1024 * 1024));
+    const pNu2 = await mpNonUniform.uploadPart(2, new Uint8Array(8 * 1024 * 1024));
+    const pNu3 = await mpNonUniform.uploadPart(3, new Uint8Array(1024 * 1024));
+    await assert.rejects(() => mpNonUniform.complete([pNu1, pNu2, pNu3]), /InvalidPart \(10048\)/);
+
+    const mpOversizedFinal = await strictBucket.createMultipartUpload("k-final-too-big");
+    const pOf1 = await mpOversizedFinal.uploadPart(1, new Uint8Array(R2_MIN_MULTIPART_PART_BYTES));
+    const pOf2 = await mpOversizedFinal.uploadPart(2, new Uint8Array(6 * 1024 * 1024));
+    await assert.rejects(() => mpOversizedFinal.complete([pOf1, pOf2]), /InvalidPart \(10048\)/);
+
+    // 2. Stage 4 MiB + 4 MiB + 1 MiB (9 MiB) and finalize: Worker combines parts 0+1 into an
+    //    exact 8 MiB R2 part (>= 5 MiB) and uploads part 2 as a 1 MiB final part.
+    const ctx = await createTestGateway("eu");
+    const blobUrl = "https://blobs.eu.maktab.hamzalabs.dev/v1/blob";
+    const finalizeUrl = "https://blobs.eu.maktab.hamzalabs.dev/v1/blob/finalize";
+
+    const p0 = new Uint8Array(MAX_BLOB_CHUNK_BYTES);
+    p0.fill(0x31);
+    p0[0] = 0xaa;
+    p0[p0.byteLength - 1] = 0xbb;
+    const p1 = new Uint8Array(MAX_BLOB_CHUNK_BYTES);
+    p1.fill(0x32);
+    p1[0] = 0xcc;
+    p1[p1.byteLength - 1] = 0xdd;
+    const p2 = new Uint8Array(1024 * 1024);
+    p2.fill(0x33);
+    p2[0] = 0xee;
+    p2[p2.byteLength - 1] = 0xff;
+
+    const rawParts = [p0, p1, p2] as const;
+    const stagedRefs: StagedPartRef[] = [];
+    for (let i = 0; i < rawParts.length; i++) {
+      const data = rawParts[i];
+      const start = i * MAX_BLOB_CHUNK_BYTES;
+      const end = start + data.byteLength - 1;
+      const sha = await sha256Hex(data);
+      const putHdrs = await ctx.makeSignedHeaders("put_part", {
+        representation: "staged_part",
+        object_version: "ver-9mib",
+        range: { start, end_inclusive: end },
+        max_bytes: data.byteLength,
+        expected_sha256: sha,
+      });
+      const putRes = await handleBlobRequest(
+        new Request(blobUrl, {
+          method: "PUT",
+          headers: {
+            Range: `bytes=${start}-${end}`,
+            [BLOB_GRANT_HEADER]: putHdrs.grantToken,
+            [BLOB_PROOF_HEADER]: putHdrs.proofToken,
+            [BLOB_DIGEST_HEADER]: sha,
+          },
+          body: data,
+        }),
+        ctx.env,
+      );
+      assert.equal(putRes.status, 201, `stage 9MiB part ${i}`);
+      stagedRefs.push({ part_index: i, range: { start, end_inclusive: end }, sha256: sha });
+    }
+
+    const totalBytes = 9 * 1024 * 1024;
+    const manifestSha = await computePartsManifestSha256(stagedRefs);
+    const finHdrs = await ctx.makeSignedHeaders("finalize_upload", {
+      representation: "staged_part",
+      object_version: "ver-9mib",
+      range: { start: 0, end_inclusive: MAX_BLOB_CHUNK_BYTES - 1 },
+      max_bytes: MAX_BLOB_CHUNK_BYTES,
+      expected_sha256: manifestSha,
+    });
+    const finRes = await handleBlobRequest(
+      new Request(finalizeUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [BLOB_GRANT_HEADER]: finHdrs.grantToken,
+          [BLOB_PROOF_HEADER]: finHdrs.proofToken,
+        },
+        body: JSON.stringify({ staged_parts: stagedRefs }),
+      }),
+      ctx.env,
+    );
+    assert.equal(finRes.status, 200);
+    const finJson = (await finRes.json()) as { object_version: string; total_bytes: number };
+    assert.equal(finJson.object_version, "ver-9mib");
+    assert.equal(finJson.total_bytes, totalBytes);
+    assert.equal(ctx.bucket.multipartCreates, 1);
+    assert.equal(ctx.bucket.multipartPartsUploaded, 2); // 8 MiB + 1 MiB
+    assert.equal(ctx.bucket.maxUploadPartBytes, 2 * MAX_BLOB_CHUNK_BYTES);
+    assert.equal(ctx.bucket.multipartCompletes, 1);
+    assert.equal(ctx.bucket.multipartAborts, 0);
+
+    // Read back all 3 logical 4 MiB-aligned ranges from the 8+1 MiB R2 object.
+    for (let i = 0; i < rawParts.length; i++) {
+      const start = i * MAX_BLOB_CHUNK_BYTES;
+      const end = start + rawParts[i].byteLength - 1;
+      const getHdrs = await ctx.makeSignedHeaders("get", {
+        object_version: "ver-9mib",
+        range: { start, end_inclusive: end },
+        max_bytes: rawParts[i].byteLength,
+      });
+      const getRes = await handleBlobRequest(
+        new Request(blobUrl, {
+          method: "GET",
+          headers: {
+            Range: `bytes=${start}-${end}`,
+            [BLOB_GRANT_HEADER]: getHdrs.grantToken,
+            [BLOB_PROOF_HEADER]: getHdrs.proofToken,
+          },
+        }),
+        ctx.env,
+      );
+      assert.equal(getRes.status, 206, `readback 9MiB range ${i}`);
+      assert.equal(getRes.headers.get("Content-Range"), `bytes ${start}-${end}/${totalBytes}`);
+      assert.deepEqual(new Uint8Array(await getRes.arrayBuffer()), rawParts[i]);
+    }
+
+    // 3. Pending finalize deadline expires before complete(): Worker aborts multipart and
+    //    never calls complete() or moves the live version.
+    const expPart = new Uint8Array(2048).fill(0x55);
+    const expSha = await sha256Hex(expPart);
+    const expPut = await ctx.makeSignedHeaders("put_part", {
+      representation: "staged_part",
+      object_version: "ver-expired-finalize",
+      range: { start: 0, end_inclusive: 2047 },
+      max_bytes: 2048,
+      expected_sha256: expSha,
+    });
+    assert.equal(
+      (
+        await handleBlobRequest(
+          new Request(blobUrl, {
+            method: "PUT",
+            headers: {
+              Range: "bytes=0-2047",
+              [BLOB_GRANT_HEADER]: expPut.grantToken,
+              [BLOB_PROOF_HEADER]: expPut.proofToken,
+              [BLOB_DIGEST_HEADER]: expSha,
+            },
+            body: expPart,
+          }),
+          ctx.env,
+        )
+      ).status,
+      201,
+    );
+
+    const expRefs: StagedPartRef[] = [
+      { part_index: 0, range: { start: 0, end_inclusive: 2047 }, sha256: expSha },
+    ];
+    const expManifest = await computePartsManifestSha256(expRefs);
+    const expFinHdrs = await ctx.makeSignedHeaders("finalize_upload", {
+      representation: "staged_part",
+      object_version: "ver-expired-finalize",
+      range: { start: 0, end_inclusive: 2047 },
+      max_bytes: 2048,
+      expected_sha256: expManifest,
+    });
+
+    const completesBefore = ctx.bucket.multipartCompletes;
+    const abortsBefore = ctx.bucket.multipartAborts;
+    const expiredDenialsBefore = ctx.metrics.denialsByReason.expired_grant ?? 0;
+    // Simulate finalize taking longer than pendingFinalizeTtlSecs(1) while reading the staged part.
+    ctx.bucket.getHook = async () => {
+      ctx.clock.advance(pendingFinalizeTtlSecs(1) + 5);
+    };
+    const expFinRes = await handleBlobRequest(
+      new Request(finalizeUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [BLOB_GRANT_HEADER]: expFinHdrs.grantToken,
+          [BLOB_PROOF_HEADER]: expFinHdrs.proofToken,
+        },
+        body: JSON.stringify({ staged_parts: expRefs }),
+      }),
+      ctx.env,
+    );
+    ctx.bucket.getHook = undefined;
+    assert.equal(expFinRes.status, 503);
+    assert.equal(ctx.bucket.multipartCompletes, completesBefore);
+    assert.equal(ctx.bucket.multipartAborts, abortsBefore + 1);
+    assert.equal(ctx.metrics.denialsByReason.expired_grant, expiredDenialsBefore + 1);
+    assert.equal(ctx.authorizer.row.objectVersion, "ver-9mib");
   });
 });
