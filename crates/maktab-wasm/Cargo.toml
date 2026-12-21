@@ -13,7 +13,7 @@ workspace = true
 nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text"]
 wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
 jadawel = []
-rosoom = ["dep:rosoom-core", "dep:rosoom-render"]
+rosoom = ["dep:rosoom-core", "dep:rosoom-render", "dep:roxmltree", "dep:flate2", "dep:base64", "dep:percent-encoding", "dep:anyhow"]
 shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 
 [dependencies]
@@ -31,6 +31,13 @@ uuid.workspace = true
 wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
 wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "affa2548c06dd881ce5977968ce704fc357b66d2", default-features = false, optional = true }
+# Splitting a diagram too large to open whole into its pages: the crates the Rosoom
+# engine already reads diagrams with.
+roxmltree = { version = "0.21", optional = true }
+flate2 = { version = "1", optional = true }
+base64 = { version = "0.22", optional = true }
+percent-encoding = { version = "2", optional = true }
+anyhow = { version = "1", optional = true }
 rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "affa2548c06dd881ce5977968ce704fc357b66d2", default-features = false, optional = true }
 shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "4fdc0927e90b3aa39143aed440ef1065e9b9b115", default-features = false, optional = true }
 shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "4fdc0927e90b3aa39143aed440ef1065e9b9b115", default-features = false, optional = true }

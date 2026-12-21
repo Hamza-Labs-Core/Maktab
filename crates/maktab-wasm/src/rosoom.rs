@@ -50,6 +50,10 @@ pub struct RosoomSession {
     rev: u32,
     dirty: bool,
     last_partial: bool,
+    /// Too large to edit: open for viewing only.
+    too_large: bool,
+    /// Parts of a too large diagram that could not be shown.
+    left_out: bool,
     svg_fonts_epoch: u32,
     registered_epoch: u32,
     clock: fn() -> u64,
@@ -180,6 +184,28 @@ impl Default for RosoomSession {
 }
 
 impl RosoomSession {
+    /// Open a `.drawio` file for editing. One that is too large to edit is opened for
+    /// viewing instead, whole if it can be, else with the pages and shapes that fit.
+    fn open_drawio(&mut self, bytes: &[u8]) -> anyhow::Result<RosoomDoc> {
+        let err = match DiagramSession::from_drawio(bytes) {
+            Ok(session) => return Ok(RosoomDoc::Editable(session)),
+            Err(err) => err,
+        };
+        if map_rosoom_err(&err) != WebErrorCode::Limit {
+            return Err(err);
+        }
+        let shown = match rosoom_core::parse(bytes) {
+            Ok(doc) => (doc, false),
+            Err(_) => match crate::rosoom_fit::show_what_fits(bytes) {
+                Some(shown) => shown,
+                None => return Err(err),
+            },
+        };
+        self.too_large = true;
+        self.left_out = shown.1;
+        Ok(RosoomDoc::ReadOnly(shown.0))
+    }
+
     pub fn new(clock: fn() -> u64) -> Self {
         Self {
             format: LocalFormat::Drawio,
@@ -190,6 +216,8 @@ impl RosoomSession {
             rev: 0,
             dirty: false,
             last_partial: false,
+            too_large: false,
+            left_out: false,
             svg_fonts_epoch: 0,
             registered_epoch: 0,
             clock,
@@ -325,6 +353,7 @@ impl RosoomSession {
                     can_undo: session.can_undo(),
                     can_redo: session.can_redo(),
                     dirty: self.dirty,
+                    too_large: false,
                     pages,
                 })
             }
@@ -345,10 +374,14 @@ impl RosoomSession {
                     format: self.format,
                     editable: false,
                     import_simplified: false,
-                    partial: self.last_partial || !parsed.external.is_empty(),
+                    partial: self.last_partial
+                        || self.left_out
+                        || parsed.pages.len() > MAX_DIAGRAM_PAGES
+                        || !parsed.external.is_empty(),
                     can_undo: false,
                     can_redo: false,
                     dirty: false,
+                    too_large: self.too_large,
                     pages,
                 })
             }
@@ -571,16 +604,18 @@ impl EngineSession for RosoomSession {
         self.rev = 0;
         self.dirty = false;
         self.last_partial = false;
+        self.too_large = false;
+        self.left_out = false;
         self.svg_fonts_epoch = 0;
 
         let opened = match format {
-            LocalFormat::Drawio => DiagramSession::from_drawio(bytes).map(RosoomDoc::Editable),
+            LocalFormat::Drawio => self.open_drawio(bytes),
             LocalFormat::MaktabDiagram => {
                 if bytes.is_empty() {
                     DiagramSession::new_blank(DEFAULT_WIDTH, DEFAULT_HEIGHT)
                         .map(RosoomDoc::Editable)
                 } else if looks_like_drawio(bytes) {
-                    DiagramSession::from_drawio(bytes).map(RosoomDoc::Editable)
+                    self.open_drawio(bytes)
                 } else {
                     rosoom_core::parse(bytes).map(RosoomDoc::ReadOnly)
                 }
@@ -595,7 +630,7 @@ impl EngineSession for RosoomSession {
                     RosoomDoc::Editable(s) if s.import_simplified() => {
                         SceneFallbackReason::Simplified
                     }
-                    RosoomDoc::ReadOnly(parsed) if !parsed.external.is_empty() => {
+                    RosoomDoc::ReadOnly(parsed) if self.left_out || !parsed.external.is_empty() => {
                         SceneFallbackReason::PartialRender
                     }
                     _ => SceneFallbackReason::None,
@@ -642,6 +677,9 @@ impl EngineSession for RosoomSession {
         self.rev = 0;
         self.dirty = false;
         self.last_partial = false;
+        self.too_large = false;
+        self.left_out = false;
+        self.svg_fonts_epoch = 0;
         tracing::info!(
             name: "scene.open",
             engine = WebEngine::Rosoom.as_str(),
@@ -974,6 +1012,9 @@ impl EngineSession for RosoomSession {
         self.rev = 0;
         self.dirty = false;
         self.last_partial = false;
+        self.too_large = false;
+        self.left_out = false;
+        self.svg_fonts_epoch = 0;
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {

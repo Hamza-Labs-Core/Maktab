@@ -208,8 +208,22 @@ pub const EYE_OFF: &str = icon!(
     r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/>"#
 );
 
+/// Zoom in: a magnifier with a plus.
+pub const ZOOM_IN: &str = icon!(
+    r#"<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21M10.5 7.5v6M7.5 10.5h6"/>"#
+);
+
+/// Zoom out: a magnifier with a minus.
+pub const ZOOM_OUT: &str =
+    icon!(r#"<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21M7.5 10.5h6"/>"#);
+
+/// Fit the page: a page inside four corners.
+pub const FIT_PAGE: &str = icon!(
+    r#"<path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="8" y="7" width="8" height="10" rx="1"/>"#
+);
+
 /// Every icon, for tests that check the set stays well-formed.
-pub const ALL: [&str; 46] = [
+pub const ALL: [&str; 49] = [
     CHECK,
     SAVE,
     EDIT,
@@ -256,4 +270,7 @@ pub const ALL: [&str; 46] = [
     DUPLICATE,
     EYE,
     EYE_OFF,
+    ZOOM_IN,
+    ZOOM_OUT,
+    FIT_PAGE,
 ];

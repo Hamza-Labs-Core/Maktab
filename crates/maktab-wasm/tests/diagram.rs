@@ -484,3 +484,179 @@ fn a_diagram_with_more_shapes_than_the_list_holds_says_so() {
         "the shape left out of the list is reported"
     );
 }
+
+fn cell(i: usize, label: &str) -> String {
+    format!(
+        r#"<mxCell id="n{i}" value="{label}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="{}" y="{}" width="40" height="20" as="geometry"/></mxCell>"#,
+        (i % 60) * 50,
+        (i / 60) * 30
+    )
+}
+
+fn edge(i: usize, from: usize, to: usize) -> String {
+    format!(
+        r#"<mxCell id="e{i}" edge="1" source="n{from}" target="n{to}" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>"#
+    )
+}
+
+fn model(cells: &str) -> String {
+    format!(
+        r#"<mxGraphModel pageWidth="3200" pageHeight="2600"><root><mxCell id="0"/><mxCell id="1" parent="0"/>{cells}</root></mxGraphModel>"#
+    )
+}
+
+fn open_bytes(h: &mut RosoomHarness, xml: &[u8]) -> Reply {
+    let request = Request::Open {
+        format: LocalFormat::Drawio,
+        len: xml.len() as u32,
+    };
+    h.send(request, Some(xml)).0
+}
+
+fn render_page(h: &mut RosoomHarness, page: u32) -> Reply {
+    h.send(
+        Request::Scene(SceneRequest::RenderPage {
+            page,
+            x: 0,
+            y: 0,
+            w: 64,
+            h: 64,
+            scale: Viewport::UNIT_SCALE,
+            font_epoch: 0,
+        }),
+        None,
+    )
+    .0
+}
+
+#[test]
+fn a_diagram_too_large_to_edit_opens_for_viewing_and_keeps_its_bytes() {
+    // More label text than the editor holds, but a viewer can still draw it whole.
+    let long = "x".repeat(1_700);
+    let cells: String = (0..80).map(|i| cell(i, &long)).collect();
+    let xml = format!(
+        r#"<mxfile><diagram name="Big">{}</diagram></mxfile>"#,
+        model(&cells)
+    );
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Opened(_)
+    ));
+    let sum = h.inspect();
+    assert!(!sum.editable);
+    assert!(sum.too_large, "the reason it is read-only is given");
+    assert!(!sum.partial, "everything is shown");
+    assert_eq!(sum.pages.len(), 1);
+    assert_eq!(sum.pages[0].name, "Big");
+    assert!(matches!(render_page(&mut h, 0), Reply::Frame(_)));
+    // Nothing can change it, and a saved copy is the file as it was.
+    let add = SceneOp::AddNode {
+        page: 0,
+        kind: DiagramNodeKind::Rectangle,
+        bounds: SceneRect::new(0.0, 0.0, 10.0, 10.0).unwrap(),
+        label: String::new(),
+        rtl: None,
+    };
+    assert!(matches!(
+        h.apply(1, add),
+        Reply::Failed {
+            code: WebErrorCode::Permission,
+            ..
+        }
+    ));
+    match h.send(Request::Export(LocalFormat::Drawio), None) {
+        (Reply::Bytes { .. }, Payload::Bytes(bytes)) => assert_eq!(bytes, xml.as_bytes()),
+        other => panic!("expected the original bytes, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_diagram_too_large_to_view_whole_shows_every_page_and_what_fits() {
+    use base64::Engine as _;
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
+    // Page one is small and stored compressed, as diagrams.net saves it.
+    let small: String = (0..10).map(|i| cell(i, "s")).collect();
+    let packed = utf8_percent_encode(&model(&small), NON_ALPHANUMERIC).to_string();
+    let raw = miniz_oxide::deflate::compress_to_vec(packed.as_bytes(), 6);
+    let page_one = base64::engine::general_purpose::STANDARD.encode(raw);
+    // Page two has more shapes than one page may hold, with connectors between them.
+    let mut big: String = (0..5_200).map(|i| cell(i, "b")).collect();
+    for i in 0..400 {
+        big.push_str(&edge(i, i, i + 1));
+    }
+    big.push_str(&edge(9_999, 0, 5_100));
+    let xml = format!(
+        r#"<mxfile><diagram name="Small &amp; packed">{page_one}</diagram><diagram name="Huge">{}</diagram></mxfile>"#,
+        model(&big)
+    );
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Opened(_)
+    ));
+    let sum = h.inspect();
+    assert!(!sum.editable);
+    assert!(sum.too_large);
+    assert!(sum.partial, "the shapes left out are reported");
+    let names: Vec<&str> = sum.pages.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Small & packed", "Huge"]);
+    assert!(matches!(render_page(&mut h, 0), Reply::Frame(_)));
+    assert!(matches!(render_page(&mut h, 1), Reply::Frame(_)));
+}
+
+#[test]
+fn a_diagram_with_no_readable_page_still_fails_cleanly() {
+    let xml = format!(
+        r#"<mxfile><diagram name="Broken">{}</diagram></mxfile>"#,
+        "%%%not-a-page%%%".repeat(10)
+    );
+    let mut cells: String = (0..5_200).map(|i| cell(i, "b")).collect();
+    cells.push_str("<mxCell");
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Failed { .. }
+    ));
+    let bad = format!(
+        r#"<mxfile><diagram name="Cut">{}</diagram></mxfile>"#,
+        model(&cells)
+    );
+    assert!(matches!(
+        open_bytes(&mut h, bad.as_bytes()),
+        Reply::Failed { .. }
+    ));
+}
+
+#[test]
+fn readonly_diagram_over_page_cap_reports_partial_and_create_clears_too_large_flags() {
+    use maktab_wasm::dispatch::EngineSession;
+
+    // 65 pages exceeds MAX_DIAGRAM_PAGES (64), forcing read-only fallback with pages omitted.
+    let pages: String = (0..65)
+        .map(|i| format!(r#"<diagram name="P{i}">{}</diagram>"#, model(&cell(i, "x"))))
+        .collect();
+    let xml = format!(r#"<mxfile>{pages}</mxfile>"#);
+    let mut session = RosoomSession::default();
+    session.open(LocalFormat::Drawio, xml.as_bytes()).unwrap();
+    let SceneReply::Diagram(sum) = session.scene_inspect().unwrap() else {
+        panic!("expected DiagramSummary");
+    };
+    assert!(!sum.editable);
+    assert!(sum.too_large);
+    assert!(sum.partial, "pages past MAX_DIAGRAM_PAGES must set partial");
+    assert_eq!(
+        sum.pages.len(),
+        maktab_protocol::web::scene::MAX_DIAGRAM_PAGES
+    );
+
+    // Creating a fresh blank diagram directly on the same session must clear too_large / left_out.
+    session.create(false).unwrap();
+    let SceneReply::Diagram(fresh) = session.scene_inspect().unwrap() else {
+        panic!("expected DiagramSummary");
+    };
+    assert!(fresh.editable);
+    assert!(!fresh.too_large);
+    assert!(!fresh.partial);
+}

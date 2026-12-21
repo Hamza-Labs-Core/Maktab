@@ -59,7 +59,9 @@ use leptos::html::{Button, Input, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
 use maktab_protocol::web::pdf::{LinkKind, PageSlotId, PdfReadOnlyReason, UnlockInput};
-use maktab_protocol::web::scene::{AudienceEvent, SceneFallbackReason, SceneOp, SceneTarget};
+use maktab_protocol::web::scene::{
+    AudienceEvent, SceneFallbackReason, SceneOp, ScenePoint, SceneTarget,
+};
 use maktab_protocol::web::{
     LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
@@ -898,6 +900,17 @@ pub fn AppShell() -> impl IntoView {
     }
     // Text typed in a side box goes into the document whenever the user leaves it, as
     // PowerPoint does. False means it could not be sent: the box then stays open.
+    // Every slide or diagram edit goes through here. The editor shows it at once and
+    // counts it, so a second drag made before the first is confirmed builds on it.
+    let send_scene_op = move |op: SceneOp| -> Result<(), WebErrorCode> {
+        engine_host.get_value().scene_edit(op.clone())?;
+        if is_rosoom_document.get_untracked() {
+            rosoom_state.update(|st| st.sent(op));
+        } else if is_shara2e7_document.get_untracked() {
+            shara2e7_state.update(|st| st.sent(op));
+        }
+        Ok(())
+    };
     let save_scene_text = move || -> bool {
         let edits = if is_rosoom_document.get_untracked() {
             rosoom_state.try_update(RosoomEditorState::take_text_edits)
@@ -907,7 +920,7 @@ pub fn AppShell() -> impl IntoView {
             None
         };
         for op in edits.unwrap_or_default() {
-            if let Err(code) = engine_host.get_value().scene_edit(op) {
+            if let Err(code) = send_scene_op(op) {
                 rosoom_state.update(RosoomEditorState::text_edits_refused);
                 shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
                 let s = strings.get_untracked();
@@ -946,8 +959,8 @@ pub fn AppShell() -> impl IntoView {
                     host.scene_render_slide(sid, 180, true);
                 }
             }
-            SceneHostEvent::SlideDetail(detail) => {
-                shara2e7_state.update(|st| st.on_slide_detail(detail));
+            SceneHostEvent::SlideDetail { rev, detail } => {
+                shara2e7_state.update(|st| st.on_slide_detail(detail, rev));
             }
             SceneHostEvent::SlideDetailFailed { slide, code } => {
                 let read_only = shara2e7_state
@@ -980,8 +993,8 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::EditRejected(_) => {
-                rosoom_state.update(RosoomEditorState::text_edits_refused);
-                shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
+                rosoom_state.update(RosoomEditorState::refused);
+                shara2e7_state.update(Shara2e7EditorState::refused);
                 announce_error(strings.get_untracked().save_failed);
             }
             SceneHostEvent::Exported { format, bytes } => {
@@ -1032,7 +1045,7 @@ pub fn AppShell() -> impl IntoView {
         save_scene_text();
     }) as Box<dyn Fn()>);
     let apply_scene_op = StoredValue::new_local(Box::new(move |op: SceneOp| {
-        if save_scene_text() && engine_host.get_value().scene_edit(op).is_err() {
+        if save_scene_text() && send_scene_op(op).is_err() {
             announce_error(strings.get_untracked().save_failed);
         }
     }) as Box<dyn Fn(SceneOp)>);
@@ -1046,6 +1059,12 @@ pub fn AppShell() -> impl IntoView {
             rosoom_state.update(|st| st.select(target));
         }
     }) as Box<dyn Fn(Option<SceneTarget>)>);
+    let select_diagram_page = StoredValue::new_local(Box::new(move |page: u32| -> bool {
+        let saved = save_scene_text();
+        rosoom_state
+            .try_update(|st| st.show_page_if_saved(page, saved))
+            .unwrap_or(false)
+    }) as Box<dyn Fn(u32) -> bool>);
     let select_slide_shape = StoredValue::new_local(Box::new(move |shape: u64| {
         if save_scene_text() {
             shara2e7_state.update(|st| st.select_shape(Some(shape)));
@@ -1559,7 +1578,145 @@ pub fn AppShell() -> impl IntoView {
             rich.pointer(x, y);
         }
     };
+    // A diagram is drawn at its zoom from the page point at the top left corner; the
+    // first one keeps the page fitted to the canvas when asked.
+    Effect::new(move |_| {
+        if !is_rosoom_document.get() {
+            return;
+        }
+        let (page, fit, t) = rosoom_state.with(|st| {
+            (
+                st.active_page_summary().map(|p| {
+                    (
+                        p.index,
+                        f32::from_bits(p.width_bits),
+                        f32::from_bits(p.height_bits),
+                    )
+                }),
+                st.fit_pending,
+                st.transform,
+            )
+        });
+        let Some((page, page_w, page_h)) = page else {
+            return;
+        };
+        if fit {
+            let (w, h) = canvas_css_size();
+            rosoom_state.update(|st| {
+                st.transform.fit(page_w, page_h, w, h);
+                st.fit_pending = false;
+            });
+            return;
+        }
+        engine_host
+            .get_value()
+            .set_scene_view(page, t.zoom, t.pan_x, t.pan_y);
+    });
+    // Two fingers on a diagram pinch to zoom and move it together.
+    let pinch: StoredValue<Vec<(i32, f32, f32)>> = StoredValue::new(Vec::new());
+    let touch_point = |ev: &ev::PointerEvent| -> Option<(f32, f32)> {
+        let rect = web_sys::window()?
+            .document()?
+            .get_element_by_id(CANVAS_ID)?
+            .get_bounding_client_rect();
+        Some((
+            ev.client_x() as f32 - rect.left() as f32,
+            ev.client_y() as f32 - rect.top() as f32,
+        ))
+    };
+    let pinch_down = move |ev: &ev::PointerEvent| -> bool {
+        if ev.pointer_type() != "touch" || !is_rosoom_document.get_untracked() {
+            return false;
+        }
+        let Some((x, y)) = touch_point(ev) else {
+            return false;
+        };
+        pinch.update_value(|p| {
+            p.retain(|(id, _, _)| *id != ev.pointer_id());
+            p.push((ev.pointer_id(), x, y));
+        });
+        pinch.with_value(Vec::len) >= 2
+    };
+    let pinch_move = move |ev: &ev::PointerEvent| -> bool {
+        if pinch.with_value(Vec::len) < 2 {
+            return false;
+        }
+        let Some((x, y)) = touch_point(ev) else {
+            return false;
+        };
+        let Some((before, after)) = pinch
+            .try_update_value(|p| {
+                let i = p.iter().position(|(id, _, _)| *id == ev.pointer_id())?;
+                let other = p
+                    .iter()
+                    .find(|(id, _, _)| *id != ev.pointer_id())
+                    .copied()?;
+                let (_, ox, oy) = other;
+                let (_, px, py) = p[i];
+                p[i] = (ev.pointer_id(), x, y);
+                Some(((px, py, ox, oy), (x, y, ox, oy)))
+            })
+            .flatten()
+        else {
+            return false;
+        };
+        let span = |(ax, ay, bx, by): (f32, f32, f32, f32)| {
+            ((ax - bx).hypot(ay - by), (ax + bx) * 0.5, (ay + by) * 0.5)
+        };
+        let (d0, mx0, my0) = span(before);
+        let (d1, mx1, my1) = span(after);
+        if d0 < 1.0 {
+            return true;
+        }
+        rosoom_state.update(|st| {
+            if let (Ok(from), Ok(to)) = (ScenePoint::new(mx0, my0), ScenePoint::new(mx1, my1)) {
+                let _ = st.transform.pinch(d1 / d0, from, to);
+            }
+        });
+        true
+    };
+    let pinch_up = move |pointer: i32| {
+        pinch.update_value(|p| p.retain(|(id, _, _)| *id != pointer));
+    };
     let on_canvas_wheel = move |ev: ev::WheelEvent| {
+        if is_rosoom_document.get_untracked() {
+            ev.prevent_default();
+            let unit = match ev.delta_mode() {
+                1 => 16.0,
+                2 => 400.0,
+                _ => 1.0,
+            };
+            let (dx, dy) = (ev.delta_x() * unit, ev.delta_y() * unit);
+            let rect = ev
+                .current_target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .map(|el| el.get_bounding_client_rect());
+            let at = rect.and_then(|r| {
+                ScenePoint::new(
+                    (f64::from(ev.client_x()) - r.left()) as f32,
+                    (f64::from(ev.client_y()) - r.top()) as f32,
+                )
+                .ok()
+            });
+            rosoom_state.update(|st| {
+                let t = &mut st.transform;
+                if ev.ctrl_key() || ev.meta_key() {
+                    // Ctrl+wheel, and a pinch on a touchpad, zoom around the pointer.
+                    let factor = (-dy * 0.002).exp().clamp(0.5, 2.0) as f32;
+                    if let Some(at) = at {
+                        let _ = t.zoom_at(factor, at);
+                    }
+                } else {
+                    let (dx, dy) = if ev.shift_key() && dx == 0.0 {
+                        (dy, 0.0)
+                    } else {
+                        (dx, dy)
+                    };
+                    let _ = t.pan_by(dx as f32 / t.zoom, dy as f32 / t.zoom);
+                }
+            });
+            return;
+        }
         let view = engine_view.get_untracked();
         if view.rich {
             let delta = ev.delta_y().clamp(-2000.0, 2000.0) as i32;
@@ -2261,14 +2418,19 @@ pub fn AppShell() -> impl IntoView {
             }
         });
         let move_handle = window_event_listener(ev::pointermove, move |ev| {
+            if pinch_move(&ev) {
+                return;
+            }
             scene_surface.drag(&ev);
         });
         let up_handle = window_event_listener(ev::pointerup, move |ev| {
+            pinch_up(ev.pointer_id());
             if let Some(op) = scene_surface.release(&ev) {
-                let _ = engine_host.get_value().scene_edit(op);
+                let _ = send_scene_op(op);
             }
         });
         let cancel_handle = window_event_listener(ev::pointercancel, move |ev| {
+            pinch_up(ev.pointer_id());
             scene_surface.cancel(Some(ev.pointer_id()));
         });
         // Escape puts a shape back wherever the focus is.
@@ -2933,6 +3095,7 @@ pub fn AppShell() -> impl IntoView {
                                 strings=strings
                                 on_op=apply_scene_op
                                 on_select=select_scene_target
+                                on_select_page=select_diagram_page
                                 on_commit_text=commit_scene_text
                                 on_export=export_scene
                             />
@@ -3653,6 +3816,11 @@ pub fn AppShell() -> impl IntoView {
                                 dir="ltr"
                                 tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
                                 on:pointerdown=move |ev: ev::PointerEvent| {
+                                    if pinch_down(&ev) {
+                                        // The second finger turns a drag into a pinch.
+                                        scene_surface.cancel(None);
+                                        return;
+                                    }
                                     scene_surface.press(&ev, save_scene_text);
                                 }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
@@ -3675,7 +3843,7 @@ pub fn AppShell() -> impl IntoView {
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
-                                                let _ = engine_host.get_value().scene_edit(op);
+                                                let _ = send_scene_op(op);
                                             }
                                             return;
                                         }
@@ -3695,7 +3863,7 @@ pub fn AppShell() -> impl IntoView {
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
-                                                let _ = engine_host.get_value().scene_edit(op);
+                                                let _ = send_scene_op(op);
                                             }
                                             return;
                                         }
@@ -4266,4 +4434,14 @@ pub fn verified_landmarks() -> [Landmark; 7] {
         Landmark::RegionalCloudRail,
         Landmark::StatusBar,
     ]
+}
+
+/// The laid out size of the drawing canvas, in CSS pixels; zero before layout.
+fn canvas_css_size() -> (f32, f32) {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(CANVAS_ID))
+        .map_or((0.0, 0.0), |c| {
+            (c.client_width() as f32, c.client_height() as f32)
+        })
 }
