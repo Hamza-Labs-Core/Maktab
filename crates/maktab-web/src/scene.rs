@@ -1,0 +1,769 @@
+//! Shared scene projection, CSS-to-page inverse transforms, grid & object snapping,
+//! arrow/Shift+arrow nudging, and reversible pointer gestures (move, resize, rotate,
+//! and port-to-port connect) for Rosoom diagrams and Shara2e7 slides (`S01-06`).
+//!
+//! No engine crates are linked here: this module operates purely on finite protocol
+//! coordinates and emits one revision-bound [`SceneOp`] on pointer release.
+
+use maktab_protocol::web::scene::{
+    PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget,
+};
+use maktab_protocol::web::WebErrorCode;
+
+/// Minimum and maximum supported canvas zoom scale.
+pub const MIN_SCENE_ZOOM: f32 = 0.25;
+pub const MAX_SCENE_ZOOM: f32 = 8.0;
+/// Default object-alignment snap tolerance in page CSS pixels.
+pub const OBJECT_SNAP_TOLERANCE_PX: f32 = 8.0;
+/// Normal keyboard arrow nudge step (CSS pixels).
+pub const ARROW_NUDGE_PX: f32 = 10.0;
+/// Large keyboard Shift+arrow nudge step (CSS pixels).
+pub const ARROW_NUDGE_SHIFT_PX: f32 = 40.0;
+
+/// Single invertible CSS-to-page transform shared by canvas overlays and hit-testing.
+///
+/// Maps page coordinates `(px, py)` to CSS screen coordinates `(sx, sy)` via:
+/// `sx = origin_x + (px - pan_x) * zoom`
+/// `sy = origin_y + (py - pan_y) * zoom`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneTransform {
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub origin_x: f32,
+    pub origin_y: f32,
+}
+
+impl Default for SceneTransform {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+        }
+    }
+}
+
+impl SceneTransform {
+    pub fn validate(&self) -> Result<(), WebErrorCode> {
+        if ![
+            self.zoom,
+            self.pan_x,
+            self.pan_y,
+            self.origin_x,
+            self.origin_y,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+            || !(MIN_SCENE_ZOOM..=MAX_SCENE_ZOOM).contains(&self.zoom)
+        {
+            return Err(WebErrorCode::BadFrame);
+        }
+        Ok(())
+    }
+
+    pub fn set_zoom(&mut self, next: f32) -> Result<(), WebErrorCode> {
+        if !next.is_finite() {
+            return Err(WebErrorCode::BadFrame);
+        }
+        self.zoom = next.clamp(MIN_SCENE_ZOOM, MAX_SCENE_ZOOM);
+        Ok(())
+    }
+
+    pub fn pan_by(&mut self, dx_page: f32, dy_page: f32) -> Result<(), WebErrorCode> {
+        if !dx_page.is_finite() || !dy_page.is_finite() {
+            return Err(WebErrorCode::BadFrame);
+        }
+        self.pan_x = (self.pan_x + dx_page).clamp(-50_000.0, 50_000.0);
+        self.pan_y = (self.pan_y + dy_page).clamp(-50_000.0, 50_000.0);
+        Ok(())
+    }
+
+    /// Forward transform: page coordinates -> CSS screen coordinates.
+    pub fn page_to_screen(&self, page: ScenePoint) -> Result<ScenePoint, WebErrorCode> {
+        self.validate()?;
+        let sx = self.origin_x + (page.x() - self.pan_x) * self.zoom;
+        let sy = self.origin_y + (page.y() - self.pan_y) * self.zoom;
+        ScenePoint::new(sx, sy)
+    }
+
+    /// Exact inverse transform: CSS screen coordinates -> page coordinates.
+    pub fn screen_to_page(&self, screen: ScenePoint) -> Result<ScenePoint, WebErrorCode> {
+        self.validate()?;
+        let px = self.pan_x + (screen.x() - self.origin_x) / self.zoom;
+        let py = self.pan_y + (screen.y() - self.origin_y) / self.zoom;
+        ScenePoint::new(px, py)
+    }
+
+    /// Transform a page rectangle into CSS screen coordinates.
+    pub fn rect_to_screen(&self, rect: SceneRect) -> Result<SceneRect, WebErrorCode> {
+        self.validate()?;
+        let top_left = self.page_to_screen(ScenePoint::new(rect.x(), rect.y())?)?;
+        SceneRect::new(
+            top_left.x(),
+            top_left.y(),
+            rect.w() * self.zoom,
+            rect.h() * self.zoom,
+        )
+    }
+}
+
+/// Rotate `(x, y)` around `(cx, cy)` by `degrees` clockwise (matching canvas/SVG/Rosoom).
+pub fn rotate_point(pt: (f32, f32), center: (f32, f32), degrees: f32) -> (f32, f32) {
+    let rad = degrees.to_radians();
+    let (s, c) = rad.sin_cos();
+    let dx = pt.0 - center.0;
+    let dy = pt.1 - center.1;
+    (center.0 + dx * c - dy * s, center.1 + dx * s + dy * c)
+}
+
+/// Rotation-aware hit-test against a page-space rectangle rotated around its center.
+pub fn hit_test_rotated_rect(point: ScenePoint, rect: SceneRect, rotation_deg: f32) -> bool {
+    if !rotation_deg.is_finite() {
+        return false;
+    }
+    let center = (rect.x() + rect.w() * 0.5, rect.y() + rect.h() * 0.5);
+    let (lx, ly) = if rotation_deg.abs() > 0.01 {
+        rotate_point((point.x(), point.y()), center, -rotation_deg)
+    } else {
+        (point.x(), point.y())
+    };
+    lx >= rect.x() && lx <= rect.x() + rect.w() && ly >= rect.y() && ly <= rect.y() + rect.h()
+}
+
+/// Snap a coordinate value to `grid` when `grid > 0.0`.
+pub fn snap_value(value: f32, grid: f32) -> f32 {
+    if !value.is_finite() || !grid.is_finite() || grid <= 0.0 {
+        return value;
+    }
+    (value / grid).round() * grid
+}
+
+/// Snap a page-space point to `grid` when `grid > 0.0`.
+pub fn snap_point(point: ScenePoint, grid: f32) -> Result<ScenePoint, WebErrorCode> {
+    ScenePoint::new(snap_value(point.x(), grid), snap_value(point.y(), grid))
+}
+
+/// Alignment guide emitted when object snapping locks onto a sibling edge or center.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SnapGuide {
+    Vertical(f32),
+    Horizontal(f32),
+}
+
+/// Snap a candidate rectangle position `(x, y)` of size `(w, h)` against sibling `others`
+/// (left, center, right / top, center, bottom within `tolerance`), falling back to `grid`.
+/// Returns `(snapped_x, snapped_y, active_guides)`.
+pub fn snap_rect_to_objects_and_grid(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    others: &[SceneRect],
+    grid: f32,
+    tolerance: f32,
+) -> (f32, f32, Vec<SnapGuide>) {
+    let mut guides = Vec::new();
+    let cand_xs = [x, x + w * 0.5, x + w];
+    let cand_ys = [y, y + h * 0.5, y + h];
+
+    let mut best_dx: Option<(f32, f32)> = None; // (delta, guide_x)
+    let mut best_dy: Option<(f32, f32)> = None; // (delta, guide_y)
+
+    if tolerance.is_finite() && tolerance > 0.0 {
+        for other in others {
+            let other_xs = [
+                other.x(),
+                other.x() + other.w() * 0.5,
+                other.x() + other.w(),
+            ];
+            for &cx in &cand_xs {
+                for &ox in &other_xs {
+                    let d = ox - cx;
+                    if d.abs() <= tolerance && best_dx.is_none_or(|(b, _)| d.abs() < b.abs()) {
+                        best_dx = Some((d, ox));
+                    }
+                }
+            }
+            let other_ys = [
+                other.y(),
+                other.y() + other.h() * 0.5,
+                other.y() + other.h(),
+            ];
+            for &cy in &cand_ys {
+                for &oy in &other_ys {
+                    let d = oy - cy;
+                    if d.abs() <= tolerance && best_dy.is_none_or(|(b, _)| d.abs() < b.abs()) {
+                        best_dy = Some((d, oy));
+                    }
+                }
+            }
+        }
+    }
+
+    let snapped_x = match best_dx {
+        Some((dx, gx)) => {
+            guides.push(SnapGuide::Vertical(gx));
+            x + dx
+        }
+        None => snap_value(x, grid),
+    };
+    let snapped_y = match best_dy {
+        Some((dy, gy)) => {
+            guides.push(SnapGuide::Horizontal(gy));
+            y + dy
+        }
+        None => snap_value(y, grid),
+    };
+    (snapped_x, snapped_y, guides)
+}
+
+/// Map Arrow keys (with optional Shift for larger step) to page-space `(dx, dy)` nudge delta.
+pub fn arrow_nudge_delta(key: &str, shift: bool) -> Option<(f32, f32)> {
+    let step = if shift {
+        ARROW_NUDGE_SHIFT_PX
+    } else {
+        ARROW_NUDGE_PX
+    };
+    match key {
+        "ArrowUp" => Some((0.0, -step)),
+        "ArrowDown" => Some((0.0, step)),
+        "ArrowLeft" => Some((-step, 0.0)),
+        "ArrowRight" => Some((step, 0.0)),
+        _ => None,
+    }
+}
+
+/// Validate that a rectangle is finite and fits inside page bounds with an optional margin.
+pub fn validate_page_bounds(rect: SceneRect, page_w: f32, page_h: f32) -> Result<(), WebErrorCode> {
+    if !page_w.is_finite() || !page_h.is_finite() || page_w <= 0.0 || page_h <= 0.0 {
+        return Err(WebErrorCode::BadFrame);
+    }
+    if rect.x() < -page_w
+        || rect.y() < -page_h
+        || rect.x() + rect.w() > page_w * 2.0
+        || rect.y() + rect.h() > page_h * 2.0
+    {
+        return Err(WebErrorCode::Limit);
+    }
+    Ok(())
+}
+
+/// Text being typed in a side box, next to the text the document holds.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TextDraft {
+    /// What the box shows.
+    pub text: String,
+    saved: String,
+    /// Replies older than this revision still carry the text from before the commit.
+    sent_rev: Option<u32>,
+}
+
+impl TextDraft {
+    /// Show the text of a newly selected item.
+    pub fn load(&mut self, text: &str) {
+        *self = Self {
+            text: text.to_owned(),
+            saved: text.to_owned(),
+            sent_rev: None,
+        };
+    }
+
+    pub fn is_unsaved(&self) -> bool {
+        self.text != self.saved
+    }
+
+    /// The document at `rev` holds `text` for the item that is still selected. The box
+    /// follows it, after an Undo for example, unless the user is typing.
+    pub fn sync(&mut self, text: &str, rev: u32) {
+        if self.sent_rev.is_some_and(|sent| rev < sent) {
+            return;
+        }
+        self.sent_rev = None;
+        if !self.is_unsaved() && self.text != text {
+            self.text = text.to_owned();
+        }
+        if self.saved != text {
+            self.saved = text.to_owned();
+        }
+    }
+
+    /// Take the typed text to send it. `rev` is the revision the edit will produce.
+    pub fn commit(&mut self, rev: u32) -> Option<String> {
+        if !self.is_unsaved() {
+            return None;
+        }
+        self.saved.clone_from(&self.text);
+        self.sent_rev = Some(rev);
+        Some(self.text.clone())
+    }
+
+    /// The edit was refused: the box keeps the typed text, still unsaved.
+    pub fn refused(&mut self, document_text: &str) {
+        self.saved = document_text.to_owned();
+        self.sent_rev = None;
+    }
+}
+
+/// Distance in CSS pixels a pointer travels before a press becomes a drag, so a
+/// slightly shaky click never moves, snaps or resizes anything.
+pub const DRAG_THRESHOLD_PX: f32 = 4.0;
+/// Rotation step while Shift is held.
+pub const ROTATE_STEP_DEG: f32 = 15.0;
+/// Smallest size a drag can make a shape. A smaller shape keeps its own size.
+const MIN_RESIZE_PX: f32 = 24.0;
+
+/// One of the eight handles around a selection: four corners and four sides.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResizeHandle {
+    Nw,
+    N,
+    Ne,
+    E,
+    Se,
+    S,
+    Sw,
+    W,
+}
+
+impl ResizeHandle {
+    pub const ALL: [Self; 8] = [
+        Self::Nw,
+        Self::N,
+        Self::Ne,
+        Self::E,
+        Self::Se,
+        Self::S,
+        Self::Sw,
+        Self::W,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nw => "nw",
+            Self::N => "n",
+            Self::Ne => "ne",
+            Self::E => "e",
+            Self::Se => "se",
+            Self::S => "s",
+            Self::Sw => "sw",
+            Self::W => "w",
+        }
+    }
+
+    /// Which edge moves on each axis: -1 the left or top one, 1 the right or bottom
+    /// one, 0 none.
+    pub const fn axes(self) -> (i8, i8) {
+        match self {
+            Self::Nw => (-1, -1),
+            Self::N => (0, -1),
+            Self::Ne => (1, -1),
+            Self::E => (1, 0),
+            Self::Se => (1, 1),
+            Self::S => (0, 1),
+            Self::Sw => (-1, 1),
+            Self::W => (-1, 0),
+        }
+    }
+}
+
+/// Keys and scale that go with one pointer move.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DragInput {
+    /// Shift: keep proportions, turn in 15 degree steps, or move along one axis.
+    pub shift: bool,
+    /// Alt: no snapping to the grid or to other shapes.
+    pub alt: bool,
+    /// Grid step in page units; `0.0` for none.
+    pub grid: f32,
+    /// [`DRAG_THRESHOLD_PX`] in page units; `0.0` starts at once.
+    pub threshold: f32,
+}
+
+/// Kind of active pointer gesture held on the main thread until release or cancel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GestureKind {
+    Move {
+        initial: Option<SceneRect>,
+    },
+    Resize {
+        initial: SceneRect,
+        handle: ResizeHandle,
+        /// Clockwise rotation of the shape, so a handle follows the pointer.
+        angle_deg: f32,
+    },
+    Rotate {
+        center: ScenePoint,
+        initial_deg: f32,
+        start_pointer_deg: f32,
+    },
+    Connect {
+        from: PortRef,
+    },
+}
+
+/// Active reversible local drag/resize/rotate/connect ghost held on the main thread
+/// until pointer release or cancel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gesture {
+    pub target: SceneTarget,
+    pub kind: GestureKind,
+    pub start: ScenePoint,
+    pub latest: ScenePoint,
+    pub base_rev: u32,
+    /// The only pointer this gesture follows.
+    pub pointer_id: Option<i32>,
+    /// False until the pointer has passed the threshold; nothing changes before that.
+    pub started: bool,
+    ghost: Option<SceneRect>,
+    ghost_deg: Option<f32>,
+}
+
+impl Gesture {
+    fn with_kind(
+        target: SceneTarget,
+        kind: GestureKind,
+        start: ScenePoint,
+        base_rev: u32,
+        pointer_id: Option<i32>,
+    ) -> Self {
+        Self {
+            target,
+            kind,
+            start,
+            latest: start,
+            base_rev,
+            pointer_id,
+            started: false,
+            ghost: None,
+            ghost_deg: None,
+        }
+    }
+
+    pub fn begin(
+        target: SceneTarget,
+        start: ScenePoint,
+        base_rev: u32,
+        pointer_id: Option<i32>,
+    ) -> Self {
+        let kind = GestureKind::Move { initial: None };
+        Self::with_kind(target, kind, start, base_rev, pointer_id)
+    }
+
+    pub fn begin_move(
+        target: SceneTarget,
+        initial: SceneRect,
+        start: ScenePoint,
+        base_rev: u32,
+        pointer_id: Option<i32>,
+    ) -> Self {
+        let kind = GestureKind::Move {
+            initial: Some(initial),
+        };
+        Self::with_kind(target, kind, start, base_rev, pointer_id)
+    }
+
+    pub fn begin_resize(
+        target: SceneTarget,
+        (initial, angle_deg): (SceneRect, f32),
+        handle: ResizeHandle,
+        start: ScenePoint,
+        base_rev: u32,
+        pointer_id: Option<i32>,
+    ) -> Self {
+        let kind = GestureKind::Resize {
+            initial,
+            handle,
+            angle_deg,
+        };
+        Self::with_kind(target, kind, start, base_rev, pointer_id)
+    }
+
+    pub fn begin_rotate(
+        target: SceneTarget,
+        center: ScenePoint,
+        initial_deg: f32,
+        start: ScenePoint,
+        base_rev: u32,
+        pointer_id: Option<i32>,
+    ) -> Self {
+        let kind = GestureKind::Rotate {
+            center,
+            initial_deg,
+            start_pointer_deg: pointer_deg(start, center),
+        };
+        Self::with_kind(target, kind, start, base_rev, pointer_id)
+    }
+
+    pub fn begin_connect(
+        from: PortRef,
+        start: ScenePoint,
+        base_rev: u32,
+        pointer_id: Option<i32>,
+    ) -> Self {
+        let target = SceneTarget::Node {
+            page: from.page,
+            node: from.node,
+        };
+        let kind = GestureKind::Connect { from };
+        Self::with_kind(target, kind, start, base_rev, pointer_id)
+    }
+
+    /// True when an event of pointer `id` belongs to this gesture.
+    pub fn follows(&self, id: i32) -> bool {
+        self.pointer_id.is_none_or(|own| own == id)
+    }
+
+    /// Follow the pointer to `latest`. Returns the alignment guides to show.
+    pub fn drag(
+        &mut self,
+        latest: ScenePoint,
+        input: DragInput,
+        others: &[SceneRect],
+    ) -> Result<Vec<SnapGuide>, WebErrorCode> {
+        let mut dx = latest.x() - self.start.x();
+        let mut dy = latest.y() - self.start.y();
+        if !self.started {
+            if dx.hypot(dy) < input.threshold {
+                return Ok(Vec::new());
+            }
+            self.started = true;
+        }
+        let grid = if input.alt { 0.0 } else { input.grid };
+        match self.kind {
+            GestureKind::Move { initial } => {
+                let along_x = dx.abs() >= dy.abs();
+                if input.shift {
+                    if along_x {
+                        dy = 0.0;
+                    } else {
+                        dx = 0.0;
+                    }
+                }
+                let mut guides = Vec::new();
+                let (mut sx, mut sy) = (dx, dy);
+                if let Some(rect) = initial {
+                    let tolerance = if input.alt {
+                        0.0
+                    } else {
+                        OBJECT_SNAP_TOLERANCE_PX
+                    };
+                    let (x, y, found) = snap_rect_to_objects_and_grid(
+                        rect.x() + dx,
+                        rect.y() + dy,
+                        rect.w(),
+                        rect.h(),
+                        others,
+                        grid,
+                        tolerance,
+                    );
+                    (sx, sy) = (x - rect.x(), y - rect.y());
+                    guides = found;
+                } else {
+                    (sx, sy) = (snap_value(sx, grid), snap_value(sy, grid));
+                }
+                if input.shift {
+                    // The axis that is held stays where it was, snapped or not.
+                    if along_x {
+                        sy = 0.0;
+                    } else {
+                        sx = 0.0;
+                    }
+                    guides.retain(|g| matches!(g, SnapGuide::Vertical(_)) == along_x);
+                }
+                self.latest = ScenePoint::new(self.start.x() + sx, self.start.y() + sy)?;
+                self.ghost = match initial {
+                    Some(r) => Some(SceneRect::new(r.x() + sx, r.y() + sy, r.w(), r.h())?),
+                    None => None,
+                };
+                Ok(guides)
+            }
+            GestureKind::Resize {
+                initial,
+                handle,
+                angle_deg,
+            } => {
+                self.latest = latest;
+                let rect = resized_rect(initial, handle, angle_deg, (dx, dy), input.shift, grid)?;
+                self.ghost = Some(rect);
+                Ok(Vec::new())
+            }
+            GestureKind::Rotate {
+                center,
+                initial_deg,
+                start_pointer_deg,
+            } => {
+                self.latest = latest;
+                let turned = initial_deg + pointer_deg(latest, center) - start_pointer_deg;
+                self.ghost_deg = Some(if input.shift {
+                    snap_value(turned, ROTATE_STEP_DEG)
+                } else {
+                    turned
+                });
+                Ok(Vec::new())
+            }
+            GestureKind::Connect { .. } => {
+                self.latest = latest;
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// Current reversible ghost offset `(dx, dy)` in page coordinates.
+    pub fn ghost_delta(&self) -> (f32, f32) {
+        (
+            self.latest.x() - self.start.x(),
+            self.latest.y() - self.start.y(),
+        )
+    }
+
+    /// Preview rectangle during a Move or Resize gesture.
+    pub fn ghost_rect(&self) -> Option<SceneRect> {
+        self.ghost
+    }
+
+    /// Preview angle (degrees) during a Rotate gesture.
+    pub fn ghost_angle_deg(&self) -> Option<f32> {
+        self.ghost_deg
+    }
+
+    /// Convert a finished Move/Resize/Rotate gesture into one revision-bound [`SceneOp`].
+    pub fn finish(self, current_rev: u32) -> Result<Option<SceneOp>, WebErrorCode> {
+        if !self.started {
+            return Ok(None);
+        }
+        if current_rev != self.base_rev {
+            return Err(WebErrorCode::Conflict);
+        }
+        match self.kind {
+            GestureKind::Move { .. } => {
+                let (dx, dy) = self.ghost_delta();
+                if dx.abs() < 0.25 && dy.abs() < 0.25 {
+                    return Ok(None);
+                }
+                Ok(Some(SceneOp::Move {
+                    target: self.target,
+                    delta: SceneDelta::new(dx, dy)?,
+                }))
+            }
+            GestureKind::Resize { initial, .. } => {
+                let Some(next) = self.ghost else {
+                    return Ok(None);
+                };
+                if (next.x() - initial.x()).abs() < 0.25
+                    && (next.y() - initial.y()).abs() < 0.25
+                    && (next.w() - initial.w()).abs() < 0.25
+                    && (next.h() - initial.h()).abs() < 0.25
+                {
+                    return Ok(None);
+                }
+                Ok(Some(SceneOp::Resize {
+                    target: self.target,
+                    bounds: next,
+                }))
+            }
+            GestureKind::Rotate { initial_deg, .. } => {
+                let Some(next_deg) = self.ghost_deg else {
+                    return Ok(None);
+                };
+                if (next_deg - initial_deg).abs() < 0.25 {
+                    return Ok(None);
+                }
+                Ok(Some(SceneOp::Rotate {
+                    target: self.target,
+                    angle: SceneAngle::new(next_deg)?,
+                }))
+            }
+            GestureKind::Connect { .. } => Ok(None),
+        }
+    }
+
+    /// Complete a port-to-port Connect gesture against a resolved destination [`PortRef`].
+    pub fn finish_connect(
+        self,
+        current_rev: u32,
+        to: PortRef,
+        orthogonal: bool,
+    ) -> Result<Option<SceneOp>, WebErrorCode> {
+        if !self.started {
+            return Ok(None);
+        }
+        if current_rev != self.base_rev {
+            return Err(WebErrorCode::Conflict);
+        }
+        let GestureKind::Connect { from } = self.kind else {
+            return Ok(None);
+        };
+        if from.page != to.page || (from.node == to.node && from.port == to.port) {
+            return Ok(None);
+        }
+        Ok(Some(SceneOp::Connect {
+            from,
+            to,
+            orthogonal,
+            label: String::new(),
+        }))
+    }
+}
+
+fn pointer_deg(point: ScenePoint, center: ScenePoint) -> f32 {
+    (point.y() - center.y())
+        .atan2(point.x() - center.x())
+        .to_degrees()
+}
+
+/// New extent of one axis: `dir` is the edge that moves, `delta` how far along the
+/// shape's own axis. The moving edge, not the pointer, lands on the grid.
+fn resized_extent(pos: f32, len: f32, dir: i8, delta: f32, grid: f32) -> f32 {
+    let min = MIN_RESIZE_PX.min(len);
+    match dir {
+        1 => (snap_value(pos + len + delta, grid) - pos).max(min),
+        -1 => (pos + len - snap_value(pos + delta, grid)).max(min),
+        _ => len,
+    }
+}
+
+/// Resize `initial`, drawn turned by `angle_deg` around its centre, by dragging
+/// `handle` with the page-space `delta`. The opposite corner or side stays put.
+fn resized_rect(
+    initial: SceneRect,
+    handle: ResizeHandle,
+    angle_deg: f32,
+    delta: (f32, f32),
+    proportional: bool,
+    grid: f32,
+) -> Result<SceneRect, WebErrorCode> {
+    let turned = angle_deg
+        .rem_euclid(360.0)
+        .min(360.0 - angle_deg.rem_euclid(360.0))
+        > 0.01;
+    // The edges of a turned shape do not run along the grid.
+    let grid = if turned { 0.0 } else { grid };
+    let (ldx, ldy) = rotate_point(delta, (0.0, 0.0), -angle_deg);
+    let (ax, ay) = handle.axes();
+    let (w0, h0) = (initial.w(), initial.h());
+    let mut w = resized_extent(initial.x(), w0, ax, ldx, grid);
+    let mut h = resized_extent(initial.y(), h0, ay, ldy, grid);
+    if proportional && ax != 0 && ay != 0 {
+        let (sw, sh) = (w / w0, h / h0);
+        let scale = if (sw - 1.0).abs() >= (sh - 1.0).abs() {
+            sw
+        } else {
+            sh
+        };
+        let floor = (MIN_RESIZE_PX.min(w0) / w0).max(MIN_RESIZE_PX.min(h0) / h0);
+        let scale = scale.max(floor);
+        (w, h) = (w0 * scale, h0 * scale);
+    }
+    // Keep the opposite corner or side where it is on the page.
+    let shift = (
+        f32::from(ax) * (w - w0) * 0.5,
+        f32::from(ay) * (h - h0) * 0.5,
+    );
+    let (sx, sy) = rotate_point(shift, (0.0, 0.0), angle_deg);
+    let cx = initial.x() + w0 * 0.5 + sx;
+    let cy = initial.y() + h0 * 0.5 + sy;
+    SceneRect::new(cx - w * 0.5, cy - h * 0.5, w, h)
+}

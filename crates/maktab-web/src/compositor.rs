@@ -139,7 +139,10 @@ pub fn plan_tiles(view: Viewport, max_px: u32) -> Vec<Viewport> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use dom::{dispose, draw, draw_and_retain, draw_cached, supports_bitmap, CachedTile};
+pub use dom::{
+    dispose, draw, draw_and_retain, draw_cached, draw_rgba_letterboxed, draw_to_canvases,
+    supports_bitmap, CachedTile,
+};
 
 #[cfg(target_arch = "wasm32")]
 mod dom {
@@ -335,5 +338,127 @@ mod dom {
                     .map_err(|_| WebErrorCode::Unsupported)
             }
         }
+    }
+
+    /// Draw a full slide or thumbnail frame to zero or more canvases, resizing each canvas
+    /// to match the frame dimensions. When `extract_rgba` is true, returns straight RGBA8
+    /// pixels so the presenter can forward them over a same-origin `MessagePort`.
+    /// Always closes any transferred `ImageBitmap`.
+    pub fn draw_to_canvases(
+        canvases: &[HtmlCanvasElement],
+        frame: &FrameMeta,
+        payload: &JsValue,
+        extract_rgba: bool,
+    ) -> Result<Option<Vec<u8>>, WebErrorCode> {
+        match frame.mode {
+            PixelMode::Bitmap => {
+                let Some(bitmap) = payload.dyn_ref::<ImageBitmap>() else {
+                    dispose(payload);
+                    return Err(WebErrorCode::BadFrame);
+                };
+                if bitmap.width() != frame.w || bitmap.height() != frame.h {
+                    bitmap.close();
+                    return Err(WebErrorCode::BadFrame);
+                }
+                let mut first_ctx: Option<CanvasRenderingContext2d> = None;
+                for canvas in canvases {
+                    canvas.set_width(frame.w);
+                    canvas.set_height(frame.h);
+                    if let Some(ctx) = canvas
+                        .get_context("2d")
+                        .ok()
+                        .flatten()
+                        .and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok())
+                    {
+                        let _ = ctx.draw_image_with_image_bitmap(bitmap, 0.0, 0.0);
+                        if first_ctx.is_none() {
+                            first_ctx = Some(ctx);
+                        }
+                    }
+                }
+                let rgba = if extract_rgba {
+                    let ctx = match first_ctx {
+                        Some(ctx) => Some(ctx),
+                        None => web_sys::window()
+                            .and_then(|w| w.document())
+                            .and_then(|d| d.create_element("canvas").ok())
+                            .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+                            .and_then(|scratch| {
+                                scratch.set_width(frame.w);
+                                scratch.set_height(frame.h);
+                                let ctx =
+                                    scratch.get_context("2d").ok().flatten().and_then(|c| {
+                                        c.dyn_into::<CanvasRenderingContext2d>().ok()
+                                    })?;
+                                let _ = ctx.draw_image_with_image_bitmap(bitmap, 0.0, 0.0);
+                                Some(ctx)
+                            }),
+                    };
+                    ctx.and_then(|c| {
+                        c.get_image_data(0.0, 0.0, f64::from(frame.w), f64::from(frame.h))
+                            .ok()
+                            .map(|img| img.data().0)
+                    })
+                } else {
+                    None
+                };
+                bitmap.close();
+                Ok(rgba)
+            }
+            PixelMode::StraightRgba8 => {
+                let Some(buffer) = payload.dyn_ref::<ArrayBuffer>() else {
+                    return Err(WebErrorCode::BadFrame);
+                };
+                let bytes = Uint8Array::new(buffer).to_vec();
+                if bytes.len() as u64 != u64::from(frame.stride) * u64::from(frame.h) {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                if !canvases.is_empty() {
+                    let image = ImageData::new_with_u8_clamped_array_and_sh(
+                        Clamped(bytes.as_slice()),
+                        frame.w,
+                        frame.h,
+                    )
+                    .map_err(|_| WebErrorCode::BadFrame)?;
+                    for canvas in canvases {
+                        canvas.set_width(frame.w);
+                        canvas.set_height(frame.h);
+                        if let Some(ctx) = canvas
+                            .get_context("2d")
+                            .ok()
+                            .flatten()
+                            .and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok())
+                        {
+                            let _ = ctx.put_image_data(&image, 0.0, 0.0);
+                        }
+                    }
+                }
+                Ok(if extract_rgba { Some(bytes) } else { None })
+            }
+        }
+    }
+
+    /// Draw straight RGBA8 pixels received by the isolated `/#audience` view onto its canvas.
+    pub fn draw_rgba_letterboxed(
+        canvas: &HtmlCanvasElement,
+        w: u32,
+        h: u32,
+        bytes: &[u8],
+    ) -> Result<(), WebErrorCode> {
+        if w == 0 || h == 0 || bytes.len() as u64 != u64::from(w) * u64::from(h) * 4 {
+            return Err(WebErrorCode::BadFrame);
+        }
+        canvas.set_width(w);
+        canvas.set_height(h);
+        let ctx = canvas
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok())
+            .ok_or(WebErrorCode::Unsupported)?;
+        let image = ImageData::new_with_u8_clamped_array_and_sh(Clamped(bytes), w, h)
+            .map_err(|_| WebErrorCode::BadFrame)?;
+        ctx.put_image_data(&image, 0.0, 0.0)
+            .map_err(|_| WebErrorCode::Unsupported)
     }
 }

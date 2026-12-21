@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/maktab-collab",
     "crates/maktab-crypto",
     "crates/maktab-protocol",
     "crates/maktab-sdk",
@@ -25,6 +26,7 @@ unsafe_code = "forbid"
 all = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
+maktab-collab = { path = "crates/maktab-collab", default-features = false }
 maktab-crypto = { path = "crates/maktab-crypto" }
 maktab-protocol = { path = "crates/maktab-protocol" }
 maktab-telemetry = { path = "crates/maktab-telemetry" }

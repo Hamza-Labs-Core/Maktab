@@ -1,0 +1,2010 @@
+//! Bounded wire types for Rosoom diagrams, Shara2e7 slide decks, presenter mode,
+//! and the isolated audience channel (`S01-06`).
+//!
+//! Every collection length, coordinate, rotation, string length, and enum discriminant
+//! is strictly validated on decode so untrusted headers cannot allocate or pass non-finite
+//! geometry into the worker or shell.
+//!
+//! [`AudienceEvent`] intentionally carries no speaker notes, source bytes, URLs, error
+//! strings, or edit capabilities so private presenter state cannot cross the audience
+//! boundary by construction.
+
+use super::frame::{FrameMeta, PixelMode, Reader, Writer};
+use super::{LocalFormat, WebErrorCode};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Maximum pages carried in one diagram summary (matches Rosoom's 64-page cap).
+pub const MAX_DIAGRAM_PAGES: usize = 64;
+/// Maximum nodes carried in one diagram page summary.
+pub const MAX_SUMMARY_NODES: usize = 512;
+/// Maximum edges carried in one diagram page summary.
+pub const MAX_SUMMARY_EDGES: usize = 512;
+/// Maximum waypoints/points carried per resolved connector summary.
+pub const MAX_EDGE_POINTS: usize = 64;
+/// Maximum slides carried in one deck summary (matches Shara2e7's 512-slide cap).
+pub const MAX_DECK_SLIDES: usize = 512;
+/// Maximum shapes carried per slide in one deck summary.
+pub const MAX_SUMMARY_SHAPES: usize = 128;
+/// Maximum UTF-8 bytes in one node/edge label (matches Rosoom's 4,096-byte cap).
+pub const MAX_SCENE_LABEL_BYTES: usize = 4_096;
+/// Maximum UTF-8 bytes in one slide shape text payload (matches shara2e7-core 64 KiB cap).
+pub const MAX_SLIDE_TEXT_BYTES: usize = 65_536;
+/// Maximum UTF-8 bytes in one slide's speaker notes (matches shara2e7-core 64 KiB cap).
+pub const MAX_SLIDE_NOTES_BYTES: usize = 65_536;
+/// Maximum UTF-8 bytes in a diagram page name or slide title summary.
+pub const MAX_SCENE_NAME_BYTES: usize = 256;
+/// Maximum canvas coordinate extent accepted across the wire.
+pub const MAX_SCENE_COORD: f32 = 100_000.0;
+/// Maximum slide render long edge in device pixels (within the 4 MP frame ceiling).
+pub const MAX_SLIDE_LONG_EDGE: u32 = 2048;
+
+/// Built-in Rosoom diagram node geometry kind.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum DiagramNodeKind {
+    Rectangle,
+    RoundedRect,
+    Ellipse,
+    Diamond,
+    Cylinder,
+    Parallelogram,
+    TextBox,
+}
+
+impl DiagramNodeKind {
+    pub const fn wire(self) -> u8 {
+        match self {
+            Self::Rectangle => 1,
+            Self::RoundedRect => 2,
+            Self::Ellipse => 3,
+            Self::Diamond => 4,
+            Self::Cylinder => 5,
+            Self::Parallelogram => 6,
+            Self::TextBox => 7,
+        }
+    }
+
+    pub fn from_wire(tag: u8) -> Result<Self, WebErrorCode> {
+        match tag {
+            1 => Ok(Self::Rectangle),
+            2 => Ok(Self::RoundedRect),
+            3 => Ok(Self::Ellipse),
+            4 => Ok(Self::Diamond),
+            5 => Ok(Self::Cylinder),
+            6 => Ok(Self::Parallelogram),
+            7 => Ok(Self::TextBox),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
+
+/// Anchor port on a diagram node.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ScenePort {
+    North,
+    South,
+    East,
+    West,
+    Center,
+}
+
+impl ScenePort {
+    pub const ALL: [Self; 5] = [
+        Self::North,
+        Self::South,
+        Self::East,
+        Self::West,
+        Self::Center,
+    ];
+
+    pub const fn wire(self) -> u8 {
+        match self {
+            Self::North => 1,
+            Self::South => 2,
+            Self::East => 3,
+            Self::West => 4,
+            Self::Center => 5,
+        }
+    }
+
+    pub fn from_wire(tag: u8) -> Result<Self, WebErrorCode> {
+        match tag {
+            1 => Ok(Self::North),
+            2 => Ok(Self::South),
+            3 => Ok(Self::East),
+            4 => Ok(Self::West),
+            5 => Ok(Self::Center),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
+
+/// Starter slide layout templates for Shara2e7.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SlideLayout {
+    Blank,
+    Title,
+    TitleAndContent,
+    SectionHeader,
+    TwoContent,
+}
+
+impl SlideLayout {
+    pub const fn wire(self) -> u8 {
+        match self {
+            Self::Blank => 1,
+            Self::Title => 2,
+            Self::TitleAndContent => 3,
+            Self::SectionHeader => 4,
+            Self::TwoContent => 5,
+        }
+    }
+
+    pub fn from_wire(tag: u8) -> Result<Self, WebErrorCode> {
+        match tag {
+            1 => Ok(Self::Blank),
+            2 => Ok(Self::Title),
+            3 => Ok(Self::TitleAndContent),
+            4 => Ok(Self::SectionHeader),
+            5 => Ok(Self::TwoContent),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
+
+/// Primitive slide shape kinds for Shara2e7.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SlideShapeKind {
+    TextBox,
+    Rect,
+    RoundRect,
+    Ellipse,
+    Diamond,
+    Line,
+    Arrow,
+}
+
+impl SlideShapeKind {
+    pub const fn wire(self) -> u8 {
+        match self {
+            Self::TextBox => 1,
+            Self::Rect => 2,
+            Self::RoundRect => 3,
+            Self::Ellipse => 4,
+            Self::Diamond => 5,
+            Self::Line => 6,
+            Self::Arrow => 7,
+        }
+    }
+
+    pub fn from_wire(tag: u8) -> Result<Self, WebErrorCode> {
+        match tag {
+            1 => Ok(Self::TextBox),
+            2 => Ok(Self::Rect),
+            3 => Ok(Self::RoundRect),
+            4 => Ok(Self::Ellipse),
+            5 => Ok(Self::Diamond),
+            6 => Ok(Self::Line),
+            7 => Ok(Self::Arrow),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
+
+/// Finite 2D point in document CSS pixels, stored as canonical IEEE-754 bits for `Eq`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ScenePoint {
+    x_bits: u32,
+    y_bits: u32,
+}
+
+impl ScenePoint {
+    pub fn new(x: f32, y: f32) -> Result<Self, WebErrorCode> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || x.abs() > MAX_SCENE_COORD
+            || y.abs() > MAX_SCENE_COORD
+        {
+            return Err(WebErrorCode::BadFrame);
+        }
+        Ok(Self {
+            x_bits: canonical_f32_bits(x),
+            y_bits: canonical_f32_bits(y),
+        })
+    }
+
+    pub fn x(self) -> f32 {
+        f32::from_bits(self.x_bits)
+    }
+
+    pub fn y(self) -> f32 {
+        f32::from_bits(self.y_bits)
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.u32(self.x_bits);
+        w.u32(self.y_bits);
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let x_bits = read_canonical_coord_bits(r)?;
+        let y_bits = read_canonical_coord_bits(r)?;
+        Ok(Self { x_bits, y_bits })
+    }
+}
+
+/// Finite 2D translation delta in document CSS pixels.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SceneDelta {
+    dx_bits: u32,
+    dy_bits: u32,
+}
+
+impl SceneDelta {
+    pub fn new(dx: f32, dy: f32) -> Result<Self, WebErrorCode> {
+        if !dx.is_finite()
+            || !dy.is_finite()
+            || dx.abs() > MAX_SCENE_COORD
+            || dy.abs() > MAX_SCENE_COORD
+        {
+            return Err(WebErrorCode::BadFrame);
+        }
+        Ok(Self {
+            dx_bits: canonical_f32_bits(dx),
+            dy_bits: canonical_f32_bits(dy),
+        })
+    }
+
+    pub fn dx(self) -> f32 {
+        f32::from_bits(self.dx_bits)
+    }
+
+    pub fn dy(self) -> f32 {
+        f32::from_bits(self.dy_bits)
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.u32(self.dx_bits);
+        w.u32(self.dy_bits);
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let dx_bits = read_canonical_coord_bits(r)?;
+        let dy_bits = read_canonical_coord_bits(r)?;
+        Ok(Self { dx_bits, dy_bits })
+    }
+}
+
+/// Finite positive bounding box in document CSS pixels.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SceneRect {
+    x_bits: u32,
+    y_bits: u32,
+    w_bits: u32,
+    h_bits: u32,
+}
+
+impl SceneRect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Result<Self, WebErrorCode> {
+        if ![x, y, w, h].iter().all(|v| v.is_finite())
+            || w <= 0.0
+            || h <= 0.0
+            || x.abs() > MAX_SCENE_COORD
+            || y.abs() > MAX_SCENE_COORD
+            || w > MAX_SCENE_COORD
+            || h > MAX_SCENE_COORD
+        {
+            return Err(WebErrorCode::BadFrame);
+        }
+        Ok(Self {
+            x_bits: canonical_f32_bits(x),
+            y_bits: canonical_f32_bits(y),
+            w_bits: canonical_f32_bits(w),
+            h_bits: canonical_f32_bits(h),
+        })
+    }
+
+    pub fn x(self) -> f32 {
+        f32::from_bits(self.x_bits)
+    }
+
+    pub fn y(self) -> f32 {
+        f32::from_bits(self.y_bits)
+    }
+
+    pub fn w(self) -> f32 {
+        f32::from_bits(self.w_bits)
+    }
+
+    pub fn h(self) -> f32 {
+        f32::from_bits(self.h_bits)
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.u32(self.x_bits);
+        w.u32(self.y_bits);
+        w.u32(self.w_bits);
+        w.u32(self.h_bits);
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let x_bits = read_canonical_coord_bits(r)?;
+        let y_bits = read_canonical_coord_bits(r)?;
+        let w_bits = read_positive_dim_bits(r)?;
+        let h_bits = read_positive_dim_bits(r)?;
+        Ok(Self {
+            x_bits,
+            y_bits,
+            w_bits,
+            h_bits,
+        })
+    }
+}
+
+fn canonical_f32_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0.0f32.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+/// Finite angle in degrees (normalized to `[0, 360)` on construction).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SceneAngle(u32);
+
+impl SceneAngle {
+    pub fn new(degrees: f32) -> Result<Self, WebErrorCode> {
+        if !degrees.is_finite() {
+            return Err(WebErrorCode::BadFrame);
+        }
+        let mut norm = degrees.rem_euclid(360.0);
+        if norm >= 360.0 || norm == 0.0 {
+            norm = 0.0;
+        }
+        Ok(Self(norm.to_bits()))
+    }
+
+    pub fn degrees(self) -> f32 {
+        f32::from_bits(self.0)
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.u32(self.0);
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let bits = r.u32()?;
+        let degrees = f32::from_bits(bits);
+        if !degrees.is_finite()
+            || !(0.0..360.0).contains(&degrees)
+            || bits != canonical_f32_bits(degrees)
+        {
+            return Err(WebErrorCode::BadFrame);
+        }
+        Ok(Self(bits))
+    }
+}
+
+/// Stable logical target inside a Rosoom diagram page or Shara2e7 slide.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SceneTarget {
+    Node { page: u32, node: u64 },
+    Edge { page: u32, edge: u64 },
+    Shape { slide: u64, shape: u64 },
+}
+
+impl SceneTarget {
+    pub const fn semantic_id(self) -> u64 {
+        match self {
+            Self::Node { node, .. } => node,
+            Self::Edge { edge, .. } => edge,
+            Self::Shape { shape, .. } => shape,
+        }
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        match *self {
+            Self::Node { page, node } => {
+                w.u8(1);
+                w.u32(page);
+                w.u64(node);
+            }
+            Self::Edge { page, edge } => {
+                w.u8(2);
+                w.u32(page);
+                w.u64(edge);
+            }
+            Self::Shape { slide, shape } => {
+                w.u8(3);
+                w.u64(slide);
+                w.u64(shape);
+            }
+        }
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        match r.u8()? {
+            1 => Ok(Self::Node {
+                page: r.u32()?,
+                node: r.u64()?,
+            }),
+            2 => Ok(Self::Edge {
+                page: r.u32()?,
+                edge: r.u64()?,
+            }),
+            3 => Ok(Self::Shape {
+                slide: r.u64()?,
+                shape: r.u64()?,
+            }),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
+
+/// Reference to a port on a Rosoom diagram node.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PortRef {
+    pub page: u32,
+    pub node: u64,
+    pub port: ScenePort,
+}
+
+impl PortRef {
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.u32(self.page);
+        w.u64(self.node);
+        w.u8(self.port.wire());
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(Self {
+            page: r.u32()?,
+            node: r.u64()?,
+            port: ScenePort::from_wire(r.u8()?)?,
+        })
+    }
+}
+
+/// Revision-bound scene mutations for Rosoom diagrams and Shara2e7 decks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SceneOp {
+    Move {
+        target: SceneTarget,
+        delta: SceneDelta,
+    },
+    Resize {
+        target: SceneTarget,
+        bounds: SceneRect,
+    },
+    Rotate {
+        target: SceneTarget,
+        angle: SceneAngle,
+    },
+    Label {
+        target: SceneTarget,
+        text: String,
+        rtl: Option<bool>,
+    },
+    AddNode {
+        page: u32,
+        kind: DiagramNodeKind,
+        bounds: SceneRect,
+        label: String,
+        rtl: Option<bool>,
+    },
+    DeleteTarget {
+        target: SceneTarget,
+    },
+    Connect {
+        from: PortRef,
+        to: PortRef,
+        orthogonal: bool,
+        label: String,
+    },
+    BringToFront {
+        target: SceneTarget,
+    },
+    SendToBack {
+        target: SceneTarget,
+    },
+    AddSlide {
+        after_slide: Option<u64>,
+        layout: SlideLayout,
+        rtl: bool,
+    },
+    DuplicateSlide {
+        slide: u64,
+    },
+    DeleteSlide {
+        slide: u64,
+    },
+    MoveSlide {
+        slide: u64,
+        to_index: u32,
+    },
+    SetSlideHidden {
+        slide: u64,
+        hidden: bool,
+    },
+    AddSlideShape {
+        slide: u64,
+        kind: SlideShapeKind,
+        bounds: SceneRect,
+        text: String,
+        rtl: bool,
+    },
+    Notes {
+        slide: u64,
+        text: String,
+    },
+    BeginDeckEdit,
+    Undo,
+    Redo,
+}
+
+impl SceneOp {
+    /// Heap allocation held by this operation for journal budget accounting.
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Label { text, .. }
+            | Self::AddSlideShape { text, .. }
+            | Self::Notes { text, .. } => text.capacity(),
+            Self::AddNode { label, .. } | Self::Connect { label, .. } => label.capacity(),
+            _ => 0,
+        }
+    }
+
+    /// True when every text fits the caps the worker decodes with, so a text that is
+    /// too long is refused before it is sent instead of failing as a broken message.
+    pub fn is_within_limits(&self) -> bool {
+        match self {
+            Self::Label { target, text, .. } => {
+                text.len()
+                    <= match target {
+                        SceneTarget::Shape { .. } => MAX_SLIDE_TEXT_BYTES,
+                        _ => MAX_SCENE_LABEL_BYTES,
+                    }
+            }
+            Self::AddNode { label, .. } | Self::Connect { label, .. } => {
+                label.len() <= MAX_SCENE_LABEL_BYTES
+            }
+            Self::AddSlideShape { text, .. } => text.len() <= MAX_SLIDE_TEXT_BYTES,
+            Self::Notes { text, .. } => text.len() <= MAX_SLIDE_NOTES_BYTES,
+            _ => true,
+        }
+    }
+
+    pub const fn action_name(&self) -> &'static str {
+        match self {
+            Self::Move { .. } => "move",
+            Self::Resize { .. } => "resize",
+            Self::Rotate { .. } => "rotate",
+            Self::Label { .. } => "label",
+            Self::AddNode { .. } => "add_node",
+            Self::DeleteTarget { .. } => "delete",
+            Self::Connect { .. } => "connect",
+            Self::BringToFront { .. } | Self::SendToBack { .. } => "reorder",
+            Self::AddSlide { .. } => "add_slide",
+            Self::DuplicateSlide { .. } => "duplicate_slide",
+            Self::DeleteSlide { .. } => "delete_slide",
+            Self::MoveSlide { .. } => "move_slide",
+            Self::SetSlideHidden { .. } => "hide_slide",
+            Self::AddSlideShape { .. } => "add_shape",
+            Self::Notes { .. } => "notes",
+            Self::BeginDeckEdit => "begin_edit",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+        }
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        match self {
+            Self::Move { target, delta } => {
+                w.u8(1);
+                target.write(w);
+                delta.write(w);
+            }
+            Self::Resize { target, bounds } => {
+                w.u8(2);
+                target.write(w);
+                bounds.write(w);
+            }
+            Self::Rotate { target, angle } => {
+                w.u8(3);
+                target.write(w);
+                angle.write(w);
+            }
+            Self::Label { target, text, rtl } => {
+                w.u8(4);
+                target.write(w);
+                w.str(text);
+                write_opt_bool(w, *rtl);
+            }
+            Self::AddNode {
+                page,
+                kind,
+                bounds,
+                label,
+                rtl,
+            } => {
+                w.u8(5);
+                w.u32(*page);
+                w.u8(kind.wire());
+                bounds.write(w);
+                w.str(label);
+                write_opt_bool(w, *rtl);
+            }
+            Self::DeleteTarget { target } => {
+                w.u8(6);
+                target.write(w);
+            }
+            Self::Connect {
+                from,
+                to,
+                orthogonal,
+                label,
+            } => {
+                w.u8(7);
+                from.write(w);
+                to.write(w);
+                w.bool(*orthogonal);
+                w.str(label);
+            }
+            Self::BringToFront { target } => {
+                w.u8(8);
+                target.write(w);
+            }
+            Self::SendToBack { target } => {
+                w.u8(9);
+                target.write(w);
+            }
+            Self::AddSlide {
+                after_slide,
+                layout,
+                rtl,
+            } => {
+                w.u8(10);
+                write_opt_u64(w, *after_slide);
+                w.u8(layout.wire());
+                w.bool(*rtl);
+            }
+            Self::DuplicateSlide { slide } => {
+                w.u8(11);
+                w.u64(*slide);
+            }
+            Self::DeleteSlide { slide } => {
+                w.u8(12);
+                w.u64(*slide);
+            }
+            Self::MoveSlide { slide, to_index } => {
+                w.u8(13);
+                w.u64(*slide);
+                w.u32(*to_index);
+            }
+            Self::SetSlideHidden { slide, hidden } => {
+                w.u8(14);
+                w.u64(*slide);
+                w.bool(*hidden);
+            }
+            Self::AddSlideShape {
+                slide,
+                kind,
+                bounds,
+                text,
+                rtl,
+            } => {
+                w.u8(15);
+                w.u64(*slide);
+                w.u8(kind.wire());
+                bounds.write(w);
+                w.str(text);
+                w.bool(*rtl);
+            }
+            Self::Notes { slide, text } => {
+                w.u8(16);
+                w.u64(*slide);
+                w.str(text);
+            }
+            Self::BeginDeckEdit => w.u8(17),
+            Self::Undo => w.u8(18),
+            Self::Redo => w.u8(19),
+        }
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(match r.u8()? {
+            1 => Self::Move {
+                target: SceneTarget::read(r)?,
+                delta: SceneDelta::read(r)?,
+            },
+            2 => Self::Resize {
+                target: SceneTarget::read(r)?,
+                bounds: SceneRect::read(r)?,
+            },
+            3 => Self::Rotate {
+                target: SceneTarget::read(r)?,
+                angle: SceneAngle::read(r)?,
+            },
+            4 => Self::Label {
+                target: SceneTarget::read(r)?,
+                text: r.string(MAX_SLIDE_TEXT_BYTES)?,
+                rtl: read_opt_bool(r)?,
+            },
+            5 => Self::AddNode {
+                page: r.u32()?,
+                kind: DiagramNodeKind::from_wire(r.u8()?)?,
+                bounds: SceneRect::read(r)?,
+                label: r.string(MAX_SCENE_LABEL_BYTES)?,
+                rtl: read_opt_bool(r)?,
+            },
+            6 => Self::DeleteTarget {
+                target: SceneTarget::read(r)?,
+            },
+            7 => Self::Connect {
+                from: PortRef::read(r)?,
+                to: PortRef::read(r)?,
+                orthogonal: r.bool()?,
+                label: r.string(MAX_SCENE_LABEL_BYTES)?,
+            },
+            8 => Self::BringToFront {
+                target: SceneTarget::read(r)?,
+            },
+            9 => Self::SendToBack {
+                target: SceneTarget::read(r)?,
+            },
+            10 => Self::AddSlide {
+                after_slide: read_opt_u64(r)?,
+                layout: SlideLayout::from_wire(r.u8()?)?,
+                rtl: r.bool()?,
+            },
+            11 => Self::DuplicateSlide { slide: r.u64()? },
+            12 => Self::DeleteSlide { slide: r.u64()? },
+            13 => Self::MoveSlide {
+                slide: r.u64()?,
+                to_index: r.u32()?,
+            },
+            14 => Self::SetSlideHidden {
+                slide: r.u64()?,
+                hidden: r.bool()?,
+            },
+            15 => Self::AddSlideShape {
+                slide: r.u64()?,
+                kind: SlideShapeKind::from_wire(r.u8()?)?,
+                bounds: SceneRect::read(r)?,
+                text: r.string(MAX_SLIDE_TEXT_BYTES)?,
+                rtl: r.bool()?,
+            },
+            16 => Self::Notes {
+                slide: r.u64()?,
+                text: r.string(MAX_SLIDE_NOTES_BYTES)?,
+            },
+            17 => Self::BeginDeckEdit,
+            18 => Self::Undo,
+            19 => Self::Redo,
+            _ => return Err(WebErrorCode::BadFrame),
+        })
+    }
+}
+
+/// Scene-specific read/render requests carried in `Request::Scene`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SceneRequest {
+    Inspect,
+    HitTest {
+        page_or_slide: u64,
+        point: ScenePoint,
+    },
+    RenderSlide {
+        slide: u64,
+        long_edge: u32,
+        thumbnail: bool,
+    },
+    RenderPage {
+        page: u32,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        scale: u32,
+        font_epoch: u32,
+    },
+    /// Fetch full untruncated notes and shape text for a single slide (up to 64 KiB each).
+    SlideDetail {
+        slide: u64,
+    },
+}
+
+impl SceneRequest {
+    pub(crate) fn write(&self, w: &mut Writer) {
+        match self {
+            Self::Inspect => w.u8(1),
+            Self::HitTest {
+                page_or_slide,
+                point,
+            } => {
+                w.u8(2);
+                w.u64(*page_or_slide);
+                point.write(w);
+            }
+            Self::RenderSlide {
+                slide,
+                long_edge,
+                thumbnail,
+            } => {
+                w.u8(3);
+                w.u64(*slide);
+                w.u32(*long_edge);
+                w.bool(*thumbnail);
+            }
+            Self::RenderPage {
+                page,
+                x,
+                y,
+                w: width,
+                h: height,
+                scale,
+                font_epoch,
+            } => {
+                w.u8(4);
+                w.u32(*page);
+                w.i32(*x);
+                w.i32(*y);
+                w.u32(*width);
+                w.u32(*height);
+                w.u32(*scale);
+                w.u32(*font_epoch);
+            }
+            Self::SlideDetail { slide } => {
+                w.u8(5);
+                w.u64(*slide);
+            }
+        }
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(match r.u8()? {
+            1 => Self::Inspect,
+            2 => Self::HitTest {
+                page_or_slide: r.u64()?,
+                point: ScenePoint::read(r)?,
+            },
+            3 => {
+                let slide = r.u64()?;
+                let long_edge = r.u32()?;
+                let thumbnail = r.bool()?;
+                if long_edge == 0 || long_edge > MAX_SLIDE_LONG_EDGE {
+                    return Err(WebErrorCode::Limit);
+                }
+                Self::RenderSlide {
+                    slide,
+                    long_edge,
+                    thumbnail,
+                }
+            }
+            4 => {
+                let page = r.u32()?;
+                let x = r.i32()?;
+                let y = r.i32()?;
+                let w = r.u32()?;
+                let h = r.u32()?;
+                let scale = r.u32()?;
+                let font_epoch = r.u32()?;
+                if scale == 0 {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                super::frame::checked_rgba_len(w, h)?;
+                Self::RenderPage {
+                    page,
+                    x,
+                    y,
+                    w,
+                    h,
+                    scale,
+                    font_epoch,
+                }
+            }
+            5 => Self::SlideDetail { slide: r.u64()? },
+            _ => return Err(WebErrorCode::BadFrame),
+        })
+    }
+}
+
+/// Summary of one diagram node for the shell outline and drag overlay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiagramNodeSummary {
+    pub id: u64,
+    pub kind: DiagramNodeKind,
+    pub bounds: SceneRect,
+    pub angle: SceneAngle,
+    pub label: String,
+    pub rtl: Option<bool>,
+    pub locked: bool,
+}
+
+/// Summary of one diagram connector with resolved live points.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiagramEdgeSummary {
+    pub id: u64,
+    pub from: Option<(u64, ScenePort)>,
+    pub to: Option<(u64, ScenePort)>,
+    pub points: Vec<ScenePoint>,
+    pub label: String,
+    pub rtl: Option<bool>,
+    pub orthogonal: bool,
+}
+
+/// Summary of one diagram page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiagramPageSummary {
+    pub index: u32,
+    pub name: String,
+    pub width_bits: u32,
+    pub height_bits: u32,
+    pub nodes: Vec<DiagramNodeSummary>,
+    pub edges: Vec<DiagramEdgeSummary>,
+}
+
+impl DiagramPageSummary {
+    pub fn width(&self) -> f32 {
+        f32::from_bits(self.width_bits)
+    }
+
+    pub fn height(&self) -> f32 {
+        f32::from_bits(self.height_bits)
+    }
+}
+
+/// Bounded summary of an open Rosoom diagram.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiagramSummary {
+    pub rev: u32,
+    pub format: LocalFormat,
+    pub editable: bool,
+    pub import_simplified: bool,
+    pub partial: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub dirty: bool,
+    pub pages: Vec<DiagramPageSummary>,
+}
+
+/// Summary of one shape on a Shara2e7 slide.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlideShapeSummary {
+    pub id: u64,
+    pub bounds: SceneRect,
+    pub angle: SceneAngle,
+    pub text: String,
+    pub rtl: bool,
+    pub editable: bool,
+}
+
+/// Lightweight metadata for one Shara2e7 slide carried in [`DeckSummary`].
+///
+/// Bulk notes and shape text are intentionally excluded here so decks with up to
+/// 512 slides and large notes always stay well below the 256 KiB header cap.
+/// Fetch per-slide notes and shapes on demand via [`SceneRequest::SlideDetail`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlideSummary {
+    pub id: u64,
+    pub index: u32,
+    pub hidden: bool,
+    pub title: String,
+    pub rtl: bool,
+    pub has_notes: bool,
+    pub shape_count: u32,
+}
+
+/// Full per-slide payload fetched on demand via [`SceneRequest::SlideDetail`].
+/// Notes stay strictly inside presenter/editor state and never cross to `/#audience`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlideDetail {
+    pub id: u64,
+    pub index: u32,
+    pub hidden: bool,
+    pub title: String,
+    pub rtl: bool,
+    pub notes: String,
+    pub shapes: Vec<SlideShapeSummary>,
+}
+
+/// Bounded summary of an open Shara2e7 deck.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeckSummary {
+    pub rev: u32,
+    pub format: LocalFormat,
+    pub editing: bool,
+    pub flattened: bool,
+    pub truncated: bool,
+    pub simplified_conversion: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub dirty: bool,
+    pub width_bits: u32,
+    pub height_bits: u32,
+    pub slides: Vec<SlideSummary>,
+}
+
+impl DeckSummary {
+    pub fn width(&self) -> f32 {
+        f32::from_bits(self.width_bits)
+    }
+
+    pub fn height(&self) -> f32 {
+        f32::from_bits(self.height_bits)
+    }
+}
+
+/// Scene-specific replies carried in `Reply::Scene`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SceneReply {
+    Diagram(DiagramSummary),
+    Deck(DeckSummary),
+    Hit(Option<SceneTarget>),
+    SlideDetail(SlideDetail),
+}
+
+impl SceneReply {
+    pub(crate) fn write(&self, w: &mut Writer) {
+        match self {
+            Self::Diagram(summary) => {
+                w.u8(1);
+                w.u32(summary.rev);
+                w.u8(super::frame::format_tag(summary.format));
+                w.bool(summary.editable);
+                w.bool(summary.import_simplified);
+                w.bool(summary.partial);
+                w.bool(summary.can_undo);
+                w.bool(summary.can_redo);
+                w.bool(summary.dirty);
+                w.u32(summary.pages.len() as u32);
+                for page in &summary.pages {
+                    w.u32(page.index);
+                    w.str(&page.name);
+                    w.u32(page.width_bits);
+                    w.u32(page.height_bits);
+                    w.u32(page.nodes.len() as u32);
+                    for node in &page.nodes {
+                        w.u64(node.id);
+                        w.u8(node.kind.wire());
+                        node.bounds.write(w);
+                        node.angle.write(w);
+                        w.str(&node.label);
+                        write_opt_bool(w, node.rtl);
+                        w.bool(node.locked);
+                    }
+                    w.u32(page.edges.len() as u32);
+                    for edge in &page.edges {
+                        w.u64(edge.id);
+                        write_opt_port(w, edge.from);
+                        write_opt_port(w, edge.to);
+                        w.u32(edge.points.len() as u32);
+                        for pt in &edge.points {
+                            pt.write(w);
+                        }
+                        w.str(&edge.label);
+                        write_opt_bool(w, edge.rtl);
+                        w.bool(edge.orthogonal);
+                    }
+                }
+            }
+            Self::Deck(summary) => {
+                w.u8(2);
+                w.u32(summary.rev);
+                w.u8(super::frame::format_tag(summary.format));
+                w.bool(summary.editing);
+                w.bool(summary.flattened);
+                w.bool(summary.truncated);
+                w.bool(summary.simplified_conversion);
+                w.bool(summary.can_undo);
+                w.bool(summary.can_redo);
+                w.bool(summary.dirty);
+                w.u32(summary.width_bits);
+                w.u32(summary.height_bits);
+                w.u32(summary.slides.len() as u32);
+                for slide in &summary.slides {
+                    w.u64(slide.id);
+                    w.u32(slide.index);
+                    w.bool(slide.hidden);
+                    w.str(&slide.title);
+                    w.bool(slide.rtl);
+                    w.bool(slide.has_notes);
+                    w.u32(slide.shape_count);
+                }
+            }
+            Self::Hit(target) => {
+                w.u8(3);
+                match target {
+                    None => w.u8(0),
+                    Some(t) => {
+                        w.u8(1);
+                        t.write(w);
+                    }
+                }
+            }
+            Self::SlideDetail(detail) => {
+                w.u8(4);
+                w.u64(detail.id);
+                w.u32(detail.index);
+                w.bool(detail.hidden);
+                w.str(&detail.title);
+                w.bool(detail.rtl);
+                w.str(&detail.notes);
+                w.u32(detail.shapes.len() as u32);
+                for shape in &detail.shapes {
+                    w.u64(shape.id);
+                    shape.bounds.write(w);
+                    shape.angle.write(w);
+                    w.str(&shape.text);
+                    w.bool(shape.rtl);
+                    w.bool(shape.editable);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(match r.u8()? {
+            1 => {
+                let rev = r.u32()?;
+                let format = super::frame::format_from(r.u8()?)?;
+                let editable = r.bool()?;
+                let import_simplified = r.bool()?;
+                let partial = r.bool()?;
+                let can_undo = r.bool()?;
+                let can_redo = r.bool()?;
+                let dirty = r.bool()?;
+                let page_len = r.u32()? as usize;
+                if page_len > MAX_DIAGRAM_PAGES {
+                    return Err(WebErrorCode::Limit);
+                }
+                let mut pages = Vec::with_capacity(page_len);
+                for _ in 0..page_len {
+                    let index = r.u32()?;
+                    let name = r.string(MAX_SCENE_NAME_BYTES)?;
+                    let width_bits = read_positive_dim_bits(r)?;
+                    let height_bits = read_positive_dim_bits(r)?;
+                    let node_len = r.u32()? as usize;
+                    if node_len > MAX_SUMMARY_NODES {
+                        return Err(WebErrorCode::Limit);
+                    }
+                    let mut nodes = Vec::with_capacity(node_len);
+                    for _ in 0..node_len {
+                        nodes.push(DiagramNodeSummary {
+                            id: r.u64()?,
+                            kind: DiagramNodeKind::from_wire(r.u8()?)?,
+                            bounds: SceneRect::read(r)?,
+                            angle: SceneAngle::read(r)?,
+                            label: r.string(MAX_SCENE_LABEL_BYTES)?,
+                            rtl: read_opt_bool(r)?,
+                            locked: r.bool()?,
+                        });
+                    }
+                    let edge_len = r.u32()? as usize;
+                    if edge_len > MAX_SUMMARY_EDGES {
+                        return Err(WebErrorCode::Limit);
+                    }
+                    let mut edges = Vec::with_capacity(edge_len);
+                    for _ in 0..edge_len {
+                        let id = r.u64()?;
+                        let from = read_opt_port(r)?;
+                        let to = read_opt_port(r)?;
+                        let pts_len = r.u32()? as usize;
+                        if pts_len > MAX_EDGE_POINTS {
+                            return Err(WebErrorCode::Limit);
+                        }
+                        let mut points = Vec::with_capacity(pts_len);
+                        for _ in 0..pts_len {
+                            points.push(ScenePoint::read(r)?);
+                        }
+                        let label = r.string(MAX_SCENE_LABEL_BYTES)?;
+                        let rtl = read_opt_bool(r)?;
+                        let orthogonal = r.bool()?;
+                        edges.push(DiagramEdgeSummary {
+                            id,
+                            from,
+                            to,
+                            points,
+                            label,
+                            rtl,
+                            orthogonal,
+                        });
+                    }
+                    pages.push(DiagramPageSummary {
+                        index,
+                        name,
+                        width_bits,
+                        height_bits,
+                        nodes,
+                        edges,
+                    });
+                }
+                Self::Diagram(DiagramSummary {
+                    rev,
+                    format,
+                    editable,
+                    import_simplified,
+                    partial,
+                    can_undo,
+                    can_redo,
+                    dirty,
+                    pages,
+                })
+            }
+            2 => {
+                let rev = r.u32()?;
+                let format = super::frame::format_from(r.u8()?)?;
+                let editing = r.bool()?;
+                let flattened = r.bool()?;
+                let truncated = r.bool()?;
+                let simplified_conversion = r.bool()?;
+                let can_undo = r.bool()?;
+                let can_redo = r.bool()?;
+                let dirty = r.bool()?;
+                let width_bits = read_positive_dim_bits(r)?;
+                let height_bits = read_positive_dim_bits(r)?;
+                let slide_len = r.u32()? as usize;
+                if slide_len > MAX_DECK_SLIDES {
+                    return Err(WebErrorCode::Limit);
+                }
+                let mut slides = Vec::with_capacity(slide_len);
+                for _ in 0..slide_len {
+                    let id = r.u64()?;
+                    let index = r.u32()?;
+                    let hidden = r.bool()?;
+                    let title = r.string(MAX_SCENE_NAME_BYTES)?;
+                    let rtl = r.bool()?;
+                    let has_notes = r.bool()?;
+                    let shape_count = r.u32()?;
+                    slides.push(SlideSummary {
+                        id,
+                        index,
+                        hidden,
+                        title,
+                        rtl,
+                        has_notes,
+                        shape_count,
+                    });
+                }
+                Self::Deck(DeckSummary {
+                    rev,
+                    format,
+                    editing,
+                    flattened,
+                    truncated,
+                    simplified_conversion,
+                    can_undo,
+                    can_redo,
+                    dirty,
+                    width_bits,
+                    height_bits,
+                    slides,
+                })
+            }
+            3 => match r.u8()? {
+                0 => Self::Hit(None),
+                1 => Self::Hit(Some(SceneTarget::read(r)?)),
+                _ => return Err(WebErrorCode::BadFrame),
+            },
+            4 => {
+                let id = r.u64()?;
+                let index = r.u32()?;
+                let hidden = r.bool()?;
+                let title = r.string(MAX_SCENE_NAME_BYTES)?;
+                let rtl = r.bool()?;
+                let notes = r.string(MAX_SLIDE_NOTES_BYTES)?;
+                let shape_len = r.u32()? as usize;
+                if shape_len > MAX_SUMMARY_SHAPES {
+                    return Err(WebErrorCode::Limit);
+                }
+                let mut shapes = Vec::with_capacity(shape_len);
+                for _ in 0..shape_len {
+                    shapes.push(SlideShapeSummary {
+                        id: r.u64()?,
+                        bounds: SceneRect::read(r)?,
+                        angle: SceneAngle::read(r)?,
+                        text: r.string(MAX_SLIDE_TEXT_BYTES)?,
+                        rtl: r.bool()?,
+                        editable: r.bool()?,
+                    });
+                }
+                Self::SlideDetail(SlideDetail {
+                    id,
+                    index,
+                    hidden,
+                    title,
+                    rtl,
+                    notes,
+                    shapes,
+                })
+            }
+            _ => return Err(WebErrorCode::BadFrame),
+        })
+    }
+}
+
+/// Lifecycle state of Shara2e7 presenter mode.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum PresentState {
+    #[default]
+    Editing,
+    Starting,
+    Live,
+    Paused,
+    Recovering,
+    Ended,
+}
+
+impl PresentState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Editing => "editing",
+            Self::Starting => "starting",
+            Self::Live => "live",
+            Self::Paused => "paused",
+            Self::Recovering => "recovering",
+            Self::Ended => "ended",
+        }
+    }
+}
+
+/// Strictly minimal event sent across the same-origin audience `MessageChannel`.
+///
+/// By construction, this DTO carries NO speaker notes, NO source document bytes,
+/// NO edit capabilities, NO exception text, NO URLs, and NO journal state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudienceEvent {
+    Frame(FrameMeta),
+    /// Black screen (`B` / `.`, pause, or worker fault).
+    Blank,
+    End,
+    /// White screen (`W` / `,`, matching PowerPoint presenter controls).
+    White,
+}
+
+impl AudienceEvent {
+    /// Encode to a fixed-size binary frame for the dedicated audience `MessageChannel`.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        match self {
+            Self::Frame(frame) => {
+                w.u8(1);
+                w.u32(frame.lease);
+                w.i32(frame.x);
+                w.i32(frame.y);
+                w.u32(frame.w);
+                w.u32(frame.h);
+                w.u32(frame.stride);
+                w.bool(frame.partial);
+                w.u8(match frame.mode {
+                    PixelMode::Bitmap => 1,
+                    PixelMode::StraightRgba8 => 2,
+                });
+            }
+            Self::Blank => w.u8(2),
+            Self::End => w.u8(3),
+            Self::White => w.u8(4),
+        }
+        w.into_bytes()
+    }
+
+    /// Decode a binary frame on the audience side, rejecting trailing bytes or malformed dimensions.
+    pub fn decode(bytes: &[u8]) -> Result<Self, WebErrorCode> {
+        if bytes.len() > 64 {
+            return Err(WebErrorCode::BadFrame);
+        }
+        let mut r = Reader::new(bytes);
+        let event = match r.u8()? {
+            1 => {
+                let frame = FrameMeta {
+                    lease: r.u32()?,
+                    x: r.i32()?,
+                    y: r.i32()?,
+                    w: r.u32()?,
+                    h: r.u32()?,
+                    stride: r.u32()?,
+                    partial: r.bool()?,
+                    mode: match r.u8()? {
+                        1 => PixelMode::Bitmap,
+                        2 => PixelMode::StraightRgba8,
+                        _ => return Err(WebErrorCode::BadFrame),
+                    },
+                };
+                let tight = super::frame::checked_rgba_len(frame.w, frame.h)? / frame.h;
+                if frame.stride != tight {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                Self::Frame(frame)
+            }
+            2 => Self::Blank,
+            3 => Self::End,
+            4 => Self::White,
+            _ => return Err(WebErrorCode::BadFrame),
+        };
+        r.finish()?;
+        Ok(event)
+    }
+}
+
+/// Strictly navigation-only intents sent from the focused `/#audience` window back to the
+/// presenter over the verified `MessageChannel` port so hardware clickers and keyboards work
+/// regardless of which window holds focus. Carries zero edit, notes, or source capabilities.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudienceNavIntent {
+    Next,
+    Prev,
+    First,
+    Last,
+    /// Jump to a 1-based visible slide number (e.g. `3` + `Enter`).
+    Jump(u32),
+    ToggleBlack,
+    ToggleWhite,
+    End,
+}
+
+impl AudienceNavIntent {
+    pub fn encode(self) -> Vec<u8> {
+        let mut w = Writer::new();
+        match self {
+            Self::Next => w.u8(1),
+            Self::Prev => w.u8(2),
+            Self::First => w.u8(3),
+            Self::Last => w.u8(4),
+            Self::Jump(n) => {
+                w.u8(5);
+                w.u32(n);
+            }
+            Self::ToggleBlack => w.u8(6),
+            Self::ToggleWhite => w.u8(7),
+            Self::End => w.u8(8),
+        }
+        w.into_bytes()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, WebErrorCode> {
+        if bytes.is_empty() || bytes.len() > 8 {
+            return Err(WebErrorCode::BadFrame);
+        }
+        let mut r = Reader::new(bytes);
+        let intent = match r.u8()? {
+            1 => Self::Next,
+            2 => Self::Prev,
+            3 => Self::First,
+            4 => Self::Last,
+            5 => {
+                let n = r.u32()?;
+                if n == 0 || n > MAX_DECK_SLIDES as u32 {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                Self::Jump(n)
+            }
+            6 => Self::ToggleBlack,
+            7 => Self::ToggleWhite,
+            8 => Self::End,
+            _ => return Err(WebErrorCode::BadFrame),
+        };
+        r.finish()?;
+        Ok(intent)
+    }
+}
+
+/// Allowlisted fallback or warning reason emitted in S01-06 scene/presenter telemetry.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum SceneFallbackReason {
+    #[default]
+    None,
+    PopupDenied,
+    FullscreenDenied,
+    OriginMismatch,
+    NonceMismatch,
+    ChannelClosed,
+    PopupClosed,
+    WorkerTrap,
+    EmptySequence,
+    Simplified,
+    Flattened,
+    PartialRender,
+}
+
+impl SceneFallbackReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::PopupDenied => "popup_denied",
+            Self::FullscreenDenied => "fullscreen_denied",
+            Self::OriginMismatch => "origin_mismatch",
+            Self::NonceMismatch => "nonce_mismatch",
+            Self::ChannelClosed => "channel_closed",
+            Self::PopupClosed => "popup_closed",
+            Self::WorkerTrap => "worker_trap",
+            Self::EmptySequence => "empty_sequence",
+            Self::Simplified => "simplified",
+            Self::Flattened => "flattened",
+            Self::PartialRender => "partial_render",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(Self::None),
+            "popup_denied" => Some(Self::PopupDenied),
+            "fullscreen_denied" => Some(Self::FullscreenDenied),
+            "origin_mismatch" => Some(Self::OriginMismatch),
+            "nonce_mismatch" => Some(Self::NonceMismatch),
+            "channel_closed" => Some(Self::ChannelClosed),
+            "popup_closed" => Some(Self::PopupClosed),
+            "worker_trap" => Some(Self::WorkerTrap),
+            "empty_sequence" => Some(Self::EmptySequence),
+            "simplified" => Some(Self::Simplified),
+            "flattened" => Some(Self::Flattened),
+            "partial_render" => Some(Self::PartialRender),
+            _ => None,
+        }
+    }
+}
+
+/// Allowlisted scene/presenter telemetry action names.
+pub fn is_valid_scene_action(s: &str) -> bool {
+    matches!(
+        s,
+        "open"
+            | "new"
+            | "move"
+            | "resize"
+            | "rotate"
+            | "label"
+            | "add_node"
+            | "delete"
+            | "connect"
+            | "reorder"
+            | "add_slide"
+            | "duplicate_slide"
+            | "delete_slide"
+            | "move_slide"
+            | "hide_slide"
+            | "add_shape"
+            | "notes"
+            | "begin_edit"
+            | "undo"
+            | "redo"
+            | "export_drawio"
+            | "export_svg"
+            | "export_pptx"
+            | "present_start"
+            | "present_next"
+            | "present_prev"
+            | "present_pause"
+            | "present_resume"
+            | "present_blank"
+            | "present_end"
+            | "present_recover"
+    )
+}
+
+fn write_opt_bool(w: &mut Writer, v: Option<bool>) {
+    w.u8(match v {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    });
+}
+
+fn read_opt_bool(r: &mut Reader<'_>) -> Result<Option<bool>, WebErrorCode> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(false)),
+        2 => Ok(Some(true)),
+        _ => Err(WebErrorCode::BadFrame),
+    }
+}
+
+fn write_opt_u64(w: &mut Writer, v: Option<u64>) {
+    match v {
+        None => w.u8(0),
+        Some(val) => {
+            w.u8(1);
+            w.u64(val);
+        }
+    }
+}
+
+fn read_opt_u64(r: &mut Reader<'_>) -> Result<Option<u64>, WebErrorCode> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(r.u64()?)),
+        _ => Err(WebErrorCode::BadFrame),
+    }
+}
+
+fn write_opt_port(w: &mut Writer, v: Option<(u64, ScenePort)>) {
+    match v {
+        None => w.u8(0),
+        Some((node, port)) => {
+            w.u8(1);
+            w.u64(node);
+            w.u8(port.wire());
+        }
+    }
+}
+
+fn read_opt_port(r: &mut Reader<'_>) -> Result<Option<(u64, ScenePort)>, WebErrorCode> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some((r.u64()?, ScenePort::from_wire(r.u8()?)?))),
+        _ => Err(WebErrorCode::BadFrame),
+    }
+}
+
+fn read_canonical_coord_bits(r: &mut Reader<'_>) -> Result<u32, WebErrorCode> {
+    let bits = r.u32()?;
+    let val = f32::from_bits(bits);
+    if !val.is_finite() || val.abs() > MAX_SCENE_COORD || bits != canonical_f32_bits(val) {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(bits)
+}
+
+fn read_positive_dim_bits(r: &mut Reader<'_>) -> Result<u32, WebErrorCode> {
+    let bits = r.u32()?;
+    let val = f32::from_bits(bits);
+    if !val.is_finite() || val <= 0.0 || val > MAX_SCENE_COORD || bits != canonical_f32_bits(val) {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::detect_local_format;
+    use crate::web::frame::{
+        Command, Envelope, FrameMeta, Op, PixelMode, Reply, Request, PROTOCOL_VERSION,
+    };
+    use crate::web::{LocalFormat, WebEngine, DEFAULT_SESSION_MEMORY_ALLOWANCE};
+
+    fn roundtrip_request(body: Request) -> Request {
+        let env = Envelope {
+            v: PROTOCOL_VERSION,
+            session: [7u8; 16],
+            generation: 1,
+            request: 2,
+            rev: 3,
+            view: 4,
+            body,
+        };
+        let encoded = env.encode().expect("encode request");
+        Envelope::<Request>::decode(&encoded)
+            .expect("decode request")
+            .body
+    }
+
+    #[test]
+    fn text_limits_match_what_the_worker_accepts() {
+        let node = SceneTarget::Node { page: 0, node: 1 };
+        let shape = SceneTarget::Shape { slide: 1, shape: 2 };
+        let label = |target, len| SceneOp::Label {
+            target,
+            text: "x".repeat(len),
+            rtl: None,
+        };
+        let notes = |len| SceneOp::Notes {
+            slide: 1,
+            text: "x".repeat(len),
+        };
+        for (fits, too_long) in [
+            (
+                label(node, MAX_SCENE_LABEL_BYTES),
+                label(node, MAX_SCENE_LABEL_BYTES + 1),
+            ),
+            (
+                label(shape, MAX_SLIDE_TEXT_BYTES),
+                label(shape, MAX_SLIDE_TEXT_BYTES + 1),
+            ),
+            (
+                notes(MAX_SLIDE_NOTES_BYTES),
+                notes(MAX_SLIDE_NOTES_BYTES + 1),
+            ),
+        ] {
+            assert!(fits.is_within_limits());
+            assert!(!too_long.is_within_limits());
+            let request = |op| {
+                Request::Apply(Op {
+                    id: [1; 16],
+                    command: Command::SceneOp(op),
+                })
+            };
+            assert_eq!(roundtrip_request(request(fits.clone())), request(fits));
+        }
+        assert!(SceneOp::Undo.is_within_limits());
+    }
+
+    fn roundtrip_reply(body: Reply) -> Reply {
+        let env = Envelope {
+            v: PROTOCOL_VERSION,
+            session: [7u8; 16],
+            generation: 1,
+            request: 2,
+            rev: 3,
+            view: 4,
+            body,
+        };
+        let encoded = env.encode().expect("encode reply");
+        Envelope::<Reply>::decode(&encoded)
+            .expect("decode reply")
+            .body
+    }
+
+    #[test]
+    fn scene_ops_and_requests_roundtrip_strictly() {
+        let ops = [
+            SceneOp::AddNode {
+                page: 0,
+                kind: DiagramNodeKind::RoundedRect,
+                bounds: SceneRect::new(10.0, 20.0, 120.0, 60.0).unwrap(),
+                label: "مُدْخَل A → ٢".into(),
+                rtl: Some(true),
+            },
+            SceneOp::Move {
+                target: SceneTarget::Node { page: 0, node: 42 },
+                delta: SceneDelta::new(15.5, -8.25).unwrap(),
+            },
+            SceneOp::Resize {
+                target: SceneTarget::Shape {
+                    slide: 100,
+                    shape: 200,
+                },
+                bounds: SceneRect::new(0.0, 0.0, 320.0, 180.0).unwrap(),
+            },
+            SceneOp::Rotate {
+                target: SceneTarget::Node { page: 0, node: 42 },
+                angle: SceneAngle::new(-90.0).unwrap(),
+            },
+            SceneOp::Connect {
+                from: PortRef {
+                    page: 0,
+                    node: 2,
+                    port: ScenePort::East,
+                },
+                to: PortRef {
+                    page: 0,
+                    node: 3,
+                    port: ScenePort::West,
+                },
+                orthogonal: true,
+                label: "تدفق".into(),
+            },
+            SceneOp::MoveSlide {
+                slide: 99,
+                to_index: 1,
+            },
+            SceneOp::Notes {
+                slide: 99,
+                text: "Private speaker notes".into(),
+            },
+            SceneOp::BeginDeckEdit,
+            SceneOp::Undo,
+            SceneOp::Redo,
+        ];
+        for (i, op) in ops.into_iter().enumerate() {
+            let req = Request::Apply(Op {
+                id: [i as u8 + 1; 16],
+                command: Command::SceneOp(op),
+            });
+            assert_eq!(roundtrip_request(req.clone()), req);
+        }
+
+        let scene_reqs = [
+            Request::Scene(SceneRequest::Inspect),
+            Request::Scene(SceneRequest::HitTest {
+                page_or_slide: 12,
+                point: ScenePoint::new(120.0, 88.5).unwrap(),
+            }),
+            Request::Scene(SceneRequest::RenderSlide {
+                slide: 12,
+                long_edge: 960,
+                thumbnail: false,
+            }),
+            Request::Scene(SceneRequest::RenderPage {
+                page: 0,
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+                scale: 1 << 16,
+                font_epoch: 1,
+            }),
+        ];
+        for req in scene_reqs {
+            assert_eq!(roundtrip_request(req.clone()), req);
+        }
+    }
+
+    #[test]
+    fn non_finite_and_out_of_bounds_scene_geometry_is_rejected() {
+        assert_eq!(ScenePoint::new(f32::NAN, 0.0), Err(WebErrorCode::BadFrame));
+        assert_eq!(
+            ScenePoint::new(f32::INFINITY, 1.0),
+            Err(WebErrorCode::BadFrame)
+        );
+        assert_eq!(
+            SceneRect::new(0.0, 0.0, 0.0, 10.0),
+            Err(WebErrorCode::BadFrame)
+        );
+        assert_eq!(
+            SceneRect::new(0.0, 0.0, -5.0, 10.0),
+            Err(WebErrorCode::BadFrame)
+        );
+        assert_eq!(
+            SceneDelta::new(MAX_SCENE_COORD + 1.0, 0.0),
+            Err(WebErrorCode::BadFrame)
+        );
+        assert_eq!(SceneAngle::new(f32::NAN), Err(WebErrorCode::BadFrame));
+        assert!((SceneAngle::new(-90.0).unwrap().degrees() - 270.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn audience_event_carries_only_frame_blank_or_end_and_rejects_tampering() {
+        let frame = FrameMeta {
+            lease: 1,
+            x: 0,
+            y: 0,
+            w: 960,
+            h: 540,
+            stride: 960 * 4,
+            partial: false,
+            mode: PixelMode::Bitmap,
+        };
+        for ev in [
+            AudienceEvent::Frame(frame),
+            AudienceEvent::Blank,
+            AudienceEvent::End,
+        ] {
+            let bytes = ev.encode();
+            // Fixed tiny payload: no variable-length strings, notes, or document bytes exist.
+            assert!(bytes.len() <= 27);
+            assert_eq!(AudienceEvent::decode(&bytes), Ok(ev));
+            let mut trailing = bytes.clone();
+            trailing.push(0);
+            assert_eq!(
+                AudienceEvent::decode(&trailing),
+                Err(WebErrorCode::BadFrame)
+            );
+        }
+        // Stride mismatch fails closed.
+        let mut bad = AudienceEvent::Frame(frame).encode();
+        bad[21] ^= 1;
+        assert_eq!(AudienceEvent::decode(&bad), Err(WebErrorCode::BadFrame));
+    }
+
+    #[test]
+    fn drawio_format_sniffing_routes_to_rosoom_and_rejects_scripts() {
+        let good = b"<?xml version=\"1.0\"?><mxfile host=\"Rosoom\"></mxfile>";
+        assert_eq!(
+            detect_local_format(
+                "ports.drawio",
+                good,
+                good.len() as u64,
+                DEFAULT_SESSION_MEMORY_ALLOWANCE
+            ),
+            Ok((WebEngine::Rosoom, LocalFormat::Drawio))
+        );
+        let evil = b"<mxfile><script>alert(1)</script></mxfile>";
+        assert_eq!(
+            detect_local_format(
+                "evil.drawio",
+                evil,
+                evil.len() as u64,
+                DEFAULT_SESSION_MEMORY_ALLOWANCE
+            ),
+            Err(WebErrorCode::Unsupported)
+        );
+        let reply = Reply::Scene(SceneReply::Hit(Some(SceneTarget::Node {
+            page: 0,
+            node: 9,
+        })));
+        assert_eq!(roundtrip_reply(reply.clone()), reply);
+    }
+
+    #[test]
+    fn fuzz_regression_rejects_noncanonical_scene_angles_and_negative_zero_floats() {
+        // Exact crash input from fuzz-smoke (request_envelope): last 4 bytes encode
+        // -5.2683e-25f32 (0x98232802), which previously rounded to 360.0f32 via rem_euclid.
+        let crash: [u8; 70] = [
+            0x01, 0x00, 0x95, 0x2b, 0x15, 0x15, 0x69, 0x0a, 0x6c, 0x69, 0x69, 0xff, 0xa3, 0x06,
+            0x54, 0xb4, 0x15, 0x14, 0x69, 0x0a, 0x6c, 0x69, 0x69, 0x15, 0x15, 0x13, 0x00, 0xb4,
+            0x15, 0x01, 0x00, 0x15, 0x15, 0x15, 0x05, 0x00, 0x00, 0x00, 0x3a, 0x3a, 0x3a, 0x3a,
+            0x00, 0x00, 0x00, 0x00, 0x02, 0x0a, 0x02, 0xbf, 0x02, 0x28, 0x03, 0x02, 0xfe, 0x59,
+            0x01, 0x00, 0x59, 0xff, 0x01, 0x00, 0x2f, 0xff, 0xff, 0xff, 0x02, 0x28, 0x23, 0x98,
+        ];
+        // Wire decode must reject non-canonical angles outright (and never break round-trip).
+        if let Ok(env) = Envelope::<Request>::decode(&crash) {
+            let encoded = env.encode().expect("re-encode");
+            let again = Envelope::<Request>::decode(&encoded).expect("re-decode");
+            assert_eq!(again, env);
+            panic!("non-canonical negative wire angle must be rejected on decode");
+        }
+
+        // Constructor normalizes tiny negative angles strictly into [0.0, 360.0).
+        let tiny_neg = f32::from_bits(0x9823_2802);
+        let norm = SceneAngle::new(tiny_neg).unwrap();
+        assert_eq!(norm.degrees(), 0.0);
+        assert_eq!(norm.0, 0.0f32.to_bits());
+        assert_eq!(SceneAngle::new(-0.0).unwrap().0, 0.0f32.to_bits());
+        assert_eq!(SceneAngle::new(360.0).unwrap().0, 0.0f32.to_bits());
+        assert_eq!(SceneAngle::new(-90.0).unwrap().degrees(), 270.0);
+
+        // Wire decoder rejects -0.0, negative angles, >= 360.0, NaN, and infinity.
+        for bad_bits in [
+            (-0.0f32).to_bits(),
+            (-1.0f32).to_bits(),
+            0x9823_2802,
+            360.0f32.to_bits(),
+            720.0f32.to_bits(),
+            f32::NAN.to_bits(),
+            f32::INFINITY.to_bits(),
+        ] {
+            let raw = bad_bits.to_le_bytes();
+            let mut r = Reader::new(&raw);
+            assert_eq!(SceneAngle::read(&mut r), Err(WebErrorCode::BadFrame));
+        }
+
+        // Wire decoders for ScenePoint, SceneDelta, SceneRect reject -0.0 bits.
+        let neg_zero_pair = [
+            (-0.0f32).to_bits().to_le_bytes(),
+            1.0f32.to_bits().to_le_bytes(),
+        ]
+        .concat();
+        assert_eq!(
+            ScenePoint::read(&mut Reader::new(&neg_zero_pair)),
+            Err(WebErrorCode::BadFrame)
+        );
+        assert_eq!(
+            SceneDelta::read(&mut Reader::new(&neg_zero_pair)),
+            Err(WebErrorCode::BadFrame)
+        );
+        let neg_zero_rect = [
+            (-0.0f32).to_bits().to_le_bytes(),
+            0.0f32.to_bits().to_le_bytes(),
+            10.0f32.to_bits().to_le_bytes(),
+            10.0f32.to_bits().to_le_bytes(),
+        ]
+        .concat();
+        assert_eq!(
+            SceneRect::read(&mut Reader::new(&neg_zero_rect)),
+            Err(WebErrorCode::BadFrame)
+        );
+
+        // Seeded mutation sweep over Request/Reply/AudienceEvent envelopes verifying
+        // decode -> encode -> decode equality and bit-exact canonical encoding.
+        let mut seed: u64 = 0x517c_c1b7_2722_0a95;
+        let mut next_u8 = || -> u8 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 56) as u8
+        };
+        let mut buf = [0u8; 96];
+        for len in [16usize, 32, 64, 70, 88] {
+            for _ in 0..400 {
+                for b in &mut buf[..len] {
+                    *b = next_u8();
+                }
+                let slice = &buf[..len];
+                if let Ok(env) = Envelope::<Request>::decode(slice) {
+                    let encoded = env.encode().expect("re-encode request");
+                    assert_eq!(encoded.as_slice(), slice);
+                    assert_eq!(Envelope::<Request>::decode(&encoded).unwrap(), env);
+                }
+                if let Ok(env) = Envelope::<Reply>::decode(slice) {
+                    let encoded = env.encode().expect("re-encode reply");
+                    assert_eq!(encoded.as_slice(), slice);
+                    assert_eq!(Envelope::<Reply>::decode(&encoded).unwrap(), env);
+                }
+                if let Ok(ev) = AudienceEvent::decode(slice) {
+                    let encoded = ev.encode();
+                    assert_eq!(encoded.as_slice(), slice);
+                    assert_eq!(AudienceEvent::decode(&encoded).unwrap(), ev);
+                }
+            }
+        }
+    }
+}

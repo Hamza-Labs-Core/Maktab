@@ -127,6 +127,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         [
             "0401_identity",
             "0402_devices",
+            "0501_collab_genesis",
             "0601_drive",
             "0602_acl",
             "0603_share_hardening",
