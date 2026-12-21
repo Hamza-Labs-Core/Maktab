@@ -361,15 +361,11 @@ impl DriveTrashService {
                 already_deleted.insert(*id);
             }
             // Kept across a restore, which brings the items back with their grants and
-            // links. Top down, so the reconcile trashes the root and not each item in it.
+            // links. One entry for the whole deletion, top down, so the reconcile trashes
+            // the root and not each item in it.
             let epoch = tx.backend().get_workspace(scope)?.acl_epoch;
-            for id in purge_ids_desc.iter().rev() {
-                self.authorizer.record_revocation(
-                    tx,
-                    AclRevocation::Purged { item_id: *id },
-                    epoch,
-                )?;
-            }
+            let top_down: Vec<ItemId> = purge_ids_desc.iter().rev().copied().collect();
+            self.authorizer.record_purge(tx, &top_down, epoch)?;
 
             // Check all 4 version FKs and retention pins for every candidate blob under lock.
             for blob_id in cascade.candidate_blobs {
