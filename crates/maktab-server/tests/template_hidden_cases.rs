@@ -499,9 +499,9 @@ fn excel_cases() -> Vec<Case> {
             )),
             TemplateRefusal::Versions,
         ),
-        // Office's branch holds only an extension the template leaves out, and there is no
-        // other: nothing of it is kept.
-        gone(
+        // Office knows `x14`, picks this branch, and the unknown `<x>` element in the
+        // workbook is refused rather than kept.
+        refused(
             "x_mc_workbook_sheets",
             x,
             xlsx(
@@ -514,6 +514,7 @@ fn excel_cases() -> Vec<Case> {
                 &[],
                 &[],
             ),
+            TemplateRefusal::Unknown,
         ),
         gone(
             "x_pivot_links",
@@ -940,7 +941,7 @@ fn word_text_boxes_are_cleaned_like_the_page() {
     let picture = r#"<a:blipFill><a:blip/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#;
     let error =
         clean(&text_box(picture, BOX, "", &text("", "Over a picture"))).expect_err("refused");
-    assert_eq!(error.refusal, Some(TemplateRefusal::TextBox));
+    assert_eq!(error.refusal, Some(TemplateRefusal::TextOverPicture));
 
     // Word's old copy of the box for Word 2007 is left out, even when it differs a little.
     let shape = text_box("", BOX, "", &text("", "[Company]"));
@@ -1086,4 +1087,694 @@ fn every_refusal_says_why_in_both_languages() {
     assert_eq!(api.reason, Some(TemplateRefusal::Chart));
     assert_eq!(api.message_en, TemplateRefusal::Chart.message_en());
     assert_eq!(api.message_ar, TemplateRefusal::Chart.message_ar());
+}
+
+// ------------------------------------------------------------------- the second re-review
+
+/// Word with vocabularies Office does not know, at Office's own addresses.
+const W2: &str = r#"xmlns:fk="http://schemas.openxmlformats.org/fake/2099" xmlns:fu="urn:schemas-microsoft-com:fake" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" mc:Ignorable="w14""#;
+const FAKE: &str = r#"xmlns:fk="http://schemas.openxmlformats.org/fake/2099""#;
+
+fn docx2(body: &str, links: Links<'_>, more: More<'_>, header: Option<&str>) -> Vec<u8> {
+    let mut body = body.to_owned();
+    let mut all = vec![("rId1", "styles", "styles.xml")];
+    all.extend_from_slice(links);
+    let header = header.map(|h| format!("<w:hdr {W} {W2}>{h}</w:hdr>"));
+    if header.is_some() {
+        body.push_str(r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>"#);
+        all.push(("rIdH", "header", "header1.xml"));
+    }
+    let document = format!("<w:document {W} {W2}><w:body>{body}</w:body></w:document>");
+    let styles = format!("<w:styles {W} {W2}></w:styles>");
+    let rels = rels(&all);
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("word/document.xml", document.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+    ];
+    if let Some(header) = &header {
+        entries.push(("word/header1.xml", header.as_bytes()));
+    }
+    entries.extend_from_slice(more);
+    zip(&entries)
+}
+
+/// A run of the marker with these properties.
+fn run(properties: &str) -> String {
+    format!("<w:r><w:rPr>{properties}</w:rPr><w:t>{S}</w:t></w:r>")
+}
+
+/// A theme whose first accent and first light colour are these.
+fn theme(accent1: &str) -> String {
+    let slot = |name: &str, value: &str| format!("<a:{name}>{value}</a:{name}>");
+    let mut colours = slot("dk1", r#"<a:sysClr val="windowText" lastClr="000000"/>"#)
+        + &slot("lt1", r#"<a:sysClr val="window" lastClr="FFFFFF"/>"#)
+        + &slot("dk2", r#"<a:srgbClr val="44546A"/>"#)
+        + &slot("lt2", r#"<a:srgbClr val="E7E6E6"/>"#)
+        + &slot("accent1", accent1);
+    for i in 2..=6 {
+        colours += &slot(&format!("accent{i}"), r#"<a:srgbClr val="ED7D31"/>"#);
+    }
+    colours += &slot("hlink", r#"<a:srgbClr val="0563C1"/>"#);
+    colours += &slot("folHlink", r#"<a:srgbClr val="954F72"/>"#);
+    let font = r#"<a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/>"#;
+    let fill = r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#.repeat(3);
+    let line =
+        r#"<a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>"#.repeat(3);
+    let effect = "<a:effectStyle><a:effectLst/></a:effectStyle>".repeat(3);
+    format!(
+        r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="T">{colours}</a:clrScheme><a:fontScheme name="T"><a:majorFont>{font}</a:majorFont><a:minorFont>{font}</a:minorFont></a:fontScheme><a:fmtScheme name="T"><a:fillStyleLst>{fill}</a:fillStyleLst><a:lnStyleLst>{line}</a:lnStyleLst><a:effectStyleLst>{effect}</a:effectStyleLst><a:bgFillStyleLst>{fill}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#
+    )
+}
+
+/// A white picture, eight pixels square.
+fn white_png() -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&files::crc32(&body).to_be_bytes());
+    }
+    let mut raw = Vec::new();
+    for _ in 0..8 {
+        raw.push(0u8);
+        raw.extend_from_slice(&[255u8; 24]);
+    }
+    // A zlib stream of one stored block.
+    let mut zlib = vec![0x78, 0x01, 0x01];
+    zlib.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+    zlib.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
+    zlib.extend_from_slice(&raw);
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&8u32.to_be_bytes());
+    header.extend_from_slice(&8u32.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &zlib);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+const FRAME: &str = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="3000000" cy="1000000"/></a:xfrm>"#;
+
+/// A slide of the marker filled with this.
+fn painted(fill: &str) -> Vec<u8> {
+    deck(&sp(S, FRAME, fill, "t", ""))
+}
+
+fn solid(colour: &str) -> String {
+    format!("<a:solidFill>{colour}</a:solidFill>")
+}
+
+/// A Word text box of the marker, inline.
+fn word_box(run_properties: &str, fill: &str, marker: &str) -> String {
+    let shape = format!(
+        r#"<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="800000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{fill}</wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:rPr>{run_properties}</w:rPr><w:t>{marker}</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>"#
+    );
+    format!(
+        r#"<w:r><w:drawing><wp:inline><wp:extent cx="2000000" cy="800000"/><wp:docPr id="5" name="x"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">{shape}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+    )
+}
+
+const WHITE_FILL: &str = r#"<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>"#;
+const WHITE_TEXT: &str = r#"<w:color w:val="FFFFFF"/>"#;
+
+fn word_table(cells: &str) -> String {
+    format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>{cells}</w:tbl><w:p/>"#
+    )
+}
+
+/// A slide with a table of one cell of the marker.
+fn slide_table(run: &str, cell: &str) -> Vec<u8> {
+    deck(&format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="x"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="3000000" cy="1000000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="3000000"/></a:tblGrid><a:tr h="1000000"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US">{run}</a:rPr><a:t>{S}</a:t></a:r></a:p></a:txBody>{cell}</a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+    ))
+}
+
+const MAP: &str = r#"<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>"#;
+const WHITE_LEVEL: &str = r#"<a:lvl1pPr><a:defRPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:defRPr></a:lvl1pPr>"#;
+const TEXT_LEVEL: &str = r#"<a:lvl1pPr><a:defRPr><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:defRPr></a:lvl1pPr>"#;
+const BODY: &str = r#"<p:ph type="body" idx="1"/>"#;
+const PLACE: &str =
+    r#"<a:xfrm><a:off x="500000" y="500000"/><a:ext cx="6000000" cy="3000000"/></a:xfrm>"#;
+
+fn holder(text: &str, ph: &str, list: &str, frame: &str) -> String {
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="3" name="p"/><p:cNvSpPr/><p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:spPr>{frame}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle>{list}</a:lstStyle><a:p><a:r><a:rPr lang="en-US"/><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"#
+    )
+}
+
+/// A slide whose placeholder takes what it shows from its layout and master.
+struct Chain<'a> {
+    slide: &'a str,
+    layout: &'a str,
+    master: &'a str,
+    master_list: &'a str,
+    text_styles: &'a str,
+    layout_after: &'a str,
+    master_frame: &'a str,
+}
+
+impl Default for Chain<'_> {
+    fn default() -> Self {
+        Chain {
+            slide: BODY,
+            layout: BODY,
+            master: BODY,
+            master_list: "",
+            text_styles: "",
+            layout_after: "",
+            master_frame: PLACE,
+        }
+    }
+}
+
+fn chain(c: Chain<'_>) -> Vec<u8> {
+    let master = sld(
+        &holder("Click", c.master, c.master_list, c.master_frame),
+        "sldMaster",
+        &format!(
+            r#"{MAP}<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="l"/></p:sldLayoutIdLst>{}"#,
+            c.text_styles
+        ),
+    );
+    let layout = sld(
+        &holder("Click", c.layout, "", ""),
+        "sldLayout",
+        c.layout_after,
+    );
+    let slide = slide(&holder(S, c.slide, "", ""));
+    let layout_rels = rels(&[("m", "slideMaster", "../slideMasters/slideMaster1.xml")]);
+    let master_rels = rels(&[
+        ("l", "slideLayout", "../slideLayouts/slideLayout1.xml"),
+        ("t", "theme", "../theme/theme1.xml"),
+    ]);
+    let theme = theme(r#"<a:srgbClr val="4472C4"/>"#);
+    pptx(
+        &slide,
+        &[("l", "slideLayout", "../slideLayouts/slideLayout1.xml")],
+        &[
+            ("ppt/slideLayouts/slideLayout1.xml", layout.as_bytes()),
+            (
+                "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+                layout_rels.as_bytes(),
+            ),
+            ("ppt/slideMasters/slideMaster1.xml", master.as_bytes()),
+            (
+                "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+                master_rels.as_bytes(),
+            ),
+            ("ppt/theme/theme1.xml", theme.as_bytes()),
+        ],
+        "",
+        &[("m", "slideMaster", "slideMasters/slideMaster1.xml")],
+    )
+}
+
+/// An Excel cell of the marker in format 1, with these styles.
+fn styled_cell(styles: &str) -> Vec<u8> {
+    xlsx(
+        ONE,
+        &[&row(
+            &format!(r#"<c r="A1" s="1" t="str"><v>{S}</v></c>"#),
+            "",
+        )],
+        "",
+        styles,
+        &[],
+        &[],
+    )
+}
+
+const WHITE_FONT: &str = r#"<fonts><font/><font><color rgb="FFFFFFFF"/></font></fonts><cellXfs><xf/><xf fontId="1" applyFont="1"/></cellXfs>"#;
+
+fn second_review_cases() -> Vec<Case> {
+    use ItemKind::{Jadawel as Sheet, Nosos as Word, Shara2e7 as Deck};
+    let v = "<w:vanish/>";
+    let alt = |choice: &str, then: &str, otherwise: &str| {
+        format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="{choice}">{then}</mc:Choice><mc:Fallback>{otherwise}</mc:Fallback></mc:AlternateContent>"#
+        )
+    };
+    let fake_word = |requires: &str| {
+        docx2(
+            &format!("<w:p>{}</w:p>", alt(requires, &run(""), &run(v))),
+            &[],
+            &[],
+            None,
+        )
+    };
+    let hidden_shape = sp(S, "", "", "t", "").replace(r#"name="t""#, r#"name="t" hidden="1""#);
+    let (theme_links, white_theme) = (
+        [("rIdT", "theme", "theme/theme1.xml")],
+        theme(r#"<a:prstClr val="aliceBlue"/>"#),
+    );
+    let plain_theme = theme(r#"<a:srgbClr val="4472C4"/>"#);
+    let png = white_png();
+    let picture_link = [("i", "image", "../media/i.png")];
+    let grey_pattern = r#"<fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>"#;
+    vec![
+        // Office knows none of these vocabularies: it shows the Fallback, which hides.
+        gone("ac_w_fakeuri", Word, fake_word("fk")),
+        gone("ac_w_fakeurn", Word, fake_word("fu")),
+        gone("ac_w_multi", Word, fake_word("w fk")),
+        gone("ac_w_undeclared", Word, fake_word("zz")),
+        gone(
+            "ac_w_nested_fake",
+            Word,
+            docx2(
+                &format!(
+                    "<w:p>{}</w:p>",
+                    alt("w", &alt("fk", &run(""), &run(v)), &run(v))
+                ),
+                &[],
+                &[],
+                None,
+            ),
+        ),
+        gone(
+            "ac_w_rpr_fake",
+            Word,
+            docx2(
+                &format!(
+                    "<w:p><w:r><w:rPr>{}</w:rPr><w:t>{S}</w:t></w:r></w:p>",
+                    alt("fk", "<w:b/>", v)
+                ),
+                &[],
+                &[],
+                None,
+            ),
+        ),
+        gone(
+            "ac_p_fakeuri",
+            Deck,
+            deck(&format!(
+                r#"<mc:AlternateContent {FAKE}><mc:Choice Requires="fk">{}</mc:Choice><mc:Fallback>{hidden_shape}</mc:Fallback></mc:AlternateContent>"#,
+                sp(S, "", "", "t", "")
+            )),
+        ),
+        gone(
+            "ac_x_fakeuri",
+            Sheet,
+            xlsx(
+                ONE,
+                &[&format!(
+                    r#"<sheetData><mc:AlternateContent {FAKE}><mc:Choice Requires="fk"><row r="1"><c r="A1" t="str"><v>{S}</v></c></row></mc:Choice><mc:Fallback><row r="1" hidden="1"><c r="A1" t="str"><v>{S}</v></c></row></mc:Fallback></mc:AlternateContent></sheetData>"#
+                )],
+                "",
+                "",
+                &[],
+                &[],
+            ),
+        ),
+        // Colours worked out in full.
+        gone(
+            "col_p_rgbmods_white",
+            Deck,
+            painted(&solid(r#"<a:srgbClr val="000000"><a:red val="100000"/><a:green val="100000"/><a:blue val="100000"/></a:srgbClr>"#)),
+        ),
+        gone(
+            "col_p_rgboff_white",
+            Deck,
+            painted(&solid(r#"<a:srgbClr val="000000"><a:redOff val="100000"/><a:greenOff val="100000"/><a:blueOff val="100000"/></a:srgbClr>"#)),
+        ),
+        gone("col_p_prst_aliceblue", Deck, painted(&solid(r#"<a:prstClr val="aliceBlue"/>"#))),
+        gone("col_p_prst_white", Deck, painted(&solid(r#"<a:prstClr val="white"/>"#))),
+        gone("col_p_sysclr_btnface", Deck, painted(&solid(r#"<a:sysClr val="btnFace"/>"#))),
+        gone(
+            "col_p_tint5",
+            Deck,
+            painted(&solid(r#"<a:srgbClr val="000000"><a:tint val="3000"/></a:srgbClr>"#)),
+        ),
+        gone(
+            "col_p_lummod",
+            Deck,
+            painted(&solid(r#"<a:srgbClr val="808080"><a:lumMod val="10000"/><a:lumOff val="90000"/></a:srgbClr>"#)),
+        ),
+        gone(
+            "col_p_pattfill_text",
+            Deck,
+            painted(r#"<a:pattFill prst="pct5"><a:fgClr><a:srgbClr val="FFFFFF"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>"#),
+        ),
+        gone(
+            "col_w_theme_aliceblue",
+            Word,
+            docx2(
+                &format!("<w:p>{}</w:p>", run(r#"<w:color w:val="000000" w:themeColor="accent1"/>"#)),
+                &theme_links,
+                &[("word/theme/theme1.xml", white_theme.as_bytes())],
+                None,
+            ),
+        ),
+        gone(
+            "col_w_themetint",
+            Word,
+            docx2(
+                &format!(
+                    "<w:p>{}</w:p>",
+                    run(r#"<w:color w:val="000000" w:themeColor="accent1" w:themeTint="0D"/>"#)
+                ),
+                &theme_links,
+                &[("word/theme/theme1.xml", plain_theme.as_bytes())],
+                None,
+            ),
+        ),
+        // The template keeps `w:color` and leaves Word 2010's text fill out: either hides.
+        gone(
+            "col_w_w14fill_vs_color",
+            Word,
+            docx2(
+                &format!(
+                    "<w:p>{}</w:p>",
+                    run(r#"<w:color w:val="FFFFFF"/><w14:textFill><w14:solidFill><w14:srgbClr w14:val="000000"/></w14:solidFill></w14:textFill>"#)
+                ),
+                &[],
+                &[],
+                None,
+            ),
+        ),
+        gone(
+            "col_w_w14_gradfill_white",
+            Word,
+            docx2(
+                &format!(
+                    "<w:p>{}</w:p>",
+                    run(r#"<w14:textFill><w14:gradFill><w14:gsLst><w14:gs w14:pos="0"><w14:srgbClr w14:val="FFFFFF"/></w14:gs><w14:gs w14:pos="100000"><w14:srgbClr w14:val="FFFFFF"/></w14:gs></w14:gsLst></w14:gradFill></w14:textFill>"#)
+                ),
+                &[],
+                &[],
+                None,
+            ),
+        ),
+        gone(
+            "col_x_tint",
+            Sheet,
+            styled_cell(&format!(
+                r#"<fonts><font/><font><color theme="1" tint="0.97"/></font></fonts>{grey_pattern}</fills><cellXfs><xf/><xf fontId="1" applyFont="1"/></cellXfs>"#
+            )),
+        ),
+        gone(
+            "col_x_gradient",
+            Sheet,
+            styled_cell(&format!(
+                r#"<fonts><font/><font><color rgb="FFFFFFFF"/></font></fonts>{grey_pattern}<fill><gradientFill degree="90"><stop position="0"><color rgb="FFFFFFFF"/></stop><stop position="1"><color rgb="FFFFFFFF"/></stop></gradientFill></fill></fills><cellXfs><xf/><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/></cellXfs>"#
+            )),
+        ),
+        gone(
+            "col_x_darkhoriz",
+            Sheet,
+            styled_cell(&format!(
+                r#"<fonts><font/><font><color rgb="FFFFFFFF"/></font></fonts>{grey_pattern}<fill><patternFill patternType="darkHorizontal"><fgColor rgb="FFFFFFFF"/><bgColor rgb="FFFFFFFF"/></patternFill></fill></fills><cellXfs><xf/><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/></cellXfs>"#
+            )),
+        ),
+        // Text boxes in tables and headers, and tables on slides.
+        gone(
+            "tb_w_table_white",
+            Word,
+            docx2(
+                &word_table(&format!(
+                    "<w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr>",
+                    word_box(WHITE_TEXT, WHITE_FILL, S)
+                )),
+                &[],
+                &[],
+                None,
+            ),
+        ),
+        gone(
+            "tb_w_header_white",
+            Word,
+            docx2(
+                "<w:p/>",
+                &[],
+                &[],
+                Some(&format!("<w:p>{}</w:p>", word_box(WHITE_TEXT, WHITE_FILL, S))),
+            ),
+        ),
+        gone(
+            "tb_w_header_vanish",
+            Word,
+            docx2(
+                "<w:p/>",
+                &[],
+                &[],
+                Some(&format!("<w:p>{}</w:p>", word_box(v, WHITE_FILL, S))),
+            ),
+        ),
+        gone(
+            "tb_w_table_merged",
+            Word,
+            docx2(
+                &word_table(&format!(
+                    "<w:tr><w:tc><w:p/></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p>{}</w:p></w:tc></w:tr>",
+                    word_box("", WHITE_FILL, S)
+                )),
+                &[],
+                &[],
+                None,
+            ),
+        ),
+        gone("tb_p_table_white_nofill", Deck, slide_table(WHITE_FILL, "")),
+        gone(
+            "tb_p_table_white_cellfill",
+            Deck,
+            slide_table(WHITE_FILL, &format!("<a:tcPr>{WHITE_FILL}</a:tcPr>")),
+        ),
+        refused(
+            "tb_p_blipfill_white",
+            Deck,
+            pptx(
+                &slide(&format!(
+                    r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{FRAME}<a:blipFill><a:blip r:embed="i"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US">{WHITE_FILL}</a:rPr><a:t>{S}</a:t></a:r></a:p></p:txBody></p:sp>"#
+                )),
+                &picture_link,
+                &[("ppt/media/i.png", &png)],
+                "",
+                &[],
+            ),
+            TemplateRefusal::TextOverPicture,
+        ),
+        refused(
+            "tb_p_bgpicture_white",
+            Deck,
+            pptx(
+                &slide(&sp(S, FRAME, WHITE_FILL, "t", "")).replace(
+                    "<p:cSld>",
+                    r#"<p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed="i"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>"#,
+                ),
+                &picture_link,
+                &[("ppt/media/i.png", &png)],
+                "",
+                &[],
+            ),
+            TemplateRefusal::TextOverPicture,
+        ),
+        // Placeholders three levels deep.
+        gone(
+            "ph3_master_lst_white",
+            Deck,
+            chain(Chain {
+                master_list: WHITE_LEVEL,
+                ..Chain::default()
+            }),
+        ),
+        gone(
+            "ph3_txstyles_white",
+            Deck,
+            chain(Chain {
+                text_styles: &format!(
+                    "<p:txStyles><p:titleStyle/><p:bodyStyle>{WHITE_LEVEL}</p:bodyStyle><p:otherStyle/></p:txStyles>"
+                ),
+                ..Chain::default()
+            }),
+        ),
+        gone(
+            "ph3_layout_clrmap_white",
+            Deck,
+            chain(Chain {
+                master_list: TEXT_LEVEL,
+                layout_after: r#"<p:clrMapOvr><a:overrideClrMapping bg1="lt1" tx1="lt1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr>"#,
+                ..Chain::default()
+            }),
+        ),
+        gone(
+            "ph3_idx_only",
+            Deck,
+            chain(Chain {
+                slide: r#"<p:ph idx="1"/>"#,
+                layout: r#"<p:ph type="subTitle" idx="1"/>"#,
+                master_list: WHITE_LEVEL,
+                ..Chain::default()
+            }),
+        ),
+        gone(
+            "ph3_master_offslide",
+            Deck,
+            chain(Chain {
+                master_frame: r#"<a:xfrm><a:off x="-9000000" y="0"/><a:ext cx="100" cy="100"/></a:xfrm>"#,
+                ..Chain::default()
+            }),
+        ),
+        // Names and formulas that spell out text.
+        gone(
+            "nm_x_unused_literal",
+            Sheet,
+            xlsx(
+                &format!(r#"{ONE}<definedNames><definedName name="Notes">"{S}"</definedName></definedNames>"#),
+                &[&row(r#"<c r="A1"><v>1</v></c>"#, "")],
+                "",
+                "",
+                &[],
+                &[],
+            ),
+        ),
+        gone(
+            "nm_x_used_white",
+            Sheet,
+            xlsx(
+                &format!(r#"{ONE}<definedNames><definedName name="Notes">"{S}"</definedName></definedNames>"#),
+                &[&row(&format!(r#"<c r="A1" s="1" t="str"><f>Notes</f><v>{S}</v></c>"#), "")],
+                "",
+                WHITE_FONT,
+                &[],
+                &[],
+            ),
+        ),
+        gone(
+            "nm_x_char_white",
+            Sheet,
+            xlsx(
+                ONE,
+                &[&row(
+                    r#"<c r="A1" s="1" t="str"><f>CHAR(83)&amp;CHAR(69)&amp;CHAR(67)&amp;CHAR(82)&amp;CHAR(69)&amp;CHAR(84)&amp;CHAR(57)</f><v>SECRET9</v></c>"#,
+                    "",
+                )],
+                "",
+                WHITE_FONT,
+                &[],
+                &[],
+            ),
+        ),
+        gone(
+            "nm_x_formula_white_uncached",
+            Sheet,
+            xlsx(
+                ONE,
+                &[&row(
+                    &format!(r#"<c r="A1" s="1"><f>&quot;{S}&quot;</f></c>"#),
+                    "",
+                )],
+                "",
+                WHITE_FONT,
+                &[],
+                &[],
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn second_review_hiding_is_removed_or_refused() {
+    check(second_review_cases());
+
+    // An uncached CHAR() formula on a white-on-white cell has no literal marker in its
+    // XML, so check directly that the formula cell is removed.
+    let out = sanitize_template_bytes(
+        ItemKind::Jadawel,
+        &xlsx(
+            ONE,
+            &[&row(
+                r#"<c r="A1" s="1"><f>CHAR(83)&amp;CHAR(69)&amp;CHAR(67)&amp;CHAR(82)&amp;CHAR(69)&amp;CHAR(84)&amp;CHAR(57)</f></c>"#,
+                "",
+            )],
+            "",
+            WHITE_FONT,
+            &[],
+            &[],
+        ),
+        None,
+        None,
+    )
+    .expect("cleaned");
+    let sheet = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(!sheet.contains("CHAR") && !sheet.contains("A1"), "{sheet}");
+}
+
+/// Office shows the first branch it knows, and the template keeps what it shows; text a
+/// table, a placeholder or a name shows stays too.
+#[test]
+fn what_office_shows_from_these_stays() {
+    let v = "<w:vanish/>";
+    let word = |raw: Vec<u8>| {
+        let out = sanitize_template_bytes(ItemKind::Nosos, &raw, None, None).expect("cleaned");
+        part(&out, "word/document.xml")
+    };
+    // Office knows Word 2010's vocabulary, so it shows the first branch.
+    let body = word(docx2(
+        &format!(
+            r#"<w:p><mc:AlternateContent><mc:Choice Requires="w14">{}</mc:Choice><mc:Fallback><mc:AlternateContent><mc:Choice Requires="w">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent></mc:Fallback></mc:AlternateContent></w:p>"#,
+            run(""),
+            run(v),
+            run("")
+        ),
+        &[],
+        &[],
+        None,
+    ));
+    assert!(body.contains(S), "{body}");
+
+    let body = word(docx2(
+        &word_table(&format!(
+            "<w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr>",
+            word_box("", "<a:noFill/>", "VISIBLE1")
+        )),
+        &[],
+        &[],
+        None,
+    ));
+    assert!(body.contains("VISIBLE1"), "{body}");
+
+    let out = sanitize_template_bytes(
+        ItemKind::Shara2e7,
+        &chain(Chain {
+            master_list: TEXT_LEVEL,
+            ..Chain::default()
+        }),
+        None,
+        None,
+    )
+    .expect("cleaned");
+    assert!(part(&out, "ppt/slides/slide1.xml").contains(S));
+
+    let black = r#"<a:solidFill><a:srgbClr val="000000"/></a:solidFill>"#;
+    let out = sanitize_template_bytes(ItemKind::Shara2e7, &slide_table(black, ""), None, None)
+        .expect("cleaned");
+    assert!(part(&out, "ppt/slides/slide1.xml").contains(S));
+
+    // A name a shown cell uses stays, with what it says.
+    let out = sanitize_template_bytes(
+        ItemKind::Jadawel,
+        &xlsx(
+            r#"<sheets><sheet name="Public" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="Company">"Acme"</definedName></definedNames>"#,
+            &[&row(r#"<c r="A1" t="str"><f>Company</f><v>Acme</v></c>"#, "")],
+            "",
+            "",
+            &[],
+            &[],
+        ),
+        None,
+        None,
+    )
+    .expect("cleaned");
+    assert!(part(&out, "xl/workbook.xml").contains("Company"));
+    assert!(part(&out, "xl/worksheets/sheet1.xml").contains("Acme"));
 }

@@ -505,6 +505,7 @@ drive_codes! {
         Chart => "chart",
         SmartArt => "smart_art",
         TextBox => "text_box",
+        TextOverPicture => "text_over_picture",
         Equation => "equation",
         EmbeddedObject => "embedded_object",
         SheetDrawing => "sheet_drawing",
@@ -535,6 +536,9 @@ impl TemplateRefusal {
             Self::SmartArt => "The file contains a SmartArt graphic. It can't be in templates yet.",
             Self::TextBox => {
                 "The file contains a text box or a drawn shape. These can't be in templates yet."
+            }
+            Self::TextOverPicture => {
+                "Text is placed over a picture, where it can't be checked for hidden text."
             }
             Self::Equation => "The file contains an equation. Equations can't be in templates yet.",
             Self::EmbeddedObject => {
@@ -574,6 +578,7 @@ impl TemplateRefusal {
             Self::Chart => "يحتوي الملف على رسم بياني، ولا يمكن وضع الرسوم البيانية في القوالب بعد.",
             Self::SmartArt => "يحتوي الملف على رسم SmartArt، ولا يمكن وضعه في القوالب بعد.",
             Self::TextBox => "يحتوي الملف على مربع نص أو شكل مرسوم، ولا يمكن وضعهما في القوالب بعد.",
+            Self::TextOverPicture => "يوجد نص فوق صورة، ولا يمكن التحقق هناك من خلوّه من نص مخفي.",
             Self::Equation => "يحتوي الملف على معادلة، ولا يمكن وضع المعادلات في القوالب بعد.",
             Self::EmbeddedObject => "يحتوي الملف على ملف مضمَّن أو فيديو أو صوت أو عنصر تحكم.",
             Self::SheetDrawing => {

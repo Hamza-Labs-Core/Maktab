@@ -657,17 +657,24 @@ impl Cleaner {
             _ => None,
         };
         let presentation = self.presentation.clone();
+        let table_styles = match &presentation {
+            Some(p) => self.links(p, Part::Presentation)?.of_kind("/tableStyles"),
+            None => None,
+        };
         self.with_part(layout.as_deref(), |layout| {
             self.with_part(master.as_deref(), |master| {
                 self.with_part(theme.as_deref(), |theme| {
                     self.with_part(presentation.as_deref(), |presentation| {
-                        Ok(Frame::build(&Layers {
-                            part: root,
-                            layout,
-                            master,
-                            theme,
-                            presentation,
-                        }))
+                        self.with_part(table_styles.as_deref(), |table_styles| {
+                            Ok(Frame::build(&Layers {
+                                part: root,
+                                layout,
+                                master,
+                                theme,
+                                presentation,
+                                table_styles,
+                            }))
+                        })
                     })
                 })
             })
@@ -727,7 +734,7 @@ impl Cleaner {
                 }
                 if namespace == NS_A
                     && matches!(name, "r" | "fld")
-                    && (inherited.strip || frame.run_hidden(node))
+                    && (inherited.strip || frame.run_hidden(node)?)
                 {
                     return Ok(());
                 }
@@ -1319,6 +1326,8 @@ struct Book {
     shown: BTreeMap<(usize, usize), String>,
     /// The text of the last cell kept.
     last_text: String,
+    /// Lowercased defined names whose formula may bring text.
+    text_names: Vec<String>,
 }
 
 /// What a sheet hides by its layout.
@@ -1367,6 +1376,62 @@ fn built_in_table_style(name: &str) -> bool {
                 !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit())
             })
         })
+}
+
+/// Functions that make text, from numbers or from other text: a formula that calls one can
+/// spell out what no cell shows.
+const TEXT_FUNCTIONS: &str = "CHAR UNICHAR CODE CONCAT CONCATENATE TEXTJOIN TEXT REPT T LEFT \
+    LEFTB RIGHT RIGHTB MID MIDB UPPER LOWER PROPER SUBSTITUTE REPLACE REPLACEB TRIM CLEAN \
+    FIXED DOLLAR BAHTTEXT HYPERLINK INDIRECT ADDRESS CELL INFO FORMULATEXT ENCODEURL \
+    WEBSERVICE FILTERXML VALUETOTEXT ARRAYTOTEXT TEXTBEFORE TEXTAFTER TEXTSPLIT NUMBERSTRING \
+    DBCS ASC JIS PHONETIC ROMAN BASE DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2OCT OCT2BIN OCT2HEX \
+    BIN2HEX BIN2OCT COMPLEX IMSUM IMSUB IMPRODUCT IMDIV IMPOWER IMSQRT IMEXP IMLN IMLOG10 \
+    IMLOG2 IMSIN IMCOS IMTAN IMSEC IMCSC IMCOT IMSINH IMCOSH IMSECH IMCSCH IMCONJUGATE \
+    IMARGUMENT IMREAL IMAGINARY CHOOSE SWITCH LAMBDA LET XLOOKUP VLOOKUP HLOOKUP LOOKUP INDEX \
+    REGEXEXTRACT REGEXREPLACE TRANSLATE DETECTLANGUAGE IMAGE";
+
+/// Whether a formula may bring text no cell shows: a quoted text that is not empty, text
+/// joined with `&`, a function that makes text, or a defined name in `text_names`.
+fn brings_text(text_names: &[String], formula: &str) -> bool {
+    if holds_text(formula) {
+        return true;
+    }
+    // Outside quoted text: `&`, and the names called as functions.
+    let mut plain = String::new();
+    let mut inside = false;
+    for c in formula.chars() {
+        if c == '"' {
+            inside = !inside;
+            plain.push(' ');
+        } else if !inside {
+            plain.push(c);
+        }
+    }
+    if plain.contains('&') {
+        return true;
+    }
+    let upper = plain.to_uppercase();
+    let mut word = String::new();
+    for c in upper.chars() {
+        if c.is_alphanumeric() || c == '_' || c == '.' {
+            word.push(c);
+            continue;
+        }
+        if c == '(' {
+            let name = word
+                .trim_start_matches("_XLFN.")
+                .trim_start_matches("_XLWS.")
+                .trim_start_matches("_XLUDF.");
+            if TEXT_FUNCTIONS.split_ascii_whitespace().any(|f| f == name)
+                || word.starts_with("_XLUDF.")
+            {
+                return true;
+            }
+        }
+        word.clear();
+    }
+    let lower = formula.to_lowercase();
+    text_names.iter().any(|name| mentions(&lower, name))
 }
 
 /// Whether a formula holds text of its own: a quoted text that is not empty.
@@ -1616,6 +1681,22 @@ impl Cleaner {
             }
         }
 
+        // Names whose formula may bring text, directly or through another such name.
+        loop {
+            let before = self.book.text_names.len();
+            for (key, _, formula) in &live {
+                let key = key.to_lowercase();
+                if !self.book.text_names.contains(&key)
+                    && brings_text(&self.book.text_names, formula)
+                {
+                    self.book.text_names.push(key);
+                }
+            }
+            if self.book.text_names.len() == before {
+                break;
+            }
+        }
+
         let mut book = El::new(NS_X, "workbook");
         if let Some(date1904) = dates {
             book.push(
@@ -1632,6 +1713,45 @@ impl Cleaner {
             list.push(sheet);
         }
         book.push(list);
+        // A name that may bring text stays only while what is kept still uses it: a cell
+        // that shows it, a rule, or another name that stays.
+        let mut sheets_text = Vec::new();
+        for entry in self
+            .out
+            .iter()
+            .filter(|e| e.name.starts_with("xl/worksheets/"))
+        {
+            let doc = xml::parse(&entry.data)?;
+            sheets_text.extend(
+                doc.descendants()
+                    .filter(|n| {
+                        matches!(
+                            n.tag_name().name(),
+                            "f" | "formula" | "formula1" | "formula2"
+                        )
+                    })
+                    .map(|n| n.text().unwrap_or_default().to_lowercase()),
+            );
+        }
+        loop {
+            let before = live.len();
+            let snapshot: Vec<(String, String)> = live
+                .iter()
+                .map(|(k, _, f)| (k.to_lowercase(), f.to_lowercase()))
+                .collect();
+            let text_names = &self.book.text_names;
+            live.retain(|(key, _, _)| {
+                let key = key.to_lowercase();
+                !text_names.contains(&key)
+                    || sheets_text.iter().any(|t| mentions(t, &key))
+                    || snapshot
+                        .iter()
+                        .any(|(other, formula)| *other != key && mentions(formula, &key))
+            });
+            if live.len() == before {
+                break;
+            }
+        }
         if !live.is_empty() {
             let mut list = El::new(NS_X, "definedNames");
             for (key, sheet, formula) in live {
@@ -1974,7 +2094,7 @@ impl Cleaner {
                     .parse()
                     .map_err(|_| invalid())?;
                 let shared_text = self.book.strings.get(old).ok_or_else(invalid)?;
-                hidden_runs = self.book.look.hidden_runs(shared_text, format);
+                hidden_runs = self.book.look.hidden_runs(shared_text, format)?;
                 (Value::Text, shared_text.text())
             }
             "str" => (
@@ -2008,8 +2128,8 @@ impl Cleaner {
             Some(formula) => Some({
                 let own = formula.text().unwrap_or_default();
                 match formula.attribute("t") {
-                    None | Some("normal" | "array") => !holds_text(own),
-                    Some("shared") if !own.is_empty() => !holds_text(own),
+                    None | Some("normal" | "array") => !brings_text(&self.book.text_names, own),
+                    Some("shared") if !own.is_empty() => !brings_text(&self.book.text_names, own),
                     Some("shared") => {
                         let group = number(formula, "si")?.ok_or_else(invalid)?;
                         shared.get(&group) == Some(&false)
@@ -2020,13 +2140,15 @@ impl Cleaner {
         };
         let concealed = !text.is_empty()
             && (ruled
-                || self.book.look.hides(format, value, &text)
+                || self.book.look.hides(format, value, &text)?
                 || (!hidden_runs.is_empty() && hidden_runs.iter().all(|h| *h)));
         let without_value = match (concealed, quiet) {
             (true, Some(true)) => true,
             (true, _) => return Ok(None),
-            // An empty cell a rule may hide, whose formula may bring text.
-            (false, Some(false)) if ruled => return Ok(None),
+            // An empty cell a rule or format may hide, whose formula may bring text.
+            (false, Some(false)) if ruled || self.book.look.hides(format, Value::Text, "")? => {
+                return Ok(None);
+            }
             (false, _) => false,
         };
         let mut clean = El::new(NS_X, "c");
@@ -2051,7 +2173,7 @@ impl Cleaner {
                         Some("shared") => {
                             let group = number(part, "si")?.ok_or_else(invalid)?;
                             if safe && !text.is_empty() {
-                                shared.insert(group, holds_text(text));
+                                shared.insert(group, brings_text(&self.book.text_names, text));
                             }
                             safe && shared.contains_key(&group)
                         }

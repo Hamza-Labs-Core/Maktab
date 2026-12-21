@@ -1,8 +1,8 @@
 //! Colours, as Word, Excel, PowerPoint and diagrams write them, and whether text can be
 //! told from what is behind it.
 //!
-//! A colour that cannot be worked out is `None`: the checks then judge nothing by colour,
-//! and the other checks still apply.
+//! A colour that cannot be worked out is `None`, or [`Paint::Unknown`]: the checks that
+//! use it refuse text they cannot judge, rather than keep it.
 
 use super::xml::{child, ns, NS_A};
 use roxmltree::Node;
@@ -133,7 +133,12 @@ pub(super) fn excel_tint(rgb: Rgb, tint: f64) -> Rgb {
 /// The colours of a theme, by their name in the colour scheme (`dk1`, `lt1`, `accent1`…).
 #[derive(Clone, Default)]
 pub(super) struct Theme {
-    colors: BTreeMap<String, Rgb>,
+    /// `None` for a slot whose colour cannot be worked out.
+    colors: BTreeMap<String, Option<Rgb>>,
+    /// The theme's fill styles, then its background fill styles, as written, each with
+    /// the prefix it gives DrawingML.
+    fills: Option<String>,
+    backgrounds: Option<String>,
 }
 
 impl Theme {
@@ -147,15 +152,66 @@ impl Theme {
             .filter(Node::is_element)
         {
             let value = slot.children().find(Node::is_element);
-            if let Some((rgb, _)) = value.and_then(|v| drawing_color(v, &Theme::default(), None)) {
-                colors.insert(slot.tag_name().name().to_owned(), rgb);
-            }
+            let rgb = value
+                .and_then(|v| drawing_color(v, &Theme::default(), None))
+                .map(|(rgb, _)| rgb);
+            colors.insert(slot.tag_name().name().to_owned(), rgb);
         }
-        Self { colors }
+        let format = child(root, NS_A, "themeElements").and_then(|e| child(e, NS_A, "fmtScheme"));
+        let list = |name: &str| {
+            let list = format.and_then(|f| child(f, NS_A, name))?;
+            Some(standalone(list))
+        };
+        Self {
+            colors,
+            fills: list("fillStyleLst"),
+            backgrounds: list("bgFillStyleLst"),
+        }
     }
 
-    /// The colour of a scheme slot. Without a theme, Office's own defaults: black text on a
-    /// white page.
+    /// What a style reference (`fillRef`, `bgRef`) paints: the theme's fill style at its
+    /// index, in the colour of the reference. `None` when it paints nothing.
+    pub fn style_fill(&self, reference: Node<'_, '_>, map: Option<&ColorMap>) -> Option<Paint> {
+        let index: usize = match reference.attribute("idx")?.trim().parse() {
+            Ok(i) => i,
+            Err(_) => return Some(Paint::Unknown),
+        };
+        if index == 0 || index == 1000 {
+            return Some(Paint::Clear);
+        }
+        let color = reference.children().find(Node::is_element);
+        let placeholder = match color {
+            Some(c) => match drawing_color(c, self, map) {
+                Some((rgb, _)) => Some(rgb),
+                None => return Some(Paint::Unknown),
+            },
+            None => None,
+        };
+        let (list, at) = if index > 1000 {
+            (&self.backgrounds, index - 1001)
+        } else {
+            (&self.fills, index - 1)
+        };
+        let Some(wrapped) = list else {
+            // No theme: the colour of the reference, plain.
+            return Some(placeholder.map_or(Paint::Unknown, |rgb| Paint::Color(rgb, 1.0)));
+        };
+        let Ok(doc) = roxmltree::Document::parse(wrapped) else {
+            return Some(Paint::Unknown);
+        };
+        let style = doc
+            .root_element()
+            .children()
+            .find(Node::is_element)
+            .and_then(|l| l.children().filter(Node::is_element).nth(at));
+        Some(
+            style
+                .and_then(|s| paint_of(s, self, map, placeholder))
+                .unwrap_or(Paint::Unknown),
+        )
+    }
+
+    /// The colour of a scheme slot. Without a theme, the colours of Office's own theme.
     pub fn slot(&self, name: &str) -> Option<Rgb> {
         let name = match name {
             "tx1" | "dark1" | "text1" => "dk1",
@@ -166,11 +222,24 @@ impl Theme {
             "followedHyperlink" => "folHlink",
             other => other,
         };
-        self.colors.get(name).copied().or(match name {
+        if let Some(rgb) = self.colors.get(name) {
+            return *rgb;
+        }
+        match name {
             "dk1" => Some(BLACK),
             "lt1" => Some(WHITE),
+            "dk2" => Some(rgb_of(0x44546A)),
+            "lt2" => Some(rgb_of(0xE7E6E6)),
+            "accent1" => Some(rgb_of(0x4472C4)),
+            "accent2" => Some(rgb_of(0xED7D31)),
+            "accent3" => Some(rgb_of(0xA5A5A5)),
+            "accent4" => Some(rgb_of(0xFFC000)),
+            "accent5" => Some(rgb_of(0x5B9BD5)),
+            "accent6" => Some(rgb_of(0x70AD47)),
+            "hlink" => Some(rgb_of(0x0563C1)),
+            "folHlink" => Some(rgb_of(0x954F72)),
             _ => None,
-        })
+        }
     }
 
     /// Excel names theme colours by number: light 1, dark 1, light 2, dark 2, then the
@@ -187,57 +256,65 @@ impl Theme {
 /// How a slide master maps the names text uses (`tx1`, `bg1`…) to scheme slots.
 pub(super) type ColorMap = BTreeMap<String, String>;
 
+/// What a fill paints.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Paint {
+    /// Nothing: what is below shows through.
+    #[default]
+    Clear,
+    /// A colour, and how opaque it is, from 0 to 1. A gradient or a pattern is the mix of
+    /// its colours.
+    Color(Rgb, f64),
+    /// A picture, or the fill of the group a shape is in: what it shows is not judged here.
+    Picture,
+    /// A colour that cannot be worked out.
+    Unknown,
+}
+
 /// A DrawingML colour element (`srgbClr`, `schemeClr`…) with its modifiers, and its
-/// opacity from 0 to 1. `map` turns `tx1` and the like into scheme slots.
+/// opacity from 0 to 1. `map` turns `tx1` and the like into scheme slots. `None` when the
+/// colour cannot be worked out: a name or a modifier not known here.
 pub(super) fn drawing_color(
     node: Node<'_, '_>,
     theme: &Theme,
     map: Option<&ColorMap>,
 ) -> Option<(Rgb, f64)> {
-    // Word 2010 writes the same colours in its own namespace, with every attribute in it,
-    // and says how transparent a colour is rather than how opaque.
-    let word = ns(node) == NS_W14;
-    if ns(node) != NS_A && !word {
+    let base = base_color(node, theme, map, None)?;
+    modify(node, base)
+}
+
+/// The colour an element names, before its modifiers. `placeholder` is what `phClr`
+/// stands for in a theme's fill styles.
+fn base_color(
+    node: Node<'_, '_>,
+    theme: &Theme,
+    map: Option<&ColorMap>,
+    placeholder: Option<Rgb>,
+) -> Option<Rgb> {
+    if ns(node) != NS_A && ns(node) != NS_W14 {
         return None;
     }
     let value = local(node, "val");
-    let mut rgb = match node.tag_name().name() {
+    Some(match node.tag_name().name() {
         "srgbClr" => hex(value?)?,
         "sysClr" => match local(node, "lastClr").and_then(hex) {
             Some(rgb) => rgb,
-            None => match value? {
-                "window" | "highlightText" | "btnHighlight" => WHITE,
-                _ => BLACK,
-            },
+            None => system_color(value?)?,
         },
         "schemeClr" => {
             let name = value?;
+            if name == "phClr" {
+                return placeholder;
+            }
             let slot = map.and_then(|m| m.get(name)).map_or(name, String::as_str);
             theme.slot(slot)?
         }
-        "prstClr" => match value? {
-            "white" | "snow" | "ivory" | "ghostWhite" | "floralWhite" | "whiteSmoke" => WHITE,
-            "black" => BLACK,
-            "red" => [255, 0, 0],
-            "green" => [0, 128, 0],
-            "blue" => [0, 0, 255],
-            "yellow" => [255, 255, 0],
-            "gray" | "grey" => [128, 128, 128],
-            "silver" => [192, 192, 192],
-            _ => return None,
-        },
+        "prstClr" => preset_color(value?)?,
         "scrgbClr" => {
-            let part = |name: &str| -> Option<u8> {
-                let linear = local(node, name)?.parse::<f64>().ok()? / 100_000.0;
-                let linear = linear.clamp(0.0, 1.0);
-                let srgb = if linear <= 0.003_130_8 {
-                    linear * 12.92
-                } else {
-                    1.055 * linear.powf(1.0 / 2.4) - 0.055
-                };
-                Some((srgb * 255.0).round() as u8)
+            let part = |name: &str| -> Option<f64> {
+                Some(local(node, name)?.parse::<f64>().ok()? / 100_000.0)
             };
-            [part("r")?, part("g")?, part("b")?]
+            from_linear([part("r")?, part("g")?, part("b")?])
         }
         "hslClr" => {
             let part = |name: &str, scale: f64| -> Option<f64> {
@@ -250,44 +327,347 @@ pub(super) fn drawing_color(
             )
         }
         _ => return None,
-    };
+    })
+}
+
+fn to_linear(rgb: Rgb) -> [f64; 3] {
+    rgb.map(channel)
+}
+
+fn from_linear(linear: [f64; 3]) -> Rgb {
+    linear.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        let srgb = if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (srgb * 255.0).round() as u8
+    })
+}
+
+/// Apply the modifiers of a colour element, in order, to `rgb`. `None` for a modifier not
+/// known here, or one without the value it needs.
+fn modify(node: Node<'_, '_>, mut rgb: Rgb) -> Option<(Rgb, f64)> {
+    // Word 2010 writes the same colours in its own namespace, and says how transparent a
+    // colour is rather than how opaque.
+    let word = ns(node) == NS_W14;
     let mut alpha = 1.0;
     for modifier in node.children().filter(Node::is_element) {
+        let name = modifier.tag_name().name();
         let amount = local(modifier, "val")
-            .and_then(|v| v.parse::<f64>().ok())
+            .and_then(|v| v.trim().parse::<f64>().ok())
             .map(|v| v / 100_000.0);
-        match (modifier.tag_name().name(), amount) {
-            ("alpha", Some(a)) if word => alpha = 1.0 - a,
-            ("alpha", Some(a)) => alpha = a,
-            ("alphaMod", Some(a)) => alpha *= a,
-            ("alphaOff", Some(a)) => alpha += a,
-            ("tint", Some(t)) => rgb = mix(rgb, WHITE, t),
-            ("shade", Some(s)) => rgb = mix(rgb, BLACK, s),
-            ("lumMod", Some(m)) => {
-                let (h, s, l) = to_hsl(rgb);
-                rgb = from_hsl(h, s, l * m);
+        let needs = || amount;
+        let channel_at = |name: &str| match name.chars().next() {
+            Some('r') => 0,
+            Some('g') => 1,
+            _ => 2,
+        };
+        match name {
+            "alpha" if word => alpha = 1.0 - needs()?,
+            "alpha" => alpha = needs()?,
+            "alphaMod" => alpha *= needs()?,
+            "alphaOff" => alpha += needs()?,
+            "tint" => rgb = mix(rgb, WHITE, needs()?),
+            "shade" => rgb = mix(rgb, BLACK, needs()?),
+            "red" | "green" | "blue" => {
+                let mut linear = to_linear(rgb);
+                linear[channel_at(name)] = needs()?;
+                rgb = from_linear(linear);
             }
-            ("lumOff", Some(o)) => {
-                let (h, s, l) = to_hsl(rgb);
-                rgb = from_hsl(h, s, l + o);
+            "redOff" | "greenOff" | "blueOff" => {
+                let mut linear = to_linear(rgb);
+                linear[channel_at(name)] += needs()?;
+                rgb = from_linear(linear);
             }
-            ("satMod", Some(m)) => {
-                let (h, s, l) = to_hsl(rgb);
-                rgb = from_hsl(h, s * m, l);
+            "redMod" | "greenMod" | "blueMod" => {
+                let mut linear = to_linear(rgb);
+                linear[channel_at(name)] *= needs()?;
+                rgb = from_linear(linear);
             }
-            ("inv", _) => rgb = rgb.map(|c| 255 - c),
-            ("gray", _) => {
+            "hue" | "hueOff" | "hueMod" | "sat" | "satOff" | "satMod" | "lum" | "lumOff"
+            | "lumMod" => {
+                let (mut h, mut s, mut l) = to_hsl(rgb);
+                // A hue is written in 60000ths of a degree.
+                let turn =
+                    || Some(local(modifier, "val")?.trim().parse::<f64>().ok()? / 21_600_000.0);
+                match name {
+                    "hue" => h = turn()?,
+                    "hueOff" => h = (h + turn()?).rem_euclid(1.0),
+                    "hueMod" => h = (h * needs()?).rem_euclid(1.0),
+                    "sat" => s = needs()?,
+                    "satOff" => s += needs()?,
+                    "satMod" => s *= needs()?,
+                    "lum" => l = needs()?,
+                    "lumOff" => l += needs()?,
+                    _ => l *= needs()?,
+                }
+                rgb = from_hsl(h, s, l);
+            }
+            "inv" => rgb = rgb.map(|c| 255 - c),
+            "gray" => {
                 let v = (luminance(rgb).powf(1.0 / 2.2) * 255.0).round() as u8;
                 rgb = [v, v, v];
             }
-            ("comp", _) => {
+            "comp" => {
                 let (h, s, l) = to_hsl(rgb);
                 rgb = from_hsl((h + 0.5) % 1.0, s, l);
             }
-            _ => {}
+            "gamma" => rgb = to_linear(rgb).map(|c| (c * 255.0).round() as u8),
+            "invGamma" => rgb = from_linear(rgb.map(|c| f64::from(c) / 255.0)),
+            _ => return None,
         }
     }
     Some((rgb, alpha.clamp(0.0, 1.0)))
+}
+
+/// The colours Windows gives its parts by default, for a system colour saved without the
+/// colour it last had.
+fn system_color(name: &str) -> Option<Rgb> {
+    let value = match name {
+        "scrollBar" => 0xC8C8C8,
+        "background"
+        | "windowText"
+        | "menuText"
+        | "captionText"
+        | "btnText"
+        | "inactiveCaptionText"
+        | "infoText" => 0x000000,
+        "3dDkShadow" => 0x696969,
+        "activeCaption" => 0x99B4D1,
+        "inactiveCaption" => 0xBFCDDB,
+        "menu" | "btnFace" | "menuBar" => 0xF0F0F0,
+        "window" | "highlightText" | "btnHighlight" => 0xFFFFFF,
+        "windowFrame" => 0x646464,
+        "activeBorder" => 0xB4B4B4,
+        "inactiveBorder" => 0xF4F7FC,
+        "appWorkspace" => 0xABABAB,
+        "highlight" => 0x0078D7,
+        "btnShadow" => 0xA0A0A0,
+        "grayText" => 0x6D6D6D,
+        "3dLight" => 0xE3E3E3,
+        "infoBk" => 0xFFFFE1,
+        "hotLight" => 0x0066CC,
+        "gradientActiveCaption" => 0xB9D1EA,
+        "gradientInactiveCaption" => 0xD7E4F2,
+        "menuHighlight" => 0x3399FF,
+        _ => return None,
+    };
+    Some(rgb_of(value))
+}
+
+fn rgb_of(value: u32) -> Rgb {
+    let [_, r, g, b] = value.to_be_bytes();
+    [r, g, b]
+}
+
+/// The colours DrawingML names: the web's named colours, with `dk`, `lt` and `med` for
+/// dark, light and medium.
+fn preset_color(name: &str) -> Option<Rgb> {
+    let mut key = name.to_ascii_lowercase();
+    for (short, long) in [("dk", "dark"), ("lt", "light"), ("med", "medium")] {
+        if key.starts_with(short) && !key.starts_with(long) {
+            key = format!("{long}{}", &key[short.len()..]);
+        }
+    }
+    let key = key.replace("grey", "gray");
+    const NAMED: &[(&str, u32)] = &[
+        ("aliceblue", 0xF0F8FF),
+        ("antiquewhite", 0xFAEBD7),
+        ("aqua", 0x00FFFF),
+        ("aquamarine", 0x7FFFD4),
+        ("azure", 0xF0FFFF),
+        ("beige", 0xF5F5DC),
+        ("bisque", 0xFFE4C4),
+        ("black", 0x000000),
+        ("blanchedalmond", 0xFFEBCD),
+        ("blue", 0x0000FF),
+        ("blueviolet", 0x8A2BE2),
+        ("brown", 0xA52A2A),
+        ("burlywood", 0xDEB887),
+        ("cadetblue", 0x5F9EA0),
+        ("chartreuse", 0x7FFF00),
+        ("chocolate", 0xD2691E),
+        ("coral", 0xFF7F50),
+        ("cornflowerblue", 0x6495ED),
+        ("cornsilk", 0xFFF8DC),
+        ("crimson", 0xDC143C),
+        ("cyan", 0x00FFFF),
+        ("darkblue", 0x00008B),
+        ("darkcyan", 0x008B8B),
+        ("darkgoldenrod", 0xB8860B),
+        ("darkgray", 0xA9A9A9),
+        ("darkgreen", 0x006400),
+        ("darkkhaki", 0xBDB76B),
+        ("darkmagenta", 0x8B008B),
+        ("darkolivegreen", 0x556B2F),
+        ("darkorange", 0xFF8C00),
+        ("darkorchid", 0x9932CC),
+        ("darkred", 0x8B0000),
+        ("darksalmon", 0xE9967A),
+        ("darkseagreen", 0x8FBC8F),
+        ("darkslateblue", 0x483D8B),
+        ("darkslategray", 0x2F4F4F),
+        ("darkturquoise", 0x00CED1),
+        ("darkviolet", 0x9400D3),
+        ("deeppink", 0xFF1493),
+        ("deepskyblue", 0x00BFFF),
+        ("dimgray", 0x696969),
+        ("dodgerblue", 0x1E90FF),
+        ("firebrick", 0xB22222),
+        ("floralwhite", 0xFFFAF0),
+        ("forestgreen", 0x228B22),
+        ("fuchsia", 0xFF00FF),
+        ("gainsboro", 0xDCDCDC),
+        ("ghostwhite", 0xF8F8FF),
+        ("gold", 0xFFD700),
+        ("goldenrod", 0xDAA520),
+        ("gray", 0x808080),
+        ("green", 0x008000),
+        ("greenyellow", 0xADFF2F),
+        ("honeydew", 0xF0FFF0),
+        ("hotpink", 0xFF69B4),
+        ("indianred", 0xCD5C5C),
+        ("indigo", 0x4B0082),
+        ("ivory", 0xFFFFF0),
+        ("khaki", 0xF0E68C),
+        ("lavender", 0xE6E6FA),
+        ("lavenderblush", 0xFFF0F5),
+        ("lawngreen", 0x7CFC00),
+        ("lemonchiffon", 0xFFFACD),
+        ("lightblue", 0xADD8E6),
+        ("lightcoral", 0xF08080),
+        ("lightcyan", 0xE0FFFF),
+        ("lightgoldenrodyellow", 0xFAFAD2),
+        ("lightgray", 0xD3D3D3),
+        ("lightgreen", 0x90EE90),
+        ("lightpink", 0xFFB6C1),
+        ("lightsalmon", 0xFFA07A),
+        ("lightseagreen", 0x20B2AA),
+        ("lightskyblue", 0x87CEFA),
+        ("lightslategray", 0x778899),
+        ("lightsteelblue", 0xB0C4DE),
+        ("lightyellow", 0xFFFFE0),
+        ("lime", 0x00FF00),
+        ("limegreen", 0x32CD32),
+        ("linen", 0xFAF0E6),
+        ("magenta", 0xFF00FF),
+        ("maroon", 0x800000),
+        ("mediumaquamarine", 0x66CDAA),
+        ("mediumblue", 0x0000CD),
+        ("mediumorchid", 0xBA55D3),
+        ("mediumpurple", 0x9370DB),
+        ("mediumseagreen", 0x3CB371),
+        ("mediumslateblue", 0x7B68EE),
+        ("mediumspringgreen", 0x00FA9A),
+        ("mediumturquoise", 0x48D1CC),
+        ("mediumvioletred", 0xC71585),
+        ("midnightblue", 0x191970),
+        ("mintcream", 0xF5FFFA),
+        ("mistyrose", 0xFFE4E1),
+        ("moccasin", 0xFFE4B5),
+        ("navajowhite", 0xFFDEAD),
+        ("navy", 0x000080),
+        ("oldlace", 0xFDF5E6),
+        ("olive", 0x808000),
+        ("olivedrab", 0x6B8E23),
+        ("orange", 0xFFA500),
+        ("orangered", 0xFF4500),
+        ("orchid", 0xDA70D6),
+        ("palegoldenrod", 0xEEE8AA),
+        ("palegreen", 0x98FB98),
+        ("paleturquoise", 0xAFEEEE),
+        ("palevioletred", 0xDB7093),
+        ("papayawhip", 0xFFEFD5),
+        ("peachpuff", 0xFFDAB9),
+        ("peru", 0xCD853F),
+        ("pink", 0xFFC0CB),
+        ("plum", 0xDDA0DD),
+        ("powderblue", 0xB0E0E6),
+        ("purple", 0x800080),
+        ("red", 0xFF0000),
+        ("rosybrown", 0xBC8F8F),
+        ("royalblue", 0x4169E1),
+        ("saddlebrown", 0x8B4513),
+        ("salmon", 0xFA8072),
+        ("sandybrown", 0xF4A460),
+        ("seagreen", 0x2E8B57),
+        ("seashell", 0xFFF5EE),
+        ("sienna", 0xA0522D),
+        ("silver", 0xC0C0C0),
+        ("skyblue", 0x87CEEB),
+        ("slateblue", 0x6A5ACD),
+        ("slategray", 0x708090),
+        ("snow", 0xFFFAFA),
+        ("springgreen", 0x00FF7F),
+        ("steelblue", 0x4682B4),
+        ("tan", 0xD2B48C),
+        ("teal", 0x008080),
+        ("thistle", 0xD8BFD8),
+        ("tomato", 0xFF6347),
+        ("turquoise", 0x40E0D0),
+        ("violet", 0xEE82EE),
+        ("wheat", 0xF5DEB3),
+        ("white", 0xFFFFFF),
+        ("whitesmoke", 0xF5F5F5),
+        ("yellow", 0xFFFF00),
+        ("yellowgreen", 0x9ACD32),
+        ("rebeccapurple", 0x663399),
+    ];
+    NAMED
+        .iter()
+        .find(|(n, _)| *n == key)
+        .map(|(_, v)| rgb_of(*v))
+}
+
+/// An element written again on its own, with every namespace it uses declared, so that it
+/// can be read later without its document.
+fn standalone(node: Node<'_, '_>) -> String {
+    fn write(node: Node<'_, '_>, names: &mut Vec<String>, out: &mut String) {
+        let mut name = |namespace: Option<&str>, local: &str| match namespace {
+            Some(uri) => {
+                let at = names.iter().position(|n| n == uri).unwrap_or_else(|| {
+                    names.push(uri.to_owned());
+                    names.len() - 1
+                });
+                format!("n{at}:{local}")
+            }
+            None => local.to_owned(),
+        };
+        let tag = name(node.tag_name().namespace(), node.tag_name().name());
+        out.push('<');
+        out.push_str(&tag);
+        for attribute in node.attributes() {
+            let key = name(attribute.namespace(), attribute.name());
+            out.push_str(&format!(" {key}=\"{}\"", escape(attribute.value())));
+        }
+        out.push('>');
+        for child in node.children() {
+            if child.is_element() {
+                write(child, names, out);
+            } else if child.is_text() {
+                out.push_str(&escape(child.text().unwrap_or_default()));
+            }
+        }
+        out.push_str(&format!("</{tag}>"));
+    }
+    fn escape(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+    }
+    let mut names = Vec::new();
+    let mut body = String::new();
+    write(node, &mut names, &mut body);
+    let mut out = String::from("<x");
+    for (at, uri) in names.iter().enumerate() {
+        out.push_str(&format!(" xmlns:n{at}=\"{}\"", escape(uri)));
+    }
+    out.push('>');
+    out.push_str(&body);
+    out.push_str("</x>");
+    out
 }
 
 /// An attribute by its local name, in whatever namespace it is written.
@@ -300,46 +680,106 @@ fn local<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 /// Word 2010's own vocabulary, where it writes the fill of text.
 const NS_W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 
-/// What a DrawingML fill paints: `Some(None)` for none, `Some(Some(colour, opacity))` for a
-/// plain colour, and `None` when it cannot be told (a picture, a pattern) or is not given.
+/// How much of an area a preset pattern paints with its foreground colour.
+pub(super) fn pattern_share(preset: &str) -> f64 {
+    if let Some(percent) = preset
+        .strip_prefix("pct")
+        .and_then(|p| p.parse::<f64>().ok())
+    {
+        return (percent / 100.0).clamp(0.0, 1.0);
+    }
+    if preset.starts_with("lt") || preset.starts_with("narrow") || preset.starts_with("sm") {
+        0.25
+    } else if preset.starts_with("dk") || preset.starts_with("wd") || preset.starts_with("solid") {
+        0.6
+    } else {
+        0.5
+    }
+}
+
+/// The fill element itself (`solidFill`, `gradFill`…), as it paints. `placeholder` is
+/// what `phClr` stands for, in a theme's fill styles.
+pub(super) fn paint_of(
+    fill: Node<'_, '_>,
+    theme: &Theme,
+    map: Option<&ColorMap>,
+    placeholder: Option<Rgb>,
+) -> Option<Paint> {
+    if ns(fill) != NS_A && ns(fill) != NS_W14 {
+        return None;
+    }
+    let color = |node: Option<Node<'_, '_>>| -> Option<(Rgb, f64)> {
+        let node = node?;
+        modify(node, base_color(node, theme, map, placeholder)?)
+    };
+    fn first<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+        node.children().find(Node::is_element)
+    }
+    Some(match fill.tag_name().name() {
+        "noFill" => Paint::Clear,
+        "solidFill" => color(first(fill)).map_or(Paint::Unknown, |(rgb, a)| Paint::Color(rgb, a)),
+        "gradFill" => {
+            // The mix of the stops: text that blends into it blends into most of it.
+            let list = fill.children().find(|c| c.tag_name().name() == "gsLst");
+            let mut stops = Vec::new();
+            for stop in list
+                .into_iter()
+                .flat_map(|l| l.children())
+                .filter(Node::is_element)
+            {
+                match color(first(stop)) {
+                    Some(c) => stops.push(c),
+                    None => return Some(Paint::Unknown),
+                }
+            }
+            if stops.is_empty() {
+                return Some(Paint::Unknown);
+            }
+            let n = stops.len() as f64;
+            let avg = |i: usize| {
+                (stops.iter().map(|(c, _)| f64::from(c[i])).sum::<f64>() / n).round() as u8
+            };
+            let alpha = stops.iter().map(|(_, a)| a).sum::<f64>() / n;
+            Paint::Color([avg(0), avg(1), avg(2)], alpha)
+        }
+        "pattFill" => {
+            let side = |name: &str| {
+                color(
+                    fill.children()
+                        .find(|c| c.tag_name().name() == name)
+                        .and_then(first),
+                )
+            };
+            // Office paints a pattern without colours black on white.
+            let fore = match fill.children().any(|c| c.tag_name().name() == "fgClr") {
+                true => side("fgClr"),
+                false => Some((BLACK, 1.0)),
+            };
+            let back = match fill.children().any(|c| c.tag_name().name() == "bgClr") {
+                true => side("bgClr"),
+                false => Some((WHITE, 1.0)),
+            };
+            let (Some((fore, fa)), Some((back, ba))) = (fore, back) else {
+                return Some(Paint::Unknown);
+            };
+            let share = pattern_share(local(fill, "prst").unwrap_or("pct5"));
+            Paint::Color(mix(fore, back, share), fa * share + ba * (1.0 - share))
+        }
+        "blipFill" | "grpFill" => Paint::Picture,
+        _ => return None,
+    })
+}
+
+/// What a DrawingML fill among `properties` paints, or `None` when they give none.
 pub(super) fn drawing_fill(
     properties: Node<'_, '_>,
     theme: &Theme,
     map: Option<&ColorMap>,
-) -> Option<Option<(Rgb, f64)>> {
-    for fill in properties.children().filter(|c| ns(*c) == NS_A) {
-        match fill.tag_name().name() {
-            "noFill" => return Some(None),
-            "solidFill" => {
-                return fill
-                    .children()
-                    .find(Node::is_element)
-                    .and_then(|c| drawing_color(c, theme, map))
-                    .map(Some);
-            }
-            "gradFill" => {
-                // The average of the stops: text that blends into it blends into most of it.
-                let stops: Vec<(Rgb, f64)> = child(fill, NS_A, "gsLst")
-                    .into_iter()
-                    .flat_map(|l| l.children())
-                    .filter_map(|gs| gs.children().find(Node::is_element))
-                    .filter_map(|c| drawing_color(c, theme, map))
-                    .collect();
-                if stops.is_empty() {
-                    return None;
-                }
-                let n = stops.len() as f64;
-                let avg = |i: usize| {
-                    (stops.iter().map(|(c, _)| f64::from(c[i])).sum::<f64>() / n).round() as u8
-                };
-                let alpha = stops.iter().map(|(_, a)| a).sum::<f64>() / n;
-                return Some(Some(([avg(0), avg(1), avg(2)], alpha)));
-            }
-            "blipFill" | "pattFill" | "grpFill" => return None,
-            _ => {}
-        }
-    }
-    None
+) -> Option<Paint> {
+    properties
+        .children()
+        .filter(Node::is_element)
+        .find_map(|fill| paint_of(fill, theme, map, None))
 }
 
 /// Excel's 64 indexed colours, then the system text and window colours.

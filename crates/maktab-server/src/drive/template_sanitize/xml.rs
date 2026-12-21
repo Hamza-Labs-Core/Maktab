@@ -351,38 +351,85 @@ pub(super) fn resolve_alternatives(bytes: &[u8]) -> Result<Vec<u8>, DriveError> 
     Ok(out.into_bytes())
 }
 
-/// Whether Office knows the vocabulary named by `prefix` where `node` stands, and the
-/// template keeps it. An Office extension the template leaves out (`wp14`, `w14`…) is not
-/// taken: its branch would lose what it says, and the `Fallback` says it plainly.
-fn understood(node: Node<'_, '_>, prefix: &str) -> bool {
-    node.lookup_namespace_uri(Some(prefix)).is_some_and(|uri| {
-        uri.starts_with("http://schemas.openxmlformats.org/")
-            || (uri.starts_with(NS_MS_OFFICE) && super::vocab::of(uri).is_some())
-            || uri.starts_with("urn:schemas-microsoft-com:")
-    })
+/// The vocabularies Office knows, and so takes a `Choice` that requires them. Any other,
+/// even at an Office address, is unknown to it: it shows the `Fallback`.
+const OFFICE_KNOWS: [&str; 62] = [
+    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+    "http://schemas.openxmlformats.org/presentationml/2006/main",
+    "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "http://schemas.openxmlformats.org/drawingml/2006/picture",
+    "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+    "http://schemas.openxmlformats.org/drawingml/2006/chart",
+    "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing",
+    "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+    "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas",
+    "http://schemas.openxmlformats.org/drawingml/2006/compatibility",
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    "http://schemas.openxmlformats.org/officeDocument/2006/sharedTypes",
+    "http://schemas.openxmlformats.org/officeDocument/2006/bibliography",
+    "http://schemas.openxmlformats.org/schemaLibrary/2006/main",
+    "http://schemas.openxmlformats.org/markup-compatibility/2006",
+    "urn:schemas-microsoft-com:vml",
+    "urn:schemas-microsoft-com:office:office",
+    "urn:schemas-microsoft-com:office:word",
+    "urn:schemas-microsoft-com:office:excel",
+    "urn:schemas-microsoft-com:office:powerpoint",
+    "http://schemas.microsoft.com/office/word/2006/wordml",
+    "http://schemas.microsoft.com/office/word/2010/wordml",
+    "http://schemas.microsoft.com/office/word/2012/wordml",
+    "http://schemas.microsoft.com/office/word/2015/wordml/symex",
+    "http://schemas.microsoft.com/office/word/2016/wordml/cid",
+    "http://schemas.microsoft.com/office/word/2018/wordml",
+    "http://schemas.microsoft.com/office/word/2018/wordml/cex",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingInk",
+    "http://schemas.microsoft.com/office/drawing/2010/main",
+    "http://schemas.microsoft.com/office/drawing/2012/main",
+    "http://schemas.microsoft.com/office/drawing/2014/main",
+    "http://schemas.microsoft.com/office/drawing/2016/11/main",
+    "http://schemas.microsoft.com/office/drawing/2017/decorative",
+    "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
+    "http://schemas.microsoft.com/office/drawing/2016/ink",
+    "http://schemas.microsoft.com/office/drawing/2017/model3d",
+    "http://schemas.microsoft.com/office/drawing/2007/8/2/chart",
+    "http://schemas.microsoft.com/office/drawing/2012/chart",
+    "http://schemas.microsoft.com/office/drawing/2014/chart",
+    "http://schemas.microsoft.com/office/drawing/2014/chartex",
+    "http://schemas.microsoft.com/office/drawing/2010/diagram",
+    "http://schemas.microsoft.com/office/drawing/2008/diagram",
+    "http://schemas.microsoft.com/office/drawing/2010/slicer",
+    "http://schemas.microsoft.com/office/powerpoint/2010/main",
+    "http://schemas.microsoft.com/office/powerpoint/2012/main",
+    "http://schemas.microsoft.com/office/powerpoint/2015/main",
+    "http://schemas.microsoft.com/office/powerpoint/2017/10/main",
+    "http://schemas.microsoft.com/office/powerpoint/2018/8/main",
+    "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main",
+    "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac",
+    "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main",
+    "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac",
+    "http://schemas.microsoft.com/office/spreadsheetml/2014/revision",
+    "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2",
+    "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3",
+];
+
+/// Word 2010's relative positions, which Word writes with a plain copy for older readers.
+const NS_WP14: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing";
+
+/// Whether Office knows the vocabulary named by `prefix` where `node` stands.
+fn office_knows(node: Node<'_, '_>, prefix: &str) -> bool {
+    node.lookup_namespace_uri(Some(prefix))
+        .is_some_and(|uri| OFFICE_KNOWS.contains(&uri))
 }
 
-/// The text a branch shows, without spaces: what its text elements hold, not the numbers
-/// and names that place a shape.
-fn branch_text(branch: Node<'_, '_>) -> String {
-    branch
-        .descendants()
-        .filter(|n| {
-            n.is_text()
-                && n.parent_element().is_some_and(|p| {
-                    matches!(
-                        p.tag_name().name(),
-                        "t" | "delText" | "instrText" | "delInstrText"
-                    )
-                })
-        })
-        .flat_map(|n| n.text().unwrap_or_default().chars())
-        .filter(|c| !c.is_whitespace())
-        .collect()
-}
-
-fn chosen<'a, 'i>(node: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>, DriveError> {
-    let mut branches = Vec::new();
+/// The branch of an `AlternateContent` Office shows: the first `Choice` whose required
+/// vocabularies it knows, else the `Fallback`, else none.
+fn office_branch<'a, 'i>(node: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>, DriveError> {
     let mut taken = None;
     for branch in node.children() {
         if branch.is_text() && !branch.text().unwrap_or_default().trim().is_empty() {
@@ -400,7 +447,7 @@ fn chosen<'a, 'i>(node: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>, DriveError
                 if taken.is_none()
                     && requires
                         .split_ascii_whitespace()
-                        .all(|p| understood(branch, p))
+                        .all(|p| office_knows(branch, p))
                 {
                     taken = Some(branch);
                 }
@@ -412,14 +459,53 @@ fn chosen<'a, 'i>(node: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>, DriveError
             }
             _ => return Err(invalid()),
         }
-        branches.push(branch);
     }
+    Ok(taken)
+}
+
+/// The text a branch shows, without spaces: what its text elements hold, not the numbers
+/// and names that place a shape; inside a nested `AlternateContent`, only what Office shows.
+fn branch_text(branch: Node<'_, '_>, out: &mut String) -> Result<(), DriveError> {
+    for node in branch.children() {
+        if is(node, NS_MC, "AlternateContent") {
+            if let Some(inner) = office_branch(node)? {
+                branch_text(inner, out)?;
+            }
+        } else if node.is_element() {
+            if matches!(
+                node.tag_name().name(),
+                "t" | "delText" | "instrText" | "delInstrText"
+            ) {
+                out.extend(
+                    node.descendants()
+                        .filter(Node::is_text)
+                        .flat_map(|n| n.text().unwrap_or_default().chars())
+                        .filter(|c| !c.is_whitespace()),
+                );
+            } else {
+                branch_text(node, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn chosen<'a, 'i>(node: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>, DriveError> {
+    let taken = office_branch(node)?;
+    let branches: Vec<Node<'a, 'i>> = node.children().filter(Node::is_element).collect();
     if branches.len() > 1 {
         let empty = |b: &Node<'_, '_>| !b.children().any(|c| c.is_element());
-        let text = branch_text(branches[0]);
-        if branches.iter().any(|b| empty(b) != empty(&branches[0]))
-            || branches.iter().any(|b| branch_text(*b) != text)
-        {
+        let text = |b: Node<'_, '_>| -> Result<String, DriveError> {
+            let mut out = String::new();
+            branch_text(b, &mut out)?;
+            Ok(out)
+        };
+        let first = text(branches[0])?;
+        let mut differ = false;
+        for branch in &branches {
+            differ |= empty(branch) != empty(&branches[0]) || text(*branch)? != first;
+        }
+        if differ {
             // Word writes an old copy of each shape for Word 2007 next to it, and the copy
             // can differ a little. Only the shape is kept, and it is cleaned.
             let old_copy = |b: &Node<'_, '_>| {
@@ -433,6 +519,50 @@ fn chosen<'a, 'i>(node: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>, DriveError
             if !(shape && branches.iter().all(|b| Some(*b) == taken || old_copy(b))) {
                 return Err(refuse(TemplateRefusal::Versions));
             }
+        }
+    }
+    // Word 2010 places a shape by a share of the page, and writes the same place in plain
+    // numbers for older readers. The share is left out of a template, so the plain copy
+    // stands in for it, when the share keeps the shape within what it is placed against.
+    if let Some(choice) = taken.filter(|t| t.tag_name().name() == "Choice") {
+        let positions: Vec<Node<'_, '_>> = choice.children().filter(Node::is_element).collect();
+        let relative = !positions.is_empty()
+            && positions
+                .iter()
+                .all(|p| is(*p, NS_WP, "positionH") || is(*p, NS_WP, "positionV"))
+            && positions
+                .iter()
+                .flat_map(|p| p.children().filter(Node::is_element))
+                .all(|c| ns(c) == NS_WP14);
+        if relative {
+            for share in positions
+                .iter()
+                .flat_map(|p| p.children().filter(Node::is_element))
+            {
+                let value: f64 = share
+                    .text()
+                    .unwrap_or_default()
+                    .trim()
+                    .parse()
+                    .map_err(|_| invalid())?;
+                if !(0.0..=100_000.0).contains(&value) {
+                    return Err(refuse(TemplateRefusal::Versions));
+                }
+            }
+            let fallback = branches
+                .iter()
+                .find(|b| b.tag_name().name() == "Fallback")
+                .ok_or_else(|| refuse(TemplateRefusal::Versions))?;
+            let names = |b: Node<'_, '_>| -> Vec<String> {
+                b.children()
+                    .filter(Node::is_element)
+                    .map(|c| format!("{}|{}", ns(c), c.tag_name().name()))
+                    .collect()
+            };
+            if names(*fallback) != names(choice) {
+                return Err(refuse(TemplateRefusal::Versions));
+            }
+            return Ok(Some(*fallback));
         }
     }
     Ok(taken)

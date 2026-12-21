@@ -6,7 +6,9 @@
 //! too small or squeezed to read, the colour of what is behind it, without a fill, outside
 //! the page, cut off by a row of fixed height, or covered by a merged cell.
 
-use super::color::{self, blends, drawing_color, drawing_fill, Rgb, Theme, BLACK, WHITE};
+use super::color::{
+    self, blends, drawing_color, drawing_fill, Paint as Fill, Rgb, Theme, BLACK, WHITE,
+};
 use super::xml::{child, is, ns, on_off, NS_A, NS_MS_OFFICE, NS_W, NS_WP, NS_WPG, NS_WPS};
 use super::{invalid, refuse};
 use crate::drive::DriveError;
@@ -32,15 +34,7 @@ const EMU_PER_TWIP: i64 = 635;
 enum Paint {
     Auto,
     Color(Rgb),
-    /// A colour that cannot be worked out: nothing is judged by it.
-    Unknown,
-}
-
-/// What a text fill of Word 2010 does.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Fill {
-    None,
-    Color(Rgb, f64),
+    /// A colour that cannot be worked out: text in it is refused.
     Unknown,
 }
 
@@ -237,10 +231,11 @@ impl Word {
             }
         }
         if let Some(background) = child(document, NS_W, "background") {
-            out.background = out.paint(background, "color")?.and_then(|p| match p {
-                Paint::Color(rgb) => Some(rgb),
+            out.background = match out.paint(background, "color")? {
+                Some(Paint::Color(rgb)) => Some(rgb),
+                Some(Paint::Unknown) => return Err(refuse(TemplateRefusal::HiddenFormatting)),
                 _ => None,
-            });
+            };
         }
         if let Some(root) = styles {
             out.read_styles(root)?;
@@ -341,15 +336,18 @@ impl Word {
         })
     }
 
-    /// The colour a shading paints, or `None` for none.
+    /// The colour a shading paints, or `None` for none. Refused when a colour of it cannot
+    /// be worked out.
     fn shading(&self, shd: Node<'_, '_>) -> Result<Option<Rgb>, DriveError> {
         let pattern = val(shd).unwrap_or("clear");
         let fill = match self.paint(shd, "fill")? {
             Some(Paint::Color(rgb)) => Some(rgb),
+            Some(Paint::Unknown) => return Err(refuse(TemplateRefusal::HiddenFormatting)),
             _ => None,
         };
         let ink = match self.paint(shd, "color")? {
             Some(Paint::Color(rgb)) => rgb,
+            Some(Paint::Unknown) => return Err(refuse(TemplateRefusal::HiddenFormatting)),
             _ => BLACK,
         };
         Ok(match pattern {
@@ -422,22 +420,12 @@ impl Word {
         Ok(look)
     }
 
+    /// What Word 2010 paints text with: the same fills as DrawingML, in its own namespace.
     fn text_fill(&self, fill: Node<'_, '_>) -> Fill {
-        let Some(inner) = fill.children().find(Node::is_element) else {
-            return Fill::Unknown;
-        };
-        match inner.tag_name().name() {
-            "noFill" => Fill::None,
-            "solidFill" => {
-                let Some(value) = inner.children().find(Node::is_element) else {
-                    return Fill::Unknown;
-                };
-                // The same colour elements as DrawingML, in Word's own namespace.
-                drawing_color(value, &self.theme, None)
-                    .map_or(Fill::Unknown, |(rgb, alpha)| Fill::Color(rgb, alpha))
-            }
-            _ => Fill::Unknown,
-        }
+        fill.children()
+            .find(Node::is_element)
+            .and_then(|inner| color::paint_of(inner, &self.theme, None, None))
+            .unwrap_or(Fill::Unknown)
     }
 
     fn par_look(&self, properties: Option<Node<'_, '_>>) -> Result<ParLook, DriveError> {
@@ -765,37 +753,42 @@ impl Word {
         if place.row_exact.is_some_and(|h| h < size * 20.0 * 0.6) {
             return Ok(true);
         }
-        let ink = match look.fill {
-            Some(Fill::None) => return Ok(true),
+        // Word 2010 and later paint the text with its text fill; the template keeps only its
+        // colour, since Office's extensions are left out. Text either one hides is hidden.
+        let mut inks = Vec::new();
+        match look.fill {
+            Some(Fill::Clear) => return Ok(true),
             Some(Fill::Color(_, alpha)) if alpha < 0.1 => return Ok(true),
-            Some(Fill::Color(rgb, _)) => Some(rgb),
-            Some(Fill::Unknown) => None,
-            None => match look.color {
-                Some(Paint::Color(rgb)) => Some(rgb),
-                None => place.ink,
-                _ => None,
-            },
-        };
-        let Some(ink) = ink else {
-            return Ok(false);
-        };
+            Some(Fill::Color(rgb, _)) => inks.push(rgb),
+            Some(Fill::Picture | Fill::Unknown) => {
+                return Err(refuse(TemplateRefusal::HiddenFormatting));
+            }
+            None => {}
+        }
+        match look.color {
+            Some(Paint::Color(rgb)) => inks.push(rgb),
+            Some(Paint::Unknown) => return Err(refuse(TemplateRefusal::HiddenFormatting)),
+            // Automatic text is drawn black or white, whichever shows.
+            Some(Paint::Auto) => {}
+            None => inks.extend(place.ink),
+        }
         let behind = look
             .highlight
             .flatten()
             .or(look.shade.flatten())
             .or(place.par_shade)
             .or(place.cell_shade);
-        Ok(match behind {
+        Ok(inks.into_iter().any(|ink| match behind {
             Some(background) => blends(ink, background),
             // The page colour is shown on screen but not printed: text must show on both.
             None => blends(ink, WHITE) || self.background.is_some_and(|b| blends(ink, b)),
-        })
+        }))
     }
 
     /// Where the text of a shape's text box sits, or `None` when the shape can't be seen:
     /// too small, or outside the group it belongs to. A text box whose text may not fit is
-    /// refused, since Word cuts off what does not fit; so is one over a picture or a
-    /// pattern, which nothing here can judge text against.
+    /// refused, since Word cuts off what does not fit; so is one over a picture, which
+    /// nothing here can judge text against, or one whose colours cannot be worked out.
     pub fn shape(&self, shape: Node<'_, '_>) -> Result<Option<Place>, DriveError> {
         let properties = child(shape, NS_WPS, "spPr");
         let frame = properties.and_then(|p| child(p, NS_A, "xfrm"));
@@ -857,40 +850,29 @@ impl Word {
         }
         let theme = &self.theme;
         let mut out = Place::default();
-        match properties.and_then(|p| drawing_fill(p, theme, None)) {
-            Some(Some((rgb, alpha))) => {
+        let fill = properties
+            .and_then(|p| drawing_fill(p, theme, None))
+            .or_else(|| {
+                child(shape, NS_WPS, "style")
+                    .and_then(|s| child(s, NS_A, "fillRef"))
+                    .and_then(|r| theme.style_fill(r, None))
+            });
+        match fill {
+            Some(Fill::Color(rgb, alpha)) => {
                 out.cell_shade = Some(color::mix(rgb, self.background.unwrap_or(WHITE), alpha));
             }
-            Some(None) => {}
-            None if properties.is_some_and(|p| {
-                p.children().any(|c| {
-                    matches!(
-                        c.tag_name().name(),
-                        "blipFill" | "pattFill" | "grpFill" | "gradFill" | "solidFill"
-                    )
-                })
-            }) =>
-            {
-                return Err(refuse(TemplateRefusal::TextBox));
-            }
-            None => {
-                let reference =
-                    child(shape, NS_WPS, "style").and_then(|s| child(s, NS_A, "fillRef"));
-                if let Some(reference) = reference.filter(|r| r.attribute("idx") != Some("0")) {
-                    let rgb = reference
-                        .children()
-                        .find(Node::is_element)
-                        .and_then(|c| drawing_color(c, theme, None))
-                        .ok_or_else(|| refuse(TemplateRefusal::TextBox))?;
-                    out.cell_shade = Some(rgb.0);
-                }
-            }
+            Some(Fill::Clear) | None => {}
+            Some(Fill::Picture) => return Err(refuse(TemplateRefusal::TextOverPicture)),
+            Some(Fill::Unknown) => return Err(refuse(TemplateRefusal::HiddenFormatting)),
         }
-        out.ink = child(shape, NS_WPS, "style")
+        if let Some(colour) = child(shape, NS_WPS, "style")
             .and_then(|s| child(s, NS_A, "fontRef"))
             .and_then(|f| f.children().find(Node::is_element))
-            .and_then(|c| drawing_color(c, theme, None))
-            .map(|(rgb, _)| rgb);
+        {
+            let (rgb, _) = drawing_color(colour, theme, None)
+                .ok_or_else(|| refuse(TemplateRefusal::HiddenFormatting))?;
+            out.ink = Some(rgb);
+        }
 
         let body = child(shape, NS_WPS, "bodyPr");
         let grows = body.is_some_and(|b| child(b, NS_A, "spAutoFit").is_some());

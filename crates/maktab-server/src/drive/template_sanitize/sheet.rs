@@ -3,12 +3,14 @@
 //!
 //! A value is left out when Excel would not draw it: a format whose section for that
 //! value shows no part of it, text the colour of its fill or too small to read, a cell
-//! under a merge, or a rule that may turn any of that on.
+//! under a merge, or a rule that may turn any of that on. Text whose colour, or the colour
+//! of whose fill, cannot be worked out is refused.
 
 use super::color::{self, blends, Rgb, Theme, WHITE};
-use super::invalid;
 use super::xml::{child, flag, is, El, Item, NS_X};
+use super::{invalid, refuse};
 use crate::drive::DriveError;
+use maktab_protocol::drive::TemplateRefusal;
 use roxmltree::Node;
 use std::collections::BTreeMap;
 
@@ -130,7 +132,9 @@ impl Look {
                             .and_then(|p| child(p, NS_X, "bgColor").or(child(p, NS_X, "fgColor")));
                         match colour.map(|c| out.ink(c)) {
                             Some(Ink::Color(rgb)) => Some(rgb),
-                            _ => None,
+                            // Excel's rule fill without a colour of its own.
+                            Some(Ink::Auto) | None => Some(WHITE),
+                            Some(Ink::Unknown) => None,
                         }
                     }),
                     number: child(dxf, NS_X, "numFmt")
@@ -174,35 +178,54 @@ impl Look {
         })
     }
 
+    /// What a fill paints: `None` for nothing, `Some(None)` when a colour of it cannot be
+    /// worked out. A gradient is the mix of its stops, a pattern the mix of its two colours.
     fn fill(&self, fill: Node<'_, '_>) -> Option<Option<Rgb>> {
         let Some(pattern) = child(fill, NS_X, "patternFill") else {
-            // A gradient: its colours are not judged.
-            return Some(None);
+            let Some(gradient) = child(fill, NS_X, "gradientFill") else {
+                return Some(None);
+            };
+            let mut stops = Vec::new();
+            for stop in gradient.children().filter(|c| is(*c, NS_X, "stop")) {
+                match child(stop, NS_X, "color").map(|c| self.ink(c)) {
+                    Some(Ink::Color(rgb)) => stops.push(rgb),
+                    Some(Ink::Auto) => stops.push(WHITE),
+                    _ => return Some(None),
+                }
+            }
+            if stops.is_empty() {
+                return Some(None);
+            }
+            let n = stops.len() as f64;
+            let avg =
+                |i: usize| (stops.iter().map(|c| f64::from(c[i])).sum::<f64>() / n).round() as u8;
+            return Some(Some([avg(0), avg(1), avg(2)]));
         };
         let kind = pattern.attribute("patternType").unwrap_or("none");
-        let ink = |name: &str| match child(pattern, NS_X, name).map(|c| self.ink(c)) {
+        // Without colours, a pattern is drawn black on white.
+        let ink = |name: &str, default: Rgb| match child(pattern, NS_X, name).map(|c| self.ink(c)) {
             Some(Ink::Color(rgb)) => Some(rgb),
-            _ => None,
+            Some(Ink::Auto) | None => Some(default),
+            Some(Ink::Unknown) => None,
         };
-        match kind {
-            "none" => None,
-            "solid" => Some(ink("fgColor")),
-            "gray125" | "gray0625" | "lightGray" | "mediumGray" | "darkGray" => {
-                let share = match kind {
-                    "gray0625" => 0.0625,
-                    "gray125" => 0.125,
-                    "lightGray" => 0.25,
-                    "mediumGray" => 0.5,
-                    _ => 0.75,
-                };
-                Some(Some(color::mix(
-                    ink("fgColor").unwrap_or(color::BLACK),
-                    ink("bgColor").unwrap_or(WHITE),
-                    share,
-                )))
-            }
-            _ => Some(None),
-        }
+        let share = match kind {
+            "none" => return None,
+            "solid" => return Some(ink("fgColor", color::BLACK)),
+            "gray0625" => 0.0625,
+            "gray125" => 0.125,
+            "lightGray" => 0.25,
+            "mediumGray" => 0.5,
+            "darkGray" => 0.75,
+            k if k.starts_with("light") => 0.25,
+            k if k.starts_with("dark") => 0.5,
+            _ => return Some(None),
+        };
+        Some(
+            match (ink("fgColor", color::BLACK), ink("bgColor", WHITE)) {
+                (Some(fore), Some(back)) => Some(color::mix(fore, back, share)),
+                _ => None,
+            },
+        )
     }
 
     /// The cell format and the style it comes from: Excel may take a setting from either.
@@ -220,8 +243,7 @@ impl Look {
         out
     }
 
-    /// What is behind the text of a cell with format `index`: `Some(None)` when it cannot
-    /// be told.
+    /// What is behind the text of a cell with format `index`: `None` when it cannot be told.
     pub fn background(&self, index: usize) -> Option<Rgb> {
         match self.fills.get(self.formats(index)[0].fill) {
             None | Some(None) => Some(WHITE),
@@ -230,33 +252,29 @@ impl Look {
     }
 
     /// Whether Excel draws nothing of a value of kind `value` (with text `text`) in a cell
-    /// with format `index`.
-    pub fn hides(&self, index: usize, value: Value, text: &str) -> bool {
-        let background = self.background(index);
+    /// with format `index`. Refused when a colour that decides it cannot be worked out.
+    pub fn hides(&self, index: usize, value: Value, text: &str) -> Result<bool, DriveError> {
+        let unknown = || refuse(TemplateRefusal::HiddenFormatting);
+        let back = self.background(index).ok_or_else(unknown)?;
         for format in self.formats(index) {
             if let Some(font) = self.fonts.get(format.font) {
                 if font.size.is_some_and(|s| s < LEAST_SIZE) {
-                    return true;
+                    return Ok(true);
                 }
-                if let (Some(Ink::Color(ink)), Some(back)) = (font.color, background) {
-                    if blends(ink, back) {
-                        return true;
-                    }
+                match font.color {
+                    Some(Ink::Color(ink)) if blends(ink, back) => return Ok(true),
+                    Some(Ink::Unknown) => return Err(unknown()),
+                    _ => {}
                 }
             }
             if let Some(code) = self.numbers.get(&format.number) {
                 let (shows, ink) = format_shows(code, value, text);
-                if !shows {
-                    return true;
-                }
-                if let (Some(ink), Some(back)) = (ink, background) {
-                    if blends(ink, back) {
-                        return true;
-                    }
+                if !shows || ink.is_some_and(|ink| blends(ink, back)) {
+                    return Ok(true);
                 }
             }
         }
-        false
+        Ok(false)
     }
 
     /// Whether a rule of conditional formatting may hide what it formats.
@@ -283,11 +301,15 @@ impl Look {
                 }
             }
         }
-        let Some(Ink::Color(ink)) = differential.color else {
-            return false;
+        let ink = match differential.color {
+            Some(Ink::Color(ink)) => ink,
+            // A colour that cannot be worked out may hide what it formats.
+            Some(Ink::Unknown) => return true,
+            _ => return false,
         };
         match differential.fill {
             Some(Some(fill)) => blends(ink, fill),
+            Some(None) => true,
             _ => cell_backgrounds
                 .iter()
                 .any(|b| b.is_none_or(|b| blends(ink, b))),
@@ -295,8 +317,18 @@ impl Look {
     }
 
     /// The runs of a rich text that cannot be seen in a cell with format `index`, by place.
-    pub fn hidden_runs(&self, text: &El, index: usize) -> Vec<bool> {
-        let background = self.background(index);
+    /// Refused when the colour of a run, or of the cell's fill, cannot be worked out.
+    pub fn hidden_runs(&self, text: &El, index: usize) -> Result<Vec<bool>, DriveError> {
+        let unknown = || refuse(TemplateRefusal::HiddenFormatting);
+        let runs = text
+            .children
+            .iter()
+            .filter(|c| matches!(c, Item::El(run) if run.name == "r"))
+            .count();
+        if runs == 0 {
+            return Ok(Vec::new());
+        }
+        let background = self.background(index).ok_or_else(unknown)?;
         text.children
             .iter()
             .filter_map(|c| match c {
@@ -305,27 +337,31 @@ impl Look {
             })
             .map(|run| {
                 let Some(properties) = run.child("rPr") else {
-                    return false;
+                    return Ok(false);
                 };
                 let small = properties
                     .child("sz")
                     .and_then(|s| s.value("val"))
                     .and_then(|v| v.parse::<f64>().ok())
                     .is_some_and(|s| s < LEAST_SIZE);
-                let ink = properties.child("color").and_then(|c| {
-                    let tint = c.value("tint").and_then(|t| t.parse().ok()).unwrap_or(0.0);
-                    let rgb = if let Some(rgb) = c.value("rgb") {
-                        color::hex(rgb)
-                    } else if let Some(i) = c.value("theme") {
-                        i.parse().ok().and_then(|i| self.theme.excel(i))
-                    } else {
-                        c.value("indexed")
-                            .and_then(|i| i.parse().ok())
-                            .and_then(color::excel_indexed)
-                    };
-                    rgb.map(|rgb| color::excel_tint(rgb, tint))
-                });
-                small || matches!((ink, background), (Some(i), Some(b)) if blends(i, b))
+                let ink = match properties.child("color") {
+                    None => None,
+                    Some(c) if c.value("auto").is_some_and(|a| matches!(a, "1" | "true")) => None,
+                    Some(c) => {
+                        let tint = c.value("tint").and_then(|t| t.parse().ok()).unwrap_or(0.0);
+                        let rgb = if let Some(rgb) = c.value("rgb") {
+                            color::hex(rgb)
+                        } else if let Some(i) = c.value("theme") {
+                            i.parse().ok().and_then(|i| self.theme.excel(i))
+                        } else if let Some(i) = c.value("indexed") {
+                            i.parse().ok().and_then(color::excel_indexed)
+                        } else {
+                            return Ok(small);
+                        };
+                        Some(color::excel_tint(rgb.ok_or_else(unknown)?, tint))
+                    }
+                };
+                Ok(small || ink.is_some_and(|i| blends(i, background)))
             })
             .collect()
     }
