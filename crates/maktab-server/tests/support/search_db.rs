@@ -450,6 +450,7 @@ impl SearchWorld {
                 .expect("bootstrap workspace");
             IdentityFence::put_member(
                 &mut tx.scoped(),
+                &world.authority,
                 owner.actor_id,
                 MemberRow {
                     standing: Standing::Member,
@@ -544,6 +545,7 @@ impl SearchWorld {
         self.admin(|tx| {
             IdentityFence::put_member(
                 tx,
+                &self.authority,
                 who.actor_id,
                 MemberRow {
                     standing: Standing::Member,

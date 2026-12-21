@@ -1,6 +1,7 @@
 //! Drive workspace bootstrap, folder/item hierarchy, closure table maintenance and move logic.
 
 use crate::clock::Clock;
+use crate::drive::acl::AclRevocation;
 use crate::drive::{
     DriveAuthorizer, DriveDbRole, DriveError, DriveItemRow, NewDriveItem, OutboxInsert, ScopedTx,
 };
@@ -444,6 +445,16 @@ impl DriveTree for DriveTreeService {
         let new_rev = tx
             .backend()
             .move_subtree_closure(scope, item.item_id, dest.item_id)?;
+        let epoch = tx.backend().get_workspace(scope)?.acl_epoch;
+        // What the item inherited from its old folder is gone: kept across a restore.
+        self.authorizer.record_revocation(
+            tx,
+            AclRevocation::Moved {
+                item_id: item.item_id,
+                parent: dest.item_id,
+            },
+            epoch,
+        )?;
 
         tracing::info!(
             name: "tree.move",
@@ -498,6 +509,14 @@ impl DriveTree for DriveTreeService {
             tx.backend()
                 .mark_item_trashed(scope, item.item_id, now, requested_deadline)?;
         let epoch = tx.backend().bump_acl_epoch(scope)?;
+        // Kept across a restore, which would put the item back in its folder.
+        self.authorizer.record_revocation(
+            tx,
+            AclRevocation::Trashed {
+                item_id: item.item_id,
+            },
+            epoch,
+        )?;
 
         // Enqueue encrypted subtree link/invite revocation event atomically.
         let event_bytes: [u8; 16] = maktab_crypto::random_array(self.rng.as_ref())

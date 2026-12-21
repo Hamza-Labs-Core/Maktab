@@ -19,6 +19,7 @@
 
 use crate::authz::policy::BlobKeyUse;
 use crate::clock::Clock;
+use crate::drive::acl::{AclAuthority, AclRevocation};
 use crate::drive::pg::{begin_scoped, map_pg_err, VerifiedLogin};
 use crate::drive::{ActiveWorkspaceKey, DriveError, WorkspaceKeys};
 use crate::storage::kms::{KeyError, Kms, StandardKeyBroker};
@@ -180,12 +181,15 @@ impl<'a> PgStorageTx<'a> {
         let row = self
             .tx
             .query_opt(
-                "SELECT acl_epoch, ceiling_bits, legal_hold FROM workspaces \
+                "SELECT acl_epoch, ceiling_bits, legal_hold, reconcile_pending FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2",
                 &[&self.scope.tenant_id.0, &self.scope.workspace_id.0],
             )
             .map_err(map_pg_err)?
             .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
+        if row.get::<_, bool>(3) {
+            return Err(DriveError::restore_pending());
+        }
         Ok(WorkspacePolicy {
             acl_epoch: AclEpoch(row.get(0)),
             ceiling: permissions(row.get(1))?,
@@ -196,19 +200,35 @@ impl<'a> PgStorageTx<'a> {
     /// Admin role: set the organization ceiling and the workspace legal hold. A ceiling
     /// change moves `acl_epoch` in the same statement, so every cached decision and every
     /// outstanding gateway grant issued under the old ceiling stops working
-    /// (`workspaces_ceiling_moves_epoch` refuses a ceiling change that does not).
+    /// (`workspaces_ceiling_moves_epoch` refuses a ceiling change that does not). Taking a
+    /// permission out of the ceiling is a revocation for the whole workspace: it appends a
+    /// revocation ledger entry through `authority` in this transaction, so a restore
+    /// cannot bring the wider ceiling back.
     pub fn set_workspace_policy(
         &mut self,
+        authority: &AclAuthority,
         ceiling: Permissions,
         legal_hold: bool,
     ) -> Result<(), DriveError> {
         let bits = permission_bits(ceiling)?;
+        let scope = self.scope;
+        let before = self
+            .tx
+            .query_opt(
+                "SELECT ceiling_bits FROM workspaces \
+                  WHERE tenant_id = $1 AND workspace_id = $2 FOR UPDATE",
+                &[&scope.tenant_id.0, &scope.workspace_id.0],
+            )
+            .map_err(map_pg_err)?
+            .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
+        let before = permissions(before.get(0))?;
         let updated = self
             .tx
-            .execute(
+            .query_opt(
                 "UPDATE workspaces SET ceiling_bits = $3, legal_hold = $4, \
                         acl_epoch = acl_epoch + CASE WHEN ceiling_bits = $3 THEN 0 ELSE 1 END \
-                  WHERE tenant_id = $1 AND workspace_id = $2",
+                  WHERE tenant_id = $1 AND workspace_id = $2 \
+                 RETURNING acl_epoch",
                 &[
                     &self.scope.tenant_id.0,
                     &self.scope.workspace_id.0,
@@ -216,12 +236,22 @@ impl<'a> PgStorageTx<'a> {
                     &legal_hold,
                 ],
             )
-            .map_err(map_pg_err)?;
-        if updated == 1 {
-            Ok(())
-        } else {
-            Err(DriveError::new(DriveErrorCode::NotFound))
+            .map_err(map_pg_err)?
+            .ok_or_else(|| DriveError::new(DriveErrorCode::NotFound))?;
+        if ceiling.contains(before) {
+            return Ok(());
         }
+        let revocation = AclRevocation::CeilingLowered { ceiling };
+        authority.ledger_change(scope, revocation, AclEpoch(updated.get(0)), || {
+            self.tx
+                .query_one(
+                    "INSERT INTO drive_ledger_applied (tenant_id, workspace_id) \
+                     VALUES ($1, $2) RETURNING entry_id",
+                    &[&scope.tenant_id.0, &scope.workspace_id.0],
+                )
+                .map(|row| row.get(0))
+                .map_err(map_pg_err)
+        })
     }
 
     /// Create an item with its closure rows, creator grant and idempotency record.

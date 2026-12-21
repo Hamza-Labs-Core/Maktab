@@ -656,8 +656,13 @@ fn org_search_ceiling_and_group_revocation_and_multi_batch_pagination() {
 
     // Revoke editor from group -> immediately loses all search results.
     w.admin(|tx| {
-        maktab_server::drive::acl::IdentityFence::remove_group_member(tx, group, editor.actor_id)
-            .map(|_| ())
+        maktab_server::drive::acl::IdentityFence::remove_group_member(
+            tx,
+            &w.authority,
+            group,
+            editor.actor_id,
+        )
+        .map(|_| ())
     })
     .expect("remove from group");
     let after_revoke = w
@@ -1537,6 +1542,7 @@ fn cross_tenant_and_sibling_workspace_rls_isolates_search_chunks_and_templates()
             .expect("bootstrap B");
         maktab_server::drive::acl::IdentityFence::put_member(
             &mut tx.scoped(),
+            &w.authority,
             owner_b.actor_id,
             maktab_server::drive::acl::MemberRow {
                 standing: maktab_server::drive::acl::Standing::Member,

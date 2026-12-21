@@ -91,6 +91,10 @@ pub struct DriveError {
     pub refusal: Option<TemplateRefusal>,
 }
 
+/// How long a caller waits before retrying in a workspace whose restore reconcile is
+/// pending.
+pub const RESTORE_PENDING_RETRY_SECS: u64 = 30;
+
 impl DriveError {
     pub const fn new(code: DriveErrorCode) -> Self {
         Self {
@@ -113,6 +117,17 @@ impl DriveError {
         Self {
             code: DriveErrorCode::RateLimited,
             retry_after_secs: Some(retry_after_secs),
+            refusal: None,
+        }
+    }
+
+    /// The workspace's database was restored and the restore reconcile has not finished
+    /// (`workspaces.reconcile_pending`): every access decision and every access change
+    /// in it is refused until it has. Retryable.
+    pub const fn restore_pending() -> Self {
+        Self {
+            code: DriveErrorCode::Unavailable,
+            retry_after_secs: Some(RESTORE_PENDING_RETRY_SECS),
             refusal: None,
         }
     }
@@ -461,6 +476,14 @@ pub trait DriveTxBackend:
         item_id: ItemId,
         dest_id: ItemId,
     ) -> Result<Revision, DriveError>;
+    /// [`Self::move_subtree_closure`] without moving the ACL epoch. Restore reconcile only,
+    /// which raises the epoch once, when it lifts the fence.
+    fn move_subtree_fenced(
+        &mut self,
+        scope: DriveScope,
+        item_id: ItemId,
+        dest_id: ItemId,
+    ) -> Result<Revision, DriveError>;
     fn rename_item(
         &mut self,
         scope: DriveScope,
@@ -670,6 +693,17 @@ pub trait DriveAuthorizer: Send + Sync {
     ) -> bool {
         self.is_owner(scope, actor, item)
     }
+
+    /// Record in the region's revocation ledger that a Drive change (a move, the Trash, a
+    /// permanent deletion) took access away, inside its transaction and at the ACL epoch
+    /// it left, so a restore from an older backup cannot give the access back. A failure
+    /// must fail the change. Every authorizer answers this itself: there is no default.
+    fn record_revocation(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        revocation: acl::AclRevocation,
+        epoch: AclEpoch,
+    ) -> Result<(), DriveError>;
 }
 
 /// Simple grant level for test doubles that do not exercise the ACL tables.
@@ -773,6 +807,16 @@ impl DriveAuthorizer for TestAuthorizer {
 
     fn is_owner(&self, scope: DriveScope, actor: ActorId, item: &DriveItemRow) -> bool {
         self.effective(scope, actor, item) >= GrantLevel::Owner
+    }
+
+    /// No ACL tables, so no ledger.
+    fn record_revocation(
+        &self,
+        _: &mut ScopedTx<'_>,
+        _: acl::AclRevocation,
+        _: AclEpoch,
+    ) -> Result<(), DriveError> {
+        Ok(())
     }
 }
 
