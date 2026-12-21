@@ -1,4 +1,4 @@
--- Assertions for 0610_search_templates.sql, run by the `migrations-postgres` CI job
+-- Assertions for 0611_search_templates.sql, run by the `migrations-postgres` CI job
 -- against a throwaway PostgreSQL right after that migration was applied (every earlier
 -- migration of MIGRATIONS is in place). Everything runs in one transaction that is rolled
 -- back. All rows are synthetic.
@@ -81,7 +81,7 @@ BEGIN
 END
 $$;
 
--- Nothing of 0610 opens the upload gate: the application role still cannot take any step
+-- Nothing of 0611 opens the upload gate: the application role still cannot take any step
 -- of the scanner, nor write an upload.
 DO $$
 DECLARE

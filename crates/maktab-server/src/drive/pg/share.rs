@@ -1163,6 +1163,30 @@ impl AclTxBackend for PgDriveTx<'_> {
         Ok(row.map(|row| ActorId(row.get(0))))
     }
 
+    fn link_visits_end_all(
+        &mut self,
+        scope: DriveScope,
+        now: UnixTime,
+    ) -> Result<(u64, u64), DriveError> {
+        let challenges = self
+            .tx
+            .execute(
+                "UPDATE link_challenges SET consumed_at = to_timestamp($3::float8) \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND consumed_at IS NULL",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &secs(now)],
+            )
+            .map_err(map_pg_err)?;
+        let sessions = self
+            .tx
+            .execute(
+                "UPDATE link_sessions SET revoked_at = to_timestamp($3::float8) \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND revoked_at IS NULL",
+                &[&scope.tenant_id.0, &scope.workspace_id.0, &secs(now)],
+            )
+            .map_err(map_pg_err)?;
+        Ok((challenges, sessions))
+    }
+
     fn transfers_delete_all(&mut self, scope: DriveScope) -> Result<u64, DriveError> {
         self.tx
             .execute(

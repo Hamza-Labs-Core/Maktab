@@ -1156,6 +1156,15 @@ pub trait AclTxBackend {
     /// Withdraw every pending transfer of the workspace. Returns how many there were.
     /// Restore reconcile only.
     fn transfers_delete_all(&mut self, scope: DriveScope) -> Result<u64, DriveError>;
+    /// End every link visit of the workspace: consume every open one-time-code challenge
+    /// and revoke every live link session. Returns how many of each. Restore reconcile
+    /// only: a restored challenge may have been used, or have had its wrong attempts
+    /// counted, after the backup, and a restored session may have been ended.
+    fn link_visits_end_all(
+        &mut self,
+        scope: DriveScope,
+        now: UnixTime,
+    ) -> Result<(u64, u64), DriveError>;
 
     /// Count one attempt of `source` on a link, unless the source is backing off at `now`.
     /// `day` is days since the Unix epoch. One atomic statement.

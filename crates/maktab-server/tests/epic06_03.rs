@@ -64,7 +64,7 @@ use serde_json::Value;
 
 #[test]
 fn migration_order_and_postgres_rls_and_trigger_invariants() {
-    // The exact full list is checked in epic06_02.rs. Here: only what 0610 relies on.
+    // The exact full list is checked in epic06_02.rs. Here: only what 0611 relies on.
     let ids: Vec<&str> = MIGRATIONS.iter().map(|m| m.id).collect();
     let at = |id: &str| {
         let found: Vec<usize> = (0..ids.len()).filter(|&i| ids[i] == id).collect();
@@ -74,7 +74,7 @@ fn migration_order_and_postgres_rls_and_trigger_invariants() {
     for id in &ids {
         at(id);
     }
-    let search = at("0610_search_templates");
+    let search = at("0611_search_templates");
     assert!(at("0605_storage") < search);
     assert!(at("0606_quarantine_audit") < search);
 

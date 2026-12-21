@@ -270,7 +270,8 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0607_restore_reconcile_fence",
             "0608_tile_cleanup",
             "0609_identity_restore",
-            "0610_search_templates",
+            "0610_identity_restore_fence",
+            "0611_search_templates",
         ]
     );
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("FORCE ROW LEVEL SECURITY"));

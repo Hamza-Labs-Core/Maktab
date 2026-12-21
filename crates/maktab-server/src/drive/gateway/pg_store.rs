@@ -721,6 +721,26 @@ impl PgDriveStore {
                      their owners can send them again"
                 );
             }
+            // A one-time code used, or guessed at, after the backup is open again in the
+            // restored database, and so is a link session ended after it: every visitor
+            // opens the link again.
+            let (challenges, sessions) = tx
+                .scoped()
+                .backend()
+                .link_visits_end_all(drive_scope, now)
+                .map_err(unavailable)?;
+            if challenges > 0 || sessions > 0 {
+                tracing::warn!(
+                    name: "drive.restore_link_visits_ended",
+                    region = self.region.as_str(),
+                    tenant_id = %scope.tenant_id.0,
+                    workspace_id = %scope.workspace_id.0,
+                    challenges = challenges,
+                    sessions = sessions,
+                    "one-time codes and link sessions ended after a restore; visitors open \
+                     the link again"
+                );
+            }
             // Any decision cached or granted on the restored state must not outlive this
             // transaction, so the epoch always moves.
             let epoch = floor.max(restored.saturating_add(1));

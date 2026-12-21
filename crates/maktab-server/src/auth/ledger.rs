@@ -12,11 +12,16 @@
 //! the same transaction (`auth_ledger_applied`, or the in-memory store's state). After a
 //! restore:
 //!
-//! 1. The restore path fences the identity store before anything serves from it
-//!    ([`IdentityRestore::mark_restored`], `auth_restore_fence()`), and startup fences it
-//!    whenever the ledger names an entry the database has not applied
-//!    ([`IdentityRestore::fence_unreconciled`]). While fenced, no one can sign in, and no
-//!    session, refresh or sign-in transaction is honored.
+//! 1. The store is fenced before anything serves from it. The database fences itself when
+//!    it runs somewhere other than where the last reconcile left it (another cluster, or a
+//!    new WAL timeline after a point-in-time recovery: `0610_identity_restore_fence`), and
+//!    the restore path fences it as well ([`IdentityRestore::mark_restored`],
+//!    `auth_restore_fence()`). While fenced, no one can sign in, and no session, refresh
+//!    or sign-in transaction is honored.
+//!
+//!    Startup ([`startup`]) leaves a fenced store fenced. Otherwise it makes again only the
+//!    entries the store lacks: an entry whose change failed to commit after the append
+//!    names exactly what to end, so nothing else is fenced or signed out.
 //! 2. The reconcile ([`IdentityRestore::reconcile_identity`]) makes every entry the
 //!    database lacks again, then, as the safe default for what cannot be recorded (a
 //!    refresh secret spent after the backup, a session touched or rotated after it, a
@@ -24,6 +29,10 @@
 //!    later of the restore point and the newest ledger entry. Everyone signs in again;
 //!    devices, memberships and bindings keep what the ledger says.
 //! 3. Only then is the fence lifted.
+//!
+//! Each store keeps a checkpoint: every entry older than it is applied. The reconcile and
+//! startup read the ledger from there ([`IdentityLedgerSink::read_since`]), not from the
+//! start. A restore takes the checkpoint back with the rest of the database.
 //!
 //! Sign-outs (a session, a native sign-in, an upstream logout) never fail because the
 //! ledger cannot be written: step 2 already ends every session a restore brings back, and
@@ -160,6 +169,27 @@ pub trait IdentityLedgerSink: Send + Sync {
     fn region(&self) -> HomeRegion;
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError>;
     fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError>;
+    /// The entries at or after `since` (all of them for `None`). A bucket keyed by time
+    /// lists only those; this default reads everything and filters.
+    fn read_since(&self, since: Option<UnixTime>) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
+        let mut entries = self.read_all()?;
+        if let Some(since) = since {
+            entries.retain(|entry| entry.revoked_at >= since);
+        }
+        Ok(entries)
+    }
+}
+
+/// How far behind the newest applied entry a checkpoint stays. An entry is appended before
+/// its transaction commits, with the time of the server that wrote it; one that commits
+/// late, or comes from a server whose clock is behind, is still read when it is newer
+/// than the checkpoint.
+pub const CHECKPOINT_MARGIN_SECS: u64 = 3600;
+
+/// The checkpoint once every entry of `entries` is applied: `CHECKPOINT_MARGIN_SECS`
+/// before the newest of them.
+pub fn checkpoint_after(entries: &[IdentityLedgerEntry]) -> Option<UnixTime> {
+    newest(entries).map(|newest| UnixTime(newest.secs().saturating_sub(CHECKPOINT_MARGIN_SECS)))
 }
 
 #[derive(Default)]
@@ -246,31 +276,43 @@ impl IdentityRecorder {
         Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
     }
 
-    /// Record `revocation` inside the caller's transaction: `applied` gets the entry id
-    /// first, then the entry is appended. Returns whether the change may go ahead: always
-    /// for a sign-out, and for anything else only once the ledger has the entry.
+    /// Record `revocation` inside the caller's transaction: the entry is appended, and
+    /// `applied` gets its id. Returns the id the change records as applied (the restricted
+    /// functions of the database refuse a change without one), or an error when the
+    /// change may not go ahead. A sign-out always goes ahead: when the ledger cannot take
+    /// it, it still gets an id, which no ledger entry names.
     pub fn record(
         &self,
         applied: &mut HashSet<Uuid>,
         revocation: IdentityRevocation,
         now: UnixTime,
+    ) -> Result<Uuid, StoreError> {
+        let entry_id = self.entry_id()?;
+        self.append(entry_id, revocation, now)?;
+        applied.insert(entry_id);
+        Ok(entry_id)
+    }
+
+    /// Append the entry `entry_id` (from [`Self::entry_id`]), for a change that learns
+    /// what it ends only in its own transaction (a reused refresh secret). The same rule
+    /// as [`Self::record`]: a sign-out goes ahead without the ledger, anything else is
+    /// refused.
+    pub fn append(
+        &self,
+        entry_id: Uuid,
+        revocation: IdentityRevocation,
+        now: UnixTime,
     ) -> Result<(), StoreError> {
         let durability = revocation.durability();
         let kind = revocation.kind();
-        let written = self.entry_id().and_then(|entry_id| {
-            self.ledger.append_locked(&IdentityLedgerEntry {
-                entry_id,
-                region: self.ledger.region(),
-                revoked_at: now,
-                revocation,
-            })?;
-            Ok(entry_id)
+        let written = self.ledger.append_locked(&IdentityLedgerEntry {
+            entry_id,
+            region: self.ledger.region(),
+            revoked_at: now,
+            revocation,
         });
         match (written, durability) {
-            (Ok(entry_id), _) => {
-                applied.insert(entry_id);
-                Ok(())
-            }
+            (Ok(()), _) => Ok(()),
             (Err(_), Durability::SignOut) => {
                 tracing::warn!(
                     name: "auth.ledger_unavailable",
@@ -311,11 +353,23 @@ pub trait IdentityRestore: Send + Sync {
     /// The restore path: fence the store right after restoring the database, before
     /// anything serves from it.
     fn mark_restored(&self) -> Result<(), StoreError>;
-    /// Startup: fence the store if `ledger` names an entry of its tables it has not
-    /// applied. Returns whether it is fenced now.
-    fn fence_unreconciled(&self, ledger: &[IdentityLedgerEntry]) -> Result<bool, StoreError>;
+    /// Whether the store is fenced: restored, or waiting for its reconcile.
+    fn fenced(&self) -> Result<bool, StoreError>;
+    /// Every ledger entry older than this is applied (`None`: read the whole ledger).
+    fn checkpoint(&self) -> Result<Option<UnixTime>, StoreError>;
+    /// Startup, when the store is not fenced: make again only the entries of `ledger` the
+    /// store lacks (a change whose commit failed after its append), each recorded as
+    /// applied, and move the checkpoint. Nothing else is fenced or signed out. Returns
+    /// `Ok(None)` if the store is (or concurrently became) fenced; otherwise
+    /// `Ok(Some(redone))`.
+    fn apply_missing(
+        &self,
+        ledger: &[IdentityLedgerEntry],
+        now: UnixTime,
+    ) -> Result<Option<usize>, StoreError>;
     /// Make every entry of `ledger` the store lacks again, sign out what was issued before
-    /// the restore point, and lift the fence. Safe to run again after a failure.
+    /// the restore point, move the checkpoint, and lift the fence. Safe to run again after
+    /// a failure.
     fn reconcile_identity(
         &self,
         ledger: &[IdentityLedgerEntry],
@@ -352,9 +406,9 @@ pub fn reconcile_region(
     ledger: &dyn IdentityLedgerSink,
     now: UnixTime,
 ) -> Result<IdentityReconcile, StoreError> {
-    let entries = ledger.read_all()?;
     let mut total = IdentityReconcile::default();
     for store in stores {
+        let entries = ledger.read_since(store.checkpoint()?)?;
         let done = store.reconcile_identity(&entries, now)?;
         total.redone += done.redone;
         total.signed_out += done.signed_out;
@@ -369,4 +423,51 @@ pub fn reconcile_region(
         "identity ledger applied after a restore"
     );
     Ok(total)
+}
+
+/// What [`startup`] found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Startup {
+    /// Restored, or waiting for its reconcile: nothing is served until
+    /// [`reconcile_region`] has run.
+    Fenced,
+    /// Serving. `redone` entries the store lacked were made again.
+    Ready { redone: usize },
+}
+
+/// Bring an identity store up against the region's ledger, before it serves. A fenced
+/// store stays fenced. Otherwise the entries it lacks are made again, and only those: a
+/// change that failed to commit after its append ends what it names and nothing else. A
+/// ledger that cannot be read fails startup.
+pub fn startup(
+    store: &dyn IdentityRestore,
+    ledger: &dyn IdentityLedgerSink,
+    now: UnixTime,
+) -> Result<Startup, StoreError> {
+    if store.fenced()? {
+        tracing::warn!(
+            name: "auth.restore_fence_set",
+            region = ledger.region().as_str(),
+            "identity store fenced until the restore reconcile applies the ledger"
+        );
+        return Ok(Startup::Fenced);
+    }
+    let entries = ledger.read_since(store.checkpoint()?)?;
+    let Some(redone) = store.apply_missing(&entries, now)? else {
+        tracing::warn!(
+            name: "auth.restore_fence_set",
+            region = ledger.region().as_str(),
+            "identity store fenced until the restore reconcile applies the ledger"
+        );
+        return Ok(Startup::Fenced);
+    };
+    if redone > 0 {
+        tracing::warn!(
+            name: "auth.ledger_entries_applied",
+            region = ledger.region().as_str(),
+            redone,
+            "identity ledger entries whose change did not commit were made at startup"
+        );
+    }
+    Ok(Startup::Ready { redone })
 }

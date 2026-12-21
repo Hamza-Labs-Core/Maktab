@@ -1,4 +1,4 @@
--- 0610_search_templates.sql - S06-03 Arabic/English ACL-filtered search chunks and
+-- 0611_search_templates.sql - S06-03 Arabic/English ACL-filtered search chunks and
 -- bilingual Templates Gallery.
 --
 -- Applied independently on each regional primary after 0604_share_audit_regions.sql,
@@ -417,7 +417,7 @@ AS $$
         WHEN 'share.passcode.lockout' THEN 'access_denied'
         WHEN 'share.otp.lockout' THEN 'access_denied'
         WHEN 'share.link.ceiling' THEN 'access_denied'
-        -- The Templates Gallery (0610). Publishing opens content to everyone who can
+        -- The Templates Gallery (0611). Publishing opens content to everyone who can
         -- read the gallery, and retiring closes it again.
         WHEN 'template.publish' THEN 'acl_change'
         WHEN 'template.clone' THEN 'access'

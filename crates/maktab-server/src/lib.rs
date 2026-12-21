@@ -70,7 +70,7 @@ pub const SHARE_AUDIT_REGIONS_MIGRATION_SQL: &str =
 
 /// Regional Arabic/English ACL-filtered search chunks and bilingual Templates Gallery (S06-03).
 pub const SEARCH_TEMPLATES_MIGRATION_SQL: &str =
-    include_str!("../migrations/0610_search_templates.sql");
+    include_str!("../migrations/0611_search_templates.sql");
 
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
@@ -100,6 +100,10 @@ pub const TILE_CLEANUP_MIGRATION_SQL: &str = include_str!("../migrations/0608_ti
 /// restore generation (S06-02 follow-up). Applied after `0608_tile_cleanup`.
 pub const IDENTITY_RESTORE_MIGRATION_SQL: &str =
     include_str!("../migrations/0609_identity_restore.sql");
+/// `migrations/0610_identity_restore_fence.sql`: the database sets the identity restore
+/// fence itself, only the reconcile lifts it, and the ledger is read from a checkpoint.
+pub const IDENTITY_RESTORE_FENCE_MIGRATION_SQL: &str =
+    include_str!("../migrations/0610_identity_restore_fence.sql");
 
 /// One regional PostgreSQL schema migration in explicit application order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,7 +119,8 @@ pub struct Migration {
 /// `0501_collab_genesis` -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
 /// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
 /// `0605_storage` -> `0606_quarantine_audit` -> `0607_restore_reconcile_fence` ->
-/// `0608_tile_cleanup` -> `0609_identity_restore` -> `0610_search_templates`.
+/// `0608_tile_cleanup` -> `0609_identity_restore` -> `0610_identity_restore_fence` ->
+/// `0611_search_templates`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`. `0501_collab_genesis` keeps the slot after
 /// `0402_devices` it took when collab landed (it touches no Drive table); every migration
@@ -178,10 +183,14 @@ pub const MIGRATIONS: &[Migration] = &[
         id: "0609_identity_restore",
         sql: IDENTITY_RESTORE_MIGRATION_SQL,
     },
-    // S06-03 search chunks and bilingual templates gallery (numbered 0610 to stay after
-    // concurrent open PRs using 0606..0609).
     Migration {
-        id: "0610_search_templates",
+        id: "0610_identity_restore_fence",
+        sql: IDENTITY_RESTORE_FENCE_MIGRATION_SQL,
+    },
+    // S06-03 search chunks and bilingual templates gallery (numbered 0611 to stay after
+    // 0606..0610).
+    Migration {
+        id: "0611_search_templates",
         sql: SEARCH_TEMPLATES_MIGRATION_SQL,
     },
 ];

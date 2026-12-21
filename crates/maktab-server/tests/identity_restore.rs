@@ -31,8 +31,9 @@ use maktab_server::auth::ledger::{
     reconcile_region, IdentityLedgerEntry, IdentityLedgerSink, IdentityRestore, IdentityRevocation,
     ObjectLockedIdentityLedger, IDENTITY_KINDS,
 };
+use maktab_server::auth::ledger::{IdentityRecorder, Startup, CHECKPOINT_MARGIN_SECS};
 use maktab_server::auth::native::revocation::DEVICES_PATH_PREFIX;
-use maktab_server::auth::pg_restore::PgIdentityRestore;
+use maktab_server::auth::pg_restore::{PgIdentityRestore, PgIdentityRevocations, RefreshRotation};
 use maktab_server::auth::session::SessionError;
 use maktab_server::auth::store::AuthStore;
 use maktab_server::auth::MemberStatus;
@@ -140,10 +141,10 @@ fn an_upstream_sign_out_after_the_backup_stays() {
     );
     let entries = h.identity_ledger.read_all().unwrap();
     assert_eq!(entries[0].revocation.kind(), "sessions_for_sid");
-    assert!(h.store.fence_unreconciled(&entries).unwrap());
+    assert!(h.store.fenced().unwrap());
     let done = reconcile_region(&[&*h.store], &*h.identity_ledger, h.now()).unwrap();
     assert_eq!(done.redone, 1);
-    assert!(!h.store.fence_unreconciled(&entries).unwrap());
+    assert!(!h.store.fenced().unwrap());
     assert_eq!(
         h.authenticate(&session.session_cookie).err(),
         Some(SessionError::Unauthenticated)
@@ -431,16 +432,19 @@ const RESTORED: [&str; 13] = [
     "auth_restore_state",
 ];
 
-/// A database with every migration and a runtime login for `maktab_app`.
+/// A database with every migration, a runtime login for `maktab_app` and one for
+/// `maktab_identity_restore`.
 struct IdentityDb {
     db: share_db::TestDb,
     app_url: String,
+    restore_url: String,
 }
 
 impl IdentityDb {
     fn create(suffix: &str) -> Option<Self> {
         let db = share_db::TestDb::create(suffix)?;
         let login = "maktab_test_identity_restore_login";
+        let restorer = "maktab_test_identity_reconcile_login";
         // One password for the shared role, whichever test sets it first or last.
         static CREDENTIAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         let credential = CREDENTIAL.get_or_init(|| {
@@ -464,12 +468,24 @@ impl IdentityDb {
                  ALTER ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS \
                      PASSWORD '{credential}'; \
                  GRANT maktab_app TO {login} WITH INHERIT FALSE, SET TRUE; \
-                 GRANT CONNECT ON DATABASE {name} TO {login};"
+                 GRANT CONNECT ON DATABASE {name} TO {login}; \
+                 DO $$ BEGIN \
+                     CREATE ROLE {restorer} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$; \
+                 ALTER ROLE {restorer} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS \
+                     PASSWORD '{credential}'; \
+                 GRANT maktab_identity_restore TO {restorer} WITH INHERIT FALSE, SET TRUE; \
+                 GRANT CONNECT ON DATABASE {name} TO {restorer};"
             ))
             .unwrap();
         let (_, host_and_db) = db.app_url().split_once('@').unwrap();
         let app_url = format!("postgres://{login}:{credential}@{host_and_db}");
-        let this = Self { db, app_url };
+        let restore_url = format!("postgres://{restorer}:{credential}@{host_and_db}");
+        let this = Self {
+            db,
+            app_url,
+            restore_url,
+        };
         this.seed();
         Some(this)
     }
@@ -482,8 +498,20 @@ impl IdentityDb {
         Client::connect(&self.app_url, NoTls).expect("connect identity login")
     }
 
-    fn restore(&self) -> PgIdentityRestore {
-        PgIdentityRestore::new(HomeRegion::Eu, self.app())
+    /// Open the restore path, which runs startup against `ledger`.
+    fn restore(&self, ledger: &Arc<ObjectLockedIdentityLedger>) -> (PgIdentityRestore, Startup) {
+        let client = Client::connect(&self.restore_url, NoTls).expect("connect restore login");
+        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
+            .expect("open the restore path")
+    }
+
+    /// The writer of identity revocations, as the app role.
+    fn revocations(&self, ledger: &Arc<ObjectLockedIdentityLedger>) -> PgIdentityRevocations {
+        PgIdentityRevocations::new(
+            self.app(),
+            IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom)),
+        )
+        .expect("app login")
     }
 
     /// One organization, one member with a browser session, a device and a native sign-in
@@ -541,12 +569,25 @@ impl IdentityDb {
 
     /// Take every identity table back to the seed, as a restore of the backup does.
     fn restore_backup(&self) {
+        self.restore_from(false);
+    }
+
+    /// [`Self::restore_backup`] of a backup taken in another cluster, or before a new WAL
+    /// timeline: the state row says where the backup ran, which is not here.
+    fn restore_elsewhere(&self) {
+        self.restore_from(true);
+    }
+
+    fn restore_from(&self, elsewhere: bool) {
         let mut sql = String::from("BEGIN; SET LOCAL session_replication_role = replica; ");
         for table in RESTORED.iter().rev() {
             sql += &format!("DELETE FROM {table}; ");
         }
         for table in RESTORED {
             sql += &format!("INSERT INTO {table} SELECT * FROM seed_{table}; ");
+        }
+        if elsewhere {
+            sql += "UPDATE auth_restore_state SET system_identifier = system_identifier + 1; ";
         }
         sql += "COMMIT;";
         self.superuser().batch_execute(&sql).unwrap();
@@ -854,7 +895,7 @@ fn every_identity_revocation_survives_a_restore() {
     assert_eq!(names.len(), IDENTITY_OPS.len(), "row names are unique");
     let mut kinds = BTreeSet::new();
     for op in IDENTITY_OPS {
-        let ledger = ObjectLockedIdentityLedger::new(HomeRegion::Eu);
+        let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
         db.restore_backup();
         let mut su = db.superuser();
         assert!(
@@ -867,14 +908,15 @@ fn every_identity_revocation_survives_a_restore() {
         let entries = ledger.read_all().unwrap();
         kinds.insert(entries[0].revocation.kind());
 
-        // The restore: the change is gone from the database, not from the ledger.
-        db.restore_backup();
+        // The restore: the change is gone from the database, not from the ledger. The
+        // database finds itself restored; startup leaves it fenced.
+        db.restore_elsewhere();
         assert!(!(op.holds)(&mut su), "{}: the restore kept it", op.name);
-        let restore = db.restore();
-        // Startup finds an entry the database lacks and fences the store.
-        assert!(restore.fence_unreconciled(&entries).unwrap(), "{}", op.name);
+        let (restore, started) = db.restore(&ledger);
+        assert_eq!(started, Startup::Fenced, "{}", op.name);
+        assert!(!(op.holds)(&mut su), "{}: startup lifted nothing", op.name);
         restore.mark_restored().unwrap();
-        let done = restore.reconcile_identity(&entries, now()).unwrap();
+        let done = restore.reconcile(now()).unwrap();
         assert_eq!(done.redone, 1, "{}", op.name);
         assert!(done.lifted);
         assert!((op.holds)(&mut su), "{}: not made again", op.name);
@@ -888,7 +930,7 @@ fn every_identity_revocation_survives_a_restore() {
             &mut su,
             "SELECT reconcile_pending FROM auth_restore_state"
         ));
-        assert!(!restore.fence_unreconciled(&entries).unwrap());
+        assert!(!restore.fenced().unwrap());
     }
     let all: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
     assert_eq!(kinds, all, "every kind of identity revocation has a row");
@@ -899,7 +941,7 @@ fn a_stolen_session_stays_signed_out_across_a_postgres_restore() {
     let Some(db) = IdentityDb::create("identity_stolen") else {
         return;
     };
-    let ledger = ObjectLockedIdentityLedger::new(HomeRegion::Eu);
+    let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
     db.restore_backup();
     let mut app = db.app();
     let find = |app: &mut Client, handle: &[u8]| -> Vec<bool> {
@@ -917,12 +959,14 @@ fn a_stolen_session_stays_signed_out_across_a_postgres_restore() {
     run_op(&db, &ledger, &IDENTITY_OPS[0]);
     assert_eq!(find(&mut app, &HANDLE), [false]);
 
-    db.restore_backup();
-    let restore = db.restore();
-    let entries = ledger.read_all().unwrap();
-    assert!(restore.fence_unreconciled(&entries).unwrap());
-    // The row is live again in the table, but nothing serves it while fenced.
+    // The restore path never marks the store: the database finds itself restored and is
+    // fenced before any of the server's code has run.
+    db.restore_elsewhere();
     assert!(!session_revoked(&mut db.superuser()));
+    assert!(find(&mut app, &HANDLE).is_empty());
+    let (restore, started) = db.restore(&ledger);
+    assert_eq!(started, Startup::Fenced);
+    // The row is live again in the table, but nothing serves it while fenced.
     assert!(find(&mut app, &HANDLE).is_empty());
     {
         let mut tx = app_tx(&mut app);
@@ -946,7 +990,7 @@ fn a_stolen_session_stays_signed_out_across_a_postgres_restore() {
         assert_eq!(outcome, "invalid");
     }
 
-    let done = restore.reconcile_identity(&entries, now()).unwrap();
+    let done = restore.reconcile(now()).unwrap();
     assert_eq!(done.redone, 1);
     // The session is ended by its entry; the native sign-in of the backup, which no entry
     // names, is signed out by the safe default.
@@ -964,7 +1008,7 @@ fn a_stolen_session_stays_signed_out_across_a_postgres_restore() {
         &mut db.superuser(),
         "SELECT bool_and(status = 'active') FROM devices"
     ));
-    let again = restore.reconcile_identity(&entries, now()).unwrap();
+    let again = restore.reconcile(now()).unwrap();
     assert_eq!(
         (again.redone, again.signed_out, again.lifted),
         (0, 0, false)
@@ -1019,6 +1063,11 @@ fn a_revocation_without_its_ledger_entry_is_refused() {
         "UPDATE auth_restore_state SET reconcile_pending = false",
     );
     refused(&mut app, "DELETE FROM auth_ledger_applied");
+    // Only the restore role fences, reads what is applied, and lifts.
+    refused(&mut app, "SELECT auth_restore_fence()");
+    refused(&mut app, "SELECT * FROM auth_ledger_applied_ids('{}')");
+    refused(&mut app, "SELECT auth_restore_lift(now(), '{}', now())");
+    refused(&mut app, "SELECT auth_restore_advance(now())");
     // Extending a session is still the app's own write.
     let mut tx = app_tx(&mut app);
     tx.batch_execute("UPDATE web_sessions SET idle_until = idle_until")
@@ -1029,6 +1078,207 @@ fn a_revocation_without_its_ledger_entry_is_refused() {
         &mut db.superuser(),
         "SELECT EXISTS (SELECT 1 FROM auth_ledger_applied)"
     ));
+}
+
+#[test]
+fn a_sign_out_without_the_ledger_still_ends_the_session_on_postgres() {
+    let Some(db) = IdentityDb::create("identity_ledger_down") else {
+        return;
+    };
+    db.restore_backup();
+    let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
+    let writer = db.revocations(&ledger);
+    ledger.set_failing(true);
+    let mut su = db.superuser();
+
+    // A browser sign-out: the database needs an entry id, and gets one no entry names.
+    writer
+        .revoke(
+            IdentityRevocation::Session {
+                tenant: TenantId(T),
+                handle_mac: Mac32::from_bytes(HANDLE),
+            },
+            now(),
+        )
+        .expect("a sign-out goes ahead without the ledger");
+    assert!(session_revoked(&mut su));
+    // A reused refresh secret ends its native sign-in.
+    assert_eq!(
+        writer
+            .rotate_refresh(
+                &Mac32::from_bytes(SPENT),
+                &JKT,
+                &Mac32::from_bytes([0x48; 32]),
+                now(),
+            )
+            .unwrap(),
+        RefreshRotation::Reused
+    );
+    assert!(family_revoked(&mut su));
+    // A device removal outlasts the restore's sign-out: refused until the ledger is back.
+    let device = IdentityRevocation::Device {
+        tenant: TenantId(T),
+        device: DeviceId(D),
+    };
+    assert!(writer.revoke(device.clone(), now()).is_err());
+    let device_active = |su: &mut Client| flag(su, "SELECT status = 'active' FROM devices");
+    assert!(device_active(&mut su));
+    assert!(ledger.read_all().is_err());
+    ledger.set_failing(false);
+    assert!(
+        ledger.read_all().unwrap().is_empty(),
+        "nothing reached the ledger"
+    );
+    writer.revoke(device, now()).unwrap();
+    assert!(!device_active(&mut su));
+    assert_eq!(ledger.read_all().unwrap().len(), 1);
+}
+
+#[test]
+fn a_change_that_failed_to_commit_ends_only_what_it_names() {
+    let Some(db) = IdentityDb::create("identity_phantom") else {
+        return;
+    };
+    db.restore_backup();
+    let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
+    let (restore, started) = db.restore(&ledger);
+    assert_eq!(started, Startup::Ready { redone: 0 });
+    // A device removal is appended, then its transaction fails to commit.
+    {
+        let mut app = db.app();
+        let mut tx = app_tx(&mut app);
+        let entry = fresh();
+        let device = IDENTITY_OPS
+            .iter()
+            .find(|op| op.name == "device removed")
+            .unwrap();
+        let revocation = (device.run)(&mut tx, entry);
+        ledger
+            .append_locked(&IdentityLedgerEntry {
+                entry_id: entry,
+                region: HomeRegion::Eu,
+                revoked_at: now(),
+                revocation,
+            })
+            .unwrap();
+        tx.rollback().unwrap();
+    }
+    let mut su = db.superuser();
+    assert!(flag(&mut su, "SELECT status = 'active' FROM devices"));
+    drop(restore);
+
+    // The next startup ends that device, and nothing else: no one is signed out and the
+    // store is not fenced.
+    let (restore, started) = db.restore(&ledger);
+    assert_eq!(started, Startup::Ready { redone: 1 });
+    assert!(flag(&mut su, "SELECT status = 'revoked' FROM devices"));
+    assert!(!session_revoked(&mut su));
+    assert!(!restore.fenced().unwrap());
+    let mut app = db.app();
+    let mut tx = app_tx(&mut app);
+    let live: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM auth_find_session($1) WHERE revoked_at IS NULL",
+            &[&HANDLE.as_slice()],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(live, 1, "the session is served as before");
+}
+
+#[test]
+fn the_reconcile_reads_the_ledger_from_its_checkpoint() {
+    let Some(db) = IdentityDb::create("identity_checkpoint") else {
+        return;
+    };
+    db.restore_backup();
+    let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
+    let (restore, _) = db.restore(&ledger);
+    assert_eq!(
+        restore.checkpoint().unwrap(),
+        None,
+        "a new database reads everything"
+    );
+    let op = IDENTITY_OPS
+        .iter()
+        .find(|op| op.name == "member suspended")
+        .unwrap();
+    run_op(&db, &ledger, op);
+    restore.mark_restored().unwrap();
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted);
+    let newest = ledger.read_all().unwrap()[0].revoked_at;
+    let checkpoint = restore.checkpoint().unwrap().expect("a checkpoint");
+    assert_eq!(checkpoint.secs(), newest.secs() - CHECKPOINT_MARGIN_SECS);
+
+    // An entry older than the checkpoint is not read again: startup leaves it alone.
+    ledger
+        .append_locked(&IdentityLedgerEntry {
+            entry_id: fresh(),
+            region: HomeRegion::Eu,
+            revoked_at: UnixTime(checkpoint.secs() - 60),
+            revocation: IdentityRevocation::Device {
+                tenant: TenantId(T),
+                device: DeviceId(D),
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        ledger.read_since(Some(checkpoint)).unwrap().len(),
+        1,
+        "only the member's entry is at or after the checkpoint"
+    );
+    drop(restore);
+    let (_, started) = db.restore(&ledger);
+    assert_eq!(started, Startup::Ready { redone: 0 });
+    assert!(flag(
+        &mut db.superuser(),
+        "SELECT status = 'active' FROM devices"
+    ));
+
+    // A restore takes the checkpoint back with the database: the restored one reads the
+    // whole ledger, and so makes the member's entry again.
+    db.restore_elsewhere();
+    let (restore, started) = db.restore(&ledger);
+    assert_eq!(started, Startup::Fenced);
+    assert_eq!(restore.checkpoint().unwrap(), None);
+    let done = restore.reconcile(now()).unwrap();
+    assert_eq!(done.redone, 2);
+    assert!((op.holds)(&mut db.superuser()));
+}
+
+#[test]
+fn in_memory_startup_makes_only_the_missing_entries() {
+    let h = Harness::new();
+    let session = h.login(ReturnRoute::Home).unwrap();
+    // A membership change appended to the ledger whose change never reached the store.
+    h.identity_ledger
+        .append_locked(&IdentityLedgerEntry {
+            entry_id: fresh(),
+            region: h.region,
+            revoked_at: h.now(),
+            revocation: IdentityRevocation::Binding {
+                tenant: h.tenant,
+                binding_ver: 1,
+                enabled: true,
+            },
+        })
+        .unwrap();
+    let started =
+        maktab_server::auth::ledger::startup(&*h.store, &*h.identity_ledger, h.now()).unwrap();
+    assert_eq!(started, Startup::Ready { redone: 1 });
+    assert!(!h.store.fenced().unwrap());
+    assert!(
+        h.authenticate(&session.session_cookie).is_ok(),
+        "nobody is signed out"
+    );
+    // A store whose ledger cannot be read comes up fenced.
+    h.identity_ledger.set_failing(true);
+    let fenced = maktab_server::auth::store::InMemoryAuthStore::new().with_identity_ledger(
+        IdentityRecorder::new(h.identity_ledger.clone(), Arc::new(OsRandom)),
+        h.now(),
+    );
+    assert!(fenced.fenced().unwrap());
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1252,6 +1502,10 @@ const IDENTITY_SQL_WRITES: &[(&str, Why)] = &[
     ),
     (
         "0609_identity_restore.sql::auth_restore_lift",
+        No("dropped in 0610 for the version only the restore role runs"),
+    ),
+    (
+        "0610_identity_restore_fence.sql::auth_restore_lift",
         No("the restore reconcile's own sign-out, after every entry is applied"),
     ),
 ];
@@ -1410,7 +1664,9 @@ fn every_identity_revocation_in_the_stores_is_recorded() {
                 .iter()
                 .any(|b| b.at == caller && b.code.contains("record("));
             assert!(
-                recorded || caller.ends_with("::reconcile_identity"),
+                recorded
+                    || caller.ends_with("::reconcile_identity")
+                    || caller.ends_with("::redo_locked"),
                 "{caller} ends something through {at} without a ledger entry"
             );
         }
