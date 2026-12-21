@@ -216,8 +216,11 @@ pub enum HostAction {
     SceneDiagram(DiagramSummary),
     /// Shara2e7 deck summary (lightweight per-slide metadata, flattened/truncated flags).
     SceneDeck(DeckSummary),
-    /// Per-slide full payload (untruncated notes and shapes up to 64 KiB each).
-    SceneSlideDetail(SlideDetail),
+    /// Per-slide full payload (untruncated notes and shapes up to 64 KiB each) and its revision.
+    SceneSlideDetail {
+        rev: u32,
+        detail: SlideDetail,
+    },
     /// Per-slide detail request failed (e.g., `Limit` without crashing or clipping).
     SceneSlideDetailFailed {
         slide: u64,
@@ -1044,6 +1047,19 @@ impl WorkerSupervisor {
         Ok(out)
     }
 
+    fn request_scene_inspect(&mut self, out: &mut Vec<HostAction>) {
+        if self.stage == Stage::Ready
+            && matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
+        {
+            let _ = self.send(
+                out,
+                Request::Scene(SceneRequest::Inspect),
+                None,
+                Some((Pending::SceneInspect, EDIT_WATCHDOG_MS)),
+            );
+        }
+    }
+
     fn pump_edits(&mut self, out: &mut Vec<HostAction>) {
         if self.stage != Stage::Ready || self.in_flight.is_some() {
             return;
@@ -1056,6 +1072,7 @@ impl WorkerSupervisor {
             Err(code) => {
                 self.queued.clear();
                 out.push(HostAction::EditRejected(code));
+                self.request_scene_inspect(out);
                 return self.drop_waiting_export(out, code);
             }
         };
@@ -1071,6 +1088,7 @@ impl WorkerSupervisor {
                 self.journal.release(reserved);
                 self.queued.clear();
                 out.push(HostAction::EditRejected(code));
+                self.request_scene_inspect(out);
                 self.drop_waiting_export(out, code);
             }
         }
@@ -1120,6 +1138,25 @@ impl WorkerSupervisor {
         let mut out = Vec::new();
         if self.scene_page != page {
             self.scene_page = page;
+            self.view = self.view.wrapping_add(1);
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
+    /// Show diagram page `page` in `viewport`, updating both before scheduling paint so a
+    /// page switch with a pan/zoom reset triggers a single render instead of rendering at
+    /// the old viewport and discarding it.
+    pub fn set_scene_view(&mut self, page: u32, viewport: Viewport) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.engine == WebEngine::Wathaeq {
+            return out;
+        }
+        let page_changed = self.scene_page != page;
+        let view_changed = self.viewport != Some(viewport);
+        if page_changed || view_changed {
+            self.scene_page = page;
+            self.viewport = Some(viewport);
             self.view = self.view.wrapping_add(1);
             self.schedule_paint(&mut out);
         }
@@ -1654,6 +1691,7 @@ impl WorkerSupervisor {
                 self.queued.clear();
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
+                self.request_scene_inspect(&mut out);
                 if std::mem::take(&mut self.redescribe) {
                     self.describe(&mut out);
                 }
@@ -1759,7 +1797,10 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneInspectFailed(code));
             }
             (Pending::SceneSlideDetail(_), Reply::Scene(SceneReply::SlideDetail(detail))) => {
-                out.push(HostAction::SceneSlideDetail(detail));
+                out.push(HostAction::SceneSlideDetail {
+                    rev: envelope.rev,
+                    detail,
+                });
             }
             (Pending::SceneSlideDetail(slide), Reply::Failed { code, .. }) => {
                 out.push(HostAction::SceneSlideDetailFailed { slide, code });

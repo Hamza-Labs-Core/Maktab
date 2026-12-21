@@ -90,6 +90,21 @@ impl SceneTransform {
         self.pan_by(before.x() - after.x(), before.y() - after.y())
     }
 
+    /// Pinch-zoom by `factor` while moving the midpoint from `from` to `to`, keeping the
+    /// page point under `from` directly under `to`.
+    pub fn pinch(
+        &mut self,
+        factor: f32,
+        from: ScenePoint,
+        to: ScenePoint,
+    ) -> Result<(), WebErrorCode> {
+        self.zoom_at(factor, from)?;
+        self.pan_by(
+            (from.x() - to.x()) / self.zoom,
+            (from.y() - to.y()) / self.zoom,
+        )
+    }
+
     /// Show the whole `page_w` by `page_h` page, centred, in a `view_w` by `view_h` view.
     pub fn fit(&mut self, page_w: f32, page_h: f32, view_w: f32, view_h: f32) {
         if !(page_w > 0.0 && page_h > 0.0 && view_w > 0.0 && view_h > 0.0) {
@@ -822,22 +837,21 @@ fn resized_rect(
     SceneRect::new(cx - w * 0.5, cy - h * 0.5, w, h)
 }
 
-/// Edits this editor sent that the document has not confirmed yet, oldest first. What
-/// they do to a shape's place, size and turn is shown at once, so a second drag can
-/// start where the first one left the shape, before the first one is confirmed.
+/// Edits this editor sent that the document has not confirmed yet, oldest first,
+/// tagged with the revision each edit will produce once applied. What they do to a
+/// shape's place, size and turn is shown at once, so a second drag can start where the
+/// first one left the shape, before the first one is confirmed.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SentEdits(Vec<SceneOp>);
+pub struct SentEdits(Vec<(u32, SceneOp)>);
 
 impl SentEdits {
-    pub fn push(&mut self, op: SceneOp) {
-        self.0.push(op);
+    pub fn push(&mut self, rev: u32, op: SceneOp) {
+        self.0.push((rev, op));
     }
 
-    /// The document went from revision `from` to `to`: every edit makes one revision,
-    /// so that many of the oldest edits arrived.
-    pub fn confirmed(&mut self, from: u32, to: u32) {
-        let arrived = (to.saturating_sub(from) as usize).min(self.0.len());
-        self.0.drain(..arrived);
+    /// The document reached revision `rev`: drop every edit up to and including it.
+    pub fn confirmed(&mut self, rev: u32) {
+        self.0.retain(|(target_rev, _)| *target_rev > rev);
     }
 
     /// An edit was refused. The ones sent after it were dropped with it.
@@ -849,6 +863,11 @@ impl SentEdits {
         self.0.len() as u32
     }
 
+    /// Revision of the newest edit still on its way, if any.
+    pub fn latest_rev(&self) -> Option<u32> {
+        self.0.last().map(|(rev, _)| *rev)
+    }
+
     /// Only the newest edit, to show it over what already shows the older ones.
     pub fn newest(&self) -> Self {
         Self(self.0.last().cloned().into_iter().collect())
@@ -858,12 +877,18 @@ impl SentEdits {
         self.0.is_empty()
     }
 
-    /// Where `target` is shown: its place `rect` and turn `deg` in the document, with
-    /// the edits still on their way.
-    pub fn shown(&self, target: SceneTarget, rect: SceneRect, deg: f32) -> (SceneRect, f32) {
-        self.0
-            .iter()
-            .fold((rect, deg), |(rect, deg), op| match *op {
+    /// Where `target` is shown: its place `rect` and turn `deg` in the document at
+    /// `base_rev`, with only edits whose target revision is strictly newer than `base_rev`.
+    pub fn shown_after(
+        &self,
+        base_rev: u32,
+        target: SceneTarget,
+        rect: SceneRect,
+        deg: f32,
+    ) -> (SceneRect, f32) {
+        self.0.iter().filter(|(rev, _)| *rev > base_rev).fold(
+            (rect, deg),
+            |(rect, deg), (_, op)| match *op {
                 SceneOp::Move { target: t, delta } if t == target => (
                     SceneRect::new(
                         rect.x() + delta.dx(),
@@ -877,6 +902,13 @@ impl SentEdits {
                 SceneOp::Resize { target: t, bounds } if t == target => (bounds, deg),
                 SceneOp::Rotate { target: t, angle } if t == target => (rect, angle.degrees()),
                 _ => (rect, deg),
-            })
+            },
+        )
+    }
+
+    /// Where `target` is shown: its place `rect` and turn `deg` in the document, with
+    /// every edit currently in `self` applied.
+    pub fn shown(&self, target: SceneTarget, rect: SceneRect, deg: f32) -> (SceneRect, f32) {
+        self.shown_after(0, target, rect, deg)
     }
 }

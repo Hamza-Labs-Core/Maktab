@@ -374,7 +374,10 @@ impl RosoomSession {
                     format: self.format,
                     editable: false,
                     import_simplified: false,
-                    partial: self.last_partial || self.left_out || !parsed.external.is_empty(),
+                    partial: self.last_partial
+                        || self.left_out
+                        || parsed.pages.len() > MAX_DIAGRAM_PAGES
+                        || !parsed.external.is_empty(),
                     can_undo: false,
                     can_redo: false,
                     dirty: false,
@@ -674,6 +677,9 @@ impl EngineSession for RosoomSession {
         self.rev = 0;
         self.dirty = false;
         self.last_partial = false;
+        self.too_large = false;
+        self.left_out = false;
+        self.svg_fonts_epoch = 0;
         tracing::info!(
             name: "scene.open",
             engine = WebEngine::Rosoom.as_str(),
@@ -1008,6 +1014,7 @@ impl EngineSession for RosoomSession {
         self.last_partial = false;
         self.too_large = false;
         self.left_out = false;
+        self.svg_fonts_epoch = 0;
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {

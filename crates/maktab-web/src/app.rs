@@ -959,8 +959,8 @@ pub fn AppShell() -> impl IntoView {
                     host.scene_render_slide(sid, 180, true);
                 }
             }
-            SceneHostEvent::SlideDetail(detail) => {
-                shara2e7_state.update(|st| st.on_slide_detail(detail));
+            SceneHostEvent::SlideDetail { rev, detail } => {
+                shara2e7_state.update(|st| st.on_slide_detail(detail, rev));
             }
             SceneHostEvent::SlideDetailFailed { slide, code } => {
                 let read_only = shara2e7_state
@@ -1059,6 +1059,12 @@ pub fn AppShell() -> impl IntoView {
             rosoom_state.update(|st| st.select(target));
         }
     }) as Box<dyn Fn(Option<SceneTarget>)>);
+    let select_diagram_page = StoredValue::new_local(Box::new(move |page: u32| -> bool {
+        let saved = save_scene_text();
+        rosoom_state
+            .try_update(|st| st.show_page_if_saved(page, saved))
+            .unwrap_or(false)
+    }) as Box<dyn Fn(u32) -> bool>);
     let select_slide_shape = StoredValue::new_local(Box::new(move |shape: u64| {
         if save_scene_text() {
             shara2e7_state.update(|st| st.select_shape(Some(shape)));
@@ -1663,11 +1669,9 @@ pub fn AppShell() -> impl IntoView {
             return true;
         }
         rosoom_state.update(|st| {
-            let t = &mut st.transform;
-            if let Ok(mid) = ScenePoint::new(mx1, my1) {
-                let _ = t.zoom_at(d1 / d0, mid);
+            if let (Ok(from), Ok(to)) = (ScenePoint::new(mx0, my0), ScenePoint::new(mx1, my1)) {
+                let _ = st.transform.pinch(d1 / d0, from, to);
             }
-            let _ = t.pan_by((mx0 - mx1) / t.zoom, (my0 - my1) / t.zoom);
         });
         true
     };
@@ -3091,6 +3095,7 @@ pub fn AppShell() -> impl IntoView {
                                 strings=strings
                                 on_op=apply_scene_op
                                 on_select=select_scene_target
+                                on_select_page=select_diagram_page
                                 on_commit_text=commit_scene_text
                                 on_export=export_scene
                             />

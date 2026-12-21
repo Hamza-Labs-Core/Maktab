@@ -5,7 +5,7 @@
 
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef,
-    SceneAngle, SceneOp, ScenePoint, ScenePort, SceneRect, SceneTarget, SlideDetail,
+    SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect, SceneTarget, SlideDetail,
     SlideShapeSummary, SlideSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
@@ -401,7 +401,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
     state.on_summary(deck.clone());
     // Text editing is refused until full untruncated slide detail is loaded.
     assert!(!state.can_edit_slide_text());
-    state.on_slide_detail(slide11_detail.clone());
+    state.on_slide_detail(slide11_detail.clone(), 2);
     assert!(state.can_edit_slide_text());
     assert_eq!(
         hit_test_slide_shape(&slide11_detail, ScenePoint::new(100.0, 80.0).unwrap()),
@@ -777,7 +777,7 @@ fn detail(id: u64, texts: [&str; 2], notes: &str) -> SlideDetail {
 fn leaving_a_slide_or_a_shape_saves_its_text_and_notes() {
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck(1));
-    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
     assert_eq!(state.selected_shape, Some(1100));
     state.shape_text.text = "typed".into();
     state.notes.text = "said".into();
@@ -805,10 +805,10 @@ fn leaving_a_slide_or_a_shape_saves_its_text_and_notes() {
 
     // Both edits arrive. Then Undo takes the notes back and the box shows it.
     state.on_summary(deck(3));
-    state.on_slide_detail(detail(11, ["typed", "b"], "said"));
+    state.on_slide_detail(detail(11, ["typed", "b"], "said"), 3);
     assert_eq!(state.notes.text, "said");
     state.on_summary(deck(4));
-    state.on_slide_detail(detail(11, ["typed", "b"], "n"));
+    state.on_slide_detail(detail(11, ["typed", "b"], "n"), 4);
     assert_eq!(state.notes.text, "n");
 
     // Refused text stays in the box and is offered again.
@@ -824,14 +824,14 @@ fn a_late_too_large_answer_for_another_slide_changes_nothing() {
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck(1));
     assert!(state.select_slide(22));
-    state.on_slide_detail(detail(22, ["a", "b"], ""));
+    state.on_slide_detail(detail(22, ["a", "b"], ""), 1);
     assert!(!state.on_slide_detail_failed(11, WebErrorCode::Limit));
     assert!(state.can_edit_slide_text());
     assert!(state.on_slide_detail_failed(22, WebErrorCode::Limit));
     assert!(!state.can_edit_slide_text());
     // The other slide is still editable.
     state.select_slide(11);
-    state.on_slide_detail(detail(11, ["a", "b"], ""));
+    state.on_slide_detail(detail(11, ["a", "b"], ""), 1);
     assert!(state.can_edit_slide_text());
 }
 
@@ -852,7 +852,7 @@ fn a_document_whose_tools_cannot_load_is_read_only_until_they_do() {
     assert!(slides.is_editing_mode());
 
     // Shapes the list leaves out are announced.
-    slides.on_slide_detail(detail(11, ["a", "b"], ""));
+    slides.on_slide_detail(detail(11, ["a", "b"], ""), 2);
     assert!(!slides.has_unlisted_shapes());
     let mut more = deck(3);
     more.slides[0].shape_count = 3;
@@ -866,14 +866,14 @@ fn the_first_shape_is_selected_when_editing_starts() {
     state.on_summary(deck(1));
     let mut viewing = detail(11, ["a", "b"], "n");
     viewing.shapes.clear();
-    state.on_slide_detail(viewing);
+    state.on_slide_detail(viewing, 1);
     assert_eq!(state.selected_shape, None);
-    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
     assert_eq!(state.selected_shape, Some(1100));
     assert_eq!(state.shape_text.text, "a");
     // Cleared by hand, it stays cleared.
     state.select_shape(None);
-    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
     assert_eq!(state.selected_shape, None);
 }
 
@@ -918,7 +918,7 @@ fn undo_that_removes_the_node_being_typed_in_says_the_text_was_discarded() {
 fn a_deck_edit_or_typed_text_is_unsaved_until_saved_as_a_presentation() {
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck(0));
-    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 0);
     assert!(!state.has_unsaved_work());
     let mut edited = deck(1);
     edited.dirty = true;
@@ -934,20 +934,20 @@ fn a_deck_edit_or_typed_text_is_unsaved_until_saved_as_a_presentation() {
 fn undo_that_removes_the_shape_being_typed_in_says_the_text_was_discarded() {
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck(1));
-    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
     state.select_shape(Some(1101));
     state.shape_text.text = "lost".into();
     let mut gone = detail(11, ["a", "b"], "n");
     gone.shapes.pop();
     state.on_summary(deck(2));
-    state.on_slide_detail(gone);
+    state.on_slide_detail(gone, 2);
     assert_ne!(state.selected_shape, Some(1101));
     assert!(state.text_discarded);
 
     // A whole slide removed with notes typed for it.
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck(1));
-    state.on_slide_detail(detail(11, ["a", "b"], "n"));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
     state.notes.text = "lost".into();
     let mut gone = deck(2);
     gone.slides.remove(0);
@@ -1033,8 +1033,13 @@ fn a_second_drag_made_before_the_first_is_confirmed_builds_on_it() {
         "{node:?}"
     );
 
-    // A refusal drops what was on its way and shows the document as it is.
+    // A refusal drops what was on its way and immediately restores confirmed geometry.
     state.refused();
+    let node = state.active_page_summary().unwrap().nodes[0].bounds;
+    assert!(
+        (node.x() - 150.0).abs() < 0.01 && (node.y() - 100.0).abs() < 0.01,
+        "{node:?}"
+    );
     state.on_summary(sample_diagram(2, false));
     let node = state.active_page_summary().unwrap().nodes[0].bounds;
     assert!((node.x() - 100.0).abs() < 0.01, "{node:?}");
@@ -1057,4 +1062,197 @@ fn another_page_is_shown_from_its_corner_with_nothing_selected() {
     assert_eq!((state.transform.pan_x, state.transform.pan_y), (0.0, 0.0));
     assert!((state.transform.zoom - 2.0).abs() < 1e-6, "the zoom stays");
     assert_eq!(state.active_page_summary().unwrap().index, 1);
+}
+
+#[test]
+fn refused_scene_edits_restore_confirmed_geometry_without_a_new_summary() {
+    // Rosoom: optimistic Move + Resize + Rotate, then refused() without calling on_summary.
+    let mut rosoom = RosoomEditorState::default();
+    let orig = sample_diagram(1, false);
+    let orig_node = orig.pages[0].nodes[0].clone();
+    rosoom.on_summary(orig);
+    rosoom.sent(SceneOp::Move {
+        target: NODE,
+        delta: SceneDelta::new(50.0, 25.0).unwrap(),
+    });
+    rosoom.sent(SceneOp::Resize {
+        target: NODE,
+        bounds: SceneRect::new(150.0, 125.0, 260.0, 140.0).unwrap(),
+    });
+    rosoom.sent(SceneOp::Rotate {
+        target: NODE,
+        angle: SceneAngle::new(45.0).unwrap(),
+    });
+    let optimistic = &rosoom.active_page_summary().unwrap().nodes[0];
+    assert!((optimistic.bounds.w() - 260.0).abs() < 0.01);
+    assert!((optimistic.angle.degrees() - 45.0).abs() < 0.01);
+
+    rosoom.refused();
+    let restored = &rosoom.active_page_summary().unwrap().nodes[0];
+    assert_eq!(restored.bounds, orig_node.bounds);
+    assert_eq!(restored.angle, orig_node.angle);
+
+    // Worker restart also restores confirmed geometry when optimistic ops become drafts.
+    rosoom.sent(SceneOp::Move {
+        target: NODE,
+        delta: SceneDelta::new(30.0, 10.0).unwrap(),
+    });
+    rosoom.on_worker_restarted();
+    assert_eq!(
+        rosoom.active_page_summary().unwrap().nodes[0].bounds,
+        orig_node.bounds
+    );
+
+    // Shara2e7: optimistic Move + Resize + Rotate, then refused() without calling on_slide_detail.
+    let mut slides = Shara2e7EditorState::default();
+    slides.on_summary(deck(1));
+    let orig_detail = detail(11, ["a", "b"], "n");
+    let orig_shape = orig_detail.shapes[0].clone();
+    slides.on_slide_detail(orig_detail, 1);
+    let target = SceneTarget::Shape {
+        slide: 11,
+        shape: 1100,
+    };
+    slides.sent(SceneOp::Move {
+        target,
+        delta: SceneDelta::new(40.0, 20.0).unwrap(),
+    });
+    slides.sent(SceneOp::Resize {
+        target,
+        bounds: SceneRect::new(80.0, 60.0, 500.0, 180.0).unwrap(),
+    });
+    slides.sent(SceneOp::Rotate {
+        target,
+        angle: SceneAngle::new(30.0).unwrap(),
+    });
+    let optimistic = &slides.active_slide_detail().unwrap().shapes[0];
+    assert!((optimistic.bounds.w() - 500.0).abs() < 0.01);
+    assert!((optimistic.angle.degrees() - 30.0).abs() < 0.01);
+
+    slides.refused();
+    let restored = &slides.active_slide_detail().unwrap().shapes[0];
+    assert_eq!(restored.bounds, orig_shape.bounds);
+    assert_eq!(restored.angle, orig_shape.angle);
+
+    // Worker restart also restores confirmed slide geometry.
+    slides.sent(SceneOp::Move {
+        target,
+        delta: SceneDelta::new(25.0, 0.0).unwrap(),
+    });
+    slides.on_worker_restarted(1000);
+    assert_eq!(
+        slides.active_slide_detail().unwrap().shapes[0].bounds,
+        orig_shape.bounds
+    );
+}
+
+#[test]
+fn back_to_back_slide_drags_do_not_double_apply_when_slide_detail_leads_deck_summary() {
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(1));
+    let mut d1 = detail(11, ["a", "b"], "n");
+    d1.shapes[0].bounds = SceneRect::new(100.0, 40.0, 400.0, 100.0).unwrap();
+    state.on_slide_detail(d1, 1);
+
+    let target = SceneTarget::Shape {
+        slide: 11,
+        shape: 1100,
+    };
+    let shape_x = |st: &Shara2e7EditorState| st.active_slide_detail().unwrap().shapes[0].bounds.x();
+
+    // Drag 1 (+40 -> target rev 2) and Drag 2 (+30 -> target rev 3), queued back-to-back.
+    state.sent(SceneOp::Move {
+        target,
+        delta: SceneDelta::new(40.0, 0.0).unwrap(),
+    });
+    assert!((shape_x(&state) - 140.0).abs() < 0.01);
+    state.sent(SceneOp::Move {
+        target,
+        delta: SceneDelta::new(30.0, 0.0).unwrap(),
+    });
+    assert!((shape_x(&state) - 170.0).abs() < 0.01);
+
+    // DeckSummary(rev=2) arrives first: Move +40 is confirmed, Move +30 remains in sent.
+    state.on_summary(deck(2));
+    assert!((shape_x(&state) - 170.0).abs() < 0.01);
+
+    // SlideDetail(rev=3, x=170) arrives BEFORE DeckSummary(rev=3): must NOT re-apply Move +30.
+    let mut d3 = detail(11, ["a", "b"], "n");
+    d3.shapes[0].bounds = SceneRect::new(170.0, 40.0, 400.0, 100.0).unwrap();
+    state.on_slide_detail(d3.clone(), 3);
+    assert!(
+        (shape_x(&state) - 170.0).abs() < 0.01,
+        "got {}, must not double-apply second drag to 200",
+        shape_x(&state)
+    );
+
+    // DeckSummary(rev=3) arrives: x stays 170 and sent queue is empty.
+    state.on_summary(deck(3));
+    assert!((shape_x(&state) - 170.0).abs() < 0.01);
+    assert!(!state.has_unsaved_work());
+
+    // A stale SlideDetail with detail_rev < confirmed_rev is ignored.
+    let mut stale = detail(11, ["stale", "b"], "old");
+    stale.shapes[0].bounds = SceneRect::new(100.0, 40.0, 400.0, 100.0).unwrap();
+    state.on_slide_detail(stale, 1);
+    assert!((shape_x(&state) - 170.0).abs() < 0.01);
+    assert_eq!(state.active_slide_detail().unwrap().notes, "n");
+
+    // A newer unconfirmed edit (rev 4) IS applied on top of a rev-3 SlideDetail.
+    state.sent(SceneOp::Move {
+        target,
+        delta: SceneDelta::new(20.0, 0.0).unwrap(),
+    });
+    state.on_slide_detail(d3, 3);
+    assert!((shape_x(&state) - 190.0).abs() < 0.01);
+}
+
+#[test]
+fn switching_diagram_page_keeps_current_page_and_unsaved_label_when_save_fails() {
+    let mut state = RosoomEditorState::default();
+    let mut two = sample_diagram(1, false);
+    let mut second = sample_page();
+    second.index = 1;
+    second.name = "Page 2".into();
+    two.pages.push(second);
+    state.on_summary(two);
+    state.select(Some(NODE));
+    state.label.text = "unsaved label".into();
+
+    // Simulate save_scene_text() failing (e.g. length limit or pending drafts).
+    assert_eq!(state.take_text_edits().len(), 1);
+    state.text_edits_refused();
+    assert!(!state.show_page_if_saved(1, false));
+    assert_eq!(state.active_page, 0);
+    assert_eq!(state.selected, Some(NODE));
+    assert_eq!(state.label.text, "unsaved label");
+    assert!(state.label.is_unsaved());
+
+    // Once saving succeeds, switching page proceeds cleanly.
+    assert!(state.show_page_if_saved(1, true));
+    assert_eq!(state.active_page, 1);
+    assert_eq!(state.selected, None);
+    assert_eq!((state.transform.pan_x, state.transform.pan_y), (0.0, 0.0));
+}
+
+#[test]
+fn pinching_keeps_the_page_point_under_the_moving_midpoint() {
+    let mut t = SceneTransform {
+        zoom: 1.5,
+        pan_x: 40.0,
+        pan_y: 25.0,
+        origin_x: 0.0,
+        origin_y: 0.0,
+    };
+    let from = pt(100.0, 80.0);
+    let to = pt(160.0, 120.0);
+    let page_before = t.screen_to_page(from).unwrap();
+    t.pinch(2.0, from, to).unwrap();
+    assert!((t.zoom - 3.0).abs() < 1e-6);
+    let page_after = t.screen_to_page(to).unwrap();
+    assert!(
+        (page_before.x() - page_after.x()).abs() < 1e-3
+            && (page_before.y() - page_after.y()).abs() < 1e-3,
+        "focal point drifted: before={page_before:?} after={page_after:?}"
+    );
 }

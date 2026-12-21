@@ -109,7 +109,10 @@ pub enum PdfHostEvent {
 pub enum SceneHostEvent {
     Diagram(DiagramSummary),
     Deck(DeckSummary),
-    SlideDetail(SlideDetail),
+    SlideDetail {
+        rev: u32,
+        detail: SlideDetail,
+    },
     SlideDetailFailed {
         slide: u64,
         code: WebErrorCode,
@@ -605,8 +608,15 @@ impl EngineHost {
             let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
             supervisor.edit(Command::SceneOp(op))?
         };
+        let rejected = actions.iter().find_map(|action| match action {
+            HostAction::EditRejected(code) => Some(*code),
+            _ => None,
+        });
         self.run(actions, None);
-        Ok(())
+        match rejected {
+            Some(code) => Err(code),
+            None => Ok(()),
+        }
     }
 
     /// Ask the active Rosoom or Shara2e7 worker for its latest structural summary.
@@ -1012,16 +1022,17 @@ impl EngineHost {
     }
 
     /// Show diagram page `page` at `zoom`, with page point `(x, y)` at the canvas's top
-    /// left corner.
+    /// left corner. Updates page and viewport together before painting so a page switch
+    /// with a pan/zoom reset does not dispatch an extra render at the old coordinates.
     pub fn set_scene_view(&self, page: u32, zoom: f32, x: f32, y: f32) {
-        let view = Some((zoom, x, y));
-        let changed = std::mem::replace(&mut self.0.borrow_mut().scene_view, view) != view;
-        let actions = self.with_supervisor(|supervisor| supervisor.set_scene_page(page));
-        let paged = !actions.is_empty();
+        self.0.borrow_mut().scene_view = Some((zoom, x, y));
+        let actions = match self.measure_viewport() {
+            Some(viewport) => {
+                self.with_supervisor(|supervisor| supervisor.set_scene_view(page, viewport))
+            }
+            None => self.with_supervisor(|supervisor| supervisor.set_scene_page(page)),
+        };
         self.run(actions, None);
-        if changed || paged {
-            self.measure();
-        }
     }
 
     /// Every scene edit of this session, for keeping unsaved work.
@@ -1066,12 +1077,10 @@ impl EngineHost {
         supervisor.recovery_copy_with(unsent)
     }
 
-    /// Size the backing store to the laid out canvas and request that viewport.
-    /// Wathaeq manages its own bounded viewport canvas and tile grid, so `measure()` skips it.
-    fn measure(&self) {
-        let Some(canvas) = canvas() else {
-            return;
-        };
+    /// Size the backing store to the laid out canvas and compute the matching viewport.
+    /// Wathaeq manages its own bounded viewport canvas and tile grid, so it returns `None`.
+    fn measure_viewport(&self) -> Option<Viewport> {
+        let canvas = canvas()?;
         if self
             .0
             .borrow()
@@ -1079,7 +1088,7 @@ impl EngineHost {
             .as_ref()
             .is_none_or(|sup| sup.engine() == WebEngine::Wathaeq)
         {
-            return;
+            return None;
         }
         let ratio = web_sys::window()
             .map_or(1.0, |window| window.device_pixel_ratio())
@@ -1111,13 +1120,21 @@ impl EngineHost {
             let zoom = f64::from(zoom);
             (zoom, f64::from(x) * zoom, f64::from(y) * zoom)
         });
-        let viewport = Viewport {
+        Some(Viewport {
             x: (x * ratio).round() as i32,
             y: (y * ratio).round() as i32,
             w,
             h,
             scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)) as u32,
             font_epoch: 0,
+        })
+    }
+
+    /// Size the backing store to the laid out canvas and request that viewport.
+    /// Wathaeq manages its own bounded viewport canvas and tile grid, so `measure()` skips it.
+    fn measure(&self) {
+        let Some(viewport) = self.measure_viewport() else {
+            return;
         };
         let actions = self.with_supervisor(|supervisor| supervisor.set_viewport(viewport));
         self.run(actions, None);
@@ -1414,8 +1431,8 @@ impl EngineHost {
                 HostAction::SceneDeck(summary) => {
                     self.emit_scene(SceneHostEvent::Deck(summary));
                 }
-                HostAction::SceneSlideDetail(detail) => {
-                    self.emit_scene(SceneHostEvent::SlideDetail(detail));
+                HostAction::SceneSlideDetail { rev, detail } => {
+                    self.emit_scene(SceneHostEvent::SlideDetail { rev, detail });
                 }
                 HostAction::SceneSlideDetailFailed { slide, code } => {
                     self.emit_scene(SceneHostEvent::SlideDetailFailed { slide, code });

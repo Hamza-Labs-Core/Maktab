@@ -1708,3 +1708,118 @@ fn a_diagram_paints_its_open_page_and_asks_for_another_by_number() {
     // The same page again asks for nothing more.
     assert!(rig.sup.set_scene_page(1).is_empty());
 }
+
+#[test]
+fn a_refused_scene_edit_requests_a_fresh_inspect() {
+    use maktab_protocol::web::scene::{SceneDelta, SceneOp, SceneTarget};
+    for engine in [WebEngine::Rosoom, WebEngine::Shara2e7] {
+        let mut rig = Rig::new(engine);
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        let inspects_before = rig
+            .posts
+            .iter()
+            .filter(|(req, _)| matches!(req, Request::Scene(SceneRequest::Inspect)))
+            .count();
+        // TestAdapter refuses SceneOp edits, triggering Reply::Failed -> EditRejected.
+        let op = SceneOp::Move {
+            target: SceneTarget::Node { page: 0, node: 1 },
+            delta: SceneDelta::new(20.0, 10.0).unwrap(),
+        };
+        rig.edit(Command::SceneOp(op));
+        assert_eq!(rig.rejected.len(), 1, "{engine:?} should emit EditRejected");
+        let inspects_after = rig
+            .posts
+            .iter()
+            .filter(|(req, _)| matches!(req, Request::Scene(SceneRequest::Inspect)))
+            .count();
+        assert_eq!(
+            inspects_after,
+            inspects_before + 1,
+            "{engine:?} must request fresh SceneRequest::Inspect after EditRejected"
+        );
+    }
+}
+
+#[test]
+fn switching_diagram_page_and_viewport_together_renders_once_without_discard() {
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let panned = Viewport {
+        x: 200,
+        y: 150,
+        w: 320,
+        h: 96,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    };
+    let actions = rig.sup.set_scene_view(0, panned);
+    rig.run(actions);
+    assert_eq!(rig.drawn.len(), 1);
+    assert_eq!(rig.discarded, 0);
+
+    // Switch to page 1 with pan reset to (0, 0) in one call while holding replies so an
+    // old two-step (set_scene_page then set_viewport) sequence would have rendered twice.
+    rig.hold = true;
+    let origin = Viewport {
+        x: 0,
+        y: 0,
+        ..panned
+    };
+    let actions = rig.sup.set_scene_view(1, origin);
+    rig.run(actions);
+    rig.release();
+
+    let render_pages: Vec<(u32, i32, i32)> = rig
+        .posts
+        .iter()
+        .filter_map(|(req, _)| match req {
+            Request::Scene(SceneRequest::RenderPage { page, x, y, .. }) => Some((*page, *x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(render_pages, [(1, 0, 0)]);
+    assert_eq!(rig.discarded, 0);
+}
+
+#[test]
+fn slide_detail_host_action_preserves_worker_envelope_revision() {
+    use maktab_protocol::web::scene::{SceneReply, SlideDetail};
+    let mut rig = Rig::new(WebEngine::Shara2e7);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+
+    rig.hold = true;
+    let actions = rig.sup.scene_slide_detail(11);
+    rig.run(actions);
+    let Some(HostAction::Post {
+        generation, header, ..
+    }) = rig.held.pop_front()
+    else {
+        panic!("expected held SlideDetail post");
+    };
+    let req = Envelope::<Request>::decode(&header).unwrap();
+    let detail = SlideDetail {
+        id: 11,
+        index: 0,
+        hidden: false,
+        rtl: false,
+        title: String::new(),
+        notes: String::new(),
+        shapes: Vec::new(),
+    };
+    let reply_header = Envelope {
+        v: PROTOCOL_VERSION,
+        session: SESSION,
+        generation,
+        request: req.request,
+        rev: 7,
+        view: req.view,
+        body: Reply::Scene(SceneReply::SlideDetail(detail.clone())),
+    }
+    .encode()
+    .unwrap();
+    let out = rig.sup.reply(generation, &reply_header, Arrived::None);
+    assert_eq!(out, [HostAction::SceneSlideDetail { rev: 7, detail }]);
+}

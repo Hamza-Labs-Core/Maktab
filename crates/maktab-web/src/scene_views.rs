@@ -42,6 +42,7 @@ use web_sys::{
 
 /// Local UI callback wrapper safe inside Leptos `<Show>` closures.
 pub type LocalCb<T> = StoredValue<Box<dyn Fn(T)>, LocalStorage>;
+pub type LocalRetCb<T, R> = StoredValue<Box<dyn Fn(T) -> R>, LocalStorage>;
 pub type LocalVoidCb = StoredValue<Box<dyn Fn()>, LocalStorage>;
 
 const BTN_SEC: &str = "icon-btn";
@@ -292,6 +293,7 @@ pub fn RosoomEditorView(
     strings: Memo<LocaleStrings>,
     on_op: LocalCb<SceneOp>,
     on_select: LocalCb<Option<SceneTarget>>,
+    on_select_page: LocalRetCb<u32, bool>,
     on_commit_text: LocalVoidCb,
     on_export: LocalCb<LocalFormat>,
 ) -> impl IntoView {
@@ -553,8 +555,7 @@ pub fn RosoomEditorView(
                         .and_then(|el| el.get_attribute("data-page"))
                         .and_then(|v| v.parse::<u32>().ok());
                     if let Some(page) = page {
-                        apply_label();
-                        rosoom.update(|st| st.show_page(page));
+                        on_select_page.with_value(|f| f(page));
                     }
                 });
                 bag.on(&tabs, "keydown", move |ev| {
@@ -582,15 +583,15 @@ pub fn RosoomEditorView(
                             .copied()
                     });
                     if let Some(page) = next {
-                        apply_label();
-                        rosoom.update(|st| st.show_page(page));
-                        if let Some(tab) = doc().and_then(|d| {
-                            d.query_selector(&format!("#rosoomPageTabs [data-page=\"{page}\"]"))
-                                .ok()
-                                .flatten()
-                        }) {
-                            if let Ok(tab) = tab.dyn_into::<web_sys::HtmlElement>() {
-                                let _ = tab.focus();
+                        if on_select_page.with_value(|f| f(page)) {
+                            if let Some(tab) = doc().and_then(|d| {
+                                d.query_selector(&format!("#rosoomPageTabs [data-page=\"{page}\"]"))
+                                    .ok()
+                                    .flatten()
+                            }) {
+                                if let Ok(tab) = tab.dyn_into::<web_sys::HtmlElement>() {
+                                    let _ = tab.focus();
+                                }
                             }
                         }
                     }

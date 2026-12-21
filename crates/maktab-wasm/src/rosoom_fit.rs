@@ -34,10 +34,33 @@ pub fn show_what_fits(bytes: &[u8]) -> Option<(Document, bool)> {
     };
     let file = roxmltree::Document::parse_with_options(text, options).ok()?;
     let root = file.root_element();
-    let mut pages: Vec<(String, Option<String>)> = Vec::new();
+    let mut doc = Document {
+        pages: Vec::new(),
+        external: Vec::new(),
+    };
     let mut left_out = false;
+    let mut shown = 0usize;
+    let mut any = false;
+    let mut push_page = |name: &str, model: Option<&str>| {
+        let read = model
+            .filter(|_| shown < MAX_SHOWN_ITEMS)
+            .and_then(|model| read_page(name, model));
+        match read {
+            Some((page, cut)) => {
+                shown += count_items(&page.items);
+                left_out |= cut;
+                any |= !page.items.is_empty();
+                doc.pages.push(page);
+            }
+            None => {
+                left_out = true;
+                let (w, h) = model.map_or((850.0, 1100.0), page_size);
+                doc.pages.push(Page::new(name, w, h));
+            }
+        }
+    };
     match root.tag_name().name() {
-        "mxGraphModel" => pages.push(("Page-1".to_owned(), Some(text[root.range()].to_owned()))),
+        "mxGraphModel" => push_page("Page-1", Some(&text[root.range()])),
         "mxfile" => {
             for (index, diagram) in root
                 .children()
@@ -48,40 +71,21 @@ pub fn show_what_fits(bytes: &[u8]) -> Option<(Document, bool)> {
                     left_out = true;
                     break;
                 }
-                let name = diagram.attribute("name").unwrap_or("Diagram").to_owned();
+                let name = diagram.attribute("name").unwrap_or("Diagram");
+                // Expand and parse one page at a time so at most one decompressed XML
+                // buffer lives in worker memory.
+                let expanded: Option<String>;
                 let model = match diagram.first_element_child() {
-                    Some(model) => Some(text[model.range()].to_owned()),
-                    None => diagram.text().and_then(expand_page),
+                    Some(model) => Some(&text[model.range()]),
+                    None => {
+                        expanded = diagram.text().and_then(expand_page);
+                        expanded.as_deref()
+                    }
                 };
-                pages.push((name, model));
+                push_page(name, model);
             }
         }
         _ => return None,
-    }
-    let mut doc = Document {
-        pages: Vec::with_capacity(pages.len()),
-        external: Vec::new(),
-    };
-    let mut shown = 0usize;
-    let mut any = false;
-    for (name, model) in pages {
-        let read = model
-            .as_deref()
-            .filter(|_| shown < MAX_SHOWN_ITEMS)
-            .and_then(|model| read_page(&name, model));
-        match read {
-            Some((page, cut)) => {
-                shown += count_items(&page.items);
-                left_out |= cut;
-                any |= !page.items.is_empty();
-                doc.pages.push(page);
-            }
-            None => {
-                left_out = true;
-                let (w, h) = model.as_deref().map_or((850.0, 1100.0), page_size);
-                doc.pages.push(Page::new(&name, w, h));
-            }
-        }
     }
     any.then_some((doc, left_out))
 }

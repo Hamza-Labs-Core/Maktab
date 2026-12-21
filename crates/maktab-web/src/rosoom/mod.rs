@@ -17,6 +17,8 @@ use maktab_protocol::web::{LocalFormat, WebErrorCode};
 #[derive(Clone, Debug)]
 pub struct RosoomEditorState {
     pub summary: Option<DiagramSummary>,
+    /// Last worker-confirmed summary without optimistic `sent` geometry applied.
+    confirmed_summary: Option<DiagramSummary>,
     pub active_page: u32,
     pub selected: Option<SceneTarget>,
     pub transform: SceneTransform,
@@ -45,6 +47,7 @@ impl Default for RosoomEditorState {
     fn default() -> Self {
         Self {
             summary: None,
+            confirmed_summary: None,
             active_page: 0,
             selected: None,
             transform: SceneTransform::default(),
@@ -92,22 +95,29 @@ impl RosoomEditorState {
             .find(|n| n.id == node)
     }
 
+    fn rev(&self) -> u32 {
+        self.summary.as_ref().map_or(0, |s| s.rev)
+    }
+
     /// Revision the document will have once every edit on its way has arrived.
     pub fn expected_rev(&self) -> u32 {
-        self.summary.as_ref().map_or(0, |s| s.rev) + self.sent.len()
+        self.sent.latest_rev().unwrap_or(self.rev()).max(self.rev())
     }
 
     /// An edit left for the document. A move, resize or turn shows at once.
     pub fn sent(&mut self, op: SceneOp) {
-        self.sent.push(op);
+        let next_rev = self.expected_rev().saturating_add(1);
+        self.sent.push(next_rev, op);
         if let Some(summary) = self.summary.as_mut() {
             show_sent(summary, &self.sent.newest());
         }
     }
 
     /// The document refused an edit, and dropped the ones sent after it.
+    /// Restores the last worker-confirmed geometry immediately.
     pub fn refused(&mut self) {
         self.sent.clear();
+        self.summary = self.confirmed_summary.clone();
         self.text_edits_refused();
     }
 
@@ -133,10 +143,20 @@ impl RosoomEditorState {
         self.transform.pan_y = 0.0;
     }
 
-    pub fn on_summary(&mut self, mut summary: DiagramSummary) {
-        if let Some(old) = self.summary.as_ref() {
-            self.sent.confirmed(old.rev, summary.rev);
+    /// Show page `index` only when any unsaved label edit was saved (`saved == true`).
+    /// Keeps the current page, selection and unsaved text intact when `saved` is `false`.
+    pub fn show_page_if_saved(&mut self, index: u32, saved: bool) -> bool {
+        if !saved {
+            return false;
         }
+        self.show_page(index);
+        true
+    }
+
+    pub fn on_summary(&mut self, summary: DiagramSummary) {
+        self.sent.confirmed(summary.rev);
+        self.confirmed_summary = Some(summary.clone());
+        let mut summary = summary;
         show_sent(&mut summary, &self.sent);
         if summary.pages.iter().all(|p| p.index != self.active_page) {
             self.active_page = summary.pages.first().map_or(0, |p| p.index);
@@ -430,6 +450,7 @@ impl RosoomEditorState {
     pub fn on_worker_restarted(&mut self) {
         // Edits on their way are kept aside as drafts, not applied.
         self.sent.clear();
+        self.summary = self.confirmed_summary.clone();
         self.gesture = None;
         self.active_guides.clear();
         self.connect_from = None;

@@ -628,3 +628,35 @@ fn a_diagram_with_no_readable_page_still_fails_cleanly() {
         Reply::Failed { .. }
     ));
 }
+
+#[test]
+fn readonly_diagram_over_page_cap_reports_partial_and_create_clears_too_large_flags() {
+    use maktab_wasm::dispatch::EngineSession;
+
+    // 65 pages exceeds MAX_DIAGRAM_PAGES (64), forcing read-only fallback with pages omitted.
+    let pages: String = (0..65)
+        .map(|i| format!(r#"<diagram name="P{i}">{}</diagram>"#, model(&cell(i, "x"))))
+        .collect();
+    let xml = format!(r#"<mxfile>{pages}</mxfile>"#);
+    let mut session = RosoomSession::default();
+    session.open(LocalFormat::Drawio, xml.as_bytes()).unwrap();
+    let SceneReply::Diagram(sum) = session.scene_inspect().unwrap() else {
+        panic!("expected DiagramSummary");
+    };
+    assert!(!sum.editable);
+    assert!(sum.too_large);
+    assert!(sum.partial, "pages past MAX_DIAGRAM_PAGES must set partial");
+    assert_eq!(
+        sum.pages.len(),
+        maktab_protocol::web::scene::MAX_DIAGRAM_PAGES
+    );
+
+    // Creating a fresh blank diagram directly on the same session must clear too_large / left_out.
+    session.create(false).unwrap();
+    let SceneReply::Diagram(fresh) = session.scene_inspect().unwrap() else {
+        panic!("expected DiagramSummary");
+    };
+    assert!(fresh.editable);
+    assert!(!fresh.too_large);
+    assert!(!fresh.partial);
+}

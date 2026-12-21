@@ -21,6 +21,8 @@ pub struct Shara2e7EditorState {
     pub active_slide: Option<u64>,
     /// Full untruncated notes & shapes fetched on demand for `active_slide` (or current presented slide).
     pub active_detail: Option<SlideDetail>,
+    /// Last worker-confirmed slide detail and its revision, without optimistic `sent` geometry applied.
+    confirmed_detail: Option<(u32, SlideDetail)>,
     /// True when the active slide's full detail failed to load due to size cap; blocks writing back clipped text.
     pub detail_limit_exceeded: bool,
     /// Why the editing tools could not load for this document, if they could not.
@@ -50,6 +52,7 @@ impl Default for Shara2e7EditorState {
             summary: None,
             active_slide: None,
             active_detail: None,
+            confirmed_detail: None,
             detail_limit_exceeded: false,
             inspect_failed: None,
             selected_shape: None,
@@ -129,20 +132,27 @@ impl Shara2e7EditorState {
 
     /// Revision the deck will have once every edit on its way has arrived.
     pub fn expected_rev(&self) -> u32 {
-        self.rev() + self.sent.len()
+        let base = self
+            .confirmed_detail
+            .as_ref()
+            .map_or(self.rev(), |(rev, _)| self.rev().max(*rev));
+        self.sent.latest_rev().unwrap_or(base).max(base)
     }
 
     /// An edit left for the deck. A move, resize or turn shows at once.
     pub fn sent(&mut self, op: SceneOp) {
-        self.sent.push(op);
+        let next_rev = self.expected_rev().saturating_add(1);
+        self.sent.push(next_rev, op);
         if let Some(detail) = self.active_detail.as_mut() {
-            show_sent(detail, &self.sent.newest());
+            show_sent(detail, &self.sent.newest(), 0);
         }
     }
 
     /// The deck refused an edit, and dropped the ones sent after it.
+    /// Restores the last worker-confirmed slide geometry immediately.
     pub fn refused(&mut self) {
         self.sent.clear();
+        self.active_detail = self.confirmed_detail.as_ref().map(|(_, d)| d.clone());
         self.text_edits_refused();
     }
 
@@ -198,9 +208,7 @@ impl Shara2e7EditorState {
     }
 
     pub fn on_summary(&mut self, summary: DeckSummary) {
-        if let Some(old) = self.summary.as_ref() {
-            self.sent.confirmed(old.rev, summary.rev);
-        }
+        self.sent.confirmed(summary.rev);
         let active_still_exists = self
             .active_slide
             .is_some_and(|id| summary.slides.iter().any(|s| s.id == id));
@@ -208,6 +216,7 @@ impl Shara2e7EditorState {
             self.text_discarded |= self.shape_text.is_unsaved() || self.notes.is_unsaved();
             self.active_slide = summary.slides.first().map(|s| s.id);
             self.active_detail = None;
+            self.confirmed_detail = None;
             self.detail_limit_exceeded = false;
             self.selected_shape = None;
             self.gesture = None;
@@ -225,10 +234,10 @@ impl Shara2e7EditorState {
         self.summary = Some(summary);
     }
 
-    /// Apply full untruncated per-slide detail received from the worker.
-    /// Ignores stale out-of-order replies for slides that are no longer active/presented.
-    pub fn on_slide_detail(&mut self, mut detail: SlideDetail) {
-        show_sent(&mut detail, &self.sent);
+    /// Apply full untruncated per-slide detail received from the worker at `detail_rev`.
+    /// Ignores stale replies for slides that are no longer active/presented or from an
+    /// older revision than the latest confirmed deck summary or slide detail.
+    pub fn on_slide_detail(&mut self, detail: SlideDetail, detail_rev: u32) {
         let expected_id = if self.presenter.is_presenting() {
             self.presenter.current_slide_id().or(self.active_slide)
         } else {
@@ -237,6 +246,19 @@ impl Shara2e7EditorState {
         if expected_id != Some(detail.id) {
             return;
         }
+        if detail_rev < self.rev() {
+            return;
+        }
+        if self
+            .confirmed_detail
+            .as_ref()
+            .is_some_and(|(rev, d)| d.id == detail.id && detail_rev < *rev)
+        {
+            return;
+        }
+        self.confirmed_detail = Some((detail_rev, detail.clone()));
+        let mut detail = detail;
+        show_sent(&mut detail, &self.sent, detail_rev);
         self.detail_limit_exceeded = false;
         let slide_changed = self.active_detail.as_ref().map(|d| d.id) != Some(detail.id);
         let had_shapes = self
@@ -245,7 +267,7 @@ impl Shara2e7EditorState {
             .is_some_and(|d| !d.shapes.is_empty());
         let target_is_editor_slide = self.active_slide == Some(detail.id);
         if target_is_editor_slide {
-            let rev = self.rev();
+            let rev = self.rev().max(detail_rev);
             let kept = self
                 .selected_shape
                 .filter(|id| !slide_changed && detail.shapes.iter().any(|sh| sh.id == *id));
@@ -499,6 +521,7 @@ impl Shara2e7EditorState {
     pub fn on_worker_restarted(&mut self, now_ms: u64) -> bool {
         // Edits on their way are kept aside as drafts, not applied.
         self.sent.clear();
+        self.active_detail = self.confirmed_detail.as_ref().map(|(_, d)| d.clone());
         self.gesture = None;
         self.active_guides.clear();
         self.worker_restarted_notice = true;
@@ -514,8 +537,9 @@ impl Shara2e7EditorState {
     }
 }
 
-/// Show the moves, resizes and turns still on their way on the slide.
-fn show_sent(detail: &mut SlideDetail, sent: &SentEdits) {
+/// Show the moves, resizes and turns still on their way on the slide that have not yet
+/// been included in `base_rev`.
+fn show_sent(detail: &mut SlideDetail, sent: &SentEdits, base_rev: u32) {
     if sent.is_empty() {
         return;
     }
@@ -524,7 +548,7 @@ fn show_sent(detail: &mut SlideDetail, sent: &SentEdits) {
             slide: detail.id,
             shape: shape.id,
         };
-        let (bounds, deg) = sent.shown(target, shape.bounds, shape.angle.degrees());
+        let (bounds, deg) = sent.shown_after(base_rev, target, shape.bounds, shape.angle.degrees());
         shape.bounds = bounds;
         if let Ok(angle) = SceneAngle::new(deg) {
             shape.angle = angle;
