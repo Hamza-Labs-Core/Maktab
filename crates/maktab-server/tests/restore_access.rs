@@ -17,10 +17,12 @@
 
 #[path = "support/share_db.rs"]
 mod share_db;
+#[path = "support/write_guard.rs"]
+mod write_guard;
 
 use maktab_crypto::blob::WorkspaceBlobKeys;
 use maktab_crypto::share::ShareToken;
-use maktab_crypto::{OsRandom, SecretBytes};
+use maktab_crypto::{OsRandom, SecretBytes, SecretString};
 use maktab_protocol::acl::Permissions;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
@@ -44,7 +46,7 @@ use maktab_server::drive::gateway::{
 };
 use maktab_server::drive::invites::InviteLocation;
 use maktab_server::drive::share_blob::link_subject;
-use maktab_server::drive::share_gateway::{LinkLocation, Redemption};
+use maktab_server::drive::share_gateway::{GateRequest, LinkLocation, Redemption};
 use maktab_server::drive::trash::{DriveTrashService, RestoreItem};
 use maktab_server::drive::tree::{DriveTree, MoveItem, Trash};
 use maktab_server::drive::{DriveError, InMemoryRetentionHolds};
@@ -544,8 +546,14 @@ fn kind(revocation: AclRevocation) -> &'static str {
         AclRevocation::LinkChanged { .. } => "LinkChanged",
         AclRevocation::InviteCancelled { .. } => "InviteCancelled",
         AclRevocation::TransferWithdrawn { .. } => "TransferWithdrawn",
+        AclRevocation::LinkLockout { .. } => "LinkLockout",
+        AclRevocation::LinkCeiling { .. } => "LinkCeiling",
     }
 }
+
+/// Entries that keep a count, not access: no row of [`OPS`] takes access away with them.
+/// `a_restore_keeps_passcode_lockouts_and_the_link_ceiling` covers them.
+const COUNTER_KINDS: [&str; 2] = ["LinkLockout", "LinkCeiling"];
 
 const KINDS: [&str; 17] = [
     "Grant",
@@ -839,14 +847,10 @@ const OPS: &[Op] = &[
     },
     Op {
         then: |s| s.take_out_of_trash(s.shared, None),
-        ..op(
-            "folder deleted permanently",
-            &["Trashed", "Purged", "Purged", "Purged", "Purged"],
-            |s| {
-                s.trash(s.shared);
-                s.purge(4);
-            },
-        )
+        ..op("folder deleted permanently", &["Trashed", "Purged"], |s| {
+            s.trash(s.shared);
+            s.purge(4);
+        })
     },
     Op {
         first: |s| s.trash(s.report),
@@ -862,7 +866,7 @@ const OPS: &[Op] = &[
         then: |s| s.take_out_of_trash(s.report, None),
         ..op(
             "deleted permanently in a folder newer than the backup",
-            &["Moved", "Trashed", "Purged", "Purged"],
+            &["Moved", "Trashed", "Purged"],
             |s| {
                 let folder = s.w.folder(s.w.root, "new");
                 s.move_to(s.report, folder);
@@ -1384,107 +1388,36 @@ const SQL_WRITES: &[(&str, &str)] = &[
         "0607_restore_reconcile_fence.sql::drive_reconcile_lift",
         "the restore fence",
     ),
+    (
+        "0609_identity_restore.sql::drive_reconcile_lift",
+        "the restore fence, and a new restore generation",
+    ),
 ];
 
-/// Whether a line of SQL updates, deletes from or truncates an access table. `inserting` is
-/// the table of the `INSERT` it may belong to, for `ON CONFLICT DO UPDATE`.
-fn writes_access_table(line: &str, inserting: &mut Option<String>) -> bool {
-    let word = |rest: &str| -> String {
-        rest.trim_start()
-            .trim_start_matches("ONLY ")
-            .trim_start_matches("public.")
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect()
-    };
-    if let Some((_, rest)) = line.split_once("INSERT INTO ") {
-        *inserting = Some(word(rest));
-    }
-    let is_access = |table: &str| ACCESS_TABLES.contains(&table);
-    (line.contains("DO UPDATE") && inserting.as_deref().is_some_and(is_access))
-        || ["UPDATE ", "DELETE FROM ", "TRUNCATE ", "TRUNCATE TABLE "]
-            .iter()
-            .any(|verb| {
-                line.match_indices(verb)
-                    .any(|(at, _)| is_access(&word(&line[at + verb.len()..])))
-            })
-}
-
-/// The name of the function a line of Rust declares.
-fn declared(line: &str) -> Option<String> {
-    let mut rest = line;
-    for prefix in [
-        "pub(crate) ",
-        "pub(super) ",
-        "pub ",
-        "const ",
-        "async ",
-        "unsafe ",
-    ] {
-        rest = rest.strip_prefix(prefix).unwrap_or(rest);
-    }
-    let name: String = rest
-        .strip_prefix("fn ")?
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    Some(name)
-}
-
-fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("source folder") {
-        let path = entry.expect("source entry").path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-/// The code lines of `src`, each with the file and function it is in, without tests.
-fn source_lines() -> Vec<(String, String)> {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
-    let mut lines = Vec::new();
-    for path in files {
-        let file = path
-            .strip_prefix(&src)
-            .expect("inside src")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text = std::fs::read_to_string(&path)
-            .expect("source file")
-            .replace("\r\n", "\n");
-        let code = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
-        let mut function = String::from("(module)");
-        for line in code.lines().map(str::trim) {
-            if line.starts_with("//") {
-                continue;
-            }
-            if let Some(name) = declared(line) {
-                function = name;
-            }
-            lines.push((format!("{file}::{function}"), String::from(line)));
-        }
-    }
-    lines
-}
+/// Functions that build the name of a table they write at run time, with why that is
+/// safe. Any other is refused: the guards cannot tell which table it writes.
+const DYNAMIC_WRITES: &[(&str, &str)] = &[];
 
 #[test]
 fn every_write_to_an_access_table_is_accounted_for() {
-    let lines = source_lines();
+    let bodies = write_guard::rust_functions();
     let mut found: BTreeSet<&str> = BTreeSet::new();
-    let (mut inserting, mut current) = (None, "");
-    for (at, line) in &lines {
-        if at != current {
-            (inserting, current) = (None, at);
+    let mut dynamic: BTreeSet<&str> = BTreeSet::new();
+    for body in &bodies {
+        let writes = write_guard::writes(&body.sql, &ACCESS_TABLES);
+        if !writes.tables.is_empty() {
+            found.insert(&body.at);
         }
-        if writes_access_table(line, &mut inserting) {
-            found.insert(at);
+        if writes.dynamic {
+            dynamic.insert(&body.at);
         }
     }
+    let allowed: BTreeSet<&str> = DYNAMIC_WRITES.iter().map(|(at, _)| *at).collect();
+    assert_eq!(
+        dynamic, allowed,
+        "these write a table named at run time; write the table out, or list them in \
+         DYNAMIC_WRITES with why it cannot be an access table"
+    );
     let listed: BTreeSet<&str> = WRITES.iter().map(|(write, _)| *write).collect();
     let unlisted: Vec<_> = found.difference(&listed).collect();
     assert!(
@@ -1498,15 +1431,10 @@ fn every_write_to_an_access_table_is_accounted_for() {
     let mut used = BTreeSet::new();
     for (write, callers) in WRITES {
         let (_, name) = write.split_once("::").expect("file::function");
-        let calls_it = |line: &str| {
-            [".", "::"]
-                .iter()
-                .any(|dot| line.contains(&format!("{dot}{name}(")))
-        };
-        let mut calls: BTreeSet<&str> = lines
+        let mut calls: BTreeSet<&str> = bodies
             .iter()
-            .filter(|(at, line)| at != write && declared(line).is_none() && calls_it(line))
-            .map(|(at, _)| at.as_str())
+            .filter(|body| body.at != *write && write_guard::references(&body.code, name))
+            .map(|body| body.at.as_str())
             .collect();
         // A public entry point is listed as its own caller.
         if callers.iter().any(|(caller, _)| caller == write) {
@@ -1535,30 +1463,16 @@ fn every_write_to_an_access_table_is_accounted_for() {
 
 #[test]
 fn every_migration_that_writes_an_access_table_is_accounted_for() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
     let mut found = BTreeSet::new();
-    for entry in std::fs::read_dir(dir).expect("migrations") {
-        let path = entry.expect("migration").path();
-        let file = path.file_name().expect("name").to_string_lossy();
-        let text = std::fs::read_to_string(&path).expect("migration text");
-        let mut function = String::from("(statement)");
-        let mut inserting = None;
-        for line in text.lines() {
-            if line.trim_start().starts_with("--") {
-                continue;
-            }
-            if let Some((_, rest)) = line.split_once("FUNCTION ") {
-                if line.starts_with("CREATE ") {
-                    function = rest.split('(').next().unwrap_or_default().to_owned();
-                }
-            }
-            if writes_access_table(line, &mut inserting) {
-                found.insert(format!("{file}::{function}"));
-            }
-            // The end of a function body.
-            if line.starts_with("$$") {
-                function = String::from("(statement)");
-            }
+    for body in write_guard::sql_functions() {
+        let writes = write_guard::writes(&body.sql, &ACCESS_TABLES);
+        assert!(
+            !writes.dynamic || SQL_DYNAMIC.contains(&body.at.as_str()),
+            "{} writes a table named at run time",
+            body.at
+        );
+        if !writes.tables.is_empty() {
+            found.insert(body.at);
         }
     }
     let listed: BTreeSet<String> = SQL_WRITES
@@ -1569,6 +1483,66 @@ fn every_migration_that_writes_an_access_table_is_accounted_for() {
         found, listed,
         "if a new one can take access away, ledger it and add a row to OPS"
     );
+}
+
+/// Migration functions with dynamic SQL that cannot reach an access table.
+const SQL_DYNAMIC: &[&str] = &[];
+
+/// The guard reads functions whole, in any case, and through quotes, and refuses a table
+/// named at run time.
+#[test]
+fn the_guard_sees_split_quoted_lower_case_and_dynamic_writes() {
+    let tables = ["acl_entries"];
+    for (sql, expected) in [
+        ("UPDATE acl_entries SET role = 1", true),
+        ("update public.\"acl_entries\" set role = 1", true),
+        ("DELETE\n   FROM\n acl_entries WHERE true", true),
+        ("TRUNCATE TABLE ONLY acl_entries", true),
+        (
+            "INSERT INTO acl_entries (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = 2",
+            true,
+        ),
+        ("SELECT 1 FROM acl_entries FOR UPDATE", false),
+        ("UPDATE share_links SET revoked = true", false),
+    ] {
+        let found = write_guard::writes(&write_guard::normalize(sql), &tables);
+        assert_eq!(!found.tables.is_empty(), expected, "{sql}");
+        assert!(!found.dynamic, "{sql}");
+    }
+    for sql in [
+        "UPDATE {table} SET role = 1",
+        "EXECUTE format('UPDATE %I SET role = 1', t)",
+        "EXECUTE 'DELETE FROM ' || quote_ident(t)",
+    ] {
+        assert!(
+            write_guard::writes(&write_guard::normalize(sql), &tables).dynamic,
+            "{sql}"
+        );
+    }
+    // Rust: a statement over two lines and in two string pieces, and a table name added
+    // in code.
+    for source in [
+        "tx.execute(\"UPDATE \\\n  acl_entries SET a = 1\", &[])",
+        "tx.execute(concat!(\"DELETE FROM \", \"acl_entries\"), &[])",
+    ] {
+        let found = write_guard::writes(&write_guard::rust_sql(source), &tables);
+        assert_eq!(found.tables, ["acl_entries"], "{source}");
+    }
+    let built = "let q = String::from(\"DELETE FROM \") + table; tx.execute(&q, &[])";
+    assert!(write_guard::writes(&write_guard::rust_sql(built), &tables).dynamic);
+    let locked = "tx.query(\"SELECT 1 FROM acl_entries FOR UPDATE\", &[&a])";
+    assert!(!write_guard::writes(&write_guard::rust_sql(locked), &tables).dynamic);
+    // A name passed on rather than called.
+    let code = "fn caller() { let f = Store::acl_delete_entry; tx.map(f) }";
+    assert!(write_guard::references(code, "acl_delete_entry"));
+    assert!(!write_guard::references(
+        "fn acl_delete_entry() {}",
+        "acl_delete_entry"
+    ));
+    assert!(!write_guard::references(
+        "x.acl_delete_entry_all()",
+        "acl_delete_entry"
+    ));
 }
 
 /// A folder trashed on its own, inside one that is purged before it, is kept, in the root.
@@ -1634,4 +1608,213 @@ fn an_item_moved_to_a_missing_folder_is_left_to_its_owner() {
             assert_eq!(s.w.role_of(who, item), None);
         }
     }
+}
+
+/// The failed-attempt counters of the folder link: per source (failures, day, day
+/// failures, wait), and the link's own (day, day failures, alerted day).
+type Counters = (
+    BTreeMap<Vec<u8>, (i32, i64, i32, Option<i64>)>,
+    Option<(i64, i32, Option<i64>)>,
+);
+
+fn counters(s: &Stage) -> Counters {
+    let mut client = s.w.db.connect_superuser();
+    let link = s.folder_link.id.0;
+    let sources = client
+        .query(
+            "SELECT source_mac, failures, day, day_failures, \
+                    EXTRACT(EPOCH FROM blocked_until)::bigint \
+               FROM link_failures WHERE link_id = $1",
+            &[&link],
+        )
+        .expect("link_failures")
+        .iter()
+        .map(|row| (row.get(0), (row.get(1), row.get(2), row.get(3), row.get(4))))
+        .collect();
+    let pressure = client
+        .query_opt(
+            "SELECT day, day_failures, alerted_day FROM link_pressure WHERE link_id = $1",
+            &[&link],
+        )
+        .expect("link_pressure")
+        .map(|row| (row.get(0), row.get(1), row.get(2)));
+    (sources, pressure)
+}
+
+/// A restore must not reset a passcode lockout or take a link off its daily ceiling of
+/// wrong attempts: the guesser would get their guesses back.
+#[test]
+fn a_restore_keeps_passcode_lockouts_and_the_link_ceiling() {
+    let Some(s) = Stage::new("counters") else {
+        return;
+    };
+    let w = &s.w;
+    let passcode = PatchLinkRequest {
+        passcode: Some(Some(String::from("open sesame"))),
+        ..PatchLinkRequest::default()
+    };
+    s.patch(s.shared, &s.folder_link, passcode);
+    s.known.set(w.ledger.read_all().expect("ledger").len());
+    s.backup("backup");
+
+    // Ten free failures per source, then a wait; the link's ceiling a little higher.
+    let gateway = w.gateway_with_ceiling(12);
+    let location = w.locate_link(&s.folder_link.token).expect("routable");
+    let wrong = SecretString::new("battery staple");
+    let right = SecretString::new("open sesame");
+    let guesser = share_db::browser_nonce();
+    let another = share_db::browser_nonce();
+    let attempt_from = |nonce: &[u8], passcode: &SecretString| {
+        let input = Redemption {
+            gate: GateRequest {
+                passcode: Some(passcode),
+                ..w.gate(&s.folder_link.token, nonce)
+            },
+            otp: None,
+        };
+        w.try_app(|tx| gateway.redeem(tx, location, &input))
+            .ok()
+            .and_then(|gate| gate.granted())
+            .is_some()
+    };
+    let attempt = |passcode: &SecretString| attempt_from(&guesser, passcode);
+    for _ in 0..12 {
+        assert!(!attempt(&wrong));
+    }
+    // Someone else takes the link to its ceiling.
+    for _ in 0..4 {
+        assert!(!attempt_from(&another, &wrong));
+    }
+    assert!(!attempt(&right), "the guesser waits");
+    let before = counters(&s);
+    let locked: Vec<_> = before
+        .0
+        .iter()
+        .filter(|(_, (.., until))| until.is_some())
+        .collect();
+    assert!(
+        !locked.is_empty(),
+        "the guesser was made to wait: {before:?}"
+    );
+    let (_, day_failures, alerted) = before.1.expect("the link's count");
+    assert!(day_failures >= 12 && alerted.is_some(), "{before:?}");
+    let kinds: BTreeSet<&str> = s
+        .ledger()
+        .iter()
+        .map(|entry| entry.acl.map_or("blob", kind))
+        .collect();
+    assert_eq!(kinds, BTreeSet::from(COUNTER_KINDS), "ledger entries");
+
+    s.restore("backup");
+    assert_eq!(
+        counters(&s),
+        Counters::default(),
+        "the backup has no counts"
+    );
+    assert_eq!(s.fence(), 1, "startup fences the workspace");
+    s.reconcile();
+    let after = counters(&s);
+    for (source, (failures, day, day_failures, until)) in locked {
+        let (kept_failures, kept_day, kept_day_failures, kept_until) =
+            after.0.get(source).copied().expect("the lockout is kept");
+        assert!(kept_failures >= *failures);
+        assert_eq!(kept_day, *day);
+        assert!(kept_day_failures >= *day_failures);
+        assert!(kept_until >= *until);
+    }
+    let (_, kept, kept_alert) = after.1.expect("the link's count is kept");
+    assert!(kept >= 12 && kept_alert == alerted, "{after:?}");
+    assert!(
+        !attempt(&right),
+        "the guesser still waits after the restore"
+    );
+    // Applied once: a second reconcile changes nothing.
+    s.reconcile();
+    assert_eq!(counters(&s), after);
+}
+
+/// A permanent deletion is one ledger entry, whatever it deletes, naming every item.
+#[test]
+fn a_permanent_deletion_is_one_ledger_entry_with_every_item() {
+    let Some(s) = Stage::new("purgeone") else {
+        return;
+    };
+    s.backup("start");
+    s.trash(s.shared);
+    s.known.set(s.w.ledger.read_all().expect("ledger").len());
+    s.purge(4);
+    let ledger = s.ledger();
+    assert_eq!(ledger.len(), 1, "one entry");
+    let entry = &ledger[0];
+    assert_eq!(entry.acl, Some(AclRevocation::Purged { item_id: s.shared }));
+    assert_eq!(entry.items.first(), Some(&s.shared), "top down");
+    let items: BTreeSet<ItemId> = entry.items.iter().copied().collect();
+    assert_eq!(
+        items,
+        BTreeSet::from([s.shared, s.report, s.sub, s.deep]),
+        "every item of the deletion"
+    );
+}
+
+/// A deletion the ledger cannot take deletes nothing and leaves nothing for a restore to
+/// apply: no one is locked out of the workspace.
+#[test]
+fn a_deletion_the_ledger_refuses_deletes_nothing_and_fences_nothing() {
+    let Some(s) = Stage::new("purgefail") else {
+        return;
+    };
+    let w = &s.w;
+    s.trash(s.shared);
+    s.known.set(w.ledger.read_all().expect("ledger").len());
+    let service = s.trash_service(31 * DAY);
+    w.ledger.set_failing(true);
+    assert!(w.purge(|tx| service.purge_due(tx, w.op())).is_err());
+    w.ledger.set_failing(false);
+    assert!(s.ledger().is_empty(), "nothing in the ledger");
+    let live: i64 =
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT count(*) FROM drive_items WHERE item_id = ANY($1)",
+                &[&vec![s.shared.0, s.report.0, s.sub.0, s.deep.0]],
+            )
+            .expect("items")
+            .get(0);
+    assert_eq!(live, 4, "nothing deleted");
+    assert_eq!(s.fence(), 0, "nothing to fence");
+}
+
+/// A deletion whose commit failed after its entry was appended: the database did none of
+/// it, and its applied record says so. The reconcile makes the whole deletion (the items
+/// stay in the Trash, restricted, without grants or links), and then the workspace is open
+/// to everyone again.
+#[test]
+fn a_deletion_whose_commit_failed_is_made_whole_by_the_reconcile() {
+    let Some(s) = Stage::new("purgerollback") else {
+        return;
+    };
+    let w = &s.w;
+    s.trash(s.shared);
+    let before = s.access();
+    s.known.set(w.ledger.read_all().expect("ledger").len());
+    let service = s.trash_service(31 * DAY);
+    let rolled_back = w.purge(|tx| {
+        service.purge_due(tx, w.op())?;
+        Err::<(), _>(DriveError::new(DriveErrorCode::Conflict))
+    });
+    assert!(rolled_back.is_err());
+    assert_eq!(s.ledger().len(), 1, "the entry was appended");
+    assert_eq!(s.fence(), 1, "startup fences the workspace");
+    s.reconcile();
+    assert_eq!(s.fence(), 0, "open again");
+    assert_eq!(more(&s.access(), &before), [""; 0]);
+    let restricted: i64 =
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT count(*) FROM drive_items \
+                  WHERE item_id = ANY($1) AND boundary = 'restricted'",
+                &[&vec![s.shared.0, s.report.0, s.sub.0, s.deep.0]],
+            )
+            .expect("items")
+            .get(0);
+    assert_eq!(restricted, 4, "every item of the deletion is restricted");
 }
