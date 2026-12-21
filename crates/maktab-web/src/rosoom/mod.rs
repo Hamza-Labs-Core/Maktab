@@ -29,6 +29,8 @@ pub struct RosoomEditorState {
     pub label: TextDraft,
     /// Label edits on their way: the revision that has them.
     text_sent_rev: Option<u32>,
+    /// Diagram page switch waiting for an in-flight label edit to be confirmed.
+    pending_page: Option<u32>,
     /// Why the editing tools could not load for this document, if they could not.
     pub inspect_failed: Option<WebErrorCode>,
     pub simplified_copy_acknowledged: bool,
@@ -57,6 +59,7 @@ impl Default for RosoomEditorState {
             snap_grid: 10.0,
             label: TextDraft::default(),
             text_sent_rev: None,
+            pending_page: None,
             inspect_failed: None,
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
@@ -133,6 +136,7 @@ impl RosoomEditorState {
     /// Show page `index` from its top left corner at the same zoom. Nothing stays
     /// selected.
     pub fn show_page(&mut self, index: u32) {
+        self.pending_page = None;
         if self.active_page == index {
             return;
         }
@@ -143,10 +147,20 @@ impl RosoomEditorState {
         self.transform.pan_y = 0.0;
     }
 
-    /// Show page `index` only when any unsaved label edit was saved (`saved == true`).
-    /// Keeps the current page, selection and unsaved text intact when `saved` is `false`.
+    /// Show page `index` only when any unsaved label edit is confirmed.
+    /// Keeps the current page, selection and unsaved text intact when `saved` is `false`
+    /// or while an asynchronous label edit is still awaiting worker confirmation.
     pub fn show_page_if_saved(&mut self, index: u32, saved: bool) -> bool {
         if !saved {
+            self.pending_page = None;
+            return false;
+        }
+        if self.active_page == index {
+            self.pending_page = None;
+            return true;
+        }
+        if self.text_sent_rev.is_some() {
+            self.pending_page = Some(index);
             return false;
         }
         self.show_page(index);
@@ -199,13 +213,22 @@ impl RosoomEditorState {
                 self.connect_from = None;
             }
         }
+        let mut switch_to = None;
         if let Some(sent) = self.text_sent_rev {
             if summary.rev >= sent {
                 self.text_sent_rev = None;
+                if let Some(page) = self.pending_page.take() {
+                    if !self.label.is_unsaved() && summary.pages.iter().any(|p| p.index == page) {
+                        switch_to = Some(page);
+                    }
+                }
             }
         }
         self.inspect_failed = None;
         self.summary = Some(summary);
+        if let Some(page) = switch_to {
+            self.show_page(page);
+        }
     }
 
     /// Select a node or connector. Its label is loaded only when the selection
@@ -216,6 +239,7 @@ impl RosoomEditorState {
         if self.selected == target {
             return;
         }
+        self.pending_page = None;
         self.selected = target;
         let text = target
             .and_then(|t| label_of(self.summary.as_ref()?, t))
@@ -241,6 +265,7 @@ impl RosoomEditorState {
     /// The label edit was refused. The box keeps what was typed, still unsaved.
     pub fn text_edits_refused(&mut self) {
         self.text_sent_rev = None;
+        self.pending_page = None;
         let text = self
             .selected
             .and_then(|t| label_of(self.summary.as_ref()?, t))
@@ -454,6 +479,7 @@ impl RosoomEditorState {
         self.gesture = None;
         self.active_guides.clear();
         self.connect_from = None;
+        self.pending_page = None;
         self.worker_restarted_notice = true;
     }
 }

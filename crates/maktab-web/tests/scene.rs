@@ -1228,8 +1228,61 @@ fn switching_diagram_page_keeps_current_page_and_unsaved_label_when_save_fails()
     assert_eq!(state.label.text, "unsaved label");
     assert!(state.label.is_unsaved());
 
-    // Once saving succeeds, switching page proceeds cleanly.
+    // Once saving succeeds (no pending label edit), switching page proceeds cleanly.
     assert!(state.show_page_if_saved(1, true));
+    assert_eq!(state.active_page, 1);
+    assert_eq!(state.selected, None);
+    assert_eq!((state.transform.pan_x, state.transform.pan_y), (0.0, 0.0));
+}
+
+#[test]
+fn switching_diagram_page_defers_until_async_label_confirmation_and_keeps_draft_on_refusal() {
+    let mut state = RosoomEditorState::default();
+    let make_two = |rev: u32, label: &str| {
+        let mut two = sample_diagram(rev, false);
+        two.pages[0].nodes[0].label = label.into();
+        let mut second = sample_page();
+        second.index = 1;
+        second.name = "Page 2".into();
+        two.pages.push(second);
+        two
+    };
+    state.on_summary(make_two(1, "Start"));
+    state.select(Some(NODE));
+    state.label.text = "over budget label".into();
+
+    // Enqueue succeeds synchronously (e.g. under 4096 bytes) while worker check is async.
+    let ops = state.take_text_edits();
+    assert_eq!(ops.len(), 1);
+    state.sent(ops.into_iter().next().unwrap());
+
+    // Page switch (from tab click or ArrowRight/ArrowLeft) is deferred until confirmation.
+    assert!(!state.show_page_if_saved(1, true));
+    assert_eq!(state.active_page, 0);
+    assert_eq!(state.selected, Some(NODE));
+
+    // Delayed worker rejection cancels the deferred switch and preserves the unsaved draft.
+    state.refused();
+    assert_eq!(state.active_page, 0);
+    assert_eq!(state.selected, Some(NODE));
+    assert_eq!(state.label.text, "over budget label");
+    assert!(state.label.is_unsaved());
+
+    // A later summary at rev 1 must NOT trigger the cancelled page switch.
+    state.on_summary(make_two(1, "Start"));
+    assert_eq!(state.active_page, 0);
+    assert_eq!(state.selected, Some(NODE));
+    assert_eq!(state.label.text, "over budget label");
+
+    // Re-submit a valid label and request page 1 again: once rev 2 confirms, page 1 opens.
+    state.label.text = "short label".into();
+    let ops = state.take_text_edits();
+    assert_eq!(ops.len(), 1);
+    state.sent(ops.into_iter().next().unwrap());
+    assert!(!state.show_page_if_saved(1, true));
+    assert_eq!(state.active_page, 0);
+
+    state.on_summary(make_two(2, "short label"));
     assert_eq!(state.active_page, 1);
     assert_eq!(state.selected, None);
     assert_eq!((state.transform.pan_x, state.transform.pan_y), (0.0, 0.0));
