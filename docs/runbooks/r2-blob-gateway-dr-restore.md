@@ -43,7 +43,7 @@ To prevent revocation rollback:
 
 1. **Keep the regional blob Worker closed (`ROLLOUT_MODE = "deny_first"`).**
    Do not re-open blob traffic until reconciliation and epoch rotation complete.
-2. **Restore PostgreSQL** from the in-region snapshot/WAL archive.
+2. **Restore PostgreSQL** from the in-region snapshot/WAL archive. **Before any server connects to it**, fence the identity store if the restore went back into the same cluster on the same timeline (`BEGIN; SET LOCAL ROLE maktab_identity_restore; SELECT auth_restore_fence(); COMMIT;` using the `NOINHERIT` identity restore login). A restore into another cluster, or onto a new timeline, fences it by itself (see [Sign-outs, devices and memberships](#sign-outs-devices-and-memberships)).
 3. **Reconcile from the external in-region WORM revocation ledger:**
    - Read all `RevocationLedgerEntry` records for the region from the object-locked ledger bucket/store.
    - Replay every entry into PostgreSQL via `DriveStore::reconcile_revocation_ledger_and_rotate_epoch`:
@@ -60,6 +60,7 @@ To prevent revocation rollback:
      - identity and the organization ceiling: removes the member or the group or the group membership, deactivates the member, brings their end date forward again, turns them into a guest, or narrows the ceiling. These run first, through an admin connection (`PgDriveStoreBuilder::with_admin_connection`, the `maktab_drive_admin` login), while the workspace is still fenced. Without it the reconcile cannot correct identity changes. It is needed only while one is left to apply.
      - links: revokes the link again (a revoked, rotated or narrowed link is revoked; its owner makes a new one);
      - pending invitations and ownership transfers: cancels **all** of them in every workspace it lifts the fence of, not only the ledgered ones. A restored invitation may have been used, and the access it gave removed, after the backup; it would give that access back. The numbers are logged as `drive.restore_offers_cancelled`. **Tell the owners of those workspaces to send their open invitations and transfers again.**
+     - link visits: ends every open one-time code and every link visitor session in the same workspaces. A restored code may have been used after the backup, and would work again with its attempts counted from zero. The numbers are logged as `drive.restore_link_visits_ended`; visitors ask for a new code.
    - Then, in one transaction, lifts the fence, gives the workspace a new `restore_generation`, raises `workspaces.acl_epoch` past every decision made on the restored state and to at least the highest `min_generation` of that workspace's entries, revokes the access rows of the entries applied now at that epoch, and writes one `drive.epoch_reconcile` audit record per change. A retry after a stop partway also writes the records the stopped attempt still owed; after that it finds nothing to change and writes nothing.
    - Cached permission decisions are keyed by the ACL epoch and the `restore_generation`. A server that kept running through the restore cannot reuse a decision cached before it, even when the restored epoch comes back to the same number.
    - From then on the corrected ACL decides, as before the restore: a later ACL change in the workspace does not bring a revoked account back. Only granting the same access again does.
@@ -88,12 +89,26 @@ A restore also takes the identity tables back (`web_sessions`, `devices`, `grant
 
 The app role cannot make any of these changes by writing the tables: it may only extend a session's idle deadline. Each change goes through a function that takes the entry id, and a missing id refuses it.
 
-Sign-outs go ahead even when the ledger cannot be written, logged as `auth.ledger_unavailable` with `outcome = signed_out`: refusing one would leave a stolen session working now, and the restore signs every restored session out anyway. Removing a device, ending a membership or changing a binding outlasts that sign-out, so these are refused (`outcome = refused`) until the ledger takes the entry.
+Sign-outs go ahead even when the ledger cannot be written, logged as `auth.ledger_unavailable` with `outcome = signed_out`: refusing one would leave a stolen session working now, and the restore signs every restored session out anyway. The sign-out still carries an entry id, one the ledger never took, so the database accepts it. Removing a device, ending a membership or changing a binding outlasts that sign-out, so these are refused (`outcome = refused`) until the ledger takes the entry.
 
-After a restore:
+### How a restore is noticed
 
-1. Right after restoring the database, fence the identity store (`IdentityRestore::mark_restored`, `SELECT auth_restore_fence()`). Startup also fences it by itself when the ledger names an entry the database has not applied (`fence_unreconciled`, logged as `auth.restore_fence_set`). While it is fenced, nothing can sign in, and no session, refresh secret, sign-in transaction or socket ticket is honored.
-2. Run the reconcile (`reconcile_region`, or `PgIdentityRestore::reconcile_identity` on the primary). In one transaction it makes every entry the database lacks again, then signs out every session and native sign-in issued no later than the restore point or the newest ledger entry, whichever is later, ends every open sign-in transaction and socket ticket, and lifts the fence. It is logged as `auth.restore_reconcile` with the counts. A failure rolls it all back and leaves the store fenced: run it again.
+The database fences itself. Migration `0610_identity_restore_fence` records the cluster's system identifier and its timeline in `auth_restore_state`, and `auth_restore_pending()` is true when either no longer matches. So a restore into another cluster, or a point-in-time recovery onto a new timeline, is fenced before any server runs, whether or not anyone remembered to fence it. A failover or promotion of a replica also changes the timeline and fences the store: everyone signs in again, which is right, because a replica can lose the last commits.
+
+A restore back into the same cluster on the same timeline (a filesystem snapshot put back in place) looks the same as before. That one must be fenced by hand, before any server connects: `BEGIN; SET LOCAL ROLE maktab_identity_restore; SELECT auth_restore_fence(); COMMIT;` using the `NOINHERIT` identity restore login (`IdentityRestore::mark_restored`).
+
+The restore work runs as its own role, `maktab_identity_restore`, through a login of its own (`PgIdentityRestore::open`). The app role cannot fence, lift or read the applied ids: only the reconcile lifts the fence, and only after it has made every ledgered entry.
+
+### At startup
+
+`PgIdentityRestore::open` (and an in-memory store given a ledger) checks the fence first. If the store is fenced it logs `auth.restore_fence_set` and serves nothing until the reconcile. If not, it reads the ledger and makes only the entries the database has not applied, such as a change whose commit failed after its entry was written, and logs `auth.ledger_entries_applied`. It does not sign anyone else out for that: an entry names what it ends.
+
+The store keeps a checkpoint (`auth_restore_state.ledger_checkpoint`), an hour behind the newest entry it has read, and reads the ledger from there on. A restore takes the checkpoint back with the database, so the reconcile reads everything written since the backup.
+
+### After a restore
+
+1. Make sure the store is fenced before any server connects (see above). While it is fenced, nothing can sign in, and no session, refresh secret, sign-in transaction or socket ticket is honored.
+2. Run the reconcile (`PgIdentityRestore::reconcile`, or `reconcile_region` over every store of the region). In one transaction it makes every entry the database lacks again, then signs out every session and native sign-in issued no later than the restore point or the newest ledger entry, whichever is later, ends every open sign-in transaction and socket ticket, records the cluster's system identifier, timeline and the new checkpoint, and lifts the fence. It is logged as `auth.restore_reconcile` with the counts. A failure rolls it all back and leaves the store fenced: run it again.
 3. **Everyone signs in again.** Devices stay enrolled, and memberships and bindings keep what the ledger says. This is the safe default for what no entry records, such as a refresh secret spent or a session rotated after the backup.
 
 ## Admin Recovery: Clearing `drive_published_objects.pending_delete_at`

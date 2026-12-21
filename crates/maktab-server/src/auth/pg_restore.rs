@@ -1,44 +1,191 @@
-//! The identity restore reconcile on a regional PostgreSQL primary
-//! (`migrations/0609_identity_restore.sql`).
+//! The identity ledger on a regional PostgreSQL primary (`migrations/0609_identity_restore`
+//! and `0610_identity_restore_fence`).
 //!
-//! Runs as the identity service role `maktab_app` through the restricted functions of
-//! 0609: it never writes an identity table directly. One transaction fences the store if
-//! it is not fenced yet, makes every ledger entry the database lacks again (each function
-//! records its entry as applied), signs out what was issued before the restore point, and
-//! lifts the fence. A failure rolls all of it back and leaves the store fenced, so the
-//! reconcile can simply run again.
+//! * [`PgIdentityRestore`] is the restore path. It connects as `maktab_identity_restore`,
+//!   the only role that may fence the identity store, read which entries it has applied
+//!   and lift the fence. [`PgIdentityRestore::open`] runs [`startup`] before anything
+//!   serves: a store the database found restored stays fenced; otherwise only the entries
+//!   it lacks are made again. The reconcile runs in one transaction: it makes every entry
+//!   the database lacks again (each function records its entry as applied), signs out
+//!   what was issued before the restore point, moves the checkpoint and lifts the fence.
+//!   A failure rolls all of it back and leaves the store fenced, so it can simply run
+//!   again.
+//! * [`PgIdentityRevocations`] ends a session, a native sign-in, a device, a membership or
+//!   a binding as the application role `maktab_app`, under a ledger entry. A sign-out goes
+//!   ahead when the ledger is down: it still gets an entry id, which no ledger entry
+//!   names, because the database refuses a revocation without one.
+//!
+//! Neither writes an identity table directly: every change goes through a restricted
+//! function.
 
 use super::ledger::{
-    newest, IdentityLedgerEntry, IdentityReconcile, IdentityRestore, IdentityRevocation,
+    reconcile_region, startup, IdentityLedgerEntry, IdentityLedgerSink, IdentityReconcile,
+    IdentityRecorder, IdentityRestore, IdentityRevocation, Startup, CHECKPOINT_MARGIN_SECS,
 };
 use super::store::StoreError;
-use crate::db::BEGIN_APP_TRANSACTION_SQL;
+use crate::db::{
+    RolePosture, APP_SERVICE_ROLE, BEGIN_APP_TRANSACTION_SQL,
+    BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL, IDENTITY_RESTORE_SERVICE_ROLE,
+    RUNTIME_ROLE_POSTURE_SQL,
+};
+use maktab_crypto::Mac32;
 use maktab_protocol::auth::UnixTime;
 use maktab_protocol::{HomeRegion, TenantId};
 use postgres::{Client, Transaction};
 use std::collections::{BTreeSet, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
-
-/// The identity tables of one region's primary, for the restore path.
-pub struct PgIdentityRestore {
-    region: HomeRegion,
-    client: Mutex<Client>,
-}
 
 fn unavailable<E>(_: E) -> StoreError {
     StoreError::Unavailable
 }
 
+/// Refuse a login that is not an unprivileged, `NOINHERIT` member of exactly
+/// `service_role` ([`RolePosture::verify`]).
+fn verify_posture(client: &mut Client, service_role: &str) -> Result<(), StoreError> {
+    let row = client
+        .query_one(RUNTIME_ROLE_POSTURE_SQL, &[&service_role])
+        .map_err(unavailable)?;
+    RolePosture {
+        login_privileged: row.get(0),
+        login_inherits: row.get(1),
+        member_of: row.get(2),
+        disallowed_grants: row.get(3),
+        direct_grants: row.get(4),
+        login_owns: row.get(5),
+        service_privileged: row.get(6),
+        service_memberships: row.get(7),
+        service_owns: row.get(8),
+    }
+    .verify(service_role)
+    .map_err(unavailable)
+}
+
+fn begin<'a>(client: &'a mut Client, sql: &str) -> Result<Transaction<'a>, StoreError> {
+    let mut tx = client.transaction().map_err(unavailable)?;
+    tx.batch_execute(sql).map_err(unavailable)?;
+    Ok(tx)
+}
+
+fn timestamp(at: UnixTime) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(at.secs())
+}
+
+fn unix(at: SystemTime) -> UnixTime {
+    UnixTime(
+        at.duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+    )
+}
+
+fn bind(tx: &mut Transaction<'_>, tenant: TenantId) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true)",
+        &[&tenant.0.to_string()],
+    )
+    .map(|_| ())
+    .map_err(unavailable)
+}
+
+/// Make `revocation` in the database under the ledger entry `entry_id`, through its
+/// restricted function, which records the entry as applied.
+fn apply(
+    tx: &mut Transaction<'_>,
+    entry_id: Uuid,
+    revocation: &IdentityRevocation,
+) -> Result<(), StoreError> {
+    let id = entry_id;
+    let done = match revocation {
+        IdentityRevocation::Session { tenant, handle_mac } => {
+            bind(tx, *tenant)?;
+            tx.execute(
+                "SELECT count(*) FROM auth_revoke_session($1, $2)",
+                &[&handle_mac.as_bytes().as_slice(), &id],
+            )
+        }
+        IdentityRevocation::SessionsForSid { issuer, sid_mac } => tx.execute(
+            "SELECT count(*) FROM auth_revoke_sessions_for_sid($1, $2, $3)",
+            &[&issuer.as_str(), &sid_mac.as_bytes().as_slice(), &id],
+        ),
+        IdentityRevocation::Member {
+            tenant,
+            actor,
+            status,
+        } => {
+            bind(tx, *tenant)?;
+            tx.execute(
+                "SELECT auth_end_membership($1, $2, $3, $4)",
+                &[&tenant.0, &actor.0, &status.as_str(), &id],
+            )
+        }
+        IdentityRevocation::Binding {
+            tenant,
+            binding_ver,
+            enabled,
+        } => {
+            bind(tx, *tenant)?;
+            let version = i64::try_from(*binding_ver).map_err(unavailable)?;
+            tx.execute(
+                "SELECT auth_lower_binding($1, $2, $3, $4)",
+                &[&tenant.0, &version, enabled, &id],
+            )
+        }
+        IdentityRevocation::Family { tenant, family } => {
+            bind(tx, *tenant)?;
+            tx.execute(
+                "SELECT auth_revoke_family($1, $2, $3)",
+                &[&tenant.0, family, &id],
+            )
+        }
+        IdentityRevocation::FamiliesForSid { sid_mac } => tx.execute(
+            "SELECT count(*) FROM auth_revoke_families_for_sid($1, $2)",
+            &[&sid_mac.as_bytes().as_slice(), &id],
+        ),
+        IdentityRevocation::Device { tenant, device } => {
+            bind(tx, *tenant)?;
+            tx.execute(
+                "SELECT count(*) FROM auth_revoke_device($1, $2, $3)",
+                &[&tenant.0, &device.0, &id],
+            )
+        }
+    };
+    done.map(|_| ()).map_err(unavailable)
+}
+
+/// The identity tables of one region's primary, for the restore path.
+pub struct PgIdentityRestore {
+    region: HomeRegion,
+    client: Mutex<Client>,
+    ledger: Arc<dyn IdentityLedgerSink>,
+}
+
 impl PgIdentityRestore {
-    /// `client` is a runtime login whose posture the caller verified for `maktab_app`
-    /// (`crate::db::RolePosture`).
-    pub fn new(region: HomeRegion, client: Client) -> Self {
-        Self {
+    /// Open the restore path on `client`, a `NOINHERIT` login whose only membership is
+    /// `maktab_identity_restore`, and run [`startup`] against the region's `ledger` before
+    /// anything serves. A ledger that cannot be read fails it.
+    pub fn open(
+        region: HomeRegion,
+        mut client: Client,
+        ledger: Arc<dyn IdentityLedgerSink>,
+        now: UnixTime,
+    ) -> Result<(Self, Startup), StoreError> {
+        verify_posture(&mut client, IDENTITY_RESTORE_SERVICE_ROLE)?;
+        if ledger.region() != region {
+            return Err(StoreError::Unavailable);
+        }
+        let this = Self {
             region,
             client: Mutex::new(client),
-        }
+            ledger,
+        };
+        let started = startup(&this, this.ledger.as_ref(), now)?;
+        Ok((this, started))
+    }
+
+    /// Run the restore reconcile against the region's ledger, from the checkpoint.
+    pub fn reconcile(&self, now: UnixTime) -> Result<IdentityReconcile, StoreError> {
+        reconcile_region(&[self as &dyn IdentityRestore], self.ledger.as_ref(), now)
     }
 
     fn client(&self) -> MutexGuard<'_, Client> {
@@ -47,22 +194,15 @@ impl PgIdentityRestore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn begin(client: &mut Client) -> Result<Transaction<'_>, StoreError> {
-        let mut tx = client.transaction().map_err(unavailable)?;
-        tx.batch_execute(BEGIN_APP_TRANSACTION_SQL)
-            .map_err(unavailable)?;
-        Ok(tx)
-    }
-
-    /// This region's entries, each id once.
-    fn ids(&self, ledger: &[IdentityLedgerEntry]) -> Vec<Uuid> {
-        ledger
+    /// This region's entries, oldest first, each id once.
+    fn entries<'a>(&self, ledger: &'a [IdentityLedgerEntry]) -> Vec<&'a IdentityLedgerEntry> {
+        let mut seen = HashSet::new();
+        let mut entries: Vec<&IdentityLedgerEntry> = ledger
             .iter()
-            .filter(|entry| entry.region == self.region)
-            .map(|entry| entry.entry_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+            .filter(|entry| entry.region == self.region && seen.insert(entry.entry_id))
+            .collect();
+        entries.sort_by_key(|entry| entry.revoked_at);
+        entries
     }
 
     fn applied(tx: &mut Transaction<'_>, ids: &[Uuid]) -> Result<HashSet<Uuid>, StoreError> {
@@ -78,105 +218,82 @@ impl PgIdentityRestore {
             .map_err(unavailable)
     }
 
-    fn bind(tx: &mut Transaction<'_>, tenant: TenantId) -> Result<(), StoreError> {
-        tx.execute(
-            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true)",
-            &[&tenant.0.to_string()],
-        )
-        .map(|_| ())
-        .map_err(unavailable)
+    /// Make every entry the database lacks again. How many.
+    fn redo_missing(
+        tx: &mut Transaction<'_>,
+        entries: &[&IdentityLedgerEntry],
+    ) -> Result<usize, StoreError> {
+        let ids: Vec<Uuid> = entries.iter().map(|entry| entry.entry_id).collect();
+        let applied = Self::applied(tx, &ids)?;
+        let mut redone = 0;
+        for entry in entries {
+            if !applied.contains(&entry.entry_id) {
+                apply(tx, entry.entry_id, &entry.revocation)?;
+                redone += 1;
+            }
+        }
+        Ok(redone)
     }
-
-    /// Make one entry again through its restricted function, which records it applied.
-    fn redo(tx: &mut Transaction<'_>, entry: &IdentityLedgerEntry) -> Result<(), StoreError> {
-        let id = entry.entry_id;
-        let done = match &entry.revocation {
-            IdentityRevocation::Session { tenant, handle_mac } => {
-                Self::bind(tx, *tenant)?;
-                tx.execute(
-                    "SELECT count(*) FROM auth_revoke_session($1, $2)",
-                    &[&handle_mac.as_bytes().as_slice(), &id],
-                )
-            }
-            IdentityRevocation::SessionsForSid { issuer, sid_mac } => tx.execute(
-                "SELECT count(*) FROM auth_revoke_sessions_for_sid($1, $2, $3)",
-                &[&issuer.as_str(), &sid_mac.as_bytes().as_slice(), &id],
-            ),
-            IdentityRevocation::Member {
-                tenant,
-                actor,
-                status,
-            } => {
-                Self::bind(tx, *tenant)?;
-                tx.execute(
-                    "SELECT auth_end_membership($1, $2, $3, $4)",
-                    &[&tenant.0, &actor.0, &status.as_str(), &id],
-                )
-            }
-            IdentityRevocation::Binding {
-                tenant,
-                binding_ver,
-                enabled,
-            } => {
-                Self::bind(tx, *tenant)?;
-                let version = i64::try_from(*binding_ver).map_err(unavailable)?;
-                tx.execute(
-                    "SELECT auth_lower_binding($1, $2, $3, $4)",
-                    &[&tenant.0, &version, enabled, &id],
-                )
-            }
-            IdentityRevocation::Family { tenant, family } => {
-                Self::bind(tx, *tenant)?;
-                tx.execute(
-                    "SELECT auth_revoke_family($1, $2, $3)",
-                    &[&tenant.0, family, &id],
-                )
-            }
-            IdentityRevocation::FamiliesForSid { sid_mac } => tx.execute(
-                "SELECT count(*) FROM auth_revoke_families_for_sid($1, $2)",
-                &[&sid_mac.as_bytes().as_slice(), &id],
-            ),
-            IdentityRevocation::Device { tenant, device } => {
-                Self::bind(tx, *tenant)?;
-                tx.execute(
-                    "SELECT count(*) FROM auth_revoke_device($1, $2, $3)",
-                    &[&tenant.0, &device.0, &id],
-                )
-            }
-        };
-        done.map(|_| ()).map_err(unavailable)
-    }
-}
-
-fn timestamp(at: UnixTime) -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(at.secs())
 }
 
 impl IdentityRestore for PgIdentityRestore {
     fn mark_restored(&self) -> Result<(), StoreError> {
         let mut client = self.client();
-        let mut tx = Self::begin(&mut client)?;
+        let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
         tx.execute("SELECT auth_restore_fence()", &[])
             .map_err(unavailable)?;
         tx.commit().map_err(unavailable)
     }
 
-    fn fence_unreconciled(&self, ledger: &[IdentityLedgerEntry]) -> Result<bool, StoreError> {
-        let ids = self.ids(ledger);
+    fn fenced(&self) -> Result<bool, StoreError> {
         let mut client = self.client();
-        let mut tx = Self::begin(&mut client)?;
-        if Self::applied(&mut tx, &ids)?.len() < ids.len() {
-            tx.execute("SELECT auth_restore_fence()", &[])
-                .map_err(unavailable)?;
-            tracing::warn!(
-                name: "auth.restore_fence_set",
-                region = self.region.as_str(),
-                "identity store fenced until the restore reconcile applies the ledger"
-            );
-        }
+        let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
         let pending = Self::pending(&mut tx)?;
         tx.commit().map_err(unavailable)?;
         Ok(pending)
+    }
+
+    fn checkpoint(&self) -> Result<Option<UnixTime>, StoreError> {
+        let mut client = self.client();
+        let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
+        let at: Option<SystemTime> = tx
+            .query_one("SELECT auth_restore_checkpoint()", &[])
+            .map_err(unavailable)?
+            .get(0);
+        tx.commit().map_err(unavailable)?;
+        Ok(at.map(unix))
+    }
+
+    fn apply_missing(
+        &self,
+        ledger: &[IdentityLedgerEntry],
+        _now: UnixTime,
+    ) -> Result<Option<usize>, StoreError> {
+        let entries = self.entries(ledger);
+        let checkpoint = entries
+            .iter()
+            .map(|entry| entry.revoked_at)
+            .max()
+            .map(|newest| {
+                timestamp(UnixTime(
+                    newest.secs().saturating_sub(CHECKPOINT_MARGIN_SECS),
+                ))
+            });
+        let mut client = self.client();
+        let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
+        if Self::pending(&mut tx)? {
+            return Ok(None);
+        }
+        let redone = Self::redo_missing(&mut tx, &entries)?;
+        let advanced: bool = tx
+            .query_one("SELECT auth_restore_advance($1)", &[&checkpoint])
+            .map_err(unavailable)?
+            .get(0);
+        if !advanced {
+            return Ok(None);
+        }
+        tx.commit().map_err(unavailable)?;
+        Ok(Some(redone))
     }
 
     fn reconcile_identity(
@@ -184,48 +301,139 @@ impl IdentityRestore for PgIdentityRestore {
         ledger: &[IdentityLedgerEntry],
         _now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError> {
-        let ids = self.ids(ledger);
+        let entries = self.entries(ledger);
+        let newest = entries.iter().map(|entry| entry.revoked_at).max();
+        let checkpoint =
+            newest.map(|at| timestamp(UnixTime(at.secs().saturating_sub(CHECKPOINT_MARGIN_SECS))));
+        let newest = newest.map(timestamp);
         let mut client = self.client();
-        let mut tx = Self::begin(&mut client)?;
-        let applied = Self::applied(&mut tx, &ids)?;
-        let pending = Self::pending(&mut tx)?;
-        if !pending && applied.len() == ids.len() {
-            return Ok(IdentityReconcile::default());
+        let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
+        let redone = Self::redo_missing(&mut tx, &entries)?;
+        let advanced: bool = tx
+            .query_one("SELECT auth_restore_advance($1)", &[&checkpoint])
+            .map_err(unavailable)?
+            .get(0);
+        if advanced {
+            tx.commit().map_err(unavailable)?;
+            return Ok(IdentityReconcile {
+                redone,
+                ..IdentityReconcile::default()
+            });
         }
-        if !pending {
-            tx.execute("SELECT auth_restore_fence()", &[])
-                .map_err(unavailable)?;
-        }
-        let mut entries: Vec<&IdentityLedgerEntry> = ledger
+        let ids: Vec<Uuid> = entries
             .iter()
-            .filter(|entry| entry.region == self.region)
+            .map(|entry| entry.entry_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
-        entries.sort_by_key(|entry| entry.revoked_at);
-        let mut done = IdentityReconcile::default();
-        let mut seen = HashSet::new();
-        for entry in entries {
-            if applied.contains(&entry.entry_id) || !seen.insert(entry.entry_id) {
-                continue;
-            }
-            Self::redo(&mut tx, entry)?;
-            done.redone += 1;
-        }
-        let newest = newest(ledger).map(timestamp);
         let signed_out: i64 = tx
-            .query_one("SELECT auth_restore_lift($1, $2)", &[&newest, &ids])
+            .query_one(
+                "SELECT auth_restore_lift($1, $2, $3)",
+                &[&newest, &ids, &checkpoint],
+            )
             .map_err(unavailable)?
             .get(0);
         tx.commit().map_err(unavailable)?;
-        done.signed_out = usize::try_from(signed_out).unwrap_or(usize::MAX);
-        done.lifted = true;
-        tracing::info!(
-            name: "auth.restore_reconcile",
-            region = self.region.as_str(),
-            redone = done.redone,
-            signed_out = done.signed_out,
-            outcome = "reconciled",
-            "identity ledger applied to the restored primary"
-        );
-        Ok(done)
+        Ok(IdentityReconcile {
+            redone,
+            signed_out: usize::try_from(signed_out).unwrap_or(usize::MAX),
+            lifted: true,
+        })
+    }
+}
+
+/// What a refresh secret's rotation did (`auth_rotate_refresh`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RefreshRotation {
+    Rotated,
+    /// The secret was spent before: its native sign-in is ended.
+    Reused,
+    Invalid,
+}
+
+/// Ending sessions, native sign-ins, devices, memberships and bindings on a regional
+/// primary, as `maktab_app`, each under an identity ledger entry.
+pub struct PgIdentityRevocations {
+    client: Mutex<Client>,
+    recorder: IdentityRecorder,
+}
+
+impl PgIdentityRevocations {
+    /// `client` is a `NOINHERIT` login whose only membership is `maktab_app`.
+    pub fn new(mut client: Client, recorder: IdentityRecorder) -> Result<Self, StoreError> {
+        verify_posture(&mut client, APP_SERVICE_ROLE)?;
+        Ok(Self {
+            client: Mutex::new(client),
+            recorder,
+        })
+    }
+
+    fn client(&self) -> MutexGuard<'_, Client> {
+        self.client
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// End what `revocation` names: the ledger entry first, then the change, which
+    /// records the entry as applied in the same transaction. A sign-out goes ahead when
+    /// the ledger is down; anything else is refused until the ledger takes it.
+    pub fn revoke(&self, revocation: IdentityRevocation, now: UnixTime) -> Result<(), StoreError> {
+        let mut client = self.client();
+        let mut tx = begin(&mut client, BEGIN_APP_TRANSACTION_SQL)?;
+        let entry = self
+            .recorder
+            .record(&mut HashSet::new(), revocation.clone(), now)?;
+        apply(&mut tx, entry, &revocation)?;
+        tx.commit().map_err(unavailable)
+    }
+
+    /// Rotate the refresh secret `presented` of the installation `jkt` to `successor`. A
+    /// secret spent before is reuse: its native sign-in ends, under a ledger entry when
+    /// the ledger takes one.
+    pub fn rotate_refresh(
+        &self,
+        presented: &Mac32,
+        jkt: &[u8],
+        successor: &Mac32,
+        now: UnixTime,
+    ) -> Result<RefreshRotation, StoreError> {
+        let mut client = self.client();
+        let mut tx = begin(&mut client, BEGIN_APP_TRANSACTION_SQL)?;
+        let presented = presented.as_bytes().as_slice();
+        let Some(found) = tx
+            .query_opt(
+                "SELECT tenant_id, family_id FROM auth_find_refresh($1)",
+                &[&presented],
+            )
+            .map_err(unavailable)?
+        else {
+            return Ok(RefreshRotation::Invalid);
+        };
+        let (tenant, family): (Uuid, Uuid) = (found.get(0), found.get(1));
+        let entry = self.recorder.entry_id()?;
+        let outcome: String = tx
+            .query_one(
+                "SELECT auth_rotate_refresh($1, $2, $3, $4)",
+                &[&presented, &jkt, &successor.as_bytes().as_slice(), &entry],
+            )
+            .map_err(unavailable)?
+            .get(0);
+        let rotation = match outcome.as_str() {
+            "rotated" => RefreshRotation::Rotated,
+            "reused" => {
+                self.recorder.append(
+                    entry,
+                    IdentityRevocation::Family {
+                        tenant: TenantId(tenant),
+                        family,
+                    },
+                    now,
+                )?;
+                RefreshRotation::Reused
+            }
+            _ => RefreshRotation::Invalid,
+        };
+        tx.commit().map_err(unavailable)?;
+        Ok(rotation)
     }
 }
