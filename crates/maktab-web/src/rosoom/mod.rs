@@ -1,0 +1,409 @@
+//! Rosoom diagram web editor state, outline, and connector tools (`S01-06`).
+
+pub mod outline;
+pub mod tools;
+
+use crate::overlay::is_rtl_text;
+use crate::scene::{DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft};
+use maktab_protocol::web::scene::{
+    DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneOp, ScenePoint,
+    SceneRect, SceneTarget,
+};
+use maktab_protocol::web::{LocalFormat, WebErrorCode};
+
+/// Main-thread state for the Rosoom diagram editor.
+#[derive(Clone, Debug)]
+pub struct RosoomEditorState {
+    pub summary: Option<DiagramSummary>,
+    pub active_page: u32,
+    pub selected: Option<SceneTarget>,
+    pub transform: SceneTransform,
+    pub gesture: Option<Gesture>,
+    pub active_guides: Vec<SnapGuide>,
+    pub connect_from: Option<PortRef>,
+    pub snap_grid: f32,
+    pub label: TextDraft,
+    /// Label edits on their way: the revision that has them.
+    text_sent_rev: Option<u32>,
+    /// Why the editing tools could not load for this document, if they could not.
+    pub inspect_failed: Option<WebErrorCode>,
+    pub simplified_copy_acknowledged: bool,
+    pub worker_restarted_notice: bool,
+    /// Revision last saved in the diagram's own format.
+    pub saved_rev: u32,
+    /// Text typed for a node or connector that an edit, such as Undo, removed.
+    pub text_discarded: bool,
+}
+
+impl Default for RosoomEditorState {
+    fn default() -> Self {
+        Self {
+            summary: None,
+            active_page: 0,
+            selected: None,
+            transform: SceneTransform::default(),
+            gesture: None,
+            active_guides: Vec::new(),
+            connect_from: None,
+            snap_grid: 10.0,
+            label: TextDraft::default(),
+            text_sent_rev: None,
+            inspect_failed: None,
+            simplified_copy_acknowledged: false,
+            worker_restarted_notice: false,
+            saved_rev: 0,
+            text_discarded: false,
+        }
+    }
+}
+
+impl RosoomEditorState {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn active_page_summary(&self) -> Option<&DiagramPageSummary> {
+        let sum = self.summary.as_ref()?;
+        sum.pages
+            .iter()
+            .find(|p| p.index == self.active_page)
+            .or_else(|| sum.pages.first())
+    }
+
+    pub fn selected_node(&self) -> Option<&DiagramNodeSummary> {
+        let SceneTarget::Node { page, node } = self.selected? else {
+            return None;
+        };
+        self.summary
+            .as_ref()?
+            .pages
+            .iter()
+            .find(|p| p.index == page)?
+            .nodes
+            .iter()
+            .find(|n| n.id == node)
+    }
+
+    /// Edits or typing not yet saved in the diagram's own format.
+    pub fn has_unsaved_work(&self) -> bool {
+        let edited = self
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.editable && s.dirty && s.rev != self.saved_rev);
+        edited || (self.can_edit() && self.label.is_unsaved())
+    }
+
+    pub fn on_summary(&mut self, summary: DiagramSummary) {
+        if summary.pages.iter().all(|p| p.index != self.active_page) {
+            self.active_page = summary.pages.first().map_or(0, |p| p.index);
+        }
+        // Keep stable selection if its ID still exists; orphan deleted targets without retargeting.
+        if let Some(target) = self.selected {
+            let exists = match target {
+                SceneTarget::Node { page, node } => summary
+                    .pages
+                    .iter()
+                    .find(|p| p.index == page)
+                    .is_some_and(|p| p.nodes.iter().any(|n| n.id == node)),
+                SceneTarget::Edge { page, edge } => summary
+                    .pages
+                    .iter()
+                    .find(|p| p.index == page)
+                    .is_some_and(|p| p.edges.iter().any(|e| e.id == edge)),
+                SceneTarget::Shape { .. } => false,
+            };
+            if !exists {
+                self.text_discarded |= self.label.is_unsaved();
+                self.selected = None;
+                self.gesture = None;
+                self.active_guides.clear();
+                self.label.load("");
+            } else {
+                let text = label_of(&summary, target).unwrap_or_default();
+                self.label.sync(text, summary.rev);
+            }
+        }
+        if let Some(from) = self.connect_from {
+            let exists = summary
+                .pages
+                .iter()
+                .find(|p| p.index == from.page)
+                .is_some_and(|p| p.nodes.iter().any(|n| n.id == from.node));
+            if !exists {
+                self.connect_from = None;
+            }
+        }
+        if let Some(sent) = self.text_sent_rev {
+            // Our own label edit moved the revision, not the node being dragged.
+            if let Some(gesture) = self.gesture.as_mut() {
+                gesture.base_rev = summary.rev;
+            }
+            if summary.rev >= sent {
+                self.text_sent_rev = None;
+            }
+        }
+        self.inspect_failed = None;
+        self.summary = Some(summary);
+    }
+
+    /// Select a node or connector. Its label is loaded only when the selection
+    /// changes, so taking hold of the node being edited keeps the text being typed.
+    pub fn select(&mut self, target: Option<SceneTarget>) {
+        self.gesture = None;
+        self.active_guides.clear();
+        if self.selected == target {
+            return;
+        }
+        self.selected = target;
+        let text = target
+            .and_then(|t| label_of(self.summary.as_ref()?, t))
+            .unwrap_or_default();
+        self.label.load(text);
+    }
+
+    /// Take a label typed but not yet in the document, as an edit to send. Leaving a
+    /// node or connector saves its label.
+    pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
+        let rev = self.summary.as_ref().map_or(0, |s| s.rev) + 1;
+        let Some(target) = self.selected.filter(|_| self.can_edit()) else {
+            return Vec::new();
+        };
+        let Some(text) = self.label.commit(rev) else {
+            return Vec::new();
+        };
+        self.text_sent_rev = Some(rev);
+        let rtl = Some(is_rtl_text(&text));
+        vec![SceneOp::Label { target, text, rtl }]
+    }
+
+    /// The label edit was refused. The box keeps what was typed, still unsaved.
+    pub fn text_edits_refused(&mut self) {
+        self.text_sent_rev = None;
+        let text = self
+            .selected
+            .and_then(|t| label_of(self.summary.as_ref()?, t))
+            .unwrap_or_default();
+        self.label.refused(text);
+    }
+
+    /// The selected node can be moved, resized and turned.
+    pub fn can_move_selected(&self) -> bool {
+        self.can_edit() && self.selected_node().is_some_and(|n| !n.locked)
+    }
+
+    pub fn can_edit(&self) -> bool {
+        self.inspect_failed.is_none() && self.summary.as_ref().is_some_and(|s| s.editable)
+    }
+
+    pub fn is_partial(&self) -> bool {
+        self.summary.as_ref().is_some_and(|s| s.partial)
+    }
+
+    pub fn is_simplified(&self) -> bool {
+        self.summary.as_ref().is_some_and(|s| s.import_simplified)
+    }
+
+    /// Simplified or read-only imports can NEVER silently overwrite the original file.
+    pub fn can_overwrite_original(&self) -> bool {
+        self.summary
+            .as_ref()
+            .is_some_and(|s| s.editable && !s.import_simplified && s.format == LocalFormat::Drawio)
+    }
+
+    pub fn begin_drag(
+        &mut self,
+        target: SceneTarget,
+        start_page: ScenePoint,
+        pointer_id: Option<i32>,
+    ) -> Result<(), WebErrorCode> {
+        if !self.can_edit() {
+            return Err(WebErrorCode::Permission);
+        }
+        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        self.select(Some(target));
+        if self.selected_node().is_some_and(|n| n.locked) {
+            // A locked node can be selected, not moved.
+            return Err(WebErrorCode::Permission);
+        }
+        let gesture = match target {
+            SceneTarget::Node { page, node } => {
+                if let Some(bounds) = self
+                    .summary
+                    .as_ref()
+                    .and_then(|s| s.pages.iter().find(|p| p.index == page))
+                    .and_then(|p| p.nodes.iter().find(|n| n.id == node))
+                    .map(|n| n.bounds)
+                {
+                    Gesture::begin_move(target, bounds, start_page, rev, pointer_id)
+                } else {
+                    Gesture::begin(target, start_page, rev, pointer_id)
+                }
+            }
+            _ => Gesture::begin(target, start_page, rev, pointer_id),
+        };
+        self.gesture = Some(gesture);
+        Ok(())
+    }
+
+    pub fn begin_resize(
+        &mut self,
+        target: SceneTarget,
+        handle: ResizeHandle,
+        start_page: ScenePoint,
+        pointer_id: Option<i32>,
+    ) -> Result<(), WebErrorCode> {
+        if !self.can_edit() {
+            return Err(WebErrorCode::Permission);
+        }
+        let SceneTarget::Node { page, node } = target else {
+            return Err(WebErrorCode::Unsupported);
+        };
+        let shape = self
+            .summary
+            .as_ref()
+            .and_then(|s| s.pages.iter().find(|p| p.index == page))
+            .and_then(|p| p.nodes.iter().find(|n| n.id == node))
+            .filter(|n| !n.locked)
+            .map(|n| (n.bounds, n.angle.degrees()))
+            .ok_or(WebErrorCode::Conflict)?;
+        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        self.select(Some(target));
+        self.gesture = Some(Gesture::begin_resize(
+            target, shape, handle, start_page, rev, pointer_id,
+        ));
+        Ok(())
+    }
+
+    pub fn begin_rotate(
+        &mut self,
+        target: SceneTarget,
+        start_page: ScenePoint,
+        pointer_id: Option<i32>,
+    ) -> Result<(), WebErrorCode> {
+        if !self.can_edit() {
+            return Err(WebErrorCode::Permission);
+        }
+        let SceneTarget::Node { page, node } = target else {
+            return Err(WebErrorCode::Unsupported);
+        };
+        let n = self
+            .summary
+            .as_ref()
+            .and_then(|s| s.pages.iter().find(|p| p.index == page))
+            .and_then(|p| p.nodes.iter().find(|n| n.id == node))
+            .filter(|n| !n.locked)
+            .ok_or(WebErrorCode::Conflict)?;
+        let center = ScenePoint::new(
+            n.bounds.x() + n.bounds.w() * 0.5,
+            n.bounds.y() + n.bounds.h() * 0.5,
+        )?;
+        let initial_deg = n.angle.degrees();
+        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        self.select(Some(target));
+        self.gesture = Some(Gesture::begin_rotate(
+            target,
+            center,
+            initial_deg,
+            start_page,
+            rev,
+            pointer_id,
+        ));
+        Ok(())
+    }
+
+    pub fn begin_connect_drag(
+        &mut self,
+        from: PortRef,
+        start_page: ScenePoint,
+        pointer_id: Option<i32>,
+    ) -> Result<(), WebErrorCode> {
+        if !self.can_edit() {
+            return Err(WebErrorCode::Permission);
+        }
+        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        self.gesture = Some(Gesture::begin_connect(from, start_page, rev, pointer_id));
+        Ok(())
+    }
+
+    pub fn update_drag(
+        &mut self,
+        latest_page: ScenePoint,
+        input: DragInput,
+    ) -> Result<(), WebErrorCode> {
+        let others: Vec<SceneRect> = self
+            .active_page_summary()
+            .map(|p| {
+                let exclude = match self.selected {
+                    Some(SceneTarget::Node { node, .. }) => Some(node),
+                    _ => None,
+                };
+                p.nodes
+                    .iter()
+                    .filter(|n| Some(n.id) != exclude)
+                    .map(|n| n.bounds)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(gesture) = self.gesture.as_mut() {
+            self.active_guides = gesture.drag(latest_page, input, &others)?;
+        }
+        Ok(())
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.gesture = None;
+        self.active_guides.clear();
+    }
+
+    pub fn finish_drag(&mut self) -> Result<Option<SceneOp>, WebErrorCode> {
+        self.active_guides.clear();
+        let Some(gesture) = self.gesture.take() else {
+            return Ok(None);
+        };
+        let rev = self.summary.as_ref().map_or(0, |s| s.rev);
+        if matches!(gesture.kind, crate::scene::GestureKind::Connect { .. }) {
+            let latest = gesture.latest;
+            if let Some(page) = self.active_page_summary() {
+                if let Some(target_node_id) = tools::hit_test_page_node(page, latest) {
+                    if let Some(node) = page.nodes.iter().find(|n| n.id == target_node_id) {
+                        let port = tools::nearest_port(node, latest);
+                        return gesture.finish_connect(
+                            rev,
+                            PortRef {
+                                page: page.index,
+                                node: target_node_id,
+                                port,
+                            },
+                            true,
+                        );
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        gesture.finish(rev)
+    }
+
+    /// Drop transient drag ghosts on worker restart while keeping pending text draft and stable selection.
+    pub fn on_worker_restarted(&mut self) {
+        self.gesture = None;
+        self.active_guides.clear();
+        self.connect_from = None;
+        self.worker_restarted_notice = true;
+    }
+}
+
+/// Label text of a node or connector in `summary`.
+fn label_of(summary: &DiagramSummary, target: SceneTarget) -> Option<&str> {
+    match target {
+        SceneTarget::Node { page, node } => {
+            let page = summary.pages.iter().find(|p| p.index == page)?;
+            Some(&page.nodes.iter().find(|n| n.id == node)?.label)
+        }
+        SceneTarget::Edge { page, edge } => {
+            let page = summary.pages.iter().find(|p| p.index == page)?;
+            Some(&page.edges.iter().find(|e| e.id == edge)?.label)
+        }
+        SceneTarget::Shape { .. } => None,
+    }
+}
