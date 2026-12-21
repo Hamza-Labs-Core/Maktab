@@ -13,6 +13,40 @@ pub mod views;
 
 use maktab_protocol::web::sheet::CivilDate;
 
+/// Maximum DPR supported by the Jadawel software renderer.
+pub const JADAWEL_MAX_DPR: f64 = 3.0;
+
+/// Compute a single uniform backing-store size `(w, h)` and effective DPR for a
+/// Jadawel canvas of `(css_w, css_h)` CSS pixels, bounded by both
+/// [`JADAWEL_MAX_DPR`] and `max_surface_px` so rendered geometry and CSS
+/// hit-testing always agree (no independent height halving or DPR mismatch).
+pub fn jadawel_surface_geometry(
+    css_w: u32,
+    css_h: u32,
+    device_dpr: f64,
+    max_surface_px: u64,
+) -> (u32, u32, f64) {
+    let raw_dpr = if device_dpr.is_finite() {
+        device_dpr.clamp(1.0, JADAWEL_MAX_DPR)
+    } else {
+        1.0
+    };
+    if css_w == 0 || css_h == 0 {
+        return (800, 600, 1.0);
+    }
+    let css_area = f64::from(css_w) * f64::from(css_h);
+    let cap_dpr = (max_surface_px as f64 / css_area).sqrt();
+    let mut dpr = raw_dpr.min(cap_dpr).clamp(0.5, JADAWEL_MAX_DPR);
+    let mut w = (f64::from(css_w) * dpr).round().max(1.0) as u32;
+    let mut h = (f64::from(css_h) * dpr).round().max(1.0) as u32;
+    if u64::from(w) * u64::from(h) > max_surface_px {
+        w = (f64::from(css_w) * dpr).floor().max(1.0) as u32;
+        h = (f64::from(css_h) * dpr).floor().max(1.0) as u32;
+        dpr = (f64::from(w) / f64::from(css_w)).clamp(0.5, JADAWEL_MAX_DPR);
+    }
+    (w, h, dpr)
+}
+
 /// Normalize browser RTL `scrollLeft` (which may be negative or reversed across engines)
 /// into a positive logical horizontal sheet offset in CSS pixels.
 pub fn normalize_rtl_scroll(raw_scroll_left: f64) -> u32 {

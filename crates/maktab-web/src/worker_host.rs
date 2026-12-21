@@ -1273,30 +1273,34 @@ impl EngineHost {
     /// Wathaeq manages its own bounded viewport canvas and tile grid, so it returns `None`.
     fn measure_viewport(&self) -> Option<Viewport> {
         let canvas = canvas()?;
-        if self
-            .0
-            .borrow()
-            .supervisor
-            .as_ref()
-            .is_none_or(|sup| sup.engine() == WebEngine::Wathaeq)
-        {
+        let engine = self.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
+        if engine.is_none_or(|e| e == WebEngine::Wathaeq) {
             return None;
         }
-        let ratio = web_sys::window()
-            .map_or(1.0, |window| window.device_pixel_ratio())
-            .clamp(1.0, 4.0);
-        let scaled = |css: i32| (f64::from(css.max(0)) * ratio).round() as u32;
-        let (mut w, mut h) = (
-            scaled(canvas.client_width()),
-            scaled(canvas.client_height()),
-        );
-        if w == 0 || h == 0 {
-            (w, h) = FALLBACK_SURFACE;
-        }
-        // Keep the visible surface a single tile.
-        while u64::from(w) * u64::from(h) > u64::from(compositor::MAX_SURFACE_PX) {
-            h /= 2;
-        }
+        let raw_ratio = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
+        let (w, h, ratio) = if engine == Some(WebEngine::Jadawel) {
+            crate::jadawel::jadawel_surface_geometry(
+                canvas.client_width().max(0) as u32,
+                canvas.client_height().max(0) as u32,
+                raw_ratio,
+                u64::from(compositor::MAX_SURFACE_PX),
+            )
+        } else {
+            let ratio = raw_ratio.clamp(1.0, 4.0);
+            let scaled = |css: i32| (f64::from(css.max(0)) * ratio).round() as u32;
+            let (mut w, mut h) = (
+                scaled(canvas.client_width()),
+                scaled(canvas.client_height()),
+            );
+            if w == 0 || h == 0 {
+                (w, h) = FALLBACK_SURFACE;
+            }
+            // Keep the visible surface a single tile.
+            while u64::from(w) * u64::from(h) > u64::from(compositor::MAX_SURFACE_PX) {
+                h /= 2;
+            }
+            (w, h, ratio)
+        };
         if canvas.width() != w {
             canvas.set_width(w);
         }
@@ -1317,7 +1321,7 @@ impl EngineHost {
             y: (y * ratio).round() as i32,
             w,
             h,
-            scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)) as u32,
+            scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)).round() as u32,
             font_epoch: 0,
         })
     }

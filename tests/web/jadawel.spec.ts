@@ -846,6 +846,13 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator('#sheetTabs .sheet-tab[data-sheet-tab="2"][aria-selected="true"]:focus').waitFor();
       await page.keyboard.press("Enter");
       await page.locator("#jadawelGrid:focus").waitFor();
+      // P2-4: Exiting the grid while on worksheet 2 must focus worksheet 2 (not worksheet 1)
+      // and pressing Enter must keep worksheet 2 active.
+      await page.keyboard.press("Escape");
+      await page.locator('#sheetTabs .sheet-tab[data-sheet-tab="2"][aria-selected="true"]:focus').waitFor();
+      await page.keyboard.press("Enter");
+      await page.locator("#jadawelGrid:focus").waitFor();
+      await page.locator('#sheetTabs .sheet-tab[data-sheet-tab="2"][aria-selected="true"]').waitFor();
       await closeDoc(page);
 
       assert.deepEqual(errors, []);

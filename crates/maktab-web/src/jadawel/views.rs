@@ -86,9 +86,10 @@ fn focus_active_sheet_tab() -> bool {
         return false;
     };
     let target = d
-        .query_selector("#sheetTabs .sheet-tab.active, #sheetTabs .sheet-tab")
+        .query_selector("#sheetTabs .sheet-tab.active")
         .ok()
         .flatten()
+        .or_else(|| d.query_selector("#sheetTabs .sheet-tab").ok().flatten())
         .and_then(|el| el.dyn_into::<HtmlElement>().ok());
     if let Some(el) = target {
         let _ = el.focus();

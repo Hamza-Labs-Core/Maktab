@@ -1916,3 +1916,104 @@ fn large_range_paste_over_64_edits_and_unanswered_requests_drain_deterministical
     assert_eq!(k.grid.run(&mut k.formula, k.date), [Sync]);
     assert_eq!((k.grid.active_row, k.grid.active_col), (25, 2));
 }
+
+#[test]
+fn mixed_oversized_and_valid_paste_commits_every_valid_cell_within_room() {
+    use std::collections::VecDeque;
+
+    let mut k = Keyboard::at(0, 0, false);
+    k.grid.set_edit_room(64);
+    // 70-cell paste where cell 0 exceeds the 192 KiB limit and the other 69 cells are valid.
+    let oversized = "x".repeat(200_000);
+    let mut rows = Vec::with_capacity(70);
+    rows.push(oversized);
+    for i in 1..70 {
+        rows.push(format!("v{i}"));
+    }
+    let initial = k.send(SheetInput::Paste(rows.join("\n")));
+    assert_eq!(initial.len(), 64);
+
+    // Simulate supervisor with max 64 in-flight edits and `run_sheet_effects` draining
+    // the local VecDeque with `room.saturating_sub(queued_applies)` on synchronous refusal.
+    let max_room = 64usize;
+    let mut in_flight = 0usize;
+    let mut committed = Vec::new();
+    let mut refused_count = 0usize;
+    let mut queue: VecDeque<SheetEffect> = initial.into();
+
+    while let Some(effect) = queue.pop_front() {
+        if let SheetEffect::Apply(edit) = effect {
+            let too_big = matches!(&edit, GridEdit::SetInput { raw, .. } if raw.len() > 192 * 1024);
+            if too_big {
+                refused_count += 1;
+                let room = max_room - in_flight;
+                let queued_applies = queue
+                    .iter()
+                    .filter(|e| matches!(e, SheetEffect::Apply(_)))
+                    .count();
+                let available = room.saturating_sub(queued_applies);
+                k.grid.on_refused(vec![edit]);
+                k.grid.set_edit_room(available);
+                k.grid.set_edit_state(&mut k.formula, in_flight > 0, false);
+                queue.extend(k.grid.run(&mut k.formula, k.date));
+            } else {
+                assert!(
+                    in_flight < max_room,
+                    "refill after refusal must never exceed supervisor room ({max_room})"
+                );
+                in_flight += 1;
+                committed.push(edit);
+            }
+        }
+    }
+    assert_eq!(refused_count, 1);
+    assert_eq!(
+        committed.len(),
+        64,
+        "first wave must fill exact 64-edit capacity"
+    );
+
+    // Acknowledge all 64 in-flight edits; remaining 5 valid cells flush cleanly.
+    in_flight = 0;
+    k.grid.set_edit_room(max_room - in_flight);
+    k.grid.set_edit_state(&mut k.formula, false, false);
+    for effect in k.grid.run(&mut k.formula, k.date) {
+        if let SheetEffect::Apply(edit) = effect {
+            committed.push(edit);
+        }
+    }
+    assert_eq!(
+        committed.len(),
+        69,
+        "all 69 valid cells must commit without extra refusals"
+    );
+}
+
+#[test]
+fn jadawel_surface_geometry_clamps_dpr_and_scales_uniformly_under_surface_cap() {
+    let max_px = u64::from(maktab_web::compositor::MAX_SURFACE_PX);
+
+    // DPR 4 on a viewport within MAX_SURFACE_PX clamps cleanly to renderer ceiling (3.0).
+    let (w, h, dpr) = maktab_web::jadawel::jadawel_surface_geometry(600, 400, 4.0, max_px);
+    assert_eq!((w, h), (1800, 1200));
+    assert!((dpr - 3.0).abs() < 1e-6);
+    assert!(((f64::from(w) / dpr) - 600.0).abs() < 1.0);
+    assert!(((f64::from(h) / dpr) - 400.0).abs() < 1.0);
+
+    // DPR 4 on 800x600 hits MAX_SURFACE_PX (4,194,304) and scales both axes uniformly.
+    let (w1, h1, dpr1) = maktab_web::jadawel::jadawel_surface_geometry(800, 600, 4.0, max_px);
+    assert!(u64::from(w1) * u64::from(h1) <= max_px);
+    assert!(dpr1 < 3.0 && dpr1 > 2.9);
+    assert!(((f64::from(w1) / dpr1) - 800.0).abs() <= 1.0);
+    assert!(((f64::from(h1) / dpr1) - 600.0).abs() <= 1.0);
+    assert!(((f64::from(w1) / f64::from(h1)) - (800.0 / 600.0)).abs() < 0.005);
+
+    // Oversized surface scales BOTH axes uniformly (never halving height alone).
+    let (w2, h2, dpr2) = maktab_web::jadawel::jadawel_surface_geometry(3000, 2000, 3.0, max_px);
+    assert!(u64::from(w2) * u64::from(h2) <= max_px);
+    assert!(((f64::from(w2) / dpr2) - 3000.0).abs() <= 2.0);
+    assert!(((f64::from(h2) / dpr2) - 2000.0).abs() <= 2.0);
+    let aspect_css = 3000.0 / 2000.0;
+    let aspect_px = f64::from(w2) / f64::from(h2);
+    assert!((aspect_css - aspect_px).abs() < 0.01);
+}

@@ -160,6 +160,22 @@ impl Rig {
         }
         (env.body, out.payload)
     }
+
+    fn release(&mut self, lease: u32) {
+        self.seq += 1;
+        let header = Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: 1,
+            request: self.seq,
+            rev: self.rev,
+            view: 1,
+            body: Request::Release(lease),
+        }
+        .encode()
+        .unwrap();
+        assert!(self.dispatcher.handle(&header, Inbound::None).is_none());
+    }
 }
 
 fn rtl_frozen_merged_xlsx() -> Vec<u8> {
@@ -1281,14 +1297,15 @@ fn paint_uses_wire_scale_dpr_and_caches_fingerprint_by_revision() {
         }),
         None,
     );
-    assert!(
-        matches!(reply, Reply::Frame(frame) if frame.w == 1200 && frame.h == 600),
-        "unexpected paint reply: {reply:?}"
-    );
+    let lease0 = match reply {
+        Reply::Frame(frame) if frame.w == 1200 && frame.h == 600 => frame.lease,
+        other => panic!("unexpected paint reply: {other:?}"),
+    };
     assert!(matches!(
         payload,
         Payload::Bytes(b) if b.len() == 1200 * 600 * 4
     ));
+    rig.release(lease0);
 
     // An edit invalidates the cached fingerprint so the next viewport sync reflects the mutation.
     let date = CivilDate::new(2026, 6, 15).unwrap();
@@ -1309,4 +1326,73 @@ fn paint_uses_wire_scale_dpr_and_caches_fingerprint_by_revision() {
     ));
     let p3 = sync(&mut rig, a1("A1"), a1("A1"));
     assert_ne!(p3.fingerprint, p1.fingerprint);
+
+    // P2-6: High-DPI (clamped DPR 3.0 from DPR 4.0) and surface-capped uniform DPR
+    // must keep painted logical dimensions aligned with CSS hit-testing.
+    let (reply_hi, payload_hi) = rig.send(
+        Request::Paint(Viewport {
+            x: 0,
+            y: 0,
+            w: 1800,
+            h: 1200,
+            scale: 3 * Viewport::UNIT_SCALE,
+            font_epoch: 0,
+        }),
+        None,
+    );
+    let lease_hi = match reply_hi {
+        Reply::Frame(f) if f.w == 1800 && f.h == 1200 => f.lease,
+        other => panic!("unexpected hi-dpi paint reply: {other:?}"),
+    };
+    assert!(matches!(payload_hi, Payload::Bytes(b) if b.len() == 1800 * 1200 * 4));
+    rig.release(lease_hi);
+
+    // Surface-capped uniform DPR (e.g., 800x600 at DPR 4 -> 2364x1773 at ~2.956x).
+    let capped_scale = (2.955_8_f64 * f64::from(Viewport::UNIT_SCALE)).round() as u32;
+    let (reply_cap, payload_cap) = rig.send(
+        Request::Paint(Viewport {
+            x: 0,
+            y: 0,
+            w: 2364,
+            h: 1773,
+            scale: capped_scale,
+            font_epoch: 0,
+        }),
+        None,
+    );
+    assert!(matches!(reply_cap, Reply::Frame(f) if f.w == 2364 && f.h == 1773));
+    assert!(matches!(payload_cap, Payload::Bytes(b) if b.len() == 2364 * 1773 * 4));
+
+    let vp_css = GridViewport {
+        sheet: SheetId(1),
+        scroll_x: 0,
+        scroll_y: 0,
+        width_px: 800,
+        height_px: 600,
+        zoom_q: Viewport::UNIT_SCALE,
+        active_row: RowId(0),
+        active_col: ColId(0),
+        sel_anchor_row: 0,
+        sel_anchor_col: 0,
+        sel_focus_row: 0,
+        sel_focus_col: 0,
+        dark: false,
+        nav_epoch: 1,
+        nav_seq: 1,
+    };
+    let (hit_reply, _) = rig.send(
+        Request::Sheet(SheetRequest::HitTest {
+            viewport: vp_css,
+            x_px: 120,
+            y_px: 40,
+        }),
+        None,
+    );
+    assert!(
+        matches!(
+            hit_reply,
+            Reply::Sheet(SheetReply::Hit(ref hit)) if hit.hit == Some(CellRef::new(1, 0, 0))
+        ),
+        "hit test at CSS (120, 40) on 800x600 viewport must resolve A1: {hit_reply:?}"
+    );
 }

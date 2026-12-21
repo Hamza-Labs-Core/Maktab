@@ -739,12 +739,19 @@ pub fn AppShell() -> impl IntoView {
                     if let Err(code) = engine_host.get_value().sheet_edit(edit.clone()) {
                         let (pending, stalled) = engine_host.get_value().sheet_edit_state();
                         let room = engine_host.get_value().sheet_edit_room();
+                        // Subtract Apply effects still sitting in this local queue so
+                        // refilling after a refusal never exceeds supervisor capacity.
+                        let queued_applies = queue
+                            .iter()
+                            .filter(|e| matches!(e, SheetEffect::Apply(_)))
+                            .count();
+                        let available_room = room.saturating_sub(queued_applies);
                         let mut cancelled_export = false;
                         // Reconcile pending edit state immediately after a synchronous refusal
                         // and cancel any waiting export so Save/Export can never hang.
                         let follow_up = sheet_step(sheet_grid, sheet_formula, |g, f| {
                             cancelled_export = g.on_refused(vec![edit]);
-                            g.set_edit_room(room);
+                            g.set_edit_room(available_room);
                             let mut out = Vec::new();
                             if g.set_edit_state(f, pending, stalled) {
                                 out.push(SheetEffect::Sync);
