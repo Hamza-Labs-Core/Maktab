@@ -372,6 +372,8 @@ impl Look {
                 if !shows || ink.is_some_and(|ink| blends(ink, back)) {
                     return Ok(true);
                 }
+            } else if format.number >= 164 {
+                return Err(unknown());
             }
         }
         Ok(false)

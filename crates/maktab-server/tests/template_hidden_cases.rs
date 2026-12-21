@@ -2018,4 +2018,84 @@ fn excel_worksheet_local_defined_names_are_scoped_per_sheet() {
         !summary_out.contains("<f>A1*Tax</f>") && !summary_out.contains("LocalSecret"),
         "Summary formulas referencing removed global Tax or removed own LocalSecret must be stripped: {summary_out}"
     );
+
+    // Qualified cross-sheet reference `Summary!OtherRate` on Public survives even when
+    // Public's own local `OtherRate` was removed, and Public's unused text-bearing local
+    // `CallerNote` is pruned even when Public references `Summary!CallerNote`.
+    let book2 = format!(
+        r#"
+        <sheets>
+            <sheet name="Public" sheetId="1" r:id="rId1"/>
+            <sheet name="Summary" sheetId="2" r:id="rId2"/>
+        </sheets>
+        <definedNames>
+            <definedName name="OtherRate" localSheetId="0" hidden="1">0.99</definedName>
+            <definedName name="OtherRate" localSheetId="1">0.25</definedName>
+            <definedName name="CallerNote" localSheetId="0">"{S}"</definedName>
+            <definedName name="CallerNote" localSheetId="1">"Visible"</definedName>
+        </definedNames>
+        "#
+    );
+    let pub2 = row(
+        r#"
+        <c r="A1"><v>100</v></c>
+        <c r="B1"><f>A1*Summary!OtherRate</f><v>25</v></c>
+        <c r="C1" t="str"><f>Summary!CallerNote</f><v>Visible</v></c>
+        "#,
+        "",
+    );
+    let sum2 = row(r#"<c r="A1"><v>1</v></c>"#, "");
+    let out2 = sanitize_template_bytes(
+        x,
+        &xlsx(&book2, &[&pub2, &sum2], "", "", &[], &[]),
+        None,
+        None,
+    )
+    .expect("cleaned");
+    assert!(
+        !has_marker(&out2),
+        "Public's unused text local CallerNote must be pruned"
+    );
+    let pub2_out = part(&out2, "xl/worksheets/sheet1.xml");
+    assert!(
+        pub2_out.contains("<f>A1*Summary!OtherRate</f><v>25</v>"),
+        "qualified reference to Summary's surviving local name must survive: {pub2_out}"
+    );
+
+    // Nested text helper inside a strictly numeric criterion (`COUNTIF(..., LOWER("Paid"))`)
+    // preserves its visible numeric result under `0;-0;0;`.
+    let styles = r#"
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="0;-0;0;"/></numFmts>
+        <fonts count="1"><font><sz val="11"/><color rgb="FF000000"/></font></fonts>
+        <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+        <borders count="1"><border/></borders>
+        <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+        <cellXfs count="2">
+            <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+            <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+        </cellXfs>
+    "#;
+    let nested_sheet = row(
+        r#"<c r="A1" s="1"><f>COUNTIF(B1:B5,LOWER("Paid"))</f><v>3</v></c>"#,
+        "",
+    );
+    let out3 = sanitize_template_bytes(
+        x,
+        &xlsx(
+            r#"<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>"#,
+            &[&nested_sheet],
+            styles,
+            "",
+            &[],
+            &[],
+        ),
+        None,
+        None,
+    )
+    .expect("cleaned");
+    let s3 = part(&out3, "xl/worksheets/sheet1.xml");
+    assert!(
+        s3.contains(r#"COUNTIF(B1:B5,LOWER("Paid"))"#) && s3.contains("<v>3</v>"),
+        "nested LOWER() inside COUNTIF criterion must survive 0;-0;0;: {s3}"
+    );
 }

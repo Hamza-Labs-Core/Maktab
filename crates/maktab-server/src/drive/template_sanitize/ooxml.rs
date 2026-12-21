@@ -1366,13 +1366,19 @@ impl RemovedNames {
         let lower = formula.to_lowercase();
         if self.workbook_names.iter().any(|name| {
             let shadowed = current_sheet.is_some_and(|s| self.has_live_local(s, name));
-            !shadowed && mentions(&lower, name)
+            !shadowed && mentions_unqualified(&lower, name)
         }) {
             return true;
         }
         for (&owner, names) in &self.local_names {
             if current_sheet == Some(owner) {
-                if names.iter().any(|name| mentions(&lower, name)) {
+                if names.iter().any(|name| {
+                    mentions_unqualified(&lower, name)
+                        || self
+                            .kept_sheets
+                            .get(&owner)
+                            .is_some_and(|s| mentions_qualified(&lower, s, name))
+                }) {
                     return true;
                 }
             } else if let Some(sheet_name) = self.kept_sheets.get(&owner) {
@@ -1479,6 +1485,16 @@ fn is_numeric_function(raw: &str) -> bool {
         .any(|f| f == name)
 }
 
+fn is_text_function(raw: &str) -> bool {
+    if raw.starts_with("_XLUDF.") {
+        return true;
+    }
+    let name = raw
+        .trim_start_matches("_XLFN.")
+        .trim_start_matches("_XLWS.");
+    TEXT_FUNCTIONS.split_ascii_whitespace().any(|f| f == name)
+}
+
 fn calls_text_function(plain: &str) -> bool {
     let upper = plain.to_uppercase();
     let mut word = String::new();
@@ -1487,16 +1503,8 @@ fn calls_text_function(plain: &str) -> bool {
             word.push(c);
             continue;
         }
-        if c == '(' {
-            let name = word
-                .trim_start_matches("_XLFN.")
-                .trim_start_matches("_XLWS.")
-                .trim_start_matches("_XLUDF.");
-            if TEXT_FUNCTIONS.split_ascii_whitespace().any(|f| f == name)
-                || word.starts_with("_XLUDF.")
-            {
-                return true;
-            }
+        if c == '(' && is_text_function(&word) {
+            return true;
         }
         word.clear();
     }
@@ -1514,11 +1522,15 @@ fn mentions_text_name(
             let shadowed_by_nontext = current_sheet.is_some_and(|s| {
                 removed.has_live_local(s, name) && !text_names.contains(&(Some(s), name.clone()))
             });
-            !shadowed_by_nontext && mentions(lower_formula, name)
+            !shadowed_by_nontext && mentions_unqualified(lower_formula, name)
         }
         Some(owner) => {
             if current_sheet == Some(*owner) {
-                mentions(lower_formula, name)
+                mentions_unqualified(lower_formula, name)
+                    || removed
+                        .kept_sheets
+                        .get(owner)
+                        .is_some_and(|s| mentions_qualified(lower_formula, s, name))
             } else {
                 removed
                     .kept_sheets
@@ -1574,10 +1586,6 @@ fn formula_yields_text(
     if !brings_text(text_names, removed, current_sheet, formula) {
         return false;
     }
-    let plain = strip_quoted_text(formula);
-    if calls_text_function(&plain) {
-        return true;
-    }
     let lower = formula.to_lowercase();
     if mentions_text_name(text_names, removed, current_sheet, &lower) {
         return true;
@@ -1632,7 +1640,12 @@ fn formula_yields_text(
                 }
             }
             '(' => {
-                stack.push(is_numeric_function(&word.to_uppercase()));
+                let upper = word.to_uppercase();
+                let in_num = stack.iter().any(|&is_num| is_num);
+                if !in_num && is_text_function(&upper) {
+                    return true;
+                }
+                stack.push(is_numeric_function(&upper));
                 word.clear();
             }
             ')' => {
@@ -1686,6 +1699,17 @@ fn mentions(text: &str, name: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
     text.match_indices(name).any(|(at, found)| {
         !text[..at].chars().next_back().is_some_and(word)
+            && !text[at + found.len()..].chars().next().is_some_and(word)
+    })
+}
+
+/// Whether lowercased `text` mentions `name` as an unqualified identifier (not preceded by `!`).
+fn mentions_unqualified(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    text.match_indices(name).any(|(at, found)| {
+        let before = &text[..at];
+        !before.chars().next_back().is_some_and(word)
+            && !before.trim_end().ends_with('!')
             && !text[at + found.len()..].chars().next().is_some_and(word)
     })
 }
@@ -2033,11 +2057,14 @@ impl Cleaner {
                 None => {
                     let shadowed =
                         caller_scope.is_some_and(|s| removed.has_live_local(s, target_key));
-                    !shadowed && mentions(lower_formula, target_key)
+                    !shadowed && mentions_unqualified(lower_formula, target_key)
                 }
                 Some(owner) => {
                     if caller_scope == Some(owner) {
-                        mentions(lower_formula, target_key)
+                        mentions_unqualified(lower_formula, target_key)
+                            || removed.kept_sheets.get(&owner).is_some_and(|sheet_name| {
+                                mentions_qualified(lower_formula, sheet_name, target_key)
+                            })
                     } else {
                         removed.kept_sheets.get(&owner).is_some_and(|sheet_name| {
                             mentions_qualified(lower_formula, sheet_name, target_key)
