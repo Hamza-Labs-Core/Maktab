@@ -1,5 +1,5 @@
 //! Shared wire types. IDs carry no authority and must be scoped to their tenant.
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
 
@@ -16,6 +16,7 @@ pub mod drive_gateway;
 pub mod native;
 pub mod objects;
 mod region;
+pub mod search;
 pub mod sharing;
 pub mod sign;
 pub mod upload;

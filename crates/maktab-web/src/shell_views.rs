@@ -8,11 +8,12 @@ use crate::icons;
 use crate::locale::LocaleStrings;
 use crate::nosos::semantics::Mode;
 use crate::regions::REGIONAL_TARGETS;
+use crate::session::Route;
 use crate::supervisor::EngineStatus;
 use crate::worker_host::EngineView;
 use leptos::html::{Aside, Div};
 use leptos::prelude::*;
-use maktab_protocol::web::{RegionalCloudStatus, WebErrorCode};
+use maktab_protocol::web::{RegionalCloudStatus, WebEngine, WebErrorCode};
 use maktab_protocol::HomeRegion;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
@@ -559,5 +560,192 @@ pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
 
     view! {
         <aside class="side-rail" node_ref=root></aside>
+    }
+}
+
+const SVG_APP_WATHAEQ: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l6-6"/></svg>"#;
+const SVG_APP_NOSOS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>"#;
+const SVG_APP_JADAWEL: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/></svg>"#;
+const SVG_APP_SHARA2E7: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><polygon points="10 8 15 10.5 10 13 10 8"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg>"#;
+const SVG_APP_ROSOOM: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><path d="M10 7h4a3 3 0 0 1 3 3v4"/></svg>"#;
+const SVG_APP_SIGN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-6 5-10 7-10 1.5 0 1 6 3 6 1.5 0 3-4 4.5-4 1 0 1.5 2 3.5 2"/><line x1="3" y1="20" x2="21" y2="20"/></svg>"#;
+
+struct AppCardSpec {
+    data_app: &'static str,
+    tip_id: &'static str,
+    key: Option<&'static str>,
+    svg: &'static str,
+    active_engine: Option<WebEngine>,
+    launch_engine: WebEngine,
+}
+
+const APP_CARDS: [AppCardSpec; 6] = [
+    AppCardSpec {
+        data_app: "wathaeq",
+        tip_id: "tip-app-wathaeq",
+        key: Some("1"),
+        svg: SVG_APP_WATHAEQ,
+        active_engine: Some(WebEngine::Wathaeq),
+        launch_engine: WebEngine::Wathaeq,
+    },
+    AppCardSpec {
+        data_app: "nosos",
+        tip_id: "tip-app-nosos",
+        key: Some("2"),
+        svg: SVG_APP_NOSOS,
+        active_engine: Some(WebEngine::Nosos),
+        launch_engine: WebEngine::Nosos,
+    },
+    AppCardSpec {
+        data_app: "jadawel",
+        tip_id: "tip-app-jadawel",
+        key: Some("3"),
+        svg: SVG_APP_JADAWEL,
+        active_engine: Some(WebEngine::Jadawel),
+        launch_engine: WebEngine::Jadawel,
+    },
+    AppCardSpec {
+        data_app: "shara2e7",
+        tip_id: "tip-app-shara2e7",
+        key: Some("4"),
+        svg: SVG_APP_SHARA2E7,
+        active_engine: Some(WebEngine::Shara2e7),
+        launch_engine: WebEngine::Shara2e7,
+    },
+    AppCardSpec {
+        data_app: "rosoom",
+        tip_id: "tip-app-rosoom",
+        key: Some("5"),
+        svg: SVG_APP_ROSOOM,
+        active_engine: Some(WebEngine::Rosoom),
+        launch_engine: WebEngine::Rosoom,
+    },
+    AppCardSpec {
+        data_app: "sign",
+        tip_id: "tip-app-sign",
+        key: None,
+        svg: SVG_APP_SIGN,
+        active_engine: None,
+        launch_engine: WebEngine::Wathaeq,
+    },
+];
+
+#[component]
+pub fn AppGridView(
+    route: ReadSignal<Route>,
+    filename: ReadSignal<Option<String>>,
+    strings: Memo<LocaleStrings>,
+    on_launch: StoredValue<Box<dyn Fn(WebEngine)>, LocalStorage>,
+) -> impl IntoView {
+    let root = NodeRef::<Div>::new();
+    let listeners = StoredValue::new_local(Listeners::default());
+    on_cleanup(move || listeners.update_value(Listeners::clear));
+
+    let mounted = StoredValue::new_local(false);
+    Effect::new(move |_| {
+        let Some(host) = root.get() else {
+            return;
+        };
+        if mounted.get_value() {
+            return;
+        }
+        mounted.set_value(true);
+        let Some(d) = doc() else {
+            return;
+        };
+        let host_el: Element = host.into();
+
+        let header = mk(&d, "div", "section-header", "");
+        let heading = mk(&d, "span", "section-label", "");
+        let _ = header.append_child(&heading);
+
+        let grid = mk(&d, "div", "app-grid", "");
+        attr(&grid, "role", "list");
+
+        let mut cards = Vec::with_capacity(APP_CARDS.len());
+        for spec in &APP_CARDS {
+            let cell = mk(&d, "span", "app-cell", "");
+            attr(&cell, "role", "listitem");
+
+            let btn = mk(&d, "button", "app-card", "");
+            attr(&btn, "type", "button");
+            attr(&btn, "data-app", spec.data_app);
+            attr(&btn, "aria-describedby", spec.tip_id);
+            attr(&btn, "data-tip", spec.tip_id);
+
+            let badge = mk(&d, "span", "app-badge", "");
+            attr(&badge, "aria-hidden", "true");
+            badge.set_inner_html(spec.svg);
+            let _ = btn.append_child(&badge);
+
+            if let Some(k) = spec.key {
+                let key_el = mk(&d, "span", "app-key", "");
+                attr(&key_el, "aria-hidden", "true");
+                set_text(&key_el, k);
+                let _ = btn.append_child(&key_el);
+            }
+
+            let target = spec.launch_engine;
+            listeners.update_value(|l| {
+                l.on(&btn, "click", move |_| {
+                    on_launch.with_value(|f| f(target));
+                });
+            });
+
+            let tip = mk(&d, "span", "tip", spec.tip_id);
+            attr(&tip, "role", "tooltip");
+            let tip_txt = mk(&d, "span", "tip-text", "");
+            let _ = tip.append_child(&tip_txt);
+            if let Some(k) = spec.key {
+                let kbd = mk(&d, "kbd", "tip-kbd", "");
+                set_text(&kbd, k);
+                let _ = tip.append_child(&kbd);
+            }
+
+            let _ = cell.append_child(&btn);
+            let _ = cell.append_child(&tip);
+            let _ = grid.append_child(&cell);
+            cards.push((btn, tip_txt, spec.active_engine, spec.key));
+        }
+
+        let _ = host_el.append_child(&header);
+        let _ = host_el.append_child(&grid);
+
+        Effect::new(move |_| {
+            let s = strings.get();
+            let doc_open = filename.get().is_some();
+            let active = match route.get() {
+                Route::Local(engine) => Some(engine),
+                Route::Home | Route::RegionChoice => None,
+            };
+            set_text(&heading, &s.apps_heading);
+            let _ = grid.class_list().toggle_with_force("doc-open", doc_open);
+
+            let labels = [
+                format!("{} · {}", s.app_wathaeq, s.type_wathaeq),
+                format!("{} · {}", s.app_nosos, s.type_nosos),
+                format!("{} · {}", s.app_jadawel, s.type_jadawel),
+                format!("{} · {}", s.app_shara2e7, s.type_shara2e7),
+                format!("{} · {}", s.app_rosoom, s.type_rosoom),
+                format!("{} · {}", s.app_sign, s.type_sign),
+            ];
+            for (idx, (btn, tip_txt, active_engine, key)) in cards.iter().enumerate() {
+                let is_active = active_engine.is_some() && active == *active_engine;
+                let _ = btn.class_list().toggle_with_force("active-app", is_active);
+                attr(btn, "aria-label", &labels[idx]);
+                set_text(tip_txt, &labels[idx]);
+                if let Some(k) = key {
+                    if !doc_open {
+                        attr(btn, "aria-keyshortcuts", k);
+                    } else {
+                        let _ = btn.remove_attribute("aria-keyshortcuts");
+                    }
+                }
+            }
+        });
+    });
+
+    view! {
+        <div node_ref=root></div>
     }
 }

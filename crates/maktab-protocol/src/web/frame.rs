@@ -232,6 +232,15 @@ impl Op {
         w.0
     }
 
+    /// Read back an operation written by [`Op::to_bytes`]. Anything else, or bytes
+    /// left over, is refused.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, WebErrorCode> {
+        let mut r = Reader::new(bytes);
+        let op = read_op(&mut r)?;
+        r.finish()?;
+        Ok(op)
+    }
+
     /// Bytes this operation occupies in the acknowledged journal.
     pub fn journal_bytes(&self) -> usize {
         self.to_bytes().len()

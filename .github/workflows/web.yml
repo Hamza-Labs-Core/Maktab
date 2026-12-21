@@ -49,6 +49,16 @@ jobs:
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
           cargo install wasm-bindgen-cli --locked --version "=$VERSION"
           wasm-bindgen --target web --out-dir target/web-bindgen --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
+      - name: Optimize launcher WASM with pinned wasm-opt
+        run: |
+          BINARYEN_TAG="version_134.a"
+          BINARYEN_SHA256="1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd"
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_TAG}/binaryen-${BINARYEN_TAG}-x86_64-linux.tar.gz" -o target/binaryen.tar.gz
+          echo "${BINARYEN_SHA256}  target/binaryen.tar.gz" | sha256sum -c -
+          mkdir -p target/binaryen
+          tar -xzf target/binaryen.tar.gz --strip-components=1 -C target/binaryen
+          target/binaryen/bin/wasm-opt -Oz --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
+          mv target/web-bindgen/maktab-web_bg.opt.wasm target/web-bindgen/maktab-web_bg.wasm
       - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
           for engine in nosos wathaeq jadawel rosoom shara2e7; do

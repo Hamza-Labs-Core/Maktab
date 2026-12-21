@@ -17,6 +17,7 @@ pub mod compositor;
 pub mod drive;
 pub mod files;
 pub mod font_cache;
+pub mod gallery;
 pub mod graphemes;
 pub mod icons;
 pub mod jadawel;

@@ -760,4 +760,21 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#btnCloseDoc").click();
     await page.locator("#btnOpenTop:focus").waitFor();
   });
+
+  test(name + " Ctrl resizes a shape from its centre on the slide", async t => {
+    const { page } = await openNotes(t);
+    const box = "#shara2e7SelectionOverlay";
+    await page.locator(box).waitFor();
+    const read = async () => Promise.all(["x", "y", "w", "h"].map(k => num(page, box, "data-shape-" + k)));
+    const [x, y, w, h] = await read();
+    await dragBy(page, "#shara2e7ResizeHandle-e", 30, 0, { keys: ["Control"] });
+    await page.waitForFunction(
+      ([sel, before]) => Number(document.querySelector(sel as string)?.getAttribute("data-shape-w")) > (before as number) + 10,
+      [box, w] as const,
+    );
+    const [x2, y2, w2, h2] = await read();
+    assert.ok(x2 < x, "the left edge moves out too");
+    assert.ok(Math.abs(x2 + w2 / 2 - (x + w / 2)) <= 2, `the centre stays: ${x + w / 2} then ${x2 + w2 / 2}`);
+    assert.deepEqual([y2, h2], [y, h]);
+  });
 }

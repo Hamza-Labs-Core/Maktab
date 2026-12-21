@@ -209,6 +209,16 @@
   "sheetRefusedEntry": "This entry couldn't be made:",
   "sheetEditRefused": "Edit it",
   "sheetDismissRefused": "Discard",
+  "driveSearchPlaceholder": "Search your permitted files in Arabic or English...",
+  "driveSearchLabel": "Search Maktab Drive",
+  "driveSearchNoResults": "No matching results",
+  "driveSearchDidYouMean": "Did you mean \"{query}\"?",
+  "galleryTitle": "Templates Gallery",
+  "galleryAllCategories": "All categories",
+  "galleryUseTemplate": "Use template",
+  "galleryPreview": "Preview",
+  "galleryEmpty": "No templates available in this category",
+  "galleryDidYouMean": "Did you mean template \"{query}\"?",
   "rosoomEditorLabel": "Diagram editor",
   "rosoomOutlineLabel": "Diagram objects",
   "rosoomAddRect": "Add box",
@@ -289,5 +299,10 @@
   "shara2e7ShapesUnlisted": "This slide has many items. Only the first ones are listed and can be changed here.",
   "presentFullscreenHint": "Browsers allow full screen only from the audience window. Go to it and click “Click for full screen”, or press F there.",
   "presentFullscreenRefused": "The browser did not allow full screen. The show goes on in this window.",
-  "audienceFullscreen": "Click for full screen"
+  "audienceFullscreen": "Click for full screen",
+  "rosoomZoomIn": "Zoom in",
+  "rosoomZoomOut": "Zoom out",
+  "rosoomFitPage": "Fit the page to the window",
+  "rosoomZoomLevel": "Zoom level",
+  "rosoomPages": "Diagram pages"
 }

@@ -29,7 +29,8 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
 use maktab_protocol::web::scene::{
-    DeckSummary, DiagramSummary, ScenePoint, SceneReply, SceneRequest, SceneTarget, SlideDetail,
+    DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget,
+    SlideDetail,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
@@ -242,8 +243,11 @@ pub enum HostAction {
     SceneDiagram(DiagramSummary),
     /// Shara2e7 deck summary (lightweight per-slide metadata, flattened/truncated flags).
     SceneDeck(DeckSummary),
-    /// Per-slide full payload (untruncated notes and shapes up to 64 KiB each).
-    SceneSlideDetail(SlideDetail),
+    /// Per-slide full payload (untruncated notes and shapes up to 64 KiB each) and its revision.
+    SceneSlideDetail {
+        rev: u32,
+        detail: SlideDetail,
+    },
     /// Per-slide detail request failed (e.g., `Limit` without crashing or clipping).
     SceneSlideDetailFailed {
         slide: u64,
@@ -388,6 +392,10 @@ pub struct WorkerSupervisor {
     visible: bool,
     view: u32,
     viewport: Option<Viewport>,
+    /// Diagram page the canvas shows.
+    scene_page: u32,
+    /// Diagram page the worker has open. A fresh worker starts on the first one.
+    worker_page: u32,
     font_epoch: u32,
     pending: BTreeMap<u32, Pending>,
     in_flight: Option<InFlight>,
@@ -443,6 +451,8 @@ impl WorkerSupervisor {
             visible: true,
             view: 0,
             viewport: None,
+            scene_page: 0,
+            worker_page: 0,
             font_epoch: 0,
             pending: BTreeMap::new(),
             in_flight: None,
@@ -588,6 +598,7 @@ impl WorkerSupervisor {
 
     fn spawn(&mut self, out: &mut Vec<HostAction>) {
         self.generation = self.generation.wrapping_add(1).max(1);
+        self.worker_page = 0;
         self.stage = Stage::Booting;
         self.pending.clear();
         self.tiles.clear();
@@ -1088,6 +1099,19 @@ impl WorkerSupervisor {
         Ok(out)
     }
 
+    fn request_scene_inspect(&mut self, out: &mut Vec<HostAction>) {
+        if self.stage == Stage::Ready
+            && matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
+        {
+            let _ = self.send(
+                out,
+                Request::Scene(SceneRequest::Inspect),
+                None,
+                Some((Pending::SceneInspect, EDIT_WATCHDOG_MS)),
+            );
+        }
+    }
+
     fn pump_edits(&mut self, out: &mut Vec<HostAction>) {
         if self.stage != Stage::Ready || self.in_flight.is_some() {
             return;
@@ -1101,6 +1125,7 @@ impl WorkerSupervisor {
                 self.refused.push(op);
                 self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
+                self.request_scene_inspect(out);
                 return self.drop_waiting_export(out, code);
             }
         };
@@ -1122,6 +1147,7 @@ impl WorkerSupervisor {
                 self.refused.push(op);
                 self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
+                self.request_scene_inspect(out);
                 self.drop_waiting_export(out, code);
             }
         }
@@ -1184,6 +1210,53 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Show diagram page `page` on the canvas.
+    pub fn set_scene_page(&mut self, page: u32) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.scene_page != page {
+            self.scene_page = page;
+            self.view = self.view.wrapping_add(1);
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
+    /// Show diagram page `page` in `viewport`, updating both before scheduling paint so a
+    /// page switch with a pan/zoom reset triggers a single render instead of rendering at
+    /// the old viewport and discarding it.
+    pub fn set_scene_view(&mut self, page: u32, viewport: Viewport) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.engine == WebEngine::Wathaeq {
+            return out;
+        }
+        let page_changed = self.scene_page != page;
+        let view_changed = self.viewport != Some(viewport);
+        if page_changed || view_changed {
+            self.scene_page = page;
+            self.viewport = Some(viewport);
+            self.view = self.view.wrapping_add(1);
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
+    /// Every scene edit of this session in order: acknowledged, on their way, queued
+    /// and kept as drafts after a lost worker.
+    pub fn scene_ops(&self) -> Vec<SceneOp> {
+        self.journal
+            .entries()
+            .iter()
+            .map(|entry| &entry.op)
+            .chain(self.in_flight.as_ref().map(|edit| &edit.op))
+            .chain(&self.queued)
+            .chain(&self.drafts)
+            .filter_map(|op| match &op.command {
+                Command::SceneOp(op) => Some(op.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Page visibility changed. A hidden tab paints nothing and trips no watchdog.
     pub fn set_visible(&mut self, visible: bool) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -1226,15 +1299,33 @@ impl WorkerSupervisor {
         let Some(tile) = self.tiles.pop_front() else {
             return;
         };
+        // A paint draws the page the worker has open. Another diagram page is opened
+        // and drawn by asking for it by number.
+        let turn = self.engine == WebEngine::Rosoom && self.scene_page != self.worker_page;
+        let body = if turn {
+            Request::Scene(SceneRequest::RenderPage {
+                page: self.scene_page,
+                x: tile.x,
+                y: tile.y,
+                w: tile.w,
+                h: tile.h,
+                scale: tile.scale,
+                font_epoch: tile.font_epoch,
+            })
+        } else {
+            Request::Paint(tile)
+        };
         let sent = self.send(
             out,
-            Request::Paint(tile),
+            body,
             None,
             Some((Pending::Paint(tile), EDIT_WATCHDOG_MS)),
         );
         self.painting = sent.is_ok();
         if sent.is_err() {
             self.tiles.clear();
+        } else if turn {
+            self.worker_page = self.scene_page;
         }
     }
 
@@ -1846,6 +1937,7 @@ impl WorkerSupervisor {
                 self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
+                self.request_scene_inspect(&mut out);
                 if std::mem::take(&mut self.redescribe) {
                     self.describe(&mut out);
                 }
@@ -1985,7 +2077,10 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneInspectFailed(code));
             }
             (Pending::SceneSlideDetail(_), Reply::Scene(SceneReply::SlideDetail(detail))) => {
-                out.push(HostAction::SceneSlideDetail(detail));
+                out.push(HostAction::SceneSlideDetail {
+                    rev: envelope.rev,
+                    detail,
+                });
             }
             (Pending::SceneSlideDetail(slide), Reply::Failed { code, .. }) => {
                 out.push(HostAction::SceneSlideDetailFailed { slide, code });

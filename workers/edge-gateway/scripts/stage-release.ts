@@ -9,6 +9,58 @@ const web = fileURLToPath(new URL("../../../crates/maktab-web/", import.meta.url
 const output = fileURLToPath(new URL("../public/", import.meta.url));
 const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
+/** Strip comments and insignificant whitespace from authored CSS while preserving strings and selector spaces. */
+export function minifyCss(input: string): string {
+  let out = "";
+  let i = 0;
+  let depth = 0;
+  let pendingSpace = false;
+  const n = input.length;
+  const emitSpaceIfNeeded = (next: string) => {
+    if (!pendingSpace) return;
+    pendingSpace = false;
+    const prev = out.at(-1) ?? "";
+    if (!prev || !next) return;
+    const drop = "{};,>".includes(prev) || "{};,>".includes(next) || (depth > 0 && prev === ":");
+    if (!drop) out += " ";
+  };
+  while (i < n) {
+    const c = input[i];
+    if (c === '"' || c === "'") {
+      emitSpaceIfNeeded(c);
+      const q = c;
+      out += c;
+      i++;
+      while (i < n) {
+        const ch = input[i++];
+        out += ch;
+        if (ch === "\\" && i < n) out += input[i++];
+        else if (ch === q) break;
+      }
+    } else if (c === "/" && input[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(input[i] === "*" && input[i + 1] === "/")) i++;
+      i += 2;
+      pendingSpace = true;
+    } else if (/\s/.test(c)) {
+      while (i < n && /\s/.test(input[i])) i++;
+      pendingSpace = true;
+    } else {
+      if (c === "}") {
+        pendingSpace = false;
+        if (out.endsWith(";")) out = out.slice(0, -1);
+        depth = Math.max(0, depth - 1);
+      } else {
+        emitSpaceIfNeeded(c);
+        if (c === "{") depth++;
+      }
+      out += c;
+      i++;
+    }
+  }
+  return out.trim();
+}
+
 export const ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"] as const;
 
 /** Lazy document runtime: per-engine wasm-bindgen output and the pinned upstream fonts. */
@@ -63,7 +115,7 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
     css += `/* ${readFileSync(join(web, "fonts", file + "-OFL.txt"), "utf8")} */\n`;
     css += `@font-face{font-family:'${family}';font-weight:${weights};font-display:swap;src:url('${path}') format('woff2')}\n`;
   }
-  const style = emit("style", "css", "text/css; charset=utf-8", css + readFileSync(join(web, "style.css"), "utf8"));
+  const style = emit("style", "css", "text/css; charset=utf-8", css + minifyCss(readFileSync(join(web, "style.css"), "utf8")));
   const wasm = readFileSync(join(build, "maktab-web_bg.wasm"));
   if (!WebAssembly.validate(wasm)) throw Error("Invalid launcher WASM");
   const binary = emit("maktab-web_bg", "wasm", "application/wasm", wasm);

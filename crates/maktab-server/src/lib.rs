@@ -68,6 +68,10 @@ pub const DRIVE_BLOB_GRANTS_MIGRATION_SQL: &str =
 pub const SHARE_AUDIT_REGIONS_MIGRATION_SQL: &str =
     include_str!("../migrations/0604_share_audit_regions.sql");
 
+/// Regional Arabic/English ACL-filtered search chunks and bilingual Templates Gallery (S06-03).
+pub const SEARCH_TEMPLATES_MIGRATION_SQL: &str =
+    include_str!("../migrations/0611_search_templates.sql");
+
 /// Regional Maktab Sign verification report cache schema (S08-02).
 pub const SIGN_REPORT_MIGRATION_SQL: &str = include_str!("../migrations/0802_sign_report.sql");
 
@@ -115,7 +119,8 @@ pub struct Migration {
 /// `0501_collab_genesis` -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
 /// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
 /// `0605_storage` -> `0606_quarantine_audit` -> `0607_restore_reconcile_fence` ->
-/// `0608_tile_cleanup` -> `0609_identity_restore` -> `0610_identity_restore_fence`.
+/// `0608_tile_cleanup` -> `0609_identity_restore` -> `0610_identity_restore_fence` ->
+/// `0611_search_templates`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`. `0501_collab_genesis` keeps the slot after
 /// `0402_devices` it took when collab landed (it touches no Drive table); every migration
@@ -181,5 +186,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0610_identity_restore_fence",
         sql: IDENTITY_RESTORE_FENCE_MIGRATION_SQL,
+    },
+    // S06-03 search chunks and bilingual templates gallery (numbered 0611 to stay after
+    // 0606..0610).
+    Migration {
+        id: "0611_search_templates",
+        sql: SEARCH_TEMPLATES_MIGRATION_SQL,
     },
 ];

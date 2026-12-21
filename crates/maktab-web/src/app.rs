@@ -47,7 +47,8 @@ use crate::shara2e7::presenter::{BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::nudge_shape;
 use crate::shara2e7::Shara2e7EditorState;
 use crate::shell_views::{
-    CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem, SideRailView,
+    AppGridView, CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem,
+    SideRailView,
 };
 use crate::suite::{SuiteApp, SUITE_APPS};
 use crate::supervisor::EngineStatus;
@@ -67,7 +68,9 @@ use leptos::html::{Button, Input, Section, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
 use maktab_protocol::web::pdf::UnlockInput;
-use maktab_protocol::web::scene::{AudienceEvent, SceneFallbackReason, SceneOp, SceneTarget};
+use maktab_protocol::web::scene::{
+    AudienceEvent, SceneFallbackReason, SceneOp, ScenePoint, SceneTarget,
+};
 use maktab_protocol::web::sheet::GridEdit;
 use maktab_protocol::web::{
     LocalFormat, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
@@ -139,12 +142,6 @@ const SVG_CHEVRON: &str = r#"<svg class="tb-chevron" viewBox="0 0 24 24" fill="n
 const SVG_SEARCH: &str = r#"<svg class="tb-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>"#;
 const SVG_UPLOAD: &str = r#"<svg class="icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>"#;
 const SVG_DROP_DOC: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>"#;
-const SVG_APP_WATHAEQ: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l6-6"/></svg>"#;
-const SVG_APP_NOSOS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>"#;
-const SVG_APP_JADAWEL: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/></svg>"#;
-const SVG_APP_SHARA2E7: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><polygon points="10 8 15 10.5 10 13 10 8"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg>"#;
-const SVG_APP_ROSOOM: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><path d="M10 7h4a3 3 0 0 1 3 3v4"/></svg>"#;
-const SVG_APP_SIGN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-6 5-10 7-10 1.5 0 1 6 3 6 1.5 0 3-4 4.5-4 1 0 1.5 2 3.5 2"/><line x1="3" y1="20" x2="21" y2="20"/></svg>"#;
 
 fn default_app_filename(engine: WebEngine) -> &'static str {
     match engine {
@@ -1305,6 +1302,17 @@ pub fn AppShell() -> impl IntoView {
     }
     // Text typed in a side box goes into the document whenever the user leaves it, as
     // PowerPoint does. False means it could not be sent: the box then stays open.
+    // Every slide or diagram edit goes through here. The editor shows it at once and
+    // counts it, so a second drag made before the first is confirmed builds on it.
+    let send_scene_op = move |op: SceneOp| -> Result<(), WebErrorCode> {
+        engine_host.get_value().scene_edit(op.clone())?;
+        if is_rosoom_document.get_untracked() {
+            rosoom_state.update(|st| st.sent(op));
+        } else if is_shara2e7_document.get_untracked() {
+            shara2e7_state.update(|st| st.sent(op));
+        }
+        Ok(())
+    };
     let save_scene_text = move || -> bool {
         let edits = if is_rosoom_document.get_untracked() {
             rosoom_state.try_update(RosoomEditorState::take_text_edits)
@@ -1314,7 +1322,7 @@ pub fn AppShell() -> impl IntoView {
             None
         };
         for op in edits.unwrap_or_default() {
-            if let Err(code) = engine_host.get_value().scene_edit(op) {
+            if let Err(code) = send_scene_op(op) {
                 rosoom_state.update(RosoomEditorState::text_edits_refused);
                 shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
                 let s = strings.get_untracked();
@@ -1353,8 +1361,8 @@ pub fn AppShell() -> impl IntoView {
                     host.scene_render_slide(sid, 180, true);
                 }
             }
-            SceneHostEvent::SlideDetail(detail) => {
-                shara2e7_state.update(|st| st.on_slide_detail(detail));
+            SceneHostEvent::SlideDetail { rev, detail } => {
+                shara2e7_state.update(|st| st.on_slide_detail(detail, rev));
             }
             SceneHostEvent::SlideDetailFailed { slide, code } => {
                 let read_only = shara2e7_state
@@ -1387,8 +1395,8 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::EditRejected(_) => {
-                rosoom_state.update(RosoomEditorState::text_edits_refused);
-                shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
+                rosoom_state.update(RosoomEditorState::refused);
+                shara2e7_state.update(Shara2e7EditorState::refused);
                 announce_error(strings.get_untracked().save_failed);
             }
             SceneHostEvent::Exported { format, bytes } => {
@@ -1439,7 +1447,7 @@ pub fn AppShell() -> impl IntoView {
         save_scene_text();
     }) as Box<dyn Fn()>);
     let apply_scene_op = StoredValue::new_local(Box::new(move |op: SceneOp| {
-        if save_scene_text() && engine_host.get_value().scene_edit(op).is_err() {
+        if save_scene_text() && send_scene_op(op).is_err() {
             announce_error(strings.get_untracked().save_failed);
         }
     }) as Box<dyn Fn(SceneOp)>);
@@ -1453,6 +1461,12 @@ pub fn AppShell() -> impl IntoView {
             rosoom_state.update(|st| st.select(target));
         }
     }) as Box<dyn Fn(Option<SceneTarget>)>);
+    let select_diagram_page = StoredValue::new_local(Box::new(move |page: u32| -> bool {
+        let saved = save_scene_text();
+        rosoom_state
+            .try_update(|st| st.show_page_if_saved(page, saved))
+            .unwrap_or(false)
+    }) as Box<dyn Fn(u32) -> bool>);
     let select_slide_shape = StoredValue::new_local(Box::new(move |shape: u64| {
         if save_scene_text() {
             shara2e7_state.update(|st| st.select_shape(Some(shape)));
@@ -1992,6 +2006,106 @@ pub fn AppShell() -> impl IntoView {
             rich.pointer(x, y);
         }
     };
+    // A diagram is drawn at its zoom from the page point at the top left corner; the
+    // first one keeps the page fitted to the canvas when asked.
+    Effect::new(move |_| {
+        if !is_rosoom_document.get() {
+            return;
+        }
+        let (page, fit, t) = rosoom_state.with(|st| {
+            (
+                st.active_page_summary().map(|p| {
+                    (
+                        p.index,
+                        f32::from_bits(p.width_bits),
+                        f32::from_bits(p.height_bits),
+                    )
+                }),
+                st.fit_pending,
+                st.transform,
+            )
+        });
+        let Some((page, page_w, page_h)) = page else {
+            return;
+        };
+        if fit {
+            let (w, h) = canvas_css_size();
+            rosoom_state.update(|st| {
+                st.transform.fit(page_w, page_h, w, h);
+                st.fit_pending = false;
+            });
+            return;
+        }
+        engine_host
+            .get_value()
+            .set_scene_view(page, t.zoom, t.pan_x, t.pan_y);
+    });
+    // Two fingers on a diagram pinch to zoom and move it together.
+    let pinch: StoredValue<Vec<(i32, f32, f32)>> = StoredValue::new(Vec::new());
+    let touch_point = |ev: &ev::PointerEvent| -> Option<(f32, f32)> {
+        let rect = web_sys::window()?
+            .document()?
+            .get_element_by_id(CANVAS_ID)?
+            .get_bounding_client_rect();
+        Some((
+            ev.client_x() as f32 - rect.left() as f32,
+            ev.client_y() as f32 - rect.top() as f32,
+        ))
+    };
+    let pinch_down = move |ev: &ev::PointerEvent| -> bool {
+        if ev.pointer_type() != "touch" || !is_rosoom_document.get_untracked() {
+            return false;
+        }
+        let Some((x, y)) = touch_point(ev) else {
+            return false;
+        };
+        pinch.update_value(|p| {
+            p.retain(|(id, _, _)| *id != ev.pointer_id());
+            p.push((ev.pointer_id(), x, y));
+        });
+        pinch.with_value(Vec::len) >= 2
+    };
+    let pinch_move = move |ev: &ev::PointerEvent| -> bool {
+        if pinch.with_value(Vec::len) < 2 {
+            return false;
+        }
+        let Some((x, y)) = touch_point(ev) else {
+            return false;
+        };
+        let Some((before, after)) = pinch
+            .try_update_value(|p| {
+                let i = p.iter().position(|(id, _, _)| *id == ev.pointer_id())?;
+                let other = p
+                    .iter()
+                    .find(|(id, _, _)| *id != ev.pointer_id())
+                    .copied()?;
+                let (_, ox, oy) = other;
+                let (_, px, py) = p[i];
+                p[i] = (ev.pointer_id(), x, y);
+                Some(((px, py, ox, oy), (x, y, ox, oy)))
+            })
+            .flatten()
+        else {
+            return false;
+        };
+        let span = |(ax, ay, bx, by): (f32, f32, f32, f32)| {
+            ((ax - bx).hypot(ay - by), (ax + bx) * 0.5, (ay + by) * 0.5)
+        };
+        let (d0, mx0, my0) = span(before);
+        let (d1, mx1, my1) = span(after);
+        if d0 < 1.0 {
+            return true;
+        }
+        rosoom_state.update(|st| {
+            if let (Ok(from), Ok(to)) = (ScenePoint::new(mx0, my0), ScenePoint::new(mx1, my1)) {
+                let _ = st.transform.pinch(d1 / d0, from, to);
+            }
+        });
+        true
+    };
+    let pinch_up = move |pointer: i32| {
+        pinch.update_value(|p| p.retain(|(id, _, _)| *id != pointer));
+    };
     let on_canvas_wheel = move |ev: ev::WheelEvent| {
         if is_sheet_document.get_untracked() {
             ev.prevent_default();
@@ -1999,6 +2113,44 @@ pub fn AppShell() -> impl IntoView {
             let dy = ev.delta_y().round() as i32;
             sheet_grid.update(|g| g.scroll_by(dx, dy));
             sync_sheet_viewport();
+            return;
+        }
+        if is_rosoom_document.get_untracked() {
+            ev.prevent_default();
+            let unit = match ev.delta_mode() {
+                1 => 16.0,
+                2 => 400.0,
+                _ => 1.0,
+            };
+            let (dx, dy) = (ev.delta_x() * unit, ev.delta_y() * unit);
+            let rect = ev
+                .current_target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .map(|el| el.get_bounding_client_rect());
+            let at = rect.and_then(|r| {
+                ScenePoint::new(
+                    (f64::from(ev.client_x()) - r.left()) as f32,
+                    (f64::from(ev.client_y()) - r.top()) as f32,
+                )
+                .ok()
+            });
+            rosoom_state.update(|st| {
+                let t = &mut st.transform;
+                if ev.ctrl_key() || ev.meta_key() {
+                    // Ctrl+wheel, and a pinch on a touchpad, zoom around the pointer.
+                    let factor = (-dy * 0.002).exp().clamp(0.5, 2.0) as f32;
+                    if let Some(at) = at {
+                        let _ = t.zoom_at(factor, at);
+                    }
+                } else {
+                    let (dx, dy) = if ev.shift_key() && dx == 0.0 {
+                        (dy, 0.0)
+                    } else {
+                        (dx, dy)
+                    };
+                    let _ = t.pan_by(dx as f32 / t.zoom, dy as f32 / t.zoom);
+                }
+            });
             return;
         }
         let view = engine_view.get_untracked();
@@ -2730,14 +2882,19 @@ pub fn AppShell() -> impl IntoView {
             }
         });
         let move_handle = window_event_listener(ev::pointermove, move |ev| {
+            if pinch_move(&ev) {
+                return;
+            }
             scene_surface.drag(&ev);
         });
         let up_handle = window_event_listener(ev::pointerup, move |ev| {
+            pinch_up(ev.pointer_id());
             if let Some(op) = scene_surface.release(&ev) {
-                let _ = engine_host.get_value().scene_edit(op);
+                let _ = send_scene_op(op);
             }
         });
         let cancel_handle = window_event_listener(ev::pointercancel, move |ev| {
+            pinch_up(ev.pointer_id());
             scene_surface.cancel(Some(ev.pointer_id()));
         });
         // Escape puts a shape back wherever the focus is.
@@ -2869,12 +3026,10 @@ pub fn AppShell() -> impl IntoView {
         on_cleanup(move || handle.remove());
     }
 
-    let active_app_key = move || match route.get() {
-        Route::Local(engine) => Some(engine),
-        Route::Home | Route::RegionChoice => None,
-    };
-
     let is_editor_open = move || filename.get().is_some();
+    let app_grid_launch = StoredValue::new_local(Box::new(move |engine: WebEngine| {
+        launch_engine_action(engine);
+    }) as Box<dyn Fn(WebEngine)>);
 
     let word_meta_text = move || {
         let loc = locale.get();
@@ -3361,6 +3516,7 @@ pub fn AppShell() -> impl IntoView {
                                 strings=strings
                                 on_op=apply_scene_op
                                 on_select=select_scene_target
+                                on_select_page=select_diagram_page
                                 on_commit_text=commit_scene_text
                                 on_export=export_scene
                             />
@@ -3444,6 +3600,11 @@ pub fn AppShell() -> impl IntoView {
                                 dir="ltr"
                                 tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
                                 on:pointerdown=move |ev: ev::PointerEvent| {
+                                    if pinch_down(&ev) {
+                                        // The second finger turns a drag into a pinch.
+                                        scene_surface.cancel(None);
+                                        return;
+                                    }
                                     scene_surface.press(&ev, save_scene_text);
                                 }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
@@ -3466,7 +3627,7 @@ pub fn AppShell() -> impl IntoView {
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
-                                                let _ = engine_host.get_value().scene_edit(op);
+                                                let _ = send_scene_op(op);
                                             }
                                             return;
                                         }
@@ -3486,7 +3647,7 @@ pub fn AppShell() -> impl IntoView {
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
-                                                let _ = engine_host.get_value().scene_edit(op);
+                                                let _ = send_scene_op(op);
                                             }
                                             return;
                                         }
@@ -3593,117 +3754,12 @@ pub fn AppShell() -> impl IntoView {
                     </div>
                 </div>
 
-                <div>
-                    <div class="section-header">
-                        <span class="section-label">{move || strings.get().apps_heading}</span>
-                    </div>
-                    <div class="app-grid" class:doc-open=move || filename.get().is_some() role="list">
-                        <span class="app-cell" role="listitem">
-                            <button
-                                type="button"
-                                class="app-card"
-                                class:active-app=move || active_app_key() == Some(WebEngine::Wathaeq)
-                                data-app="wathaeq"
-                                aria-label=move || format!("{} · {}", strings.get().app_wathaeq, strings.get().type_wathaeq)
-                                aria-describedby="tip-app-wathaeq"
-                                data-tip="tip-app-wathaeq"
-                                aria-keyshortcuts=move || filename.get().is_none().then_some("1")
-                                on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
-                            >
-                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_WATHAEQ></span>
-                                <span class="app-key" aria-hidden="true">"1"</span>
-                            </button>
-                            {tip("tip-app-wathaeq", move || format!("{} · {}", strings.get().app_wathaeq, strings.get().type_wathaeq), Some("1"))}
-                        </span>
-
-                        <span class="app-cell" role="listitem">
-                            <button
-                                type="button"
-                                class="app-card"
-                                class:active-app=move || active_app_key() == Some(WebEngine::Nosos)
-                                data-app="nosos"
-                                aria-label=move || format!("{} · {}", strings.get().app_nosos, strings.get().type_nosos)
-                                aria-describedby="tip-app-nosos"
-                                data-tip="tip-app-nosos"
-                                aria-keyshortcuts=move || filename.get().is_none().then_some("2")
-                                on:click=move |_| launch_engine_action(WebEngine::Nosos)
-                            >
-                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_NOSOS></span>
-                                <span class="app-key" aria-hidden="true">"2"</span>
-                            </button>
-                            {tip("tip-app-nosos", move || format!("{} · {}", strings.get().app_nosos, strings.get().type_nosos), Some("2"))}
-                        </span>
-
-                        <span class="app-cell" role="listitem">
-                            <button
-                                type="button"
-                                class="app-card"
-                                class:active-app=move || active_app_key() == Some(WebEngine::Jadawel)
-                                data-app="jadawel"
-                                aria-label=move || format!("{} · {}", strings.get().app_jadawel, strings.get().type_jadawel)
-                                aria-describedby="tip-app-jadawel"
-                                data-tip="tip-app-jadawel"
-                                aria-keyshortcuts=move || filename.get().is_none().then_some("3")
-                                on:click=move |_| launch_engine_action(WebEngine::Jadawel)
-                            >
-                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_JADAWEL></span>
-                                <span class="app-key" aria-hidden="true">"3"</span>
-                            </button>
-                            {tip("tip-app-jadawel", move || format!("{} · {}", strings.get().app_jadawel, strings.get().type_jadawel), Some("3"))}
-                        </span>
-
-                        <span class="app-cell" role="listitem">
-                            <button
-                                type="button"
-                                class="app-card"
-                                class:active-app=move || active_app_key() == Some(WebEngine::Shara2e7)
-                                data-app="shara2e7"
-                                aria-label=move || format!("{} · {}", strings.get().app_shara2e7, strings.get().type_shara2e7)
-                                aria-describedby="tip-app-shara2e7"
-                                data-tip="tip-app-shara2e7"
-                                aria-keyshortcuts=move || filename.get().is_none().then_some("4")
-                                on:click=move |_| launch_engine_action(WebEngine::Shara2e7)
-                            >
-                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_SHARA2E7></span>
-                                <span class="app-key" aria-hidden="true">"4"</span>
-                            </button>
-                            {tip("tip-app-shara2e7", move || format!("{} · {}", strings.get().app_shara2e7, strings.get().type_shara2e7), Some("4"))}
-                        </span>
-
-                        <span class="app-cell" role="listitem">
-                            <button
-                                type="button"
-                                class="app-card"
-                                class:active-app=move || active_app_key() == Some(WebEngine::Rosoom)
-                                data-app="rosoom"
-                                aria-label=move || format!("{} · {}", strings.get().app_rosoom, strings.get().type_rosoom)
-                                aria-describedby="tip-app-rosoom"
-                                data-tip="tip-app-rosoom"
-                                aria-keyshortcuts=move || filename.get().is_none().then_some("5")
-                                on:click=move |_| launch_engine_action(WebEngine::Rosoom)
-                            >
-                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_ROSOOM></span>
-                                <span class="app-key" aria-hidden="true">"5"</span>
-                            </button>
-                            {tip("tip-app-rosoom", move || format!("{} · {}", strings.get().app_rosoom, strings.get().type_rosoom), Some("5"))}
-                        </span>
-
-                        <span class="app-cell" role="listitem">
-                            <button
-                                type="button"
-                                class="app-card"
-                                data-app="sign"
-                                aria-label=move || format!("{} · {}", strings.get().app_sign, strings.get().type_sign)
-                                aria-describedby="tip-app-sign"
-                                data-tip="tip-app-sign"
-                                on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
-                            >
-                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_SIGN></span>
-                            </button>
-                            {tip("tip-app-sign", move || format!("{} · {}", strings.get().app_sign, strings.get().type_sign), None)}
-                        </span>
-                    </div>
-                </div>
+                <AppGridView
+                    route=route
+                    filename=filename
+                    strings=strings
+                    on_launch=app_grid_launch
+                />
             </section>
 
             <SideRailView strings=strings />
@@ -3795,3 +3851,13 @@ fn sheet_step(
 
 /// How long the sheet waits for any answer from its worker before it asks again.
 const SHEET_ANSWER_MS: u64 = 6_000;
+
+/// The laid out size of the drawing canvas, in CSS pixels; zero before layout.
+fn canvas_css_size() -> (f32, f32) {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(CANVAS_ID))
+        .map_or((0.0, 0.0), |c| {
+            (c.client_width() as f32, c.client_height() as f32)
+        })
+}

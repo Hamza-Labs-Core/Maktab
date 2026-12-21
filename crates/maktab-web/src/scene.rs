@@ -11,7 +11,7 @@ use maktab_protocol::web::scene::{
 use maktab_protocol::web::WebErrorCode;
 
 /// Minimum and maximum supported canvas zoom scale.
-pub const MIN_SCENE_ZOOM: f32 = 0.25;
+pub const MIN_SCENE_ZOOM: f32 = 0.1;
 pub const MAX_SCENE_ZOOM: f32 = 8.0;
 /// Default object-alignment snap tolerance in page CSS pixels.
 pub const OBJECT_SNAP_TOLERANCE_PX: f32 = 8.0;
@@ -79,6 +79,46 @@ impl SceneTransform {
         self.pan_x = (self.pan_x + dx_page).clamp(-50_000.0, 50_000.0);
         self.pan_y = (self.pan_y + dy_page).clamp(-50_000.0, 50_000.0);
         Ok(())
+    }
+
+    /// Zoom by `factor` around the screen point `at`, which stays over the same page
+    /// point, as Ctrl+wheel and pinching do.
+    pub fn zoom_at(&mut self, factor: f32, at: ScenePoint) -> Result<(), WebErrorCode> {
+        let before = self.screen_to_page(at)?;
+        self.set_zoom(self.zoom * factor)?;
+        let after = self.screen_to_page(at)?;
+        self.pan_by(before.x() - after.x(), before.y() - after.y())
+    }
+
+    /// Pinch-zoom by `factor` while moving the midpoint from `from` to `to`, keeping the
+    /// page point under `from` directly under `to`.
+    pub fn pinch(
+        &mut self,
+        factor: f32,
+        from: ScenePoint,
+        to: ScenePoint,
+    ) -> Result<(), WebErrorCode> {
+        self.zoom_at(factor, from)?;
+        self.pan_by(
+            (from.x() - to.x()) / self.zoom,
+            (from.y() - to.y()) / self.zoom,
+        )
+    }
+
+    /// Show the whole `page_w` by `page_h` page, centred, in a `view_w` by `view_h` view.
+    pub fn fit(&mut self, page_w: f32, page_h: f32, view_w: f32, view_h: f32) {
+        if !(page_w > 0.0 && page_h > 0.0 && view_w > 0.0 && view_h > 0.0) {
+            return;
+        }
+        let margin = 16.0;
+        let zoom = ((view_w - margin * 2.0) / page_w)
+            .min((view_h - margin * 2.0) / page_h)
+            .clamp(MIN_SCENE_ZOOM, MAX_SCENE_ZOOM);
+        self.zoom = zoom;
+        self.origin_x = 0.0;
+        self.origin_y = 0.0;
+        self.pan_x = (page_w - view_w / zoom) * 0.5;
+        self.pan_y = (page_h - view_h / zoom) * 0.5;
     }
 
     /// Forward transform: page coordinates -> CSS screen coordinates.
@@ -376,6 +416,8 @@ pub struct DragInput {
     pub shift: bool,
     /// Alt: no snapping to the grid or to other shapes.
     pub alt: bool,
+    /// Ctrl: resize from the centre, which stays where it is.
+    pub ctrl: bool,
     /// Grid step in page units; `0.0` for none.
     pub grid: f32,
     /// [`DRAG_THRESHOLD_PX`] in page units; `0.0` starts at once.
@@ -586,7 +628,12 @@ impl Gesture {
                 angle_deg,
             } => {
                 self.latest = latest;
-                let rect = resized_rect(initial, handle, angle_deg, (dx, dy), input.shift, grid)?;
+                let from = Resize {
+                    proportional: input.shift,
+                    centred: input.ctrl,
+                    grid,
+                };
+                let rect = resized_rect(initial, handle, angle_deg, (dx, dy), from)?;
                 self.ghost = Some(rect);
                 Ok(Vec::new())
             }
@@ -714,10 +761,29 @@ fn pointer_deg(point: ScenePoint, center: ScenePoint) -> f32 {
         .to_degrees()
 }
 
+/// How a resize treats the shape.
+#[derive(Clone, Copy)]
+struct Resize {
+    proportional: bool,
+    centred: bool,
+    grid: f32,
+}
+
 /// New extent of one axis: `dir` is the edge that moves, `delta` how far along the
-/// shape's own axis. The moving edge, not the pointer, lands on the grid.
-fn resized_extent(pos: f32, len: f32, dir: i8, delta: f32, grid: f32) -> f32 {
+/// shape's own axis. The moving edge, not the pointer, lands on the grid. From the
+/// centre, the opposite edge moves as far the other way.
+fn resized_extent(pos: f32, len: f32, dir: i8, delta: f32, how: Resize) -> f32 {
     let min = MIN_RESIZE_PX.min(len);
+    let grid = how.grid;
+    if how.centred && dir != 0 {
+        let half = len * 0.5;
+        let centre = pos + half;
+        let edge = snap_value(
+            centre + f32::from(dir) * (half + f32::from(dir) * delta),
+            grid,
+        );
+        return ((edge - centre).abs() * 2.0).max(min);
+    }
     match dir {
         1 => (snap_value(pos + len + delta, grid) - pos).max(min),
         -1 => (pos + len - snap_value(pos + delta, grid)).max(min),
@@ -732,21 +798,23 @@ fn resized_rect(
     handle: ResizeHandle,
     angle_deg: f32,
     delta: (f32, f32),
-    proportional: bool,
-    grid: f32,
+    how: Resize,
 ) -> Result<SceneRect, WebErrorCode> {
     let turned = angle_deg
         .rem_euclid(360.0)
         .min(360.0 - angle_deg.rem_euclid(360.0))
         > 0.01;
     // The edges of a turned shape do not run along the grid.
-    let grid = if turned { 0.0 } else { grid };
+    let how = Resize {
+        grid: if turned { 0.0 } else { how.grid },
+        ..how
+    };
     let (ldx, ldy) = rotate_point(delta, (0.0, 0.0), -angle_deg);
     let (ax, ay) = handle.axes();
     let (w0, h0) = (initial.w(), initial.h());
-    let mut w = resized_extent(initial.x(), w0, ax, ldx, grid);
-    let mut h = resized_extent(initial.y(), h0, ay, ldy, grid);
-    if proportional && ax != 0 && ay != 0 {
+    let mut w = resized_extent(initial.x(), w0, ax, ldx, how);
+    let mut h = resized_extent(initial.y(), h0, ay, ldy, how);
+    if how.proportional && ax != 0 && ay != 0 {
         let (sw, sh) = (w / w0, h / h0);
         let scale = if (sw - 1.0).abs() >= (sh - 1.0).abs() {
             sw
@@ -757,13 +825,90 @@ fn resized_rect(
         let scale = scale.max(floor);
         (w, h) = (w0 * scale, h0 * scale);
     }
-    // Keep the opposite corner or side where it is on the page.
+    // Keep the opposite corner or side where it is on the page, or the centre.
+    let pull = if how.centred { 0.0 } else { 0.5 };
     let shift = (
-        f32::from(ax) * (w - w0) * 0.5,
-        f32::from(ay) * (h - h0) * 0.5,
+        f32::from(ax) * (w - w0) * pull,
+        f32::from(ay) * (h - h0) * pull,
     );
     let (sx, sy) = rotate_point(shift, (0.0, 0.0), angle_deg);
     let cx = initial.x() + w0 * 0.5 + sx;
     let cy = initial.y() + h0 * 0.5 + sy;
     SceneRect::new(cx - w * 0.5, cy - h * 0.5, w, h)
+}
+
+/// Edits this editor sent that the document has not confirmed yet, oldest first,
+/// tagged with the revision each edit will produce once applied. What they do to a
+/// shape's place, size and turn is shown at once, so a second drag can start where the
+/// first one left the shape, before the first one is confirmed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SentEdits(Vec<(u32, SceneOp)>);
+
+impl SentEdits {
+    pub fn push(&mut self, rev: u32, op: SceneOp) {
+        self.0.push((rev, op));
+    }
+
+    /// The document reached revision `rev`: drop every edit up to and including it.
+    pub fn confirmed(&mut self, rev: u32) {
+        self.0.retain(|(target_rev, _)| *target_rev > rev);
+    }
+
+    /// An edit was refused. The ones sent after it were dropped with it.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn len(&self) -> u32 {
+        self.0.len() as u32
+    }
+
+    /// Revision of the newest edit still on its way, if any.
+    pub fn latest_rev(&self) -> Option<u32> {
+        self.0.last().map(|(rev, _)| *rev)
+    }
+
+    /// Only the newest edit, to show it over what already shows the older ones.
+    pub fn newest(&self) -> Self {
+        Self(self.0.last().cloned().into_iter().collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Where `target` is shown: its place `rect` and turn `deg` in the document at
+    /// `base_rev`, with only edits whose target revision is strictly newer than `base_rev`.
+    pub fn shown_after(
+        &self,
+        base_rev: u32,
+        target: SceneTarget,
+        rect: SceneRect,
+        deg: f32,
+    ) -> (SceneRect, f32) {
+        self.0.iter().filter(|(rev, _)| *rev > base_rev).fold(
+            (rect, deg),
+            |(rect, deg), (_, op)| match *op {
+                SceneOp::Move { target: t, delta } if t == target => (
+                    SceneRect::new(
+                        rect.x() + delta.dx(),
+                        rect.y() + delta.dy(),
+                        rect.w(),
+                        rect.h(),
+                    )
+                    .unwrap_or(rect),
+                    deg,
+                ),
+                SceneOp::Resize { target: t, bounds } if t == target => (bounds, deg),
+                SceneOp::Rotate { target: t, angle } if t == target => (rect, angle.degrees()),
+                _ => (rect, deg),
+            },
+        )
+    }
+
+    /// Where `target` is shown: its place `rect` and turn `deg` in the document, with
+    /// every edit currently in `self` applied.
+    pub fn shown(&self, target: SceneTarget, rect: SceneRect, deg: f32) -> (SceneRect, f32) {
+        self.shown_after(0, target, rect, deg)
+    }
 }

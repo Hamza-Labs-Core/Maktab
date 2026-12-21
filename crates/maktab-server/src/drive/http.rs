@@ -22,6 +22,12 @@ pub enum DriveRoute {
     CreateUpload,
     StageUpload,
     CommitUpload,
+    Search,
+    ListTemplates,
+    GetTemplateEdition,
+    PublishTemplate,
+    RetireTemplate,
+    InstantiateTemplate,
 }
 
 /// Gate keeping all Drive data routes closed until S06-02 wires live ACL resolution.

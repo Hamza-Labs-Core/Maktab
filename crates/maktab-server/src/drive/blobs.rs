@@ -123,6 +123,29 @@ pub struct StagedBlob {
     pub chunk_count: u32,
 }
 
+impl StagedBlob {
+    /// A blob that is already stored, to be named by a new version.
+    pub(crate) fn stored(row: &BlobRow) -> Result<Self, DriveError> {
+        Ok(Self {
+            blob_id: row.blob_id,
+            object_id: row.object_id,
+            dek_id: row.dek_id,
+            key_version: row.key_version,
+            salt: row.salt,
+            purpose: row.purpose,
+            object_version: row.object_version,
+            storage_mac: row.storage_mac,
+            content_bytes: u64::try_from(row.size_bytes)
+                .map_err(|_| DriveError::new(DriveErrorCode::Conflict))?,
+            // Counted when the blob was stored.
+            encryption_overhead_bytes: 0,
+            sealed_len: 0,
+            sealed_digest: row.sealed_digest,
+            chunk_count: 0,
+        })
+    }
+}
+
 /// Complete four-part immutable version commit payload (`POST I/uploads/{op}/commit`).
 #[derive(Clone, Debug)]
 pub struct VersionParts {
@@ -259,7 +282,23 @@ impl DriveBlobService {
         if purpose == BlobPurpose::Quarantine {
             return Err(DriveError::new(DriveErrorCode::Forbidden));
         }
-        self.stage_as(lease, purpose, None, bytes)
+        self.stage_as(None, lease, purpose, None, bytes)
+    }
+
+    /// Stage one blob while recording its `write_reservations` row in `tx` so a newly
+    /// inserted item's uncommitted `item_identities` row satisfies `write_reservations_identity_fk`.
+    pub(crate) fn stage_sync_in(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        lease: &UploadLease,
+        purpose: BlobPurpose,
+        bytes: ByteStream,
+    ) -> Result<StagedBlob, DriveError> {
+        // A quarantine envelope is addressed by its upload and written only by the intake.
+        if purpose == BlobPurpose::Quarantine {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+        self.stage_as(Some(tx), lease, purpose, None, bytes)
     }
 
     /// Seal uploaded bytes that nothing has validated yet as the private quarantine
@@ -277,6 +316,7 @@ impl DriveBlobService {
             return Err(DriveError::new(DriveErrorCode::VaultBoundaryViolation));
         }
         self.stage_as(
+            None,
             lease,
             BlobPurpose::Quarantine,
             Some(ObjectId(upload)),
@@ -344,8 +384,11 @@ impl DriveBlobService {
                 .can_edit_in(tx.backend(), scope, actor, &item))
     }
 
+    /// The single write path of a blob. `tx` records the write reservation in that
+    /// transaction, and `object` fixes the object ID of a quarantine envelope.
     fn stage_as(
         &self,
+        tx: Option<&mut ScopedTx<'_>>,
         lease: &UploadLease,
         purpose: BlobPurpose,
         object: Option<ObjectId>,
@@ -412,22 +455,24 @@ impl DriveBlobService {
         // 4. Reserve `(dek_id, salt)` and the complete write dimensions before any byte is
         //    encrypted. A reused pair is refused here, so nothing is ever sealed twice
         //    under one derived key.
-        self.workspace_keys.reserve(
-            scope,
-            lease.actor_id,
-            &NewReservation {
-                item_id: lease.item_id,
-                object_id,
-                object_version: object_version as i64,
-                purpose,
-                dek_id: active.dek_id,
-                salt,
-                chunk_count: i32::try_from(chunk_count)
-                    .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?,
-                total_len: i64::try_from(content_bytes)
-                    .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?,
-            },
-        )?;
+        let reservation = NewReservation {
+            item_id: lease.item_id,
+            object_id,
+            object_version: object_version as i64,
+            purpose,
+            dek_id: active.dek_id,
+            salt,
+            chunk_count: i32::try_from(chunk_count)
+                .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?,
+            total_len: i64::try_from(content_bytes)
+                .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?,
+        };
+        match tx {
+            Some(scoped) => scoped.backend().reserve_write(scope, &reservation)?,
+            None => self
+                .workspace_keys
+                .reserve(scope, lease.actor_id, &reservation)?,
+        }
 
         // 5. Seal with the MKS1 envelope.
         let env_ctx = BlobEnvelopeContext {
@@ -850,6 +895,62 @@ impl DriveBlobService {
         };
         // The generation this blob was sealed under, not whichever one is active now.
         let dek = self.workspace_keys.for_blob(scope, actor_id, dek_id)?;
+        let expected_ctx = BlobEnvelopeContext {
+            region: scope.region,
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            object_id: blob.object_id,
+            object_version: u64::try_from(blob.object_version)
+                .map_err(|_| DriveErrorCode::Conflict)?,
+            purpose: blob.purpose,
+            schema_ver: MKS1_SCHEMA_VER,
+            dek_id,
+        };
+        let plaintext = open_standard_envelope(&dek, &expected_ctx, Some(salt), &sealed)
+            .map_err(|_| DriveErrorCode::Conflict)?;
+        if plaintext.len() as i64 != blob.size_bytes {
+            return Err(DriveError::new(DriveErrorCode::Conflict));
+        }
+        Ok(plaintext)
+    }
+
+    /// Read and authenticate a live Standard version's projection blob on behalf of the
+    /// regional background indexer worker (`drive.index.version`). Rejects Vault items and
+    /// non-projection purposes unconditionally.
+    pub fn read_projection_for_indexer(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        item_id: ItemId,
+        version_id: VersionId,
+    ) -> Result<SecretBytes, DriveError> {
+        if tx.role() != DriveDbRole::App {
+            return Err(DriveError::new(DriveErrorCode::Forbidden));
+        }
+        let scope = tx.scope();
+        let Some(item) = tx.backend().get_item(scope, item_id)? else {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        };
+        if item.vault || item.kind.is_folder() || !tx.backend().is_item_live(scope, item.item_id)? {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        }
+        let Some(version) = tx.backend().get_version(scope, item_id, version_id)? else {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        };
+        let Some(blob) = tx.backend().get_blob(scope, version.projection)? else {
+            return Err(DriveError::new(DriveErrorCode::NotFound));
+        };
+        if blob.purpose != BlobPurpose::Projection || blob.vault {
+            return Err(DriveError::new(DriveErrorCode::Conflict));
+        }
+        let obj_key = self.keys.storage_object_key(&blob.storage_mac);
+        let sealed = self.storage.get(&obj_key)?;
+        if self.keys.compute_storage_mac(&sealed) != blob.storage_mac {
+            return Err(DriveError::new(DriveErrorCode::Conflict));
+        }
+        let (Some(dek_id), Some(_), Some(salt)) = (blob.dek_id, blob.key_version, blob.salt) else {
+            return Err(DriveError::new(DriveErrorCode::Conflict));
+        };
+        let dek = self.workspace_keys.for_blob(scope, item.owner_id, dek_id)?;
         let expected_ctx = BlobEnvelopeContext {
             region: scope.region,
             tenant_id: scope.tenant_id,

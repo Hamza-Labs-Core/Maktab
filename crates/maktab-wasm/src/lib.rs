@@ -21,6 +21,8 @@ pub mod nosos;
 pub mod pixels;
 #[cfg(feature = "rosoom")]
 pub mod rosoom;
+#[cfg(feature = "rosoom")]
+mod rosoom_fit;
 pub mod sfnt;
 #[cfg(feature = "shara2e7")]
 pub mod shara2e7;

@@ -24,12 +24,16 @@ use postgres::{Client, Row, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+mod search;
 mod share;
+mod templates;
 
+pub use search::apply_search_templates_migration;
 pub use share::{
     apply_acl_migration, apply_share_hardening_migration, verify_locator_login, PgShareLocator,
     VerifiedLocator,
 };
+pub use templates::{PgTemplates, TemplateProgress};
 
 /// Apply the S06-01 Drive migration DDL on a PostgreSQL connection.
 pub fn apply_drive_migration(client: &mut Client) -> Result<(), postgres::Error> {
@@ -1211,6 +1215,26 @@ impl DriveTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
 
+        // 2b. Remove search chunks when S06-03 tables are present (`templates` rows bound to
+        // purged versions are removed via the `versions` ON DELETE CASCADE foreign key).
+        let has_search_chunks: bool = self
+            .tx
+            .query_one(
+                "SELECT pg_catalog.to_regclass('public.search_chunks') IS NOT NULL",
+                &[],
+            )
+            .map_err(map_pg_err)?
+            .get(0);
+        if has_search_chunks {
+            self.tx
+                .execute(
+                    "DELETE FROM search_chunks \
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = ANY($3)",
+                    &[&scope.tenant_id.0, &scope.workspace_id.0, &uuids],
+                )
+                .map_err(map_pg_err)?;
+        }
+
         // 3. Delete all versions of purged items as a single set (satisfying self-FKs).
         let ver_rows = self
             .tx
@@ -1396,6 +1420,37 @@ impl DriveTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
         row.as_ref().map(row_to_blob).transpose()
+    }
+
+    fn reserve_write(
+        &mut self,
+        scope: DriveScope,
+        reservation: &crate::drive::NewReservation,
+    ) -> Result<(), DriveError> {
+        let purpose = i16::try_from(reservation.purpose.code())
+            .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))?;
+        let salt: &[u8] = &reservation.salt;
+        self.tx
+            .execute(
+                "INSERT INTO write_reservations \
+                    (tenant_id, workspace_id, item_id, object_id, version, purpose, dek_id, \
+                     salt, chunk_count, total_len) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                &[
+                    &scope.tenant_id.0,
+                    &scope.workspace_id.0,
+                    &reservation.item_id.0,
+                    &reservation.object_id.0,
+                    &reservation.object_version,
+                    &purpose,
+                    &reservation.dek_id.0,
+                    &salt,
+                    &reservation.chunk_count,
+                    &reservation.total_len,
+                ],
+            )
+            .map_err(map_pg_err)?;
+        Ok(())
     }
 
     fn insert_blob_ready(&mut self, scope: DriveScope, blob: &BlobRow) -> Result<bool, DriveError> {

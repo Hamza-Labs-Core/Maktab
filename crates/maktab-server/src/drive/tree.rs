@@ -219,7 +219,25 @@ impl DriveTreeService {
         if item.revision != cmd.expected_revision {
             return Err(DriveError::new(DriveErrorCode::RevisionConflict));
         }
-        tx.backend().rename_item(scope, item.item_id, &cmd.new_name)
+        let new_rev = tx
+            .backend()
+            .rename_item(scope, item.item_id, &cmd.new_name)?;
+        if !item.vault && !item.kind.is_folder() {
+            if let Some(head_id) = item.head_id {
+                crate::drive::indexer::enqueue_index_event_in(
+                    tx.backend(),
+                    scope,
+                    &self.keys,
+                    self.rng.as_ref(),
+                    self.clock.now(),
+                    item.item_id,
+                    head_id,
+                    new_rev,
+                    &[],
+                )?;
+            }
+        }
+        Ok(new_rev)
     }
 
     /// Return authorized live children of a folder with an opaque cursor (`GET W/items`).
