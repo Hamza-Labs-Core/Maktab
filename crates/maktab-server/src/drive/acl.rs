@@ -361,6 +361,8 @@ pub struct ShareOrgPolicy {
     pub history_min_role: Option<ShareRole>,
     /// Lowest role that may export, if anyone may.
     pub export_min_role: Option<ShareRole>,
+    /// Lowest role that may search workspace content (org search ceiling).
+    pub search_min_role: Option<ShareRole>,
     /// `anyone` links may be created.
     pub allow_anyone_links: bool,
     /// Highest role a link may carry.
@@ -379,6 +381,7 @@ impl Default for ShareOrgPolicy {
             allow_download: true,
             history_min_role: Some(ShareRole::Editor),
             export_min_role: Some(ShareRole::Viewer),
+            search_min_role: Some(ShareRole::Viewer),
             allow_anyone_links: true,
             max_link_role: ShareRole::Editor,
             max_link_ttl_secs: 90 * 24 * 3600,
@@ -500,6 +503,7 @@ pub fn decide(
                 }
                 ShareAction::History => when(role, min_role_allows(role, policy.history_min_role)),
                 ShareAction::Export => when(role, min_role_allows(role, policy.export_min_role)),
+                ShareAction::Search => when(role, min_role_allows(role, policy.search_min_role)),
             }
         }
         Authority::Link { cap, .. } => {
@@ -529,6 +533,7 @@ pub fn decide(
                 }
                 ShareAction::Export => when(role, min_role_allows(role, policy.export_min_role)),
                 ShareAction::History
+                | ShareAction::Search
                 | ShareAction::OpenSignCeremony
                 | ShareAction::ManageAccess
                 | ShareAction::ManageLinks
@@ -1811,10 +1816,16 @@ pub enum ShareAuditEvent {
     OtpLockout,
     /// The link's daily ceiling of failed attempts was reached.
     LinkCeiling,
+    /// A pinned template edition was published.
+    TemplatePublish,
+    /// A template edition was retired.
+    TemplateRetire,
+    /// A new document was instantiated from a template edition.
+    TemplateClone,
 }
 
 impl ShareAuditEvent {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::GrantPut,
         Self::GrantDelete,
         Self::BoundarySet,
@@ -1829,6 +1840,9 @@ impl ShareAuditEvent {
         Self::PasscodeLockout,
         Self::OtpLockout,
         Self::LinkCeiling,
+        Self::TemplatePublish,
+        Self::TemplateRetire,
+        Self::TemplateClone,
     ];
 
     /// Stable decision code.
@@ -1848,6 +1862,9 @@ impl ShareAuditEvent {
             Self::PasscodeLockout => "passcode.lockout",
             Self::OtpLockout => "otp.lockout",
             Self::LinkCeiling => "link.ceiling",
+            Self::TemplatePublish => "template.publish",
+            Self::TemplateRetire => "template.retire",
+            Self::TemplateClone => "template.clone",
         }
     }
 

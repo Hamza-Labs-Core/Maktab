@@ -16,13 +16,18 @@ pub mod acl;
 pub mod blobs;
 pub mod gateway;
 pub mod http;
+pub mod indexer;
 pub mod invites;
 pub mod links;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg;
 pub mod quota;
+pub mod search;
 pub mod share_blob;
 pub mod share_gateway;
+pub mod template_sanitize;
+mod template_seed;
+pub mod templates;
 pub mod tiles;
 pub mod trash;
 pub mod tree;
@@ -37,7 +42,7 @@ use maktab_protocol::auth::UnixTime;
 use maktab_protocol::drive::{
     AccessBoundary, AclEpoch, BlobId, BlobPurpose, BlobState, Deadline, DekId, DocEpoch,
     DriveApiError, DriveErrorCode, DriveItemSummary, DriveScope, EventId, HoldResult, ItemId,
-    ItemKind, ObjectId, Revision, StorageMac, UploadState, VersionId, VersionKind,
+    ItemKind, ObjectId, Revision, StorageMac, TemplateRefusal, UploadState, VersionId, VersionKind,
 };
 use maktab_protocol::{ActorId, OperationId, TenantId, WorkspaceId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,6 +87,8 @@ impl DriveDbRole {
 pub struct DriveError {
     pub code: DriveErrorCode,
     pub retry_after_secs: Option<u64>,
+    /// Why a file could not become a template: said to the person in both languages.
+    pub refusal: Option<TemplateRefusal>,
 }
 
 /// How long a caller waits before retrying in a workspace whose restore reconcile is
@@ -93,6 +100,16 @@ impl DriveError {
         Self {
             code,
             retry_after_secs: None,
+            refusal: None,
+        }
+    }
+
+    /// A file that cannot become a template, and why.
+    pub const fn refused(reason: TemplateRefusal) -> Self {
+        Self {
+            code: DriveErrorCode::InvalidInput,
+            retry_after_secs: None,
+            refusal: Some(reason),
         }
     }
 
@@ -100,6 +117,7 @@ impl DriveError {
         Self {
             code: DriveErrorCode::RateLimited,
             retry_after_secs: Some(retry_after_secs),
+            refusal: None,
         }
     }
 
@@ -110,6 +128,7 @@ impl DriveError {
         Self {
             code: DriveErrorCode::Unavailable,
             retry_after_secs: Some(RESTORE_PENDING_RETRY_SECS),
+            refusal: None,
         }
     }
 
@@ -118,7 +137,13 @@ impl DriveError {
     }
 
     pub fn to_api_error(self) -> DriveApiError {
-        self.code.to_api_error(self.retry_after_secs)
+        let mut error = self.code.to_api_error(self.retry_after_secs);
+        if let Some(reason) = self.refusal {
+            error.message_ar = String::from(reason.message_ar());
+            error.message_en = String::from(reason.message_en());
+            error.reason = Some(reason);
+        }
+        error
     }
 }
 
@@ -385,7 +410,9 @@ impl CounterReconciliation {
 }
 
 /// Low-level transactional database operations executed inside a scoped PostgreSQL transaction.
-pub trait DriveTxBackend: acl::AclTxBackend {
+pub trait DriveTxBackend:
+    acl::AclTxBackend + search::SearchTxBackend + templates::TemplateTxBackend
+{
     fn ensure_organization(&mut self, tenant_id: TenantId) -> Result<(), DriveError>;
     fn insert_workspace(&mut self, scope: DriveScope, quota_bytes: i64) -> Result<(), DriveError>;
     fn lock_workspace(&mut self, scope: DriveScope) -> Result<WorkspaceRow, DriveError>;
@@ -548,6 +575,12 @@ pub trait DriveTxBackend: acl::AclTxBackend {
         scope: DriveScope,
         blob_id: BlobId,
     ) -> Result<Option<BlobRow>, DriveError>;
+    /// Record a Standard write reservation inside the current transaction.
+    fn reserve_write(
+        &mut self,
+        scope: DriveScope,
+        reservation: &NewReservation,
+    ) -> Result<(), DriveError>;
     /// Insert a ready blob. A Standard blob must name a `(dek_id, salt)` that was
     /// reserved for exactly this envelope before it was sealed
     /// ([`WorkspaceKeys::reserve`]); a Vault blob has no reservation.

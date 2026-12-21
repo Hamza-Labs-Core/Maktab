@@ -2,6 +2,7 @@
 
 use crate::clock::Clock;
 use crate::drive::acl::AclRevocation;
+use crate::drive::indexer::enqueue_index_event_in;
 use crate::drive::{
     DriveAuthorizer, DriveDbRole, DriveError, DriveItemRow, OutboxInsert, RetentionHoldChecker,
     ScopedTx,
@@ -225,7 +226,46 @@ impl DriveTrashService {
             }
         };
 
+        self.queue_indexing(tx, item.item_id, revision)?;
         Ok(revision)
+    }
+
+    /// Ask for every Standard file the restore brought back to be indexed again. A job that
+    /// ran while the file was in Trash did nothing, so without this it might never be found.
+    /// Files under something else that is still in Trash stay out.
+    fn queue_indexing(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        root: ItemId,
+        restored_at: Revision,
+    ) -> Result<(), DriveError> {
+        let scope = tx.scope();
+        let now = self.clock.now();
+        let mut cause = root.0.as_bytes().to_vec();
+        cause.extend_from_slice(&restored_at.0.to_be_bytes());
+        for (row, _) in tx.backend().subtree_items_by_depth_desc(scope, root)? {
+            let Some(head_id) = row.head_id else {
+                continue;
+            };
+            if row.vault
+                || row.kind.is_folder()
+                || !tx.backend().is_item_live(scope, row.item_id)?
+            {
+                continue;
+            }
+            enqueue_index_event_in(
+                tx.backend(),
+                scope,
+                &self.keys,
+                self.rng.as_ref(),
+                now,
+                row.item_id,
+                head_id,
+                row.revision,
+                &cause,
+            )?;
+        }
+        Ok(())
     }
 
     /// Purge all expired trashed subtrees (`purge_after <= now`) under `maktab_drive_purge`.

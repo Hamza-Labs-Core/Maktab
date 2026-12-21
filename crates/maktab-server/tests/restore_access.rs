@@ -1251,6 +1251,10 @@ const WRITES: &[Write] = &[
                 Rows(&["file trashed", "folder trashed"]),
             ),
             ("drive/gateway/pg_store.rs::redo_trash", RECONCILE),
+            (
+                "drive/templates.rs::abandon",
+                No("trashes the empty document its own request just made; it never had content"),
+            ),
         ],
     ),
     (

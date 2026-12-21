@@ -202,6 +202,8 @@ share_codes! {
         View => "view",
         /// List the children of a folder.
         List => "list",
+        /// Search authorized standard content within a principal session (never links).
+        Search => "search",
         /// Download the native file.
         Download => "download",
         /// Read a byte range of the native file.
