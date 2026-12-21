@@ -583,9 +583,11 @@ fn app_tx(client: &mut Client) -> Transaction<'_> {
     tx
 }
 
+/// A new ledger entry id. Ids only need to be unique, not secret: a counter will do.
 fn fresh() -> Uuid {
-    let bytes: [u8; 16] = OsRandom.generate(16).unwrap().try_into().unwrap();
-    uuid::Builder::from_random_bytes(bytes).into_uuid()
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Uuid::from_u128((0xE17E_u128 << 112) | u128::from(n))
 }
 
 fn now() -> UnixTime {
