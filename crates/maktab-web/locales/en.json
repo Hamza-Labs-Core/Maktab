@@ -262,9 +262,5 @@
   "rosoomZoomOut": "Zoom out",
   "rosoomFitPage": "Fit the page to the window",
   "rosoomZoomLevel": "Zoom level",
-  "rosoomPages": "Diagram pages",
-  "keptWorkTitle": "Unsaved work kept from before",
-  "keptWorkRestore": "Open with the unsaved work",
-  "keptWorkDiscard": "Discard the unsaved work",
-  "keptWorkRestored": "Your unsaved work was put back."
+  "rosoomPages": "Diagram pages"
 }

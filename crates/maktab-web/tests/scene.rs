@@ -18,7 +18,7 @@ use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
     arrow_nudge_delta, hit_test_rotated_rect, snap_point, snap_rect_to_objects_and_grid,
     snap_value, validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide,
-    TextDraft, DRAG_THRESHOLD_PX,
+    TextDraft, DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
 };
 use maktab_web::shara2e7::slides::{
     delete_slide_if_allowed, hit_test_slide_shape, move_slide_earlier, move_slide_later,
@@ -953,4 +953,108 @@ fn undo_that_removes_the_shape_being_typed_in_says_the_text_was_discarded() {
     gone.slides.remove(0);
     state.on_summary(gone);
     assert!(state.text_discarded);
+}
+
+#[test]
+fn ctrl_resizes_from_the_centre_which_stays_put() {
+    let ctrl = DragInput { ctrl: true, ..GRID };
+    // The box is centred on (200, 150). Each handle grows both opposite sides alike.
+    for (handle, want) in [
+        (ResizeHandle::E, [80.0, 100.0, 240.0, 100.0]),
+        (ResizeHandle::W, [120.0, 100.0, 160.0, 100.0]),
+        (ResizeHandle::S, [100.0, 90.0, 200.0, 120.0]),
+        (ResizeHandle::Se, [80.0, 90.0, 240.0, 120.0]),
+    ] {
+        let got = resized(handle, 0.0, (20.0, 10.0), ctrl);
+        close(got, want);
+        assert!((got[0] + got[2] / 2.0 - 200.0).abs() < 0.01, "{handle:?}");
+        assert!((got[1] + got[3] / 2.0 - 150.0).abs() < 0.01, "{handle:?}");
+    }
+    // With Shift too, the proportions stay and so does the centre.
+    let both = DragInput {
+        ctrl: true,
+        shift: true,
+        ..GRID
+    };
+    let got = resized(ResizeHandle::Se, 0.0, (20.0, 10.0), both);
+    assert!((got[2] / got[3] - 2.0).abs() < 0.01, "{got:?}");
+    assert!((got[0] + got[2] / 2.0 - 200.0).abs() < 0.01);
+}
+
+#[test]
+fn zooming_keeps_the_point_under_the_pointer_and_fit_shows_the_whole_page() {
+    let mut t = SceneTransform::default();
+    let at = pt(300.0, 200.0);
+    let before = t.screen_to_page(at).unwrap();
+    t.zoom_at(2.0, at).unwrap();
+    assert!((t.zoom - 2.0).abs() < 1e-6);
+    let after = t.screen_to_page(at).unwrap();
+    assert!((before.x() - after.x()).abs() < 0.01 && (before.y() - after.y()).abs() < 0.01);
+    // Zoom stays within its bounds.
+    t.zoom_at(1000.0, at).unwrap();
+    assert!((t.zoom - MAX_SCENE_ZOOM).abs() < 1e-6);
+    t.zoom_at(1e-6, at).unwrap();
+    assert!((t.zoom - MIN_SCENE_ZOOM).abs() < 1e-6);
+
+    // An 800 x 600 page in a 400 x 400 view: fitted by width and centred.
+    t.fit(800.0, 600.0, 400.0, 400.0);
+    let corner = t.page_to_screen(pt(0.0, 0.0)).unwrap();
+    let far = t.page_to_screen(pt(800.0, 600.0)).unwrap();
+    assert!(corner.x() >= 15.9 && far.x() <= 384.1, "{corner:?} {far:?}");
+    assert!(((corner.y() + far.y()) / 2.0 - 200.0).abs() < 0.01);
+}
+
+#[test]
+fn a_second_drag_made_before_the_first_is_confirmed_builds_on_it() {
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(1, false));
+    state.begin_drag(NODE, pt(110.0, 110.0), Some(1)).unwrap();
+    state.update_drag(pt(160.0, 110.0), GRID).unwrap();
+    let first = state.finish_drag().unwrap().expect("a move");
+    state.sent(first);
+    assert!(state.has_unsaved_work(), "sent and not yet confirmed");
+    // The node is shown where it was dropped before the document answers.
+    let x = |st: &RosoomEditorState| st.active_page_summary().unwrap().nodes[0].bounds.x();
+    assert!((x(&state) - 150.0).abs() < 0.01, "{}", x(&state));
+
+    // The second drag starts from there and is not dropped.
+    state.begin_drag(NODE, pt(170.0, 110.0), Some(1)).unwrap();
+    state.update_drag(pt(170.0, 160.0), GRID).unwrap();
+    let second = state.finish_drag().unwrap().expect("a second move");
+    state.sent(second);
+
+    // The first arrives: the second is still shown on top of it.
+    let mut one = sample_diagram(2, false);
+    one.pages[0].nodes[0].bounds = SceneRect::new(150.0, 100.0, 120.0, 60.0).unwrap();
+    state.on_summary(one);
+    let node = state.active_page_summary().unwrap().nodes[0].bounds;
+    assert!(
+        (node.x() - 150.0).abs() < 0.01 && (node.y() - 150.0).abs() < 0.01,
+        "{node:?}"
+    );
+
+    // A refusal drops what was on its way and shows the document as it is.
+    state.refused();
+    state.on_summary(sample_diagram(2, false));
+    let node = state.active_page_summary().unwrap().nodes[0].bounds;
+    assert!((node.x() - 100.0).abs() < 0.01, "{node:?}");
+}
+
+#[test]
+fn another_page_is_shown_from_its_corner_with_nothing_selected() {
+    let mut state = RosoomEditorState::default();
+    let mut two = sample_diagram(1, false);
+    let mut second = sample_page();
+    second.index = 1;
+    second.name = "Page 2".into();
+    two.pages.push(second);
+    state.on_summary(two);
+    state.select(Some(NODE));
+    state.transform.zoom_at(2.0, pt(100.0, 100.0)).unwrap();
+    state.show_page(1);
+    assert_eq!(state.active_page, 1);
+    assert_eq!(state.selected, None);
+    assert_eq!((state.transform.pan_x, state.transform.pan_y), (0.0, 0.0));
+    assert!((state.transform.zoom - 2.0).abs() < 1e-6, "the zoom stays");
+    assert_eq!(state.active_page_summary().unwrap().index, 1);
 }

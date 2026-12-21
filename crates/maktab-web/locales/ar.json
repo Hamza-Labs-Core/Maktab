@@ -262,9 +262,5 @@
   "rosoomZoomOut": "تصغير",
   "rosoomFitPage": "ملاءمة الصفحة للنافذة",
   "rosoomZoomLevel": "مستوى التكبير",
-  "rosoomPages": "صفحات المخطط",
-  "keptWorkTitle": "عمل غير محفوظ أُبقي من قبل",
-  "keptWorkRestore": "افتح مع العمل غير المحفوظ",
-  "keptWorkDiscard": "تجاهل العمل غير المحفوظ",
-  "keptWorkRestored": "أُعيد عملك غير المحفوظ."
+  "rosoomPages": "صفحات المخطط"
 }

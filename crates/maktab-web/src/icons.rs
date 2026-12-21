@@ -222,12 +222,8 @@ pub const FIT_PAGE: &str = icon!(
     r#"<path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="8" y="7" width="8" height="10" rx="1"/>"#
 );
 
-/// Put kept work back: an arrow turning back around a page.
-pub const RESTORE: &str =
-    icon!(r#"<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/>"#);
-
 /// Every icon, for tests that check the set stays well-formed.
-pub const ALL: [&str; 50] = [
+pub const ALL: [&str; 49] = [
     CHECK,
     SAVE,
     EDIT,
@@ -277,5 +273,4 @@ pub const ALL: [&str; 50] = [
     ZOOM_IN,
     ZOOM_OUT,
     FIT_PAGE,
-    RESTORE,
 ];

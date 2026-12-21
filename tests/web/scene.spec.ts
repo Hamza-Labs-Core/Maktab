@@ -61,6 +61,23 @@ function largeDrawio(): Buffer {
   return Buffer.from(`<mxfile>${pages}</mxfile>`, "utf8");
 }
 
+/** Two pages: one box on the first, three on the second. */
+function twoPageDrawio(): Buffer {
+  const box = (id: string, x: number) =>
+    `<mxCell id="${id}" value="${id}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="${x}" y="40" width="80" height="50" as="geometry"/></mxCell>`;
+  const page = (name: string, ids: string[]) =>
+    `<diagram id="${name}" name="${name}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${ids.map((id, i) => box(id, 40 + i * 120)).join("")}</root></mxGraphModel></diagram>`;
+  return Buffer.from(`<mxfile>${page("Plan", ["a"])}${page("خطة", ["b", "c", "d"])}</mxfile>`, "utf8");
+}
+
+/** One page with more boxes than the drawing tools read at once. */
+function hugeDrawio(): Buffer {
+  const cells = Array.from({ length: 6000 }, (_, i) =>
+    `<mxCell id="n${i}" value="" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="${(i % 100) * 30}" y="${Math.floor(i / 100) * 30}" width="20" height="20" as="geometry"/></mxCell>`,
+  ).join("");
+  return Buffer.from(`<mxfile><diagram id="big" name="big"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram></mxfile>`, "utf8");
+}
+
 async function serve(t: TestContext) {
   const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
   const server = createServer(async (req, res) => {
@@ -563,4 +580,144 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
     await closeDoc(page);
   });
+
+  test(name + " diagram pages as tabs, zoom by buttons, list, Ctrl+wheel and pinch, and fit", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "pages.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: twoPageDrawio(),
+    });
+    const editor = page.locator("#rosoomEditor");
+    await page.locator('#rosoomEditor[data-rosoom-nodes="1"][data-rosoom-page="0"]').waitFor();
+    const tabs = page.locator('#rosoomPageTabs [role="tab"]');
+    assert.equal(await tabs.count(), 2);
+    assert.deepEqual(await tabs.allInnerTexts(), ["Plan", "خطة"]);
+    assert.equal(await tabs.nth(0).getAttribute("aria-selected"), "true");
+
+    // A tab shows its page; the arrow keys move along the tabs.
+    await tabs.nth(1).click();
+    await page.locator('#rosoomEditor[data-rosoom-nodes="3"][data-rosoom-page="1"]').waitFor();
+    assert.equal(await tabs.nth(1).getAttribute("aria-selected"), "true");
+    await page.locator('#rosoomPageTabs [aria-selected="true"]').focus();
+    await page.keyboard.press("ArrowLeft");
+    await page.locator('#rosoomEditor[data-rosoom-nodes="1"][data-rosoom-page="0"]').waitFor();
+    await page.keyboard.press("ArrowRight");
+    await page.locator('#rosoomEditor[data-rosoom-page="1"]').waitFor();
+
+    // Zoom buttons, the zoom list and fit.
+    const zoom = async () => Number(await editor.getAttribute("data-rosoom-zoom"));
+    assert.equal(await zoom(), 100);
+    await page.locator("#rosoomZoomIn").click();
+    await page.locator('#rosoomEditor[data-rosoom-zoom="125"]').waitFor();
+    await page.locator("#rosoomZoomOut").click();
+    await page.locator('#rosoomEditor[data-rosoom-zoom="100"]').waitFor();
+    await page.locator("#rosoomZoomLevel").selectOption("200");
+    await page.locator('#rosoomEditor[data-rosoom-zoom="200"]').waitFor();
+    assert.equal(await page.locator("#rosoomZoomLevel").inputValue(), "200");
+    await page.locator("#rosoomFitPage").click();
+    await page.waitForFunction(() => Number(document.querySelector("#rosoomEditor")?.getAttribute("data-rosoom-zoom")) !== 200);
+    const fitted = await zoom();
+
+    // Ctrl+wheel zooms around the pointer; the wheel alone moves the page.
+    const canvas = page.locator("#engineCanvas, canvas.engine-canvas").first();
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -300);
+    await page.keyboard.up("Control");
+    await page.waitForFunction(f => Number(document.querySelector("#rosoomEditor")?.getAttribute("data-rosoom-zoom")) > f, fitted);
+    const zoomed = await zoom();
+    await page.mouse.wheel(0, 120);
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await zoom(), zoomed, "the wheel alone does not zoom");
+
+    // Two fingers spreading apart zoom in.
+    await canvas.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const send = (type: string, id: number, x: number) =>
+        el.dispatchEvent(new PointerEvent(type, {
+          pointerId: id, pointerType: "touch", isPrimary: id === 11, clientX: x, clientY: cy, bubbles: true, buttons: type === "pointerup" ? 0 : 1,
+        }));
+      send("pointerdown", 11, cx - 20);
+      send("pointerdown", 12, cx + 20);
+      for (let step = 1; step <= 5; step++) {
+        send("pointermove", 12, cx + 20 + step * 12);
+      }
+      send("pointerup", 11, cx - 20);
+      send("pointerup", 12, cx + 80);
+    });
+    await page.waitForFunction(z => Number(document.querySelector("#rosoomEditor")?.getAttribute("data-rosoom-zoom")) > z, zoomed);
+    // The pinch moved nothing in the diagram.
+    assert.equal(await page.locator("#rosoomUndo").isDisabled(), true);
+
+    // The page tabs and zoom controls are icons with tooltips, named in both languages.
+    for (const lang of ["ar", "en"]) {
+      await setLang(page, lang);
+      const ids = (await auditIcons(page, lang)).map(i => i.id);
+      for (const id of ["rosoomZoomIn", "rosoomZoomOut", "rosoomFitPage"]) {
+        assert.ok(ids.includes(id), id + " should be an icon with a tooltip");
+      }
+      const level = page.locator("#rosoomZoomLevel");
+      const tip = await level.getAttribute("aria-describedby");
+      assert.equal(await page.locator("#" + tip + " .tip-text").textContent(), await level.getAttribute("aria-label"));
+      assert.equal(/[\u0600-\u06FF]/.test((await level.getAttribute("aria-label"))!), lang === "ar");
+      assert.ok(await page.locator("#rosoomPageTabs").getAttribute("aria-label"));
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Ctrl resizes from the centre, and a second drag before the first is confirmed is kept", async t => {
+    const { page } = await openPorts(t);
+    const box = "#rosoomSelectionOverlay";
+    await page.locator(box).waitFor();
+    const at = async () => [
+      await num(page, box, "data-node-x"), await num(page, box, "data-node-y"),
+      await num(page, box, "data-node-w"), await num(page, box, "data-node-h"),
+    ];
+    const [x, y, w, h] = await at();
+    // Ctrl: both sides move, the centre stays.
+    await dragBy(page, "#rosoomResizeHandle-e", 30, 0, { keys: ["Control"] });
+    await waitNum(page, box, "data-node-w", w + 60);
+    const [x2, y2, w2, h2] = await at();
+    assert.ok(Math.abs(x2 - (x - 30)) <= 2, `left edge ${x2}`);
+    assert.ok(Math.abs(x2 + w2 / 2 - (x + w / 2)) <= 2, "the centre stays");
+    assert.deepEqual([y2, h2], [y, h]);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-w", w);
+
+    // Two moves made one after the other, without waiting: both count.
+    const rev = Number(await page.locator("#rosoomEditor").getAttribute("data-rosoom-rev"));
+    await dragBy(page, box, 40, 0);
+    await dragBy(page, box, 0, 30);
+    await page.locator(`#rosoomEditor[data-rosoom-rev="${rev + 2}"]`).waitFor();
+    await waitNum(page, box, "data-node-x", x + 40);
+    await waitNum(page, box, "data-node-y", y + 30);
+  });
+
+  test(name + " a diagram too large even to read whole opens read-only with what fits", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "huge.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: hugeDrawio(),
+    });
+    await page.locator("#rosoomViewOnlyBanner").waitFor();
+    for (const [lang, words] of [["en", /too large to edit here/], ["ar", /أكبر من أن يُحرَّر/]] as const) {
+      await setLang(page, lang);
+      assert.match(await page.locator("#rosoomViewOnlyBanner").innerText(), words);
+    }
+    // What fits is drawn and listed, and the editor says part is left out.
+    await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+    await page.locator("#rosoomPartialBanner").waitFor();
+    assert.ok(Number(await page.locator("#rosoomEditor").getAttribute("data-rosoom-nodes")) > 0);
+    assert.equal(await page.getByText(/can.t be shown here/i).count(), 0);
+    assert.ok(await page.locator("#rosoomAddRect").isDisabled());
+    assert.deepEqual(errors, []);
+  });
+
 }
