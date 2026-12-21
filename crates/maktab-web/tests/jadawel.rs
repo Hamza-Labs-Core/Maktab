@@ -1528,3 +1528,61 @@ fn a_refused_entry_is_kept_and_the_edits_after_it_are_sent_again() {
     assert!(k.formula.inline_open);
     assert_eq!(k.grid.refused_entry(), None);
 }
+
+#[test]
+fn moving_past_bottom_then_ctrl_home_before_patch_lands_resets_scroll_y() {
+    let mut g = JadawelGridState::default();
+    let mut patch = GridPatch {
+        sheet: SheetId(1),
+        rtl: false,
+        protected: false,
+        active: CellRef::new(1, 0, 0),
+        active_row_index: 0,
+        active_col_index: 0,
+        active_raw: String::new(),
+        active_display: String::new(),
+        active_is_formula: false,
+        active_state: CellValueState::Literal,
+        active_merge: None,
+        visible_row_start: 0,
+        visible_row_end: 5,
+        visible_col_start: 0,
+        visible_col_end: 6,
+        frozen_rows: 0,
+        frozen_cols: 0,
+        total_rows: 100,
+        total_cols: 26,
+        total_width_px: 1664,
+        total_height_px: 2400,
+        cells: Vec::new(),
+        recalc: RecalcStatus::default(),
+        can_undo: false,
+        can_redo: false,
+        cells_truncated: false,
+        fingerprint: [0; 32],
+        nav_epoch: g.nav_epoch,
+        nav_seq: g.nav_seq,
+        selection: GridRange {
+            start_row: 0,
+            start_col: 0,
+            end_row: 0,
+            end_col: 0,
+        },
+        has_merges: false,
+    };
+    assert!(g.on_patch(patch.clone()));
+    // Move to row 6 (past visible_row_end = 5): scroll_y advances to 24.
+    g.select_cell(6, 3, false);
+    assert_eq!(g.scroll_y, 24);
+    // Immediately jump back to A1 (Ctrl+Home) before the worker patch arrives:
+    // scroll_y must return to 0 instead of staying at 24 against the stale patch.
+    g.select_cell(0, 0, false);
+    assert_eq!(g.scroll_y, 0);
+    // Confirm the same behavior horizontally.
+    g.select_cell(0, 8, false);
+    assert_eq!(g.scroll_x, 128);
+    g.select_cell(0, 0, false);
+    assert_eq!(g.scroll_x, 0);
+    patch.nav_seq = g.nav_seq;
+    assert!(g.on_patch(patch));
+}

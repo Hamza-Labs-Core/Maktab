@@ -146,6 +146,9 @@ pub struct WorkspaceRow {
     pub reserved_bytes: i64,
     /// Organization ceiling (`workspaces.ceiling_bits`) intersected with every role.
     pub ceiling: maktab_protocol::acl::Permissions,
+    /// `workspaces.restore_generation`: new after every restore reconcile, which may wind
+    /// `acl_epoch` back to a value a running server has seen. Never repeats.
+    pub restore_generation: uuid::Uuid,
 }
 
 /// Row representation of `drive_items`.
@@ -671,6 +674,15 @@ pub trait DriveAuthorizer: Send + Sync {
         revocation: acl::AclRevocation,
         epoch: AclEpoch,
     ) -> Result<(), DriveError>;
+
+    /// Record one permanent deletion of `items` (top down) as a single ledger entry. The
+    /// same rules as [`Self::record_revocation`].
+    fn record_purge(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        items: &[ItemId],
+        epoch: AclEpoch,
+    ) -> Result<(), DriveError>;
 }
 
 /// Simple grant level for test doubles that do not exercise the ACL tables.
@@ -781,6 +793,16 @@ impl DriveAuthorizer for TestAuthorizer {
         &self,
         _: &mut ScopedTx<'_>,
         _: acl::AclRevocation,
+        _: AclEpoch,
+    ) -> Result<(), DriveError> {
+        Ok(())
+    }
+
+    /// No ACL tables, so no ledger.
+    fn record_purge(
+        &self,
+        _: &mut ScopedTx<'_>,
+        _: &[ItemId],
         _: AclEpoch,
     ) -> Result<(), DriveError> {
         Ok(())

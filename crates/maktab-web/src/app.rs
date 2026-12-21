@@ -6,6 +6,7 @@
 //! keyboard/IME dispatch, local file picking/saving, and crash-recovery UX.
 
 use crate::a11y::{FocusTarget, Landmark, LivePoliteness};
+use crate::audience_view::{opener_locale, request_fullscreen, AudienceView};
 use crate::browser::{
     picker, picker_error, picker_result, save_to_handle, suggested_name, Candidate, Downloads,
     MAX_QUEUE,
@@ -14,18 +15,18 @@ use crate::commands::{
     dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_key, shortcut_label,
     CommandId, KeyEventInput,
 };
-use crate::files::{PickerMode, SaveDestination, SaveOutcome};
+use crate::files::{sanitize_download_name, PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
 use crate::graphemes::{typed_surface_change, GraphemeIndex, Snap};
 use crate::icons;
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
-use crate::jadawel::queue::{is_cell_block, SheetEffect, SheetInput, SheetKey};
-use crate::jadawel::semantics::{
-    announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
-    project_accessible_rows_with_selection, sheet_edit_refusal,
+use crate::jadawel::queue::{SheetEffect, SheetInput};
+use crate::jadawel::semantics::{announce_active_cell, announce_recalc_status, sheet_edit_refusal};
+use crate::jadawel::views::{
+    focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
 };
-use crate::jadawel::{a1_address, local_civil_date, parse_a1_jump};
+use crate::jadawel::{a1_address, local_civil_date};
 use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
 use crate::nosos::document::Notice;
 use crate::nosos::semantics::{self, Mode};
@@ -33,37 +34,51 @@ use crate::nosos::toolbar::RichToolbar;
 use crate::nosos::{canvas_point, DraftReview, RichEditor, RichOverlay};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
-use crate::regions::REGIONAL_TARGETS;
+use crate::rosoom::outline::nudge_node;
+use crate::rosoom::RosoomEditorState;
+use crate::scene::arrow_nudge_delta;
+use crate::scene_views::{
+    InlineAudienceView, PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface,
+    Shara2e7EditorView,
+};
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
+use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
+use crate::shara2e7::presenter::{BlankMode, PresentKeyAction};
+use crate::shara2e7::slides::nudge_shape;
+use crate::shara2e7::Shara2e7EditorState;
+use crate::shell_views::{
+    CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem, SideRailView,
+};
 use crate::suite::{SuiteApp, SUITE_APPS};
 use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
-use crate::wathaeq::organizer::{
-    delete_slot_count, handle_organizer_key_at, move_slot_earlier_at, move_slot_later_at,
-    move_slot_to, redo_edit, rotate_slot_cw, undo_edit, OrganizerIntent,
-};
 use crate::wathaeq::search::WathaeqSearchState;
-use crate::wathaeq::semantics::{format_page_position, format_partial_reason, PdfSemanticsStore};
-use crate::wathaeq::viewer::{LinkActivation, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
+use crate::wathaeq::semantics::{format_page_position, PdfSemanticsStore};
+use crate::wathaeq::viewer::{PageNavOutcome, SummaryFollowup, WathaeqViewerState};
+use crate::wathaeq::views::{PdfOverlayView, WathaeqViewActions, WathaeqViewerView};
 use crate::worker_host::{
-    EngineEvent, EngineHost, EngineView, PdfHostEvent, SheetHostEvent, CANVAS_ID, SEMANTICS_ID,
+    EngineEvent, EngineHost, EngineView, PdfHostEvent, SceneHostEvent, SheetHostEvent, CANVAS_ID,
+    SEMANTICS_ID,
 };
-use js_sys::Array;
+use js_sys::{Array, Date, Object, Reflect};
 use leptos::ev;
-use leptos::html::{Button, Input, Textarea};
+use leptos::html::{Button, Input, Section, Textarea};
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{CommandFamily, PdfEdit, PixelMode};
-use maktab_protocol::web::pdf::{LinkKind, PageSlotId, PdfReadOnlyReason, UnlockInput};
-use maktab_protocol::web::sheet::{CellValueState, GridEdit};
+use maktab_protocol::web::pdf::UnlockInput;
+use maktab_protocol::web::scene::{AudienceEvent, SceneFallbackReason, SceneOp, SceneTarget};
+use maktab_protocol::web::sheet::GridEdit;
 use maktab_protocol::web::{
-    LocalFormat, RegionalCloudStatus, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
+    LocalFormat, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
-use maktab_protocol::HomeRegion;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::time::Duration;
+use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
+use web_sys::{KeyboardEvent, MessageChannel, MessageEvent};
 use zeroize::Zeroize;
 
 /// Detect browser language tags from `window.navigator.languages`.
@@ -120,21 +135,16 @@ fn store_theme(theme: Theme) {
     }
 }
 
-/// What a command-palette entry runs. Every entry maps to an existing shell action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PaletteAction {
-    Command(CommandId),
-    LaunchSign,
-    NextQueuedFile,
-    RetryDownload,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct PaletteItem {
-    action: PaletteAction,
-    label: String,
-    shortcut: Option<&'static str>,
-}
+const SVG_CHEVRON: &str = r#"<svg class="tb-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>"#;
+const SVG_SEARCH: &str = r#"<svg class="tb-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>"#;
+const SVG_UPLOAD: &str = r#"<svg class="icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>"#;
+const SVG_DROP_DOC: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>"#;
+const SVG_APP_WATHAEQ: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l6-6"/></svg>"#;
+const SVG_APP_NOSOS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>"#;
+const SVG_APP_JADAWEL: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/></svg>"#;
+const SVG_APP_SHARA2E7: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><polygon points="10 8 15 10.5 10 13 10 8"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg>"#;
+const SVG_APP_ROSOOM: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><path d="M10 7h4a3 3 0 0 1 3 3v4"/></svg>"#;
+const SVG_APP_SIGN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-6 5-10 7-10 1.5 0 1 6 3 6 1.5 0 3-4 4.5-4 1 0 1.5 2 3.5 2"/><line x1="3" y1="20" x2="21" y2="20"/></svg>"#;
 
 fn default_app_filename(engine: WebEngine) -> &'static str {
     match engine {
@@ -184,6 +194,48 @@ fn count_words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
+fn now_ms() -> u64 {
+    Date::now().max(0.0) as u64
+}
+
+fn random_nonce_16() -> Option<[u8; 16]> {
+    let mut nonce = [0u8; 16];
+    let ok = web_sys::window()
+        .and_then(|w| w.crypto().ok())
+        .is_some_and(|c| c.get_random_values_with_u8_array(&mut nonce).is_ok());
+    ok.then_some(nonce)
+}
+
+fn post_audience_init(popup: &web_sys::Window, origin: &str, nonce_hex: &str) {
+    let msg = Object::new();
+    let _ = Reflect::set(&msg, &"type".into(), &"maktab-audience-init".into());
+    let _ = Reflect::set(&msg, &"nonce".into(), &nonce_hex.into());
+    let _ = popup.post_message(&msg, origin);
+}
+
+/// True when a focused button or link would take Enter or Space itself.
+fn is_pressable_target(ev: &KeyboardEvent) -> bool {
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|el| {
+            el.closest("button, a[href], summary")
+                .ok()
+                .flatten()
+                .is_some()
+        })
+}
+
+fn is_text_entry_target(ev: &KeyboardEvent) -> bool {
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|el| {
+            let tag = el.tag_name();
+            tag.eq_ignore_ascii_case("INPUT")
+                || tag.eq_ignore_ascii_case("TEXTAREA")
+                || tag.eq_ignore_ascii_case("SELECT")
+        })
+}
+
 /// Root Leptos 0.8 CSR component for the anonymous Maktab web shell.
 #[component]
 pub fn AppShell() -> impl IntoView {
@@ -192,6 +244,19 @@ pub fn AppShell() -> impl IntoView {
         SessionSupervisor::mount(InMemorySessionPort::default(), None, &browser_prefs);
     let initial_locale = initial_supervisor.state().locale;
     apply_document_locale(initial_locale);
+    let initial_theme_val = initial_theme();
+    apply_document_theme(initial_theme_val);
+
+    // Isolated same-origin `/#audience` display mounts ZERO launcher, editor, or notes DOM.
+    let is_audience_window = web_sys::window()
+        .and_then(|w| w.location().hash().ok())
+        .is_some_and(|h| is_audience_fragment(&h));
+    if is_audience_window {
+        // The audience window speaks the language the presenter chose.
+        let locale = opener_locale().unwrap_or(initial_locale);
+        apply_document_locale(locale);
+        return view! { <AudienceView locale=locale /> }.into_any();
+    }
 
     let supervisor = StoredValue::new_local(initial_supervisor);
     let queue = StoredValue::new_local(VecDeque::<Candidate>::new());
@@ -242,6 +307,13 @@ pub fn AppShell() -> impl IntoView {
     let export_tick = RwSignal::new(0u32);
     let engine_saved = RwSignal::new(true);
     let is_pdf_document = RwSignal::new(false);
+    let is_rosoom_document = RwSignal::new(false);
+    let is_shara2e7_document = RwSignal::new(false);
+    let rosoom_state = RwSignal::new(RosoomEditorState::default());
+    let shara2e7_state = RwSignal::new(Shara2e7EditorState::default());
+    let present_elapsed_ms = RwSignal::new(0u64);
+    let audience_popup = StoredValue::new_local(None::<web_sys::Window>);
+    let audience_handshake = StoredValue::new_local(None::<AudienceHandshake>);
     let pdf_viewer = RwSignal::new(WathaeqViewerState::default());
     let pdf_search = RwSignal::new(WathaeqSearchState::default());
     let pdf_semantics = RwSignal::new(PdfSemanticsStore::default());
@@ -254,7 +326,6 @@ pub fn AppShell() -> impl IntoView {
             buf.clear();
         });
     };
-    let pdf_dragged_slot = StoredValue::new_local(None::<PageSlotId>);
     let pdf_edit_pending = StoredValue::new_local(false);
     let is_sheet_document = RwSignal::new(false);
     let sheet_grid = RwSignal::new(JadawelGridState::default());
@@ -262,17 +333,12 @@ pub fn AppShell() -> impl IntoView {
     let sheet_name_input = RwSignal::new(String::from("A1"));
     let sheet_zoom_input = RwSignal::new(String::from("100%"));
     let sheet_live = RwSignal::new(String::new());
-    let sheet_formula_ref = NodeRef::<Input>::new();
-    let sheet_inline_ref = NodeRef::<Input>::new();
-    let sheet_grid_ref = NodeRef::<leptos::html::Div>::new();
-    let initial_theme = initial_theme();
-    apply_document_theme(initial_theme);
-    let theme = RwSignal::new(initial_theme);
+    let theme = RwSignal::new(initial_theme_val);
     let switcher_open = RwSignal::new(false);
     let palette_open = RwSignal::new(false);
     let palette_query = RwSignal::new(String::new());
     let palette_index = RwSignal::new(0_usize);
-    let palette_input_ref = NodeRef::<Input>::new();
+    let engine_panel_ref = NodeRef::<Section>::new();
     let command_field_ref = NodeRef::<Button>::new();
     let switcher_button_ref = NodeRef::<Button>::new();
     let strings = Memo::new(move |_| LocaleStrings::load(locale.get()));
@@ -289,9 +355,7 @@ pub fn AppShell() -> impl IntoView {
     Effect::new(move |_| {
         if palette_open.get() {
             request_animation_frame(move || {
-                if let Some(input) = palette_input_ref.get_untracked() {
-                    let _ = input.focus();
-                }
+                focus_by_id("commandInput");
             });
         }
     });
@@ -329,6 +393,7 @@ pub fn AppShell() -> impl IntoView {
     };
     let restore_focus = move || {
         let previous = invoker.write_value().take();
+        let at_call = document().active_element();
         request_animation_frame(move || {
             if has_dirty_prompt.get_untracked() || phase.get_untracked() == Phase::Recovering {
                 return;
@@ -337,6 +402,10 @@ pub fn AppShell() -> impl IntoView {
             // stays where they put it, and their next key goes there.
             let moved_on = document().active_element().is_some_and(|el| {
                 el.is_connected()
+                    && el
+                        .dyn_ref::<web_sys::HtmlElement>()
+                        .is_some_and(|h| h.offset_width() > 0)
+                    && at_call.as_ref().is_none_or(|before| el != *before)
                     && document().body().is_none_or(|body| {
                         let body: &web_sys::Element = &body;
                         el != *body
@@ -556,11 +625,7 @@ pub fn AppShell() -> impl IntoView {
             .and_then(|d| d.active_element())
             .is_some_and(|el| el.id() == id)
     };
-    let focus_sheet_grid = move || {
-        if let Some(grid_el) = sheet_grid_ref.get_untracked() {
-            let _ = grid_el.focus();
-        }
-    };
+    let focus_sheet_grid = move || focus_by_id("jadawelGrid");
     // The cell editor or the formula bar, if one of them has the focus.
     let focused_sheet_field = move || -> Option<web_sys::HtmlInputElement> {
         let active = web_sys::window()?.document()?.active_element()?;
@@ -578,8 +643,8 @@ pub fn AppShell() -> impl IntoView {
     let show_sheet_draft = move |caret_end: bool| {
         let draft = sheet_formula.with_untracked(|f| f.draft.clone());
         for field in [
-            sheet_inline_ref.get_untracked(),
-            sheet_formula_ref.get_untracked(),
+            input_by_id("sheetInlineEditor"),
+            input_by_id("sheetFormulaInput"),
         ]
         .into_iter()
         .flatten()
@@ -598,7 +663,7 @@ pub fn AppShell() -> impl IntoView {
     // The cell editor takes the focus inside the key press that opens it, so the browser
     // gives it the text of that key, accent or input method, and of every key after it.
     let open_sheet_editor = move || {
-        let Some(input) = sheet_inline_ref.get_untracked() else {
+        let Some(input) = input_by_id("sheetInlineEditor") else {
             return;
         };
         if let Some(wrap) = input.parent_element() {
@@ -612,9 +677,20 @@ pub fn AppShell() -> impl IntoView {
     };
     let sync_sheet_viewport = move || {
         let dark = theme.get_untracked() == Theme::Dark;
+        let canvas_size = document()
+            .get_element_by_id(CANVAS_ID)
+            .map(|el| {
+                let rect = el.get_bounding_client_rect();
+                (rect.width().round() as u32, rect.height().round() as u32)
+            })
+            .filter(|(w, h)| *w >= 64 && *h >= 64);
         let (view, at, zoom) = sheet_grid
             .try_update(|g| {
                 g.dark = dark;
+                if let Some((w, h)) = canvas_size {
+                    g.viewport_w = w;
+                    g.viewport_h = h;
+                }
                 (g.request_view(), g.active_cell(), g.zoom_percent())
             })
             .unwrap_or_else(|| {
@@ -682,7 +758,7 @@ pub fn AppShell() -> impl IntoView {
                     // Back to the open draft, which is kept as it is.
                     if sheet_formula.with_untracked(|f| f.inline_open) {
                         open_sheet_editor();
-                    } else if let Some(bar) = sheet_formula_ref.get_untracked() {
+                    } else if let Some(bar) = input_by_id("sheetFormulaInput") {
                         let _ = bar.focus();
                     }
                 }
@@ -798,6 +874,15 @@ pub fn AppShell() -> impl IntoView {
             let _ = f.apply_paste(&pasted, sel_start, sel_end);
         });
         show_sheet_draft(true);
+    };
+    let sheet_view_actions = SheetViewActions {
+        input: StoredValue::new_local(Box::new(sheet_input)),
+        sync_viewport: StoredValue::new_local(Box::new(sync_sheet_viewport)),
+        settle: StoredValue::new_local(Box::new(settle_sheet)),
+        run_effects: StoredValue::new_local(Box::new(run_sheet_effects)),
+        show_draft: StoredValue::new_local(Box::new(show_sheet_draft)),
+        editor_key: StoredValue::new_local(Box::new(sheet_editor_key)),
+        field_paste: StoredValue::new_local(Box::new(sheet_field_paste)),
     };
     engine_host
         .get_value()
@@ -918,6 +1003,629 @@ pub fn AppShell() -> impl IntoView {
                 sheet_grid.update(JadawelGridState::on_worker_restarted);
             }
         });
+    let sync_presenter_host_slides = move || {
+        let (active, p_cur, p_next, blank_mode, at_end, presenting, loaded_detail) = shara2e7_state
+            .with_untracked(|d| {
+                (
+                    d.active_slide,
+                    d.presenter.current_slide_id(),
+                    d.presenter.next_slide_id(),
+                    d.presenter.blank_mode(),
+                    d.presenter.is_at_end_card(),
+                    d.presenter.is_presenting(),
+                    d.active_detail.as_ref().map(|det| det.id),
+                )
+            });
+        let blanked = blank_mode != BlankMode::None || at_end;
+        let host = engine_host.get_value();
+        host.set_presenter_slides(active, p_cur, p_next, blanked);
+        let detail_target = if presenting { p_cur } else { active };
+        if let Some(sid) = detail_target {
+            if loaded_detail != Some(sid) {
+                host.scene_slide_detail(sid);
+            }
+        }
+        if presenting {
+            if blank_mode == BlankMode::White {
+                host.send_audience_event(AudienceEvent::White);
+            } else if blanked {
+                host.send_audience_event(AudienceEvent::Blank);
+            } else if let Some(cur) = p_cur {
+                host.scene_render_slide(cur, 1280, false);
+            }
+            if let Some(next) = p_next {
+                host.scene_render_slide(next, 320, true);
+            }
+        } else if let Some(sid) = active {
+            host.scene_render_slide(sid, 960, false);
+        }
+    };
+    let close_audience_popup = move || {
+        engine_host.get_value().detach_audience_port();
+        audience_handshake.set_value(None);
+        if let Some(popup) = audience_popup.write_value().take() {
+            let _ = popup.close();
+        }
+    };
+    let enter_inline_fallback_view = move |reason: SceneFallbackReason| {
+        close_audience_popup();
+        shara2e7_state.update(|d| {
+            d.presenter.enter_inline_fallback(reason, now_ms());
+        });
+        sync_presenter_host_slides();
+        request_animation_frame(move || {
+            if let Some(el) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("inlineAudienceView"))
+                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = el.focus();
+            }
+        });
+    };
+    let initiate_audience_handshake = move |popup: web_sys::Window, origin: String| -> bool {
+        let Some(nonce) = random_nonce_16() else {
+            // P3: Fail closed when Web Crypto CSPRNG is unavailable; never fall back to a clock nonce.
+            let _ = popup.close();
+            audience_handshake.set_value(None);
+            audience_popup.set_value(None);
+            return false;
+        };
+        let hs = AudienceHandshake::new(origin.clone(), nonce);
+        let nonce_hex = hs.nonce_hex().to_owned();
+        audience_handshake.set_value(Some(hs));
+        audience_popup.set_value(Some(popup.clone()));
+        post_audience_init(&popup, &origin, &nonce_hex);
+        for delay_ms in [100u64, 300, 700, 1400] {
+            let popup_c = popup.clone();
+            let origin_c = origin.clone();
+            let nonce_c = nonce_hex.clone();
+            set_timeout(
+                move || {
+                    let still_same_pending = audience_handshake.with_value(|slot| {
+                        slot.as_ref()
+                            .is_some_and(|h| !h.is_consumed() && h.nonce_hex() == nonce_c)
+                    });
+                    if !still_same_pending || popup_c.closed().unwrap_or(true) {
+                        return;
+                    }
+                    post_audience_init(&popup_c, &origin_c, &nonce_c);
+                },
+                Duration::from_millis(delay_ms),
+            );
+        }
+        true
+    };
+    let end_presentation = move || {
+        let ev = shara2e7_state
+            .try_update(|d| d.presenter.end(now_ms()))
+            .unwrap_or(AudienceEvent::End);
+        engine_host.get_value().send_audience_event(ev);
+        close_audience_popup();
+        sync_presenter_host_slides();
+        // Return focus to the initiating Present control after exiting presentation.
+        request_animation_frame(move || {
+            if let Some(btn) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("shara2e7PresentBtn"))
+                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = btn.focus();
+            }
+        });
+    };
+    let handle_presenter_action =
+        StoredValue::new_local(Box::new(move |action: PresentKeyAction| {
+            let host = engine_host.get_value();
+            match action {
+                // One more Next on the end card leaves the show.
+                PresentKeyAction::Next
+                    if shara2e7_state.with_untracked(|d| d.presenter.next_ends_show()) =>
+                {
+                    end_presentation();
+                }
+                PresentKeyAction::Next => {
+                    let next = shara2e7_state
+                        .try_update(|d| d.presenter.next_slide())
+                        .flatten();
+                    if next.is_none() {
+                        host.send_audience_event(AudienceEvent::Blank);
+                    }
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::Prev => {
+                    let _ = shara2e7_state.try_update(|d| d.presenter.prev_slide());
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::First => {
+                    let _ = shara2e7_state.try_update(|d| d.presenter.first_slide());
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::Last => {
+                    let _ = shara2e7_state.try_update(|d| d.presenter.last_slide());
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::Jump(slide_number) => {
+                    let _ = shara2e7_state
+                        .try_update(|d| d.presenter.jump_to_slide_number(slide_number));
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::TogglePause => {
+                    shara2e7_state.update(|d| d.presenter.toggle_pause(now_ms()));
+                    present_elapsed_ms
+                        .set(shara2e7_state.with_untracked(|d| d.presenter.elapsed_ms(now_ms())));
+                }
+                PresentKeyAction::ToggleBlank => {
+                    let blank_mode = shara2e7_state
+                        .try_update(|d| {
+                            let _ = d.presenter.toggle_blank();
+                            d.presenter.blank_mode()
+                        })
+                        .unwrap_or(BlankMode::None);
+                    if blank_mode == BlankMode::Black {
+                        host.send_audience_event(AudienceEvent::Blank);
+                    }
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::ToggleWhite => {
+                    let blank_mode = shara2e7_state
+                        .try_update(|d| {
+                            let _ = d.presenter.toggle_white();
+                            d.presenter.blank_mode()
+                        })
+                        .unwrap_or(BlankMode::None);
+                    if blank_mode == BlankMode::White {
+                        host.send_audience_event(AudienceEvent::White);
+                    }
+                    sync_presenter_host_slides();
+                }
+                PresentKeyAction::End => end_presentation(),
+            }
+        }) as Box<dyn Fn(PresentKeyAction)>);
+    // Verify same-origin audience handshake messages (initial open + popup reload reconnect)
+    // and hand over a fresh MessageChannel port bound to the verified nonce.
+    if let Some(win) = web_sys::window() {
+        let expected_origin = win.location().origin().unwrap_or_default();
+        let on_audience_msg = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+            if expected_origin.is_empty() || ev.origin() != expected_origin {
+                return;
+            }
+            let data = ev.data();
+            let kind = Reflect::get(&data, &"type".into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
+            let popup_opt = audience_popup.get_value();
+            let source_matches = match (&popup_opt, ev.source()) {
+                (Some(popup), Some(src)) => {
+                    Object::is(&JsValue::from(src), &JsValue::from(popup.clone()))
+                }
+                _ => false,
+            };
+            if !source_matches {
+                return;
+            }
+            if kind == "maktab-audience-hello" {
+                let presenting_popup = shara2e7_state.with_untracked(|d| {
+                    d.presenter.is_presenting() && !d.presenter.is_inline_fallback()
+                });
+                if !presenting_popup {
+                    return;
+                }
+                if let Some(popup) = popup_opt {
+                    let pending_unconsumed = audience_handshake.with_value(|slot| {
+                        slot.as_ref()
+                            .filter(|h| !h.is_consumed())
+                            .map(|h| h.nonce_hex().to_owned())
+                    });
+                    if let Some(nonce_hex) = pending_unconsumed {
+                        post_audience_init(&popup, &expected_origin, &nonce_hex);
+                    } else {
+                        // P2.4: Reloaded audience popup — detach stale port and issue a fresh nonce.
+                        engine_host.get_value().detach_audience_port();
+                        let _ = initiate_audience_handshake(popup, expected_origin.clone());
+                    }
+                }
+                return;
+            }
+            if kind != "maktab-audience-ready" {
+                return;
+            }
+            let nonce = Reflect::get(&data, &"nonce".into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
+            let ok = audience_handshake
+                .try_update_value(|slot| {
+                    slot.as_mut()
+                        .is_some_and(|hs| hs.verify(&ev.origin(), source_matches, &nonce).is_ok())
+                })
+                .unwrap_or(false);
+            if !ok {
+                return;
+            }
+            if let (Some(popup), Ok(channel)) = (popup_opt, MessageChannel::new()) {
+                let port1 = channel.port1();
+                let port2 = channel.port2();
+                let msg = Object::new();
+                let _ = Reflect::set(&msg, &"type".into(), &"maktab-audience-port".into());
+                // P3: Bind the transferred port strictly to the verified handshake nonce.
+                let _ = Reflect::set(&msg, &"nonce".into(), &nonce.into());
+                let transfer = Array::new();
+                transfer.push(&port2);
+                if popup
+                    .post_message_with_transfer(&msg, &expected_origin, &transfer)
+                    .is_ok()
+                {
+                    engine_host.get_value().attach_audience_port(port1);
+                    // A show that was starting goes live now. A reloaded window joins the
+                    // show as it is: paused, blanked or waiting for Resume.
+                    shara2e7_state.update(|d| d.presenter.audience_connected(now_ms()));
+                    sync_presenter_host_slides();
+                } else {
+                    port1.close();
+                    port2.close();
+                }
+            }
+        });
+        let _ = win
+            .add_event_listener_with_callback("message", on_audience_msg.as_ref().unchecked_ref());
+        on_audience_msg.forget();
+
+        // P2.2: Document-level PowerPoint keyboard & clicker handler active throughout presentation.
+        if let Some(doc) = win.document() {
+            let on_present_key =
+                Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+                    if !shara2e7_state.with_untracked(|d| d.presenter.is_presenting()) {
+                        return;
+                    }
+                    if ev.ctrl_key() || ev.meta_key() || ev.alt_key() || is_text_entry_target(&ev) {
+                        return;
+                    }
+                    let action = shara2e7_state
+                        .try_update(|d| {
+                            let keys = &mut d.presenter.key_decoder;
+                            if keys.leaves_to_button(&ev.key()) && is_pressable_target(&ev) {
+                                return None;
+                            }
+                            keys.on_key(&ev.key(), ev.is_composing())
+                        })
+                        .flatten();
+                    if let Some(act) = action {
+                        ev.prevent_default();
+                        handle_presenter_action.with_value(|f| f(act));
+                    }
+                });
+            let _ = doc.add_event_listener_with_callback(
+                "keydown",
+                on_present_key.as_ref().unchecked_ref(),
+            );
+            on_present_key.forget();
+        }
+    }
+    // Text typed in a side box goes into the document whenever the user leaves it, as
+    // PowerPoint does. False means it could not be sent: the box then stays open.
+    let save_scene_text = move || -> bool {
+        let edits = if is_rosoom_document.get_untracked() {
+            rosoom_state.try_update(RosoomEditorState::take_text_edits)
+        } else if is_shara2e7_document.get_untracked() {
+            shara2e7_state.try_update(Shara2e7EditorState::take_text_edits)
+        } else {
+            None
+        };
+        for op in edits.unwrap_or_default() {
+            if let Err(code) = engine_host.get_value().scene_edit(op) {
+                rosoom_state.update(RosoomEditorState::text_edits_refused);
+                shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
+                let s = strings.get_untracked();
+                announce_error(if code == WebErrorCode::Limit {
+                    s.scene_text_too_long
+                } else {
+                    s.save_failed
+                });
+                return false;
+            }
+        }
+        true
+    };
+    engine_host
+        .get_value()
+        .set_scene_listener(move |event: SceneHostEvent| match event {
+            SceneHostEvent::Diagram(summary) => {
+                rosoom_state.update(|st| st.on_summary(summary));
+            }
+            SceneHostEvent::Deck(summary) => {
+                let slide_ids: Vec<u64> = summary.slides.iter().take(12).map(|s| s.id).collect();
+                shara2e7_state.update(|st| st.on_summary(summary));
+                let detail_target = shara2e7_state.with_untracked(|d| {
+                    if d.presenter.is_presenting() {
+                        d.presenter.current_slide_id().or(d.active_slide)
+                    } else {
+                        d.active_slide
+                    }
+                });
+                let host = engine_host.get_value();
+                if let Some(sid) = detail_target {
+                    host.scene_slide_detail(sid);
+                }
+                sync_presenter_host_slides();
+                for sid in slide_ids {
+                    host.scene_render_slide(sid, 180, true);
+                }
+            }
+            SceneHostEvent::SlideDetail(detail) => {
+                shara2e7_state.update(|st| st.on_slide_detail(detail));
+            }
+            SceneHostEvent::SlideDetailFailed { slide, code } => {
+                let read_only = shara2e7_state
+                    .try_update(|st| st.on_slide_detail_failed(slide, code))
+                    .unwrap_or(false);
+                if read_only {
+                    announce_error(strings.get_untracked().shara2e7_slide_too_large);
+                }
+            }
+            SceneHostEvent::InspectFailed(code) => {
+                // The document stays on screen. The editor says why it is read-only.
+                if is_rosoom_document.get_untracked() {
+                    rosoom_state.update(|st| st.inspect_failed = Some(code));
+                } else {
+                    shara2e7_state.update(|st| st.inspect_failed = Some(code));
+                }
+            }
+            SceneHostEvent::Hit(target) => {
+                // Text typed for the node being left is saved first, as on a click.
+                let same = rosoom_state.with_untracked(|st| st.selected == target);
+                if same || save_scene_text() {
+                    rosoom_state.update(|st| st.select(target));
+                }
+            }
+            SceneHostEvent::SlideFrame { .. } => {}
+            SceneHostEvent::AudienceNav(intent) => {
+                if shara2e7_state.with_untracked(|d| d.presenter.is_presenting()) {
+                    handle_presenter_action
+                        .with_value(|f| f(PresentKeyAction::from_nav_intent(intent)));
+                }
+            }
+            SceneHostEvent::EditRejected(_) => {
+                rosoom_state.update(RosoomEditorState::text_edits_refused);
+                shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
+                announce_error(strings.get_untracked().save_failed);
+            }
+            SceneHostEvent::Exported { format, bytes } => {
+                let raw_name = supervisor
+                    .read_value()
+                    .active_source()
+                    .map(|s| s.display_name.clone())
+                    .unwrap_or_else(|| "maktab-copy".to_owned());
+                let name = sanitize_download_name(&raw_name, format);
+                if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    // Saved in its own format: nothing is lost by closing it now.
+                    if format == LocalFormat::Drawio && is_rosoom_document.get_untracked() {
+                        rosoom_state.update(|st| {
+                            st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
+                        });
+                    } else if format == LocalFormat::Pptx && is_shara2e7_document.get_untracked() {
+                        shara2e7_state.update(|st| {
+                            st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
+                        });
+                    }
+                    let msg = strings.get_untracked().toast_download_offered;
+                    set_status_live.set(msg.clone());
+                    set_status_assertive.set(false);
+                    set_toast_message.set(Some(msg));
+                } else {
+                    announce_error(strings.get_untracked().save_failed);
+                }
+            }
+            SceneHostEvent::ExportFailed(_) => {
+                announce_error(strings.get_untracked().save_failed);
+            }
+            SceneHostEvent::WorkerRestarted => {
+                rosoom_state.update(RosoomEditorState::on_worker_restarted);
+                let mut blanked = false;
+                shara2e7_state.update(|st| {
+                    blanked = st.on_worker_restarted(now_ms());
+                });
+                if blanked {
+                    engine_host
+                        .get_value()
+                        .send_audience_event(AudienceEvent::Blank);
+                    present_elapsed_ms
+                        .set(shara2e7_state.with_untracked(|d| d.presenter.elapsed_ms(now_ms())));
+                }
+            }
+        });
+    let commit_scene_text = StoredValue::new_local(Box::new(move || {
+        save_scene_text();
+    }) as Box<dyn Fn()>);
+    let apply_scene_op = StoredValue::new_local(Box::new(move |op: SceneOp| {
+        if save_scene_text() && engine_host.get_value().scene_edit(op).is_err() {
+            announce_error(strings.get_untracked().save_failed);
+        }
+    }) as Box<dyn Fn(SceneOp)>);
+    let export_scene = StoredValue::new_local(Box::new(move |format: LocalFormat| {
+        if save_scene_text() && engine_host.get_value().export_when_idle(format).is_err() {
+            announce_error(strings.get_untracked().save_failed);
+        }
+    }) as Box<dyn Fn(LocalFormat)>);
+    let select_scene_target = StoredValue::new_local(Box::new(move |target: Option<SceneTarget>| {
+        if save_scene_text() {
+            rosoom_state.update(|st| st.select(target));
+        }
+    }) as Box<dyn Fn(Option<SceneTarget>)>);
+    let select_slide_shape = StoredValue::new_local(Box::new(move |shape: u64| {
+        if save_scene_text() {
+            shara2e7_state.update(|st| st.select_shape(Some(shape)));
+        }
+    }) as Box<dyn Fn(u64)>);
+    let select_shara2e7_slide = StoredValue::new_local(Box::new(move |slide_id: u64| {
+        if !save_scene_text() {
+            return;
+        }
+        let changed = shara2e7_state
+            .try_update(|d| d.select_slide(slide_id))
+            .unwrap_or(false);
+        if changed {
+            sync_presenter_host_slides();
+        }
+    }) as Box<dyn Fn(u64)>);
+    let scene_surface = SceneSurface {
+        is_rosoom: is_rosoom_document,
+        is_shara2e7: is_shara2e7_document,
+        rosoom: rosoom_state,
+        deck: shara2e7_state,
+    };
+    let schedule_present_tick = move || {
+        fn tick(
+            shara2e7_state: RwSignal<Shara2e7EditorState>,
+            present_elapsed_ms: RwSignal<u64>,
+            audience_popup: StoredValue<Option<web_sys::Window>, LocalStorage>,
+            audience_handshake: StoredValue<Option<AudienceHandshake>, LocalStorage>,
+            engine_host: StoredValue<EngineHost, LocalStorage>,
+        ) {
+            let presenting = shara2e7_state.with_untracked(|d| d.presenter.is_presenting());
+            if !presenting {
+                return;
+            }
+            // P2.5: Detect closed audience popup and log `popup_closed` (never `worker_trap`).
+            let popup_closed = audience_popup
+                .get_value()
+                .is_some_and(|w| w.closed().unwrap_or(false));
+            if popup_closed {
+                audience_popup.set_value(None);
+                audience_handshake.set_value(None);
+                engine_host.get_value().detach_audience_port();
+                shara2e7_state.update(|d| d.presenter.on_popup_closed(now_ms()));
+            }
+            present_elapsed_ms
+                .set(shara2e7_state.with_untracked(|d| d.presenter.elapsed_ms(now_ms())));
+            set_timeout(
+                move || {
+                    tick(
+                        shara2e7_state,
+                        present_elapsed_ms,
+                        audience_popup,
+                        audience_handshake,
+                        engine_host,
+                    )
+                },
+                Duration::from_millis(500),
+            );
+        }
+        set_timeout(
+            move || {
+                tick(
+                    shara2e7_state,
+                    present_elapsed_ms,
+                    audience_popup,
+                    audience_handshake,
+                    engine_host,
+                )
+            },
+            Duration::from_millis(500),
+        );
+    };
+    let open_audience_popup = move || -> Option<(String, web_sys::Window)> {
+        let win = web_sys::window()?;
+        let origin = win.location().origin().ok()?;
+        let popup = win
+            .open_with_url_and_target_and_features(
+                &format!("/{AUDIENCE_FRAGMENT}"),
+                "maktab-audience",
+                "popup,width=1024,height=640",
+            )
+            .ok()
+            .flatten()?;
+        Some((origin, popup))
+    };
+    let start_presentation = StoredValue::new_local(Box::new(move || {
+        if !save_scene_text() {
+            return;
+        }
+        let started = shara2e7_state
+            .try_update(|d| {
+                let sum = d.summary.clone()?;
+                let active = d.active_slide;
+                Some(d.presenter.start(&sum, active, now_ms()))
+            })
+            .flatten();
+        match started {
+            Some(Ok(_first_slide)) => {
+                present_elapsed_ms.set(0);
+                if let Some((origin, popup)) = open_audience_popup() {
+                    if initiate_audience_handshake(popup, origin) {
+                        // Stay in PresentState::Starting until verified handshake completes `mark_live`.
+                        sync_presenter_host_slides();
+                        request_animation_frame(move || {
+                            if let Some(el) = web_sys::window()
+                                .and_then(|w| w.document())
+                                .and_then(|d| d.get_element_by_id("presenterConsole"))
+                                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+                            {
+                                let _ = el.focus();
+                            }
+                        });
+                    } else {
+                        enter_inline_fallback_view(SceneFallbackReason::PopupDenied);
+                    }
+                } else {
+                    // Popup denied: switch to inline audience-only view with private DOM removed.
+                    enter_inline_fallback_view(SceneFallbackReason::PopupDenied);
+                }
+                schedule_present_tick();
+            }
+            Some(Err(_)) => {
+                announce_error(strings.get_untracked().present_empty_sequence);
+            }
+            None => {}
+        }
+    }) as Box<dyn Fn()>);
+    let resume_presenter_recovery = StoredValue::new_local(Box::new(move || {
+        let reason = shara2e7_state.with_untracked(|d| d.presenter.fallback_reason());
+        if reason == SceneFallbackReason::PopupClosed {
+            shara2e7_state.update(|d| d.presenter.resume_when_connected());
+            if let Some((origin, popup)) = open_audience_popup() {
+                if initiate_audience_handshake(popup, origin) {
+                    sync_presenter_host_slides();
+                    return;
+                }
+            }
+            enter_inline_fallback_view(SceneFallbackReason::PopupDenied);
+            return;
+        }
+        let resumed = shara2e7_state
+            .try_update(|d| {
+                let sum = d.summary.clone()?;
+                Some(d.presenter.resume_after_recovery(&sum, now_ms()))
+            })
+            .flatten();
+        if matches!(resumed, Some(Ok(_))) {
+            sync_presenter_host_slides();
+        }
+    }) as Box<dyn Fn()>);
+    // A browser gives full screen only to the window that was clicked. From the console
+    // this brings the audience window forward, where its own button, F and double-click
+    // ask for it. The inline view is in this window and asks here. A refusal changes
+    // nothing about the show.
+    let request_audience_fullscreen = StoredValue::new_local(Box::new(move || {
+        if let Some(popup) = audience_popup
+            .get_value()
+            .filter(|w| !w.closed().unwrap_or(true))
+        {
+            let _ = popup.focus();
+            return;
+        }
+        if let Some(view) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("inlineAudienceView"))
+        {
+            request_fullscreen(&view, move |granted| {
+                if !granted {
+                    announce_error(strings.get_untracked().present_fullscreen_refused);
+                }
+            });
+        }
+    }) as Box<dyn Fn()>);
     let apply_pdf_edit = move |edit: PdfEdit| {
         if pdf_edit_pending.get_value()
             || !pdf_viewer.with_untracked(WathaeqViewerState::can_organize)
@@ -943,13 +1651,38 @@ pub fn AppShell() -> impl IntoView {
             }),
         }
     };
+    // A deck or diagram edit, saved or typed, marks the file as changed: closing it or
+    // opening another one then asks first.
+    Effect::new(move |_| {
+        let unsaved = (is_rosoom_document.get()
+            && rosoom_state.with(RosoomEditorState::has_unsaved_work))
+            || (is_shara2e7_document.get()
+                && shara2e7_state.with(Shara2e7EditorState::has_unsaved_work));
+        let mut sup = supervisor.write_value();
+        sup.set_scene_unsaved(unsaved);
+        set_is_dirty.set(sup.has_unsaved());
+    });
+    // An Undo that removes the item being typed in also removes the typed text: say so.
+    Effect::new(move |_| {
+        let diagram = rosoom_state.with(|st| st.text_discarded);
+        let deck = shara2e7_state.with(|d| d.text_discarded);
+        if diagram {
+            rosoom_state.update(|st| st.text_discarded = false);
+        }
+        if deck {
+            shara2e7_state.update(|d| d.text_discarded = false);
+        }
+        if diagram || deck {
+            announce_error(strings.get_untracked().scene_text_discarded);
+        }
+    });
     let sync = move || {
         let sup = supervisor.read_value();
         let st = sup.state();
         set_locale.set(st.locale);
         set_phase.set(st.phase);
         set_route.set(st.route);
-        set_is_dirty.set(st.is_dirty());
+        set_is_dirty.set(sup.has_unsaved());
         saved_on_device.set(st.saved_on_device());
         set_filename.set(sup.active_source().map(|s| s.display_name.clone()));
         closing.set(sup.pending_close());
@@ -996,6 +1729,14 @@ pub fn AppShell() -> impl IntoView {
                 if is_sheet_document.get_untracked() != sheet_doc {
                     is_sheet_document.set(sheet_doc);
                 }
+                let rosoom_doc = source.engine == WebEngine::Rosoom;
+                if is_rosoom_document.get_untracked() != rosoom_doc {
+                    is_rosoom_document.set(rosoom_doc);
+                }
+                let shara2e7_doc = source.engine == WebEngine::Shara2e7;
+                if is_shara2e7_document.get_untracked() != shara2e7_doc {
+                    is_shara2e7_document.set(shara2e7_doc);
+                }
                 let text = source.can_edit_text()
                     && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
                 if engine_session.get_value() != Some(st.session) {
@@ -1012,6 +1753,9 @@ pub fn AppShell() -> impl IntoView {
                     sheet_name_input.set(String::from("A1"));
                     sheet_zoom_input.set(String::from("100%"));
                     sheet_live.set(String::new());
+                    rosoom_state.update(RosoomEditorState::reset);
+                    shara2e7_state.update(Shara2e7EditorState::reset);
+                    close_audience_popup();
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
@@ -1050,6 +1794,12 @@ pub fn AppShell() -> impl IntoView {
                 if is_sheet_document.get_untracked() {
                     is_sheet_document.set(false);
                 }
+                if is_rosoom_document.get_untracked() {
+                    is_rosoom_document.set(false);
+                }
+                if is_shara2e7_document.get_untracked() {
+                    is_shara2e7_document.set(false);
+                }
                 if engine_session.get_value().is_some() {
                     engine_session.set_value(None);
                     rich.reset();
@@ -1062,33 +1812,16 @@ pub fn AppShell() -> impl IntoView {
                     scrub_pdf_unlock_value();
                     sheet_grid.update(JadawelGridState::reset);
                     sheet_formula.update(FormulaBarState::reset);
+                    rosoom_state.update(RosoomEditorState::reset);
+                    shara2e7_state.update(Shara2e7EditorState::reset);
+                    close_audience_popup();
                     engine_host.get_value().close();
                 }
             }
         }
     };
-    let engine_status_text = move || {
-        let view = engine_view.get();
-        let s = strings.get();
-        if !view.active {
-            return String::new();
-        }
-        match view.status {
-            EngineStatus::Starting => s.engine_starting,
-            EngineStatus::LoadingFonts => s.engine_loading_fonts,
-            EngineStatus::Opening => s.engine_opening,
-            EngineStatus::Recovering => s.engine_recovering,
-            EngineStatus::Ready => s.engine_ready,
-            EngineStatus::FontsUnavailable => s.engine_fonts_unavailable,
-            // The engine refused the file itself. Retrying cannot change that.
-            EngineStatus::Stopped(WebErrorCode::Unsupported | WebErrorCode::Limit) => {
-                s.engine_unreadable
-            }
-            EngineStatus::Stopped(_) => s.engine_stopped,
-        }
-    };
-    let engine_retry = move |_: ev::MouseEvent| engine_host.get_value().retry();
-    let engine_recover = move |_: ev::MouseEvent| {
+    let engine_retry = move || engine_host.get_value().retry();
+    let engine_recover = move || {
         let host = engine_host.get_value();
         if engine_view.get_untracked().status.is_terminal() {
             // A stopped worker cannot take edits. Offer them as a local file instead.
@@ -1244,8 +1977,6 @@ pub fn AppShell() -> impl IntoView {
             // The click takes its turn after what came before it. Only the worker can say
             // which cell is there; the queue keeps its turn until it does.
             let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
-                g.viewport_w = rect.width().round().max(64.0) as u32;
-                g.viewport_h = rect.height().round().max(64.0) as u32;
                 g.input(f, SheetInput::Click { x, y, extend }, local_civil_date())
             });
             let finish_first = effects.contains(&SheetEffect::FinishFirst);
@@ -1466,6 +2197,14 @@ pub fn AppShell() -> impl IntoView {
             sheet_input(SheetInput::Save(export_fmt));
             return;
         }
+        if is_rosoom_document.get_untracked() {
+            export_scene.with_value(|f| f(LocalFormat::Drawio));
+            return;
+        }
+        if is_shara2e7_document.get_untracked() {
+            export_scene.with_value(|f| f(LocalFormat::Pptx));
+            return;
+        }
         let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
             return;
         };
@@ -1596,13 +2335,13 @@ pub fn AppShell() -> impl IntoView {
     };
     // Dropping pending edits puts the worker's text back into the editor, so the
     // shell and the preview agree again.
-    let engine_discard = move |_: ev::MouseEvent| {
+    let engine_discard = move || {
         if let Some(text) = engine_host.get_value().discard_edits() {
             surface_undoable.set_value(Some(text.clone()));
             commit_text(text);
         }
     };
-    let engine_checkpoint = move |_: ev::MouseEvent| engine_host.get_value().checkpoint();
+    let engine_checkpoint = move || engine_host.get_value().checkpoint();
     // The reconciler decides whether an event commits. The committed value is the
     // whole surface text, and the engine receives its difference as one edit.
     let settle = move |outcome: Outcome, value: String| match outcome {
@@ -1990,7 +2729,30 @@ pub fn AppShell() -> impl IntoView {
                 switcher_open.set(false);
             }
         });
-        on_cleanup(move || handle.remove());
+        let move_handle = window_event_listener(ev::pointermove, move |ev| {
+            scene_surface.drag(&ev);
+        });
+        let up_handle = window_event_listener(ev::pointerup, move |ev| {
+            if let Some(op) = scene_surface.release(&ev) {
+                let _ = engine_host.get_value().scene_edit(op);
+            }
+        });
+        let cancel_handle = window_event_listener(ev::pointercancel, move |ev| {
+            scene_surface.cancel(Some(ev.pointer_id()));
+        });
+        // Escape puts a shape back wherever the focus is.
+        let escape_handle = window_event_listener(ev::keydown, move |ev| {
+            if ev.key() == "Escape" && scene_surface.cancel(None) {
+                ev.prevent_default();
+            }
+        });
+        on_cleanup(move || {
+            handle.remove();
+            move_handle.remove();
+            up_handle.remove();
+            cancel_handle.remove();
+            escape_handle.remove();
+        });
     }
     let on_switcher_keydown = move |ev: ev::KeyboardEvent| {
         if ev.key() == "Escape" && switcher_open.get_untracked() {
@@ -2002,11 +2764,43 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
+    // A printable key pressed on the canvas with a shape selected starts that shape's
+    // text box with the key, which replaces the old text as in PowerPoint.
+    let type_into_selected = move |key: &str| -> bool {
+        let field = if is_rosoom_document.get_untracked()
+            && rosoom_state.with_untracked(|st| st.can_edit() && st.selected.is_some())
+        {
+            rosoom_state.update(|st| st.label.text = key.to_owned());
+            "rosoomLabelInput"
+        } else if is_shara2e7_document.get_untracked()
+            && shara2e7_state
+                .with_untracked(|d| !d.presenter.is_presenting() && d.can_edit_shape_text())
+        {
+            shara2e7_state.update(|d| d.shape_text.text = key.to_owned());
+            "shara2e7ShapeText"
+        } else {
+            return false;
+        };
+        if let Some(input) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(field))
+            .and_then(|el| el.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
+            input.set_value(key);
+            let _ = input.focus();
+            let end = key.encode_utf16().count() as u32;
+            let _ = input.set_selection_range(end, end);
+        }
+        true
+    };
+
     // Global keyboard shortcut listener respecting IME `isComposing`.
     {
         let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
-            // The open palette owns the keyboard: its field handles keys itself.
-            if palette_open.get_untracked() {
+            // The open palette and active presentation own the keyboard (including digit+Enter jump).
+            if palette_open.get_untracked()
+                || shara2e7_state.with_untracked(|d| d.presenter.is_presenting())
+            {
                 return;
             }
             let composing = ev.is_composing()
@@ -2019,6 +2813,7 @@ pub fn AppShell() -> impl IntoView {
                     // Any field that takes text. With a document open no plain key starts
                     // an app at all: see `dispatch_keyboard_shortcut`.
                     el.id() == semantics::OVERLAY_ID
+                        || el.id() == "pdfOrganizer"
                         || el
                             .closest(
                                 "input, textarea, select, \
@@ -2027,6 +2822,13 @@ pub fn AppShell() -> impl IntoView {
                             .ok()
                             .flatten()
                             .is_some()
+                        || ((is_rosoom_document.get_untracked()
+                            || is_shara2e7_document.get_untracked())
+                            && el
+                                .closest("#rosoomEditor, #shara2e7Editor, #pdfViewport")
+                                .ok()
+                                .flatten()
+                                .is_some())
                 });
             let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
@@ -2103,6 +2905,59 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
+    let wathaeq_view_actions = WathaeqViewActions {
+        handle_page_nav: StoredValue::new_local(Box::new(handle_page_nav)),
+        render_pdf_tiles: StoredValue::new_local(Box::new(render_pdf_tiles)),
+        run_pdf_search: StoredValue::new_local(Box::new(run_pdf_search)),
+        apply_pdf_edit: StoredValue::new_local(Box::new(apply_pdf_edit)),
+        trigger_save_copy: StoredValue::new_local(Box::new(trigger_save_copy)),
+        unlock_pdf: StoredValue::new_local(Box::new(move |input: UnlockInput| {
+            let _ = engine_host.get_value().pdf_unlock(input);
+        })),
+        scrub_pdf_unlock_value: StoredValue::new_local(Box::new(scrub_pdf_unlock_value)),
+    };
+
+    let engine_mode_sig = Signal::derive(engine_mode);
+    let engine_bar_actions = EngineBarActions {
+        retry: StoredValue::new_local(Box::new(engine_retry)),
+        recover: StoredValue::new_local(Box::new(engine_recover)),
+        discard: StoredValue::new_local(Box::new(engine_discard)),
+        checkpoint: StoredValue::new_local(Box::new(engine_checkpoint)),
+    };
+    let palette_close_cb = StoredValue::new_local(Box::new(close_palette) as Box<dyn Fn()>);
+    let palette_run_cb =
+        StoredValue::new_local(Box::new(run_palette_action) as Box<dyn Fn(PaletteAction)>);
+    let palette_key_cb =
+        StoredValue::new_local(Box::new(on_palette_keydown) as Box<dyn Fn(KeyboardEvent)>);
+
+    Effect::new(move |_| {
+        let Some(sec) = engine_panel_ref.get() else {
+            return;
+        };
+        let el: web_sys::Element = sec.into();
+        let v = engine_view.get();
+        let s = strings.get();
+        let _ = el.set_attribute("aria-label", &s.engine_label);
+        let _ = el.set_attribute("data-engine-status", v.status.as_str());
+        let _ = el.set_attribute("data-engine-generation", &v.generation.to_string());
+        let _ = el.set_attribute("data-engine-rev", &v.rev.to_string());
+        let _ = el.set_attribute("data-engine-frames", &v.frames.to_string());
+        let _ = el.set_attribute("data-engine-mode", v.mode.map_or("none", PixelMode::as_str));
+        let _ = el.set_attribute(
+            "data-engine-fonts",
+            v.pack_source.map_or("none", PackSource::as_str),
+        );
+        let _ = el.set_attribute("data-engine-drafts", &v.drafts.to_string());
+        let _ = el.set_attribute("data-engine-sync", &v.in_sync.to_string());
+        let _ = el.set_attribute("data-engine-rich", &v.rich.to_string());
+        let _ = el.set_attribute(
+            "data-engine-use",
+            engine_mode_sig.get().map_or("text", Mode::as_str),
+        );
+        let _ = el.set_attribute("data-engine-scroll", &v.scroll.to_string());
+        let _ = el.set_attribute("data-engine-saved", &engine_saved.get().to_string());
+    });
+
     view! {
         <a class="skip-link" href="#main-workspace">
             {move || strings.get().skip_to_main}
@@ -2135,9 +2990,7 @@ pub fn AppShell() -> impl IntoView {
                         on:click=move |_| switcher_open.update(|open| *open = !*open)
                     >
                         <span class="tb-app-icon" inner_html=SuiteApp::Maktab.icon_svg()></span>
-                        <svg class="tb-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polyline points="6 9 12 15 18 9"/>
-                        </svg>
+                        <span class="svg-slot" aria-hidden="true" inner_html=SVG_CHEVRON></span>
                     </button>
                     {tip("tip-suite", move || strings.get().suite_switcher_label, None)}
                     <Show when=move || switcher_open.get()>
@@ -2216,10 +3069,7 @@ pub fn AppShell() -> impl IntoView {
                     on:click=move |_| open_palette()
                 >
                     <span class="tb-command-left">
-                        <svg class="tb-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <circle cx="11" cy="11" r="7"/>
-                            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                        </svg>
+                        <span class="svg-slot" aria-hidden="true" inner_html=SVG_SEARCH></span>
                         <span class="tb-command-text">{move || strings.get().command_placeholder}</span>
                     </span>
                     <kbd class="kbd-chip">"Ctrl+K"</kbd>
@@ -2256,11 +3106,7 @@ pub fn AppShell() -> impl IntoView {
 
         <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
             <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
-                <svg class="icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                    <polyline points="17 8 12 3 7 8"/>
-                    <line x1="12" y1="3" x2="12" y2="15"/>
-                </svg>
+                <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
                 <span>{move || strings.get().open_file}</span>
                 <kbd class="kbd hide-sm">"⌘O"</kbd>
             </button>
@@ -2294,86 +3140,15 @@ pub fn AppShell() -> impl IntoView {
         </nav>
 
         <Show when=move || palette_open.get()>
-            <div
-                class="cmd-overlay"
-                on:pointerdown=move |ev: ev::PointerEvent| {
-                    let on_backdrop = ev
-                        .target()
-                        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-                        .is_some_and(|el| el.class_list().contains("cmd-overlay"));
-                    if on_backdrop {
-                        ev.prevent_default();
-                        close_palette();
-                    }
-                }
-            >
-                <div class="cmd-modal" role="dialog" aria-modal="true" aria-label=move || strings.get().command_palette_label>
-                    <div class="cmd-input-row">
-                        <svg class="tb-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <circle cx="11" cy="11" r="7"/>
-                            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                        </svg>
-                        <input
-                            type="text"
-                            class="cmd-input"
-                            id="commandInput"
-                            node_ref=palette_input_ref
-                            role="combobox"
-                            aria-expanded="true"
-                            aria-controls="commandList"
-                            aria-autocomplete="list"
-                            autocomplete="off"
-                            spellcheck="false"
-                            aria-activedescendant=move || {
-                                let count = palette_items.with(Vec::len);
-                                (count > 0).then(|| format!("cmd-opt-{}", palette_index.get().min(count - 1)))
-                            }
-                            aria-label=move || strings.get().command_palette_label
-                            placeholder=move || strings.get().command_placeholder
-                            prop:value=move || palette_query.get()
-                            on:input=move |ev| {
-                                palette_query.set(event_target_value(&ev));
-                                palette_index.set(0);
-                            }
-                            on:keydown=on_palette_keydown
-                        />
-                        <kbd class="kbd-chip">"Esc"</kbd>
-                    </div>
-                    <ul class="cmd-list" id="commandList" role="listbox" aria-label=move || strings.get().command_palette_label>
-                        {move || {
-                            let items = palette_items.get();
-                            if items.is_empty() {
-                                return view! {
-                                    <li class="cmd-empty" role="presentation">{strings.get().command_no_results}</li>
-                                }.into_any();
-                            }
-                            let current = palette_index.get().min(items.len() - 1);
-                            items.into_iter().enumerate().map(|(index, item)| {
-                                let action = item.action;
-                                view! {
-                                    <li
-                                        class="cmd-item"
-                                        class:active=index == current
-                                        id=format!("cmd-opt-{index}")
-                                        role="option"
-                                        aria-selected=if index == current { "true" } else { "false" }
-                                        on:pointermove=move |_| {
-                                            if palette_index.get_untracked() != index {
-                                                palette_index.set(index);
-                                            }
-                                        }
-                                        on:pointerdown=move |ev: ev::PointerEvent| ev.prevent_default()
-                                        on:click=move |_| run_palette_action(action)
-                                    >
-                                        <span class="cmd-label"><bdi>{item.label}</bdi></span>
-                                        {item.shortcut.map(|label| view! { <kbd class="kbd-chip">{label}</kbd> })}
-                                    </li>
-                                }
-                            }).collect_view().into_any()
-                        }}
-                    </ul>
-                </div>
-            </div>
+            <CommandPaletteView
+                palette_query=palette_query
+                palette_index=palette_index
+                palette_items=palette_items
+                strings=strings
+                on_close=palette_close_cb
+                on_run=palette_run_cb
+                on_keydown=palette_key_cb
+            />
         </Show>
 
         <main class="shell" id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
@@ -2526,14 +3301,7 @@ pub fn AppShell() -> impl IntoView {
                         }
                         on:drop=on_drop
                     >
-                        <div class="drop-icon-wrap" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                                <polyline points="14 2 14 8 20 8"/>
-                                <line x1="12" y1="18" x2="12" y2="12"/>
-                                <polyline points="9 15 12 12 15 15"/>
-                            </svg>
-                        </div>
+                        <div class="drop-icon-wrap" aria-hidden="true" inner_html=SVG_DROP_DOC></div>
                         <h1 class="drop-title" id="dropTitle">
                             <span>{move || strings.get().drop_lead}</span>
                             " "
@@ -2541,11 +3309,7 @@ pub fn AppShell() -> impl IntoView {
                         </h1>
                         <div class="drop-actions">
                             <button type="button" class="btn btn-primary" id="btnOpenMain" on:click=move |_| trigger_open_picker()>
-                                <svg class="icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                                    <polyline points="17 8 12 3 7 8"/>
-                                    <line x1="12" y1="3" x2="12" y2="15"/>
-                                </svg>
+                                <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
                                 <span>{move || strings.get().open_file}</span>
                             </button>
                             <button
@@ -2561,14 +3325,16 @@ pub fn AppShell() -> impl IntoView {
                             ></button>
                             {tip("tip-keep-main", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
                         </div>
-                        <p class="drop-formats">".pdf · .docx · .xlsx · .pptx · .mktb · .txt"</p>
+                        <p class="drop-formats">".pdf · .docx · .xlsx · .pptx · .drawio · .svg · .mktb · .txt"</p>
                     </div>
 
                     // Keyed editor surface remains mounted across language toggles so active
                     // IME composition and draft edits are never lost.
                     <div class="editor-view" class:active=is_editor_open id="editorView">
+                        <Show when=move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
                         <textarea
                             class="editor-surface"
+                            class:compact-scene-surface=move || is_rosoom_document.get() || is_shara2e7_document.get()
                             id="editorSurface"
                             node_ref=editor_ref
                             // A PDF or sheet has its own surface, and a document edited in place
@@ -2587,1193 +3353,84 @@ pub fn AppShell() -> impl IntoView {
                             on:input=on_editor_input
                             on:blur=on_editor_blur
                         />
+                        </Show>
+                        <Show when=move || is_rosoom_document.get()>
+                            <RosoomEditorView
+                                rosoom=rosoom_state
+                                locale=locale
+                                strings=strings
+                                on_op=apply_scene_op
+                                on_select=select_scene_target
+                                on_commit_text=commit_scene_text
+                                on_export=export_scene
+                            />
+                        </Show>
+                        <Show when=move || is_shara2e7_document.get() && !shara2e7_state.with(|d| d.presenter.is_presenting())>
+                            <Shara2e7EditorView
+                                deck=shara2e7_state
+                                locale=locale
+                                strings=strings
+                                on_op=apply_scene_op
+                                on_select_slide=select_shara2e7_slide
+                                on_select_shape=select_slide_shape
+                                on_commit_text=commit_scene_text
+                                on_export=export_scene
+                                on_start_present=start_presentation
+                            />
+                        </Show>
+                        <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && !d.presenter.is_inline_fallback())>
+                            <PresenterConsoleView
+                                deck=shara2e7_state
+                                locale=locale
+                                strings=strings
+                                elapsed_ms=present_elapsed_ms.read_only()
+                                on_action=handle_presenter_action
+                                on_resume_recovery=resume_presenter_recovery
+                                on_request_fullscreen=request_audience_fullscreen
+                            />
+                        </Show>
+                        <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
+                            <InlineAudienceView
+                                deck=shara2e7_state
+                                strings=strings
+                                on_action=handle_presenter_action
+                                on_resume_recovery=resume_presenter_recovery
+                                on_request_fullscreen=request_audience_fullscreen
+                            />
+                        </Show>
                         <Show when=move || is_pdf_document.get()>
-                            <section
-                                class="pdf-viewer"
-                                id="wathaeqViewer"
-                                aria-label=move || strings.get().pdf_viewer_label
-                                data-pdf-pages=move || pdf_viewer.with(|v| v.total_pages().to_string())
-                                data-pdf-page=move || pdf_viewer.with(|v| v.active_page_index().map_or(0, |i| i + 1).to_string())
-                                data-pdf-slot=move || pdf_viewer.with(|v| v.active_slot.map_or_else(String::new, PageSlotId::to_hex))
-                                data-pdf-label=move || pdf_viewer.with(|v| v.active_page().map_or_else(String::new, |p| p.label.clone()))
-                                data-pdf-rotation=move || pdf_viewer.with(|v| v.active_effective_rotation().to_string())
-                                data-pdf-zoom=move || pdf_viewer.with(|v| (v.zoom * 100.0).round().to_string())
-                                data-pdf-tiles=move || pdf_viewer.with(|v| v.tiles_rendered.to_string())
-                                data-pdf-stale-discarded=move || pdf_viewer.with(|v| v.stale_tiles_discarded.to_string())
-                                data-pdf-cache-bytes=move || pdf_viewer.with(|v| v.cache_live_bytes.to_string())
-                                data-pdf-peak-cache-bytes=move || pdf_viewer.with(|v| v.cache_peak_bytes.to_string())
-                                data-pdf-cache-hits=move || pdf_viewer.with(|v| v.cache_hits.to_string())
-                                data-pdf-partial=move || pdf_viewer.with(|v| v.has_partial_warning().to_string())
-                                data-pdf-signature=move || pdf_viewer.with(|v| if v.summary.as_ref().is_some_and(|s| s.security.has_signatures) { "unverified" } else { "none" })
-                                data-pdf-encrypted=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.security.encrypted).to_string())
-                                data-pdf-locked=move || pdf_viewer.with(|v| v.is_locked().to_string())
-                                data-pdf-restricted=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.security.restricted).to_string())
-                                data-pdf-image-only=move || pdf_viewer.with(|v| v.active_page().is_some_and(|p| p.image_only).to_string())
-                                data-pdf-dirty=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.dirty).to_string())
-                                data-pdf-can-export=move || pdf_viewer.with(|v| v.can_export_copy().to_string())
-                                data-pdf-rev=move || pdf_viewer.with(|v| v.summary.as_ref().map_or(0, |s| s.rev).to_string())
-                            >
-                                <div class="pdf-toolbar" id="pdfToolbar" role="toolbar" aria-label=move || strings.get().pdf_toolbar_label>
-                                    <div class="pdf-toolbar-group">
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfPrevPage"
-                                            disabled=move || pdf_viewer.with(|v| v.active_page_index().unwrap_or(0) == 0)
-                                            on:click=move |_| {
-                                                let outcome = pdf_viewer
-                                                    .try_update(WathaeqViewerState::prev_page)
-                                                    .unwrap_or(PageNavOutcome::Unchanged);
-                                                handle_page_nav(outcome);
-                                            }
-                                        >
-                                            {move || strings.get().pdf_prev_page}
-                                        </button>
-                                        <form
-                                            id="pdfPageJumpForm"
-                                            class="pdf-toolbar-group"
-                                            on:submit=move |ev: ev::SubmitEvent| {
-                                                ev.prevent_default();
-                                                let raw = pdf_page_input.get_untracked();
-                                                let outcome = pdf_viewer
-                                                    .try_update(|v| v.jump_to_input(&raw))
-                                                    .unwrap_or(PageNavOutcome::Unchanged);
-                                                handle_page_nav(outcome);
-                                            }
-                                        >
-                                            <input
-                                                type="text"
-                                                id="pdfPageInput"
-                                                class="pdf-page-input"
-                                                inputmode="numeric"
-                                                autocomplete="off"
-                                                aria-label=move || strings.get().pdf_page_jump_label
-                                                prop:value=move || pdf_page_input.get()
-                                                on:input=move |ev| pdf_page_input.set(event_target_value(&ev))
-                                            />
-                                        </form>
-                                        <span class="pdf-meta-chip" id="pdfPageCount">
-                                            {move || format_localized_count(locale.get(), pdf_viewer.with(|v| v.total_pages() as usize))}
-                                        </span>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfNextPage"
-                                            disabled=move || pdf_viewer.with(|v| {
-                                                let len = v.total_pages() as usize;
-                                                len == 0 || v.active_page_index().unwrap_or(0) + 1 >= len
-                                            })
-                                            on:click=move |_| {
-                                                let outcome = pdf_viewer
-                                                    .try_update(WathaeqViewerState::next_page)
-                                                    .unwrap_or(PageNavOutcome::Unchanged);
-                                                handle_page_nav(outcome);
-                                            }
-                                        >
-                                            {move || strings.get().pdf_next_page}
-                                        </button>
-                                    </div>
-                                    <div class="pdf-toolbar-group">
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfZoomOut"
-                                            on:click=move |_| {
-                                                pdf_viewer.update(WathaeqViewerState::zoom_out);
-                                                render_pdf_tiles();
-                                            }
-                                        >
-                                            {move || strings.get().pdf_zoom_out}
-                                        </button>
-                                        <span class="pdf-meta-chip" id="pdfZoomLevel">
-                                            {move || format!("{}%", pdf_viewer.with(|v| (v.zoom * 100.0).round() as u32))}
-                                        </span>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfZoomIn"
-                                            on:click=move |_| {
-                                                pdf_viewer.update(WathaeqViewerState::zoom_in);
-                                                render_pdf_tiles();
-                                            }
-                                        >
-                                            {move || strings.get().pdf_zoom_in}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfRotateView"
-                                            on:click=move |_| {
-                                                pdf_viewer.update(WathaeqViewerState::rotate_view_cw);
-                                                render_pdf_tiles();
-                                            }
-                                        >
-                                            {move || strings.get().pdf_rotate_view}
-                                        </button>
-                                    </div>
-                                    <div class="pdf-toolbar-group">
-                                        <input
-                                            type="search"
-                                            id="pdfSearchInput"
-                                            class="pdf-search-input"
-                                            autocomplete="off"
-                                            spellcheck="false"
-                                            aria-label=move || strings.get().pdf_search_label
-                                            placeholder=move || strings.get().pdf_search_placeholder
-                                            prop:value=move || pdf_search.with(|s| s.query.clone())
-                                            on:compositionstart=move |_| pdf_search.update(|s| s.is_composing = true)
-                                            on:compositionend=move |ev: ev::CompositionEvent| {
-                                                pdf_search.update(|s| s.is_composing = false);
-                                                run_pdf_search(event_target_value(&ev));
-                                            }
-                                            on:input=move |ev| {
-                                                let val = event_target_value(&ev);
-                                                if pdf_search.with_untracked(|s| s.is_composing) {
-                                                    pdf_search.update(|s| s.query = val);
-                                                } else {
-                                                    run_pdf_search(val);
-                                                }
-                                            }
-                                        />
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfSearchPrev"
-                                            disabled=move || pdf_search.with(|s| s.results.matches.is_empty())
-                                            on:click=move |_| {
-                                                let target = pdf_search
-                                                    .try_update(|s| s.prev_match().map(|m| (m.slot, m.page_index as usize)))
-                                                    .flatten();
-                                                if let Some((slot, page_idx)) = target {
-                                                    let outcome = pdf_viewer
-                                                        .try_update(|v| {
-                                                            if v.select_slot(slot) {
-                                                                PageNavOutcome::Selected(
-                                                                    v.active_page_index().unwrap_or(page_idx),
-                                                                )
-                                                            } else {
-                                                                v.select_page_index(page_idx)
-                                                            }
-                                                        })
-                                                        .unwrap_or(PageNavOutcome::Unchanged);
-                                                    handle_page_nav(outcome);
-                                                }
-                                            }
-                                        >
-                                            {move || strings.get().pdf_search_prev}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfSearchNext"
-                                            disabled=move || pdf_search.with(|s| s.results.matches.is_empty())
-                                            on:click=move |_| {
-                                                let target = pdf_search
-                                                    .try_update(|s| s.next_match().map(|m| (m.slot, m.page_index as usize)))
-                                                    .flatten();
-                                                if let Some((slot, page_idx)) = target {
-                                                    let outcome = pdf_viewer
-                                                        .try_update(|v| {
-                                                            if v.select_slot(slot) {
-                                                                PageNavOutcome::Selected(
-                                                                    v.active_page_index().unwrap_or(page_idx),
-                                                                )
-                                                            } else {
-                                                                v.select_page_index(page_idx)
-                                                            }
-                                                        })
-                                                        .unwrap_or(PageNavOutcome::Unchanged);
-                                                    handle_page_nav(outcome);
-                                                }
-                                            }
-                                        >
-                                            {move || strings.get().pdf_search_next}
-                                        </button>
-                                        <span class="pdf-meta-chip" id="pdfSearchStatus" role="status" aria-live="polite">
-                                            {move || {
-                                                let s = strings.get();
-                                                let loc = locale.get();
-                                                pdf_search.with(|st| {
-                                                    if st.query.trim().is_empty() {
-                                                        String::new()
-                                                    } else if st.results.matches.is_empty() {
-                                                        s.pdf_search_no_matches.clone()
-                                                    } else {
-                                                        let cur = format_localized_count(loc, st.active_index + 1);
-                                                        let tot = format_localized_count(loc, st.results.matches.len());
-                                                        if st.results.capped {
-                                                            format!("{cur}/{tot}+ · {}", s.pdf_search_capped)
-                                                        } else {
-                                                            format!("{cur}/{tot}")
-                                                        }
-                                                    }
-                                                })
-                                            }}
-                                        </span>
-                                    </div>
-                                    <div class="pdf-toolbar-group">
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfUndo"
-                                            disabled=move || pdf_viewer.with(|v| !v.can_organize() || !v.summary.as_ref().is_some_and(|s| s.can_undo))
-                                            on:click=move |_| {
-                                                let can = pdf_viewer.with_untracked(|v| v.summary.as_ref().is_some_and(|s| s.can_undo));
-                                                if let Some(edit) = undo_edit(can) {
-                                                    apply_pdf_edit(edit);
-                                                }
-                                            }
-                                        >
-                                            {move || strings.get().pdf_undo}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="pdfRedo"
-                                            disabled=move || pdf_viewer.with(|v| !v.can_organize() || !v.summary.as_ref().is_some_and(|s| s.can_redo))
-                                            on:click=move |_| {
-                                                let can = pdf_viewer.with_untracked(|v| v.summary.as_ref().is_some_and(|s| s.can_redo));
-                                                if let Some(edit) = redo_edit(can) {
-                                                    apply_pdf_edit(edit);
-                                                }
-                                            }
-                                        >
-                                            {move || strings.get().pdf_redo}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-primary btn-xs"
-                                            id="pdfSaveCopy"
-                                            on:click=move |_| trigger_save_copy()
-                                        >
-                                            {move || strings.get().save_copy}
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div class="pdf-banners">
-                                    <Show when=move || pdf_viewer.with(WathaeqViewerState::has_partial_warning)>
-                                        <div class="pdf-banner" id="pdfPartialBanner" role="status">
-                                            <span>
-                                                <strong>{move || strings.get().pdf_partial_badge}</strong>
-                                                " · "
-                                                {move || {
-                                                    let loc = locale.get();
-                                                    pdf_viewer.with(|v| {
-                                                        v.all_partial_reasons()
-                                                            .into_iter()
-                                                            .map(|r| format_partial_reason(loc, r))
-                                                            .filter(|t| !t.is_empty())
-                                                            .collect::<Vec<_>>()
-                                                            .join(" · ")
-                                                    })
-                                                }}
-                                            </span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.security.has_signatures))>
-                                        <div class="pdf-banner" id="pdfSignatureBanner" role="status">
-                                            <span>
-                                                <strong>{move || strings.get().pdf_signature_unverified}</strong>
-                                                " · "
-                                                {move || strings.get().pdf_signature_note}
-                                            </span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || pdf_viewer.with(|v| matches!(v.read_only_reason(), PdfReadOnlyReason::Encrypted | PdfReadOnlyReason::Restricted))>
-                                        <div class="pdf-banner pdf-banner-error" id="pdfSecurityBanner" role="status">
-                                            <span>
-                                                {move || {
-                                                    let s = strings.get();
-                                                    if pdf_viewer.with(|v| v.read_only_reason() == PdfReadOnlyReason::Encrypted) {
-                                                        s.pdf_encrypted_read_only
-                                                    } else {
-                                                        s.pdf_restricted_read_only
-                                                    }
-                                                }}
-                                            </span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || pdf_viewer.with(|v| v.summary.as_ref().is_some_and(|s| s.has_deleted_pages))>
-                                        <div class="pdf-banner" id="pdfDeleteWarning" role="status">
-                                            <span>{move || strings.get().pdf_delete_warning}</span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || pdf_viewer.with(|v| v.active_page().is_some_and(|p| p.image_only))>
-                                        <div class="pdf-banner" id="pdfImageOnlyStatus" role="status">
-                                            <span>{move || strings.get().pdf_image_only}</span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || pdf_viewer.with(|v| v.is_locked() && v.password_cancelled)>
-                                        <div class="pdf-banner pdf-banner-error" id="pdfLockedNotice" role="status">
-                                            <span>{move || strings.get().pdf_locked_status}</span>
-                                        </div>
-                                    </Show>
-                                </div>
-
-                                <Show when=move || pdf_viewer.with(WathaeqViewerState::needs_password_prompt)>
-                                    <div class="confirm-dialog" id="pdfPasswordDialog" role="dialog" aria-modal="true" aria-labelledby="pdfPasswordTitle">
-                                        <div class="recovery-copy">
-                                            <span class="recovery-title" id="pdfPasswordTitle">{move || strings.get().pdf_password_title}</span>
-                                            <span class="recovery-hint">{move || strings.get().pdf_password_hint}</span>
-                                            <Show when=move || pdf_viewer.with(|v| v.password_error)>
-                                                <span class="recovery-hint" id="pdfPasswordError" role="alert">{move || strings.get().pdf_password_wrong}</span>
-                                            </Show>
-                                        </div>
-                                        <form
-                                            class="pdf-dialog-row"
-                                            on:submit=move |ev: ev::SubmitEvent| {
-                                                ev.prevent_default();
-                                                let raw = pdf_unlock_value.get_untracked();
-                                                scrub_pdf_unlock_value();
-                                                if let Ok(input) = UnlockInput::new(raw) {
-                                                    let _ = engine_host.get_value().pdf_unlock(input);
-                                                }
-                                            }
-                                        >
-                                            <input
-                                                type="password"
-                                                id="pdfPasswordInput"
-                                                class="pdf-password-input"
-                                                autocomplete="off"
-                                                aria-label=move || strings.get().pdf_password_placeholder
-                                                placeholder=move || strings.get().pdf_password_placeholder
-                                                prop:value=move || pdf_unlock_value.get()
-                                                on:input=move |ev| {
-                                                    let next = event_target_value(&ev);
-                                                    pdf_unlock_value.update(|buf| {
-                                                        buf.zeroize();
-                                                        *buf = next;
-                                                    });
-                                                }
-                                            />
-                                            <button type="submit" class="btn btn-primary btn-xs" id="pdfPasswordSubmit">
-                                                {move || strings.get().pdf_password_unlock}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="btn btn-secondary btn-xs"
-                                                id="pdfPasswordCancel"
-                                                on:click=move |_| {
-                                                    scrub_pdf_unlock_value();
-                                                    pdf_viewer.update(|v| v.password_cancelled = true);
-                                                }
-                                            >
-                                                {move || strings.get().pdf_password_cancel}
-                                            </button>
-                                        </form>
-                                    </div>
-                                </Show>
-
-                                <Show when=move || pdf_viewer.with(|v| v.pending_delete_slot.is_some())>
-                                    <div class="confirm-dialog" id="pdfDeleteConfirmDialog" role="alertdialog" aria-labelledby="pdfDeleteConfirmTitle">
-                                        <div class="recovery-copy">
-                                            <span class="recovery-title" id="pdfDeleteConfirmTitle">{move || strings.get().pdf_delete_confirm_title}</span>
-                                            <span class="recovery-hint">{move || strings.get().pdf_delete_confirm_body}</span>
-                                        </div>
-                                        <div class="pdf-dialog-row">
-                                            <button
-                                                type="button"
-                                                class="btn btn-secondary btn-xs"
-                                                id="pdfDeleteCancelBtn"
-                                                on:click=move |_| pdf_viewer.update(|v| v.pending_delete_slot = None)
-                                            >
-                                                {move || strings.get().pdf_password_cancel}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="btn btn-primary btn-xs"
-                                                id="pdfDeleteConfirmBtn"
-                                                on:click=move |_| {
-                                                    let edit = pdf_viewer.with_untracked(|v| {
-                                                        v.pending_delete_slot.and_then(|slot| {
-                                                            delete_slot_count(slot, v.total_pages() as usize)
-                                                        })
-                                                    });
-                                                    pdf_viewer.update(|v| v.pending_delete_slot = None);
-                                                    if let Some(edit) = edit {
-                                                        apply_pdf_edit(edit);
-                                                    }
-                                                }
-                                            >
-                                                {move || strings.get().pdf_delete_page}
-                                            </button>
-                                        </div>
-                                    </div>
-                                </Show>
-
-                                <Show when=move || pdf_viewer.with(|v| v.pending_external_link.is_some())>
-                                    <div class="confirm-dialog" id="pdfLinkConfirmDialog" role="alertdialog" aria-labelledby="pdfLinkConfirmTitle">
-                                        <div class="recovery-copy">
-                                            <span class="recovery-title" id="pdfLinkConfirmTitle">{move || strings.get().pdf_link_confirm_title}</span>
-                                            <span class="recovery-hint">
-                                                {move || strings.get().pdf_link_confirm_body}
-                                                " "
-                                                <bdi id="pdfLinkConfirmTarget">{move || pdf_viewer.with(|v| v.pending_external_link.clone().unwrap_or_default())}</bdi>
-                                            </span>
-                                        </div>
-                                        <div class="pdf-dialog-row">
-                                            <button
-                                                type="button"
-                                                class="btn btn-secondary btn-xs"
-                                                id="pdfLinkConfirmCancel"
-                                                on:click=move |_| pdf_viewer.update(WathaeqViewerState::cancel_external_link)
-                                            >
-                                                {move || strings.get().pdf_password_cancel}
-                                            </button>
-                                            <a
-                                                class="btn btn-primary btn-xs"
-                                                id="pdfLinkConfirmOpen"
-                                                href=move || pdf_viewer.with(|v| v.pending_external_link.clone().unwrap_or_default())
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                referrerpolicy="no-referrer"
-                                                on:click=move |_| pdf_viewer.update(WathaeqViewerState::cancel_external_link)
-                                            >
-                                                {move || strings.get().pdf_link_confirm_open}
-                                            </a>
-                                        </div>
-                                    </div>
-                                </Show>
-
-                                <div class="pdf-workspace-grid">
-                                    <aside
-                                        class="pdf-organizer"
-                                        id="pdfOrganizer"
-                                        tabindex="0"
-                                        role="region"
-                                        aria-label=move || strings.get().pdf_organizer_label
-                                        on:keydown=move |ev: ev::KeyboardEvent| {
-                                            if !pdf_viewer.with_untracked(WathaeqViewerState::can_organize) {
-                                                return;
-                                            }
-                                            let intent = pdf_viewer.with_untracked(|v| {
-                                                let active = v.active_slot?;
-                                                let active_idx = v.active_page_index()?;
-                                                let can_undo = v.summary.as_ref().is_some_and(|s| s.can_undo);
-                                                let can_redo = v.summary.as_ref().is_some_and(|s| s.can_redo);
-                                                handle_organizer_key_at(
-                                                    &ev.key(),
-                                                    ev.alt_key(),
-                                                    ev.ctrl_key() || ev.meta_key(),
-                                                    ev.shift_key(),
-                                                    ev.is_composing(),
-                                                    active,
-                                                    active_idx,
-                                                    v.total_pages() as usize,
-                                                    can_undo,
-                                                    can_redo,
-                                                )
-                                            });
-                                            if let Some(intent) = intent {
-                                                ev.prevent_default();
-                                                match intent {
-                                                    OrganizerIntent::Edit(edit) => apply_pdf_edit(edit),
-                                                    OrganizerIntent::RequestDelete(slot) => {
-                                                        pdf_viewer.update(|v| v.pending_delete_slot = Some(slot));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    >
-                                        <div class="pdf-organizer-title">{move || strings.get().pdf_organizer_label}</div>
-                                        <ul class="pdf-organizer-list" id="pdfOrganizerList" role="list">
-                                            {move || {
-                                                let s = strings.get();
-                                                let loc = locale.get();
-                                                let can_org = pdf_viewer.with(WathaeqViewerState::can_organize);
-                                                let active_slot = pdf_viewer.with(|v| v.active_slot);
-                                                let pages = pdf_viewer.with(|v| v.pages().to_vec());
-                                                let total = pdf_viewer.with(|v| v.total_pages() as usize);
-                                                pages.into_iter().enumerate().map(|(index, page)| {
-                                                    let slot = page.slot;
-                                                    let slot_hex = slot.to_hex();
-                                                    let is_active = active_slot == Some(slot);
-                                                    let eff_rot = page.effective_rotation();
-                                                    let label = page.label.clone();
-                                                    let pos_text = format_localized_count(loc, index + 1);
-                                                    let move_up_label = s.pdf_move_earlier.clone();
-                                                    let move_down_label = s.pdf_move_later.clone();
-                                                    let rot_label = s.pdf_rotate_page.clone();
-                                                    let del_label = s.pdf_delete_page.clone();
-                                                    let disable_up = !can_org || index == 0;
-                                                    let disable_down = !can_org || index + 1 >= total;
-                                                    let disable_del = !can_org || total <= 1;
-                                                    view! {
-                                                        <li
-                                                            class="pdf-org-item"
-                                                            class:active=is_active
-                                                            role="listitem"
-                                                            data-slot-id=slot_hex
-                                                            data-page-index=index.to_string()
-                                                            data-rotation=eff_rot.to_string()
-                                                            data-label=label.clone()
-                                                            draggable=if can_org { "true" } else { "false" }
-                                                            on:dragstart=move |_| pdf_dragged_slot.set_value(Some(slot))
-                                                            on:dragover=move |ev: ev::DragEvent| {
-                                                                if can_org {
-                                                                    ev.prevent_default();
-                                                                }
-                                                            }
-                                                            on:drop=move |ev: ev::DragEvent| {
-                                                                ev.prevent_default();
-                                                                if let Some(dragged) = pdf_dragged_slot.write_value().take() {
-                                                                    let edit = pdf_viewer.with_untracked(|v| {
-                                                                        let from = v.pages().iter().position(|p| p.slot == dragged)?;
-                                                                        move_slot_to(dragged, from, index, v.total_pages() as usize)
-                                                                    });
-                                                                    if let Some(edit) = edit {
-                                                                        apply_pdf_edit(edit);
-                                                                    }
-                                                                }
-                                                            }
-                                                        >
-                                                            <div class="pdf-org-head">
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-ghost btn-xs pdf-page-select"
-                                                                    on:click=move |_| {
-                                                                        pdf_viewer.update(|v| { let _ = v.select_slot(slot); });
-                                                                        pdf_page_input.set(format_localized_count(locale.get_untracked(), index + 1));
-                                                                        render_pdf_tiles();
-                                                                    }
-                                                                >
-                                                                    <bdi>{format!("{pos_text} · {label}")}</bdi>
-                                                                </button>
-                                                                <span class="pdf-meta-chip">{format!("{eff_rot}°")}</span>
-                                                            </div>
-                                                            <div class="pdf-org-actions">
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-secondary btn-xs pdf-move-earlier"
-                                                                    disabled=disable_up
-                                                                    on:click=move |_| {
-                                                                        let edit = pdf_viewer.with_untracked(|v| {
-                                                                            move_slot_earlier_at(slot, index, v.total_pages() as usize)
-                                                                        });
-                                                                        if let Some(edit) = edit {
-                                                                            apply_pdf_edit(edit);
-                                                                        }
-                                                                    }
-                                                                >
-                                                                    {move_up_label}
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-secondary btn-xs pdf-move-later"
-                                                                    disabled=disable_down
-                                                                    on:click=move |_| {
-                                                                        let edit = pdf_viewer.with_untracked(|v| {
-                                                                            move_slot_later_at(slot, index, v.total_pages() as usize)
-                                                                        });
-                                                                        if let Some(edit) = edit {
-                                                                            apply_pdf_edit(edit);
-                                                                        }
-                                                                    }
-                                                                >
-                                                                    {move_down_label}
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-secondary btn-xs pdf-rotate-cw"
-                                                                    disabled=!can_org
-                                                                    on:click=move |_| apply_pdf_edit(rotate_slot_cw(slot))
-                                                                >
-                                                                    {rot_label}
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-secondary btn-xs pdf-delete-page"
-                                                                    disabled=disable_del
-                                                                    on:click=move |_| pdf_viewer.update(|v| v.pending_delete_slot = Some(slot))
-                                                                >
-                                                                    {del_label}
-                                                                </button>
-                                                            </div>
-                                                        </li>
-                                                    }
-                                                }).collect_view()
-                                            }}
-                                        </ul>
-                                    </aside>
-
-                                    <div>
-                                        <div class="pdf-meta-chip" id="pdfPageLive" role="status" aria-live="polite">
-                                            {move || pdf_page_live.get()}
-                                        </div>
-                                        <div class="pdf-reading-sections" id="pdfReadingSections" role="region" aria-label=move || strings.get().pdf_reading_label>
-                                            {move || {
-                                                let s = strings.get();
-                                                let sections = pdf_viewer.with(|v| {
-                                                    v.summary.as_ref().map(|sum| {
-                                                        pdf_semantics.with(|store| store.sections(sum))
-                                                    }).unwrap_or_default()
-                                                });
-                                                sections.into_iter().map(|sec| {
-                                                    let dir = if sec.rtl { "rtl" } else { "ltr" };
-                                                    let img_msg = s.pdf_image_only.clone();
-                                                    let sec_label_attr = sec.label.clone();
-                                                    view! {
-                                                        <section
-                                                            class="pdf-page-section"
-                                                            data-slot-id=sec.slot_hex
-                                                            data-label=sec_label_attr
-                                                            dir=dir
-                                                        >
-                                                            <div class="pdf-page-section-label">
-                                                                <bdi>{sec.label}</bdi>
-                                                            </div>
-                                                            {if sec.image_only {
-                                                                view! { <p class="pdf-image-only-note">{img_msg}</p> }.into_any()
-                                                            } else {
-                                                                view! { <p class="pdf-page-text">{sec.text}</p> }.into_any()
-                                                            }}
-                                                        </section>
-                                                    }
-                                                }).collect_view()
-                                            }}
-                                        </div>
-                                    </div>
-                                </div>
-                            </section>
+                            <WathaeqViewerView
+                                pdf_viewer=pdf_viewer
+                                pdf_search=pdf_search
+                                pdf_semantics=pdf_semantics
+                                pdf_page_input=pdf_page_input
+                                pdf_page_live=pdf_page_live
+                                pdf_unlock_value=pdf_unlock_value
+                                locale=locale
+                                strings=strings
+                                actions=wathaeq_view_actions
+                            />
                         </Show>
                         <Show when=move || is_sheet_document.get()>
-                            <section
-                                class="sheet-workspace"
-                                id="jadawelWorkspace"
-                                aria-label=move || strings.get().sheet_workspace_label
-                                data-sheet-rtl=move || sheet_grid.with(|g| g.is_rtl().to_string())
-                                data-sheet-editable=move || sheet_grid.with(|g| g.is_editable().to_string())
-                                data-sheet-protected=move || sheet_grid.with(|g| g.is_protected().to_string())
-                                data-sheet-truncated=move || sheet_grid.with(|g| g.is_truncated().to_string())
-                                data-sheet-active=move || sheet_grid.with(|g| {
-                                    let (r, c) = g.confirmed_active_coords();
-                                    a1_address(r, c)
-                                })
-                                data-sheet-zoom=move || sheet_grid.with(|g| g.zoom_percent().to_string())
-                                data-sheet-cache-only=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.cache_only).to_string())
-                                data-sheet-incomplete=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.incomplete).to_string())
-                                data-sheet-active-state=move || sheet_grid.with(|g| g.patch.as_ref().map_or("literal", |p| p.active_state.as_str()))
-                                data-sheet-conflict=move || sheet_grid.with(|g| g.recovery_conflict.to_string())
-                                data-sheet-settled=move || sheet_grid.with(|g| g.is_settled().to_string())
-                                data-sheet-cells-projected=move || sheet_grid.with(|g| g.patch.as_ref().map_or(0, |p| p.cells.len()).to_string())
-                            >
-                                <div class="sheet-toolbar" id="sheetToolbar" role="toolbar" aria-label=move || strings.get().sheet_toolbar_label>
-                                    <div class="sheet-toolbar-group">
-                                        <form
-                                            class="sheet-toolbar-group"
-                                            id="sheetNameBoxForm"
-                                            on:submit=move |ev: ev::SubmitEvent| {
-                                                ev.prevent_default();
-                                                let raw = sheet_name_input.get_untracked();
-                                                if let Some((row, col)) = parse_a1_jump(&raw) {
-                                                    sheet_input(SheetInput::Select {
-                                                        sheet: None,
-                                                        row,
-                                                        col,
-                                                        extend: false,
-                                                    });
-                                                    if let Some(grid_el) = sheet_grid_ref.get_untracked() {
-                                                        let _ = grid_el.focus();
-                                                    }
-                                                }
-                                            }
-                                        >
-                                            <input
-                                                type="text"
-                                                id="sheetNameBox"
-                                                class="sheet-name-box"
-                                                dir="ltr"
-                                                autocomplete="off"
-                                                spellcheck="false"
-                                                aria-label=move || strings.get().sheet_name_box_label
-                                                prop:value=move || sheet_name_input.get()
-                                                on:input=move |ev| sheet_name_input.set(event_target_value(&ev))
-                                                on:blur=move |_| {
-                                                    let addr = sheet_grid.with_untracked(|g| a1_address(g.active_row, g.active_col));
-                                                    sheet_name_input.set(addr);
-                                                }
-                                            />
-                                        </form>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="sheetZoomOut"
-                                            on:click=move |_| {
-                                                if sheet_grid.try_update(JadawelGridState::zoom_out).unwrap_or(false) {
-                                                    sync_sheet_viewport();
-                                                }
-                                            }
-                                        >
-                                            {move || strings.get().pdf_zoom_out}
-                                        </button>
-                                        <form
-                                            class="sheet-toolbar-group"
-                                            id="sheetZoomForm"
-                                            on:submit=move |ev: ev::SubmitEvent| {
-                                                ev.prevent_default();
-                                                let raw = sheet_zoom_input.get_untracked();
-                                                if sheet_grid.try_update(|g| g.set_zoom_percent_input(&raw)).unwrap_or(false) {
-                                                    if let Some(grid_el) = sheet_grid_ref.get_untracked() {
-                                                        let _ = grid_el.focus();
-                                                    }
-                                                    sync_sheet_viewport();
-                                                }
-                                            }
-                                        >
-                                            <input
-                                                type="text"
-                                                id="sheetZoomInput"
-                                                class="sheet-zoom-input"
-                                                inputmode="numeric"
-                                                autocomplete="off"
-                                                aria-label=move || strings.get().sheet_zoom_label
-                                                prop:value=move || sheet_zoom_input.get()
-                                                on:input=move |ev| sheet_zoom_input.set(event_target_value(&ev))
-                                            />
-                                        </form>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="sheetZoomIn"
-                                            on:click=move |_| {
-                                                if sheet_grid.try_update(JadawelGridState::zoom_in).unwrap_or(false) {
-                                                    sync_sheet_viewport();
-                                                }
-                                            }
-                                        >
-                                            {move || strings.get().pdf_zoom_in}
-                                        </button>
-                                    </div>
-                                    <div class="sheet-toolbar-group">
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="sheetRecalcBtn"
-                                            disabled=move || sheet_grid.with(|g| !g.is_editable())
-                                            on:click=move |_| {
-                                                sheet_input(SheetInput::Command(SheetKey::new("F9")));
-                                            }
-                                        >
-                                            {move || strings.get().sheet_recalc}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="sheetUndoBtn"
-                                            disabled=move || sheet_grid.with(|g| !g.is_editable() || !g.patch.as_ref().is_some_and(|p| p.can_undo))
-                                            on:click=move |_| { sheet_input(SheetInput::Command(SheetKey::ctrl("z"))); }
-                                        >
-                                            {move || strings.get().pdf_undo}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="sheetRedoBtn"
-                                            disabled=move || sheet_grid.with(|g| !g.is_editable() || !g.patch.as_ref().is_some_and(|p| p.can_redo))
-                                            on:click=move |_| { sheet_input(SheetInput::Command(SheetKey::ctrl("y"))); }
-                                        >
-                                            {move || strings.get().pdf_redo}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="sheetFillDownBtn"
-                                            disabled=move || sheet_grid.with(|g| {
-                                                let (r0, _, r1, _) = g.selection_bounds();
-                                                !g.is_editable() || (r1 <= r0 && r0 == 0)
-                                            })
-                                            on:click=move |_| { sheet_input(SheetInput::Command(SheetKey::ctrl("d"))); }
-                                        >
-                                            {move || strings.get().sheet_fill_down}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-primary btn-xs"
-                                            id="sheetExportXlsx"
-                                            on:click=move |_| {
-                                                sheet_input(SheetInput::Save(LocalFormat::Xlsx));
-                                            }
-                                        >
-                                            {move || strings.get().sheet_export_xlsx}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn btn-secondary btn-xs"
-                                            id="sheetExportCsv"
-                                            on:click=move |_| {
-                                                let active = sheet_grid.with_untracked(|g| g.active_sheet);
-                                                sheet_grid.update(|g| g.pending_csv_confirm = Some(active));
-                                            }
-                                        >
-                                            {move || strings.get().sheet_export_csv}
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div class="sheet-formula-row" id="sheetFormulaBarWrap">
-                                    <span class="sheet-fx-badge" aria-hidden="true">"fx"</span>
-                                    <input
-                                        type="text"
-                                        id="sheetFormulaInput"
-                                        class="sheet-formula-input"
-                                        node_ref=sheet_formula_ref
-                                        autocomplete="off"
-                                        spellcheck="false"
-                                        dir=move || {
-                                            let rtl = sheet_grid.with(JadawelGridState::is_rtl);
-                                            sheet_formula.with(|f| f.input_dir(rtl))
-                                        }
-                                        data-formula-mode=move || sheet_formula.with(|f| f.is_formula().to_string())
-                                        aria-label=move || strings.get().sheet_formula_bar_label
-                                        placeholder=move || strings.get().sheet_formula_placeholder
-                                        readonly=move || !sheet_grid.with(JadawelGridState::is_editable)
-                                        prop:value=move || sheet_formula.with(|f| f.draft.clone())
-                                        on:focus=move |_| {
-                                            // While the sheet catches up the bar shows a cell that
-                                            // is about to change: typing waits for the right one.
-                                            let effects = sheet_step(sheet_grid, sheet_formula, |g, f| g.focus_formula_bar(f));
-                                            if !effects.is_empty() {
-                                                show_sheet_draft(false);
-                                            }
-                                            run_sheet_effects(effects);
-                                        }
-                                        on:compositionstart=move |_| sheet_formula.update(FormulaBarState::on_composition_start)
-                                        on:compositionend=move |ev: ev::CompositionEvent| {
-                                            let val = ev
-                                                .target()
-                                                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                                                .map(|el| el.value())
-                                                .unwrap_or_default();
-                                            sheet_formula.update(|f| f.on_composition_end(val));
-                                            settle_sheet();
-                                        }
-                                        on:input=move |ev| {
-                                            let val = event_target_value(&ev);
-                                            sheet_formula.update(|f| f.on_input(val));
-                                        }
-                                        on:paste=sheet_field_paste
-                                        on:keydown=sheet_editor_key
-                                    />
-                                    <span class="sheet-state-pill" id="sheetValueStateBadge">
-                                        {move || {
-                                            let loc = locale.get();
-                                            let st = sheet_grid.with(|g| {
-                                                g.patch.as_ref().map_or(CellValueState::Literal, |p| p.active_state)
-                                            });
-                                            cell_state_label(loc, st)
-                                        }}
-                                    </span>
-                                </div>
-
-                                <div class="sheet-banners">
-                                    <Show when=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.cache_only))>
-                                        <div class="pdf-banner" id="sheetCacheOnlyBanner" role="status">
-                                            <span>{move || strings.get().sheet_cache_only_banner}</span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || sheet_grid.with(|g| g.patch.as_ref().is_some_and(|p| p.recalc.incomplete))>
-                                        <div class="pdf-banner pdf-banner-error" id="sheetIncompleteBanner" role="status">
-                                            <span>{move || strings.get().sheet_incomplete_banner}</span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || sheet_grid.with(JadawelGridState::is_protected)>
-                                        <div class="pdf-banner" id="sheetProtectedBanner" role="status">
-                                            <span>{move || strings.get().sheet_protected_banner}</span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || sheet_grid.with(JadawelGridState::is_truncated)>
-                                        <div class="pdf-banner pdf-banner-error" id="sheetTruncatedBanner" role="status">
-                                            <span>{move || strings.get().sheet_truncated_banner}</span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || sheet_grid.with(|g| g.summary.as_ref().is_some_and(|s| s.has_external_refs))>
-                                        <div class="pdf-banner" id="sheetExternalRefsBanner" role="status">
-                                            <span>{move || strings.get().sheet_external_refs_banner}</span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || sheet_grid.with(|g| g.recovery_conflict)>
-                                        <div class="pdf-banner pdf-banner-error" id="sheetConflictBanner" role="alert">
-                                            <span>{move || strings.get().sheet_conflict_banner}</span>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || sheet_formula.with(|f| f.conflict_candidate.is_some())>
-                                        <div class="pdf-banner" id="sheetDraftCandidateBanner" role="status">
-                                            <span>{move || strings.get().sheet_draft_candidate}</span>
-                                            <button
-                                                type="button"
-                                                class="btn btn-secondary btn-xs"
-                                                id="sheetReapplyDraft"
-                                                on:click=move |_| {
-                                                    sheet_formula.update(|f| {
-                                                        let _ = f.restore_conflict_candidate();
-                                                    });
-                                                }
-                                            >
-                                                {move || strings.get().sheet_reapply_draft}
-                                            </button>
-                                        </div>
-                                    </Show>
-                                    <Show when=move || sheet_grid.with(|g| g.refused_entry().is_some())>
-                                        <div class="pdf-banner pdf-banner-error" id="sheetRefusedBanner" role="alert">
-                                            <span>
-                                                {move || strings.get().sheet_refused_entry}
-                                                " "
-                                                <bdi dir="ltr">{move || sheet_grid.with(|g| g.refused_entry().map(|(at, _)| a1_address(at.row.0, at.col.0)).unwrap_or_default())}</bdi>
-                                                " · "
-                                                <bdi id="sheetRefusedText">{move || sheet_grid.with(|g| g.refused_entry().map(|(_, raw)| raw.clone()).unwrap_or_default())}</bdi>
-                                            </span>
-                                            <button
-                                                type="button"
-                                                class="btn btn-secondary btn-xs"
-                                                id="sheetEditRefused"
-                                                on:click=move |_| {
-                                                    let effects = sheet_step(sheet_grid, sheet_formula, |g, f| g.edit_refused(f, local_civil_date()));
-                                                    run_sheet_effects(effects);
-                                                }
-                                            >
-                                                {move || strings.get().sheet_edit_refused}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="btn btn-secondary btn-xs"
-                                                id="sheetDismissRefused"
-                                                on:click=move |_| sheet_grid.update(JadawelGridState::dismiss_refused)
-                                            >
-                                                {move || strings.get().sheet_dismiss_refused}
-                                            </button>
-                                        </div>
-                                    </Show>
-                                </div>
-
-                                <Show when=move || sheet_grid.with(|g| g.pending_csv_confirm.is_some())>
-                                    <div class="confirm-dialog" id="sheetCsvConfirmDialog" role="alertdialog" aria-labelledby="sheetCsvConfirmTitle">
-                                        <div class="recovery-copy">
-                                            <span class="recovery-title" id="sheetCsvConfirmTitle">{move || strings.get().sheet_csv_confirm_title}</span>
-                                            <span class="recovery-hint">{move || strings.get().sheet_csv_confirm_body}</span>
-                                        </div>
-                                        <div class="pdf-dialog-row">
-                                            <button
-                                                type="button"
-                                                class="btn btn-secondary btn-xs"
-                                                id="sheetCsvCancelBtn"
-                                                on:click=move |_| sheet_grid.update(|g| g.pending_csv_confirm = None)
-                                            >
-                                                {move || strings.get().pdf_password_cancel}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="btn btn-primary btn-xs"
-                                                id="sheetCsvConfirmBtn"
-                                                on:click=move |_| {
-                                                    let target = sheet_grid.with_untracked(|g| g.pending_csv_confirm);
-                                                    sheet_grid.update(|g| g.pending_csv_confirm = None);
-                                                    if let Some(sheet) = target {
-                                                        sheet_input(SheetInput::ExportCsv(sheet));
-                                                    }
-                                                }
-                                            >
-                                                {move || strings.get().sheet_csv_confirm_btn}
-                                            </button>
-                                        </div>
-                                    </div>
-                                </Show>
-
-                                <div
-                                    class="sheet-a11y-grid"
-                                    id="jadawelGrid"
-                                    node_ref=sheet_grid_ref
-                                    role="grid"
-                                    tabindex="0"
-                                    dir=move || if sheet_grid.with(JadawelGridState::is_rtl) { "rtl" } else { "ltr" }
-                                    aria-label=move || strings.get().sheet_grid_label
-                                    aria-rowcount=move || sheet_grid.with(|g| g.max_rows().to_string())
-                                    aria-colcount=move || sheet_grid.with(|g| g.max_cols().to_string())
-                                    aria-activedescendant=move || sheet_grid.with(|g| cell_dom_id(g.active_row, g.active_col))
-                                    on:keydown=move |ev: ev::KeyboardEvent| {
-                                        let key = sheet_key(&ev);
-                                        // Text keys open the cell editor and go on to it: the
-                                        // browser types them there.
-                                        let typing = key.types_text();
-                                        if sheet_input(SheetInput::Key(key)) && !typing {
-                                            ev.prevent_default();
-                                        }
-                                    }
-                                    on:paste=move |ev: ev::ClipboardEvent| {
-                                        let pasted = ev
-                                            .clipboard_data()
-                                            .and_then(|dt| dt.get_data("text/plain").ok())
-                                            .unwrap_or_default();
-                                        if pasted.is_empty() {
-                                            return;
-                                        }
-                                        ev.prevent_default();
-                                        // Copied cells fill a block, as in Excel.
-                                        if is_cell_block(&pasted) {
-                                            sheet_input(SheetInput::Paste(pasted));
-                                            return;
-                                        }
-                                        let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
-                                            let out = g.start_typing(f);
-                                            if !out.is_empty() {
-                                                let _ = f.apply_paste(&pasted, None, None);
-                                            }
-                                            out
-                                        });
-                                        run_sheet_effects(effects);
-                                    }
-                                >
-                                    {move || {
-                                        let rows = sheet_grid.with(|g| {
-                                            let sel = g.selection_bounds();
-                                            g.patch
-                                                .as_ref()
-                                                .map(|p| project_accessible_rows_with_selection(p, sel))
-                                                .unwrap_or_default()
-                                        });
-                                        rows.into_iter().map(|row| {
-                                            view! {
-                                                <div
-                                                    class="sheet-a11y-row"
-                                                    role="row"
-                                                    aria-rowindex=row.aria_rowindex.to_string()
-                                                >
-                                                    {row.cells.into_iter().map(|cell| {
-                                                        let r_idx = cell.row_index;
-                                                        let c_idx = cell.col_index;
-                                                        let dir = if cell.rtl { "rtl" } else { "ltr" };
-                                                        let state_str = cell.state.as_str();
-                                                        let rowspan = cell.aria_rowspan.map(|n| n.to_string());
-                                                        let colspan = cell.aria_colspan.map(|n| n.to_string());
-                                                        view! {
-                                                            <div
-                                                                class="sheet-a11y-cell"
-                                                                class:active=cell.active
-                                                                class:selected=cell.selected
-                                                                id=cell.dom_id
-                                                                role="gridcell"
-                                                                dir=dir
-                                                                aria-colindex=cell.aria_colindex.to_string()
-                                                                aria-rowspan=rowspan
-                                                                aria-colspan=colspan
-                                                                aria-selected=if cell.selected { "true" } else { "false" }
-                                                                data-cell-addr=cell.address
-                                                                data-cell-state=state_str
-                                                                on:click=move |ev: ev::MouseEvent| {
-                                                                    // Like a click on the picture, it
-                                                                    // takes its turn after the steps
-                                                                    // before it, sheet changes too.
-                                                                    sheet_input(SheetInput::Select {
-                                                                        sheet: None,
-                                                                        row: r_idx,
-                                                                        col: c_idx,
-                                                                        extend: ev.shift_key(),
-                                                                    });
-                                                                }
-                                                                on:dblclick=move |_| {
-                                                                    let effects = sheet_step(sheet_grid, sheet_formula, |g, f| g.edit_contents(f, true));
-                                                                    run_sheet_effects(effects);
-                                                                }
-                                                            >
-                                                                {cell.display}
-                                                            </div>
-                                                        }
-                                                    }).collect_view()}
-                                                </div>
-                                            }
-                                        }).collect_view()
-                                    }}
-                                </div>
-
-                                // Always in the page, so it can take the focus inside the key
-                                // press that opens it.
-                                <div
-                                    class="sheet-inline-editor-wrap"
-                                    class:open=move || sheet_formula.with(|f| f.inline_open)
-                                    id="sheetInlineEditorWrap"
-                                >
-                                    <input
-                                        type="text"
-                                        id="sheetInlineEditor"
-                                        class="sheet-formula-input"
-                                        node_ref=sheet_inline_ref
-                                        autocomplete="off"
-                                        spellcheck="false"
-                                        dir=move || {
-                                            let rtl = sheet_grid.with(JadawelGridState::is_rtl);
-                                            sheet_formula.with(|f| f.input_dir(rtl))
-                                        }
-                                        aria-label=move || strings.get().sheet_inline_editor_label
-                                        prop:value=move || sheet_formula.with(|f| f.draft.clone())
-                                        on:compositionstart=move |_| sheet_formula.update(FormulaBarState::on_composition_start)
-                                        on:compositionend=move |ev: ev::CompositionEvent| {
-                                            let val = ev
-                                                .target()
-                                                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                                                .map(|el| el.value())
-                                                .unwrap_or_default();
-                                            sheet_formula.update(|f| f.on_composition_end(val));
-                                            settle_sheet();
-                                        }
-                                        on:input=move |ev| {
-                                            let val = event_target_value(&ev);
-                                            sheet_formula.update(|f| f.on_input(val));
-                                        }
-                                        on:paste=sheet_field_paste
-                                        on:keydown=sheet_editor_key
-                                    />
-                                </div>
-
-                                <div class="sheet-tabs-row" id="sheetTabs" role="tablist" aria-label=move || strings.get().sheet_tabs_label>
-                                    {move || {
-                                        let tabs = sheet_grid.with(|g| {
-                                            g.summary.as_ref().map(|s| s.sheets.clone()).unwrap_or_default()
-                                        });
-                                        let active_id = sheet_grid.with(|g| g.active_sheet);
-                                        tabs.into_iter().map(|tab| {
-                                            let id = tab.id;
-                                            let is_active = id == active_id;
-                                            view! {
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-secondary btn-xs sheet-tab"
-                                                    class:active=is_active
-                                                    role="tab"
-                                                    aria-selected=if is_active { "true" } else { "false" }
-                                                    data-sheet-tab=id.0.to_string()
-                                                    on:click=move |_| {
-                                                        sheet_input(SheetInput::Sheet(id));
-                                                    }
-                                                >
-                                                    <bdi>{tab.name}</bdi>
-                                                </button>
-                                            }
-                                        }).collect_view()
-                                    }}
-                                    <span class="pdf-meta-chip" id="sheetLiveStatus" role="status" aria-live="polite">
-                                        {move || sheet_live.get()}
-                                    </span>
-                                </div>
-                            </section>
+                            <JadawelWorkspaceView
+                                sheet_grid=sheet_grid
+                                sheet_formula=sheet_formula
+                                sheet_name_input=sheet_name_input
+                                sheet_zoom_input=sheet_zoom_input
+                                sheet_live=sheet_live
+                                locale=locale
+                                strings=strings
+                                actions=sheet_view_actions
+                            />
                         </Show>
                         // Pixels come from the engine worker. The canvas belongs to the
                         // shell, so a stopped worker never strands it.
+                        // Unmounted during inline audience fallback so no private semantics DOM exists.
+                        <Show when=move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
                         <section
                             class="engine-panel"
                             id="enginePanel"
-                            aria-label=move || strings.get().engine_label
-                            data-engine-status=move || engine_view.get().status.as_str()
-                            data-engine-generation=move || engine_view.get().generation.to_string()
-                            data-engine-rev=move || engine_view.get().rev.to_string()
-                            data-engine-frames=move || engine_view.get().frames.to_string()
-                            data-engine-mode=move || engine_view.get().mode.map_or("none", PixelMode::as_str)
-                            data-engine-fonts=move || engine_view.get().pack_source.map_or("none", PackSource::as_str)
-                            data-engine-drafts=move || engine_view.get().drafts.to_string()
-                            data-engine-sync=move || engine_view.get().in_sync.to_string()
-                            data-engine-rich=move || engine_view.get().rich.to_string()
-                            data-engine-use=move || engine_mode().map_or("text", Mode::as_str)
-                            data-engine-scroll=move || engine_view.get().scroll.to_string()
-                            data-engine-saved=move || engine_saved.get().to_string()
+                            node_ref=engine_panel_ref
                         >
                             <div hidden=move || !engine_view.get().rich>
                                 <RichToolbar editor=rich strings=strings />
@@ -3781,14 +3438,73 @@ pub fn AppShell() -> impl IntoView {
                             <div
                                 class="engine-canvas-stage engine-stage"
                                 class:rich=move || engine_view.get().rich
+                                class:scene-canvas-stage=move || is_rosoom_document.get() || is_shara2e7_document.get()
+                                class:slide-stage=move || is_shara2e7_document.get()
                                 id="pdfViewport"
                                 dir="ltr"
-                                tabindex=move || if is_pdf_document.get() { "0" } else { "-1" }
+                                tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
+                                on:pointerdown=move |ev: ev::PointerEvent| {
+                                    scene_surface.press(&ev, save_scene_text);
+                                }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
-                                    if !is_pdf_document.get_untracked() || ev.is_composing() {
+                                    if ev.is_composing() {
                                         return;
                                     }
-                                    let delta = match ev.key().as_str() {
+                                    if is_rosoom_document.get_untracked()
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                    {
+                                        if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
+                                            let op = rosoom_state.with_untracked(|st| {
+                                                if !st.can_edit() {
+                                                    return None;
+                                                }
+                                                let SceneTarget::Node { page: _, node } = st.selected.filter(|_| st.can_move_selected())? else {
+                                                    return None;
+                                                };
+                                                let page = st.active_page_summary()?;
+                                                nudge_node(page, node, dx, dy).ok()
+                                            });
+                                            if let Some(op) = op {
+                                                ev.prevent_default();
+                                                let _ = engine_host.get_value().scene_edit(op);
+                                            }
+                                            return;
+                                        }
+                                    }
+                                    if is_shara2e7_document.get_untracked()
+                                        && !shara2e7_state.with_untracked(|d| d.presenter.is_presenting())
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                    {
+                                        if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
+                                            let op = shara2e7_state.with_untracked(|d| {
+                                                if !d.can_edit_slide_text() {
+                                                    return None;
+                                                }
+                                                let detail = d.active_slide_detail()?;
+                                                let shape_id = d.selected_shape?;
+                                                nudge_shape(detail, shape_id, dx, dy).ok()
+                                            });
+                                            if let Some(op) = op {
+                                                ev.prevent_default();
+                                                let _ = engine_host.get_value().scene_edit(op);
+                                            }
+                                            return;
+                                        }
+                                    }
+                                    // Typing with a shape selected types into it, as in
+                                    // PowerPoint: the key starts its text box.
+                                    let key = ev.key();
+                                    if key.chars().count() == 1
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                        && type_into_selected(&key)
+                                    {
+                                        ev.prevent_default();
+                                        return;
+                                    }
+                                    if !is_pdf_document.get_untracked() {
+                                        return;
+                                    }
+                                    let delta = match key.as_str() {
                                         "ArrowRight" => Some((256, 0)),
                                         "ArrowLeft" => Some((-256, 0)),
                                         "ArrowDown" => Some((0, 256)),
@@ -3812,113 +3528,14 @@ pub fn AppShell() -> impl IntoView {
                                 <div class="engine-overlay" hidden=move || !engine_view.get().rich>
                                     <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
                                 </div>
+                                <SceneCanvasOverlays surface=scene_surface strings=strings />
                                 <Show when=move || is_pdf_document.get()>
-                                    <div class="pdf-overlay" id="pdfOverlay">
-                                        {move || {
-                                            let (slot, rot) = pdf_viewer.with(|v| (v.active_slot, v.active_effective_rotation()));
-                                            let boxes = slot
-                                                .map(|s| pdf_search.with(|st| st.highlights_for_slot(s, rot)))
-                                                .unwrap_or_default();
-                                            boxes.into_iter().map(|b| {
-                                                let left = format!("{:.3}%", b.left_pct);
-                                                let top = format!("{:.3}%", b.top_pct);
-                                                let width = format!("{:.3}%", b.width_pct);
-                                                let height = format!("{:.3}%", b.height_pct);
-                                                view! {
-                                                    <span
-                                                        class="pdf-highlight"
-                                                        class:active=b.active
-                                                        data-box-left=left.clone()
-                                                        data-box-top=top.clone()
-                                                        style:left=left
-                                                        style:top=top
-                                                        style:width=width
-                                                        style:height=height
-                                                    ></span>
-                                                }
-                                            }).collect_view()
-                                        }}
-                                        {move || {
-                                            let rot = pdf_viewer.with(WathaeqViewerState::active_effective_rotation);
-                                            let links = pdf_viewer.with(WathaeqViewerState::active_page_links);
-                                            let blocked_txt = strings.get().pdf_blocked_link;
-                                            links.into_iter().map(|link| {
-                                                let (x0, y0, x1, y1) = link.rect.rotated_unit(rot);
-                                                let left = format!("{:.3}%", (x0 * 100.0).clamp(0.0, 100.0));
-                                                let top = format!("{:.3}%", (y0 * 100.0).clamp(0.0, 100.0));
-                                                let width = format!("{:.3}%", ((x1 - x0) * 100.0).clamp(4.0, 100.0));
-                                                let height = format!("{:.3}%", ((y1 - y0) * 100.0).clamp(3.0, 100.0));
-                                                let link_id = link.id.to_string();
-                                                match link.kind {
-                                                    LinkKind::BlockedAction => view! {
-                                                        <span
-                                                            class="pdf-link pdf-link-blocked"
-                                                            aria-disabled="true"
-                                                            data-link-id=link_id
-                                                            style:left=left
-                                                            style:top=top
-                                                            style:width=width
-                                                            style:height=height
-                                                        >
-                                                            {blocked_txt.clone()}
-                                                        </span>
-                                                    }.into_any(),
-                                                    LinkKind::SafeExternal => {
-                                                        let link_clone = link.clone();
-                                                        view! {
-                                                            <button
-                                                                type="button"
-                                                                class="pdf-link pdf-link-safe"
-                                                                data-link-id=link_id
-                                                                style:left=left
-                                                                style:top=top
-                                                                style:width=width
-                                                                style:height=height
-                                                                on:click=move |_| {
-                                                                    pdf_viewer.update(|v| {
-                                                                        let _ = v.activate_link(&link_clone);
-                                                                    });
-                                                                }
-                                                            >
-                                                                <bdi>{link.target.clone()}</bdi>
-                                                            </button>
-                                                        }.into_any()
-                                                    }
-                                                    LinkKind::InternalPage(_) => {
-                                                        let link_clone = link.clone();
-                                                        view! {
-                                                            <button
-                                                                type="button"
-                                                                class="pdf-link pdf-link-internal"
-                                                                data-link-id=link_id
-                                                                style:left=left
-                                                                style:top=top
-                                                                style:width=width
-                                                                style:height=height
-                                                                on:click=move |_| {
-                                                                    let act = pdf_viewer
-                                                                        .try_update(|v| v.activate_link(&link_clone))
-                                                                        .unwrap_or(LinkActivation::Blocked);
-                                                                    match act {
-                                                                        LinkActivation::NavigatedPage(idx) => {
-                                                                            handle_page_nav(PageNavOutcome::Selected(idx));
-                                                                        }
-                                                                        LinkActivation::NeedPageMeta(idx) => {
-                                                                            handle_page_nav(PageNavOutcome::NeedPageMeta(idx));
-                                                                        }
-                                                                        LinkActivation::Blocked
-                                                                        | LinkActivation::ConfirmExternal(_) => {}
-                                                                    }
-                                                                }
-                                                            >
-                                                                "#"
-                                                            </button>
-                                                        }.into_any()
-                                                    }
-                                                }
-                                            }).collect_view()
-                                        }}
-                                    </div>
+                                    <PdfOverlayView
+                                        pdf_viewer=pdf_viewer
+                                        pdf_search=pdf_search
+                                        strings=strings
+                                        actions=wathaeq_view_actions
+                                    />
                                 </Show>
                             </div>
                             <DraftReview
@@ -3929,73 +3546,14 @@ pub fn AppShell() -> impl IntoView {
                                 strings=strings
                             />
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
-                            <div class="engine-bar">
-                                <span class="engine-status" id="engineStatus" role="status">{engine_status_text}</span>
-                                <span class="engine-status" id="engineMode" hidden=move || engine_mode().is_none()>
-                                    {move || match engine_mode() {
-                                        Some(Mode::Editing) => strings.get().rich_mode_editing,
-                                        Some(Mode::Reading) => strings.get().rich_mode_reading,
-                                        None => String::new(),
-                                    }}
-                                </span>
-                                <span class="engine-status" id="engineSubstituted" hidden=move || !engine_view.get().substituted>
-                                    {move || strings.get().engine_substituted}
-                                </span>
-                                <span class="engine-status" id="enginePartial" role="status" hidden=move || !engine_view.get().partial>
-                                    {move || strings.get().engine_partial}
-                                </span>
-                                <button
-                                    type="button"
-                                    class="btn"
-                                    id="engineRetry"
-                                    hidden=move || !engine_view.get().status.is_terminal()
-                                    on:click=engine_retry
-                                >
-                                    {move || strings.get().engine_retry}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="btn"
-                                    id="engineRecover"
-                                    hidden=move || {
-                                        let view = engine_view.get();
-                                        !(view.drafts || view.status.is_terminal())
-                                    }
-                                    on:click=engine_recover
-                                >
-                                    {move || strings.get().engine_recover_edits}
-                                </button>
-                                <span class="engine-status" id="engineUnsynced" role="status" hidden=move || !engine_view.get().unsynced>
-                                    {move || strings.get().engine_unsynced}
-                                </span>
-                                <button
-                                    type="button"
-                                    class="btn"
-                                    id="engineDiscard"
-                                    hidden=move || {
-                                        let view = engine_view.get();
-                                        view.status.is_terminal() || !(view.drafts || view.unsynced)
-                                    }
-                                    // An edit that is still on its way decides the text.
-                                    disabled=move || engine_view.get().busy
-                                    on:click=engine_discard
-                                >
-                                    {move || strings.get().engine_discard_edits}
-                                </button>
-                                <span class="engine-status" id="engineCheckpointNote" role="status" hidden=move || !engine_view.get().checkpoint>
-                                    {move || strings.get().engine_checkpoint_note}
-                                </span>
-                                <button
-                                    type="button"
-                                    class="btn"
-                                    id="engineCheckpoint"
-                                    hidden=move || !engine_view.get().checkpoint
-                                    on:click=engine_checkpoint
-                                >
-                                    {move || strings.get().engine_checkpoint}
-                                </button>
-                            </div>
+                            <EngineBarView
+                                engine_view=engine_view
+                                mode=engine_mode_sig
+                                strings=strings
+                                actions=engine_bar_actions
+                            />
                         </section>
+                        </Show>
                         <div class="editor-footer-bar">
                             <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
                             <div class="toolbar-right">
@@ -4052,13 +3610,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-keyshortcuts=move || filename.get().is_none().then_some("1")
                                 on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
                             >
-                                <span class="app-badge" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                                        <polyline points="14 2 14 8 20 8"/>
-                                        <path d="M9 15l6-6"/>
-                                    </svg>
-                                </span>
+                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_WATHAEQ></span>
                                 <span class="app-key" aria-hidden="true">"1"</span>
                             </button>
                             {tip("tip-app-wathaeq", move || format!("{} · {}", strings.get().app_wathaeq, strings.get().type_wathaeq), Some("1"))}
@@ -4076,14 +3628,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-keyshortcuts=move || filename.get().is_none().then_some("2")
                                 on:click=move |_| launch_engine_action(WebEngine::Nosos)
                             >
-                                <span class="app-badge" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                                        <polyline points="14 2 14 8 20 8"/>
-                                        <line x1="8" y1="13" x2="16" y2="13"/>
-                                        <line x1="8" y1="17" x2="13" y2="17"/>
-                                    </svg>
-                                </span>
+                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_NOSOS></span>
                                 <span class="app-key" aria-hidden="true">"2"</span>
                             </button>
                             {tip("tip-app-nosos", move || format!("{} · {}", strings.get().app_nosos, strings.get().type_nosos), Some("2"))}
@@ -4101,15 +3646,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-keyshortcuts=move || filename.get().is_none().then_some("3")
                                 on:click=move |_| launch_engine_action(WebEngine::Jadawel)
                             >
-                                <span class="app-badge" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                        <rect x="3" y="4" width="18" height="16" rx="2"/>
-                                        <line x1="3" y1="10" x2="21" y2="10"/>
-                                        <line x1="3" y1="15" x2="21" y2="15"/>
-                                        <line x1="9" y1="4" x2="9" y2="20"/>
-                                        <line x1="15" y1="4" x2="15" y2="20"/>
-                                    </svg>
-                                </span>
+                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_JADAWEL></span>
                                 <span class="app-key" aria-hidden="true">"3"</span>
                             </button>
                             {tip("tip-app-jadawel", move || format!("{} · {}", strings.get().app_jadawel, strings.get().type_jadawel), Some("3"))}
@@ -4127,14 +3664,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-keyshortcuts=move || filename.get().is_none().then_some("4")
                                 on:click=move |_| launch_engine_action(WebEngine::Shara2e7)
                             >
-                                <span class="app-badge" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                        <rect x="3" y="4" width="18" height="13" rx="2"/>
-                                        <polygon points="10 8 15 10.5 10 13 10 8"/>
-                                        <line x1="12" y1="17" x2="12" y2="21"/>
-                                        <line x1="8" y1="21" x2="16" y2="21"/>
-                                    </svg>
-                                </span>
+                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_SHARA2E7></span>
                                 <span class="app-key" aria-hidden="true">"4"</span>
                             </button>
                             {tip("tip-app-shara2e7", move || format!("{} · {}", strings.get().app_shara2e7, strings.get().type_shara2e7), Some("4"))}
@@ -4152,13 +3682,7 @@ pub fn AppShell() -> impl IntoView {
                                 aria-keyshortcuts=move || filename.get().is_none().then_some("5")
                                 on:click=move |_| launch_engine_action(WebEngine::Rosoom)
                             >
-                                <span class="app-badge" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                        <rect x="3" y="4" width="7" height="6" rx="1.5"/>
-                                        <rect x="14" y="14" width="7" height="6" rx="1.5"/>
-                                        <path d="M10 7h4a3 3 0 0 1 3 3v4"/>
-                                    </svg>
-                                </span>
+                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_ROSOOM></span>
                                 <span class="app-key" aria-hidden="true">"5"</span>
                             </button>
                             {tip("tip-app-rosoom", move || format!("{} · {}", strings.get().app_rosoom, strings.get().type_rosoom), Some("5"))}
@@ -4174,12 +3698,7 @@ pub fn AppShell() -> impl IntoView {
                                 data-tip="tip-app-sign"
                                 on:click=move |_| launch_engine_action(WebEngine::Wathaeq)
                             >
-                                <span class="app-badge" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M3 17c3-6 5-10 7-10 1.5 0 1 6 3 6 1.5 0 3-4 4.5-4 1 0 1.5 2 3.5 2"/>
-                                        <line x1="3" y1="20" x2="21" y2="20"/>
-                                    </svg>
-                                </span>
+                                <span class="app-badge" aria-hidden="true" inner_html=SVG_APP_SIGN></span>
                             </button>
                             {tip("tip-app-sign", move || format!("{} · {}", strings.get().app_sign, strings.get().type_sign), None)}
                         </span>
@@ -4187,85 +3706,7 @@ pub fn AppShell() -> impl IntoView {
                 </div>
             </section>
 
-            <aside class="side-rail" aria-label=move || strings.get().side_rail_label>
-                <div class="rail-card">
-                    <h2 class="rail-title">{move || strings.get().cloud_title}</h2>
-                    <p class="rail-sub">{move || strings.get().cloud_sub}</p>
-                    <div class="region-list">
-                        {REGIONAL_TARGETS.into_iter().map(|entry| {
-                            let label = move || {
-                                let s = strings.get();
-                                match entry.region {
-                                    HomeRegion::MeKsa => s.region_sa,
-                                    HomeRegion::Eu => s.region_eu,
-                                    HomeRegion::Us => s.region_us,
-                                    HomeRegion::Ae => s.region_ae,
-                                }
-                            };
-                            if entry.status == RegionalCloudStatus::Active {
-                                view! {
-                                    <a
-                                        class="region-item"
-                                        href=entry.origin_url
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        referrerpolicy="no-referrer"
-                                    >
-                                        <span class="region-meta">
-                                            <span class="region-name">{label}</span>
-                                            <span class="region-host">{entry.host}</span>
-                                        </span>
-                                        <svg class="region-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                            <line x1="5" y1="12" x2="19" y2="12"/>
-                                            <polyline points="12 5 19 12 12 19"/>
-                                        </svg>
-                                    </a>
-                                }.into_any()
-                            } else {
-                                view! {
-                                    <div class="region-item coming-soon" aria-disabled="true">
-                                        <span class="region-meta">
-                                            <span class="region-name">{label}</span>
-                                            <span class="region-host">{entry.host}</span>
-                                        </span>
-                                        <span
-                                            class="state-icon soon-pill"
-                                            role="img"
-                                            aria-label=move || strings.get().coming_soon
-                                            aria-describedby=format!("tip-soon-{}", entry.host)
-                                            data-tip=format!("tip-soon-{}", entry.host)
-                                            inner_html=icons::CLOCK
-                                        ></span>
-                                        {tip(format!("tip-soon-{}", entry.host), move || strings.get().coming_soon, None)}
-                                    </div>
-                                }.into_any()
-                            }
-                        }).collect_view()}
-                    </div>
-                </div>
-
-                <div class="shortcuts-card">
-                    <div class="shortcuts-title">{move || strings.get().shortcuts_title}</div>
-                    <div class="shortcut-list">
-                        <div class="shortcut-row">
-                            <span>{move || strings.get().open_file}</span>
-                            <kbd class="kbd">"⌘O"</kbd>
-                        </div>
-                        <div class="shortcut-row">
-                            <span>{move || strings.get().save_copy}</span>
-                            <kbd class="kbd">"⌘S"</kbd>
-                        </div>
-                        <div class="shortcut-row">
-                            <span>{move || strings.get().keep_editing}</span>
-                            <kbd class="kbd">"⌘E"</kbd>
-                        </div>
-                        <div class="shortcut-row">
-                            <span>{move || strings.get().switch_lang}</span>
-                            <kbd class="kbd">"⌘L"</kbd>
-                        </div>
-                    </div>
-                </div>
-            </aside>
+            <SideRailView strings=strings />
         </main>
 
         <footer
@@ -4324,7 +3765,7 @@ pub fn AppShell() -> impl IntoView {
         >
             {move || toast_message.get().unwrap_or_default()}
         </div>
-    }
+    }.into_any()
 }
 
 /// Touch accessibility landmarks helper so wasm32 checks retain landmark symbols.
@@ -4352,28 +3793,5 @@ fn sheet_step(
         .unwrap_or_default()
 }
 
-/// A key press, as the sheet reads it. AltGr types a character: it is no shortcut.
 /// How long the sheet waits for any answer from its worker before it asks again.
 const SHEET_ANSWER_MS: u64 = 6_000;
-
-fn sheet_key(ev: &ev::KeyboardEvent) -> SheetKey {
-    let alt_gr = ev.get_modifier_state("AltGraph");
-    SheetKey {
-        key: ev.key(),
-        ctrl: (ev.ctrl_key() || ev.meta_key()) && !alt_gr,
-        shift: ev.shift_key(),
-        alt: ev.alt_key() && !alt_gr,
-        composing: ev.is_composing() || ev.key_code() == 229,
-        option_types: is_mac(),
-    }
-}
-
-/// A Mac, where Option types characters.
-fn is_mac() -> bool {
-    thread_local! {
-        static MAC: bool = web_sys::window()
-            .and_then(|w| w.navigator().platform().ok())
-            .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP"));
-    }
-    MAC.with(|mac| *mac)
-}

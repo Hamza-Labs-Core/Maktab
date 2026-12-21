@@ -19,7 +19,11 @@ pub mod limits;
 #[cfg(feature = "nosos")]
 pub mod nosos;
 pub mod pixels;
+#[cfg(feature = "rosoom")]
+pub mod rosoom;
 pub mod sfnt;
+#[cfg(feature = "shara2e7")]
+pub mod shara2e7;
 #[cfg(feature = "wathaeq")]
 pub mod wathaeq;
 #[cfg(target_arch = "wasm32")]
@@ -53,7 +57,17 @@ pub type Session = nosos::NososAdapter;
 pub type Session = wathaeq::WathaeqSession;
 #[cfg(feature = "jadawel")]
 pub type Session = jadawel::JadawelSession;
-#[cfg(not(any(feature = "nosos", feature = "wathaeq", feature = "jadawel")))]
+#[cfg(feature = "rosoom")]
+pub type Session = rosoom::RosoomSession;
+#[cfg(feature = "shara2e7")]
+pub type Session = shara2e7::Shara2e7Session;
+#[cfg(not(any(
+    feature = "nosos",
+    feature = "wathaeq",
+    feature = "jadawel",
+    feature = "rosoom",
+    feature = "shara2e7"
+)))]
 pub type Session = adapter::TestAdapter;
 
 /// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
@@ -79,7 +93,25 @@ pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
 }
 
 /// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
-#[cfg(not(any(feature = "nosos", feature = "wathaeq", feature = "jadawel")))]
+#[cfg(feature = "rosoom")]
+pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
+    rosoom::RosoomSession::new(clock)
+}
+
+/// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
+#[cfg(feature = "shara2e7")]
+pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
+    shara2e7::Shara2e7Session::new(clock)
+}
+
+/// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
+#[cfg(not(any(
+    feature = "nosos",
+    feature = "wathaeq",
+    feature = "jadawel",
+    feature = "rosoom",
+    feature = "shara2e7"
+)))]
 pub fn session(engine: WebEngine, _clock: fn() -> u64) -> Session {
     adapter::TestAdapter::new(engine)
 }

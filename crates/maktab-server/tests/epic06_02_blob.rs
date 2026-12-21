@@ -1224,6 +1224,7 @@ fn a_ledger_entry_that_cannot_be_applied_does_not_stop_the_others() {
     };
     let before = epoch();
     let entry = |region: BlobRegion| RevocationLedgerEntry {
+        items: Vec::new(),
         entry_id: Uuid::from_u128(0xE1),
         region,
         tenant_id: w.sc.tenant_id,
@@ -1363,6 +1364,7 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
     .expect("link in the second workspace");
     let entry = |scope: maktab_protocol::drive::DriveScope, doc: ItemId, link: LinkId| {
         RevocationLedgerEntry {
+            items: Vec::new(),
             entry_id: w.fresh(),
             region: BlobRegion::Eu,
             tenant_id: scope.tenant_id,
@@ -2505,6 +2507,7 @@ fn a_phantom_ledger_entry_fences_and_is_made_by_the_reconcile() {
             .get(0);
     w.ledger
         .append_locked(&RevocationLedgerEntry {
+            items: Vec::new(),
             entry_id: w.fresh(),
             region: BlobRegion::Eu,
             tenant_id: w.sc.tenant_id,

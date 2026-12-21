@@ -8,6 +8,8 @@ pub mod formula_bar;
 pub mod grid;
 pub mod queue;
 pub mod semantics;
+#[cfg(target_arch = "wasm32")]
+pub mod views;
 
 use maktab_protocol::web::sheet::CivilDate;
 

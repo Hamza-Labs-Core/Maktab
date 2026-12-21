@@ -476,6 +476,8 @@ fn worker_sources_respect_the_platform_guardrails() {
     let mut revs = Vec::new();
     let mut wathaeq_crates = 0;
     let mut jadawel_crates = 0;
+    let mut rosoom_crates = 0;
+    let mut shara2e7_crates = 0;
     for line in manifest.lines() {
         if line.starts_with("nosos-") {
             engine_crates.push(line.split([' ', '=']).next().unwrap_or_default());
@@ -544,6 +546,50 @@ fn worker_sources_respect_the_platform_guardrails() {
                 line,
                 "jadawel = [\"dep:jadawel-core\", \"dep:jadawel-render\"]"
             );
+        } else if line.starts_with("rosoom-") {
+            rosoom_crates += 1;
+            for needle in [
+                "git = \"https://github.com/Hamza-Labs-Core/Rosoom\"",
+                "default-features = false",
+                "optional = true",
+            ] {
+                assert!(line.contains(needle), "{line}");
+            }
+            let rev = line
+                .split("rev = \"")
+                .nth(1)
+                .and_then(|tail| tail.split('"').next());
+            assert!(
+                rev.is_some_and(|rev| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{line}"
+            );
+        } else if line.starts_with("rosoom = [") {
+            assert_eq!(
+                line,
+                "rosoom = [\"dep:rosoom-core\", \"dep:rosoom-render\"]"
+            );
+        } else if line.starts_with("shara2e7-") {
+            shara2e7_crates += 1;
+            for needle in [
+                "git = \"https://github.com/Hamza-Labs-Core/Shara2e7\"",
+                "default-features = false",
+                "optional = true",
+            ] {
+                assert!(line.contains(needle), "{line}");
+            }
+            let rev = line
+                .split("rev = \"")
+                .nth(1)
+                .and_then(|tail| tail.split('"').next());
+            assert!(
+                rev.is_some_and(|rev| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{line}"
+            );
+        } else if line.starts_with("shara2e7 = [") {
+            assert_eq!(
+                line,
+                "shara2e7 = [\"dep:shara2e7-core\", \"dep:shara2e7-render\"]"
+            );
         } else {
             rest.push_str(line);
             rest.push('\n');
@@ -565,6 +611,8 @@ fn worker_sources_respect_the_platform_guardrails() {
     assert!(font_refs.iter().all(|at| *at == revs[0]), "{font_refs:?}");
     assert_eq!(wathaeq_crates, 2);
     assert_eq!(jadawel_crates, 2);
+    assert_eq!(rosoom_crates, 2);
+    assert_eq!(shara2e7_crates, 2);
 
     let mut source_files = Vec::new();
     let mut stack = vec![root.join("src"), root.join("js")];
@@ -615,6 +663,8 @@ fn worker_sources_respect_the_platform_guardrails() {
     let wathaeq_dir = root.join("src").join("wathaeq");
     let jadawel_dir = root.join("src").join("jadawel");
     let nosos_file = root.join("src").join("nosos.rs");
+    let rosoom_file = root.join("src").join("rosoom.rs");
+    let shara2e7_file = root.join("src").join("shara2e7.rs");
     for (path, text) in &source_files {
         for needle in always_forbidden {
             if needle == "jadawel-core" && path.starts_with(&jadawel_dir) {
@@ -675,6 +725,34 @@ fn worker_sources_respect_the_platform_guardrails() {
                 assert!(
                     !text.contains(engine_crate),
                     "jadawel worker source {} contains {engine_crate}",
+                    path.display()
+                );
+            }
+        }
+        if path != &rosoom_file {
+            for engine_crate in [
+                "rosoom-core",
+                "rosoom_core",
+                "rosoom-render",
+                "rosoom_render",
+            ] {
+                assert!(
+                    !text.contains(engine_crate),
+                    "non-rosoom worker source {} contains {engine_crate}",
+                    path.display()
+                );
+            }
+        }
+        if path != &shara2e7_file {
+            for engine_crate in [
+                "shara2e7-core",
+                "shara2e7_core",
+                "shara2e7-render",
+                "shara2e7_render",
+            ] {
+                assert!(
+                    !text.contains(engine_crate),
+                    "non-shara2e7 worker source {} contains {engine_crate}",
                     path.display()
                 );
             }

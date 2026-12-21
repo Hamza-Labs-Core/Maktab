@@ -55,18 +55,24 @@ jobs:
             TREE="$(cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e normal)"
             # Each worker carries at most its own engine crate. No worker carries a
             # sibling engine, a UI toolkit, a runtime or system fonts.
-            FORBIDDEN=(rosoom-core shara2e7 slint loro yrs tokio rayon fontdb "rsa v0.")
+            FORBIDDEN=(slint loro yrs tokio rayon "rsa v0.")
+            if [ "$engine" != nosos ] && [ "$engine" != jadawel ] && [ "$engine" != rosoom ] && [ "$engine" != shara2e7 ]; then
+              FORBIDDEN+=(nosos-text)
+            fi
             if [ "$engine" != nosos ]; then
               FORBIDDEN+=(nosos-core nosos-render)
-            fi
-            if [ "$engine" != nosos ] && [ "$engine" != jadawel ]; then
-              FORBIDDEN+=(nosos-text)
             fi
             if [ "$engine" != wathaeq ]; then
               FORBIDDEN+=(wathaeq-core wathaeq-render)
             fi
             if [ "$engine" != jadawel ]; then
               FORBIDDEN+=(jadawel-core jadawel-render)
+            fi
+            if [ "$engine" != rosoom ] && [ "$engine" != shara2e7 ]; then
+              FORBIDDEN+=(rosoom-core rosoom-render fontdb)
+            fi
+            if [ "$engine" != shara2e7 ]; then
+              FORBIDDEN+=(shara2e7-core shara2e7-render)
             fi
             for crate in "${FORBIDDEN[@]}"; do
               if grep -Fq "$crate" <<< "$TREE"; then
@@ -75,23 +81,28 @@ jobs:
               fi
             done
           done
-          # The engines are built without the fonts they can bundle.
-          for engine in nosos jadawel; do
-            if cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e features | grep -F "bundled-fonts"; then
-              echo "The $engine worker must not bundle fonts" >&2
+          # Engines are built without bundled fonts or filesystem/system font loading.
+          for engine in nosos jadawel rosoom shara2e7; do
+            FEATURES="$(cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e features)"
+            for banned_feat in "bundled-fonts" 'fontdb feature "fs"' 'fontdb feature "memmap"' 'usvg feature "system-fonts"'; do
+              if grep -Fq "$banned_feat" <<< "$FEATURES"; then
+                echo "Forbidden feature $banned_feat found in the $engine worker" >&2
+                exit 1
+              fi
+            done
+          done
+          for pair in nosos,jadawel rosoom,shara2e7; do
+            if cargo check -p maktab-wasm --features "$pair" --target wasm32-unknown-unknown 2> target/union-features.log; then
+              echo "A worker build with two engines ($pair) must be rejected" >&2
+              exit 1
+            fi
+            # It must fail for the intended reason, not for an unrelated build error.
+            if ! grep -Fq "builds exactly one engine per worker" target/union-features.log; then
+              cat target/union-features.log >&2
+              echo "The two-engine build ($pair) failed without the single-engine error" >&2
               exit 1
             fi
           done
-          if cargo check -p maktab-wasm --features nosos,jadawel --target wasm32-unknown-unknown 2> target/union-features.log; then
-            echo "A worker build with two engines must be rejected" >&2
-            exit 1
-          fi
-          # It must fail for the intended reason, not for an unrelated build error.
-          if ! grep -Fq "builds exactly one engine per worker" target/union-features.log; then
-            cat target/union-features.log >&2
-            echo "The two-engine build failed without the single-engine error" >&2
-            exit 1
-          fi
       - name: Build the five independent engine workers
         run: node scripts/web/build-workers.mjs target/worker-bindgen
       # The public Base pack is built from the fonts nosos-text ships, pinned by commit
@@ -122,7 +133,7 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
           npx playwright install --with-deps chromium firefox webkit
-          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts
+          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts
 
   # The Nosos engine behind the worker session, natively, with the real Base pack
   # fonts. The workspace jobs build without the engine feature, so it is linted and
@@ -174,3 +185,27 @@ jobs:
       - run: cargo clippy -p maktab-wasm --features jadawel --all-targets -- -D warnings
       - name: Test the worker crate with the Jadawel engine
         run: cargo test -p maktab-wasm --features jadawel
+
+  # The Rosoom diagram engine behind the worker session, natively.
+  rosoom-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - run: cargo clippy -p maktab-wasm --features rosoom --all-targets -- -D warnings
+      - name: Test the worker crate with the Rosoom engine
+        run: cargo test -p maktab-wasm --features rosoom
+
+  # The Shara2e7 presentation engine behind the worker session, natively.
+  shara2e7-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - run: cargo clippy -p maktab-wasm --features shara2e7 --all-targets -- -D warnings
+      - name: Test the worker crate with the Shara2e7 engine
+        run: cargo test -p maktab-wasm --features shara2e7

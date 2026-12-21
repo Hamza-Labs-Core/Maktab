@@ -11,6 +11,7 @@
 use super::pack::{PackId, PackRef};
 use super::patch::{Patch, Selection, TextPoint};
 pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
+pub use super::scene::{SceneOp, SceneReply, SceneRequest};
 pub use super::sheet::{GridEdit, SheetReply, SheetRequest};
 use super::text::MAX_WINDOW_TEXT_BYTES;
 use super::{LocalFormat, WebEngine, WebErrorCode};
@@ -181,6 +182,8 @@ pub enum Command {
     Scene(SceneEdit),
     /// Journaled Jadawel grid operations carrying validated civil dates (wire tag `7`).
     Grid(GridEdit),
+    /// Rich Rosoom/Shara2e7 scene mutations (`S01-06`), using fresh wire tag 40.
+    SceneOp(SceneOp),
 }
 
 /// Command family accepted by an engine.
@@ -209,7 +212,7 @@ impl Command {
             Self::Text(_) | Self::Doc(_) | Self::Type(_) => CommandFamily::Text,
             Self::Pdf(_) => CommandFamily::Pdf,
             Self::Sheet(_) | Self::Grid(_) => CommandFamily::Sheet,
-            Self::Scene(_) => CommandFamily::Scene,
+            Self::Scene(_) | Self::SceneOp(_) => CommandFamily::Scene,
         }
     }
 }
@@ -363,6 +366,8 @@ pub enum Request {
     Pdf(PdfRequest),
     /// Jadawel spreadsheet inspection, viewport sync, hit-testing and delimited export (wire tag `16`).
     Sheet(SheetRequest),
+    /// Rosoom/Shara2e7 inspect, hit-test, and bounded slide/page render requests (tag 40).
+    Scene(SceneRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -391,6 +396,8 @@ pub enum Reply {
     Pdf(PdfReply),
     /// Jadawel spreadsheet reply (wire tag `14`).
     Sheet(SheetReply),
+    /// Rosoom/Shara2e7 inspect and hit-test replies (tag 40).
+    Scene(SceneReply),
 }
 
 /// The typed transferable that accompanies one header.
@@ -431,6 +438,7 @@ impl Request {
             Self::Close => "close",
             Self::Pdf(_) => "pdf",
             Self::Sheet(_) => "sheet",
+            Self::Scene(_) => "scene",
         }
     }
 }
@@ -734,14 +742,20 @@ pub(crate) fn format_from_pub(tag: u8) -> Result<LocalFormat, WebErrorCode> {
     format_from(tag)
 }
 
-fn format_tag(format: LocalFormat) -> u8 {
+pub(crate) fn format_tag(format: LocalFormat) -> u8 {
+    if format == LocalFormat::Drawio {
+        return 40;
+    }
     FORMATS
         .iter()
         .position(|f| *f == format)
         .map_or(0, |i| i as u8 + 1)
 }
 
-fn format_from(tag: u8) -> Result<LocalFormat, WebErrorCode> {
+pub(crate) fn format_from(tag: u8) -> Result<LocalFormat, WebErrorCode> {
+    if tag == 40 {
+        return Ok(LocalFormat::Drawio);
+    }
     (tag as usize)
         .checked_sub(1)
         .and_then(|i| FORMATS.get(i))
@@ -829,6 +843,10 @@ fn write_op(w: &mut Writer, op: &Op) {
             w.u64(edit.node);
             w.i32(edit.dx);
             w.i32(edit.dy);
+        }
+        Command::SceneOp(edit) => {
+            w.u8(40);
+            edit.write(w);
         }
         Command::Doc(edit) => {
             w.u8(5);
@@ -1022,6 +1040,7 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
         }),
         5 => Command::Doc(read_doc_edit(r)?),
         7 => Command::Grid(GridEdit::read(r)?),
+        40 => Command::SceneOp(SceneOp::read(r)?),
         _ => return Err(WebErrorCode::BadFrame),
     };
     Ok(Op { id, command })
@@ -1126,6 +1145,10 @@ impl WireBody for Request {
                 w.u8(16);
                 sheet.write(w);
             }
+            Self::Scene(scene) => {
+                w.u8(40);
+                scene.write(w);
+            }
         }
     }
 
@@ -1163,6 +1186,7 @@ impl WireBody for Request {
             },
             15 => Self::Locate(TextPoint::read(r)?),
             16 => Self::Sheet(SheetRequest::read(r)?),
+            40 => Self::Scene(SceneRequest::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1253,6 +1277,10 @@ impl WireBody for Reply {
                 w.u8(14);
                 sheet.write(w);
             }
+            Self::Scene(scene) => {
+                w.u8(40);
+                scene.write(w);
+            }
         }
     }
 
@@ -1342,6 +1370,7 @@ impl WireBody for Reply {
                 })
             }
             14 => Self::Sheet(SheetReply::read(r)?),
+            40 => Self::Scene(SceneReply::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }

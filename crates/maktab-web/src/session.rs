@@ -154,6 +154,8 @@ pub struct SessionSupervisor<P: SessionPort> {
     engine_writer: bool,
     /// Typing or edits that are not part of the document yet, as the shell last said.
     loose_work: bool,
+    /// A slide or diagram editor holds edits or typing not yet saved as a file.
+    scene_unsaved: bool,
     /// Revision the retained engine-written file belongs to.
     draft_rev: u32,
     in_flight_save: Option<SaveTicket>,
@@ -187,6 +189,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
             editable: false,
             engine_writer: false,
             loose_work: false,
+            scene_unsaved: false,
             draft_rev: 0,
             in_flight_save: None,
             automatic_restarts_in_episode: 0,
@@ -266,7 +269,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                     .active_source
                     .as_ref()
                     .is_some_and(|source| source.can_export() || self.engine_writer),
-            is_dirty: self.state.is_dirty(),
+            is_dirty: self.has_unsaved(),
             is_saving: self.state.phase == Phase::Saving,
             is_recovering: self.state.phase == Phase::Recovering,
             is_composing,
@@ -352,14 +355,14 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     /// Replacing or closing the document now would lose work.
     pub fn has_unsaved_work(&self) -> bool {
-        self.state.is_dirty() || (self.loose_work && self.active_source.is_some())
+        self.has_unsaved()
     }
 
     pub fn request_close(&mut self) -> Result<(), WebErrorCode> {
         if self.in_flight_save.is_some() || self.pending_replace.is_some() {
             return Err(WebErrorCode::Conflict);
         }
-        if self.has_unsaved_work() {
+        if self.has_unsaved() {
             self.pending_close = true;
             self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
             return Ok(());
@@ -394,7 +397,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         let Some(next) = self.queued_activations.pop_front() else {
             return Ok(());
         };
-        if self.has_unsaved_work() && self.active_source.is_some() {
+        if self.has_unsaved() && self.active_source.is_some() {
             self.pending_replace = Some(next);
             self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
             return Ok(());
@@ -427,6 +430,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 self.editable = source.can_edit_text();
                 self.engine_writer = false;
                 self.loose_work = false;
+                self.scene_unsaved = false;
                 self.draft_rev = 0;
                 self.restart_succeeded = false;
                 self.active_source = Some(source);
@@ -502,6 +506,19 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     pub fn engine_writer(&self) -> bool {
         self.engine_writer
+    }
+
+    /// The slide or diagram editor holds edits or typing not saved as a file, or no
+    /// longer does. Closing or replacing the document asks first while it does.
+    pub fn set_scene_unsaved(&mut self, on: bool) {
+        self.scene_unsaved = on && self.active_source.is_some();
+    }
+
+    /// Edits that closing or replacing the document would lose.
+    pub fn has_unsaved(&self) -> bool {
+        self.state.is_dirty()
+            || self.scene_unsaved
+            || (self.loose_work && self.active_source.is_some())
     }
 
     /// True while the retained file is older than the document. Saving waits for it.
@@ -976,12 +993,13 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     /// Close the active document, dropping all local buffers and handles after confirmation.
     pub fn close_document(&mut self, allow_discard_dirty: bool) -> Result<(), WebErrorCode> {
-        if self.has_unsaved_work() && !allow_discard_dirty {
+        if self.has_unsaved() && !allow_discard_dirty {
             return Err(WebErrorCode::Conflict);
         }
         self.loose_work = false;
         self.editable = false;
         self.engine_writer = false;
+        self.scene_unsaved = false;
         self.draft_rev = 0;
         self.restart_succeeded = false;
         self.last_announcement = None;

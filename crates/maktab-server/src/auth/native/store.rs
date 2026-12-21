@@ -6,13 +6,17 @@
 //! requests (on any replica) succeed at most once. Every in-memory method runs under one
 //! lock, which gives the same atomicity.
 
+use crate::auth::ledger::{
+    checkpoint_after, entries_for, newest, startup, IdentityLedgerEntry, IdentityReconcile,
+    IdentityRecorder, IdentityRestore, IdentityRevocation, IdentityTables,
+};
 use crate::auth::store::StoreError;
 use maktab_crypto::dpop::Thumbprint;
 use maktab_crypto::{Mac32, SealedBox};
 use maktab_protocol::auth::{Assurance, ClientId, Issuer, UnixTime};
 use maktab_protocol::native::{NativeClientKind, NativeRedirect};
 use maktab_protocol::{ActorId, DeviceId, HomeRegion, TenantId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -236,21 +240,32 @@ pub trait ReplayStore: Send + Sync {
     ) -> Result<bool, StoreError>;
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MemoryState {
     native_tx: HashMap<Uuid, NativeTxRecord>,
     devices: HashMap<(TenantId, DeviceId), DeviceRecord>,
     families: HashMap<Uuid, GrantFamilyRecord>,
     refreshes: HashMap<Mac32, RefreshRecord>,
     replay: HashMap<(Thumbprint, Mac32), UnixTime>,
+    /// `auth_ledger_applied`: the identity ledger entries this state has.
+    applied: HashSet<Uuid>,
+    /// `auth_restore_state.reconcile_pending`.
+    restore_pending: bool,
+    /// `auth_restore_state.ledger_checkpoint`: every ledger entry older than it is applied.
+    checkpoint: Option<UnixTime>,
     unavailable: bool,
     replay_unavailable: bool,
 }
+
+/// A copy of the whole store: a backup ([`InMemoryNativeStore::snapshot`]).
+#[derive(Clone)]
+pub struct NativeSnapshot(MemoryState);
 
 /// Lock-protected in-memory native store shared by every replica in a test region.
 #[derive(Default)]
 pub struct InMemoryNativeStore {
     state: Mutex<MemoryState>,
+    recorder: Option<IdentityRecorder>,
 }
 
 impl InMemoryNativeStore {
@@ -270,6 +285,63 @@ impl InMemoryNativeStore {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Write every revocation to `recorder`'s identity ledger (see
+    /// [`crate::auth::ledger`]).
+    pub fn with_identity_ledger(mut self, recorder: IdentityRecorder, now: UnixTime) -> Self {
+        let ledger = recorder.ledger().clone();
+        self.recorder = Some(recorder);
+        // Startup: make the entries the store lacks. A ledger that cannot be read leaves
+        // the store fenced until the reconcile has run.
+        if startup(&self, ledger.as_ref(), now).is_err() {
+            self.admin().restore_pending = true;
+        }
+        self
+    }
+
+    /// [`Self::lock`] for signing in and for using a sign-in: refused while a restore waits
+    /// for its reconcile. Revocations take [`Self::lock`].
+    fn serving(&self) -> Result<MutexGuard<'_, MemoryState>, StoreError> {
+        let state = self.lock()?;
+        if state.restore_pending {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(state)
+    }
+
+    fn record(
+        &self,
+        state: &mut MemoryState,
+        revocation: IdentityRevocation,
+        now: UnixTime,
+    ) -> Result<(), StoreError> {
+        match &self.recorder {
+            Some(recorder) => recorder
+                .record(&mut state.applied, revocation, now)
+                .map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    /// A backup of the whole store.
+    pub fn snapshot(&self) -> NativeSnapshot {
+        NativeSnapshot(self.admin().clone())
+    }
+
+    /// Go back to `snapshot`, as a database restore does, and fence the store until the
+    /// reconcile.
+    pub fn restore(&self, snapshot: &NativeSnapshot) {
+        let mut state = self.admin();
+        let (unavailable, replay_unavailable) = (state.unavailable, state.replay_unavailable);
+        *state = snapshot.0.clone();
+        state.unavailable = unavailable;
+        state.replay_unavailable = replay_unavailable;
+        state.restore_pending = true;
+    }
+
+    pub fn restore_pending(&self) -> bool {
+        self.admin().restore_pending
     }
 
     pub fn set_unavailable(&self, unavailable: bool) {
@@ -322,7 +394,7 @@ fn revoke_family_locked(
 
 impl NativeStore for InMemoryNativeStore {
     fn insert_native_tx(&self, record: NativeTxRecord) -> Result<(), StoreError> {
-        let mut state = self.lock()?;
+        let mut state = self.serving()?;
         if state.native_tx.contains_key(&record.id) {
             return Err(StoreError::Conflict);
         }
@@ -331,7 +403,7 @@ impl NativeStore for InMemoryNativeStore {
     }
 
     fn find_native_tx(&self, id: Uuid) -> Result<Option<NativeTxRecord>, StoreError> {
-        Ok(self.lock()?.native_tx.get(&id).cloned())
+        Ok(self.serving()?.native_tx.get(&id).cloned())
     }
 
     fn consume_native_tx(
@@ -340,7 +412,7 @@ impl NativeStore for InMemoryNativeStore {
         jkt: &Thumbprint,
         now: UnixTime,
     ) -> Result<Option<NativeTxRecord>, StoreError> {
-        let mut state = self.lock()?;
+        let mut state = self.serving()?;
         let Some(record) = state.native_tx.get_mut(&id) else {
             return Ok(None);
         };
@@ -399,7 +471,7 @@ impl NativeStore for InMemoryNativeStore {
     }
 
     fn insert_device(&self, record: DeviceRecord) -> Result<(), StoreError> {
-        let mut state = self.lock()?;
+        let mut state = self.serving()?;
         let key = (record.tenant_id, record.device_id);
         let duplicate_key = state
             .devices
@@ -454,7 +526,7 @@ impl NativeStore for InMemoryNativeStore {
         family: GrantFamilyRecord,
         first: RefreshRecord,
     ) -> Result<(), StoreError> {
-        let mut state = self.lock()?;
+        let mut state = self.serving()?;
         let device_active = state
             .devices
             .get(&(family.tenant_id, family.device_id))
@@ -472,14 +544,14 @@ impl NativeStore for InMemoryNativeStore {
     }
 
     fn find_family(&self, id: Uuid) -> Result<Option<GrantFamilyRecord>, StoreError> {
-        Ok(self.lock()?.families.get(&id).cloned())
+        Ok(self.serving()?.families.get(&id).cloned())
     }
 
     fn find_refresh(
         &self,
         handle_mac: &Mac32,
     ) -> Result<Option<(RefreshRecord, GrantFamilyRecord)>, StoreError> {
-        let state = self.lock()?;
+        let state = self.serving()?;
         Ok(state.refreshes.get(handle_mac).and_then(|refresh| {
             state
                 .families
@@ -496,7 +568,7 @@ impl NativeStore for InMemoryNativeStore {
         idle_secs: u64,
         now: UnixTime,
     ) -> Result<RotationOutcome, StoreError> {
-        let mut state = self.lock()?;
+        let mut state = self.serving()?;
         let Some(refresh) = state.refreshes.get(presented).cloned() else {
             return Ok(RotationOutcome::Invalid);
         };
@@ -515,6 +587,11 @@ impl NativeStore for InMemoryNativeStore {
             return Ok(RotationOutcome::Invalid);
         }
         if refresh.spent_at.is_some() {
+            let revocation = IdentityRevocation::Family {
+                tenant: family.tenant_id,
+                family: family.id,
+            };
+            self.record(&mut state, revocation, now)?;
             let revoked =
                 revoke_family_locked(&mut state, family.id, now).ok_or(StoreError::Unavailable)?;
             return Ok(RotationOutcome::ReusedFamilyRevoked { family: revoked });
@@ -541,6 +618,16 @@ impl NativeStore for InMemoryNativeStore {
 
     fn revoke_family(&self, id: Uuid, now: UnixTime) -> Result<(), StoreError> {
         let mut state = self.lock()?;
+        let Some(tenant) = state
+            .families
+            .get(&id)
+            .filter(|family| family.revoked_at.is_none())
+            .map(|family| family.tenant_id)
+        else {
+            return Ok(());
+        };
+        let revocation = IdentityRevocation::Family { tenant, family: id };
+        self.record(&mut state, revocation, now)?;
         revoke_family_locked(&mut state, id, now);
         Ok(())
     }
@@ -552,39 +639,15 @@ impl NativeStore for InMemoryNativeStore {
         now: UnixTime,
     ) -> Result<Option<RevokedDevice>, StoreError> {
         let mut state = self.lock()?;
-        let Some(record) = state.devices.get_mut(&(tenant, device)) else {
+        if !state.devices.contains_key(&(tenant, device)) {
             return Ok(None);
-        };
-        if record.status == DeviceStatus::Active {
-            record.status = DeviceStatus::Revoked;
-            record.revoked_at = Some(now);
         }
-        let record = record.clone();
-        let mut families = Vec::new();
-        for family in state.families.values_mut() {
-            if family.tenant_id == tenant && family.device_id == device {
-                if family.revoked_at.is_none() {
-                    family.revoked_at = Some(now);
-                }
-                families.push(family.clone());
-            }
-        }
-        let mut pending_transactions = 0;
-        for transaction in state.native_tx.values_mut() {
-            if transaction.tenant_id == tenant
-                && transaction.jkt == record.jkt
-                && transaction.used_at.is_none()
-                && now < transaction.expires_at
-            {
-                transaction.used_at = Some(now);
-                pending_transactions += 1;
-            }
-        }
-        Ok(Some(RevokedDevice {
-            device: record,
-            families,
-            pending_transactions,
-        }))
+        self.record(
+            &mut state,
+            IdentityRevocation::Device { tenant, device },
+            now,
+        )?;
+        Ok(revoke_device_locked(&mut state, tenant, device, now))
     }
 
     fn revoke_families_for_sid(
@@ -593,14 +656,164 @@ impl NativeStore for InMemoryNativeStore {
         now: UnixTime,
     ) -> Result<Vec<Uuid>, StoreError> {
         let mut state = self.lock()?;
-        let mut revoked = Vec::new();
-        for family in state.families.values_mut() {
-            if family.sid_mac == *sid_mac && family.revoked_at.is_none() {
+        let revocation = IdentityRevocation::FamiliesForSid { sid_mac: *sid_mac };
+        self.record(&mut state, revocation, now)?;
+        Ok(revoke_sid_locked(&mut state, sid_mac, now))
+    }
+}
+
+fn revoke_device_locked(
+    state: &mut MemoryState,
+    tenant: TenantId,
+    device: DeviceId,
+    now: UnixTime,
+) -> Option<RevokedDevice> {
+    {
+        let record = state.devices.get_mut(&(tenant, device))?;
+        if record.status == DeviceStatus::Active {
+            record.status = DeviceStatus::Revoked;
+            record.revoked_at = Some(now);
+        }
+    }
+    let record = state.devices.get(&(tenant, device))?.clone();
+    let mut families = Vec::new();
+    for family in state.families.values_mut() {
+        if family.tenant_id == tenant && family.device_id == device {
+            if family.revoked_at.is_none() {
                 family.revoked_at = Some(now);
-                revoked.push(family.id);
+            }
+            families.push(family.clone());
+        }
+    }
+    let mut pending_transactions = 0;
+    for transaction in state.native_tx.values_mut() {
+        if transaction.tenant_id == tenant
+            && transaction.jkt == record.jkt
+            && transaction.used_at.is_none()
+            && now < transaction.expires_at
+        {
+            transaction.used_at = Some(now);
+            pending_transactions += 1;
+        }
+    }
+    Some(RevokedDevice {
+        device: record,
+        families,
+        pending_transactions,
+    })
+}
+
+fn revoke_sid_locked(state: &mut MemoryState, sid_mac: &Mac32, now: UnixTime) -> Vec<Uuid> {
+    let mut revoked = Vec::new();
+    for family in state.families.values_mut() {
+        if family.sid_mac == *sid_mac && family.revoked_at.is_none() {
+            family.revoked_at = Some(now);
+            revoked.push(family.id);
+        }
+    }
+    revoked
+}
+
+/// Make one ledger entry of the native tables again. Whether it was one of them.
+fn redo_locked(state: &mut MemoryState, revocation: &IdentityRevocation, now: UnixTime) -> bool {
+    match revocation {
+        IdentityRevocation::Family { family, .. } => {
+            revoke_family_locked(state, *family, now);
+        }
+        IdentityRevocation::FamiliesForSid { sid_mac } => {
+            revoke_sid_locked(state, sid_mac, now);
+        }
+        IdentityRevocation::Device { tenant, device } => {
+            revoke_device_locked(state, *tenant, *device, now);
+        }
+        _ => return false,
+    }
+    true
+}
+
+impl InMemoryNativeStore {
+    /// Make every entry of `ledger` the state lacks again. How many.
+    fn redo_missing(
+        &self,
+        state: &mut MemoryState,
+        ledger: &[IdentityLedgerEntry],
+        now: UnixTime,
+    ) -> usize {
+        let region = self.recorder.as_ref().map(|r| r.ledger().region());
+        let mut redone = 0;
+        for entry in entries_for(ledger, region, IdentityTables::Native) {
+            if !state.applied.contains(&entry.entry_id)
+                && redo_locked(state, &entry.revocation, now)
+            {
+                state.applied.insert(entry.entry_id);
+                redone += 1;
             }
         }
-        Ok(revoked)
+        if let Some(checkpoint) = checkpoint_after(ledger) {
+            state.checkpoint = state.checkpoint.max(Some(checkpoint));
+        }
+        redone
+    }
+}
+
+impl IdentityRestore for InMemoryNativeStore {
+    fn mark_restored(&self) -> Result<(), StoreError> {
+        self.lock()?.restore_pending = true;
+        Ok(())
+    }
+
+    fn fenced(&self) -> Result<bool, StoreError> {
+        Ok(self.lock()?.restore_pending)
+    }
+
+    fn checkpoint(&self) -> Result<Option<UnixTime>, StoreError> {
+        Ok(self.lock()?.checkpoint)
+    }
+
+    fn apply_missing(
+        &self,
+        ledger: &[IdentityLedgerEntry],
+        now: UnixTime,
+    ) -> Result<Option<usize>, StoreError> {
+        let mut state = self.lock()?;
+        if state.restore_pending {
+            return Ok(None);
+        }
+        Ok(Some(self.redo_missing(&mut state, ledger, now)))
+    }
+
+    fn reconcile_identity(
+        &self,
+        ledger: &[IdentityLedgerEntry],
+        now: UnixTime,
+    ) -> Result<IdentityReconcile, StoreError> {
+        let mut state = self.lock()?;
+        let redone = self.redo_missing(&mut state, ledger, now);
+        let mut done = IdentityReconcile {
+            redone,
+            ..IdentityReconcile::default()
+        };
+        if !state.restore_pending {
+            return Ok(done);
+        }
+        // The safe default: a refresh secret spent after the backup is unspent again here,
+        // so every native sign-in issued before the restore point (and the newest ledger
+        // entry) signs in again. Devices stay enrolled.
+        let cutoff = newest(ledger).map_or(now, |newest| newest.max(now));
+        for family in state.families.values_mut() {
+            if family.revoked_at.is_none() && family.auth_time <= cutoff {
+                family.revoked_at = Some(now);
+                done.signed_out += 1;
+            }
+        }
+        for transaction in state.native_tx.values_mut() {
+            if transaction.used_at.is_none() && now < transaction.expires_at {
+                transaction.used_at = Some(now);
+            }
+        }
+        done.lifted = true;
+        state.restore_pending = false;
+        Ok(done)
     }
 }
 

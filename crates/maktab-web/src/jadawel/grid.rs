@@ -54,6 +54,8 @@ pub struct JadawelGridState {
     pub sel_focus_col: u32,
     pub scroll_x: u32,
     pub scroll_y: u32,
+    /// True after a local scroll adjustment that the latest `GridPatch` does not reflect yet.
+    scroll_dirty: bool,
     pub viewport_w: u32,
     pub viewport_h: u32,
     pub zoom_q: u32,
@@ -87,6 +89,7 @@ impl Default for JadawelGridState {
             sel_focus_col: 0,
             scroll_x: 0,
             scroll_y: 0,
+            scroll_dirty: false,
             viewport_w: 800,
             viewport_h: 480,
             zoom_q: Viewport::UNIT_SCALE,
@@ -239,6 +242,7 @@ impl JadawelGridState {
         } else {
             0
         };
+        self.scroll_dirty = true;
     }
 
     pub fn scroll_by(&mut self, delta_x: i32, delta_y: i32) {
@@ -254,6 +258,7 @@ impl JadawelGridState {
         } else {
             self.scroll_y.saturating_sub(delta_y.unsigned_abs())
         };
+        self.scroll_dirty = true;
     }
 
     pub(super) fn bump_nav_seq(&mut self) {
@@ -344,6 +349,7 @@ impl JadawelGridState {
         self.sel_focus_col = 0;
         self.scroll_x = 0;
         self.scroll_y = 0;
+        self.scroll_dirty = false;
         self.end_mode = false;
         self.bump_nav_seq();
         true
@@ -381,6 +387,7 @@ impl JadawelGridState {
             self.sel_focus_col = patch.active_col_index;
         }
         self.patch = Some(patch);
+        self.scroll_dirty = false;
         self.view_arrived();
         true
     }
@@ -912,26 +919,49 @@ impl JadawelGridState {
         }) else {
             return;
         };
+        let (vis_r0, vis_r1, vis_c0, vis_c1) = if self.scroll_dirty {
+            let row_span = patch
+                .visible_row_end
+                .saturating_sub(patch.visible_row_start);
+            let col_span = patch
+                .visible_col_end
+                .saturating_sub(patch.visible_col_start);
+            let r0 = patch.frozen_rows.saturating_add(self.scroll_y / 24);
+            let c0 = patch.frozen_cols.saturating_add(self.scroll_x / 64);
+            (
+                r0,
+                r0.saturating_add(row_span),
+                c0,
+                c0.saturating_add(col_span),
+            )
+        } else {
+            (
+                patch.visible_row_start,
+                patch.visible_row_end,
+                patch.visible_col_start,
+                patch.visible_col_end,
+            )
+        };
         if row >= patch.frozen_rows {
-            if row < patch.visible_row_start {
+            if row < vis_r0 {
                 self.scroll_y = row.saturating_sub(patch.frozen_rows).saturating_mul(24);
-            } else if row > patch.visible_row_end {
-                let span = patch
-                    .visible_row_end
-                    .saturating_sub(patch.visible_row_start);
+                self.scroll_dirty = true;
+            } else if row > vis_r1 {
+                let span = vis_r1.saturating_sub(vis_r0);
                 let top = row.saturating_sub(span).saturating_sub(patch.frozen_rows);
                 self.scroll_y = top.saturating_mul(24);
+                self.scroll_dirty = true;
             }
         }
         if col >= patch.frozen_cols {
-            if col < patch.visible_col_start {
+            if col < vis_c0 {
                 self.scroll_x = col.saturating_sub(patch.frozen_cols).saturating_mul(64);
-            } else if col > patch.visible_col_end {
-                let span = patch
-                    .visible_col_end
-                    .saturating_sub(patch.visible_col_start);
+                self.scroll_dirty = true;
+            } else if col > vis_c1 {
+                let span = vis_c1.saturating_sub(vis_c0);
                 let lead = col.saturating_sub(span).saturating_sub(patch.frozen_cols);
                 self.scroll_x = lead.saturating_mul(64);
+                self.scroll_dirty = true;
             }
         }
     }

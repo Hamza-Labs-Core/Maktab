@@ -221,7 +221,14 @@ impl PdfRig {
                     | HostAction::SheetCell(_)
                     | HostAction::SheetEdge(_)
                     | HostAction::SheetNavFailed { .. }
-                    | HostAction::SheetConflict => {}
+                    | HostAction::SheetConflict
+                    | HostAction::SceneDiagram(_)
+                    | HostAction::SceneDeck(_)
+                    | HostAction::SceneSlideDetail(_)
+                    | HostAction::SceneSlideDetailFailed { .. }
+                    | HostAction::SceneInspectFailed(_)
+                    | HostAction::SceneHit(_)
+                    | HostAction::DrawSlideFrame { .. } => {}
                 }
             }
             assert!(

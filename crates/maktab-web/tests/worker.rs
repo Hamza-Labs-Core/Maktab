@@ -527,7 +527,7 @@ fn the_watchdog_restarts_a_silent_worker_and_ignores_answered_requests() {
     let (generation, answered, ms) = *rig.watches.last().unwrap();
     assert_eq!(ms, EDIT_WATCHDOG_MS);
     // The request was answered, so its timer does nothing when it fires.
-    assert!(rig.sup.timed_out(generation, answered).is_empty());
+    assert!(rig.sup.timed_out(SESSION, generation, answered).is_empty());
     assert_eq!(rig.spawned, [1]);
 
     rig.drop_replies = true;
@@ -538,7 +538,7 @@ fn the_watchdog_restarts_a_silent_worker_and_ignores_answered_requests() {
     // A hidden tab is throttled: the timer is re-armed instead of killing the worker.
     let actions = rig.sup.set_visible(false);
     rig.run(actions);
-    let rearmed = rig.sup.timed_out(generation, silent);
+    let rearmed = rig.sup.timed_out(SESSION, generation, silent);
     assert_eq!(
         rearmed,
         [HostAction::Watch {
@@ -550,14 +550,31 @@ fn the_watchdog_restarts_a_silent_worker_and_ignores_answered_requests() {
     let actions = rig.sup.set_visible(true);
     rig.run(actions);
 
-    let actions = rig.sup.timed_out(generation, silent);
+    let actions = rig.sup.timed_out(SESSION, generation, silent);
     rig.run(actions);
     assert_eq!(rig.spawned, [1, 2]);
     assert_eq!(rig.sup.stage(), Stage::Ready);
     assert_eq!(rig.sup.rev(), 1);
     assert_eq!(rig.sup.drafts().len(), 1);
     // A timer of the old generation is ignored.
-    assert!(rig.sup.timed_out(generation, silent).is_empty());
+    assert!(rig.sup.timed_out(SESSION, generation, silent).is_empty());
+}
+
+#[test]
+fn a_timer_of_the_document_closed_before_does_not_restart_the_next_one() {
+    let mut rig = Rig::ready();
+    rig.drop_replies = true;
+    rig.edit(insert(0, "a"));
+    rig.drop_replies = false;
+    let (generation, request, _) = *rig.watches.last().unwrap();
+
+    // The same generation and request numbers, waiting for an answer in this session.
+    let mut previous = SESSION;
+    previous[0] ^= 1;
+    assert!(rig.sup.timed_out(previous, generation, request).is_empty());
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert!(rig.sup.has_edit_in_flight());
+    assert!(!rig.sup.timed_out(SESSION, generation, request).is_empty());
 }
 
 #[test]
@@ -568,10 +585,10 @@ fn a_worker_that_never_boots_trips_the_boot_watchdog() {
     rig.run(actions);
     let (generation, request, _) = rig.watches[0];
     assert_eq!((generation, request), (1, 0));
-    let actions = rig.sup.timed_out(generation, request);
+    let actions = rig.sup.timed_out(SESSION, generation, request);
     rig.run(actions);
     assert_eq!(rig.spawned, [1, 2]);
-    let actions = rig.sup.timed_out(2, 0);
+    let actions = rig.sup.timed_out(SESSION, 2, 0);
     rig.run(actions);
     assert_eq!(rig.sup.stage(), Stage::Failed);
     assert_eq!(
@@ -1604,4 +1621,79 @@ fn a_refused_sheet_jump_is_reported_so_held_keys_can_go_on() {
     assert_eq!(rig.nav_failed, [(true, 3, 7), (true, 3, 8)]);
     assert_eq!(rig.sup.stage(), Stage::Ready);
     assert_eq!(rig.spawned.len(), 1);
+}
+
+#[test]
+fn a_save_pressed_right_after_typing_waits_for_the_edits_and_includes_them() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.start(DocSource::Bytes {
+        format: LocalFormat::PlainText,
+        bytes: Rc::from("one".as_bytes()),
+    });
+    rig.run(actions);
+    rig.hold = true;
+    rig.edit(insert(3, " two"));
+    rig.edit(insert(7, " three"));
+    assert_eq!(
+        rig.sup.export(LocalFormat::PlainText).unwrap_err(),
+        WebErrorCode::Conflict
+    );
+    assert!(rig
+        .sup
+        .export_when_idle(LocalFormat::PlainText)
+        .unwrap()
+        .is_empty());
+    rig.release();
+    assert_eq!(rig.exported, [b"one two three".to_vec()]);
+    assert!(rig.export_failed.is_empty());
+
+    // With nothing in the way it starts at once, and only one file comes out of each.
+    let actions = rig.sup.export_when_idle(LocalFormat::PlainText).unwrap();
+    rig.run(actions);
+    assert_eq!(rig.exported.len(), 2);
+
+    // A refused edit fails the save that waited for it instead of leaving it hanging.
+    rig.hold = true;
+    rig.edit(insert(99, "x"));
+    rig.sup.export_when_idle(LocalFormat::PlainText).unwrap();
+    rig.release();
+    assert_eq!(rig.rejected, [WebErrorCode::Conflict]);
+    assert_eq!(rig.export_failed, [WebErrorCode::Conflict]);
+    assert_eq!(rig.exported.len(), 2);
+}
+
+#[test]
+fn editing_tools_that_do_not_load_are_reported_and_a_slide_failure_names_its_slide() {
+    // The test engine has no scene, so it refuses both requests.
+    let mut rig = Rig::new(WebEngine::Shara2e7);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    rig.inspect_failed.clear();
+    let actions = rig.sup.scene_inspect();
+    rig.run(actions);
+    assert_eq!(rig.inspect_failed.len(), 1);
+    let actions = rig.sup.scene_slide_detail(42);
+    rig.run(actions);
+    assert_eq!(rig.slide_failed.len(), 1);
+    assert_eq!(rig.slide_failed[0].0, 42);
+    assert_eq!(rig.sup.stage(), Stage::Ready, "the document stays open");
+}
+
+#[test]
+fn scene_text_that_is_too_long_is_refused_before_it_is_sent() {
+    use maktab_protocol::web::scene::{SceneOp, SceneTarget};
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let label = SceneOp::Label {
+        target: SceneTarget::Node { page: 0, node: 1 },
+        text: "x".repeat(1 << 20),
+        rtl: None,
+    };
+    assert_eq!(
+        rig.sup.edit(Command::SceneOp(label)).unwrap_err(),
+        WebErrorCode::Limit
+    );
+    assert_eq!(rig.applies(), 0);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
 }

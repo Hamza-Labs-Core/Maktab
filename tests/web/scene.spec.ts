@@ -1,0 +1,566 @@
+/**
+ * S01-06 browser contract (Rosoom): diagram worker backed by upstream `rosoom-core` +
+ * `rosoom-render`, create/move/resize/rotate/connect/Arabic-IME-label/undo, save and reopen
+ * `.drawio` and labeled single-page `.svg`, RTL outline without mirroring artwork, both
+ * Bitmap and StraightRgba8 pixel transports, inert SVG security (scripts & remote URLs),
+ * worker-crash recovery, budget gates, and redacted telemetry across Chromium, Firefox,
+ * and WebKit.
+ */
+
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { gzipSync } from "node:zlib";
+import { chromium, firefox, webkit, type Browser, type Download, type Page } from "playwright";
+import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
+import {
+  COLD_DOCUMENT_BUDGET_BYTES,
+  LAUNCHER_BUDGET_BYTES,
+  evaluateColdDocumentBudget,
+  evaluateLauncherBudget,
+  stagedDocument,
+  stagedLauncher,
+} from "./measure-transfer.ts";
+import { auditIcons } from "./icons.ts";
+import { digitsKeepTheFile, dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
+
+const dir = "workers/edge-gateway/public";
+const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url), "utf8");
+const portsDrawio = readFileSync(new URL("./fixtures/ports.drawio", import.meta.url));
+
+const INERT_REMOTE_SVG = Buffer.from(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">
+    <rect x="10" y="10" width="300" height="160" fill="#dbeafe"/>
+    <image href="https://tracker.invalid/pixel.png" x="20" y="20" width="40" height="40"/>
+  </svg>`,
+  "utf8",
+);
+
+const SCRIPT_SVG = Buffer.from(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+    <script>window.__xss = 1</script>
+    <rect x="0" y="0" width="200" height="100" fill="#fee2e2"/>
+  </svg>`,
+  "utf8",
+);
+
+/** Three pages of boxes joined by bent lines: fine to draw, too many for the editing tools to list. */
+function largeDrawio(): Buffer {
+  const bends = `<Array as="points">${'<mxPoint x="5" y="9"/>'.repeat(12)}</Array>`;
+  const pages = Array.from({ length: 3 }, (_, p) => {
+    const cells = Array.from({ length: 500 }, (_, i) =>
+      `<mxCell id="n${i}" value="${i}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="${(i % 25) * 70}" y="${Math.floor(i / 25) * 50}" width="60" height="40" as="geometry"/></mxCell>`
+      + `<mxCell id="e${i}" value="" style="rounded=0;html=1;" edge="1" parent="1" source="n${i}" target="n${(i + 1) % 500}"><mxGeometry relative="1" as="geometry">${bends}</mxGeometry></mxCell>`,
+    ).join("");
+    return `<diagram id="p${p}" name="p${p}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram>`;
+  }).join("");
+  return Buffer.from(`<mxfile>${pages}</mxfile>`, "utf8");
+}
+
+async function serve(t: TestContext) {
+  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const server = createServer(async (req, res) => {
+    const reqPath = req.url!;
+    let injected = false;
+    const response = await handleRequest(new Request("https://" + CANONICAL_HOST + reqPath, { method: req.method }), {
+      ASSETS: {
+        async fetch(request) {
+          const asset = new URL(request.url).pathname;
+          let raw = readFileSync(join(dir, asset));
+          if (asset === manifest.workers.rosoom && state.traps.length) {
+            injected = true;
+            const after = String(state.traps.shift());
+            raw = Buffer.concat([raw, Buffer.from("\n" + trapSource.replace('"__TRAP_AFTER__"', after))]);
+          }
+          if (asset.endsWith(".woff2") || asset.endsWith(".bin")) return new Response(raw);
+          return new Response(gzipSync(raw, { level: 9 }), { headers: { "content-encoding": "gzip" } });
+        },
+      },
+    });
+    const body = Buffer.from(await response.arrayBuffer());
+    const headers = Object.fromEntries(response.headers);
+    if (injected) headers["cache-control"] = "no-store";
+    if (reqPath !== "/favicon.ico") state.served.push({ path: reqPath, bytes: body.length });
+    res.writeHead(response.status, headers);
+    res.end(body);
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return { state, origin: "http://127.0.0.1:" + address.port };
+}
+
+async function openApp(browser: Browser, origin: string, forceRgba = false) {
+  const context = await browser.newContext({
+    locale: "en-US",
+    viewport: { width: 1440, height: 1100 },
+    reducedMotion: "reduce",
+    acceptDownloads: true,
+  });
+  const page = await context.newPage();
+  const log: string[] = [];
+  const external: string[] = [];
+  const errors: string[] = [];
+  page.on("console", msg => log.push(msg.text()));
+  page.on("pageerror", err => errors.push(err.message));
+  page.on("request", request => {
+    if (new URL(request.url()).origin !== origin) external.push(request.url());
+  });
+  if (forceRgba) {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "OffscreenCanvas", { configurable: true, writable: true, value: undefined });
+    });
+  }
+  await page.goto(origin);
+  await page.locator("#btnOpenMain").waitFor();
+  return { context, page, log, external, errors };
+}
+
+async function setLang(page: Page, lang: string) {
+  if ((await page.evaluate(() => document.documentElement.lang)) !== lang) {
+    await page.locator('#langToggle[data-lang="' + lang + '"]').click();
+  }
+  await page.waitForFunction(l => document.documentElement.lang === l, lang);
+}
+
+async function closeDoc(page: Page) {
+  await page.locator("#btnCloseDoc").click();
+  await page.locator("#btnOpenTop:focus").waitFor();
+}
+
+async function readDownload(download: Download): Promise<Buffer> {
+  const stream = await download.createReadStream();
+  assert.ok(stream, "expected download stream");
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+function assertSceneTelemetryRedacted(log: string[]) {
+  const joined = log.join("\n");
+  assert.doesNotMatch(
+    joined,
+    /مُدْخَل A → ٢|بداية A|الخطوة ٢|tracker\.invalid|ports\.drawio|window\.__xss/,
+  );
+  const telemetry = log.filter(line => line.startsWith("{") && line.includes('"event"'));
+  assert.ok(telemetry.length > 0, "expected structured telemetry lines");
+  for (const line of telemetry) {
+    assert.doesNotMatch(line, /RuntimeError|unreachable|\/assets\/|\.js:\d+/);
+    for (const value of Object.values(JSON.parse(line))) {
+      assert.ok(typeof value === "number" || (typeof value === "string" && value.length <= 64), line);
+    }
+  }
+}
+
+for (const engine of [chromium, firefox, webkit]) {
+  const name = engine.name();
+
+  /** ports.drawio open for editing, with its first box selected. */
+  async function openPorts(t: TestContext) {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const app = await openApp(browser, origin);
+    await app.page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+    });
+    const open = '#rosoomEditor[data-rosoom-nodes="2"]';
+    await app.page.locator(open).waitFor();
+    await app.page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+    await app.page.locator("#rosoomLabelInput:enabled").waitFor();
+    return { ...app, open };
+  }
+
+  test(name + " Rosoom editor: ports.drawio edit/connect/Arabic IME/undo, save/reopen, SVG security, RTL and RGBA", async t => {
+    const { state, origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log, external, errors } = await openApp(browser, origin, false);
+
+    // Budget gates hold for launcher and cold Rosoom worker with zero sibling workers.
+    const launcherReport = evaluateLauncherBudget(stagedLauncher(dir));
+    assert.ok(launcherReport.ok && launcherReport.totalBytes <= LAUNCHER_BUDGET_BYTES, launcherReport.violations.join(", "));
+    const rosoomCold = evaluateColdDocumentBudget([...stagedLauncher(dir), ...stagedDocument(dir, "rosoom")]);
+    assert.ok(rosoomCold.ok && rosoomCold.totalBytes <= COLD_DOCUMENT_BUDGET_BYTES, rosoomCold.violations.join(", "));
+
+    await setLang(page, "ar");
+
+    // Open ports.drawio fixture.
+    await page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio",
+      mimeType: "application/vnd.jgraph.mxfile",
+      buffer: portsDrawio,
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"][data-rosoom-edges="1"]').waitFor();
+    await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+
+    // Verify no sibling workers were loaded.
+    const lazyServed = state.served.map(s => s.path);
+    for (const sibling of ["wathaeq", "nosos", "jadawel", "shara2e7"]) {
+      assert.ok(!lazyServed.some(p => p.includes(`maktab-wasm-${sibling}`)), `unexpected sibling ${sibling}`);
+    }
+
+    // RTL UI does not mirror physical diagram canvas stage.
+    assert.equal(await page.evaluate(() => document.documentElement.dir), "rtl");
+    assert.equal(await page.locator("#pdfViewport").getAttribute("dir"), "ltr");
+
+    // Add a third node, select it, nudge, resize, rotate, and compose Arabic/mixed label.
+    await page.locator("#rosoomAddRect").click();
+    await page.locator('#rosoomEditor[data-rosoom-nodes="3"]').waitFor();
+    await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(0).locator("button").click();
+    await page.locator("#rosoomSelectionOverlay").waitFor();
+    await page.locator("#pdfViewport").scrollIntoViewIfNeeded();
+
+    // P2.6: Pointer resize handle drag on Rosoom canvas.
+    const wBeforeResize = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-w"));
+    await page.locator("#rosoomResizeHandle").scrollIntoViewIfNeeded();
+    const resizeBox = await page.locator("#rosoomResizeHandle").boundingBox();
+    assert.ok(resizeBox, "expected Rosoom resize handle");
+    await page.mouse.move(resizeBox.x + resizeBox.width / 2, resizeBox.y + resizeBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(resizeBox.x + resizeBox.width / 2 + 40, resizeBox.y + resizeBox.height / 2 + 30, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-w")) > prev,
+      wBeforeResize,
+    );
+
+    // P2.6: Pointer rotate handle drag on Rosoom canvas.
+    const angleBefore = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-angle"));
+    await page.locator("#rosoomRotateHandle").scrollIntoViewIfNeeded();
+    const rotBox = await page.locator("#rosoomRotateHandle").boundingBox();
+    assert.ok(rotBox, "expected Rosoom rotate handle");
+    await page.mouse.move(rotBox.x + rotBox.width / 2, rotBox.y + rotBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rotBox.x + rotBox.width / 2 + 60, rotBox.y + rotBox.height / 2 + 60, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-angle")) !== prev,
+      angleBefore,
+    );
+
+    // P2.6: Arrow-key nudge and Shift+Arrow larger-step nudge on #pdfViewport.
+    const xBeforeNudge = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-x"));
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-x")) >= prev + 10,
+      xBeforeNudge,
+    );
+    const xAfterSmallNudge = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-x"));
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.waitForFunction(
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-x")) >= prev + 35,
+      xAfterSmallNudge,
+    );
+
+    // P2.6: Port-to-port connector drag from node 1 East port onto node 2.
+    await page.locator("#pdfViewport").scrollIntoViewIfNeeded();
+    const canvasBox = await page.locator("#engineCanvas").boundingBox();
+    const portBox = await page.locator("#rosoomPortEast").boundingBox();
+    assert.ok(canvasBox && portBox, "expected Rosoom canvas and East port handle");
+    await page.mouse.move(portBox.x + portBox.width / 2, portBox.y + portBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(canvasBox.x + 460, canvasBox.y + 155, { steps: 5 });
+    await page.mouse.up();
+    await page.locator('#rosoomEditor[data-rosoom-edges="2"]').waitFor();
+
+    // Select node 3 and compose Arabic/mixed label + keyboard-accessible controls.
+    await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(2).locator("button").click();
+    await page.locator("#rosoomNudgeRight").click();
+    await page.locator("#rosoomResizeLarger").click();
+    await page.locator("#rosoomRotate15").click();
+
+    // Compose Arabic + Latin + arrow + Arabic-Indic numeral label and commit as 1 undo step.
+    const arabicLabel = "مُدْخَل A → ٢";
+    await page.locator("#rosoomLabelInput").fill(arabicLabel);
+    await page.locator("#rosoomLabelApply").click();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+
+    // One-step undo reverts the label, redo restores it.
+    await page.locator("#rosoomUndo").click();
+    await page.waitForFunction(lbl => !document.querySelector("#rosoomOutlineList")?.textContent?.includes(lbl), arabicLabel);
+    await page.locator("#rosoomRedo").click();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+
+    // Connect node 2 -> node 3 via keyboard-accessible port button too.
+    await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(1).locator("button").click();
+    await page.locator("#rosoomConnectBtn").click();
+    await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(2).locator("button").click();
+    await page.locator("#rosoomConnectBtn").click();
+    await page.locator('#rosoomEditor[data-rosoom-edges="3"]').waitFor();
+
+    // Save .drawio copy and single-page .svg export.
+    const [drawioDl] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#rosoomSaveDrawio").click(),
+    ]);
+    const savedDrawio = await readDownload(drawioDl);
+    assert.match(savedDrawio.toString("utf8"), /<mxfile/);
+    assert.ok(savedDrawio.toString("utf8").includes(arabicLabel));
+
+    const [svgDl] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#rosoomExportSvg").click(),
+    ]);
+    const savedSvg = await readDownload(svgDl);
+    assert.match(savedSvg.toString("utf8"), /<svg/);
+
+    // Close and reopen saved .drawio to verify roundtrip persistence.
+    await closeDoc(page);
+    await page.locator("#fileInput").setInputFiles({
+      name: "saved.drawio",
+      mimeType: "application/vnd.jgraph.mxfile",
+      buffer: savedDrawio,
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="3"][data-rosoom-edges="3"]').waitFor();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+    await closeDoc(page);
+
+    // Security: inert SVG with remote image loads read-only with zero external fetches.
+    await page.locator("#fileInput").setInputFiles({
+      name: "remote.svg",
+      mimeType: "image/svg+xml",
+      buffer: INERT_REMOTE_SVG,
+    });
+    await page.locator("#rosoomReadOnlySvgBanner").waitFor();
+    await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+    await closeDoc(page);
+
+    // Security: SVG containing <script> is rejected closed without executing script.
+    await page.locator("#fileInput").setInputFiles({
+      name: "evil.svg",
+      mimeType: "image/svg+xml",
+      buffer: SCRIPT_SVG,
+    });
+    // Refused, not only slow: the message is on screen before the script is looked for.
+    await page.locator('#enginePanel[data-engine-status="stopped"]').waitFor();
+    assert.equal(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss), undefined);
+    assert.equal(await page.locator("#enginePanel script, #pdfViewport script").count(), 0);
+
+    // Forced StraightRgba8 fallback path renders Rosoom cleanly.
+    const rgbaCtx = await openApp(browser, origin, true);
+    await rgbaCtx.page.locator('[data-app="rosoom"]').click();
+    await rgbaCtx.page.locator('#enginePanel[data-engine-status="ready"][data-engine-mode="straight_rgba8"]:not([data-engine-frames="0"])').waitFor();
+    await rgbaCtx.context.close();
+
+    // Worker trap during Rosoom session recovers cleanly without losing acknowledged edits.
+    state.traps.push(10);
+    const trapCtx = await openApp(browser, origin, false);
+    await trapCtx.page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio",
+      mimeType: "application/vnd.jgraph.mxfile",
+      buffer: portsDrawio,
+    });
+    await trapCtx.page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+    for (let i = 0; i < 6; i++) {
+      if ((await trapCtx.page.locator("#enginePanel").getAttribute("data-engine-generation")) === "2") break;
+      await trapCtx.page.locator("#rosoomAddRect").click();
+      await trapCtx.page.waitForTimeout(120);
+    }
+    await trapCtx.page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await trapCtx.context.close();
+
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
+    assertSceneTelemetryRedacted(log);
+  });
+  test(name + " diagram handles, saved labels and icons follow PowerPoint", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+    });
+    const item = (i: number) =>
+      page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(i).locator("button");
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+    await item(0).click();
+    const box = "#rosoomSelectionOverlay";
+    await page.locator(box).waitFor();
+
+    // Every control and handle is an icon whose tooltip is its name, in both languages.
+    for (const lang of ["ar", "en"]) {
+      await setLang(page, lang);
+      const ids = (await auditIcons(page, lang)).map(i => i.id);
+      for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomSaveDrawio", "rosoomResizeHandle-nw", "rosoomRotateHandle"]) {
+        assert.ok(ids.includes(id), id + " should be an icon with a tooltip");
+      }
+      const handles = await handleNames(page, box);
+      assert.equal(handles.length, 13, "8 sizes, 1 turn and 4 connectors");
+      assert.equal(new Set(handles.map(h => h.label)).size, 13, "each handle has its own name");
+    }
+
+    const at = async () => [
+      await num(page, box, "data-node-x"), await num(page, box, "data-node-y"),
+      await num(page, box, "data-node-w"), await num(page, box, "data-node-h"),
+    ];
+    const [x, y, w, h] = await at();
+    // The left edge moves and the right edge stays.
+    await dragBy(page, "#rosoomResizeHandle-w", -40, 25);
+    await waitNum(page, box, "data-node-x", x - 40);
+    assert.deepEqual(await at(), [x - 40, y, w + 40, h]);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-x", x);
+
+    // Shift keeps the proportions from a corner.
+    await dragBy(page, "#rosoomResizeHandle", 80, 0, { keys: ["Shift"] });
+    await waitNum(page, box, "data-node-w", w + 80);
+    assert.ok(Math.abs((await num(page, box, "data-node-h")) - h * (w + 80) / w) <= 2);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-w", w);
+
+    // Alt turns the 10 px grid off.
+    await dragBy(page, "#rosoomResizeHandle", 33, 13, { keys: ["Alt"] });
+    await waitNum(page, box, "data-node-w", w + 33, 1);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-w", w);
+
+    // Shift turns in 15 degree steps.
+    await dragBy(page, "#rosoomRotateHandle", 90, 30, { keys: ["Shift"] });
+    await page.waitForFunction(() => {
+      const turn = Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-angle"));
+      return turn > 0 && turn % 15 === 0;
+    });
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-angle", 0, 0);
+
+    // A shaky click, the right button and Escape leave the shape where it was.
+    await dragBy(page, "#rosoomResizeHandle", 2, 2);
+    await dragBy(page, "#rosoomResizeHandle", 60, 60, { button: "right" });
+    await page.keyboard.press("Escape");
+    await dragBy(page, "#rosoomResizeHandle", 60, 60, { release: false });
+    await waitNum(page, box, "data-node-w", w + 60);
+    await page.keyboard.press("Escape");
+    await waitNum(page, box, "data-node-w", w, 0);
+    await page.mouse.up();
+    // A nudge after them is the only new edit, so nothing was sent in between.
+    await page.locator("#rosoomNudgeRight").click();
+    await waitNum(page, box, "data-node-x", x + 10);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, box, "data-node-x", x);
+    assert.deepEqual(await at(), [x, y, w, h]);
+
+    // A label typed and left without pressing the check is saved, and Undo shows it gone.
+    const before = await page.locator("#rosoomLabelInput").inputValue();
+    await page.locator("#rosoomLabelInput").fill("typed and left");
+    await item(1).click();
+    await page.locator("#rosoomOutlineList").getByText("typed and left").waitFor();
+    await item(0).click();
+    assert.equal(await page.locator("#rosoomLabelInput").inputValue(), "typed and left");
+    await page.locator("#rosoomUndo:enabled").click();
+    await page.waitForFunction(
+      old => (document.querySelector("#rosoomLabelInput") as HTMLInputElement | null)?.value === old,
+      before,
+    );
+    // Typed and saved at once: the file has it.
+    await page.locator("#rosoomLabelInput").fill("in the file");
+    const [saved] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#rosoomSaveDrawio").click(),
+    ]);
+    assert.match((await readDownload(saved)).toString("utf8"), /in the file/);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a diagram too large for the editing tools opens with a clear read-only message", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    const big = largeDrawio();
+    assert.ok(big.length > 700_000);
+    await page.locator("#fileInput").setInputFiles({
+      name: "big.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: big,
+    });
+    for (const [lang, words] of [["en", /too large to edit here/], ["ar", /أكبر من أن يُحرَّر/]] as const) {
+      await setLang(page, lang);
+      await page.locator("#rosoomViewOnlyBanner").waitFor();
+      assert.match(await page.locator("#rosoomViewOnlyBanner").innerText(), words);
+    }
+    // The diagram itself is on screen, and nothing offers to edit it.
+    await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+    for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomDelete", "rosoomLabelInput"]) {
+      assert.ok(await page.locator("#" + id).isDisabled(), id + " must be off");
+    }
+    const [copy] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#rosoomSaveDrawio").click(),
+    ]);
+    assert.ok((await readDownload(copy)).length > 100_000);
+    // A document that fits does not keep the message.
+    await closeDoc(page);
+    await page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+    assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
+    assert.deepEqual(errors, []);
+  });
+  test(name + " digits 1 to 5 typed in the label box keep the open diagram", async t => {
+    const { page, open } = await openPorts(t);
+    await digitsKeepTheFile(page, "#rosoomLabelInput", "ports.drawio", open);
+    assert.match(await page.locator("#rosoomLabelInput").inputValue(), /12345/);
+  });
+
+  test(name + " digits 1 to 5 pressed on the diagram, its list and its buttons keep it open", async t => {
+    const { page, open } = await openPorts(t);
+    for (const place of ["#pdfViewport", "#rosoomOutlineList button", "#rosoomAddRect"]) {
+      await digitsKeepTheFile(page, place, "ports.drawio", open);
+    }
+  });
+
+  test(name + " an edited diagram asks before it is closed or replaced; a key on a selected node types its label", async t => {
+    const { page, open } = await openPorts(t);
+    const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
+    const stay = dialog.getByRole("button", { name: "Stay on current file", exact: true });
+    const label = page.locator("#rosoomLabelInput");
+    // A key pressed on the canvas with a node selected starts its label, as in PowerPoint.
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("7");
+    await page.locator("#rosoomLabelInput:focus").waitFor();
+    assert.equal(await label.inputValue(), "7");
+    await page.keyboard.type("ب");
+    assert.equal(await label.inputValue(), "7ب");
+    // Typed text counts as an edit, sent or not.
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    await page.locator("#btnCloseDoc").click();
+    await dialog.waitFor();
+    await stay.click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator(open).waitFor();
+
+    // An edit made with a button.
+    await page.locator("#rosoomAddRect").click();
+    const edited = '#rosoomEditor[data-rosoom-nodes="3"]';
+    await page.locator(edited).waitFor();
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    // Opening another file asks first and keeps the edited diagram when told to.
+    await page.locator("#fileInput").setInputFiles({
+      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+    });
+    await dialog.waitFor();
+    await stay.click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.locator(edited).count(), 1);
+    // Closing asks too.
+    await page.locator("#btnCloseDoc").click();
+    await dialog.waitFor();
+    await stay.click();
+    await page.locator(edited).waitFor();
+
+    // Saved as a diagram, it closes without asking.
+    await Promise.all([page.waitForEvent("download"), page.locator("#rosoomSaveDrawio").click()]);
+    await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+    await closeDoc(page);
+  });
+}

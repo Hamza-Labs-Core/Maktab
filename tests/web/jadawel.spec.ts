@@ -679,12 +679,21 @@ async function openSlowable(browser: Browser, origin: string) {
     w.__delay = 0;
     const post = Worker.prototype.postMessage;
     let last = 0;
+    const queue: Array<() => void> = [];
+    const flush = () => {
+      const next = queue.shift();
+      if (next) next();
+    };
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
       const at = Math.max(performance.now() + w.__delay, last);
       last = at;
       const send = () => (post as (...a: unknown[]) => void).apply(this, args);
-      if (at <= performance.now()) send();
-      else setTimeout(send, at - performance.now());
+      if (queue.length === 0 && at <= performance.now()) {
+        send();
+      } else {
+        queue.push(send);
+        setTimeout(flush, Math.max(0, at - performance.now()));
+      }
     } as typeof Worker.prototype.postMessage;
   });
   await page.goto(origin);
@@ -812,7 +821,18 @@ for (const engine of [chromium, firefox, webkit]) {
             else if (roll < 0.52) step = { kind: "type", text: word() };
             else if (roll < 0.58) step = pick<Step>([{ kind: "lam" }, { kind: "dead" }, { kind: "ime", text: pick(["中文", "日本", "가"]) }]);
             else if (roll < 0.66) step = { kind: "paste", text: word() };
-            else if (roll < 0.76 && clicksSafe) step = { kind: "cell", row: Math.floor(random() * 8), col: Math.floor(random() * 7) };
+            else if (roll < 0.76 && clicksSafe) {
+              const cells = await slow.page.evaluate(() =>
+                Array.from(document.querySelectorAll("#jadawelGrid .sheet-a11y-cell"))
+                  .map((el) => ({
+                    row: Number(el.getAttribute("data-row")),
+                    col: Number(el.getAttribute("data-col")),
+                  }))
+                  .filter((c) => c.row < 8 && c.col < 7),
+              );
+              const chosen = pick(cells);
+              step = { kind: "cell", row: chosen.row, col: chosen.col };
+            }
             else if (roll < 0.86 && clicksSafe) step = { kind: "canvas", x: 80 + Math.floor(random() * 380), y: 30 + Math.floor(random() * 190) };
             else if (roll < 0.92) step = { kind: "tab", sheet: 1 + Math.floor(random() * 2) };
             else step = { kind: "name", addr: pick(["A1", "B3", "C3", "D2", "F2", "E6"]) };

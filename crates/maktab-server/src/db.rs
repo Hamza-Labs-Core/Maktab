@@ -45,7 +45,7 @@ pub const SET_DRIVE_ADMIN_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_admin";
 /// Second statement, after the role switch, so neither the login's nor the role's
 /// settings can reorder name resolution. Transaction-local.
 pub const PIN_SEARCH_PATH_SQL: &str =
-    "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true)";
+    "SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true)";
 
 /// Drive transaction-local `search_path` pin including trailing `pg_temp` (matches `0601_drive`).
 pub const PIN_DRIVE_SEARCH_PATH_SQL: &str =
@@ -55,11 +55,31 @@ pub const PIN_DRIVE_SEARCH_PATH_SQL: &str =
 /// only through the simple-query protocol (for example `batch_execute`); with the
 /// extended protocol, run the two constants separately, in order.
 pub const BEGIN_APP_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_app; \
-     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
+     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true);";
+
+/// The collaboration service role (`0501_collab_genesis.sql`).
+pub const COLLAB_SERVICE_ROLE: &str = "maktab_collab";
+
+/// First statement of every collaboration transaction: become `maktab_collab` until the
+/// transaction ends.
+pub const SET_COLLAB_ROLE_SQL: &str = "SET LOCAL ROLE maktab_collab";
+
+/// [`SET_COLLAB_ROLE_SQL`] and [`PIN_SEARCH_PATH_SQL`] as one string for simple-query
+/// execution (`batch_execute`).
+pub const BEGIN_COLLAB_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_collab; \
+     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true);";
 
 /// The isolated share-secret locator service role (`0602_acl.sql`). Its transactions bind
 /// only [`LOOKUP_GUC`], never a tenant or workspace scope.
 pub const DRIVE_LOCATOR_SERVICE_ROLE: &str = "maktab_drive_locator";
+
+/// The identity restore role (`0610_identity_restore_fence.sql`): the only role that may
+/// fence the identity store, read which ledger entries it has applied, and lift the fence.
+pub const IDENTITY_RESTORE_SERVICE_ROLE: &str = "maktab_identity_restore";
+
+/// Start of every transaction of the identity restore path.
+pub const BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_identity_restore; \
+     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true);";
 
 /// First statement of every locator transaction.
 pub const SET_DRIVE_LOCATOR_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_locator";
@@ -275,10 +295,21 @@ mod tests {
             BEGIN_APP_TRANSACTION_SQL,
             format!("{SET_APP_ROLE_SQL}; {PIN_SEARCH_PATH_SQL};")
         );
+        assert_eq!(
+            BEGIN_COLLAB_TRANSACTION_SQL,
+            format!("{SET_COLLAB_ROLE_SQL}; {PIN_SEARCH_PATH_SQL};")
+        );
+        assert!(PIN_SEARCH_PATH_SQL.contains("pg_catalog, public, pg_temp"));
         assert!(SET_APP_ROLE_SQL.ends_with(APP_SERVICE_ROLE));
+        assert!(SET_COLLAB_ROLE_SQL.ends_with(COLLAB_SERVICE_ROLE));
         assert!(SET_DRIVE_APP_ROLE_SQL.ends_with(DRIVE_APP_SERVICE_ROLE));
         assert!(SET_DRIVE_LOCATOR_ROLE_SQL.ends_with(DRIVE_LOCATOR_SERVICE_ROLE));
         assert!(PIN_DRIVE_SEARCH_PATH_SQL.contains("'pg_catalog, public, pg_temp', true"));
+        assert!(BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL
+            .starts_with(&format!("SET LOCAL ROLE {IDENTITY_RESTORE_SERVICE_ROLE};")));
+        assert!(
+            BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL.contains("'pg_catalog, public, pg_temp', true")
+        );
         assert!(SET_LOOKUP_SQL.contains(LOOKUP_GUC));
         assert!(SET_LOOKUP_SQL.contains("$1"));
         for guc in [TENANT_GUC, WORKSPACE_GUC, REGION_GUC, LOOKUP_GUC] {

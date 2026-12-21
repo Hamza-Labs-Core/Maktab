@@ -28,6 +28,7 @@ pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod clock;
+pub mod collab;
 pub mod db;
 pub mod drive;
 pub mod http;
@@ -42,6 +43,10 @@ pub const IDENTITY_MIGRATION_SQL: &str = include_str!("../migrations/0401_identi
 
 /// Regional native devices, grant families, refresh digests and DPoP replay (S04-02).
 pub const NATIVE_MIGRATION_SQL: &str = include_str!("../migrations/0402_devices.sql");
+
+/// Regional immutable collaboration genesis, source artifacts, and manifests (S05-01).
+pub const COLLAB_GENESIS_MIGRATION_SQL: &str =
+    include_str!("../migrations/0501_collab_genesis.sql");
 
 /// Regional Drive schema, RLS, closure table and blob store (S06-01).
 pub const DRIVE_MIGRATION_SQL: &str = include_str!("../migrations/0601_drive.sql");
@@ -86,6 +91,16 @@ pub const RESTORE_FENCE_MIGRATION_SQL: &str =
 /// `0607_restore_reconcile_fence`.
 pub const TILE_CLEANUP_MIGRATION_SQL: &str = include_str!("../migrations/0608_tile_cleanup.sql");
 
+/// Sign-outs, device removals and membership changes survive a restore: the applied
+/// identity ledger entries, the identity restore fence and its reconcile, and the Drive
+/// restore generation (S06-02 follow-up). Applied after `0608_tile_cleanup`.
+pub const IDENTITY_RESTORE_MIGRATION_SQL: &str =
+    include_str!("../migrations/0609_identity_restore.sql");
+/// `migrations/0610_identity_restore_fence.sql`: the database sets the identity restore
+/// fence itself, only the reconcile lifts it, and the ledger is read from a checkpoint.
+pub const IDENTITY_RESTORE_FENCE_MIGRATION_SQL: &str =
+    include_str!("../migrations/0610_identity_restore_fence.sql");
+
 /// One regional PostgreSQL schema migration in explicit application order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Migration {
@@ -97,12 +112,14 @@ pub struct Migration {
 ///
 /// Migrations MUST always be applied in this slice order (never by lexical filename sort);
 /// ordering is governed solely by this list: `0401_identity` -> `0402_devices` ->
-/// (`0501_*` collab when merged) -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
+/// `0501_collab_genesis` -> `0601_drive` -> `0602_acl` -> `0603_share_hardening` ->
 /// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
 /// `0605_storage` -> `0606_quarantine_audit` -> `0607_restore_reconcile_fence` ->
-/// `0608_tile_cleanup`.
+/// `0608_tile_cleanup` -> `0609_identity_restore` -> `0610_identity_restore_fence`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
-/// run after `0301_drive_blob_grants`, and new migrations are appended, never inserted.
+/// run after `0301_drive_blob_grants`. `0501_collab_genesis` keeps the slot after
+/// `0402_devices` it took when collab landed (it touches no Drive table); every migration
+/// added from now on is appended, never inserted.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0401_identity",
@@ -112,7 +129,10 @@ pub const MIGRATIONS: &[Migration] = &[
         id: "0402_devices",
         sql: NATIVE_MIGRATION_SQL,
     },
-    // Future `0501_*` collab migration (#17) inserts here (between `0402_devices` and `0601_drive`).
+    Migration {
+        id: "0501_collab_genesis",
+        sql: COLLAB_GENESIS_MIGRATION_SQL,
+    },
     Migration {
         id: "0601_drive",
         sql: DRIVE_MIGRATION_SQL,
@@ -153,5 +173,13 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0608_tile_cleanup",
         sql: TILE_CLEANUP_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0609_identity_restore",
+        sql: IDENTITY_RESTORE_MIGRATION_SQL,
+    },
+    Migration {
+        id: "0610_identity_restore_fence",
+        sql: IDENTITY_RESTORE_FENCE_MIGRATION_SQL,
     },
 ];

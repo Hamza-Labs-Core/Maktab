@@ -13,8 +13,8 @@ workspace = true
 nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text"]
 wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
 jadawel = ["dep:jadawel-core", "dep:jadawel-render"]
-rosoom = []
-shara2e7 = []
+rosoom = ["dep:rosoom-core", "dep:rosoom-render"]
+shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 
 [dependencies]
 brotli-decompressor = "5"
@@ -32,6 +32,10 @@ tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
 wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
 wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
+rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "affa2548c06dd881ce5977968ce704fc357b66d2", default-features = false, optional = true }
+rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "affa2548c06dd881ce5977968ce704fc357b66d2", default-features = false, optional = true }
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "4fdc0927e90b3aa39143aed440ef1065e9b9b115", default-features = false, optional = true }
+shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "4fdc0927e90b3aa39143aed440ef1065e9b9b115", default-features = false, optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -84,3 +88,11 @@ required-features = ["jadawel"]
 [[test]]
 name = "jadawel_telemetry"
 required-features = ["jadawel"]
+
+[[test]]
+name = "diagram"
+required-features = ["rosoom"]
+
+[[test]]
+name = "slides"
+required-features = ["shara2e7"]

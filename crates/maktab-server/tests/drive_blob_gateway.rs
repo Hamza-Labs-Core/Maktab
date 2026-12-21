@@ -258,6 +258,7 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
         vec![
             "0401_identity",
             "0402_devices",
+            "0501_collab_genesis",
             "0601_drive",
             "0602_acl",
             "0603_share_hardening",
@@ -268,6 +269,8 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0606_quarantine_audit",
             "0607_restore_reconcile_fence",
             "0608_tile_cleanup",
+            "0609_identity_restore",
+            "0610_identity_restore_fence",
         ]
     );
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("FORCE ROW LEVEL SECURITY"));

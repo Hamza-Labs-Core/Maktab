@@ -13,10 +13,10 @@ pub(crate) use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 pub(crate) use maktab_web::compositor::{
     plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES,
 };
-pub(crate) use maktab_web::graphemes::diff_edit;
 pub(crate) use maktab_web::font_cache::{
     verify_pack, LoadAction, PackLoader, PackSource, ReleaseManifest, PACK_DATABASE, PACK_STORE,
 };
+pub(crate) use maktab_web::graphemes::diff_edit;
 pub(crate) use maktab_web::recovery::{
     recovery_bundle, DocSource, Entry, Journal, JOURNAL_CAP_BYTES,
 };
@@ -86,6 +86,8 @@ pub(crate) struct Rig {
     pub(crate) caret_failed: Vec<WebErrorCode>,
     /// Refused sheet jumps and viewports: was it a jump, its epoch and its number.
     pub(crate) nav_failed: Vec<(bool, u32, u64)>,
+    pub(crate) inspect_failed: Vec<WebErrorCode>,
+    pub(crate) slide_failed: Vec<(u64, WebErrorCode)>,
 }
 
 impl Rig {
@@ -126,6 +128,8 @@ impl Rig {
             carets: 0,
             caret_failed: Vec::new(),
             nav_failed: Vec::new(),
+            inspect_failed: Vec::new(),
+            slide_failed: Vec::new(),
         }
     }
 
@@ -215,6 +219,10 @@ impl Rig {
                 HostAction::ExportFailed(code) => self.export_failed.push(code),
                 HostAction::EditRejected(code) => self.rejected.push(code),
                 HostAction::Status(status) => self.statuses.push(status),
+                HostAction::SceneInspectFailed(code) => self.inspect_failed.push(code),
+                HostAction::SceneSlideDetailFailed { slide, code } => {
+                    self.slide_failed.push((slide, code));
+                }
                 HostAction::PdfDocument(_)
                 | HostAction::PdfInspectFailed(_)
                 | HostAction::PdfPageMeta { .. }
@@ -228,7 +236,12 @@ impl Rig {
                 | HostAction::SheetHit { .. }
                 | HostAction::SheetCell(_)
                 | HostAction::SheetEdge(_)
-                | HostAction::SheetConflict => {}
+                | HostAction::SheetConflict
+                | HostAction::SceneDiagram(_)
+                | HostAction::SceneDeck(_)
+                | HostAction::SceneSlideDetail(_)
+                | HostAction::SceneHit(_)
+                | HostAction::DrawSlideFrame { .. } => {}
             }
         }
         assert!(

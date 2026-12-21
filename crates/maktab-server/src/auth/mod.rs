@@ -3,8 +3,11 @@
 
 pub mod csrf;
 pub mod discovery;
+pub mod ledger;
 pub mod native;
 pub mod oidc;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pg_restore;
 pub mod session;
 pub mod store;
 pub mod transactions;

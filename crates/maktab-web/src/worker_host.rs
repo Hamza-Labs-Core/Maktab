@@ -21,12 +21,17 @@ use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    Caret, Command, PdfEdit, PixelMode, Point, Viewport, MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
+    Caret, Command, FrameMeta, PdfEdit, PixelMode, Point, Viewport, MAX_COMMAND_TEXT_BYTES,
+    MAX_HEADER_BYTES,
 };
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
     UnlockInput,
+};
+use maktab_protocol::web::scene::{
+    AudienceEvent, AudienceNavIntent, DeckSummary, DiagramSummary, SceneOp, ScenePoint,
+    SceneTarget, SlideDetail,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridPatch, GridViewport, SheetId,
@@ -40,7 +45,8 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
-    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, Worker, WorkerOptions, WorkerType,
+    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, Worker, WorkerOptions,
+    WorkerType,
 };
 use zeroize::Zeroize;
 
@@ -127,6 +133,35 @@ pub enum SheetHostEvent {
     },
     ExportFailed(WebErrorCode),
     Conflict,
+    WorkerRestarted,
+}
+
+/// Events delivered from the engine host to Rosoom / Shara2e7 scene & presenter state.
+#[derive(Clone, Debug)]
+pub enum SceneHostEvent {
+    Diagram(DiagramSummary),
+    Deck(DeckSummary),
+    SlideDetail(SlideDetail),
+    SlideDetailFailed {
+        slide: u64,
+        code: WebErrorCode,
+    },
+    /// The document opened, but the editing tools could not load for it.
+    InspectFailed(WebErrorCode),
+    Hit(Option<SceneTarget>),
+    SlideFrame {
+        slide: u64,
+        thumbnail: bool,
+        w: u32,
+        h: u32,
+    },
+    AudienceNav(AudienceNavIntent),
+    EditRejected(WebErrorCode),
+    Exported {
+        format: LocalFormat,
+        bytes: Vec<u8>,
+    },
+    ExportFailed(WebErrorCode),
     WorkerRestarted,
 }
 
@@ -235,6 +270,12 @@ struct Inner {
     on_view: Rc<dyn Fn(EngineView)>,
     on_pdf: Option<Rc<dyn Fn(PdfHostEvent)>>,
     on_sheet: Option<Rc<dyn Fn(SheetHostEvent)>>,
+    on_scene: Option<Rc<dyn Fn(SceneHostEvent)>>,
+    active_slide: Option<u64>,
+    presenter_current_slide: Option<u64>,
+    presenter_next_slide: Option<u64>,
+    presenter_blanked: bool,
+    audience_port: Option<MessagePort>,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -266,12 +307,16 @@ fn pinned_manifest() -> Result<ReleaseManifest, WebErrorCode> {
     ReleaseManifest::parse(&field("json")?, &field("sha256")?)
 }
 
-fn canvas() -> Option<HtmlCanvasElement> {
+fn canvas_by_id(id: &str) -> Option<HtmlCanvasElement> {
     web_sys::window()?
         .document()?
-        .get_element_by_id(CANVAS_ID)?
+        .get_element_by_id(id)?
         .dyn_into()
         .ok()
+}
+
+fn canvas() -> Option<HtmlCanvasElement> {
+    canvas_by_id(CANVAS_ID)
 }
 
 /// Project a bounded patch as text nodes. Nothing from a worker is parsed as markup.
@@ -348,6 +393,12 @@ impl EngineHost {
             on_view: Rc::new(on_view),
             on_pdf: None,
             on_sheet: None,
+            on_scene: None,
+            active_slide: None,
+            presenter_current_slide: None,
+            presenter_next_slide: None,
+            presenter_blanked: false,
+            audience_port: None,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -536,6 +587,13 @@ impl EngineHost {
             inner.blocks = 0;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
+            inner.active_slide = None;
+            inner.presenter_current_slide = None;
+            inner.presenter_next_slide = None;
+            inner.presenter_blanked = false;
+            if let Some(port) = inner.audience_port.take() {
+                port.close();
+            }
         }
         self.run(actions, None);
         if engine != WebEngine::Wathaeq {
@@ -552,6 +610,10 @@ impl EngineHost {
         self.0.borrow_mut().on_pdf = Some(Rc::new(listener));
     }
 
+    pub fn set_scene_listener(&self, listener: impl Fn(SceneHostEvent) + 'static) {
+        self.0.borrow_mut().on_scene = Some(Rc::new(listener));
+    }
+
     fn emit_pdf(&self, event: PdfHostEvent) {
         let cb = self.0.borrow().on_pdf.clone();
         if let Some(cb) = cb {
@@ -565,6 +627,13 @@ impl EngineHost {
 
     fn emit_sheet(&self, event: SheetHostEvent) {
         let cb = self.0.borrow().on_sheet.clone();
+        if let Some(cb) = cb {
+            cb(event);
+        }
+    }
+
+    fn emit_scene(&self, event: SceneHostEvent) {
+        let cb = self.0.borrow().on_scene.clone();
         if let Some(cb) = cb {
             cb(event);
         }
@@ -600,8 +669,6 @@ impl EngineHost {
         sent
     }
 
-    /// Whether sheet edits are still on their way to the worker, and whether a new one
-    /// would be refused now.
     /// How many more sheet edits the worker can take now.
     pub fn sheet_edit_room(&self) -> usize {
         self.0
@@ -611,6 +678,8 @@ impl EngineHost {
             .map_or(0, WorkerSupervisor::edit_room)
     }
 
+    /// Whether sheet edits are still on their way to the worker, and whether a new one
+    /// would be refused now.
     pub fn sheet_edit_state(&self) -> (bool, bool) {
         let inner = self.0.borrow();
         match inner.supervisor.as_ref() {
@@ -688,6 +757,132 @@ impl EngineHost {
         };
         self.run(actions, None);
         Ok(())
+    }
+
+    /// Submit one typed Rosoom or Shara2e7 scene edit to the active worker.
+    pub fn scene_edit(&self, op: SceneOp) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.edit(Command::SceneOp(op))?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Ask the active Rosoom or Shara2e7 worker for its latest structural summary.
+    pub fn scene_inspect(&self) {
+        let actions = self.with_supervisor(WorkerSupervisor::scene_inspect);
+        self.run(actions, None);
+    }
+
+    /// Fetch full untruncated notes and shape text for a single Shara2e7 slide.
+    pub fn scene_slide_detail(&self, slide: u64) {
+        let actions = self.with_supervisor(|supervisor| supervisor.scene_slide_detail(slide));
+        self.run(actions, None);
+    }
+
+    /// Perform page/slide-space hit testing inside the active scene worker.
+    pub fn scene_hit_test(&self, page_or_slide: u64, point: ScenePoint) {
+        let actions =
+            self.with_supervisor(|supervisor| supervisor.scene_hit_test(page_or_slide, point));
+        self.run(actions, None);
+    }
+
+    /// Request a bounded raster render of a specific Shara2e7 slide (full or thumbnail).
+    pub fn scene_render_slide(&self, slide: u64, long_edge: u32, thumbnail: bool) {
+        let actions = self.with_supervisor(|supervisor| {
+            supervisor.scene_render_slide(slide, long_edge, thumbnail)
+        });
+        self.run(actions, None);
+    }
+
+    /// Track which slide IDs correspond to editor stage, presenter current, and presenter next.
+    pub fn set_presenter_slides(
+        &self,
+        active_slide: Option<u64>,
+        presenter_current: Option<u64>,
+        presenter_next: Option<u64>,
+        blanked: bool,
+    ) {
+        let mut inner = self.0.borrow_mut();
+        inner.active_slide = active_slide;
+        inner.presenter_current_slide = presenter_current;
+        inner.presenter_next_slide = presenter_next;
+        inner.presenter_blanked = blanked;
+    }
+
+    /// Attach a verified same-origin `MessagePort` for forwarding rendered slides to `/#audience`
+    /// and receiving navigation-only [`AudienceNavIntent`] replies from clickers/keyboard focus.
+    pub fn attach_audience_port(&self, port: MessagePort) {
+        let weak = self.weak();
+        let on_nav = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+            let data = ev.data();
+            let header_val = Reflect::get(&data, &"nav".into()).unwrap_or(JsValue::UNDEFINED);
+            let Ok(buf) = header_val.dyn_into::<ArrayBuffer>() else {
+                return;
+            };
+            if buf.byte_length() > 8 {
+                return;
+            }
+            let bytes = Uint8Array::new(&buf).to_vec();
+            if let Ok(intent) = AudienceNavIntent::decode(&bytes) {
+                if let Some(inner) = weak.upgrade() {
+                    EngineHost(inner).emit_scene(SceneHostEvent::AudienceNav(intent));
+                }
+            }
+        });
+        port.set_onmessage(Some(on_nav.as_ref().unchecked_ref()));
+        on_nav.forget();
+        port.start();
+        let previous = self.0.borrow_mut().audience_port.replace(port);
+        if let Some(prev) = previous {
+            prev.set_onmessage(None);
+            prev.close();
+        }
+    }
+
+    /// Send a control event (`Blank` or `End`) over the attached audience `MessagePort`.
+    pub fn send_audience_event(&self, event: AudienceEvent) {
+        let port = self.0.borrow().audience_port.clone();
+        if let Some(port) = port {
+            let header_bytes = event.encode();
+            let msg = Object::new();
+            let transfer = Array::new();
+            let header: JsValue = Uint8Array::from(header_bytes.as_slice()).buffer().into();
+            let _ = Reflect::set(&msg, &"header".into(), &header);
+            transfer.push(&header);
+            let _ = port.post_message_with_transferable(&msg, &transfer);
+        }
+    }
+
+    /// Close and detach any connected audience `MessagePort`.
+    pub fn detach_audience_port(&self) {
+        if let Some(port) = self.0.borrow_mut().audience_port.take() {
+            port.close();
+        }
+    }
+
+    fn forward_audience_frame(&self, frame: FrameMeta, rgba: Vec<u8>) {
+        let port = self.0.borrow().audience_port.clone();
+        let Some(port) = port else {
+            return;
+        };
+        let meta = FrameMeta {
+            mode: PixelMode::StraightRgba8,
+            stride: frame.w.saturating_mul(4),
+            ..frame
+        };
+        let header_bytes = AudienceEvent::Frame(meta).encode();
+        let msg = Object::new();
+        let transfer = Array::new();
+        let header: JsValue = Uint8Array::from(header_bytes.as_slice()).buffer().into();
+        let payload: JsValue = Uint8Array::from(rgba.as_slice()).buffer().into();
+        let _ = Reflect::set(&msg, &"header".into(), &header);
+        let _ = Reflect::set(&msg, &"payload".into(), &payload);
+        transfer.push(&header);
+        transfer.push(&payload);
+        let _ = port.post_message_with_transferable(&msg, &transfer);
     }
 
     /// Submit one slot-based PDF organizer edit to the active Wathaeq worker.
@@ -786,6 +981,17 @@ impl EngineHost {
         Ok(())
     }
 
+    /// Export once the edits already sent are in the document.
+    pub fn export_when_idle(&self, format: LocalFormat) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.export_when_idle(format)?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
     /// End the session. The worker, the journal and every draft are dropped.
     pub fn close(&self) {
         let actions = self.with_supervisor(WorkerSupervisor::close);
@@ -805,6 +1011,13 @@ impl EngineHost {
             inner.scroll = 0;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
+            inner.active_slide = None;
+            inner.presenter_current_slide = None;
+            inner.presenter_next_slide = None;
+            inner.presenter_blanked = false;
+            if let Some(port) = inner.audience_port.take() {
+                port.close();
+            }
         }
         clear_surface();
         self.publish();
@@ -1133,13 +1346,22 @@ impl EngineHost {
                     request,
                     ms,
                 } => {
+                    let Some(session) = self
+                        .0
+                        .borrow()
+                        .supervisor
+                        .as_ref()
+                        .map(WorkerSupervisor::session)
+                    else {
+                        continue;
+                    };
                     let weak = self.weak();
                     set_timeout(
                         move || {
                             if let Some(inner) = weak.upgrade() {
                                 let host = EngineHost(inner);
                                 let actions = host.with_supervisor(|supervisor| {
-                                    supervisor.timed_out(generation, request)
+                                    supervisor.timed_out(session, generation, request)
                                 });
                                 host.run(actions, None);
                             }
@@ -1249,18 +1471,26 @@ impl EngineHost {
                     // The worker no longer matches the shell text. Stop sending edits
                     // instead of building on a state the user is not looking at.
                     self.0.borrow_mut().shadow = None;
-                    // A sheet says why itself, more exactly than the general message.
-                    let sheet = self
+                    let engine = self
                         .0
                         .borrow()
                         .supervisor
                         .as_ref()
-                        .is_some_and(|s| s.engine() == WebEngine::Jadawel);
-                    if !sheet {
+                        .map(WorkerSupervisor::engine);
+                    // A sheet says why itself, more exactly than the general message.
+                    if engine != Some(WebEngine::Jadawel) {
                         events.push(EngineEvent::Rejected(code));
                     }
-                    self.emit_pdf(PdfHostEvent::EditRejected(code));
-                    self.emit_sheet(SheetHostEvent::EditRejected(code));
+                    match engine {
+                        Some(WebEngine::Wathaeq) => self.emit_pdf(PdfHostEvent::EditRejected(code)),
+                        Some(WebEngine::Jadawel) => {
+                            self.emit_sheet(SheetHostEvent::EditRejected(code))
+                        }
+                        Some(WebEngine::Rosoom | WebEngine::Shara2e7) => {
+                            self.emit_scene(SceneHostEvent::EditRejected(code))
+                        }
+                        _ => {}
+                    }
                 }
                 HostAction::Exported { format, .. } => {
                     // The exported file is copied out of the transferred buffer. It
@@ -1290,6 +1520,12 @@ impl EngineHost {
                         (Some(WebEngine::Jadawel), None) => {
                             self.emit_sheet(SheetHostEvent::ExportFailed(WebErrorCode::BadFrame));
                         }
+                        (Some(WebEngine::Rosoom | WebEngine::Shara2e7), Some(bytes)) => {
+                            self.emit_scene(SceneHostEvent::Exported { format, bytes });
+                        }
+                        (Some(WebEngine::Rosoom | WebEngine::Shara2e7), None) => {
+                            self.emit_scene(SceneHostEvent::ExportFailed(WebErrorCode::BadFrame));
+                        }
                         (_, Some(bytes)) => events.push(EngineEvent::Exported(bytes)),
                         (_, None) => {
                             events.push(EngineEvent::ExportFailed(WebErrorCode::BadFrame));
@@ -1298,9 +1534,23 @@ impl EngineHost {
                 }
                 HostAction::ExportFailed(code) => {
                     consumed = true;
+                    let engine = self
+                        .0
+                        .borrow()
+                        .supervisor
+                        .as_ref()
+                        .map(WorkerSupervisor::engine);
                     events.push(EngineEvent::ExportFailed(code));
-                    self.emit_pdf(PdfHostEvent::ExportFailed(code));
-                    self.emit_sheet(SheetHostEvent::ExportFailed(code));
+                    match engine {
+                        Some(WebEngine::Wathaeq) => self.emit_pdf(PdfHostEvent::ExportFailed(code)),
+                        Some(WebEngine::Jadawel) => {
+                            self.emit_sheet(SheetHostEvent::ExportFailed(code))
+                        }
+                        Some(WebEngine::Rosoom | WebEngine::Shara2e7) => {
+                            self.emit_scene(SceneHostEvent::ExportFailed(code))
+                        }
+                        _ => {}
+                    }
                 }
                 HostAction::PdfDocument(summary) => {
                     {
@@ -1330,6 +1580,90 @@ impl EngineHost {
                 HostAction::PdfTileDiscarded => {
                     self.emit_pdf(PdfHostEvent::TileDiscarded);
                 }
+                HostAction::SceneDiagram(summary) => {
+                    self.emit_scene(SceneHostEvent::Diagram(summary));
+                }
+                HostAction::SceneDeck(summary) => {
+                    self.emit_scene(SceneHostEvent::Deck(summary));
+                }
+                HostAction::SceneSlideDetail(detail) => {
+                    self.emit_scene(SceneHostEvent::SlideDetail(detail));
+                }
+                HostAction::SceneSlideDetailFailed { slide, code } => {
+                    self.emit_scene(SceneHostEvent::SlideDetailFailed { slide, code });
+                }
+                HostAction::SceneInspectFailed(code) => {
+                    self.emit_scene(SceneHostEvent::InspectFailed(code));
+                }
+                HostAction::SceneHit(target) => {
+                    self.emit_scene(SceneHostEvent::Hit(target));
+                }
+                HostAction::DrawSlideFrame {
+                    slide,
+                    thumbnail,
+                    frame,
+                } => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        let (targets, want_audience) = {
+                            let inner = self.0.borrow();
+                            let mut canvases = Vec::new();
+                            if thumbnail {
+                                if let Some(c) = canvas_by_id(&format!("slide-thumb-{slide}")) {
+                                    canvases.push(c);
+                                }
+                                if inner.presenter_next_slide == Some(slide) {
+                                    if let Some(c) = canvas_by_id("presenterNextCanvas") {
+                                        canvases.push(c);
+                                    }
+                                }
+                                (canvases, false)
+                            } else {
+                                if inner.active_slide == Some(slide) {
+                                    if let Some(c) = canvas() {
+                                        canvases.push(c);
+                                    }
+                                }
+                                let is_current = inner.presenter_current_slide == Some(slide);
+                                if is_current {
+                                    if let Some(c) = canvas_by_id("presenterCurrentCanvas") {
+                                        canvases.push(c);
+                                    }
+                                    if !inner.presenter_blanked {
+                                        if let Some(c) = canvas_by_id("inlineAudienceCanvas") {
+                                            canvases.push(c);
+                                        }
+                                    }
+                                }
+                                let forward = is_current
+                                    && !inner.presenter_blanked
+                                    && inner.audience_port.is_some();
+                                (canvases, forward)
+                            }
+                        };
+                        match compositor::draw_to_canvases(&targets, &frame, payload, want_audience)
+                        {
+                            Ok(rgba) => {
+                                self.0.borrow_mut().partial = frame.partial;
+                                if let Some(bytes) = rgba {
+                                    self.forward_audience_frame(frame, bytes);
+                                }
+                                self.emit_scene(SceneHostEvent::SlideFrame {
+                                    slide,
+                                    thumbnail,
+                                    w: frame.w,
+                                    h: frame.h,
+                                });
+                            }
+                            Err(WebErrorCode::BadFrame) => {
+                                queue.extend(self.with_supervisor(|supervisor| {
+                                    supervisor.fault(supervisor.generation(), Fault::Transfer)
+                                }));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
                 HostAction::Status(status) => {
                     if status == EngineStatus::Recovering {
                         {
@@ -1337,8 +1671,10 @@ impl EngineHost {
                             inner.pdf_tile_cache.clear();
                             inner.pdf_cache_rev = None;
                         }
+                        self.send_audience_event(AudienceEvent::Blank);
                         self.emit_pdf(PdfHostEvent::WorkerRestarted);
                         self.emit_sheet(SheetHostEvent::WorkerRestarted);
+                        self.emit_scene(SceneHostEvent::WorkerRestarted);
                     }
                 }
                 HostAction::SheetWorkbook(summary) => {

@@ -144,9 +144,35 @@ pub fn format_localized_count(locale: Locale, value: usize) -> String {
 pub const AR_JSON: &str = include_str!("../locales/ar.json");
 pub const EN_JSON: &str = include_str!("../locales/en.json");
 
+/// Declares the catalog and the one list of its fields that loading, cloning and
+/// comparing walk. Derived code for each of these would handle every field on its own,
+/// which costs the launcher download several kilobytes.
+macro_rules! locale_strings {
+    ($(#[$meta:meta])* pub struct $name:ident {
+        $($(#[serde(rename = $key:literal)])? pub $field:ident: String,)*
+    }) => {
+        $(#[$meta])*
+        pub struct $name { $(pub $field: String,)* }
+
+        impl $name {
+            /// Each field and its JSON key, empty when the key is the field in camelCase.
+            const FIELDS: &'static [(&'static str, &'static str)] =
+                &[$((stringify!($field), concat!("" $(, $key)?))),*];
+
+            fn slots(&self) -> [&String; Self::FIELDS.len()] {
+                [$(&self.$field),*]
+            }
+
+            fn slots_mut(&mut self) -> [&mut String; Self::FIELDS.len()] {
+                [$(&mut self.$field),*]
+            }
+        }
+    };
+}
+
+locale_strings! {
 /// Typed catalog of localized UI strings loaded from `locales/{ar,en}.json`.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Default, Eq)]
 pub struct LocaleStrings {
     pub brand: String,
     pub host_tag: String,
@@ -362,6 +388,115 @@ pub struct LocaleStrings {
     pub sheet_edit_refused: String,
     pub sheet_dismiss_refused: String,
     pub sheet_fill_merge_refused: String,
+    pub rosoom_editor_label: String,
+    pub rosoom_outline_label: String,
+    pub rosoom_add_rect: String,
+    pub rosoom_add_rounded: String,
+    pub rosoom_add_ellipse: String,
+    pub rosoom_add_diamond: String,
+    pub rosoom_add_text: String,
+    pub rosoom_connect: String,
+    pub rosoom_connect_cancel: String,
+    pub rosoom_bring_front: String,
+    pub rosoom_send_back: String,
+    pub rosoom_rotate15: String,
+    pub rosoom_resize_larger: String,
+    pub rosoom_resize_smaller: String,
+    pub rosoom_delete: String,
+    pub rosoom_label_placeholder: String,
+    pub rosoom_label_apply: String,
+    pub rosoom_export_svg: String,
+    pub rosoom_simplified_warning: String,
+    pub rosoom_read_only_svg: String,
+    pub rosoom_partial_warning: String,
+    pub rosoom_nudge_up: String,
+    pub rosoom_nudge_down: String,
+    pub rosoom_nudge_left: String,
+    pub rosoom_nudge_right: String,
+    pub shara2e7_editor_label: String,
+    pub shara2e7_slide_rail_label: String,
+    pub shara2e7_view_mode_banner: String,
+    pub shara2e7_begin_edit: String,
+    pub shara2e7_add_slide: String,
+    pub shara2e7_duplicate_slide: String,
+    pub shara2e7_hide_slide: String,
+    pub shara2e7_unhide_slide: String,
+    pub shara2e7_delete_slide: String,
+    pub shara2e7_add_shape: String,
+    pub shara2e7_shape_text_label: String,
+    pub shara2e7_shape_text_placeholder: String,
+    pub shara2e7_shape_apply: String,
+    pub shara2e7_flattened_warning: String,
+    pub shara2e7_save_separate_copy: String,
+    pub shara2e7_slide_hidden_badge: String,
+    pub shara2e7_shapes_label: String,
+    pub present_start: String,
+    pub present_console_label: String,
+    pub presenter_notes: String,
+    pub presenter_notes_placeholder: String,
+    pub present_next: String,
+    pub present_prev: String,
+    pub present_pause: String,
+    pub present_resume: String,
+    pub present_blank: String,
+    pub present_white: String,
+    pub present_unblank: String,
+    pub present_fullscreen: String,
+    pub present_end: String,
+    pub present_next_preview: String,
+    pub present_end_of_show: String,
+    pub present_empty_sequence: String,
+    pub present_recovering_notice: String,
+    pub present_popup_closed_notice: String,
+    pub present_inline_fallback_notice: String,
+    pub audience_view_label: String,
+    pub audience_waiting: String,
+    pub audience_blanked: String,
+    pub audience_ended: String,
+    pub scene_too_large: String,
+    pub scene_tools_failed: String,
+    pub scene_text_too_long: String,
+    pub scene_text_discarded: String,
+    pub scene_resize: String,
+    pub scene_rotate: String,
+    pub scene_connect_from: String,
+    pub scene_top: String,
+    pub scene_bottom: String,
+    pub scene_left: String,
+    pub scene_right: String,
+    pub shara2e7_slide_too_large: String,
+    pub shara2e7_shapes_unlisted: String,
+    pub present_fullscreen_hint: String,
+    pub present_fullscreen_refused: String,
+    pub audience_fullscreen: String,
+}
+}
+
+impl Clone for LocaleStrings {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        for (to, from) in copy.slots_mut().into_iter().zip(self.slots()) {
+            to.clone_from(from);
+        }
+        copy
+    }
+}
+
+impl PartialEq for LocaleStrings {
+    fn eq(&self, other: &Self) -> bool {
+        self.slots() == other.slots()
+    }
+}
+
+/// The JSON key of a field: `open_file` is `openFile`.
+fn camel_case(field: &str) -> String {
+    let mut key = String::with_capacity(field.len());
+    for part in field.split('_') {
+        let first = usize::from(!key.is_empty()).min(part.len());
+        key.push_str(&part[..first].to_ascii_uppercase());
+        key.push_str(&part[first..]);
+    }
+    key
 }
 
 impl LocaleStrings {
@@ -371,7 +506,19 @@ impl LocaleStrings {
             Locale::Ar => AR_JSON,
             Locale::En => EN_JSON,
         };
-        serde_json::from_str(raw).expect("embedded locale JSON must match LocaleStrings schema")
+        let mut catalog: BTreeMap<String, String> =
+            serde_json::from_str(raw).expect("embedded locale JSON must be text by key");
+        let mut strings = Self::default();
+        for (slot, (field, renamed)) in strings.slots_mut().into_iter().zip(Self::FIELDS) {
+            let text = if renamed.is_empty() {
+                catalog.remove(&camel_case(field))
+            } else {
+                catalog.remove(*renamed)
+            };
+            *slot = text.unwrap_or_else(|| panic!("no text for {field} in the locale JSON"));
+        }
+        assert!(catalog.is_empty(), "the locale JSON has an unknown key");
+        strings
     }
 }
 

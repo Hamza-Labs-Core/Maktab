@@ -393,6 +393,9 @@ impl EngineSession for TestAdapter {
                     text: String::new(),
                 }
             }
+            Command::SceneOp(_) => {
+                return Err(WebErrorCode::Unsupported);
+            }
         };
         let status = if substituted(&node.text, fonts) {
             PatchStatus::Substituted

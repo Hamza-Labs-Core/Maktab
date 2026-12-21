@@ -18,6 +18,7 @@ use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, UnlockInput,
 };
+use maktab_protocol::web::scene::{ScenePoint, SceneReply, SceneRequest, SceneTarget};
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
     RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
@@ -150,6 +151,46 @@ pub trait EngineSession {
         _nav_epoch: u32,
         _nav_seq: u64,
     ) -> Result<GridEdge, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn scene_slide_detail(
+        &self,
+        _slide: u64,
+    ) -> Result<maktab_protocol::web::scene::SlideDetail, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn scene_hit_test(
+        &self,
+        _page_or_slide: u64,
+        _point: ScenePoint,
+    ) -> Result<Option<SceneTarget>, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn scene_render_slide(
+        &mut self,
+        _slide: u64,
+        _long_edge: u32,
+        _is_thumb: bool,
+        _limits: &Limits,
+        _fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn scene_render_page(
+        &mut self,
+        _page: u32,
+        _view: Viewport,
+        _limits: &Limits,
+        _fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 }
@@ -308,17 +349,32 @@ impl<E: EngineSession> Dispatcher<E> {
         envelope.rev = self.rev;
         match envelope.encode() {
             Ok(header) => Outbound { header, payload },
-            Err(_) => {
-                // Only an oversized patch can exceed the control cap. The commit already
-                // happened, so acknowledge it with a paged patch instead of losing it.
+            Err(code) => {
+                // Only an oversized patch can be trimmed without losing an already-committed op.
                 if let Reply::Applied { patch, .. } | Reply::Semantics(patch) = &mut envelope.body {
                     patch.upserts.clear();
                     patch.removed.clear();
                     patch.status = PatchStatus::Partial;
+                    if let Ok(header) = envelope.encode() {
+                        return Outbound { header, payload };
+                    }
                 }
+                // Any other oversized reply must become Reply::Failed(Limit), never an empty header
+                // (which the supervisor would treat as a worker crash loop).
+                let mut failed = head.with(Reply::Failed {
+                    code: if code == WebErrorCode::Limit {
+                        WebErrorCode::Limit
+                    } else {
+                        code
+                    },
+                    retryable: false,
+                });
+                failed.rev = self.rev;
                 Outbound {
-                    header: envelope.encode().unwrap_or_default(),
-                    payload,
+                    header: failed
+                        .encode()
+                        .expect("Reply::Failed always fits inside MAX_HEADER_BYTES"),
+                    payload: Payload::None,
                 }
             }
         }
@@ -485,6 +541,7 @@ impl<E: EngineSession> Dispatcher<E> {
             }
             Request::Pdf(pdf) => self.handle_pdf(&head, pdf, started),
             Request::Sheet(sheet) => self.handle_sheet(&head, sheet),
+            Request::Scene(scene) => self.handle_scene(&head, scene, started),
         };
         Some(match result {
             Ok((reply, payload)) => self.encode(head, reply, payload),
@@ -877,6 +934,162 @@ impl<E: EngineSession> Dispatcher<E> {
                     nav_seq,
                 )
                 .map(|edge| (Reply::Sheet(SheetReply::Edge(edge)), Payload::None)),
+        }
+    }
+
+    fn handle_scene(
+        &mut self,
+        head: &EnvelopeHead,
+        scene: SceneRequest,
+        started: u64,
+    ) -> Result<(Reply, Payload), WebErrorCode> {
+        if !matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7) {
+            return Err(WebErrorCode::Unsupported);
+        }
+        self.opened()?;
+        let _guard = Self::context(head, None).span().entered();
+        match scene {
+            SceneRequest::Inspect => self
+                .document
+                .scene_inspect()
+                .map(|reply| (Reply::Scene(reply), Payload::None)),
+            SceneRequest::SlideDetail { slide } => self
+                .document
+                .scene_slide_detail(slide)
+                .map(|detail| (Reply::Scene(SceneReply::SlideDetail(detail)), Payload::None)),
+            SceneRequest::HitTest {
+                page_or_slide,
+                point,
+            } => self
+                .document
+                .scene_hit_test(page_or_slide, point)
+                .map(|hit| (Reply::Scene(SceneReply::Hit(hit)), Payload::None)),
+            SceneRequest::RenderSlide {
+                slide,
+                long_edge,
+                thumbnail,
+            } => {
+                if !self.fonts.has(PackId::Base) {
+                    return Ok((Reply::NeedPack(PackId::Base), Payload::None));
+                }
+                if self.leases.len() >= usize::from(self.limits.frame_credits) {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let surface = self.document.scene_render_slide(
+                    slide,
+                    long_edge,
+                    thumbnail,
+                    &self.limits,
+                    &self.fonts,
+                )?;
+                let len = pixels::checked_len(surface.w, surface.h, self.limits.max_surface_px)?;
+                if self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+                let lease = self.next_lease;
+                self.next_lease = self.next_lease.wrapping_add(1).max(1);
+                self.leases.push((lease, rgba.len()));
+                let mode = self
+                    .link
+                    .as_ref()
+                    .map_or(PixelMode::StraightRgba8, |link| link.pixel);
+                let frame = FrameMeta {
+                    lease,
+                    x: 0,
+                    y: 0,
+                    w: surface.w,
+                    h: surface.h,
+                    stride: surface.w * 4,
+                    partial: surface.partial,
+                    mode,
+                };
+                tracing::info!(
+                    name: "render.frame",
+                    engine = self.engine.as_str(),
+                    generation = head.generation,
+                    mode = mode.as_str(),
+                    byte_len = rgba.len() as u64,
+                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+                    outcome = "ok",
+                    "slide frame rendered"
+                );
+                let payload = match mode {
+                    PixelMode::Bitmap => Payload::Pixels {
+                        rgba,
+                        w: surface.w,
+                        h: surface.h,
+                    },
+                    PixelMode::StraightRgba8 => Payload::Bytes(rgba),
+                };
+                Ok((Reply::Frame(frame), payload))
+            }
+            SceneRequest::RenderPage {
+                page,
+                x,
+                y,
+                w,
+                h,
+                scale,
+                font_epoch,
+            } => {
+                if !self.fonts.has(PackId::Base) {
+                    return Ok((Reply::NeedPack(PackId::Base), Payload::None));
+                }
+                let len = pixels::checked_len(w, h, self.limits.max_surface_px)?;
+                if self.leases.len() >= usize::from(self.limits.frame_credits)
+                    || self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes
+                {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let view = Viewport {
+                    x,
+                    y,
+                    w,
+                    h,
+                    scale,
+                    font_epoch,
+                };
+                let surface =
+                    self.document
+                        .scene_render_page(page, view, &self.limits, &self.fonts)?;
+                if surface.w != w || surface.h != h {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+                let lease = self.next_lease;
+                self.next_lease = self.next_lease.wrapping_add(1).max(1);
+                self.leases.push((lease, rgba.len()));
+                let mode = self
+                    .link
+                    .as_ref()
+                    .map_or(PixelMode::StraightRgba8, |link| link.pixel);
+                let frame = FrameMeta {
+                    lease,
+                    x,
+                    y,
+                    w,
+                    h,
+                    stride: w * 4,
+                    partial: surface.partial,
+                    mode,
+                };
+                tracing::info!(
+                    name: "render.frame",
+                    engine = self.engine.as_str(),
+                    generation = head.generation,
+                    mode = mode.as_str(),
+                    byte_len = rgba.len() as u64,
+                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+                    outcome = "ok",
+                    "diagram page rendered"
+                );
+                let payload = match mode {
+                    PixelMode::Bitmap => Payload::Pixels { rgba, w, h },
+                    PixelMode::StraightRgba8 => Payload::Bytes(rgba),
+                };
+                Ok((Reply::Frame(frame), payload))
+            }
         }
     }
 
