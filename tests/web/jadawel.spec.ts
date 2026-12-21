@@ -508,6 +508,8 @@ for (const engine of [chromium, firefox, webkit]) {
         calendarXlsx,
       );
       await crash.page.locator("#grid-cell-r0-c1").click();
+      await crash.page.locator('#jadawelWorkspace[data-sheet-active="B1"]').waitFor();
+      await settled(crash.page);
       await crash.page.locator("#sheetFormulaInput").fill("بعد التعديل");
       await crash.page.locator("#sheetFormulaInput").press("Enter");
       await crash.page.waitForFunction(
@@ -801,15 +803,11 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.keyboard.press("Enter");
       await page.locator("#jadawelGrid:focus").waitFor();
 
-      // P2-3: Synchronous >192 KiB paste refusal reconciles pending state so Export never hangs.
+      // P2-3: Synchronous >192 KiB entry refusal reconciles pending state so Export never hangs.
+      // Fill the formula bar directly (Firefox strips clipboardData on synthetic ClipboardEvent).
       await goTo(page, "B3");
-      await page.evaluate(() => {
-        const data = new DataTransfer();
-        data.setData("text/plain", "x".repeat(200_000));
-        document
-          .querySelector("#jadawelGrid")
-          ?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-      });
+      await settled(page);
+      await page.locator("#sheetFormulaInput").fill("x".repeat(200_000));
       await page.locator("#sheetExportXlsx").click();
       await page.locator("#sheetRefusedBanner").waitFor();
       await settled(page);
