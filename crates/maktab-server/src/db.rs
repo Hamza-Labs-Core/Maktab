@@ -79,7 +79,7 @@ pub const IDENTITY_RESTORE_SERVICE_ROLE: &str = "maktab_identity_restore";
 
 /// Start of every transaction of the identity restore path.
 pub const BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_identity_restore; \
-     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
+     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true);";
 
 /// First statement of every locator transaction.
 pub const SET_DRIVE_LOCATOR_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_locator";
@@ -305,6 +305,11 @@ mod tests {
         assert!(SET_DRIVE_APP_ROLE_SQL.ends_with(DRIVE_APP_SERVICE_ROLE));
         assert!(SET_DRIVE_LOCATOR_ROLE_SQL.ends_with(DRIVE_LOCATOR_SERVICE_ROLE));
         assert!(PIN_DRIVE_SEARCH_PATH_SQL.contains("'pg_catalog, public, pg_temp', true"));
+        assert!(BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL
+            .starts_with(&format!("SET LOCAL ROLE {IDENTITY_RESTORE_SERVICE_ROLE};")));
+        assert!(
+            BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL.contains("'pg_catalog, public, pg_temp', true")
+        );
         assert!(SET_LOOKUP_SQL.contains(LOOKUP_GUC));
         assert!(SET_LOOKUP_SQL.contains("$1"));
         for guc in [TENANT_GUC, WORKSPACE_GUC, REGION_GUC, LOOKUP_GUC] {

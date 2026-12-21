@@ -1531,6 +1531,20 @@ fn the_guard_sees_split_quoted_lower_case_and_dynamic_writes() {
             "merge into public.acl_entries e using src s on true when matched then delete",
             true,
         ),
+        // PL/pgSQL `IF ... THEN UPDATE/DELETE` must not be swallowed by the MERGE arm.
+        (
+            "IF cond THEN UPDATE public.acl_entries SET role = 1; END IF;",
+            true,
+        ),
+        (
+            "IF cond THEN DELETE FROM acl_entries WHERE true; END IF;",
+            true,
+        ),
+        (
+            "MERGE INTO share_links s USING src ON true WHEN MATCHED THEN UPDATE SET a = 1; \
+             IF cond THEN UPDATE acl_entries SET role = 1; END IF;",
+            true,
+        ),
         (
             "MERGE INTO share_links l USING acl_entries e ON true WHEN MATCHED THEN DELETE",
             false,

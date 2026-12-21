@@ -359,13 +359,14 @@ pub trait IdentityRestore: Send + Sync {
     fn checkpoint(&self) -> Result<Option<UnixTime>, StoreError>;
     /// Startup, when the store is not fenced: make again only the entries of `ledger` the
     /// store lacks (a change whose commit failed after its append), each recorded as
-    /// applied, and move the checkpoint. Nothing else is fenced or signed out. Returns how
-    /// many were made.
+    /// applied, and move the checkpoint. Nothing else is fenced or signed out. Returns
+    /// `Ok(None)` if the store is (or concurrently became) fenced; otherwise
+    /// `Ok(Some(redone))`.
     fn apply_missing(
         &self,
         ledger: &[IdentityLedgerEntry],
         now: UnixTime,
-    ) -> Result<usize, StoreError>;
+    ) -> Result<Option<usize>, StoreError>;
     /// Make every entry of `ledger` the store lacks again, sign out what was issued before
     /// the restore point, move the checkpoint, and lift the fence. Safe to run again after
     /// a failure.
@@ -452,7 +453,14 @@ pub fn startup(
         return Ok(Startup::Fenced);
     }
     let entries = ledger.read_since(store.checkpoint()?)?;
-    let redone = store.apply_missing(&entries, now)?;
+    let Some(redone) = store.apply_missing(&entries, now)? else {
+        tracing::warn!(
+            name: "auth.restore_fence_set",
+            region = ledger.region().as_str(),
+            "identity store fenced until the restore reconcile applies the ledger"
+        );
+        return Ok(Startup::Fenced);
+    };
     if redone > 0 {
         tracing::warn!(
             name: "auth.ledger_entries_applied",

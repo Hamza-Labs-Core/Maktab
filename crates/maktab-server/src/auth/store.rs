@@ -676,12 +676,12 @@ impl IdentityRestore for InMemoryAuthStore {
         &self,
         ledger: &[IdentityLedgerEntry],
         now: UnixTime,
-    ) -> Result<usize, StoreError> {
+    ) -> Result<Option<usize>, StoreError> {
         let mut state = self.lock()?;
         if state.restore_pending {
-            return Ok(0);
+            return Ok(None);
         }
-        Ok(self.redo_missing(&mut state, ledger, now))
+        Ok(Some(self.redo_missing(&mut state, ledger, now)))
     }
 
     fn reconcile_identity(

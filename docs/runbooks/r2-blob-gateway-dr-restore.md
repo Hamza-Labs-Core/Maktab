@@ -43,7 +43,7 @@ To prevent revocation rollback:
 
 1. **Keep the regional blob Worker closed (`ROLLOUT_MODE = "deny_first"`).**
    Do not re-open blob traffic until reconciliation and epoch rotation complete.
-2. **Restore PostgreSQL** from the in-region snapshot/WAL archive. **Before any server connects to it**, fence the identity store if the restore went back into the same cluster on the same timeline (`SELECT auth_restore_fence()` as the `maktab_identity_restore` role). A restore into another cluster, or onto a new timeline, fences it by itself (see [Sign-outs, devices and memberships](#sign-outs-devices-and-memberships)).
+2. **Restore PostgreSQL** from the in-region snapshot/WAL archive. **Before any server connects to it**, fence the identity store if the restore went back into the same cluster on the same timeline (`BEGIN; SET LOCAL ROLE maktab_identity_restore; SELECT auth_restore_fence(); COMMIT;` using the `NOINHERIT` identity restore login). A restore into another cluster, or onto a new timeline, fences it by itself (see [Sign-outs, devices and memberships](#sign-outs-devices-and-memberships)).
 3. **Reconcile from the external in-region WORM revocation ledger:**
    - Read all `RevocationLedgerEntry` records for the region from the object-locked ledger bucket/store.
    - Replay every entry into PostgreSQL via `DriveStore::reconcile_revocation_ledger_and_rotate_epoch`:
@@ -95,7 +95,7 @@ Sign-outs go ahead even when the ledger cannot be written, logged as `auth.ledge
 
 The database fences itself. Migration `0610_identity_restore_fence` records the cluster's system identifier and its timeline in `auth_restore_state`, and `auth_restore_pending()` is true when either no longer matches. So a restore into another cluster, or a point-in-time recovery onto a new timeline, is fenced before any server runs, whether or not anyone remembered to fence it. A failover or promotion of a replica also changes the timeline and fences the store: everyone signs in again, which is right, because a replica can lose the last commits.
 
-A restore back into the same cluster on the same timeline (a filesystem snapshot put back in place) looks the same as before. That one must be fenced by hand, before any server connects: `SELECT auth_restore_fence()` as the `maktab_identity_restore` role (`IdentityRestore::mark_restored`).
+A restore back into the same cluster on the same timeline (a filesystem snapshot put back in place) looks the same as before. That one must be fenced by hand, before any server connects: `BEGIN; SET LOCAL ROLE maktab_identity_restore; SELECT auth_restore_fence(); COMMIT;` using the `NOINHERIT` identity restore login (`IdentityRestore::mark_restored`).
 
 The restore work runs as its own role, `maktab_identity_restore`, through a login of its own (`PgIdentityRestore::open`). The app role cannot fence, lift or read the applied ids: only the reconcile lifts the fence, and only after it has made every ledgered entry.
 

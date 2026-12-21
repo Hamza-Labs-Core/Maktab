@@ -19,8 +19,8 @@
 //! function.
 
 use super::ledger::{
-    checkpoint_after, newest, reconcile_region, startup, IdentityLedgerEntry, IdentityLedgerSink,
-    IdentityReconcile, IdentityRecorder, IdentityRestore, IdentityRevocation, Startup,
+    reconcile_region, startup, IdentityLedgerEntry, IdentityLedgerSink, IdentityReconcile,
+    IdentityRecorder, IdentityRestore, IdentityRevocation, Startup, CHECKPOINT_MARGIN_SECS,
 };
 use super::store::StoreError;
 use crate::db::{
@@ -268,54 +268,64 @@ impl IdentityRestore for PgIdentityRestore {
         &self,
         ledger: &[IdentityLedgerEntry],
         _now: UnixTime,
-    ) -> Result<usize, StoreError> {
+    ) -> Result<Option<usize>, StoreError> {
         let entries = self.entries(ledger);
+        let checkpoint = entries
+            .iter()
+            .map(|entry| entry.revoked_at)
+            .max()
+            .map(|newest| {
+                timestamp(UnixTime(
+                    newest.secs().saturating_sub(CHECKPOINT_MARGIN_SECS),
+                ))
+            });
         let mut client = self.client();
         let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
         if Self::pending(&mut tx)? {
-            return Ok(0);
+            return Ok(None);
         }
         let redone = Self::redo_missing(&mut tx, &entries)?;
-        if let Some(checkpoint) = checkpoint_after(ledger) {
-            tx.execute("SELECT auth_restore_advance($1)", &[&timestamp(checkpoint)])
-                .map_err(unavailable)?;
+        let advanced: bool = tx
+            .query_one("SELECT auth_restore_advance($1)", &[&checkpoint])
+            .map_err(unavailable)?
+            .get(0);
+        if !advanced {
+            return Ok(None);
         }
         tx.commit().map_err(unavailable)?;
-        Ok(redone)
+        Ok(Some(redone))
     }
 
     fn reconcile_identity(
         &self,
         ledger: &[IdentityLedgerEntry],
-        now: UnixTime,
+        _now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError> {
         let entries = self.entries(ledger);
-        let pending = {
-            let mut client = self.client();
-            let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
-            let pending = Self::pending(&mut tx)?;
+        let newest = entries.iter().map(|entry| entry.revoked_at).max();
+        let checkpoint =
+            newest.map(|at| timestamp(UnixTime(at.secs().saturating_sub(CHECKPOINT_MARGIN_SECS))));
+        let newest = newest.map(timestamp);
+        let mut client = self.client();
+        let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
+        let redone = Self::redo_missing(&mut tx, &entries)?;
+        let advanced: bool = tx
+            .query_one("SELECT auth_restore_advance($1)", &[&checkpoint])
+            .map_err(unavailable)?
+            .get(0);
+        if advanced {
             tx.commit().map_err(unavailable)?;
-            pending
-        };
-        if !pending {
-            // Not restored: only what is missing, as at startup.
-            let redone = self.apply_missing(ledger, now)?;
             return Ok(IdentityReconcile {
                 redone,
                 ..IdentityReconcile::default()
             });
         }
-        let mut client = self.client();
-        let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
-        let redone = Self::redo_missing(&mut tx, &entries)?;
         let ids: Vec<Uuid> = entries
             .iter()
             .map(|entry| entry.entry_id)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let newest = newest(ledger).map(timestamp);
-        let checkpoint = checkpoint_after(ledger).map(timestamp);
         let signed_out: i64 = tx
             .query_one(
                 "SELECT auth_restore_lift($1, $2, $3)",
@@ -324,20 +334,11 @@ impl IdentityRestore for PgIdentityRestore {
             .map_err(unavailable)?
             .get(0);
         tx.commit().map_err(unavailable)?;
-        let done = IdentityReconcile {
+        Ok(IdentityReconcile {
             redone,
             signed_out: usize::try_from(signed_out).unwrap_or(usize::MAX),
             lifted: true,
-        };
-        tracing::info!(
-            name: "auth.restore_reconcile",
-            region = self.region.as_str(),
-            redone = done.redone,
-            signed_out = done.signed_out,
-            outcome = "reconciled",
-            "identity ledger applied to the restored primary"
-        );
-        Ok(done)
+        })
     }
 }
 

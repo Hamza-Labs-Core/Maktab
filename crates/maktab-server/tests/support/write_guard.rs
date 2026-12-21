@@ -285,8 +285,15 @@ pub fn writes(sql: &str, tables: &[&str]) -> Writes {
                     found.dynamic = true;
                 }
             }
-            // MERGE ... WHEN MATCHED THEN UPDATE / THEN DELETE writes the merged table.
-            "update" | "delete" if before == "then" => {
+            // MERGE ... WHEN MATCHED THEN UPDATE SET / THEN DELETE writes the merged table.
+            // Narrowed so PL/pgSQL `IF ... THEN UPDATE <table>` / `THEN DELETE FROM <table>`
+            // fall through to the direct UPDATE / DELETE arms below.
+            "update" if before == "then" && next == "set" => {
+                if let Some(table) = merging.filter(|table| tables.contains(table)) {
+                    found.tables.push(table.to_owned());
+                }
+            }
+            "delete" if before == "then" && next != "from" => {
                 if let Some(table) = merging.filter(|table| tables.contains(table)) {
                     found.tables.push(table.to_owned());
                 }

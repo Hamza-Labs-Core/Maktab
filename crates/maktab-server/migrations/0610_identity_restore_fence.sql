@@ -26,6 +26,8 @@ BEGIN
 END
 $$;
 
+GRANT USAGE ON SCHEMA public TO maktab_identity_restore;
+
 ALTER TABLE auth_restore_state
     ADD COLUMN system_identifier bigint,
     ADD COLUMN timeline integer,
@@ -38,7 +40,7 @@ GRANT UPDATE (system_identifier, timeline, ledger_checkpoint) ON auth_restore_st
 CREATE FUNCTION auth_restore_system()
 RETURNS bigint
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT system_identifier FROM pg_catalog.pg_control_system();
 $$;
@@ -47,7 +49,7 @@ $$;
 CREATE FUNCTION auth_restore_timeline()
 RETURNS integer
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT CASE WHEN pg_catalog.pg_is_in_recovery() THEN NULL
            ELSE ('x' || pg_catalog.substr(
@@ -66,7 +68,7 @@ UPDATE auth_restore_state
 CREATE OR REPLACE FUNCTION auth_restore_pending()
 RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT coalesce((
         SELECT s.reconcile_pending
@@ -80,7 +82,7 @@ $$;
 CREATE FUNCTION auth_restore_checkpoint()
 RETURNS timestamptz
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT ledger_checkpoint FROM public.auth_restore_state;
 $$;
@@ -91,14 +93,17 @@ $$;
 CREATE FUNCTION auth_restore_advance(p_checkpoint timestamptz)
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
-    IF public.auth_restore_pending() THEN
+    PERFORM 1 FROM public.auth_restore_state FOR UPDATE;
+    IF NOT FOUND OR public.auth_restore_pending() THEN
         RETURN false;
     END IF;
-    UPDATE public.auth_restore_state
-       SET ledger_checkpoint = greatest(ledger_checkpoint, p_checkpoint);
+    IF p_checkpoint IS NOT NULL THEN
+        UPDATE public.auth_restore_state
+           SET ledger_checkpoint = greatest(ledger_checkpoint, p_checkpoint);
+    END IF;
     RETURN true;
 END;
 $$;
@@ -109,7 +114,7 @@ CREATE FUNCTION auth_restore_lift(
     p_newest timestamptz, p_entries uuid[], p_checkpoint timestamptz)
 RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_cutoff timestamptz;
@@ -117,6 +122,9 @@ DECLARE
     v_families bigint;
 BEGIN
     PERFORM 1 FROM public.auth_restore_state FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'auth_restore_state row missing' USING ERRCODE = 'MK409';
+    END IF;
     IF NOT public.auth_restore_pending() THEN
         RAISE EXCEPTION 'identity store is not fenced' USING ERRCODE = 'MK409';
     END IF;
