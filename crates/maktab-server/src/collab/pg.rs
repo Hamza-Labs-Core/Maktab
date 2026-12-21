@@ -1,15 +1,17 @@
-//! Production PostgreSQL 16 `GenesisStore` backed by `0501_collab_genesis.sql` (`S05-01`).
+//! Production PostgreSQL 16 `GenesisStore` backed by `0501_collab_genesis.sql` and
+//! `0502_collab_log.sql` (`S05-01` & `S05-02`).
 //!
 //! - Uses a `NOINHERIT` runtime login whose single membership is `maktab_collab`.
 //! - Every transaction switches to `maktab_collab` (`SET_COLLAB_ROLE_SQL`), pins
 //!   `search_path` to `'pg_catalog, public, pg_temp'` (`PIN_SEARCH_PATH_SQL`), and binds
-//!   `maktab.tenant_id` / `maktab.workspace_id` with parameterized `pg_catalog.set_config`.
-//! - Writes `collab_sources`, `collab_manifests`, and `collab_genesis` atomically inside one
-//!   transaction, allowing idempotent reuse of an identical immutable `blob_id` while failing
-//!   closed on conflicting digests or duplicate `(doc_id, epoch)`.
+//!   `maktab.tenant_id`, `maktab.workspace_id`, and `maktab.region` via parameterized
+//!   `pg_catalog.set_config`.
+//! - Enforces the `0502_collab_log.sql` published-upload trigger in the same transaction
+//!   so an unscanned, rejected, missing, Vault, or cross-workspace upload can never
+//!   produce a genesis, manifest, or source row.
 
 use crate::collab::genesis::{
-    GenesisCommit, GenesisScope, GenesisStore, INSERT_COLLAB_GENESIS_SQL,
+    GenesisCommit, GenesisScope, GenesisStore, PublishedUploadSource, INSERT_COLLAB_GENESIS_SQL,
     INSERT_COLLAB_MANIFEST_SQL, INSERT_COLLAB_SOURCE_SQL, SELECT_COLLAB_GENESIS_SQL,
     SELECT_COLLAB_MANIFEST_SQL, SELECT_COLLAB_SOURCE_SQL,
 };
@@ -21,6 +23,7 @@ use maktab_protocol::collab::{
     Artifact, BlobId, Checkpoint, Codec, CollabError, CorruptInputCode, Digest, Manifest,
     NativeKind, Stamp,
 };
+use maktab_protocol::HomeRegion;
 use postgres::error::SqlState;
 use postgres::{Client, Transaction};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,20 +32,24 @@ use uuid::Uuid;
 
 const BIND_SCOPE_GUCS_SQL: &str = "\
 SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
-       pg_catalog.set_config('maktab.workspace_id', $2::text, true)";
+       pg_catalog.set_config('maktab.workspace_id', $2::text, true), \
+       pg_catalog.set_config('maktab.region', $3::text, true)";
 
 /// Production PostgreSQL 16 [`GenesisStore`] implementation.
 pub struct PostgresGenesisStore {
     client: Mutex<Client>,
+    region: HomeRegion,
     fail_before_commit: AtomicBool,
     last_pg_diag: Mutex<Option<String>>,
 }
 
 impl PostgresGenesisStore {
-    /// Wrap a PostgreSQL client connected as the `NOINHERIT` collaboration runtime login.
-    pub fn new(client: Client) -> Self {
+    /// Wrap a PostgreSQL client connected as the `NOINHERIT` collaboration runtime login
+    /// in `region`.
+    pub fn new(client: Client, region: HomeRegion) -> Self {
         Self {
             client: Mutex::new(client),
+            region,
             fail_before_commit: AtomicBool::new(false),
             last_pg_diag: Mutex::new(None),
         }
@@ -117,6 +124,7 @@ impl PostgresGenesisStore {
 fn begin_scoped_tx<'a>(
     client: &'a mut Client,
     scope: GenesisScope,
+    region: HomeRegion,
 ) -> Result<Transaction<'a>, (&'static str, postgres::Error)> {
     let mut tx = client.transaction().map_err(|e| ("begin_tx", e))?;
     tx.execute(SET_COLLAB_ROLE_SQL, &[])
@@ -125,12 +133,22 @@ fn begin_scoped_tx<'a>(
         .map_err(|e| ("pin_search_path", e))?;
     let tenant_str = scope.tenant_id.0.to_string();
     let workspace_str = scope.workspace_id.0.to_string();
-    tx.execute(BIND_SCOPE_GUCS_SQL, &[&tenant_str, &workspace_str])
-        .map_err(|e| ("bind_gucs", e))?;
+    let region_str = region.as_str();
+    tx.execute(
+        BIND_SCOPE_GUCS_SQL,
+        &[&tenant_str, &workspace_str, &region_str],
+    )
+    .map_err(|e| ("bind_gucs", e))?;
     Ok(tx)
 }
 
 fn map_pg_error(err: &postgres::Error, genesis_epoch: Option<u32>) -> CollabError {
+    if let Some(db) = err.as_db_error() {
+        let code = db.code().code();
+        if matches!(code, "MK401" | "MK409" | "MK503") {
+            return CollabError::PermissionDenied;
+        }
+    }
     match err.code() {
         Some(code) if *code == SqlState::INSUFFICIENT_PRIVILEGE => CollabError::PermissionDenied,
         Some(code) if *code == SqlState::UNIQUE_VIOLATION => match genesis_epoch {
@@ -165,12 +183,17 @@ fn to_digest(bytes: Vec<u8>) -> Result<Digest, CollabError> {
 
 impl GenesisStore for PostgresGenesisStore {
     fn commit_genesis_atomic(&mut self, commit: GenesisCommit) -> Result<(), CollabError> {
+        if commit.published_source.home_region != self.region {
+            return Err(CollabError::PermissionDenied);
+        }
         let manifest_json =
             serde_json::to_string(&commit.manifest).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidManifest,
             })?;
         let byte_len =
             i64::try_from(commit.source.bytes).map_err(|_| CollabError::BudgetExceeded)?;
+        let version_seq_i64 = i64::try_from(commit.published_source.version_seq)
+            .map_err(|_| CollabError::BudgetExceeded)?;
         let manifest_ver =
             i16::try_from(commit.manifest.version).map_err(|_| CollabError::CorruptInput {
                 code: CorruptInputCode::InvalidManifest,
@@ -181,11 +204,12 @@ impl GenesisStore for PostgresGenesisStore {
             i16::try_from(commit.checkpoint.at.schema).map_err(|_| CollabError::BudgetExceeded)?;
 
         let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        let mut tx = begin_scoped_tx(&mut client, commit.scope)
+        let mut tx = begin_scoped_tx(&mut client, commit.scope, self.region)
             .map_err(|(stage, e)| self.record_pg_err(stage, &e, None))?;
 
-        // 1. Insert immutable source artifact; if `(tenant, workspace, blob_id)` already exists,
-        //    verify every column matches identically or fail closed.
+        // 1. Insert immutable source artifact; the `collab_sources_require_published_upload`
+        //    trigger enforces that the source passed quarantine and was published as a Drive
+        //    version in the same workspace inside this transaction.
         let inserted_source = tx
             .execute(
                 INSERT_COLLAB_SOURCE_SQL,
@@ -197,6 +221,10 @@ impl GenesisStore for PostgresGenesisStore {
                     &commit.source.sha256.0.as_slice(),
                     &byte_len,
                     &commit.storage_key,
+                    &commit.published_source.item_id,
+                    &version_seq_i64,
+                    &commit.published_source.upload_id,
+                    &commit.published_source.final_ref.0.as_slice(),
                 ],
             )
             .map_err(|e| self.record_pg_err("insert_source", &e, None))?;
@@ -217,10 +245,18 @@ impl GenesisStore for PostgresGenesisStore {
             let existing_sha: Vec<u8> = existing.get(1);
             let existing_len: i64 = existing.get(2);
             let existing_key: String = existing.get(3);
+            let existing_item: Option<Uuid> = existing.get(4);
+            let existing_ver_seq: Option<i64> = existing.get(5);
+            let existing_upload: Option<Uuid> = existing.get(6);
+            let existing_final: Option<Vec<u8>> = existing.get(7);
             if existing_kind != commit.source.kind.as_str()
                 || existing_sha.as_slice() != commit.source.sha256.0.as_slice()
                 || existing_len != byte_len
                 || existing_key != commit.storage_key
+                || existing_item != Some(commit.published_source.item_id)
+                || existing_ver_seq != Some(version_seq_i64)
+                || existing_upload != Some(commit.published_source.upload_id)
+                || existing_final.as_deref() != Some(commit.published_source.final_ref.0.as_slice())
             {
                 let _ = tx.rollback();
                 return Err(CollabError::CorruptInput {
@@ -310,7 +346,7 @@ impl GenesisStore for PostgresGenesisStore {
     ) -> Result<Option<GenesisCommit>, CollabError> {
         let epoch_i32 = i32::try_from(epoch).map_err(|_| CollabError::BudgetExceeded)?;
         let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        let mut tx = begin_scoped_tx(&mut client, scope)
+        let mut tx = begin_scoped_tx(&mut client, scope, self.region)
             .map_err(|(stage, e)| self.record_pg_err(stage, &e, None))?;
 
         let row_opt = tx
@@ -344,6 +380,10 @@ impl GenesisStore for PostgresGenesisStore {
         let source_sha = to_digest(row.get(10))?;
         let byte_len_i64: i64 = row.get(11);
         let storage_key: String = row.get(12);
+        let source_item_id: Option<Uuid> = row.get(13);
+        let source_version_seq: Option<i64> = row.get(14);
+        let source_upload_id: Option<Uuid> = row.get(15);
+        let source_final_ref: Option<Vec<u8>> = row.get(16);
 
         tx.commit().map_err(|e| map_pg_error(&e, None))?;
 
@@ -370,9 +410,28 @@ impl GenesisStore for PostgresGenesisStore {
                 code: CorruptInputCode::DigestMismatch,
             });
         }
+        let published_source = PublishedUploadSource {
+            item_id: source_item_id.ok_or(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidManifest,
+            })?,
+            version_seq: u64::try_from(source_version_seq.ok_or(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidManifest,
+            })?)
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidManifest,
+            })?,
+            upload_id: source_upload_id.ok_or(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidManifest,
+            })?,
+            final_ref: to_digest(source_final_ref.ok_or(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidManifest,
+            })?)?,
+            home_region: self.region,
+        };
 
         Ok(Some(GenesisCommit {
             scope,
+            published_source,
             storage_key,
             source: Artifact {
                 blob: BlobId(blob_id),

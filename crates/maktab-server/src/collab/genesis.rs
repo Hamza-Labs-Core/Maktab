@@ -1,10 +1,12 @@
-//! Server-side immutable source import & canonical CRDT genesis publisher (`S05-01`).
+//! Server-side immutable source import & canonical CRDT genesis publisher (`S05-01` & `S05-02`).
 //!
-//! 1. Verifies source bytes against declared length & SHA-256 under a workspace-scoped key.
-//! 2. Parses in a bounded offline sandbox (`inventory_source`) and validates the manifest.
-//! 3. Builds a single canonical CRDT genesis with deterministic entity UUIDs and a pinned
+//! 1. Requires a link to a Standard upload that passed quarantine scanning and was published
+//!    as a Drive version in the SAME workspace, checked in the same transaction (`S05-02`).
+//! 2. Verifies source bytes against declared length & SHA-256 under a workspace-scoped key.
+//! 3. Parses in a bounded offline sandbox (`inventory_source`) and validates the manifest.
+//! 4. Builds a single canonical CRDT genesis with deterministic entity UUIDs and a pinned
 //!    verified native projection (checking clean byte-identical round-trip).
-//! 4. Commits `(source, manifest, genesis_checkpoint, projection_digest)` atomically;
+//! 5. Commits `(source, manifest, genesis_checkpoint, projection_digest)` atomically;
 //!    refuses partial publication if any stage fails or is interrupted.
 
 use maktab_collab::engine::{EngineCapabilities, EngineConfig};
@@ -19,17 +21,22 @@ use maktab_protocol::collab::{
     ActionSource, Artifact, BlobId, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest,
     Intent, LocalOrigin, Manifest, NativeKind, COLLAB_SCHEMA_VERSION,
 };
+use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
+use std::collections::BTreeMap;
+use uuid::Uuid;
 
 /// Parameterized SQL statements executed inside one PostgreSQL transaction by a regional
-/// `GenesisStore` adapter (`0501_collab_genesis.sql`).
+/// `GenesisStore` adapter (`0501_collab_genesis.sql` + `0502_collab_log.sql`).
 pub const INSERT_COLLAB_SOURCE_SQL: &str = "\
 INSERT INTO collab_sources \
-    (tenant_id, workspace_id, blob_id, native_kind, sha256, byte_len, storage_key) \
-VALUES ($1, $2, $3, $4, $5, $6, $7) \
+    (tenant_id, workspace_id, blob_id, native_kind, sha256, byte_len, storage_key, \
+     source_item_id, source_version_seq, source_upload_id, source_final_ref) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
 ON CONFLICT (tenant_id, workspace_id, blob_id) DO NOTHING";
 
 pub const SELECT_COLLAB_SOURCE_SQL: &str = "\
-SELECT native_kind, sha256, byte_len, storage_key \
+SELECT native_kind, sha256, byte_len, storage_key, \
+       source_item_id, source_version_seq, source_upload_id, source_final_ref \
   FROM collab_sources \
  WHERE tenant_id = $1 AND workspace_id = $2 AND blob_id = $3";
 
@@ -56,7 +63,8 @@ pub const SELECT_COLLAB_GENESIS_SQL: &str = "\
 SELECT g.codec, g.schema_ver, g.manifest_digest, g.projection_digest, \
        g.checkpoint_bytes, g.stamp_vector, g.stamp_frontier, \
        m.manifest_json::text, \
-       s.blob_id, s.native_kind, s.sha256, s.byte_len, s.storage_key \
+       s.blob_id, s.native_kind, s.sha256, s.byte_len, s.storage_key, \
+       s.source_item_id, s.source_version_seq, s.source_upload_id, s.source_final_ref \
   FROM collab_genesis g \
   JOIN collab_manifests m \
     ON m.tenant_id = g.tenant_id \
@@ -68,9 +76,6 @@ SELECT g.codec, g.schema_ver, g.manifest_digest, g.projection_digest, \
    AND s.workspace_id = m.workspace_id \
    AND s.blob_id = m.source_blob_id \
  WHERE g.tenant_id = $1 AND g.workspace_id = $2 AND g.doc_id = $3 AND g.epoch = $4";
-use maktab_protocol::{ActorId, DocumentId, DocumentRole, TenantId, WorkspaceId};
-use std::collections::BTreeMap;
-use uuid::Uuid;
 
 /// Composite document isolation key `D = (tenant_id, workspace_id, doc_id)`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -90,11 +95,36 @@ impl GenesisScope {
     }
 }
 
+/// Verified link to an upload that passed scanning and was published as a Drive version
+/// in the same workspace (`S05-02`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PublishedUploadSource {
+    pub item_id: Uuid,
+    pub version_seq: u64,
+    pub upload_id: Uuid,
+    pub final_ref: Digest,
+    pub home_region: HomeRegion,
+}
+
+/// Scan/publication state of an upload tracked by [`InMemoryGenesisStore`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UploadScanState {
+    Quarantined,
+    Rejected,
+    Published {
+        version_seq: u64,
+        final_ref: Digest,
+        is_vault: bool,
+        home_region: HomeRegion,
+    },
+}
+
 /// Request to import immutable source bytes and publish a single canonical CRDT genesis.
 pub struct GenesisImportRequest<'a> {
     pub scope: GenesisScope,
     pub actor_id: ActorId,
     pub blob_id: BlobId,
+    pub published_source: PublishedUploadSource,
     pub kind: NativeKind,
     pub codec: Codec,
     pub expected_sha256: Digest,
@@ -107,6 +137,7 @@ pub struct GenesisImportRequest<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GenesisCommit {
     pub scope: GenesisScope,
+    pub published_source: PublishedUploadSource,
     pub storage_key: String,
     pub source: Artifact,
     pub source_bytes: Vec<u8>,
@@ -120,6 +151,7 @@ pub struct GenesisCommit {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublishedGenesis {
     pub scope: GenesisScope,
+    pub published_source: PublishedUploadSource,
     pub storage_key: String,
     pub manifest_digest: Digest,
     pub checkpoint: Checkpoint,
@@ -139,8 +171,9 @@ pub enum GenesisFailureStage {
 
 /// Transactional storage boundary for immutable genesis publication.
 pub trait GenesisStore {
-    /// Persist all four preservation artifacts atomically. Must leave ZERO partial rows or
-    /// blobs visible if any stage fails, and must reject overwriting an existing genesis.
+    /// Persist all four preservation artifacts atomically after checking the published
+    /// scanned upload in the SAME transaction. Must leave ZERO partial rows or blobs
+    /// visible if any check or write fails, and must reject overwriting an existing genesis.
     fn commit_genesis_atomic(&mut self, commit: GenesisCommit) -> Result<(), CollabError>;
 
     /// Load a previously published immutable genesis for `scope` and `epoch`.
@@ -151,10 +184,11 @@ pub trait GenesisStore {
     ) -> Result<Option<GenesisCommit>, CollabError>;
 }
 
-/// In-memory transactional `GenesisStore` with fault injection for chaos testing.
+/// In-memory transactional `GenesisStore` with published-upload gating and fault injection.
 #[derive(Debug, Default)]
 pub struct InMemoryGenesisStore {
-    sources: BTreeMap<(Uuid, Uuid, Uuid), (Artifact, String)>,
+    uploads: BTreeMap<(Uuid, Uuid, Uuid, Uuid), UploadScanState>,
+    sources: BTreeMap<(Uuid, Uuid, Uuid), (Artifact, String, PublishedUploadSource)>,
     records: BTreeMap<(Uuid, Uuid, Uuid, u32), GenesisCommit>,
     pub fail_stage: Option<GenesisFailureStage>,
 }
@@ -164,20 +198,80 @@ impl InMemoryGenesisStore {
         Self::default()
     }
 
+    /// Register an upload's scan/publication state in `(tenant_id, workspace_id, item_id, upload_id)`.
+    pub fn register_upload(
+        &mut self,
+        tenant_id: TenantId,
+        workspace_id: WorkspaceId,
+        item_id: Uuid,
+        upload_id: Uuid,
+        state: UploadScanState,
+    ) {
+        self.uploads
+            .insert((tenant_id.0, workspace_id.0, item_id, upload_id), state);
+    }
+
+    /// Convenience helper registering a clean, scanned, published Standard Drive version.
+    pub fn register_published_upload(
+        &mut self,
+        tenant_id: TenantId,
+        workspace_id: WorkspaceId,
+        source: PublishedUploadSource,
+    ) {
+        self.register_upload(
+            tenant_id,
+            workspace_id,
+            source.item_id,
+            source.upload_id,
+            UploadScanState::Published {
+                version_seq: source.version_seq,
+                final_ref: source.final_ref,
+                is_vault: false,
+                home_region: source.home_region,
+            },
+        );
+    }
+
     pub fn record_count(&self) -> usize {
         self.records.len()
+    }
+
+    pub fn source_count(&self) -> usize {
+        self.sources.len()
     }
 }
 
 impl GenesisStore for InMemoryGenesisStore {
     fn commit_genesis_atomic(&mut self, commit: GenesisCommit) -> Result<(), CollabError> {
+        // S05-02 gate: require a published, scanned, non-Vault Drive version in the SAME workspace.
+        let upload_key = (
+            commit.scope.tenant_id.0,
+            commit.scope.workspace_id.0,
+            commit.published_source.item_id,
+            commit.published_source.upload_id,
+        );
+        match self.uploads.get(&upload_key) {
+            Some(UploadScanState::Published {
+                version_seq,
+                final_ref,
+                is_vault: false,
+                home_region,
+            }) if *version_seq == commit.published_source.version_seq
+                && *final_ref == commit.published_source.final_ref
+                && *home_region == commit.published_source.home_region => {}
+            _ => return Err(CollabError::PermissionDenied),
+        }
+
         let source_key = (
             commit.scope.tenant_id.0,
             commit.scope.workspace_id.0,
             commit.source.blob.0,
         );
-        if let Some((existing_art, existing_key)) = self.sources.get(&source_key) {
-            if existing_art != &commit.source || existing_key != &commit.storage_key {
+        if let Some((existing_art, existing_key, existing_pub)) = self.sources.get(&source_key) {
+            if existing_art != &commit.source
+                || existing_key != &commit.storage_key
+                || existing_pub != &commit.published_source
+            {
                 return Err(CollabError::CorruptInput {
                     code: CorruptInputCode::DigestMismatch,
                 });
@@ -199,9 +293,13 @@ impl GenesisStore for InMemoryGenesisStore {
         if self.fail_stage.take().is_some() {
             return Err(CollabError::StorageFailed);
         }
-        self.sources
-            .entry(source_key)
-            .or_insert_with(|| (commit.source.clone(), commit.storage_key.clone()));
+        self.sources.entry(source_key).or_insert_with(|| {
+            (
+                commit.source.clone(),
+                commit.storage_key.clone(),
+                commit.published_source,
+            )
+        });
         self.records.insert(key, commit);
         Ok(())
     }
@@ -260,6 +358,10 @@ impl<S: GenesisStore> GenesisService<S> {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::DigestMismatch,
             });
+        }
+        if req.published_source.version_seq == 0 {
+            emit_genesis(req.codec, 0, "rejected", "permission_denied");
+            return Err(CollabError::PermissionDenied);
         }
 
         let inv = match inventory_source(
@@ -382,6 +484,7 @@ impl<S: GenesisStore> GenesisService<S> {
         let storage_key = req.scope.source_storage_key(req.blob_id);
         let commit = GenesisCommit {
             scope: req.scope,
+            published_source: req.published_source,
             storage_key: storage_key.clone(),
             source: inv.manifest.source.clone(),
             source_bytes: req.source_bytes.to_vec(),
@@ -400,6 +503,7 @@ impl<S: GenesisStore> GenesisService<S> {
 
         Ok(PublishedGenesis {
             scope: req.scope,
+            published_source: req.published_source,
             storage_key,
             manifest_digest: m_digest,
             checkpoint,

@@ -1,17 +1,18 @@
-//! S05-01 PostgreSQL 16 migration, RLS, and production `PostgresGenesisStore` tests for
-//! `0501_collab_genesis.sql`.
+//! S05-01 & S05-02 PostgreSQL 16 migration, RLS, published-upload genesis gate, and
+//! production `PostgresGenesisStore` tests (`0501_collab_genesis.sql` + `0502_collab_log.sql`).
 //!
-//! Enforces the platform runtime DB login rule:
+//! Enforces:
 //! - Runtime login created `NOINHERIT`, member of exactly one service role (`maktab_collab`)
 //!   granted `WITH INHERIT FALSE, SET TRUE`.
 //! - Every transaction activates `maktab_collab`, pins `search_path` to
-//!   `'pg_catalog, public, pg_temp'`, and binds `maktab.tenant_id` and `maktab.workspace_id`
-//!   via parameterized `pg_catalog.set_config`.
-//! - Forced RLS isolates tenants and workspaces (`SELECT`, `WITH CHECK` `INSERT`, unset GUC);
-//!   `UPDATE` and `DELETE` on immutable tables fail closed.
-//! - Production `PostgresGenesisStore` writes all 3 tables in one transaction; an interrupted
-//!   write leaves zero partial rows; identical `blob_id` reuse succeeds while conflicting
-//!   `blob_id` digests and duplicate `(doc_id, epoch)` fail closed; `load_genesis` round-trips.
+//!   `'pg_catalog, public, pg_temp'`, and binds `maktab.tenant_id`, `maktab.workspace_id`,
+//!   and `maktab.region` via parameterized `pg_catalog.set_config`.
+//! - Genesis requires a Standard upload that passed quarantine (`state = 'published'`,
+//!   `verdict = 'complete'`) and was published as a Drive version in the SAME workspace;
+//!   quarantined, rejected, never-uploaded, and cross-workspace sources leave zero rows in
+//!   `collab_sources`, `collab_manifests`, and `collab_genesis`.
+//! - Forced RLS isolates tenants and workspaces; `UPDATE` and `DELETE` on immutable tables
+//!   fail closed; tampered `manifest_json` fails closed on `load_genesis`.
 //!
 //! When `MAKTAB_REQUIRE_POSTGRES=1` (Linux CI) a missing `DATABASE_URL` fails; elsewhere skipped.
 
@@ -21,11 +22,11 @@ use maktab_collab::engine::EngineCapabilities;
 use maktab_collab::preservation::inventory::{sha256_bytes, SandboxBudgets};
 use maktab_collab::preservation::zip_sandbox::build_zip_archive;
 use maktab_crypto::{OsRandom, SecureRandom};
-use maktab_protocol::collab::{BlobId, Codec, CollabError, CorruptInputCode, NativeKind};
-use maktab_protocol::{ActorId, DocumentId, TenantId, WorkspaceId};
+use maktab_protocol::collab::{BlobId, Codec, CollabError, CorruptInputCode, Digest, NativeKind};
+use maktab_protocol::{ActorId, DocumentId, HomeRegion, TenantId, WorkspaceId};
 use maktab_server::collab::{
     GenesisImportRequest, GenesisScope, GenesisService, GenesisStore, PostgresGenesisStore,
-    INSERT_COLLAB_SOURCE_SQL,
+    PublishedUploadSource, INSERT_COLLAB_SOURCE_SQL,
 };
 use maktab_server::db::{
     BEGIN_COLLAB_TRANSACTION_SQL, COLLAB_SERVICE_ROLE, PIN_SEARCH_PATH_SQL, SET_COLLAB_ROLE_SQL,
@@ -39,7 +40,8 @@ const LOGIN_ROLE: &str = "maktab_test_collab_login";
 
 const BIND_GUCS_SQL: &str = "\
 SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
-       pg_catalog.set_config('maktab.workspace_id', $2::text, true)";
+       pg_catalog.set_config('maktab.workspace_id', $2::text, true), \
+       pg_catalog.set_config('maktab.region', $3::text, true)";
 
 fn login_pass() -> &'static str {
     static PASS: OnceLock<String> = OnceLock::new();
@@ -85,13 +87,15 @@ fn bind_scope_tx<'a>(client: &'a mut Client, tenant: Uuid, workspace: Uuid) -> T
     tx.execute(PIN_SEARCH_PATH_SQL, &[]).unwrap();
     let t = tenant.to_string();
     let w = workspace.to_string();
-    tx.execute(BIND_GUCS_SQL, &[&t, &w]).unwrap();
+    let r = HomeRegion::MeKsa.as_str();
+    tx.execute(BIND_GUCS_SQL, &[&t, &w, &r]).unwrap();
     tx
 }
 
 struct TestDb {
     admin_url: String,
     db_name: String,
+    db_url: String,
     collab_url: String,
 }
 
@@ -136,12 +140,17 @@ impl TestDb {
         Some(Self {
             admin_url: base_url,
             db_name,
+            db_url,
             collab_url,
         })
     }
 
     fn collab(&self) -> Client {
         Client::connect(&self.collab_url, NoTls).expect("connect as NOINHERIT collab login")
+    }
+
+    fn admin_db(&self) -> Client {
+        Client::connect(&self.db_url, NoTls).expect("connect admin to test db")
     }
 }
 
@@ -154,6 +163,229 @@ impl Drop for TestDb {
             ));
         }
     }
+}
+
+/// Seed an organization, workspace, root folder, Standard item, workspace key, upload,
+/// quarantine record in the requested state (`published`, `quarantined`, or `rejected`),
+/// and (when `published`) a committed Drive version pointing at `final_ref`.
+#[allow(clippy::too_many_arguments)]
+fn seed_drive_upload(
+    admin: &mut Client,
+    tenant: Uuid,
+    workspace: Uuid,
+    actor: Uuid,
+    item_id: Uuid,
+    upload_id: Uuid,
+    final_ref: [u8; 32],
+    state: &str,
+    tag: u8,
+) {
+    let root_id = Uuid::from_u128(workspace.as_u128() ^ 0xF000_0001);
+    let dek_id = Uuid::from_u128(workspace.as_u128() ^ 0xD000_0001);
+    let op_id = Uuid::from_u128(upload_id.as_u128() ^ 0x0000_AAAA);
+    let version_id = Uuid::from_u128(upload_id.as_u128() ^ 0x0000_BBBB);
+    let obj_id = Uuid::from_u128(upload_id.as_u128() ^ 0x0000_CCCC);
+    let req_id = Uuid::from_u128(upload_id.as_u128() ^ 0x0000_DDDD);
+    let salt = [tag.wrapping_add(1); 32];
+    let stage_ref = [tag.wrapping_add(2); 32];
+    let sealed_digest = [tag.wrapping_add(3); 32];
+    let storage_mac = [tag.wrapping_add(4); 32];
+    let wrapped_dek = [0x99u8; 60];
+    let req_mac = [tag.wrapping_add(5); 32];
+
+    let mut tx = admin.transaction().expect("seed tx");
+    let t = tenant.to_string();
+    let w = workspace.to_string();
+    tx.execute(
+        "SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
+                pg_catalog.set_config('maktab.workspace_id', $2::text, true), \
+                pg_catalog.set_config('maktab.region', 'me-ksa', true)",
+        &[&t, &w],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO organizations (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING",
+        &[&tenant],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO workspaces (tenant_id, workspace_id, home_region, quota_bytes) \
+         VALUES ($1, $2, 'me-ksa', 1073741824) ON CONFLICT DO NOTHING",
+        &[&tenant, &workspace],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO drive_items \
+            (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+         VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4, 'standard') \
+         ON CONFLICT DO NOTHING",
+        &[&tenant, &workspace, &root_id, &actor],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO item_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth) \
+         VALUES ($1, $2, $3, $3, 0) ON CONFLICT DO NOTHING",
+        &[&tenant, &workspace, &root_id],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO drive_items \
+            (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+         VALUES ($1, $2, $3, $4, 'nosos', 'Doc.docx', $5, 'standard') \
+         ON CONFLICT DO NOTHING",
+        &[&tenant, &workspace, &item_id, &root_id, &actor],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO item_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth) \
+         VALUES ($1, $2, $3, $3, 0), ($1, $2, $4, $3, 1) ON CONFLICT DO NOTHING",
+        &[&tenant, &workspace, &item_id, &root_id],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO workspace_keys \
+            (tenant_id, workspace_id, dek_id, generation, kek_ref, kek_version, wrapped_dek) \
+         VALUES ($1, $2, $3, 1, 'kms://me-ksa/cranl-ksa/key-1', 1, $4) \
+         ON CONFLICT DO NOTHING",
+        &[&tenant, &workspace, &dek_id, &wrapped_dek.as_slice()],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO uploads \
+            (tenant_id, workspace_id, op_id, actor_id, item_id, reserved, expires_at, request_mac, state) \
+         VALUES ($1, $2, $3, $4, $5, 1024, now() + interval '1 hour', $6, 'open') \
+         ON CONFLICT DO NOTHING",
+        &[&tenant, &workspace, &op_id, &actor, &item_id, &req_mac.as_slice()],
+    )
+    .unwrap();
+
+    // Advance quarantine_uploads legally through the state machine trigger.
+    tx.execute(
+        "INSERT INTO quarantine_uploads \
+            (tenant_id, workspace_id, item_id, encryption_mode, version, upload_id, actor_id, \
+             state, engine, declared_bytes, acl_epoch, request_id, op_id, expires_at) \
+         VALUES ($1, $2, $3, 'standard', 1, $4, $5, 'reserved', 'nosos', 128, 1, $6, $7, \
+                 now() + interval '1 hour')",
+        &[
+            &tenant, &workspace, &item_id, &upload_id, &actor, &req_id, &op_id,
+        ],
+    )
+    .unwrap();
+    tx.execute(
+        "UPDATE quarantine_uploads SET state = 'receiving' \
+          WHERE tenant_id = $1 AND upload_id = $2",
+        &[&tenant, &upload_id],
+    )
+    .unwrap();
+    tx.execute(
+        "UPDATE quarantine_uploads \
+            SET state = 'quarantined', actual_bytes = 128, dek_id = $3, \
+                staging_salt = $4, staging_ref = $5, sealed_digest = $6 \
+          WHERE tenant_id = $1 AND upload_id = $2",
+        &[
+            &tenant,
+            &upload_id,
+            &dek_id,
+            &salt.as_slice(),
+            &stage_ref.as_slice(),
+            &sealed_digest.as_slice(),
+        ],
+    )
+    .unwrap();
+
+    if state == "rejected" {
+        tx.execute(
+            "UPDATE quarantine_uploads SET state = 'rejected', verdict = 'unsafe', reason = 'unsafe' \
+              WHERE tenant_id = $1 AND upload_id = $2",
+            &[&tenant, &upload_id],
+        )
+        .unwrap();
+    } else if state == "published" {
+        let job_id = Uuid::from_u128(upload_id.as_u128() ^ 0x0000_EEEE);
+        tx.execute(
+            "INSERT INTO parse_jobs \
+                (tenant_id, workspace_id, upload_id, profile_ver, attempt, job_id, lease_until) \
+             VALUES ($1, $2, $3, 1, 1, $4, now() + interval '60 seconds')",
+            &[&tenant, &workspace, &upload_id, &job_id],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE quarantine_uploads SET state = 'scanning', attempts = 1 \
+              WHERE tenant_id = $1 AND upload_id = $2",
+            &[&tenant, &upload_id],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE parse_jobs SET verdict = 'complete' WHERE tenant_id = $1 AND job_id = $2",
+            &[&tenant, &job_id],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE quarantine_uploads SET state = 'clean', verdict = 'complete' \
+              WHERE tenant_id = $1 AND upload_id = $2",
+            &[&tenant, &upload_id],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO write_reservations \
+                (tenant_id, workspace_id, item_id, object_id, version, purpose, dek_id, salt, \
+                 chunk_count, total_len, encryption_mode) \
+             VALUES ($1, $2, $3, $4, 1, 1, $5, $6, 1, 128, 'standard')",
+            &[
+                &tenant,
+                &workspace,
+                &item_id,
+                &obj_id,
+                &dek_id,
+                &salt.as_slice(),
+            ],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO blobs \
+                (tenant_id, workspace_id, blob_id, object_id, dek_id, key_version, salt, \
+                 purpose, object_version, storage_mac, size_bytes, state, item_id, \
+                 encryption_mode, purpose_code, schema_ver, sealed_digest) \
+             VALUES ($1, $2, $3, $4, $5, 1, $6, 'original', 1, $7, 128, 'ready', $8, \
+                     'standard', 1, 1, $9)",
+            &[
+                &tenant,
+                &workspace,
+                &final_ref.as_slice(),
+                &obj_id,
+                &dek_id,
+                &salt.as_slice(),
+                &storage_mac.as_slice(),
+                &item_id,
+                &sealed_digest.as_slice(),
+            ],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE quarantine_uploads SET state = 'published', final_ref = $3 \
+              WHERE tenant_id = $1 AND upload_id = $2",
+            &[&tenant, &upload_id, &final_ref.as_slice()],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO versions \
+                (tenant_id, workspace_id, item_id, version_id, seq, author_id, op_id, \
+                 frontier, kind, original, snapshot, manifest, projection) \
+             VALUES ($1, $2, $3, $4, 1, $5, $6, '\\x00'::bytea, 'import', $7, $7, $7, $7)",
+            &[
+                &tenant,
+                &workspace,
+                &item_id,
+                &version_id,
+                &actor,
+                &op_id,
+                &final_ref.as_slice(),
+            ],
+        )
+        .unwrap();
+    }
+
+    tx.commit().expect("commit seeded drive upload");
 }
 
 fn sample_docx(body: &str) -> Vec<u8> {
@@ -170,14 +402,14 @@ fn sample_docx(body: &str) -> Vec<u8> {
 }
 
 #[test]
-fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() {
+fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns() {
     let Some(db) = TestDb::create("rls") else {
         return;
     };
     let mut client = db.collab();
 
     // 0. Production PostgresGenesisStore verifies platform NOINHERIT single-service-role posture.
-    let pg_store = PostgresGenesisStore::new(db.collab());
+    let pg_store = PostgresGenesisStore::new(db.collab(), HomeRegion::MeKsa);
     pg_store
         .verify_role_posture()
         .expect("collab login role posture");
@@ -190,10 +422,75 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
     let tenant_a = Uuid::from_u128(0x1001);
     let ws_a = Uuid::from_u128(0x2001);
     let ws_b = Uuid::from_u128(0x2002);
+    let actor_a = Uuid::from_u128(0xAA01);
     let doc_a = Uuid::from_u128(0x3001);
     let doc_b = Uuid::from_u128(0x3002);
     let doc_c = Uuid::from_u128(0x3003);
     let blob_a = Uuid::from_u128(0x4001);
+    let upload_pub = Uuid::from_u128(0x7001);
+    let upload_quar = Uuid::from_u128(0x7002);
+    let upload_rej = Uuid::from_u128(0x7003);
+    let upload_ws_b = Uuid::from_u128(0x7004);
+    let final_ref_a = [0xA1u8; 32];
+    let final_ref_b = [0xB2u8; 32];
+
+    // Seed Drive uploads: published in ws_a, quarantined in ws_a, rejected in ws_a, published in ws_b.
+    {
+        let mut admin = db.admin_db();
+        seed_drive_upload(
+            &mut admin,
+            tenant_a,
+            ws_a,
+            actor_a,
+            doc_a,
+            upload_pub,
+            final_ref_a,
+            "published",
+            10,
+        );
+        seed_drive_upload(
+            &mut admin,
+            tenant_a,
+            ws_a,
+            actor_a,
+            Uuid::from_u128(0x3102),
+            upload_quar,
+            [0xC2u8; 32],
+            "quarantined",
+            20,
+        );
+        seed_drive_upload(
+            &mut admin,
+            tenant_a,
+            ws_a,
+            actor_a,
+            Uuid::from_u128(0x3103),
+            upload_rej,
+            [0xC3u8; 32],
+            "rejected",
+            30,
+        );
+        seed_drive_upload(
+            &mut admin,
+            tenant_a,
+            ws_b,
+            actor_a,
+            Uuid::from_u128(0x3104),
+            upload_ws_b,
+            final_ref_b,
+            "published",
+            40,
+        );
+    }
+
+    let pub_src_a = PublishedUploadSource {
+        item_id: doc_a,
+        version_seq: 1,
+        upload_id: upload_pub,
+        final_ref: Digest(final_ref_a),
+        home_region: HomeRegion::MeKsa,
+    };
+
     let bytes = sample_docx("Hello");
     let sha = sha256_bytes(&bytes);
     let scope_a = GenesisScope {
@@ -212,7 +509,6 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
         doc_id: DocumentId(doc_c),
     };
 
-    // 2. Interrupted transaction leaves ZERO partial rows across all 3 tables.
     let mut svc = GenesisService::new(
         pg_store,
         EngineCapabilities {
@@ -220,11 +516,62 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
             yrs_enabled: false,
         },
     );
+
+    // 1b. S05-02 Genesis source gate: quarantined, rejected, never uploaded, and cross-workspace
+    //     sources MUST ALL be refused with ZERO rows in collab_sources/manifests/genesis!
+    let bad_sources = [
+        PublishedUploadSource {
+            item_id: Uuid::from_u128(0x3102),
+            version_seq: 1,
+            upload_id: upload_quar,
+            final_ref: Digest([0xC2u8; 32]),
+            home_region: HomeRegion::MeKsa,
+        },
+        PublishedUploadSource {
+            item_id: Uuid::from_u128(0x3103),
+            version_seq: 1,
+            upload_id: upload_rej,
+            final_ref: Digest([0xC3u8; 32]),
+            home_region: HomeRegion::MeKsa,
+        },
+        PublishedUploadSource {
+            item_id: Uuid::from_u128(0x3999),
+            version_seq: 1,
+            upload_id: Uuid::from_u128(0x7999),
+            final_ref: Digest([0xC4u8; 32]),
+            home_region: HomeRegion::MeKsa,
+        },
+        PublishedUploadSource {
+            item_id: Uuid::from_u128(0x3104),
+            version_seq: 1,
+            upload_id: upload_ws_b,
+            final_ref: Digest(final_ref_b),
+            home_region: HomeRegion::MeKsa,
+        },
+    ];
+    for (i, bad_src) in bad_sources.into_iter().enumerate() {
+        let res = svc.import_source(GenesisImportRequest {
+            scope: scope_a,
+            actor_id: ActorId(actor_a),
+            blob_id: BlobId(Uuid::from_u128(0x4500 + i as u128)),
+            published_source: bad_src,
+            kind: NativeKind::Docx,
+            codec: Codec::LoroV1,
+            expected_sha256: sha,
+            expected_bytes: bytes.len() as u64,
+            source_bytes: &bytes,
+            budgets: SandboxBudgets::default(),
+        });
+        assert_eq!(res.err(), Some(CollabError::PermissionDenied));
+    }
+
+    // 2. Interrupted transaction leaves ZERO partial rows across all 3 tables.
     svc.store().set_fail_before_commit(true);
     let interrupted = svc.import_source(GenesisImportRequest {
         scope: scope_a,
-        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        actor_id: ActorId(actor_a),
         blob_id: BlobId(blob_a),
+        published_source: pub_src_a,
         kind: NativeKind::Docx,
         codec: Codec::LoroV1,
         expected_sha256: sha,
@@ -246,7 +593,10 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
                 .query_one(&format!("SELECT count(*) FROM {table}"), &[])
                 .unwrap()
                 .get(0);
-            assert_eq!(count, 0, "interrupted genesis must leave 0 rows in {table}");
+            assert_eq!(
+                count, 0,
+                "failed/interrupted genesis must leave 0 rows in {table}"
+            );
         }
         tx.commit().unwrap();
     }
@@ -255,8 +605,9 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
     //    and round-trips via `load_genesis`.
     let published = match svc.import_source(GenesisImportRequest {
         scope: scope_a,
-        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        actor_id: ActorId(actor_a),
         blob_id: BlobId(blob_a),
+        published_source: pub_src_a,
         kind: NativeKind::Docx,
         codec: Codec::LoroV1,
         expected_sha256: sha,
@@ -277,6 +628,7 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
         .expect("load_genesis query")
         .expect("genesis row must exist");
     assert_eq!(loaded.scope, scope_a);
+    assert_eq!(loaded.published_source, pub_src_a);
     assert_eq!(loaded.manifest_digest, published.manifest_digest);
     assert_eq!(loaded.projection_digest, published.projection_digest);
     assert_eq!(loaded.checkpoint, published.checkpoint);
@@ -286,8 +638,9 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
     // 3b. Re-importing the exact same `blob_id` with identical bytes for a second document succeeds.
     svc.import_source(GenesisImportRequest {
         scope: scope_b,
-        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        actor_id: ActorId(actor_a),
         blob_id: BlobId(blob_a),
+        published_source: pub_src_a,
         kind: NativeKind::Docx,
         codec: Codec::LoroV1,
         expected_sha256: sha,
@@ -302,8 +655,9 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
     let other_sha = sha256_bytes(&other_bytes);
     let conflict = svc.import_source(GenesisImportRequest {
         scope: scope_c,
-        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        actor_id: ActorId(actor_a),
         blob_id: BlobId(blob_a),
+        published_source: pub_src_a,
         kind: NativeKind::Docx,
         codec: Codec::LoroV1,
         expected_sha256: other_sha,
@@ -321,8 +675,9 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
     // 3d. Duplicate `(doc_id, epoch)` MUST map to `StaleEpoch`.
     let dup_epoch = svc.import_source(GenesisImportRequest {
         scope: scope_a,
-        actor_id: ActorId(Uuid::from_u128(0xAA01)),
+        actor_id: ActorId(actor_a),
         blob_id: BlobId(blob_a),
+        published_source: pub_src_a,
         kind: NativeKind::Docx,
         codec: Codec::LoroV1,
         expected_sha256: sha,
@@ -379,6 +734,10 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
                     &dummy_sha_1.as_slice(),
                     &10i64,
                     &"t/a/w/a/b/unset",
+                    &doc_a,
+                    &1i64,
+                    &upload_pub,
+                    &final_ref_a.as_slice(),
                 ],
             )
             .is_err());
@@ -400,6 +759,10 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
                     &dummy_sha_2.as_slice(),
                     &10i64,
                     &"t/a/w/b/b/cross",
+                    &doc_a,
+                    &1i64,
+                    &upload_pub,
+                    &final_ref_a.as_slice(),
                 ],
             )
             .is_err());
@@ -425,14 +788,9 @@ fn collab_genesis_enforces_noinherit_posture_rls_immutability_and_atomic_txns() 
         tx.rollback().unwrap();
     }
 
-    // 8. Tampered `manifest_json` in Postgres (simulating storage corruption via superuser)
-    //    MUST fail closed on `load_genesis` with `DigestMismatch` after recomputing the digest.
+    // 8. Tampered `manifest_json` in Postgres MUST fail closed on `load_genesis` with `DigestMismatch`.
     {
-        let mut admin = Client::connect(
-            &with_db_name(&base_database_url().unwrap(), &db.db_name),
-            NoTls,
-        )
-        .expect("connect admin to test db");
+        let mut admin = db.admin_db();
         admin
             .execute(
                 "UPDATE collab_manifests \

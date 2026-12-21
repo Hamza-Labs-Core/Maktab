@@ -1,0 +1,1018 @@
+//! S05-02 room convergence, foreign client ID attacks, access/restore-fence cutoff,
+//! security policy denials, WAL encryption, and telemetry redaction tests.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use loro::{ExportMode, LoroDoc};
+use maktab_collab::engine::{EngineCapabilities, EngineConfig};
+use maktab_collab::open_engine;
+use maktab_crypto::{CryptoError, OsRandom, SecureRandom};
+use maktab_protocol::collab::{
+    decode_frame, encode_frame, ActionSource, Codec, Cut, Digest, EntityId, FrameBody,
+    HelloPayload, Intent, LocalOrigin, OfferMetadata, PeerId, WireErrorCode, COLLAB_SCHEMA_VERSION,
+    COLLAB_SUBPROTOCOL,
+};
+use maktab_protocol::{
+    ActorId, DocumentId, DocumentRole, HomeRegion, KeyId, OperationId, TenantId, WorkspaceId,
+};
+use maktab_server::collab::{
+    upload_and_verify_checkpoint, validate_ws_upgrade, AuthenticatedSession, CheckpointCutKind,
+    CollabSocketSession, InMemoryCheckpointBlobStore, InMemoryRoomWalStore, RoomActor,
+    RoomCipherKey, RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, UpgradeAuth, WsMessage,
+    WsUpgradeRequest,
+};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+struct DetRng(std::sync::atomic::AtomicU8);
+impl SecureRandom for DetRng {
+    fn generate(&self, len: usize) -> Result<Vec<u8>, CryptoError> {
+        let base = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((0..len)
+            .map(|i| {
+                base.wrapping_add((i as u8).wrapping_mul(17))
+                    .wrapping_add(3)
+            })
+            .collect())
+    }
+}
+
+fn test_scope(seed: u128) -> RoomScope {
+    RoomScope {
+        tenant_id: TenantId(Uuid::from_u128(0x1000 + seed)),
+        workspace_id: WorkspaceId(Uuid::from_u128(0x2000 + seed)),
+        doc_id: DocumentId(Uuid::from_u128(0x3000 + seed)),
+        region: HomeRegion::MeKsa,
+    }
+}
+
+fn test_key(region: HomeRegion) -> RoomCipherKey {
+    RoomCipherKey {
+        region,
+        dek_id: KeyId(Uuid::from_u128(0xD001)),
+        dek: [0x5Au8; 32],
+    }
+}
+
+fn setup_room(
+    seed: u128,
+    codec: Codec,
+    policy: TestRoomPolicyGuard,
+) -> (
+    RoomScope,
+    RoomCipherKey,
+    InMemoryRoomWalStore,
+    RoomActor<InMemoryRoomWalStore, InMemoryCheckpointBlobStore, TestRoomPolicyGuard>,
+) {
+    let scope = test_scope(seed);
+    let key = test_key(scope.region);
+    let rng = DetRng(std::sync::atomic::AtomicU8::new(1));
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: true,
+    };
+    let manifest = Digest([0x44; 32]);
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(1),
+            manifest,
+        },
+        caps,
+    )
+    .expect("genesis engine");
+    let genesis_cp = eng.checkpoint(Cut::Full).expect("genesis cp");
+
+    let blobs = InMemoryCheckpointBlobStore::new();
+    let cp_id = Uuid::from_u128(0x9000 + seed);
+    let cp_rec = upload_and_verify_checkpoint(
+        &blobs,
+        &key,
+        &rng,
+        scope,
+        cp_id,
+        0,
+        &genesis_cp,
+        BTreeMap::new(),
+        CheckpointCutKind::Full,
+    )
+    .expect("upload genesis cp");
+
+    let wal = InMemoryRoomWalStore::new(10_000);
+    wal.create_room(
+        RoomRow {
+            scope,
+            codec,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            head_lsn: 0,
+            floor_lsn: 0,
+            checkpoint_id: Some(cp_id),
+            prev_checkpoint_id: None,
+            manifest_digest: manifest,
+            acl_generation: 1,
+            restore_generation: Uuid::nil(),
+            policy_rev: policy.policy_rev,
+            writer_fence: 0,
+            lease_owner: None,
+            lease_until_ms: None,
+            restore_fenced: false,
+            is_vault: false,
+        },
+        cp_rec,
+    )
+    .expect("create room");
+
+    let actor = RoomActor::open(
+        scope,
+        Uuid::from_u128(0xAA01),
+        wal.clone(),
+        blobs,
+        policy,
+        key.clone(),
+        caps,
+    )
+    .expect("open room actor");
+    (scope, key, wal, actor)
+}
+
+fn make_session(
+    scope: RoomScope,
+    id: u128,
+    actor: u128,
+    peer: u64,
+    role: DocumentRole,
+) -> AuthenticatedSession {
+    AuthenticatedSession {
+        session_id: Uuid::from_u128(0x5000 + id),
+        scope,
+        request_region: scope.region,
+        actor_id: ActorId(Uuid::from_u128(0xA000 + actor)),
+        role,
+        bound_peer: PeerId(peer),
+        acl_generation: 1,
+        restore_generation: Uuid::nil(),
+        tile_only: false,
+        revoked: false,
+    }
+}
+
+fn connect_hello(
+    room: &mut RoomActor<InMemoryRoomWalStore, InMemoryCheckpointBlobStore, TestRoomPolicyGuard>,
+    session: AuthenticatedSession,
+    codec: Codec,
+    last_lsn: u64,
+) -> (CollabSocketSession, Vec<WsMessage>) {
+    let mut sock = CollabSocketSession::new(session.clone(), 10_000);
+    let hello = encode_frame(
+        session.scope.doc_id,
+        0,
+        1,
+        &FrameBody::Hello(HelloPayload {
+            codec,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: session.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn,
+            generation: session.acl_generation,
+            capabilities: 1,
+        }),
+    )
+    .unwrap();
+    let replies = sock.on_message(WsMessage::Binary(hello), 10_000, room, &OsRandom);
+    (sock, replies)
+}
+
+/// Minimal lib0 v1 builder for crafting hostile Yrs updates (same technique as S05-01 model).
+#[derive(Default)]
+struct Lib0(Vec<u8>);
+impl Lib0 {
+    fn var(mut self, mut n: u64) -> Self {
+        while n > 0x7f {
+            self.0.push((n as u8 & 0x7f) | 0x80);
+            n >>= 7;
+        }
+        self.0.push(n as u8);
+        self
+    }
+    fn byte(mut self, b: u8) -> Self {
+        self.0.push(b);
+        self
+    }
+    fn text(mut self, s: &str) -> Self {
+        self = self.var(s.len() as u64);
+        self.0.extend_from_slice(s.as_bytes());
+        self
+    }
+    fn section(self, blocks: u64, client: u64, clock: u64) -> Self {
+        self.var(blocks).var(client).var(clock)
+    }
+    fn string_in(self, root: &str, s: &str) -> Self {
+        self.byte(4).var(1).text(root).text(s)
+    }
+    fn gc(self, len: u64) -> Self {
+        self.byte(0).var(len)
+    }
+    fn deletes(mut self, sections: &[(u64, u64, u64)]) -> Vec<u8> {
+        self = self.var(sections.len() as u64);
+        for &(client, clock, len) in sections {
+            self = self.var(client).var(1).var(clock).var(len);
+        }
+        self.0
+    }
+}
+
+#[test]
+fn three_replicas_converge_with_arabic_bidi_harakat_lost_ack_and_encrypted_wal() {
+    let (scope, _key, wal, mut room) =
+        setup_room(1, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    let s1 = make_session(scope, 1, 1, 10, DocumentRole::Editor);
+    let s2 = make_session(scope, 2, 2, 20, DocumentRole::Editor);
+    let s3 = make_session(scope, 3, 3, 30, DocumentRole::Editor);
+    let _ = connect_hello(&mut room, s1.clone(), Codec::LoroV1, 0);
+    let _ = connect_hello(&mut room, s2.clone(), Codec::LoroV1, 0);
+    let _ = connect_hello(&mut room, s3.clone(), Codec::LoroV1, 0);
+
+    let new_replica = |peer: u64| {
+        open_engine(
+            EngineConfig {
+                doc_id: scope.doc_id,
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(peer),
+                manifest: Digest([0x44; 32]),
+            },
+            caps,
+        )
+        .unwrap()
+    };
+    let mut r1 = new_replica(10);
+    let mut r2 = new_replica(20);
+    let mut r3 = new_replica(30);
+
+    let root_entity = EntityId(Uuid::from_u128(0xE001));
+    let o1 = LocalOrigin {
+        doc_id: scope.doc_id,
+        account_id: s1.actor_id,
+        peer: PeerId(10),
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    // Replica 1 creates root paragraph with mixed Arabic/Latin bidi + harakat: "تَقْرِير ٣ A1".
+    let b1 = r1
+        .transact(
+            o1,
+            Intent::Compound(vec![
+                Intent::CreateNode {
+                    id: root_entity,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+                Intent::TextInsert {
+                    target: root_entity,
+                    pos: 0,
+                    text: String::from("تَقْرِير ٣ A1"),
+                },
+            ]),
+        )
+        .unwrap();
+
+    let offer1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap();
+    let ack1 = room.handle_client_offer(s1.session_id, &offer1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        ack1.first(),
+        Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // Simulate lost ACK: replica 1 replays the IDENTICAL op_id + raw batch.
+    // Must return the original ACK (lsn=1) with ZERO extra WAL rows or duplicate receipts.
+    let retry_ack = room.handle_client_offer(s1.session_id, &offer1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        retry_ack.first(),
+        Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+    assert_eq!(room.room().head_lsn, 1);
+    assert_eq!(wal.receipt_count(scope), 1);
+
+    // Deliver committed LSN 1 to r2 and r3.
+    r2.import(&b1.raw).unwrap();
+    r3.import(&b1.raw).unwrap();
+
+    // Partition r2 and r3: both make concurrent edits on top of LSN 1!
+    let o2 = LocalOrigin {
+        doc_id: scope.doc_id,
+        account_id: s2.actor_id,
+        peer: PeerId(20),
+        action_group: Uuid::from_u128(2),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    let b2 = r2
+        .transact(
+            o2,
+            Intent::TextInsert {
+                target: root_entity,
+                pos: 0,
+                text: String::from("مُلَخَّص "),
+            },
+        )
+        .unwrap();
+    let o3 = LocalOrigin {
+        doc_id: scope.doc_id,
+        account_id: s3.actor_id,
+        peer: PeerId(30),
+        action_group: Uuid::from_u128(3),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    let b3 = r3
+        .transact(
+            o3,
+            Intent::TextInsert {
+                target: root_entity,
+                pos: "تَقْرِير ٣ A1".chars().count() as u32,
+                text: String::from(" [نِهَائِي]"),
+            },
+        )
+        .unwrap();
+
+    let offer2 = OfferMetadata::from_parts(
+        b2.op_id,
+        b2.peer,
+        b2.base.clone(),
+        serde_json::to_vec(&b2.intent).unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap();
+    let offer3 = OfferMetadata::from_parts(
+        b3.op_id,
+        b3.peer,
+        b3.base.clone(),
+        serde_json::to_vec(&b3.intent).unwrap(),
+        b3.raw.len(),
+        Digest(maktab_crypto::sha256(&b3.raw)),
+        1,
+    )
+    .unwrap();
+
+    let res2 = room.handle_client_offer(s2.session_id, &offer2, &b2.raw, 1, &OsRandom);
+    let res3 = room.handle_client_offer(s3.session_id, &offer3, &b3.raw, 1, &OsRandom);
+    assert!(matches!(
+        res2.first(),
+        Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 2
+    ));
+    assert!(matches!(
+        res3.first(),
+        Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 3
+    ));
+    assert_eq!(room.room().head_lsn, 3);
+    assert_eq!(wal.receipt_count(scope), 3);
+
+    // Deliver reordered & duplicated pairs to all three replicas.
+    r1.import(&b3.raw).unwrap();
+    r1.import(&b2.raw).unwrap();
+    r1.import(&b2.raw).unwrap(); // duplicate delivery is harmless
+    r2.import(&b3.raw).unwrap();
+    r3.import(&b2.raw).unwrap();
+
+    let h_room = room.project().unwrap().canonical_digest();
+    assert_eq!(r1.project().unwrap().canonical_digest(), h_room);
+    assert_eq!(r2.project().unwrap().canonical_digest(), h_room);
+    assert_eq!(r3.project().unwrap().canonical_digest(), h_room);
+    let final_text = room.project().unwrap().plain_text(root_entity).unwrap();
+    assert!(final_text.contains("تَقْرِير ٣ A1"));
+    assert!(final_text.contains("مُلَخَّص "));
+    assert!(final_text.contains("[نِهَائِي]"));
+
+    // Verify stored WAL bytes are encrypted: ZERO plaintext document text in WAL storage!
+    let raw_wal = wal.raw_encrypted_wal_bytes(scope);
+    assert!(!raw_wal.is_empty());
+    assert!(
+        !raw_wal
+            .windows("تَقْرِير".as_bytes().len())
+            .any(|w| w == "تَقْرِير".as_bytes()),
+        "WAL must encrypt stored updates and intents"
+    );
+}
+
+#[test]
+fn foreign_client_ids_and_future_clock_deletes_are_refused_and_victim_still_commits() {
+    // Test across BOTH Yrs (items, GC/collected ranges, deleted ranges, uploaded checkpoint,
+    // mixed change, future-clock delete) AND Loro (foreign peer item, mixed foreign change,
+    // uploaded checkpoint, future-clock dep)!
+
+    // --- Part A: YrsV1 ---
+    {
+        let (scope, _key, wal, mut room) =
+            setup_room(10, Codec::YrsV1, TestRoomPolicyGuard::permissive());
+        let caps = EngineCapabilities {
+            loro_enabled: false,
+            yrs_enabled: true,
+        };
+        let attacker = make_session(scope, 1, 1, 100, DocumentRole::Editor);
+        let victim = make_session(scope, 2, 2, 200, DocumentRole::Editor);
+        let _ = connect_hello(&mut room, attacker.clone(), Codec::YrsV1, 0);
+        let _ = connect_hello(&mut room, victim.clone(), Codec::YrsV1, 0);
+
+        let dummy_intent = Intent::SetMetadata {
+            key: String::from("k"),
+            value: Some(String::from("v")),
+        };
+        let intent_json = serde_json::to_vec(&dummy_intent).unwrap();
+
+        let attacks: Vec<(&str, Vec<u8>, WireErrorCode)> = vec![
+            // 1. Foreign client ID as an item.
+            (
+                "foreign item",
+                Lib0::default()
+                    .var(1)
+                    .section(1, 200, 0)
+                    .string_in("content", "forged")
+                    .deletes(&[]),
+                WireErrorCode::ForeignClientId,
+            ),
+            // 2. Foreign client ID as a collected (GC) range.
+            (
+                "foreign gc range",
+                Lib0::default().var(1).section(1, 200, 0).gc(5).deletes(&[]),
+                WireErrorCode::ForeignClientId,
+            ),
+            // 3. Mixed into an otherwise valid change (own client 100 + victim client 200).
+            (
+                "mixed foreign + valid",
+                Lib0::default()
+                    .var(2)
+                    .section(1, 100, 0)
+                    .string_in("content", "ok")
+                    .section(1, 200, 0)
+                    .string_in("content", "evil")
+                    .deletes(&[]),
+                WireErrorCode::ForeignClientId,
+            ),
+            // 4. Delete of clocks nobody has written yet (future clocks of victim 200).
+            (
+                "future clock delete",
+                Lib0::default().var(0).deletes(&[(200, 0, 50)]),
+                WireErrorCode::FutureClockDelete,
+            ),
+        ];
+
+        for (i, (label, raw, expected_code)) in attacks.into_iter().enumerate() {
+            let offer = OfferMetadata::from_parts(
+                OperationId(Uuid::from_u128(0xF100 + i as u128)),
+                attacker.bound_peer,
+                room.stamp(),
+                intent_json.clone(),
+                raw.len(),
+                Digest(maktab_crypto::sha256(&raw)),
+                1,
+            )
+            .unwrap();
+            let resp = room.handle_client_offer(
+                attacker.session_id,
+                &offer,
+                &raw,
+                (i + 1) as u64,
+                &OsRandom,
+            );
+            assert!(
+                matches!(
+                    resp.first(),
+                    Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Error(e)))
+                        if e.code == expected_code
+                ),
+                "Yrs attack `{label}` expected {expected_code:?}, got {resp:?}"
+            );
+            assert_eq!(room.room().head_lsn, 0, "zero WAL rows after `{label}`");
+            assert_eq!(wal.receipt_count(scope), 0, "zero receipts after `{label}`");
+            assert!(
+                room.drain_subscriber(victim.session_id).is_empty(),
+                "zero broadcast to victim after `{label}`"
+            );
+        }
+
+        // 5. Foreign client ID inside an uploaded checkpoint.
+        let forged_cp = Lib0::default()
+            .var(1)
+            .section(1, 200, 0)
+            .string_in("content", "forged_cp")
+            .deletes(&[]);
+        assert_eq!(
+            room.validate_client_checkpoint_upload(attacker.session_id, &forged_cp),
+            Err(WireErrorCode::ForeignClientId)
+        );
+
+        // 6. Named victim writer's next honest edit STILL commits and reaches every client!
+        let mut victim_eng = open_engine(
+            EngineConfig {
+                doc_id: scope.doc_id,
+                codec: Codec::YrsV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: victim.bound_peer,
+                manifest: Digest([0x44; 32]),
+            },
+            caps,
+        )
+        .unwrap();
+        let victim_batch = victim_eng
+            .transact(
+                LocalOrigin {
+                    doc_id: scope.doc_id,
+                    account_id: victim.actor_id,
+                    peer: victim.bound_peer,
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: String::from("title"),
+                    value: Some(String::from("تقرير آمن")),
+                },
+            )
+            .unwrap();
+        let v_offer = OfferMetadata::from_parts(
+            victim_batch.op_id,
+            victim_batch.peer,
+            victim_batch.base.clone(),
+            serde_json::to_vec(&victim_batch.intent).unwrap(),
+            victim_batch.raw.len(),
+            Digest(maktab_crypto::sha256(&victim_batch.raw)),
+            1,
+        )
+        .unwrap();
+        let v_resp =
+            room.handle_client_offer(victim.session_id, &v_offer, &victim_batch.raw, 1, &OsRandom);
+        assert!(matches!(
+            v_resp.first(),
+            Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+        ));
+        assert_eq!(room.drain_subscriber(attacker.session_id).len(), 1);
+        assert_eq!(room.drain_subscriber(victim.session_id).len(), 1);
+    }
+
+    // --- Part B: LoroV1 ---
+    {
+        let (scope, _key, wal, mut room) =
+            setup_room(11, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+        let caps = EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: false,
+        };
+        let attacker = make_session(scope, 1, 1, 100, DocumentRole::Editor);
+        let victim = make_session(scope, 2, 2, 200, DocumentRole::Editor);
+        let _ = connect_hello(&mut room, attacker.clone(), Codec::LoroV1, 0);
+        let _ = connect_hello(&mut room, victim.clone(), Codec::LoroV1, 0);
+
+        let intent = Intent::SetMetadata {
+            key: String::from("k"),
+            value: Some(String::from("v")),
+        };
+        let intent_json = serde_json::to_vec(&intent).unwrap();
+
+        // 1. Loro foreign client ID update (forged under victim peer 200).
+        let doc_foreign = LoroDoc::new();
+        doc_foreign.set_peer_id(200).unwrap();
+        doc_foreign.get_map("doc_meta").insert("k", "v").unwrap();
+        doc_foreign.commit();
+        let raw_foreign = doc_foreign.export(ExportMode::all_updates()).unwrap();
+
+        // 2. Loro mixed update (own peer 100 + victim peer 200 in one blob).
+        let doc_mixed = LoroDoc::new();
+        doc_mixed.set_peer_id(100).unwrap();
+        doc_mixed.get_map("doc_meta").insert("k", "v").unwrap();
+        doc_mixed.commit();
+        doc_mixed.import(&raw_foreign).unwrap();
+        let raw_mixed = doc_mixed.export(ExportMode::all_updates()).unwrap();
+
+        // 3. Loro update depending on unwritten future clocks of victim peer 200.
+        let doc_future_victim = LoroDoc::new();
+        doc_future_victim.set_peer_id(200).unwrap();
+        doc_future_victim
+            .get_map("doc_meta")
+            .insert("x", "1")
+            .unwrap();
+        doc_future_victim.commit();
+        let victim_vv = doc_future_victim.oplog_vv();
+        let doc_future_att = LoroDoc::new();
+        doc_future_att.set_peer_id(100).unwrap();
+        doc_future_att
+            .import(&doc_future_victim.export(ExportMode::all_updates()).unwrap())
+            .unwrap();
+        doc_future_att.get_map("doc_meta").insert("k", "v").unwrap();
+        doc_future_att.commit();
+        let raw_future = doc_future_att
+            .export(ExportMode::updates(&victim_vv))
+            .unwrap();
+
+        for (i, (label, raw, expected)) in [
+            (
+                "loro foreign peer",
+                raw_foreign.clone(),
+                WireErrorCode::ForeignClientId,
+            ),
+            ("loro mixed peer", raw_mixed, WireErrorCode::ForeignClientId),
+            (
+                "loro future clock",
+                raw_future,
+                WireErrorCode::FutureClockDelete,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let offer = OfferMetadata::from_parts(
+                OperationId(Uuid::from_u128(0xF200 + i as u128)),
+                attacker.bound_peer,
+                room.stamp(),
+                intent_json.clone(),
+                raw.len(),
+                Digest(maktab_crypto::sha256(&raw)),
+                1,
+            )
+            .unwrap();
+            let resp = room.handle_client_offer(
+                attacker.session_id,
+                &offer,
+                &raw,
+                (i + 1) as u64,
+                &OsRandom,
+            );
+            assert!(
+                matches!(
+                    resp.first(),
+                    Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Error(e)))
+                        if e.code == expected
+                ),
+                "Loro attack `{label}` expected {expected:?}, got {resp:?}"
+            );
+            assert_eq!(room.room().head_lsn, 0);
+            assert_eq!(wal.receipt_count(scope), 0);
+            assert!(room.drain_subscriber(victim.session_id).is_empty());
+        }
+
+        // 4. Loro foreign client ID inside an uploaded checkpoint snapshot.
+        let forged_snap = doc_foreign.export(ExportMode::Snapshot).unwrap();
+        assert_eq!(
+            room.validate_client_checkpoint_upload(attacker.session_id, &forged_snap),
+            Err(WireErrorCode::ForeignClientId)
+        );
+
+        // 5. Victim's honest edit commits cleanly and broadcasts to both clients.
+        let mut victim_eng = open_engine(
+            EngineConfig {
+                doc_id: scope.doc_id,
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: victim.bound_peer,
+                manifest: Digest([0x44; 32]),
+            },
+            caps,
+        )
+        .unwrap();
+        let vb = victim_eng
+            .transact(
+                LocalOrigin {
+                    doc_id: scope.doc_id,
+                    account_id: victim.actor_id,
+                    peer: victim.bound_peer,
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: String::from("status"),
+                    value: Some(String::from("ok")),
+                },
+            )
+            .unwrap();
+        let vo = OfferMetadata::from_parts(
+            vb.op_id,
+            vb.peer,
+            vb.base.clone(),
+            serde_json::to_vec(&vb.intent).unwrap(),
+            vb.raw.len(),
+            Digest(maktab_crypto::sha256(&vb.raw)),
+            1,
+        )
+        .unwrap();
+        let vr = room.handle_client_offer(victim.session_id, &vo, &vb.raw, 1, &OsRandom);
+        assert!(matches!(
+            vr.first(),
+            Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+        ));
+        assert_eq!(room.drain_subscriber(attacker.session_id).len(), 1);
+        assert_eq!(room.drain_subscriber(victim.session_id).len(), 1);
+    }
+}
+
+#[test]
+fn security_denials_restore_fence_hidden_mutations_and_immediate_access_cutoff() {
+    let locked_entity = EntityId(Uuid::from_u128(0xE999));
+    let mut policy = TestRoomPolicyGuard::permissive();
+    policy.locked_entities.insert(locked_entity);
+    let (scope, _key, wal, mut room) = setup_room(20, Codec::LoroV1, policy);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    // 1. Upgrade guards: cross-region, wrong subprotocol, non-TLS, wrong Origin, unverified DPoP,
+    //    tile-only link, and Vault room are all denied.
+    let good_session = make_session(scope, 1, 1, 11, DocumentRole::Editor);
+    let base_upgrade = WsUpgradeRequest {
+        tls: true,
+        host_region: HomeRegion::MeKsa,
+        subprotocol: String::from(COLLAB_SUBPROTOCOL),
+        auth: UpgradeAuth::WebSession {
+            origin: String::from("https://me.maktab.hamzalabs.dev"),
+            expected_origin: String::from("https://me.maktab.hamzalabs.dev"),
+        },
+        session: good_session.clone(),
+    };
+    assert_eq!(validate_ws_upgrade(&base_upgrade, room.room()), Ok(()));
+
+    let mut wrong_region = base_upgrade.clone();
+    wrong_region.host_region = HomeRegion::Eu;
+    assert_eq!(
+        validate_ws_upgrade(&wrong_region, room.room()),
+        Err(WireErrorCode::RegionMismatch)
+    );
+
+    let mut bad_origin = base_upgrade.clone();
+    bad_origin.auth = UpgradeAuth::WebSession {
+        origin: String::from("https://evil.example"),
+        expected_origin: String::from("https://me.maktab.hamzalabs.dev"),
+    };
+    assert_eq!(
+        validate_ws_upgrade(&bad_origin, room.room()),
+        Err(WireErrorCode::Denied)
+    );
+
+    let mut bad_dpop = base_upgrade.clone();
+    bad_dpop.auth = UpgradeAuth::NativeDpop {
+        dpop_verified: false,
+    };
+    assert_eq!(
+        validate_ws_upgrade(&bad_dpop, room.room()),
+        Err(WireErrorCode::Denied)
+    );
+
+    let mut tile_only = base_upgrade.clone();
+    tile_only.session.tile_only = true;
+    assert_eq!(
+        validate_ws_upgrade(&tile_only, room.room()),
+        Err(WireErrorCode::Denied)
+    );
+
+    let mut vault_room = room.room().clone();
+    vault_room.is_vault = true;
+    assert_eq!(
+        validate_ws_upgrade(&base_upgrade, &vault_room),
+        Err(WireErrorCode::Denied)
+    );
+
+    // 2. Connect editor and viewer; text WS frame is rejected & closes socket.
+    let (mut editor_sock, _) = connect_hello(&mut room, good_session.clone(), Codec::LoroV1, 0);
+    let viewer = make_session(scope, 2, 2, 22, DocumentRole::Viewer);
+    let (mut viewer_sock, _) = connect_hello(&mut room, viewer.clone(), Codec::LoroV1, 0);
+    let text_resp = viewer_sock.on_message(
+        WsMessage::Text(String::from("hello")),
+        10_100,
+        &mut room,
+        &OsRandom,
+    );
+    assert!(text_resp.contains(&WsMessage::Close));
+
+    // 3. Hidden extra mutation (declares Intent A, sends raw bytes containing Intent A + extra secret write).
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: good_session.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let hidden_batch = eng
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: good_session.actor_id,
+                peer: good_session.bound_peer,
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::Compound(vec![
+                Intent::SetMetadata {
+                    key: String::from("visible"),
+                    value: Some(String::from("ok")),
+                },
+                Intent::SetMetadata {
+                    key: String::from("hidden"),
+                    value: Some(String::from("sneaky")),
+                },
+            ]),
+        )
+        .unwrap();
+    // Claim ONLY the visible intent while shipping raw bytes with both!
+    let deceptive_offer = OfferMetadata::from_parts(
+        hidden_batch.op_id,
+        hidden_batch.peer,
+        hidden_batch.base.clone(),
+        serde_json::to_vec(&Intent::SetMetadata {
+            key: String::from("visible"),
+            value: Some(String::from("ok")),
+        })
+        .unwrap(),
+        hidden_batch.raw.len(),
+        Digest(maktab_crypto::sha256(&hidden_batch.raw)),
+        1,
+    )
+    .unwrap();
+    let hidden_res = room.handle_client_offer(
+        good_session.session_id,
+        &deceptive_offer,
+        &hidden_batch.raw,
+        1,
+        &OsRandom,
+    );
+    assert!(matches!(
+        hidden_res.first(),
+        Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Error(e)))
+            if e.code == WireErrorCode::Denied
+    ));
+    assert_eq!(room.room().head_lsn, 0);
+
+    // 4. Locked entity & signature freeze denials.
+    let mut eng2 = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: good_session.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let lock_batch = eng2
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: good_session.actor_id,
+                peer: good_session.bound_peer,
+                action_group: Uuid::from_u128(2),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::CreateNode {
+                id: locked_entity,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("cell"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    let lock_offer = OfferMetadata::from_parts(
+        lock_batch.op_id,
+        lock_batch.peer,
+        lock_batch.base.clone(),
+        serde_json::to_vec(&lock_batch.intent).unwrap(),
+        lock_batch.raw.len(),
+        Digest(maktab_crypto::sha256(&lock_batch.raw)),
+        1,
+    )
+    .unwrap();
+    let lock_res = room.handle_client_offer(
+        good_session.session_id,
+        &lock_offer,
+        &lock_batch.raw,
+        2,
+        &OsRandom,
+    );
+    assert!(matches!(
+        lock_res.first(),
+        Some(maktab_server::collab::RoomOutbound::Control(FrameBody::Error(e)))
+            if e.code == WireErrorCode::Protected
+    ));
+    assert_eq!(room.room().head_lsn, 0);
+
+    // 5. Immediate access change cuts off open connections!
+    wal.bump_acl_generation(scope, 2);
+    let closed_count = room.sync_access_from_store().unwrap();
+    assert_eq!(closed_count, 2);
+    let flushed = editor_sock.flush_room_queue(&mut room);
+    assert!(flushed.contains(&WsMessage::Close));
+    assert!(editor_sock.is_closed());
+    let has_revoked_err = flushed.iter().any(|m| {
+        if let WsMessage::Binary(b) = m {
+            matches!(
+                decode_frame(b, Some(scope.doc_id)).map(|f| f.body),
+                Ok(FrameBody::Error(e)) if e.code == WireErrorCode::Revoked
+            )
+        } else {
+            false
+        }
+    });
+    assert!(has_revoked_err, "access cutoff must emit ERROR(Revoked)");
+
+    // 6. Restore fence blocks all reconnects until reconciled & lifted.
+    wal.set_workspace_restore_state(scope, true, Uuid::from_u128(0xABCD));
+    let mut post_restore_session = good_session;
+    post_restore_session.acl_generation = 2;
+    let (_, fenced_replies) = connect_hello(&mut room, post_restore_session, Codec::LoroV1, 0);
+    assert!(fenced_replies.contains(&WsMessage::Close));
+}
+
+#[test]
+fn telemetry_drops_all_secret_and_content_canaries_in_collab_events() {
+    let dir = tempfile::tempdir().expect("temp log dir");
+    let cfg = maktab_telemetry::TelemetryConfig {
+        log_dir: dir.path().to_path_buf(),
+    };
+    let _ = maktab_telemetry::init_telemetry(cfg);
+
+    let canaries = [
+        "CANARY_DOC_TEXT_تَقْرِير",
+        "CANARY_PASSWORD_9911",
+        "CANARY_OTP_482910",
+        "CANARY_BEARER_TOKEN_XYZ",
+        "CANARY_SHARE_CAP_SECRET",
+        "CANARY_VAULT_KEY_HEX",
+        "https://secret.example/token=abc",
+        "C:\\Users\\secret\\payroll.docx",
+    ];
+    for canary in canaries {
+        tracing::info!(
+            name: "ws.negotiate",
+            codec = "loro_v1",
+            epoch = 1u64,
+            lsn = 4u64,
+            byte_count = 128u64,
+            outcome = "imported",
+            reason = "none",
+            leaked_payload = canary,
+            url = canary,
+            filename = canary,
+            "{canary}"
+        );
+        tracing::info!(
+            name: "wal.commit",
+            codec = "loro_v1",
+            epoch = 1u64,
+            fence = 2u64,
+            lsn = 5u64,
+            outcome = "committed",
+            reason = "none",
+            doc_body = canary,
+            "{canary}"
+        );
+    }
+
+    // Read every rotated JSON log file in `dir` and assert ZERO canaries appear.
+    let mut combined = String::new();
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            combined.push_str(&std::fs::read_to_string(path).unwrap_or_default());
+        }
+    }
+    for canary in canaries {
+        assert!(
+            !combined.contains(canary),
+            "telemetry leaked canary `{canary}` into JSON logs!"
+        );
+    }
+}

@@ -4603,6 +4603,64 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
     scan_yrs_bytes_v1(raw, collect, MAX_UPDATE_FRAME_BYTES).map(|(scan, _)| scan)
 }
 
+/// Summary of a Yrs v1 binary update or checkpoint scanned before integration (`S05-02`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct YrsAuthorshipSummary {
+    /// Clock ranges `[start, end)` per client carried by item or GC/collected blocks.
+    pub covered: BTreeMap<u64, Vec<(u32, u32)>>,
+    /// Delete-set ranges `[start, end)` per client.
+    pub deletes: BTreeMap<u64, Vec<(u32, u32)>>,
+    /// Required integrated clocks `(client, upto)` outside this frame.
+    pub required: BTreeMap<u64, u32>,
+    /// Number of scanned item blocks.
+    pub item_count: usize,
+    /// `true` iff internal item reference graph is acyclic.
+    pub acyclic: bool,
+}
+
+/// Inspect raw Yrs v1 update/checkpoint bytes without integrating them into a live document.
+pub(crate) fn inspect_yrs_raw(raw: &[u8], max_len: usize) -> Result<YrsAuthorshipSummary> {
+    let (mut scan, _) = scan_yrs_bytes_v1(raw, true, max_len)?;
+    scan.normalize();
+    let required = scan.required_clocks();
+    let acyclic = scan.refs_acyclic();
+    Ok(YrsAuthorshipSummary {
+        covered: scan.covered,
+        deletes: scan.deletes,
+        required,
+        item_count: scan.items.len(),
+        acyclic,
+    })
+}
+
+/// Decode a bounded Yrs v1 state vector into a plain `client -> clock` map.
+pub(crate) fn decode_yrs_sv_map(raw: &[u8]) -> Result<BTreeMap<u64, u32>> {
+    if raw.len() > MAX_UPDATE_FRAME_BYTES {
+        return Err(CollabError::BudgetExceeded);
+    }
+    let mut out = BTreeMap::new();
+    if !raw.is_empty() {
+        let mut cur = Lib0Cursor::new(raw);
+        let num_clients = cur.read_var_u32()? as usize;
+        if num_clients > cur.remaining() / 2 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+        for _ in 0..num_clients {
+            let client = cur.read_client_id()?;
+            let clock = cur.read_var_u32()?;
+            out.insert(client, clock);
+        }
+        if cur.remaining() != 0 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// Where the delete set starts in an update Yrs itself encoded.
 fn yrs_delete_set_offset(raw: &[u8]) -> Result<usize> {
     scan_yrs_bytes_v1(raw, false, usize::MAX).map(|(_, offset)| offset)

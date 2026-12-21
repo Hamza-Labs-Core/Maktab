@@ -16,5 +16,6 @@
 pub mod auth;
 pub mod collab;
 pub mod drive;
+pub mod journal;
 pub mod search;
 pub mod sharing;

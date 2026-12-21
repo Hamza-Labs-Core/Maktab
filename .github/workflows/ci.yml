@@ -165,7 +165,7 @@ jobs:
           command: check licenses
       - name: Fuzz each target for 20 seconds
         run: |
-          for target in request_envelope reply_envelope pack_container sfnt manifest; do
+          for target in request_envelope reply_envelope pack_container sfnt manifest collab_frame; do
             cargo +nightly-2026-12-01 fuzz run "$target" -- -max_total_time=20 -max_len=65536
           done
       - name: The committed fuzz lockfile is complete

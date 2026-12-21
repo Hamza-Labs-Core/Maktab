@@ -443,7 +443,7 @@ fn native_code(name: &str, value: &str) -> bool {
     }
 }
 
-/// Exact S05-01 collaboration event names permitted to emit collab allowlist fields.
+/// Exact S05-01 and S05-02 collaboration event/span names permitted to emit collab allowlist fields.
 fn is_collab_event(name: &str) -> bool {
     matches!(
         name,
@@ -452,24 +452,49 @@ fn is_collab_event(name: &str) -> bool {
             | "engine.import"
             | "engine.undo"
             | "preservation.verify"
+            | "ws.negotiate"
+            | "room.validate"
+            | "wal.commit"
+            | "journal.flush"
+            | "snapshot.verify"
+            | "epoch.reset"
+            | "recovery.branch"
     )
 }
 
-/// S05-01 collaboration numeric fields (`schema`, `epoch`, `pending_count`, `changed_parts`).
+/// S05-01 & S05-02 collaboration numeric fields (`schema`, `epoch`, `pending_count`,
+/// `changed_parts`, `fence`, `lsn`, `byte_count`, `pending_age_ms`, `queue_depth`).
 fn collab_u64(name: &str) -> bool {
-    matches!(name, "schema" | "epoch" | "pending_count" | "changed_parts")
+    matches!(
+        name,
+        "schema"
+            | "epoch"
+            | "pending_count"
+            | "changed_parts"
+            | "fence"
+            | "lsn"
+            | "byte_count"
+            | "pending_age_ms"
+            | "queue_depth"
+    )
 }
 
-/// S05-01 collaboration events (`collab.genesis`, `engine.commit`, `engine.import`,
-/// `engine.undo`, `preservation.verify`) allow only typed opaque protocol codes.
-/// Native file paths, document text, user content hashes, and raw updates never match.
+/// S05-01 & S05-02 collaboration events allow only typed opaque protocol codes.
+/// Native file paths, document text, credentials, URLs, tokens, Vault keys, and raw updates
+/// never match and are dropped.
 fn collab_code(name: &str, value: &str) -> bool {
-    use maktab_protocol::collab::{Codec, CollabErrorCode, CollabOutcome, ExportRoute};
+    use maktab_protocol::collab::{
+        Codec, CollabErrorCode, CollabOutcome, ExportRoute, FrameKind, RetryReason, WireErrorCode,
+    };
     match name {
         "codec" => Codec::from_code(value).is_some(),
         "export_route" => ExportRoute::from_code(value).is_some(),
         "outcome" => CollabOutcome::from_code(value).is_some(),
-        "reason" => CollabErrorCode::from_code(value).is_some(),
+        "reason" => {
+            CollabErrorCode::from_code(value).is_some() || WireErrorCode::from_code(value).is_some()
+        }
+        "frame_kind" => FrameKind::from_code(value).is_some(),
+        "retry_reason" => RetryReason::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -570,6 +595,7 @@ impl Layer<Registry> for JsonLayer {
         let span_name = attrs.metadata().name();
         let mut fields = SafeFields {
             allow_drive_gateway: is_drive_gateway_event(span_name),
+            allow_collab: is_collab_event(span_name),
             ..SafeFields::default()
         };
         attrs.record(&mut fields);

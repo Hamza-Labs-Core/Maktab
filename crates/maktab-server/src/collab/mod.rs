@@ -1,14 +1,49 @@
-//! Server-side immutable collaboration genesis imports (`S05-01`).
+//! Server-side collaboration genesis, binary `maktab.collab.v1` socket protocol,
+//! authoritative room actor, encrypted PostgreSQL WAL, and compaction (`S05-01` & `S05-02`).
 
+pub mod admission;
+pub mod checkpoint;
+pub mod compactor;
+pub mod crypto;
 pub mod genesis;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg;
+pub mod room;
+pub mod socket;
+pub mod wal;
 
+pub use admission::{
+    admit_offer_pair, authorize_session_for_room, validate_uploaded_checkpoint, AdmissionOutcome,
+    AuthenticatedSession, RoomPolicyGuard, TestRoomPolicyGuard,
+};
+pub use checkpoint::{
+    checkpoint_blob_handle, load_and_verify_checkpoint, load_verified_with_fallback,
+    serve_authenticated_checkpoint_download, upload_and_verify_checkpoint, CheckpointBlobStore,
+    CheckpointCutKind, CheckpointDownloadRequest, CheckpointRecord, CheckpointStatus,
+    InMemoryCheckpointBlobStore, RoomScope, VerifiedCheckpointDownload,
+};
+pub use compactor::{
+    run_full_compaction, run_shallow_epoch_transition, should_run_full_compaction,
+    CompactionConfig, FullCompactionResult, ShallowTransitionResult,
+};
+pub use crypto::{
+    open_collab_payload, seal_collab_payload, sha256_digest, CollabPayloadKind, RoomCipherKey,
+};
 pub use genesis::{
     GenesisCommit, GenesisFailureStage, GenesisImportRequest, GenesisScope, GenesisService,
-    GenesisStore, InMemoryGenesisStore, PublishedGenesis, INSERT_COLLAB_GENESIS_SQL,
-    INSERT_COLLAB_MANIFEST_SQL, INSERT_COLLAB_SOURCE_SQL, SELECT_COLLAB_GENESIS_SQL,
-    SELECT_COLLAB_MANIFEST_SQL, SELECT_COLLAB_SOURCE_SQL,
+    GenesisStore, InMemoryGenesisStore, PublishedGenesis, PublishedUploadSource, UploadScanState,
+    INSERT_COLLAB_GENESIS_SQL, INSERT_COLLAB_MANIFEST_SQL, INSERT_COLLAB_SOURCE_SQL,
+    SELECT_COLLAB_GENESIS_SQL, SELECT_COLLAB_MANIFEST_SQL, SELECT_COLLAB_SOURCE_SQL,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use pg::PostgresGenesisStore;
+pub use room::{RoomActor, RoomOutbound, SubscriberState, DEFAULT_SUBSCRIBER_QUEUE_CAP};
+pub use socket::{
+    validate_ws_upgrade, CollabSocketSession, UpgradeAuth, WsMessage, WsUpgradeRequest,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use wal::pg_wal::PostgresRoomWalStore;
+pub use wal::{
+    canonical_request_hash, AcquiredLease, InMemoryRoomWalStore, OutboxRow, PeerHighWater,
+    ReceiptRow, RoomRow, RoomWalStore, WalChangeRow, WalCommitInput, WalCommitResult, WalFault,
+};

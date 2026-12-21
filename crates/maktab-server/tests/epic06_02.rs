@@ -119,7 +119,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
     assert!(blob < regions);
     assert!(ids[regions + 1..].iter().all(|id| {
         [
-            "0605_", "0606_", "0607_", "0608_", "0609_", "0610_", "0611_",
+            "0605_", "0606_", "0607_", "0608_", "0609_", "0610_", "0611_", "0502_",
         ]
         .iter()
         .any(|prefix| id.starts_with(prefix))
@@ -143,6 +143,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0609_identity_restore",
             "0610_identity_restore_fence",
             "0611_search_templates",
+            "0502_collab_log",
         ]
     );
 }

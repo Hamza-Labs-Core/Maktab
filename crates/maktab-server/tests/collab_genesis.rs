@@ -1,13 +1,15 @@
-//! S05-01 server-side immutable genesis tests (including chaos interruption at every stage).
+//! S05-01 & S05-02 server-side immutable genesis tests (including chaos interruption at
+//! every stage AND enforcement that genesis requires a scanned, published Drive original
+//! in the same workspace).
 
 use maktab_collab::engine::EngineCapabilities;
 use maktab_collab::preservation::inventory::{sha256_bytes, SandboxBudgets};
 use maktab_collab::preservation::zip_sandbox::build_zip_archive;
-use maktab_protocol::collab::{BlobId, Codec, CollabError, NativeKind};
-use maktab_protocol::{ActorId, DocumentId, TenantId, WorkspaceId};
+use maktab_protocol::collab::{BlobId, Codec, CollabError, Digest, NativeKind};
+use maktab_protocol::{ActorId, DocumentId, HomeRegion, TenantId, WorkspaceId};
 use maktab_server::collab::{
     GenesisFailureStage, GenesisImportRequest, GenesisScope, GenesisService, GenesisStore,
-    InMemoryGenesisStore,
+    InMemoryGenesisStore, PublishedUploadSource, UploadScanState,
 };
 use uuid::Uuid;
 
@@ -34,6 +36,16 @@ fn scope(n: u128) -> GenesisScope {
     }
 }
 
+fn pub_source(n: u128) -> PublishedUploadSource {
+    PublishedUploadSource {
+        item_id: Uuid::from_u128(0x3000 + n),
+        version_seq: 1,
+        upload_id: Uuid::from_u128(0x7000 + n),
+        final_ref: Digest([0x5a; 32]),
+        home_region: HomeRegion::MeKsa,
+    }
+}
+
 #[test]
 fn genesis_import_publishes_atomically_and_rejects_partial_or_duplicate_writes() {
     let bytes = sample_docx();
@@ -42,7 +54,11 @@ fn genesis_import_publishes_atomically_and_rejects_partial_or_duplicate_writes()
         loro_enabled: true,
         yrs_enabled: false,
     };
-    let mut svc = GenesisService::new(InMemoryGenesisStore::new(), caps);
+    let mut store = InMemoryGenesisStore::new();
+    let sc1 = scope(1);
+    let src1 = pub_source(1);
+    store.register_published_upload(sc1.tenant_id, sc1.workspace_id, src1);
+    let mut svc = GenesisService::new(store, caps);
 
     // 1. Interrupt every write boundary -> ZERO partial records published!
     for stage in [
@@ -53,9 +69,10 @@ fn genesis_import_publishes_atomically_and_rejects_partial_or_duplicate_writes()
     ] {
         svc.store_mut().fail_stage = Some(stage);
         let res = svc.import_source(GenesisImportRequest {
-            scope: scope(1),
+            scope: sc1,
             actor_id: ActorId(Uuid::from_u128(1)),
             blob_id: BlobId(Uuid::from_u128(0xB1)),
+            published_source: src1,
             kind: NativeKind::Docx,
             codec: Codec::LoroV1,
             expected_sha256: digest,
@@ -70,9 +87,10 @@ fn genesis_import_publishes_atomically_and_rejects_partial_or_duplicate_writes()
     // 2. Digest mismatch fails before touching store.
     assert!(svc
         .import_source(GenesisImportRequest {
-            scope: scope(1),
+            scope: sc1,
             actor_id: ActorId(Uuid::from_u128(1)),
             blob_id: BlobId(Uuid::from_u128(0xB1)),
+            published_source: src1,
             kind: NativeKind::Docx,
             codec: Codec::LoroV1,
             expected_sha256: sha256_bytes(b"wrong"),
@@ -86,9 +104,10 @@ fn genesis_import_publishes_atomically_and_rejects_partial_or_duplicate_writes()
     // 3. Clean import succeeds and binds workspace-scoped storage key + manifest digest.
     let published = svc
         .import_source(GenesisImportRequest {
-            scope: scope(1),
+            scope: sc1,
             actor_id: ActorId(Uuid::from_u128(1)),
             blob_id: BlobId(Uuid::from_u128(0xB1)),
+            published_source: src1,
             kind: NativeKind::Docx,
             codec: Codec::LoroV1,
             expected_sha256: digest,
@@ -100,16 +119,17 @@ fn genesis_import_publishes_atomically_and_rejects_partial_or_duplicate_writes()
     assert_eq!(svc.store().record_count(), 1);
     assert!(published
         .storage_key
-        .contains(&scope(1).workspace_id.0.to_string()));
+        .contains(&sc1.workspace_id.0.to_string()));
     assert_eq!(published.checkpoint.manifest, published.manifest_digest);
-    assert!(svc.store().load_genesis(scope(1), 1).unwrap().is_some());
-    assert!(svc.store().load_genesis(scope(1), 2).unwrap().is_none());
+    assert!(svc.store().load_genesis(sc1, 1).unwrap().is_some());
+    assert!(svc.store().load_genesis(sc1, 2).unwrap().is_none());
 
     // 4. Attempting to overwrite immutable epoch 1 fails closed.
     let dup = svc.import_source(GenesisImportRequest {
-        scope: scope(1),
+        scope: sc1,
         actor_id: ActorId(Uuid::from_u128(1)),
         blob_id: BlobId(Uuid::from_u128(0xB2)),
+        published_source: src1,
         kind: NativeKind::Docx,
         codec: Codec::LoroV1,
         expected_sha256: digest,
@@ -118,4 +138,68 @@ fn genesis_import_publishes_atomically_and_rejects_partial_or_duplicate_writes()
         budgets: SandboxBudgets::default(),
     });
     assert!(matches!(dup, Err(CollabError::StaleEpoch { .. })));
+}
+
+#[test]
+fn genesis_rejects_quarantined_rejected_unuploaded_and_cross_workspace_sources() {
+    let bytes = sample_docx();
+    let digest = sha256_bytes(&bytes);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let sc_target = scope(10);
+    let sc_other_ws = scope(20);
+
+    let mut store = InMemoryGenesisStore::new();
+    let quarantined_src = pub_source(11);
+    store.register_upload(
+        sc_target.tenant_id,
+        sc_target.workspace_id,
+        quarantined_src.item_id,
+        quarantined_src.upload_id,
+        UploadScanState::Quarantined,
+    );
+    let rejected_src = pub_source(12);
+    store.register_upload(
+        sc_target.tenant_id,
+        sc_target.workspace_id,
+        rejected_src.item_id,
+        rejected_src.upload_id,
+        UploadScanState::Rejected,
+    );
+    let other_ws_src = pub_source(13);
+    store.register_published_upload(
+        sc_other_ws.tenant_id,
+        sc_other_ws.workspace_id,
+        other_ws_src,
+    );
+    let never_uploaded_src = pub_source(14);
+
+    let mut svc = GenesisService::new(store, caps);
+    for (idx, bad_src) in [
+        quarantined_src,
+        rejected_src,
+        never_uploaded_src,
+        other_ws_src,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let res = svc.import_source(GenesisImportRequest {
+            scope: sc_target,
+            actor_id: ActorId(Uuid::from_u128(1)),
+            blob_id: BlobId(Uuid::from_u128(0xC0 + idx as u128)),
+            published_source: bad_src,
+            kind: NativeKind::Docx,
+            codec: Codec::LoroV1,
+            expected_sha256: digest,
+            expected_bytes: bytes.len() as u64,
+            source_bytes: &bytes,
+            budgets: SandboxBudgets::default(),
+        });
+        assert_eq!(res.err(), Some(CollabError::PermissionDenied));
+        assert_eq!(svc.store().record_count(), 0);
+        assert_eq!(svc.store().source_count(), 0);
+    }
 }
