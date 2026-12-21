@@ -1320,14 +1320,82 @@ struct Book {
     used_numbers: BTreeSet<String>,
     /// Cell formats that hide their formula.
     hidden_formulas: BTreeSet<usize>,
-    /// Lowercased names of removed sheets, defined names and tables.
-    removed: Vec<String>,
+    /// Removed sheets, tables and defined names, tracked by scope.
+    removed: RemovedNames,
+    /// Original 0-based index of the worksheet currently being cleaned.
+    current_sheet: Option<usize>,
     /// The text of each cell kept in the sheet being cleaned, by column and row.
     shown: BTreeMap<(usize, usize), String>,
     /// The text of the last cell kept.
     last_text: String,
-    /// Lowercased defined names whose formula may bring text.
-    text_names: Vec<String>,
+    /// Scoped defined names `(localSheetId, lowercased_name)` whose formula may bring text.
+    text_names: BTreeSet<(Option<usize>, String)>,
+}
+
+/// Names removed from the workbook, separated by scope so a worksheet-local defined name
+/// on one sheet never collides with an identically named local definition on another sheet.
+#[derive(Default)]
+struct RemovedNames {
+    /// Lowercased names of removed sheets and tables (always unsafe in any formula).
+    sheets_and_tables: Vec<String>,
+    /// Lowercased removed workbook-scoped (`localSheetId` absent) defined names.
+    workbook_names: BTreeSet<String>,
+    /// Lowercased removed worksheet-local defined names, keyed by original sheet index.
+    local_names: BTreeMap<usize, BTreeSet<String>>,
+    /// Lowercased surviving worksheet-local defined names, keyed by original sheet index.
+    live_local_names: BTreeMap<usize, BTreeSet<String>>,
+    /// Lowercased names of surviving worksheets, keyed by original sheet index.
+    kept_sheets: BTreeMap<usize, String>,
+}
+
+impl RemovedNames {
+    fn has_live_local(&self, sheet: usize, name: &str) -> bool {
+        self.live_local_names
+            .get(&sheet)
+            .is_some_and(|names| names.contains(name))
+            && !self
+                .local_names
+                .get(&sheet)
+                .is_some_and(|names| names.contains(name))
+    }
+
+    fn formula_is_unsafe(&self, current_sheet: Option<usize>, formula: &str) -> bool {
+        if formula_is_unsafe(&self.sheets_and_tables, formula) {
+            return true;
+        }
+        let lower = formula.to_lowercase();
+        if self.workbook_names.iter().any(|name| {
+            let shadowed = current_sheet.is_some_and(|s| self.has_live_local(s, name));
+            !shadowed && mentions(&lower, name)
+        }) {
+            return true;
+        }
+        for (&owner, names) in &self.local_names {
+            if current_sheet == Some(owner) {
+                if names.iter().any(|name| mentions(&lower, name)) {
+                    return true;
+                }
+            } else if let Some(sheet_name) = self.kept_sheets.get(&owner) {
+                if names
+                    .iter()
+                    .any(|name| mentions_qualified(&lower, sheet_name, name))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FormulaText {
+    /// Whether the formula introduces text of its own (quoted string, `&`, text function
+    /// or text-bringing defined name).
+    brings_text: bool,
+    /// Whether the formula can evaluate to a text value (as opposed to strictly numeric
+    /// functions like `SUMIF`/`COUNTIF` that only take string criteria).
+    yields_text: bool,
 }
 
 /// What a sheet hides by its layout.
@@ -1390,26 +1458,28 @@ const TEXT_FUNCTIONS: &str = "CHAR UNICHAR CODE CONCAT CONCATENATE TEXTJOIN TEXT
     IMARGUMENT IMREAL IMAGINARY CHOOSE SWITCH LAMBDA LET XLOOKUP VLOOKUP HLOOKUP LOOKUP INDEX \
     REGEXEXTRACT REGEXREPLACE TRANSLATE DETECTLANGUAGE IMAGE";
 
-/// Whether a formula may bring text no cell shows: a quoted text that is not empty, text
-/// joined with `&`, a function that makes text, or a defined name in `text_names`.
-fn brings_text(text_names: &[String], formula: &str) -> bool {
-    if holds_text(formula) {
-        return true;
+/// Functions that always evaluate to a number, boolean or error — never text — even when
+/// given string criteria such as `SUMIF(A1:A10,"Paid",B1:B10)`.
+const NUMERIC_FUNCTIONS: &str = "SUMIF SUMIFS COUNTIF COUNTIFS AVERAGEIF AVERAGEIFS \
+    MAXIFS MINIFS DSUM DCOUNT DCOUNTA DAVERAGE DMAX DMIN DPRODUCT DSTDEV DSTDEVP \
+    DVAR DVARP MATCH XMATCH FIND FINDB SEARCH SEARCHB LEN LENB EXACT \
+    ISNUMBER ISTEXT ISBLANK ISERROR ISERR ISNA ISLOGICAL ISNONTEXT \
+    DATEDIF YEARFRAC NETWORKDAYS WORKDAY COUNT COUNTA COUNTBLANK SUM SUMPRODUCT \
+    AVERAGE MIN MAX SUBTOTAL AGGREGATE N VALUE NUMBERVALUE DATEVALUE TIMEVALUE";
+
+fn is_numeric_function(raw: &str) -> bool {
+    if raw.starts_with("_XLUDF.") {
+        return false;
     }
-    // Outside quoted text: `&`, and the names called as functions.
-    let mut plain = String::new();
-    let mut inside = false;
-    for c in formula.chars() {
-        if c == '"' {
-            inside = !inside;
-            plain.push(' ');
-        } else if !inside {
-            plain.push(c);
-        }
-    }
-    if plain.contains('&') {
-        return true;
-    }
+    let name = raw
+        .trim_start_matches("_XLFN.")
+        .trim_start_matches("_XLWS.");
+    NUMERIC_FUNCTIONS
+        .split_ascii_whitespace()
+        .any(|f| f == name)
+}
+
+fn calls_text_function(plain: &str) -> bool {
     let upper = plain.to_uppercase();
     let mut word = String::new();
     for c in upper.chars() {
@@ -1430,8 +1500,152 @@ fn brings_text(text_names: &[String], formula: &str) -> bool {
         }
         word.clear();
     }
+    false
+}
+
+fn mentions_text_name(
+    text_names: &BTreeSet<(Option<usize>, String)>,
+    removed: &RemovedNames,
+    current_sheet: Option<usize>,
+    lower_formula: &str,
+) -> bool {
+    text_names.iter().any(|(scope, name)| match scope {
+        None => {
+            let shadowed_by_nontext = current_sheet.is_some_and(|s| {
+                removed.has_live_local(s, name) && !text_names.contains(&(Some(s), name.clone()))
+            });
+            !shadowed_by_nontext && mentions(lower_formula, name)
+        }
+        Some(owner) => {
+            if current_sheet == Some(*owner) {
+                mentions(lower_formula, name)
+            } else {
+                removed
+                    .kept_sheets
+                    .get(owner)
+                    .is_some_and(|sheet_name| mentions_qualified(lower_formula, sheet_name, name))
+            }
+        }
+    })
+}
+
+fn strip_quoted_text(formula: &str) -> String {
+    let mut plain = String::new();
+    let mut inside = false;
+    for c in formula.chars() {
+        if c == '"' {
+            inside = !inside;
+            plain.push(' ');
+        } else if !inside {
+            plain.push(c);
+        }
+    }
+    plain
+}
+
+/// Whether a formula may bring text no cell shows: a quoted text that is not empty, text
+/// joined with `&`, a function that makes text, or a defined name in `text_names`.
+fn brings_text(
+    text_names: &BTreeSet<(Option<usize>, String)>,
+    removed: &RemovedNames,
+    current_sheet: Option<usize>,
+    formula: &str,
+) -> bool {
+    if holds_text(formula) {
+        return true;
+    }
+    let plain = strip_quoted_text(formula);
+    if plain.contains('&') || calls_text_function(&plain) {
+        return true;
+    }
     let lower = formula.to_lowercase();
-    text_names.iter().any(|name| mentions(&lower, name))
+    mentions_text_name(text_names, removed, current_sheet, &lower)
+}
+
+/// Whether a formula can evaluate to a text value. Fails closed (`true`) on any text
+/// function, `_XLUDF.`, text-bringing defined name, unbalanced quotes/parentheses, or any
+/// non-empty string literal / `&` outside a provably numeric function call.
+fn formula_yields_text(
+    text_names: &BTreeSet<(Option<usize>, String)>,
+    removed: &RemovedNames,
+    current_sheet: Option<usize>,
+    formula: &str,
+) -> bool {
+    if !brings_text(text_names, removed, current_sheet, formula) {
+        return false;
+    }
+    let plain = strip_quoted_text(formula);
+    if calls_text_function(&plain) {
+        return true;
+    }
+    let lower = formula.to_lowercase();
+    if mentions_text_name(text_names, removed, current_sheet, &lower) {
+        return true;
+    }
+    let mut stack: Vec<bool> = Vec::new();
+    let mut word = String::new();
+    let mut chars = formula.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                word.clear();
+                let mut closed = false;
+                while let Some(inner) = chars.next() {
+                    if inner == '\'' {
+                        if chars.peek() == Some(&'\'') {
+                            chars.next();
+                        } else {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+                if !closed {
+                    return true;
+                }
+            }
+            '"' => {
+                word.clear();
+                let mut closed = false;
+                let mut non_empty = false;
+                while let Some(inner) = chars.next() {
+                    if inner == '"' {
+                        if chars.peek() == Some(&'"') {
+                            chars.next();
+                            non_empty = true;
+                        } else {
+                            closed = true;
+                            break;
+                        }
+                    } else {
+                        non_empty = true;
+                    }
+                }
+                if !closed || (non_empty && !stack.iter().any(|&is_num| is_num)) {
+                    return true;
+                }
+            }
+            '&' => {
+                word.clear();
+                if !stack.iter().any(|&is_num| is_num) {
+                    return true;
+                }
+            }
+            '(' => {
+                stack.push(is_numeric_function(&word.to_uppercase()));
+                word.clear();
+            }
+            ')' => {
+                word.clear();
+                if stack.pop().is_none() {
+                    return true;
+                }
+            }
+            c if c.is_alphanumeric() || c == '_' || c == '.' => word.push(c),
+            _ => word.clear(),
+        }
+    }
+    !stack.is_empty()
 }
 
 /// Whether a formula holds text of its own: a quoted text that is not empty.
@@ -1476,6 +1690,36 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
+/// Whether lowercased `formula` contains a sheet-qualified reference to `name` on
+/// `sheet_name`, such as `sheet1!name` or `'sheet 1'!name`.
+fn mentions_qualified(formula: &str, sheet_name: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let quoted = format!("'{}'", sheet_name.replace('\'', "''"));
+    let check = |token: &str, allow_quote_before: bool| {
+        formula.match_indices(token).any(|(at, found)| {
+            let before_ok = match formula[..at].chars().next_back() {
+                None => true,
+                Some(c) if word(c) => false,
+                Some('\'') if !allow_quote_before => false,
+                Some(_) => true,
+            };
+            if !before_ok {
+                return false;
+            }
+            let after = formula[at + found.len()..].trim_start();
+            let Some(rest) = after.strip_prefix('!') else {
+                return false;
+            };
+            let rest = rest.trim_start();
+            let Some(tail) = rest.strip_prefix(name) else {
+                return false;
+            };
+            !tail.chars().next().is_some_and(word)
+        })
+    };
+    check(sheet_name, false) || check(&quoted, true)
+}
+
 fn number(node: Node<'_, '_>, name: &str) -> Result<Option<usize>, DriveError> {
     node.attribute(name)
         .map(|v| v.parse().map_err(|_| invalid()))
@@ -1513,13 +1757,13 @@ fn column_is_hidden(column: Node<'_, '_>) -> Result<bool, DriveError> {
 }
 
 /// Whether a formatting or validation rule leads to anything that was removed.
-fn rule_is_unsafe(removed: &[String], rule: &El) -> bool {
+fn rule_is_unsafe(removed: &RemovedNames, current_sheet: Option<usize>, rule: &El) -> bool {
     rule.attrs
         .iter()
-        .any(|(_, key, value)| key == "val" && formula_is_unsafe(removed, value))
+        .any(|(_, key, value)| key == "val" && removed.formula_is_unsafe(current_sheet, value))
         || rule.children.iter().any(|part| match part {
-            Item::Text(text) => formula_is_unsafe(removed, text),
-            Item::El(part) => rule_is_unsafe(removed, part),
+            Item::Text(text) => removed.formula_is_unsafe(current_sheet, text),
+            Item::El(part) => rule_is_unsafe(removed, current_sheet, part),
         })
 }
 
@@ -1620,9 +1864,16 @@ impl Cleaner {
             let visible = sheet.attribute("state").unwrap_or("visible") == "visible";
             if visible && rel.part == Some(Part::Sheet) {
                 moved.insert(index, kept.len());
-                kept.push((name, id));
+                self.book
+                    .removed
+                    .kept_sheets
+                    .insert(index, name.to_lowercase());
+                kept.push((index, name, id));
             } else {
-                self.book.removed.push(name.to_lowercase());
+                self.book
+                    .removed
+                    .sheets_and_tables
+                    .push(name.to_lowercase());
                 // Its tables go with it, and so does every formula that names one.
                 let target = rel.target.clone();
                 if let Ok(sheet_links) = self.links(&target, Part::Sheet) {
@@ -1634,7 +1885,7 @@ impl Cleaner {
                             if let Ok(doc) = xml::parse(bytes) {
                                 for key in ["name", "displayName"] {
                                     if let Some(n) = doc.root_element().attribute(key) {
-                                        self.book.removed.push(n.to_lowercase());
+                                        self.book.removed.sheets_and_tables.push(n.to_lowercase());
                                     }
                                 }
                             }
@@ -1660,22 +1911,57 @@ impl Cleaner {
             for toggle in ["hidden", "function", "vbProcedure", "xlm"] {
                 hidden |= flag(name, toggle)? == Some(true);
             }
+            let lower = key.to_lowercase();
             if hidden {
-                self.book.removed.push(key.to_lowercase());
+                match sheet {
+                    Some(s) => {
+                        self.book
+                            .removed
+                            .local_names
+                            .entry(s)
+                            .or_default()
+                            .insert(lower);
+                    }
+                    None => {
+                        self.book.removed.workbook_names.insert(lower);
+                    }
+                }
             } else {
+                if let Some(s) = sheet {
+                    self.book
+                        .removed
+                        .live_local_names
+                        .entry(s)
+                        .or_default()
+                        .insert(lower);
+                }
                 live.push((key, sheet, name.text().unwrap_or_default()));
             }
         }
         loop {
             let before = live.len();
             let removed = &mut self.book.removed;
-            live.retain(|(key, _, formula)| {
-                let keep = !formula_is_unsafe(removed, formula);
+            let mut dropped = Vec::new();
+            live.retain(|(key, sheet, formula)| {
+                let keep = !removed.formula_is_unsafe(*sheet, formula);
                 if !keep {
-                    removed.push(key.to_lowercase());
+                    dropped.push((*sheet, key.to_lowercase()));
                 }
                 keep
             });
+            for (sheet, lower) in dropped {
+                match sheet {
+                    Some(s) => {
+                        if let Some(names) = removed.live_local_names.get_mut(&s) {
+                            names.remove(&lower);
+                        }
+                        removed.local_names.entry(s).or_default().insert(lower);
+                    }
+                    None => {
+                        removed.workbook_names.insert(lower);
+                    }
+                }
+            }
             if live.len() == before {
                 break;
             }
@@ -1684,12 +1970,12 @@ impl Cleaner {
         // Names whose formula may bring text, directly or through another such name.
         loop {
             let before = self.book.text_names.len();
-            for (key, _, formula) in &live {
-                let key = key.to_lowercase();
-                if !self.book.text_names.contains(&key)
-                    && brings_text(&self.book.text_names, formula)
+            for (key, sheet, formula) in &live {
+                let entry = (*sheet, key.to_lowercase());
+                if !self.book.text_names.contains(&entry)
+                    && brings_text(&self.book.text_names, &self.book.removed, *sheet, formula)
                 {
-                    self.book.text_names.push(key);
+                    self.book.text_names.insert(entry);
                 }
             }
             if self.book.text_names.len() == before {
@@ -1704,8 +1990,14 @@ impl Cleaner {
             );
         }
         let mut list = El::new(NS_X, "sheets");
-        for (at, (name, id)) in kept.iter().enumerate() {
+        let mut kept_sheet_parts = Vec::new();
+        for (at, (orig_index, name, id)) in kept.iter().enumerate() {
+            self.book.current_sheet = Some(*orig_index);
             let new = self.relate(links, id, Part::Sheet)?;
+            self.book.current_sheet = None;
+            if let Some((_, part_name)) = links.out.last() {
+                kept_sheet_parts.push((*orig_index, part_name.clone()));
+            }
             let mut sheet = El::new(NS_X, "sheet")
                 .attr("name", *name)
                 .attr("sheetId", (at + 1).to_string());
@@ -1715,38 +2007,68 @@ impl Cleaner {
         book.push(list);
         // A name that may bring text stays only while what is kept still uses it: a cell
         // that shows it, a rule, or another name that stays.
-        let mut sheets_text = Vec::new();
-        for entry in self
-            .out
-            .iter()
-            .filter(|e| e.name.starts_with("xl/worksheets/"))
-        {
-            let doc = xml::parse(&entry.data)?;
-            sheets_text.extend(
-                doc.descendants()
-                    .filter(|n| {
-                        matches!(
-                            n.tag_name().name(),
-                            "f" | "formula" | "formula1" | "formula2"
-                        )
-                    })
-                    .map(|n| n.text().unwrap_or_default().to_lowercase()),
-            );
+        let mut sheet_formulas: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (orig_index, part_name) in &kept_sheet_parts {
+            if let Some(entry) = self.out.iter().find(|e| e.name == *part_name) {
+                let doc = xml::parse(&entry.data)?;
+                sheet_formulas.entry(*orig_index).or_default().extend(
+                    doc.descendants()
+                        .filter(|n| {
+                            matches!(
+                                n.tag_name().name(),
+                                "f" | "formula" | "formula1" | "formula2"
+                            )
+                        })
+                        .map(|n| n.text().unwrap_or_default().to_lowercase()),
+                );
+            }
         }
+        let used_in_scope = |target_scope: Option<usize>,
+                             target_key: &str,
+                             caller_scope: Option<usize>,
+                             lower_formula: &str,
+                             removed: &RemovedNames|
+         -> bool {
+            match target_scope {
+                None => {
+                    let shadowed =
+                        caller_scope.is_some_and(|s| removed.has_live_local(s, target_key));
+                    !shadowed && mentions(lower_formula, target_key)
+                }
+                Some(owner) => {
+                    if caller_scope == Some(owner) {
+                        mentions(lower_formula, target_key)
+                    } else {
+                        removed.kept_sheets.get(&owner).is_some_and(|sheet_name| {
+                            mentions_qualified(lower_formula, sheet_name, target_key)
+                        })
+                    }
+                }
+            }
+        };
         loop {
             let before = live.len();
-            let snapshot: Vec<(String, String)> = live
+            let snapshot: Vec<(Option<usize>, String, String)> = live
                 .iter()
-                .map(|(k, _, f)| (k.to_lowercase(), f.to_lowercase()))
+                .map(|(k, s, f)| (*s, k.to_lowercase(), f.to_lowercase()))
                 .collect();
             let text_names = &self.book.text_names;
-            live.retain(|(key, _, _)| {
+            let removed = &self.book.removed;
+            live.retain(|(key, scope, _)| {
                 let key = key.to_lowercase();
-                !text_names.contains(&key)
-                    || sheets_text.iter().any(|t| mentions(t, &key))
-                    || snapshot
+                if !text_names.contains(&(*scope, key.clone())) {
+                    return true;
+                }
+                let used_by_sheet = sheet_formulas.iter().any(|(&sheet_idx, formulas)| {
+                    formulas
                         .iter()
-                        .any(|(other, formula)| *other != key && mentions(formula, &key))
+                        .any(|t| used_in_scope(*scope, &key, Some(sheet_idx), t, removed))
+                });
+                let used_by_name = snapshot.iter().any(|(other_scope, other_key, formula)| {
+                    (*other_scope != *scope || *other_key != key)
+                        && used_in_scope(*scope, &key, *other_scope, formula, removed)
+                });
+                used_by_sheet || used_by_name
             });
             if live.len() == before {
                 break;
@@ -1878,9 +2200,10 @@ impl Cleaner {
                 "conditionalFormatting" | "dataValidations" if ns(part) == NS_X => {
                     let mut rules = self.single(links, part, Inherited::default())?;
                     let removed = &self.book.removed;
-                    rules
-                        .children
-                        .retain(|rule| matches!(rule, Item::El(r) if !rule_is_unsafe(removed, r)));
+                    let current_sheet = self.book.current_sheet;
+                    rules.children.retain(|rule| {
+                        matches!(rule, Item::El(r) if !rule_is_unsafe(removed, current_sheet, r))
+                    });
                     if !rules.children.is_empty() {
                         sheet.push(rules);
                     }
@@ -1920,7 +2243,6 @@ impl Cleaner {
                 table = table.attr(key, value);
             }
         }
-        let names = self.book.removed.clone();
         for part in root.children().filter(Node::is_element) {
             if ns(part) != NS_X {
                 return Err(invalid());
@@ -1963,7 +2285,11 @@ impl Cleaner {
                                 continue;
                             }
                             let text = formula.text().unwrap_or_default();
-                            if formula_is_unsafe(&names, text) {
+                            if self
+                                .book
+                                .removed
+                                .formula_is_unsafe(self.book.current_sheet, text)
+                            {
                                 continue;
                             }
                             let mut f = El::new(NS_X, kind);
@@ -2079,7 +2405,7 @@ impl Cleaner {
         links: &mut Links,
         cell: Node<'_, '_>,
         ruled: bool,
-        shared: &mut BTreeMap<usize, bool>,
+        shared: &mut BTreeMap<usize, FormulaText>,
     ) -> Result<Option<El>, DriveError> {
         let format = number(cell, "s")?.unwrap_or(0);
         let kind = cell.attribute("t").unwrap_or("n");
@@ -2123,18 +2449,38 @@ impl Cleaner {
         // A formula that brings no text of its own computes what it shows from other
         // cells. Where its value can't be seen, the formula stays and the stored value goes:
         // Excel works it out again.
-        let quiet = match child(cell, NS_X, "f") {
+        let formula_text = match child(cell, NS_X, "f") {
             None => None,
             Some(formula) => Some({
                 let own = formula.text().unwrap_or_default();
+                let eval = |expr: &str| FormulaText {
+                    brings_text: brings_text(
+                        &self.book.text_names,
+                        &self.book.removed,
+                        self.book.current_sheet,
+                        expr,
+                    ),
+                    yields_text: formula_yields_text(
+                        &self.book.text_names,
+                        &self.book.removed,
+                        self.book.current_sheet,
+                        expr,
+                    ),
+                };
                 match formula.attribute("t") {
-                    None | Some("normal" | "array") => !brings_text(&self.book.text_names, own),
-                    Some("shared") if !own.is_empty() => !brings_text(&self.book.text_names, own),
+                    None | Some("normal" | "array") => eval(own),
+                    Some("shared") if !own.is_empty() => eval(own),
                     Some("shared") => {
                         let group = number(formula, "si")?.ok_or_else(invalid)?;
-                        shared.get(&group) == Some(&false)
+                        shared.get(&group).copied().unwrap_or(FormulaText {
+                            brings_text: true,
+                            yields_text: true,
+                        })
                     }
-                    Some(_) => false,
+                    Some(_) => FormulaText {
+                        brings_text: true,
+                        yields_text: true,
+                    },
                 }
             }),
         };
@@ -2142,12 +2488,23 @@ impl Cleaner {
             && (ruled
                 || self.book.look.hides(format, value, &text)?
                 || (!hidden_runs.is_empty() && hidden_runs.iter().all(|h| *h)));
-        let without_value = match (concealed, quiet) {
-            (true, Some(true)) => true,
+        let without_value = match (concealed, formula_text) {
+            (true, Some(f)) if !f.brings_text => true,
             (true, _) => return Ok(None),
-            // An empty cell a rule or format may hide, whose formula may bring text.
-            (false, Some(false)) if ruled || self.book.look.hides(format, Value::Text, "")? => {
-                return Ok(None);
+            // A formula that brings text on a cell a rule or format may hide: reject
+            // text-yielding formulas whenever the format hides text, and numeric-only
+            // formulas (e.g. `SUMIF` with string criteria) only when uncached and the
+            // format can hide numbers.
+            (false, Some(f)) if f.brings_text => {
+                if ruled
+                    || (f.yields_text && self.book.look.hides(format, Value::Text, "")?)
+                    || (!f.yields_text
+                        && text.is_empty()
+                        && self.book.look.hides(format, Value::Number, "")?)
+                {
+                    return Ok(None);
+                }
+                false
             }
             (false, _) => false,
         };
@@ -2167,13 +2524,32 @@ impl Cleaner {
                 "f" => {
                     let text = part.text().unwrap_or_default();
                     let safe = !self.book.hidden_formulas.contains(&format)
-                        && !formula_is_unsafe(&self.book.removed, text);
+                        && !self
+                            .book
+                            .removed
+                            .formula_is_unsafe(self.book.current_sheet, text);
                     let keep = match part.attribute("t") {
                         None | Some("normal" | "array") => safe && !text.is_empty(),
                         Some("shared") => {
                             let group = number(part, "si")?.ok_or_else(invalid)?;
                             if safe && !text.is_empty() {
-                                shared.insert(group, brings_text(&self.book.text_names, text));
+                                shared.insert(
+                                    group,
+                                    FormulaText {
+                                        brings_text: brings_text(
+                                            &self.book.text_names,
+                                            &self.book.removed,
+                                            self.book.current_sheet,
+                                            text,
+                                        ),
+                                        yields_text: formula_yields_text(
+                                            &self.book.text_names,
+                                            &self.book.removed,
+                                            self.book.current_sheet,
+                                            text,
+                                        ),
+                                    },
+                                );
                             }
                             safe && shared.contains_key(&group)
                         }

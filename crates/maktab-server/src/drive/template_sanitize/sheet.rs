@@ -36,10 +36,20 @@ struct Font {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Format {
+    font: Option<usize>,
+    fill: Option<usize>,
+    number: Option<usize>,
+    apply_font: Option<bool>,
+    apply_fill: Option<bool>,
+    apply_number: Option<bool>,
+    parent: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Resolved {
     font: usize,
     fill: usize,
     number: usize,
-    parent: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -108,9 +118,12 @@ impl Look {
             };
             for xf in list.children().filter(|c| is(*c, NS_X, "xf")) {
                 let format = Format {
-                    font: number(xf, "fontId")?.unwrap_or(0),
-                    fill: number(xf, "fillId")?.unwrap_or(0),
-                    number: number(xf, "numFmtId")?.unwrap_or(0),
+                    font: number(xf, "fontId")?,
+                    fill: number(xf, "fillId")?,
+                    number: number(xf, "numFmtId")?,
+                    apply_font: flag(xf, "applyFont")?,
+                    apply_fill: flag(xf, "applyFill")?,
+                    apply_number: flag(xf, "applyNumberFormat")?,
                     parent: if into { number(xf, "xfId")? } else { None },
                 };
                 if into {
@@ -228,44 +241,131 @@ impl Look {
         )
     }
 
-    /// The cell format and the style it comes from: Excel may take a setting from either.
-    fn formats(&self, index: usize) -> Vec<Format> {
-        let mut out = Vec::new();
-        if let Some(format) = self.cell_formats.get(index) {
-            out.push(*format);
-            if let Some(style) = format.parent.and_then(|p| self.style_formats.get(p)) {
-                out.push(*style);
+    /// Resolve one property (`fontId`, `fillId`, `numFmtId`) from a `cellXf` and its
+    /// parent `cellStyleXf`. Returns `(effective, direct_if_disagrees)`:
+    /// - `apply="1"`/`true`: explicit cell override; the parent style's value is ignored.
+    /// - `apply="0"`/`false`: inherits from the parent style; if `cell_val` is also present
+    ///   and differs, returns it as a second candidate because Excel renders `cellXf` IDs
+    ///   directly even when `apply*="0"`.
+    /// - `apply` omitted: uses `cell_val` when explicitly set (except a zero placeholder
+    ///   when the parent style specifies a non-zero ID), otherwise inherits the parent style.
+    fn resolve_property(
+        cell_val: Option<usize>,
+        cell_apply: Option<bool>,
+        style_val: Option<usize>,
+    ) -> (usize, Option<usize>) {
+        match cell_apply {
+            Some(true) => (cell_val.unwrap_or(0), None),
+            Some(false) => {
+                let eff = style_val.or(cell_val).unwrap_or(0);
+                let direct = cell_val.filter(|v| *v != eff);
+                (eff, direct)
+            }
+            None => match (cell_val, style_val) {
+                (Some(0), Some(s)) if s != 0 => (s, None),
+                (Some(v), _) => (v, None),
+                (None, Some(s)) => (s, None),
+                (None, None) => (0, None),
+            },
+        }
+    }
+
+    /// Resolve a cell format index into its effective formatting. Returns `None` when a
+    /// referenced cell format or parent style is missing (fail-closed).
+    fn resolve(&self, index: usize) -> Option<Vec<Resolved>> {
+        let cell = match self.cell_formats.get(index) {
+            Some(format) => *format,
+            None if index == 0 && self.cell_formats.is_empty() => {
+                return Some(vec![Resolved::default()]);
+            }
+            None => return None,
+        };
+        let parent = match cell.parent {
+            None => None,
+            Some(p) => match self.style_formats.get(p) {
+                Some(style) => Some(*style),
+                None if p == 0 && self.style_formats.is_empty() => None,
+                None => return None,
+            },
+        };
+        let style_prop = |val: fn(Format) -> Option<usize>, apply: fn(Format) -> Option<bool>| {
+            parent
+                .filter(|s| apply(*s) != Some(false))
+                .map(|s| val(s).unwrap_or(0))
+        };
+        let (font, direct_font) = Self::resolve_property(
+            cell.font,
+            cell.apply_font,
+            style_prop(|s| s.font, |s| s.apply_font),
+        );
+        let (fill, direct_fill) = Self::resolve_property(
+            cell.fill,
+            cell.apply_fill,
+            style_prop(|s| s.fill, |s| s.apply_fill),
+        );
+        let (number, direct_number) = Self::resolve_property(
+            cell.number,
+            cell.apply_number,
+            style_prop(|s| s.number, |s| s.apply_number),
+        );
+        let primary = Resolved { font, fill, number };
+        let mut out = vec![primary];
+        if direct_font.is_some() || direct_fill.is_some() || direct_number.is_some() {
+            let direct = Resolved {
+                font: direct_font.unwrap_or(font),
+                fill: direct_fill.unwrap_or(fill),
+                number: direct_number.unwrap_or(number),
+            };
+            if direct != primary {
+                out.push(direct);
             }
         }
-        if out.is_empty() {
-            out.push(Format::default());
+        Some(out)
+    }
+
+    fn fill_color(&self, fill_id: usize) -> Option<Rgb> {
+        match self.fills.get(fill_id) {
+            None if fill_id == 0 && self.fills.is_empty() => Some(WHITE),
+            None => None,
+            Some(None) => Some(WHITE),
+            Some(Some(rgb)) => *rgb,
         }
-        out
     }
 
     /// What is behind the text of a cell with format `index`: `None` when it cannot be told.
     pub fn background(&self, index: usize) -> Option<Rgb> {
-        match self.fills.get(self.formats(index)[0].fill) {
-            None | Some(None) => Some(WHITE),
-            Some(Some(rgb)) => *rgb,
+        let resolved = self.resolve(index)?;
+        let first = self.fill_color(resolved[0].fill)?;
+        for other in &resolved[1..] {
+            if self.fill_color(other.fill)? != first {
+                return None;
+            }
         }
+        Some(first)
     }
 
     /// Whether Excel draws nothing of a value of kind `value` (with text `text`) in a cell
     /// with format `index`. Refused when a colour that decides it cannot be worked out.
     pub fn hides(&self, index: usize, value: Value, text: &str) -> Result<bool, DriveError> {
         let unknown = || refuse(TemplateRefusal::HiddenFormatting);
-        let back = self.background(index).ok_or_else(unknown)?;
-        for format in self.formats(index) {
-            if let Some(font) = self.fonts.get(format.font) {
-                if font.size.is_some_and(|s| s < LEAST_SIZE) {
-                    return Ok(true);
-                }
-                match font.color {
-                    Some(Ink::Color(ink)) if blends(ink, back) => return Ok(true),
-                    Some(Ink::Unknown) => return Err(unknown()),
-                    _ => {}
-                }
+        let resolved = self.resolve(index).ok_or_else(unknown)?;
+        for format in resolved {
+            let back = self.fill_color(format.fill).ok_or_else(unknown)?;
+            let font = match self.fonts.get(format.font) {
+                Some(font) => *font,
+                None if format.font == 0 && self.fonts.is_empty() => Font::default(),
+                None => return Err(unknown()),
+            };
+            if font.size.is_some_and(|s| s < LEAST_SIZE) {
+                return Ok(true);
+            }
+            let ink = match font.color {
+                Some(Ink::Color(ink)) => ink,
+                Some(Ink::Auto) | None => color::BLACK,
+                Some(Ink::Unknown) => return Err(unknown()),
+            };
+            if blends(ink, back) {
+                return Ok(true);
             }
             if let Some(code) = self.numbers.get(&format.number) {
                 let (shows, ink) = format_shows(code, value, text);

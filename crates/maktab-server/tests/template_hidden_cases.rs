@@ -1778,3 +1778,244 @@ fn what_office_shows_from_these_stays() {
     assert!(part(&out, "xl/workbook.xml").contains("Company"));
     assert!(part(&out, "xl/worksheets/sheet1.xml").contains("Acme"));
 }
+
+#[test]
+fn excel_explicit_xf_overrides_preserve_visible_heading_and_hide_inherited_blends() {
+    let x = ItemKind::Jadawel;
+    // cellStyleXfs:
+    //   0 = Normal (black font 0, no fill 0, General numFmt 0)
+    //   1 = HiddenWhite (white font 1, no fill 0)
+    //   2 = HiddenFormat (numFmt 170 = ";;;")
+    // fonts:
+    //   0 = explicit black
+    //   1 = white
+    //   2 = automatic/default black (no <color>)
+    // fills:
+    //   0 = none
+    //   1 = gray125
+    //   2 = solid black
+    let styles = r#"
+        <numFmts><numFmt numFmtId="170" formatCode=";;;"/></numFmts>
+        <fonts>
+            <font><sz val="11"/><color rgb="FF000000"/></font>
+            <font><sz val="11"/><color rgb="FFFFFFFF"/></font>
+            <font><sz val="11"/></font>
+        </fonts>
+        <fills>
+            <fill><patternFill patternType="none"/></fill>
+            <fill><patternFill patternType="gray125"/></fill>
+            <fill><patternFill patternType="solid"><fgColor rgb="FF000000"/></patternFill></fill>
+        </fills>
+        <cellStyleXfs>
+            <xf numFmtId="0" fontId="0" fillId="0"/>
+            <xf numFmtId="0" fontId="1" fillId="0"/>
+            <xf numFmtId="170" fontId="0" fillId="0"/>
+            <xf numFmtId="0" fontId="2" fillId="0"/>
+        </cellStyleXfs>
+        <cellXfs>
+            <xf numFmtId="0" fontId="0" fillId="0" xfId="0"/>
+            <xf numFmtId="0" fontId="1" fillId="2" xfId="0" applyFont="1" applyFill="1"/>
+            <xf fontId="1" fillId="2" xfId="0"/>
+            <xf fillId="2" xfId="0" applyFill="1"/>
+            <xf fontId="0" fillId="0" xfId="1" applyFont="0"/>
+            <xf fontId="1" fillId="0" xfId="0" applyFont="0"/>
+            <xf numFmtId="0" xfId="2" applyNumberFormat="1"/>
+            <xf xfId="2"/>
+            <xf fillId="2" xfId="3" applyFill="1"/>
+        </cellXfs>
+    "#;
+    let sheet = row(
+        &format!(
+            r#"
+            <c r="A1" s="1" t="str"><v>HeadingExplicit</v></c>
+            <c r="B1" s="2" t="str"><v>HeadingImplicit</v></c>
+            <c r="C1" s="3" t="str"><v>{S}BlackOnBlack</v></c>
+            <c r="D1" s="4" t="str"><v>{S}InheritedWhite</v></c>
+            <c r="E1" s="5" t="str"><v>{S}DirectWhiteApply0</v></c>
+            <c r="F1" s="6" t="str"><v>FormatOverride</v></c>
+            <c r="G1" s="7" t="str"><v>{S}InheritedSemi</v></c>
+            <c r="H1" s="8" t="str"><v>{S}AutoBlackOnBlack</v></c>
+            "#
+        ),
+        "",
+    );
+    let out = sanitize_template_bytes(x, &xlsx(ONE, &[&sheet], "", styles, &[], &[]), None, None)
+        .expect("cleaned");
+    let xml = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains("HeadingExplicit"),
+        "white-on-black heading with applyFont/applyFill=1 must survive: {xml}"
+    );
+    assert!(
+        xml.contains("HeadingImplicit"),
+        "white-on-black heading with explicit fontId/fillId must survive: {xml}"
+    );
+    assert!(
+        xml.contains("FormatOverride"),
+        "explicit numFmt override over ;;; style must survive: {xml}"
+    );
+    assert!(
+        !has_marker(&out),
+        "all inherited hidden cells must still be stripped: {xml}"
+    );
+}
+
+#[test]
+fn excel_numeric_formula_with_string_criteria_survives_text_hiding_format() {
+    let x = ItemKind::Jadawel;
+    let styles = r#"
+        <numFmts>
+            <numFmt numFmtId="170" formatCode="0;-0;0;"/>
+            <numFmt numFmtId="171" formatCode=";;;"/>
+        </numFmts>
+        <cellXfs>
+            <xf numFmtId="0"/>
+            <xf numFmtId="170" applyNumberFormat="1"/>
+            <xf numFmtId="171" applyNumberFormat="1"/>
+        </cellXfs>
+    "#;
+    let sheet = format!(
+        r#"<sheetData>
+            <row r="1">
+                <c r="A1" s="1"><f>SUMIF(A2:A10,"Paid",B2:B10)</f><v>125</v></c>
+                <c r="B1" s="1" t="n"><f>COUNTIF(A2:A10,"Paid")</f><v>3</v></c>
+                <c r="C1" s="1"><f t="shared" ref="C1:C2" si="0">SUMIFS(B2:B10,A2:A10,"Paid",C2:C10,"&gt;0")</f><v>200</v></c>
+                <c r="D1" s="1" t="str"><f>"{S}"</f><v>{S}</v></c>
+                <c r="E1" s="1"><f>"{S}"</f></c>
+                <c r="F1" s="1"><f>"{S}"</f><v>125</v></c>
+                <c r="G1" s="1"><f>IF(A2=1,"{S}",125)</f><v>125</v></c>
+                <c r="H1" s="1"><f>CHAR(83)&amp;CHAR(69)</f><v>125</v></c>
+                <c r="I1" s="1"><f>CONCAT("SEC","{S}")</f><v>125</v></c>
+                <c r="J1" s="2"><f>SUMIF(A2:A10,"{S}",B2:B10)</f><v>125</v></c>
+            </row>
+            <row r="2">
+                <c r="C2" s="1"><f t="shared" si="0"/><v>250</v></c>
+            </row>
+        </sheetData>"#
+    );
+    let out = sanitize_template_bytes(x, &xlsx(ONE, &[&sheet], "", styles, &[], &[]), None, None)
+        .expect("cleaned");
+    let xml = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(r#"<f>SUMIF(A2:A10,"Paid",B2:B10)</f><v>125</v>"#),
+        "SUMIF numeric formula on 0;-0;0; must survive: {xml}"
+    );
+    assert!(
+        xml.contains(r#"<f>COUNTIF(A2:A10,"Paid")</f><v>3</v>"#),
+        "COUNTIF numeric formula on 0;-0;0; must survive: {xml}"
+    );
+    assert!(
+        xml.contains("SUMIFS(B2:B10") && xml.contains("<v>200</v>") && xml.contains("<v>250</v>"),
+        "shared SUMIFS numeric formulas on 0;-0;0; must survive: {xml}"
+    );
+    assert!(
+        !has_marker(&out),
+        "hidden/text-producing formulas on 0;-0;0; and ;;; must be stripped: {xml}"
+    );
+    assert!(
+        !xml.contains("CHAR("),
+        "CHAR() formula with spoofed numeric value on 0;-0;0; must be stripped: {xml}"
+    );
+    for removed_cell in ["D1", "E1", "F1", "G1", "H1", "I1", "J1"] {
+        assert!(
+            !xml.contains(&format!(r#"r="{removed_cell}""#)),
+            "cell {removed_cell} must be stripped: {xml}"
+        );
+    }
+}
+
+#[test]
+fn excel_worksheet_local_defined_names_are_scoped_per_sheet() {
+    let x = ItemKind::Jadawel;
+    let book = format!(
+        r#"
+        <sheets>
+            <sheet name="HiddenSheet" sheetId="1" state="hidden" r:id="rId1"/>
+            <sheet name="Public" sheetId="2" r:id="rId2"/>
+            <sheet name="Summary" sheetId="3" r:id="rId3"/>
+        </sheets>
+        <definedNames>
+            <definedName name="Rate" localSheetId="0">0.20</definedName>
+            <definedName name="Rate" localSheetId="1">0.15</definedName>
+            <definedName name="SecretGlobal" hidden="1">"{S}"</definedName>
+            <definedName name="Tax" hidden="1">0.99</definedName>
+            <definedName name="Tax" localSheetId="1">0.05</definedName>
+            <definedName name="LocalSecret" localSheetId="2" hidden="1">"{S}"</definedName>
+            <definedName name="HiddenText" localSheetId="2">"{S}"</definedName>
+        </definedNames>
+        "#
+    );
+    let hidden_sheet = row(&cell(), "");
+    let public_sheet = row(
+        r#"
+        <c r="A1"><v>100</v></c>
+        <c r="B1"><f>A1*Rate</f><v>15</v></c>
+        <c r="C1"><f>HiddenSheet!Rate</f><v>20</v></c>
+        <c r="D1"><f>SecretGlobal</f><v>1</v></c>
+        <c r="E1"><f>Summary!LocalSecret</f><v>2</v></c>
+        <c r="F1"><f>A1*Tax</f><v>5</v></c>
+        "#,
+        "",
+    );
+    let summary_sheet = row(
+        r#"
+        <c r="A1"><v>50</v></c>
+        <c r="B1"><f>A1*Tax</f><v>49</v></c>
+        <c r="C1"><f>LocalSecret</f><v>9</v></c>
+        "#,
+        "",
+    );
+    let out = sanitize_template_bytes(
+        x,
+        &xlsx(
+            &book,
+            &[&hidden_sheet, &public_sheet, &summary_sheet],
+            "",
+            "",
+            &[],
+            &[],
+        ),
+        None,
+        None,
+    )
+    .expect("cleaned");
+    assert!(!has_marker(&out), "no secret may survive");
+    let wb = part(&out, "xl/workbook.xml");
+    assert!(
+        wb.contains(r#"<definedName name="Rate" localSheetId="0">0.15</definedName>"#),
+        "Public's local Rate must survive and reindex to localSheetId=0: {wb}"
+    );
+    assert!(
+        wb.contains(r#"<definedName name="Tax" localSheetId="0">0.05</definedName>"#),
+        "Public's local Tax must survive and reindex to localSheetId=0: {wb}"
+    );
+    assert!(!wb.contains("SecretGlobal") && !wb.contains("LocalSecret"));
+
+    let public_out = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(
+        public_out.contains("<f>A1*Rate</f><v>15</v>"),
+        "Public's =A1*Rate must survive: {public_out}"
+    );
+    assert!(
+        public_out.contains("<f>A1*Tax</f><v>5</v>"),
+        "Public's shadowed =A1*Tax must survive: {public_out}"
+    );
+    assert!(
+        !public_out.contains("HiddenSheet")
+            && !public_out.contains("SecretGlobal")
+            && !public_out.contains("LocalSecret"),
+        "unsafe formulas on Public must be stripped: {public_out}"
+    );
+    for kept_val in ["20", "1", "2"] {
+        assert!(
+            public_out.contains(&format!("<v>{kept_val}</v>")),
+            "cached value {kept_val} stays on Public: {public_out}"
+        );
+    }
+
+    let summary_out = part(&out, "xl/worksheets/sheet2.xml");
+    assert!(
+        !summary_out.contains("<f>A1*Tax</f>") && !summary_out.contains("LocalSecret"),
+        "Summary formulas referencing removed global Tax or removed own LocalSecret must be stripped: {summary_out}"
+    );
+}
