@@ -11,7 +11,8 @@ use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use maktab_web::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
 use maktab_web::jadawel::grid::{GridKeyOutcome, JadawelGridState};
 use maktab_web::jadawel::queue::{
-    ClickRequest, NavKind, NavRequest, SheetEffect, SheetInput, SheetKey, MAX_QUEUED_STEPS,
+    is_cell_block, paste_rows, ClickRequest, NavKind, NavRequest, SheetEffect, SheetInput,
+    SheetKey, MAX_QUEUED_STEPS,
 };
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
@@ -703,22 +704,20 @@ impl Keyboard {
     }
 
     /// A click on the picture of the sheet.
-    fn click(&mut self, x: i32, y: i32) -> (ClickRequest, Vec<SheetEffect>) {
-        let viewport = self.grid.click_viewport();
-        let out = self.send(SheetInput::Click {
-            viewport,
+    fn click(&mut self, x: i32, y: i32) -> Vec<SheetEffect> {
+        self.send(SheetInput::Click {
             x,
             y,
             extend: false,
-        });
-        let ask = out
-            .iter()
-            .find_map(|effect| match effect {
-                SheetEffect::AskClick(ask) => Some(*ask),
-                _ => None,
-            })
-            .expect("the worker is asked where the click landed");
-        (ask, out)
+        })
+    }
+
+    /// The click the worker was asked about, if any.
+    fn asked_click(out: &[SheetEffect]) -> Option<ClickRequest> {
+        out.iter().find_map(|effect| match effect {
+            SheetEffect::AskClick(ask) => Some(*ask),
+            _ => None,
+        })
     }
 
     /// The formula bar takes the focus.
@@ -1145,6 +1144,13 @@ fn every_way_of_typing_opens_the_editor_and_keeps_all_of_it() {
             alt: true,
             ..SheetKey::default()
         },
+        // Option on a Mac, also for an ASCII character such as `@` on a German layout.
+        SheetKey {
+            key: "@".into(),
+            alt: true,
+            option_types: true,
+            ..SheetKey::default()
+        },
         SheetKey {
             key: "Unidentified".into(),
             composing: true,
@@ -1186,6 +1192,15 @@ fn every_way_of_typing_opens_the_editor_and_keeps_all_of_it() {
     assert_eq!(k.answer(ask, 49, 0), []);
     assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(49, 0, "لا"), Sync]);
 
+    // A locked cell takes no typing, but the first key while a jump waits is for the cell
+    // the jump lands on: the worker says whether that one is locked.
+    let mut k = Keyboard::at(0, 0, false);
+    k.grid.patch.as_mut().unwrap().protected = true;
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.press(key("x")), [FocusEditor]);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(49, 0, "x"), Sync]);
+
     // An accent key opens the editor; the browser composes the letter there. Enter
     // does nothing until the letter is done.
     let mut k = Keyboard::at(0, 0, false);
@@ -1210,6 +1225,63 @@ fn every_way_of_typing_opens_the_editor_and_keeps_all_of_it() {
     };
     assert_eq!(k.press(option), []);
     assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "@å"), Sync]);
+}
+
+#[test]
+fn copied_cells_pasted_on_the_grid_fill_a_block_as_in_excel() {
+    use SheetEffect::Sync;
+    assert!(!is_cell_block("one cell\n"));
+    assert!(!is_cell_block("one cell"));
+    assert!(is_cell_block("a\tb"));
+    assert!(is_cell_block("a\nb\n"));
+    assert_eq!(
+        paste_rows("a\tb\r\n=1\t\"two\nlines\"\n"),
+        [vec!["a", "b"], vec!["=1", "two\nlines"]]
+    );
+    assert_eq!(paste_rows("\"x\ty"), [vec!["\"x", "y"]]);
+    assert_eq!(paste_rows("a\t\nb"), [vec!["a", ""], vec!["b"]]);
+
+    let mut k = Keyboard::at(1, 1, false);
+    let out = k.send(SheetInput::Paste("a\tb\n=1\t\n".into()));
+    assert_eq!(
+        out,
+        [
+            k.set(1, 1, "a"),
+            k.set(1, 2, "b"),
+            k.set(2, 1, "'=1"),
+            k.set(2, 2, ""),
+            Sync,
+            Sync,
+        ]
+    );
+    assert_eq!(k.grid.selection_bounds(), (1, 1, 2, 2));
+    assert_eq!((k.grid.active_row, k.grid.active_col), (1, 1));
+
+    // What comes after the paste waits for it. An open entry is entered first.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("x");
+    let out = k.send(SheetInput::Paste("1\n2".into()));
+    assert_eq!(
+        out,
+        [
+            k.set(0, 0, "x"),
+            k.set(0, 0, "1"),
+            k.set(1, 0, "2"),
+            Sync,
+            Sync
+        ]
+    );
+
+    // Edits beyond what the worker takes at once wait in line, none is refused.
+    let mut k = Keyboard::at(0, 0, false);
+    k.grid.set_edit_room(2);
+    let out = k.send(SheetInput::Paste("1\n2\n3".into()));
+    assert_eq!(out, [k.set(0, 0, "1"), k.set(1, 0, "2")]);
+    k.grid.set_edit_room(64);
+    assert_eq!(
+        k.grid.run(&mut k.formula, k.date),
+        [k.set(2, 0, "3"), Sync, Sync]
+    );
 }
 
 #[test]
@@ -1247,44 +1319,73 @@ fn pasted_text_goes_into_the_draft_as_plain_text() {
 }
 
 #[test]
-fn a_click_is_placed_when_it_happens_on_the_sheet_the_user_saw() {
+fn a_click_takes_its_turn_in_the_view_the_steps_before_it_leave() {
     use SheetEffect::{FocusGrid, Held, Sync};
     let mut k = Keyboard::at(0, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
-    // The user picks the second sheet, then clicks the picture, which still shows the
-    // first one, then types.
-    assert_eq!(k.send(SheetInput::Sheet(SheetId(2))), [Held]);
-    let (click, out) = k.click(30, 40);
-    assert_eq!(out, [SheetEffect::AskClick(click)]);
-    assert_eq!(click.viewport.sheet, SheetId(1));
+    // The user clicks the picture while a jump waits, then types. The worker is not asked
+    // about the click yet: the jump decides the view it lands in.
+    assert_eq!(k.click(30, 40), [Held]);
     k.typ("x");
     assert_eq!(k.press(key("Enter")), [FocusGrid]);
-    // The worker answers the click first. It still waits for its turn.
-    k.grid.on_click_answer(click.id, Some((3, 3)));
+    // The shell shows the cell the jump landed on and asks for its view.
+    assert_eq!(k.answer(ask, 49, 0), []);
+    // The view after the jump arrives: now the click is asked about, in that view.
+    let out = k.show("", None);
+    let click = Keyboard::asked_click(&out).expect("the click is asked about in turn");
+    assert_eq!(out, [SheetEffect::AskClick(click)]);
+    assert_eq!(
+        (click.viewport.sheet, click.viewport.active_row.0),
+        (SheetId(1), 49)
+    );
+    // Nothing runs before its answer.
     assert_eq!(k.grid.run(&mut k.formula, k.date), []);
+    k.grid.on_click_answer(click.id, Some((40, 3)));
     assert_eq!(
-        k.answer(ask, 49, 0),
-        [Sync, Sync, k.set_on(1, 3, 3, "x"), Sync]
+        k.grid.run(&mut k.formula, k.date),
+        [Sync, k.set(40, 3, "x"), Sync]
     );
-    assert_eq!(
-        (k.grid.active_sheet, k.grid.active_row, k.grid.active_col),
-        (SheetId(1), 4, 3)
-    );
+    assert_eq!((k.grid.active_row, k.grid.active_col), (41, 3));
+
+    // A click after a sheet change lands on the new sheet.
+    let mut k = Keyboard::at(0, 0, false);
+    assert_eq!(k.send(SheetInput::Sheet(SheetId(2))), [Sync]);
+    assert_eq!(k.click(30, 40), [Held]);
+    let out = k.show("", None);
+    let click = Keyboard::asked_click(&out).expect("asked once the new sheet is shown");
+    assert_eq!(click.viewport.sheet, SheetId(2));
+
+    // A click waits for edits before it: they can change the picture.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("5");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "5"), Sync]);
+    assert_eq!(k.click(5, 5), [Held]);
+    assert_eq!(k.acked(), [Sync]);
+    let out = k.show("", None);
+    assert!(Keyboard::asked_click(&out).is_some());
 
     // A click the worker cannot place is dropped, and what came after it goes on.
     let mut k = Keyboard::at(0, 0, false);
-    let (click, _) = k.click(5, 5);
+    let out = k.click(5, 5);
+    let click = Keyboard::asked_click(&out).expect("a known view is asked about at once");
     assert_eq!(k.press(key("ArrowDown")), [Held]);
     k.grid.on_click_answer(click.id, None);
     assert_eq!(k.grid.run(&mut k.formula, k.date), [Sync]);
     assert_eq!((k.grid.active_row, k.grid.active_col), (1, 0));
 
-    // A restarted worker is asked about the click again.
+    // A restarted worker is asked about the click again, once the view is known again.
     let mut k = Keyboard::at(0, 0, false);
-    let (click, _) = k.click(5, 5);
+    let out = k.click(5, 5);
+    let click = Keyboard::asked_click(&out).unwrap();
+    // The click waits for an answer: if none comes, the shell asks again.
+    assert!(k.grid.is_asking());
     k.grid.on_worker_restarted();
-    assert_eq!(k.grid.repeat_requests(), [SheetEffect::AskClick(click)]);
+    assert!(!k.grid.is_asking());
     assert_eq!(k.grid.repeat_requests(), []);
+    let out = k.show("", None);
+    let again = Keyboard::asked_click(&out).expect("asked again");
+    assert_eq!(again.id, click.id);
+    assert_eq!(k.grid.run(&mut k.formula, k.date), []);
     k.grid.on_click_answer(click.id, Some((2, 1)));
     assert_eq!(k.grid.run(&mut k.formula, k.date), [Sync]);
     assert_eq!((k.grid.active_row, k.grid.active_col), (2, 1));

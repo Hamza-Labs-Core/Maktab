@@ -29,6 +29,8 @@ pub struct SheetKey {
     pub shift: bool,
     pub alt: bool,
     pub composing: bool,
+    /// Alt is the Mac Option key, which types characters and is never a menu key.
+    pub option_types: bool,
 }
 
 impl SheetKey {
@@ -63,8 +65,9 @@ impl SheetKey {
         }
         let mut chars = self.key.chars();
         match (chars.next(), chars.next()) {
-            // Alt with a Latin letter is a menu key. Option on a Mac gives other characters.
-            (Some(c), None) => !c.is_control() && (!self.alt || !c.is_ascii()),
+            // Alt with a Latin letter is a menu key. Option on a Mac types any character,
+            // also one such as `@` or `[` on some layouts.
+            (Some(c), None) => !c.is_control() && (!self.alt || self.option_types || !c.is_ascii()),
             _ => !self.key.is_ascii(),
         }
     }
@@ -102,23 +105,101 @@ pub enum SheetInput {
     Key(SheetKey),
     /// A toolbar button, named by its keyboard shortcut.
     Command(SheetKey),
-    /// Go to a cell, on the sheet the user saw, or on the active one.
+    /// Go to a cell on the active sheet, or on the named one (where a refused entry was).
     Select {
         sheet: Option<SheetId>,
         row: u32,
         col: u32,
         extend: bool,
     },
-    /// A click on the picture. Only the worker knows which cell is there.
+    /// A click on the picture. Only the worker knows which cell is there. It takes its
+    /// turn like a key: it lands in the view the steps before it leave on screen.
     Click {
-        viewport: GridViewport,
         x: i32,
         y: i32,
         extend: bool,
     },
     Sheet(SheetId),
+    /// Text with tabs or lines, pasted on the grid: it fills a block from the active cell,
+    /// one cell for each tab-separated field, as in Excel.
+    Paste(String),
     Save(LocalFormat),
     ExportCsv(SheetId),
+}
+
+/// The most cells one paste fills. A larger paste is refused, and the user is told.
+pub const MAX_PASTED_CELLS: usize = 100_000;
+
+/// Whether pasted text is a block of cells rather than text for one cell.
+pub fn is_cell_block(text: &str) -> bool {
+    let body = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    body.contains(['\t', '\n', '\r'])
+}
+
+/// The rows of tab-separated pasted text, as spreadsheets copy it: a final line break ends
+/// the last row, and a field in quotes can hold tabs, line breaks and `""` for a quote.
+pub fn paste_rows(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut chars = text.chars().peekable();
+    let mut at_start = true;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if at_start => {
+                // A quoted field, if a quote closes it before the next tab or line.
+                let mut quoted = String::new();
+                let mut closed = false;
+                let mut look = chars.clone();
+                while let Some(q) = look.next() {
+                    if q == '"' {
+                        if look.peek() == Some(&'"') {
+                            look.next();
+                            quoted.push('"');
+                        } else {
+                            closed = matches!(look.peek(), None | Some('\t' | '\n' | '\r'));
+                            break;
+                        }
+                    } else {
+                        quoted.push(q);
+                    }
+                }
+                if closed {
+                    chars = look;
+                    field.push_str(&quoted);
+                } else {
+                    field.push('"');
+                }
+                at_start = false;
+            }
+            '\t' => {
+                row.push(std::mem::take(&mut field));
+                at_start = true;
+            }
+            '\r' | '\n' => {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+                at_start = true;
+            }
+            other => {
+                if !other.is_control() {
+                    field.push(other);
+                }
+                at_start = false;
+            }
+        }
+    }
+    if !at_start || !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
 }
 
 /// What the shell must do after an input, in order.
@@ -178,6 +259,7 @@ enum Step {
     Entry(Entry),
     /// An edit that was not sent because the worker refused one before it.
     Resend(GridEdit),
+    /// The worker is asked once the click is first in line and the view is known.
     Click {
         ask: ClickRequest,
         asked: bool,
@@ -205,14 +287,14 @@ pub struct SheetQueue {
     layout_pending: bool,
     /// Edits cannot be sent: the user has to decide about earlier ones first.
     stalled: bool,
+    /// How many more edits the worker takes now, if known. More wait in line.
+    edit_room: Option<usize>,
     /// The worker refused to describe the view of this navigation number.
     view_failed: Option<u64>,
     /// The view asked for and not answered yet. One at a time: a newer one is asked for
     /// when it is answered.
     view_asked: Option<GridViewport>,
     view_again: bool,
-    /// The last view the worker answered, which is the picture on screen.
-    shown: Option<GridViewport>,
     /// Entries the worker refused, kept for the user to correct.
     refused: VecDeque<(CellRef, String)>,
 }
@@ -257,19 +339,19 @@ impl JadawelGridState {
                 if entry.is_untouched() {
                     self.can_step()
                 } else if entry.needs_contents() {
-                    !self.queue.stalled && self.is_current()
+                    self.may_send() && self.is_current()
                 } else {
-                    !self.queue.stalled && self.can_step()
+                    self.may_send() && self.can_step()
                 }
             }
             Step::Click { cell, extend, .. } => {
                 cell.is_some() && (!extend && !self.queue.layout_pending || self.can_step())
             }
-            Step::Resend(_) => !self.queue.stalled,
+            Step::Resend(_) => self.may_send(),
             Step::Input(input) => match input {
                 SheetInput::Key(k) | SheetInput::Command(k) => {
                     let single = match k.key.as_str() {
-                        "Delete" | "Backspace" => !self.queue.stalled,
+                        "Delete" | "Backspace" => self.may_send(),
                         "Tab" | "Enter" | "Home" | "End" | "+" | "=" | "-" | "0" => {
                             !(k.ctrl && k.key == "End")
                         }
@@ -278,18 +360,29 @@ impl JadawelGridState {
                     if single {
                         self.can_step()
                     } else {
-                        self.is_known() && !self.queue.stalled
+                        self.is_known() && self.may_send()
                     }
                 }
                 SheetInput::Select { extend, .. } => {
                     !extend && !self.queue.layout_pending || self.can_step()
                 }
                 SheetInput::Sheet(_) | SheetInput::Click { .. } => true,
+                SheetInput::Paste(_) => self.can_step() && self.may_send(),
                 SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
                     self.is_known() && !self.queue.stalled
                 }
             },
         }
+    }
+
+    /// An edit can be sent now: none waits for the user's choice, and the worker has room.
+    fn may_send(&self) -> bool {
+        !self.queue.stalled && self.queue.edit_room != Some(0)
+    }
+
+    /// How many more edits the worker takes now. Edits beyond that wait in line.
+    pub fn set_edit_room(&mut self, room: usize) {
+        self.queue.edit_room = Some(room);
     }
 
     /// Nothing the user did is waiting, and the worker's view includes all of it.
@@ -298,6 +391,22 @@ impl JadawelGridState {
             && self.queue.view_asked.is_none()
             && !self.queue.view_again
             && self.is_current()
+    }
+
+    /// A view, a jump or a click was asked about and the worker has not answered yet.
+    pub fn is_asking(&self) -> bool {
+        self.queue.view_asked.is_some()
+            || self.queue.jump.is_some_and(|jump| jump.asked)
+            || self.queue.steps.iter().any(|step| {
+                matches!(
+                    step,
+                    Step::Click {
+                        asked: true,
+                        cell: None,
+                        ..
+                    }
+                )
+            })
     }
 
     /// Steps that have not run yet, or a jump the worker has not answered.
@@ -344,6 +453,15 @@ impl JadawelGridState {
                 return out;
             }
         }
+        if let SheetInput::Paste(text) = &input {
+            let cells: usize = paste_rows(text).iter().map(Vec::len).sum();
+            if !self.may_type() {
+                return Vec::new();
+            }
+            if cells > MAX_PASTED_CELLS {
+                return vec![SheetEffect::Busy];
+            }
+        }
         if formula.editing {
             // Anything but typing ends the open entry first.
             if formula.is_unfinishable() {
@@ -359,23 +477,16 @@ impl JadawelGridState {
             return vec![SheetEffect::Busy];
         }
         let step = match input {
-            SheetInput::Click {
-                viewport,
-                x,
-                y,
-                extend,
-            } => {
+            SheetInput::Click { x, y, extend } => {
                 self.queue.clicks = self.queue.clicks.wrapping_add(1);
-                let ask = ClickRequest {
-                    id: self.queue.clicks,
-                    viewport,
-                    x,
-                    y,
-                };
-                out.push(SheetEffect::AskClick(ask));
                 Step::Click {
-                    ask,
-                    asked: true,
+                    ask: ClickRequest {
+                        id: self.queue.clicks,
+                        viewport: self.to_viewport(),
+                        x,
+                        y,
+                    },
+                    asked: false,
                     extend,
                     cell: None,
                 }
@@ -394,10 +505,10 @@ impl JadawelGridState {
     }
 
     /// Typing is taken on an editable workbook. Whether the cell it ends in is protected
-    /// is known only once the steps before it have run: the worker then says so.
+    /// is known only once the steps and the jump before it have run: the worker then says so.
     fn may_type(&self) -> bool {
         self.summary.as_ref().is_some_and(|s| s.editable)
-            && (!self.queue.steps.is_empty() || !self.is_protected())
+            && (!self.queue.steps.is_empty() || self.queue.jump.is_some() || !self.is_protected())
     }
 
     fn is_full(&self, more: usize) -> bool {
@@ -524,12 +635,16 @@ impl JadawelGridState {
     /// Run queued steps, in order, until one has to wait.
     pub fn run(&mut self, formula: &mut FormulaBarState, date: CivilDate) -> Vec<SheetEffect> {
         let mut out = Vec::new();
-        while self
-            .queue
-            .steps
-            .front()
-            .is_some_and(|step| self.is_ready(step))
-        {
+        loop {
+            self.ask_click(&mut out);
+            if !self
+                .queue
+                .steps
+                .front()
+                .is_some_and(|step| self.is_ready(step))
+            {
+                break;
+            }
             match self.queue.steps.pop_front() {
                 Some(Step::Entry(entry)) => self.enter(formula, entry, date, &mut out),
                 Some(Step::Click {
@@ -567,6 +682,23 @@ impl JadawelGridState {
         out
     }
 
+    /// Ask the worker where the first click in line landed, in the view the steps before it
+    /// left. Asked earlier, a slow worker would answer for a picture that is not the one the
+    /// click meets.
+    fn ask_click(&mut self, out: &mut Vec<SheetEffect>) {
+        if self.queue.jump.is_some() || !self.is_known() {
+            return;
+        }
+        let view = self.to_viewport();
+        if let Some(Step::Click { ask, asked, .. }) = self.queue.steps.front_mut() {
+            if !*asked {
+                *asked = true;
+                ask.viewport = view;
+                out.push(SheetEffect::AskClick(*ask));
+            }
+        }
+    }
+
     fn enter(
         &mut self,
         formula: &mut FormulaBarState,
@@ -587,6 +719,9 @@ impl JadawelGridState {
     }
 
     fn send(&mut self, edit: GridEdit, out: &mut Vec<SheetEffect>) {
+        if let Some(room) = &mut self.queue.edit_room {
+            *room = room.saturating_sub(1);
+        }
         self.queue.edits_pending = true;
         self.queue.layout_pending |= matches!(
             edit,
@@ -662,10 +797,60 @@ impl JadawelGridState {
                     out.push(SheetEffect::Sync);
                 }
             }
+            SheetInput::Paste(text) => self.paste(&text, date),
             SheetInput::Save(format) => out.push(SheetEffect::Save(format)),
             SheetInput::ExportCsv(sheet) => out.push(SheetEffect::ExportCsv(sheet)),
             // A click is queued as its own step.
             SheetInput::Click { .. } => {}
+        }
+    }
+
+    /// Fill the block from the active cell, then select it. Each cell is its own edit, in
+    /// line before anything that came after the paste. Text never becomes a formula of its
+    /// own, as when it is pasted into one cell.
+    fn paste(&mut self, text: &str, date: CivilDate) {
+        let rows = paste_rows(text);
+        let (top, left) = (self.active_row, self.active_col);
+        let last_row = self.max_rows().saturating_sub(1);
+        let last_col = self.max_cols().saturating_sub(1);
+        let mut steps = Vec::new();
+        let (mut bottom, mut right) = (top, left);
+        for (r, fields) in rows.iter().enumerate() {
+            let Some(row) = top.checked_add(r as u32).filter(|row| *row <= last_row) else {
+                break;
+            };
+            for (c, field) in fields.iter().enumerate() {
+                let Some(col) = left.checked_add(c as u32).filter(|col| *col <= last_col) else {
+                    break;
+                };
+                let raw = if field.starts_with('=') {
+                    format!("'{field}")
+                } else {
+                    field.clone()
+                };
+                let at = CellRef::new(self.active_sheet.0, row, col);
+                steps.push(Step::Resend(GridEdit::SetInput { at, raw, date }));
+                bottom = bottom.max(row);
+                right = right.max(col);
+            }
+        }
+        if steps.is_empty() {
+            return;
+        }
+        steps.push(Step::Input(SheetInput::Select {
+            sheet: None,
+            row: top,
+            col: left,
+            extend: false,
+        }));
+        steps.push(Step::Input(SheetInput::Select {
+            sheet: None,
+            row: bottom,
+            col: right,
+            extend: true,
+        }));
+        for step in steps.into_iter().rev() {
+            self.queue.steps.push_front(step);
         }
     }
 
@@ -830,25 +1015,11 @@ impl JadawelGridState {
         self.queue.view_asked = None;
     }
 
-    /// The worker answered the view request. Returns whether to ask for a newer one.
+    /// The worker answered the view request, or refused it. Returns whether to ask for a
+    /// newer one.
     pub fn view_answered(&mut self) -> bool {
-        if let Some(view) = self.queue.view_asked.take() {
-            self.queue.shown = Some(view);
-        }
+        self.queue.view_asked = None;
         std::mem::take(&mut self.queue.view_again)
-    }
-
-    /// The view a click lands in: the picture on screen, at the size it has now.
-    pub fn click_viewport(&self) -> GridViewport {
-        let now = self.to_viewport();
-        match self.queue.shown {
-            Some(shown) => GridViewport {
-                width_px: now.width_px,
-                height_px: now.height_px,
-                ..shown
-            },
-            None => now,
-        }
     }
 
     /// The requests could not be sent, or went to a worker that is gone.
@@ -875,14 +1046,7 @@ impl JadawelGridState {
             jump.request.nav_seq = self.nav_seq;
             out.push(SheetEffect::Ask(jump.request));
         }
-        for step in &mut self.queue.steps {
-            if let Step::Click { ask, asked, .. } = step {
-                if !*asked {
-                    *asked = true;
-                    out.push(SheetEffect::AskClick(*ask));
-                }
-            }
-        }
+        // A click is asked again when it is first in line: see `run`.
         out
     }
 }

@@ -1096,6 +1096,11 @@ impl WorkerSupervisor {
             && self.queued.len() < MAX_QUEUED_EDITS
     }
 
+    /// How many more edits can be queued now.
+    pub fn edit_room(&self) -> usize {
+        MAX_QUEUED_EDITS.saturating_sub(self.queued.len())
+    }
+
     /// No edit is in flight or queued. Pending drafts may still exist.
     pub fn is_idle(&self) -> bool {
         self.in_flight.is_none() && self.queued.is_empty()

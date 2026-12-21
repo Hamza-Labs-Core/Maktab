@@ -23,7 +23,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
-import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
+import { type CDPSession, chromium, firefox, webkit, type Browser, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
 import {
   buildKeyboardNavXlsx,
@@ -552,7 +552,12 @@ type Step =
   | { kind: "cell"; row: number; col: number }
   | { kind: "canvas"; x: number; y: number }
   | { kind: "tab"; sheet: number }
-  | { kind: "name"; addr: string };
+  | { kind: "name"; addr: string }
+  // Text the way people type it in Arabic and with accents: the one-key لا, a dead key
+  // and an input method. Chromium is driven at the key level, the others by their text.
+  | { kind: "lam" }
+  | { kind: "dead" }
+  | { kind: "ime"; text: string };
 
 const GRID_KEYS = [
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Shift+Tab", "Enter", "Shift+Enter",
@@ -600,8 +605,39 @@ async function editorOpen(page: Page) {
   return page.evaluate(() => document.querySelector("#sheetInlineEditorWrap")?.classList.contains("open") ?? false);
 }
 
+const cdpSessions = new WeakMap<Page, CDPSession>();
+async function cdpOf(page: Page): Promise<CDPSession | null> {
+  if (page.context().browser()?.browserType().name() !== "chromium") return null;
+  let session = cdpSessions.get(page);
+  if (!session) {
+    session = await page.context().newCDPSession(page);
+    cdpSessions.set(page, session);
+  }
+  return session;
+}
+
 async function play(page: Page, step: Step) {
   switch (step.kind) {
+    case "lam": {
+      const cdp = await cdpOf(page);
+      if (!cdp) return page.keyboard.type("لا");
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "لا", code: "KeyB", text: "لا", unmodifiedText: "لا", windowsVirtualKeyCode: 66 });
+      return cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "لا", code: "KeyB", windowsVirtualKeyCode: 66 });
+    }
+    case "dead": {
+      const cdp = await cdpOf(page);
+      if (!cdp) return page.keyboard.type("é");
+      await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Dead", code: "Quote", windowsVirtualKeyCode: 222 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Dead", code: "Quote", windowsVirtualKeyCode: 222 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "é", code: "KeyE", text: "é", windowsVirtualKeyCode: 69 });
+      return cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "é", code: "KeyE", windowsVirtualKeyCode: 69 });
+    }
+    case "ime": {
+      const cdp = await cdpOf(page);
+      if (!cdp) return page.keyboard.insertText(step.text);
+      await cdp.send("Input.imeSetComposition", { text: step.text.slice(0, 1), selectionStart: 1, selectionEnd: 1 });
+      return cdp.send("Input.insertText", { text: step.text });
+    }
     case "key":
       return page.keyboard.press(step.key);
     case "type":
@@ -693,6 +729,17 @@ for (const engine of [chromium, firefox, webkit]) {
       // Another app, for an edited sheet, asks first. Staying keeps the sheet as it was.
       await page.locator('[data-app="nosos"]').click();
       await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
+      // A slow frame after staying: the user is already in the Name Box when the focus
+      // would come back. It stays there, and Enter goes to the cell, not to the app tile.
+      await page.evaluate(() => {
+        const raf = window.requestAnimationFrame.bind(window);
+        const until = performance.now() + 1500;
+        window.requestAnimationFrame = (cb: FrameRequestCallback) =>
+          raf((at) => {
+            if (performance.now() < until) setTimeout(() => cb(performance.now()), 400);
+            else cb(at);
+          });
+      });
       await page.locator("#btnStay").click();
       assert.equal(await page.locator("#docFilename").innerText(), filename);
       assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "3");
@@ -742,7 +789,7 @@ for (const engine of [chromium, firefox, webkit]) {
       const { origin } = await serve(t);
       const browser = await engine.launch();
       t.after(() => browser.close());
-      for (const seed of [20261220, 7]) {
+      for (const seed of [20261220, 7, 31337, 4242, 90210]) {
         const random = seeded(seed);
         function pick<T>(items: readonly T[]): T {
           return items[Math.floor(random() * items.length)];
@@ -750,16 +797,20 @@ for (const engine of [chromium, firefox, webkit]) {
         const word = () => Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick([...LETTERS])).join("").trim() || "a";
         const slow = await openSlowable(browser, origin);
         const fast = await openSlowable(browser, origin);
+        // Sheets whose view may have scrolled, and the sheet shown.
+        const scrolled = new Set<number>();
+        let sheetShown = 1;
         for (let burst = 0; burst < 3; burst++) {
           // Steps are chosen while the slow run plays them, so each fits the state it meets.
           const steps: Step[] = [];
-          let clicksSafe = true;
+          let clicksSafe = !scrolled.has(sheetShown);
           for (let n = 0; n < 14; n++) {
             const open = await editorOpen(slow.page);
             const roll = random();
             let step: Step;
             if (roll < 0.34) step = { kind: "key", key: pick(open ? EDITOR_KEYS : GRID_KEYS) };
-            else if (roll < 0.58) step = { kind: "type", text: word() };
+            else if (roll < 0.52) step = { kind: "type", text: word() };
+            else if (roll < 0.58) step = pick<Step>([{ kind: "lam" }, { kind: "dead" }, { kind: "ime", text: pick(["中文", "日本", "가"]) }]);
             else if (roll < 0.66) step = { kind: "paste", text: word() };
             else if (roll < 0.76 && clicksSafe) step = { kind: "cell", row: Math.floor(random() * 8), col: Math.floor(random() * 7) };
             else if (roll < 0.86 && clicksSafe) step = { kind: "canvas", x: 80 + Math.floor(random() * 380), y: 30 + Math.floor(random() * 190) };
@@ -771,9 +822,16 @@ for (const engine of [chromium, firefox, webkit]) {
             const at = await slow.page.evaluate(() => document.querySelector("#jadawelWorkspace")?.getAttribute("data-sheet-active") ?? "A1");
             const match = /^([A-Z]+)(\d+)$/.exec(at);
             const far = !match || match[1].length > 1 || match[1] > "H" || Number(match[2]) > 14;
-            // A click lands on the picture the user sees. Once the view may have moved or
-            // the sheet changed, a fast run can show another picture: no clicks after that.
-            if (far || step.kind === "tab") clicksSafe = false;
+            // A click lands on the cell the earlier steps lead to, also after a sheet change.
+            // Once the view has scrolled the fast run may show another picture: no clicks then.
+            if (step.kind === "tab") {
+              sheetShown = step.sheet;
+              clicksSafe = !scrolled.has(sheetShown);
+            }
+            if (far) {
+              scrolled.add(sheetShown);
+              clicksSafe = false;
+            }
           }
           // The same steps, as fast as the keyboard goes, with every worker message held back.
           await fast.page.evaluate(() => { (window as unknown as { __delay: number }).__delay = 70; });
@@ -789,6 +847,7 @@ for (const engine of [chromium, firefox, webkit]) {
             await settled(run.page);
           }
           assert.deepEqual(await sheetState(fast.page), await sheetState(slow.page), label + " after Ctrl+Home");
+          scrolled.delete(sheetShown);
         }
         // Both sheets hold the same.
         for (const sheet of [1, 2]) {

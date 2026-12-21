@@ -20,7 +20,7 @@ use crate::graphemes::{typed_surface_change, GraphemeIndex, Snap};
 use crate::icons;
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
-use crate::jadawel::queue::{SheetEffect, SheetInput, SheetKey};
+use crate::jadawel::queue::{is_cell_block, SheetEffect, SheetInput, SheetKey};
 use crate::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
     project_accessible_rows_with_selection, sheet_edit_refusal,
@@ -331,6 +331,18 @@ pub fn AppShell() -> impl IntoView {
         let previous = invoker.write_value().take();
         request_animation_frame(move || {
             if has_dirty_prompt.get_untracked() || phase.get_untracked() == Phase::Recovering {
+                return;
+            }
+            // The user went on before this frame, for example into the Name Box: the focus
+            // stays where they put it, and their next key goes there.
+            let moved_on = document().active_element().is_some_and(|el| {
+                el.is_connected()
+                    && document().body().is_none_or(|body| {
+                        let body: &web_sys::Element = &body;
+                        el != *body
+                    })
+            });
+            if moved_on {
                 return;
             }
             if let Some(control) = previous.filter(|el| el.is_connected() && el.offset_width() > 0)
@@ -681,6 +693,35 @@ pub fn AppShell() -> impl IntoView {
             sync_sheet_viewport();
         }
     };
+    // A question to the worker that is never answered must not stall the sheet. The
+    // worker host restarts a worker that stops answering; if an answer is lost on the way
+    // anyway, everything still open is asked again once nothing came back for a while.
+    let sheet_answers = StoredValue::new(0u64);
+    let watch_sheet = move || {
+        if !sheet_grid.with_untracked(JadawelGridState::is_asking) {
+            return;
+        }
+        let seen = sheet_answers.get_value();
+        set_timeout(
+            move || {
+                if sheet_answers.get_value() != seen
+                    || !is_sheet_document.get_untracked()
+                    || !sheet_grid.with_untracked(JadawelGridState::is_asking)
+                {
+                    return;
+                }
+                sheet_grid.update(JadawelGridState::forget_requests);
+                sync_sheet_viewport();
+                let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+                    let mut out = g.repeat_requests();
+                    out.extend(g.run(f, local_civil_date()));
+                    out
+                });
+                run_sheet_effects(effects);
+            },
+            std::time::Duration::from_millis(SHEET_ANSWER_MS),
+        );
+    };
     // Every key, click and button that acts on the sheet goes through its queue, in the
     // order the user gave them. Returns whether the sheet used the input.
     let sheet_input = move |input: SheetInput| -> bool {
@@ -689,6 +730,7 @@ pub fn AppShell() -> impl IntoView {
         });
         let used = !effects.is_empty();
         run_sheet_effects(effects);
+        watch_sheet();
         used
     };
     // The worker answered, or its edits moved on: run what can run now.
@@ -696,9 +738,12 @@ pub fn AppShell() -> impl IntoView {
         if !is_sheet_document.get_untracked() {
             return;
         }
+        sheet_answers.update_value(|n| *n = n.wrapping_add(1));
         let (pending, stalled) = engine_host.get_value().sheet_edit_state();
+        let room = engine_host.get_value().sheet_edit_room();
         let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
             let mut out = Vec::new();
+            g.set_edit_room(room);
             if g.set_edit_state(f, pending, stalled) {
                 out.push(SheetEffect::Sync);
             }
@@ -707,6 +752,7 @@ pub fn AppShell() -> impl IntoView {
             out
         });
         run_sheet_effects(effects);
+        watch_sheet();
     };
     // A key in the cell editor or the formula bar.
     let sheet_editor_key = move |ev: ev::KeyboardEvent| {
@@ -1195,22 +1241,12 @@ pub fn AppShell() -> impl IntoView {
             let x = (ev.client_x() as f64 - rect.left()).round() as i32;
             let y = (ev.client_y() as f64 - rect.top()).round() as i32;
             let extend = ev.shift_key();
-            // The click is placed now, on the picture the user sees. Only the worker can
-            // say which cell is there; the queue keeps its turn until it does.
+            // The click takes its turn after what came before it. Only the worker can say
+            // which cell is there; the queue keeps its turn until it does.
             let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
                 g.viewport_w = rect.width().round().max(64.0) as u32;
                 g.viewport_h = rect.height().round().max(64.0) as u32;
-                let viewport = g.click_viewport();
-                g.input(
-                    f,
-                    SheetInput::Click {
-                        viewport,
-                        x,
-                        y,
-                        extend,
-                    },
-                    local_civil_date(),
-                )
+                g.input(f, SheetInput::Click { x, y, extend }, local_civil_date())
             });
             let finish_first = effects.contains(&SheetEffect::FinishFirst);
             run_sheet_effects(effects);
@@ -3572,6 +3608,11 @@ pub fn AppShell() -> impl IntoView {
                                             return;
                                         }
                                         ev.prevent_default();
+                                        // Copied cells fill a block, as in Excel.
+                                        if is_cell_block(&pasted) {
+                                            sheet_input(SheetInput::Paste(pasted));
+                                            return;
+                                        }
                                         let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
                                             let out = g.start_typing(f);
                                             if !out.is_empty() {
@@ -3583,15 +3624,12 @@ pub fn AppShell() -> impl IntoView {
                                     }
                                 >
                                     {move || {
-                                        let (sheet, rows) = sheet_grid.with(|g| {
+                                        let rows = sheet_grid.with(|g| {
                                             let sel = g.selection_bounds();
-                                            (
-                                                g.patch.as_ref().map(|p| p.sheet),
-                                                g.patch
-                                                    .as_ref()
-                                                    .map(|p| project_accessible_rows_with_selection(p, sel))
-                                                    .unwrap_or_default(),
-                                            )
+                                            g.patch
+                                                .as_ref()
+                                                .map(|p| project_accessible_rows_with_selection(p, sel))
+                                                .unwrap_or_default()
                                         });
                                         rows.into_iter().map(|row| {
                                             view! {
@@ -3622,8 +3660,11 @@ pub fn AppShell() -> impl IntoView {
                                                                 data-cell-addr=cell.address
                                                                 data-cell-state=state_str
                                                                 on:click=move |ev: ev::MouseEvent| {
+                                                                    // Like a click on the picture, it
+                                                                    // takes its turn after the steps
+                                                                    // before it, sheet changes too.
                                                                     sheet_input(SheetInput::Select {
-                                                                        sheet,
+                                                                        sheet: None,
                                                                         row: r_idx,
                                                                         col: c_idx,
                                                                         extend: ev.shift_key(),
@@ -4312,6 +4353,9 @@ fn sheet_step(
 }
 
 /// A key press, as the sheet reads it. AltGr types a character: it is no shortcut.
+/// How long the sheet waits for any answer from its worker before it asks again.
+const SHEET_ANSWER_MS: u64 = 6_000;
+
 fn sheet_key(ev: &ev::KeyboardEvent) -> SheetKey {
     let alt_gr = ev.get_modifier_state("AltGraph");
     SheetKey {
@@ -4320,5 +4364,16 @@ fn sheet_key(ev: &ev::KeyboardEvent) -> SheetKey {
         shift: ev.shift_key(),
         alt: ev.alt_key() && !alt_gr,
         composing: ev.is_composing() || ev.key_code() == 229,
+        option_types: is_mac(),
     }
+}
+
+/// A Mac, where Option types characters.
+fn is_mac() -> bool {
+    thread_local! {
+        static MAC: bool = web_sys::window()
+            .and_then(|w| w.navigator().platform().ok())
+            .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP"));
+    }
+    MAC.with(|mac| *mac)
 }

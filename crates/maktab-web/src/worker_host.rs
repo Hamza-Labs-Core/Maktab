@@ -602,6 +602,15 @@ impl EngineHost {
 
     /// Whether sheet edits are still on their way to the worker, and whether a new one
     /// would be refused now.
+    /// How many more sheet edits the worker can take now.
+    pub fn sheet_edit_room(&self) -> usize {
+        self.0
+            .borrow()
+            .supervisor
+            .as_ref()
+            .map_or(0, WorkerSupervisor::edit_room)
+    }
+
     pub fn sheet_edit_state(&self) -> (bool, bool) {
         let inner = self.0.borrow();
         match inner.supervisor.as_ref() {
