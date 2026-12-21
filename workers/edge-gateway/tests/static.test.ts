@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { stageRelease } from "../scripts/stage-release.ts";
+import { minifyCss, stageRelease } from "../scripts/stage-release.ts";
 import { BASE_FACES, sealPack } from "../scripts/build-pack.ts";
 import { brotliDecompressSync } from "node:zlib";
 import { stagedLauncher } from "../../../tests/web/measure-transfer.ts";
@@ -416,4 +416,22 @@ it("stages lazy engine workers and packs outside the launcher and pins every mod
   const release = /name="maktab-release" content="([^"]+)"/.exec(html)![1];
   assert.equal(DEFAULT_MANIFEST.release, release);
   assert.ok(frame.includes(`pub const WEB_RELEASE: &str = "${release}";`));
+});
+
+it("minifies staged CSS safely without corrupting selectors, calc(), or strings", () => {
+  const sample = `
+    /* header comment */
+    .a :hover, .b > span {
+      width: calc(100% - 12px);
+      margin: 0/*sep*/auto;
+      content: "a ; b : /* keep */ { }";
+    }
+    @media (min-width: 768px) {
+      .c :focus { color: red; }
+    }
+  `;
+  assert.equal(
+    minifyCss(sample),
+    '.a :hover,.b>span{width:calc(100% - 12px);margin:0 auto;content:"a ; b : /* keep */ { }"}@media (min-width: 768px){.c :focus{color:red}}'
+  );
 });
