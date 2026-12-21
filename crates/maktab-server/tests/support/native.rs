@@ -396,6 +396,7 @@ impl Native {
                 h.identity_ledger.clone(),
                 Arc::new(OsRandom),
             ),
+            h.now(),
         ));
         let audit = Arc::new(InMemoryAudit::default());
         let runtime = NativeRuntime {
