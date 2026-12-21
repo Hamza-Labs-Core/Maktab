@@ -45,8 +45,8 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
-    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, Worker, WorkerOptions,
-    WorkerType,
+    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, ResizeObserver, Worker,
+    WorkerOptions, WorkerType,
 };
 use zeroize::Zeroize;
 
@@ -134,6 +134,10 @@ pub enum SheetHostEvent {
     ExportFailed(WebErrorCode),
     Conflict,
     WorkerRestarted,
+    CanvasResized {
+        width_px: u32,
+        height_px: u32,
+    },
 }
 
 /// Events delivered from the engine host to Rosoom / Shara2e7 scene & presenter state.
@@ -240,6 +244,8 @@ impl Running {
     }
 }
 
+type CanvasObserver = (ResizeObserver, Closure<dyn FnMut(Array)>);
+
 struct Inner {
     manifest: Option<ReleaseManifest>,
     loader: Option<PackLoader>,
@@ -281,6 +287,8 @@ struct Inner {
     presenter_next_slide: Option<u64>,
     presenter_blanked: bool,
     audience_port: Option<MessagePort>,
+    canvas_observer: Option<CanvasObserver>,
+    resize_scheduled: bool,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -405,6 +413,8 @@ impl EngineHost {
             presenter_next_slide: None,
             presenter_blanked: false,
             audience_port: None,
+            canvas_observer: None,
+            resize_scheduled: false,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -601,13 +611,20 @@ impl EngineHost {
             if let Some(port) = inner.audience_port.take() {
                 port.close();
             }
+            if let Some((observer, _cb)) = inner.canvas_observer.take() {
+                observer.disconnect();
+            }
+            inner.resize_scheduled = false;
         }
         self.run(actions, None);
         if engine != WebEngine::Wathaeq {
+            self.observe_canvas();
             let weak = self.weak();
             request_animation_frame(move || {
                 if let Some(inner) = weak.upgrade() {
-                    EngineHost(inner).measure();
+                    let host = EngineHost(inner);
+                    host.observe_canvas();
+                    host.measure();
                 }
             });
         }
@@ -1033,6 +1050,10 @@ impl EngineHost {
             if let Some(port) = inner.audience_port.take() {
                 port.close();
             }
+            if let Some((observer, _cb)) = inner.canvas_observer.take() {
+                observer.disconnect();
+            }
+            inner.resize_scheduled = false;
         }
         clear_surface();
         self.publish();
@@ -1301,12 +1322,73 @@ impl EngineHost {
         })
     }
 
+    /// Attach a `ResizeObserver` to the engine canvas so container or window resizes
+    /// synchronize the backing store and sheet CSS viewport geometry.
+    fn observe_canvas(&self) {
+        if self.0.borrow().canvas_observer.is_some() {
+            return;
+        }
+        let Some(el) = canvas() else {
+            return;
+        };
+        let weak = self.weak();
+        let cb = Closure::<dyn FnMut(Array)>::new(move |_entries: Array| {
+            if let Some(inner) = weak.upgrade() {
+                EngineHost(inner).schedule_measure();
+            }
+        });
+        if let Ok(observer) = ResizeObserver::new(cb.as_ref().unchecked_ref()) {
+            observer.observe(&el);
+            self.0.borrow_mut().canvas_observer = Some((observer, cb));
+        }
+    }
+
+    /// Coalesce canvas resize observations to one measurement per animation frame.
+    fn schedule_measure(&self) {
+        {
+            let mut inner = self.0.borrow_mut();
+            if inner.resize_scheduled {
+                return;
+            }
+            inner.resize_scheduled = true;
+        }
+        let weak = self.weak();
+        request_animation_frame(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.borrow_mut().resize_scheduled = false;
+                EngineHost(inner).measure();
+            }
+        });
+    }
+
     /// Size the backing store to the laid out canvas and request that viewport.
     /// Wathaeq manages its own bounded viewport canvas and tile grid, so `measure()` skips it.
     fn measure(&self) {
         let Some(viewport) = self.measure_viewport() else {
             return;
         };
+        let is_jadawel = self
+            .0
+            .borrow()
+            .supervisor
+            .as_ref()
+            .is_some_and(|sup| sup.engine() == WebEngine::Jadawel);
+        if is_jadawel {
+            // Sync Jadawel's CSS viewport geometry before requesting Paint so the worker
+            // updates `active_viewport` and hit-testing geometry alongside the backing store.
+            let (width_px, height_px) = canvas()
+                .map(|c| {
+                    let rect = c.get_bounding_client_rect();
+                    (rect.width().round() as u32, rect.height().round() as u32)
+                })
+                .unwrap_or((0, 0));
+            if width_px >= 64 && height_px >= 64 {
+                self.emit_sheet(SheetHostEvent::CanvasResized {
+                    width_px,
+                    height_px,
+                });
+            }
+        }
         let actions = self.with_supervisor(|supervisor| supervisor.set_viewport(viewport));
         self.run(actions, None);
     }

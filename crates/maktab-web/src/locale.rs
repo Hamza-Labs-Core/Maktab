@@ -172,7 +172,7 @@ macro_rules! locale_strings {
 
 locale_strings! {
 /// Typed catalog of localized UI strings loaded from `locales/{ar,en}.json`.
-#[derive(Debug, Default, Eq)]
+#[derive(Default, Eq)]
 pub struct LocaleStrings {
     pub brand: String,
     pub host_tag: String,
@@ -485,6 +485,16 @@ pub struct LocaleStrings {
     pub present_fullscreen_refused: String,
     pub audience_fullscreen: String,
 }
+}
+
+impl std::fmt::Debug for LocaleStrings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("LocaleStrings");
+        for ((field, _), value) in Self::FIELDS.iter().zip(self.slots()) {
+            s.field(field, value);
+        }
+        s.finish()
+    }
 }
 
 impl Clone for LocaleStrings {

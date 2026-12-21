@@ -212,7 +212,10 @@ impl FormulaBarState {
             return None;
         }
         let entry = Entry {
-            untouched: !self.is_changed(),
+            // Preserve whether the user actually typed/modified the draft rather than
+            // comparing against the pre-navigation cell's committed value; any no-op
+            // equality skip runs in `take_entry` once the destination cell is resolved.
+            untouched: self.untouched,
             after_contents: match self.base {
                 EditBase::Pending { trim, .. } => Some(trim),
                 EditBase::Whole => None,

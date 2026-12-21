@@ -54,8 +54,10 @@ pub struct JadawelGridState {
     pub sel_focus_col: u32,
     pub scroll_x: u32,
     pub scroll_y: u32,
-    /// True after a local scroll adjustment that the latest `GridPatch` does not reflect yet.
-    scroll_dirty: bool,
+    /// Monotonic revision bumped on every local scroll offset update.
+    pub(super) scroll_rev: u64,
+    /// Last `scroll_rev` acknowledged by an applied `GridPatch`.
+    scroll_acked_rev: u64,
     pub viewport_w: u32,
     pub viewport_h: u32,
     pub zoom_q: u32,
@@ -89,7 +91,8 @@ impl Default for JadawelGridState {
             sel_focus_col: 0,
             scroll_x: 0,
             scroll_y: 0,
-            scroll_dirty: false,
+            scroll_rev: 0,
+            scroll_acked_rev: 0,
             viewport_w: 800,
             viewport_h: 480,
             zoom_q: Viewport::UNIT_SCALE,
@@ -232,6 +235,42 @@ impl JadawelGridState {
         true
     }
 
+    fn scroll_dirty(&self) -> bool {
+        self.scroll_rev != self.scroll_acked_rev
+    }
+
+    fn mark_scroll_dirty(&mut self) {
+        self.scroll_rev = self.scroll_rev.wrapping_add(1);
+    }
+
+    /// Update cached CSS viewport dimensions when valid (`>= 64px`). Returns `true` if
+    /// either dimension changed.
+    pub fn set_viewport_size(&mut self, width_px: u32, height_px: u32) -> bool {
+        if width_px < 64 || height_px < 64 {
+            return false;
+        }
+        if self.viewport_w == width_px && self.viewport_h == height_px {
+            return false;
+        }
+        self.viewport_w = width_px;
+        self.viewport_h = height_px;
+        true
+    }
+
+    /// Whether `Tab` / `Shift+Tab` is at the sheet's horizontal boundary and should release
+    /// keyboard focus to surrounding controls instead of trapping focus inside the grid.
+    pub fn tab_exits_grid(&self, shift: bool) -> bool {
+        if self.is_waiting() {
+            return false;
+        }
+        let (_, amc0, _, amc1) = self.merge_bounds_at(self.active_row, self.active_col);
+        if shift {
+            amc0 == 0
+        } else {
+            amc1 >= self.max_cols().saturating_sub(1)
+        }
+    }
+
     pub fn set_scroll_from_dom(&mut self, raw_scroll_left: f64, raw_scroll_top: f64) {
         self.scroll_x = normalize_rtl_scroll(raw_scroll_left);
         self.scroll_y = if raw_scroll_top.is_finite() {
@@ -242,7 +281,7 @@ impl JadawelGridState {
         } else {
             0
         };
-        self.scroll_dirty = true;
+        self.mark_scroll_dirty();
     }
 
     pub fn scroll_by(&mut self, delta_x: i32, delta_y: i32) {
@@ -258,7 +297,7 @@ impl JadawelGridState {
         } else {
             self.scroll_y.saturating_sub(delta_y.unsigned_abs())
         };
-        self.scroll_dirty = true;
+        self.mark_scroll_dirty();
     }
 
     pub(super) fn bump_nav_seq(&mut self) {
@@ -349,7 +388,8 @@ impl JadawelGridState {
         self.sel_focus_col = 0;
         self.scroll_x = 0;
         self.scroll_y = 0;
-        self.scroll_dirty = false;
+        self.scroll_rev = self.scroll_rev.wrapping_add(1);
+        self.scroll_acked_rev = self.scroll_rev;
         self.end_mode = false;
         self.bump_nav_seq();
         true
@@ -387,7 +427,11 @@ impl JadawelGridState {
             self.sel_focus_col = patch.active_col_index;
         }
         self.patch = Some(patch);
-        self.scroll_dirty = false;
+        if let Some(acked_rev) = self.queue.take_answered_scroll_rev() {
+            self.scroll_acked_rev = acked_rev;
+        } else if !self.queue.has_pending_view() {
+            self.scroll_acked_rev = self.scroll_rev;
+        }
         self.view_arrived();
         true
     }
@@ -774,12 +818,17 @@ impl JadawelGridState {
             }
             "Tab" => {
                 let (_, amc0, _, amc1) = self.merge_bounds_at(self.active_row, self.active_col);
-                let next_c = if shift {
-                    amc0.saturating_sub(1)
+                if shift {
+                    if amc0 == 0 {
+                        return GridKeyOutcome::Ignored;
+                    }
+                    self.select_cell(self.active_row, amc0 - 1, false);
                 } else {
-                    amc1.saturating_add(1).min(max_c)
-                };
-                self.select_cell(self.active_row, next_c, false);
+                    if amc1 >= max_c {
+                        return GridKeyOutcome::Ignored;
+                    }
+                    self.select_cell(self.active_row, amc1 + 1, false);
+                }
                 GridKeyOutcome::ViewportChanged
             }
             "Enter" => {
@@ -919,7 +968,7 @@ impl JadawelGridState {
         }) else {
             return;
         };
-        let (vis_r0, vis_r1, vis_c0, vis_c1) = if self.scroll_dirty {
+        let (vis_r0, vis_r1, vis_c0, vis_c1) = if self.scroll_dirty() {
             let row_span = patch
                 .visible_row_end
                 .saturating_sub(patch.visible_row_start);
@@ -945,23 +994,23 @@ impl JadawelGridState {
         if row >= patch.frozen_rows {
             if row < vis_r0 {
                 self.scroll_y = row.saturating_sub(patch.frozen_rows).saturating_mul(24);
-                self.scroll_dirty = true;
+                self.mark_scroll_dirty();
             } else if row > vis_r1 {
                 let span = vis_r1.saturating_sub(vis_r0);
                 let top = row.saturating_sub(span).saturating_sub(patch.frozen_rows);
                 self.scroll_y = top.saturating_mul(24);
-                self.scroll_dirty = true;
+                self.mark_scroll_dirty();
             }
         }
         if col >= patch.frozen_cols {
             if col < vis_c0 {
                 self.scroll_x = col.saturating_sub(patch.frozen_cols).saturating_mul(64);
-                self.scroll_dirty = true;
+                self.mark_scroll_dirty();
             } else if col > vis_c1 {
                 let span = vis_c1.saturating_sub(vis_c0);
                 let lead = col.saturating_sub(span).saturating_sub(patch.frozen_cols);
                 self.scroll_x = lead.saturating_mul(64);
-                self.scroll_dirty = true;
+                self.mark_scroll_dirty();
             }
         }
     }

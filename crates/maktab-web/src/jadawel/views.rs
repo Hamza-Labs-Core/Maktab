@@ -46,13 +46,15 @@ impl Listeners {
     }
 }
 
+type EffectsFn = Box<dyn Fn(Vec<SheetEffect>)>;
+
 /// Local callbacks bridging `JadawelWorkspaceView` to `AppShell`'s queue and worker host.
 #[derive(Clone, Copy)]
 pub struct SheetViewActions {
     pub input: StoredValue<Box<dyn Fn(SheetInput) -> bool>, LocalStorage>,
     pub sync_viewport: StoredValue<Box<dyn Fn()>, LocalStorage>,
     pub settle: StoredValue<Box<dyn Fn()>, LocalStorage>,
-    pub run_effects: StoredValue<Box<dyn Fn(Vec<SheetEffect>)>, LocalStorage>,
+    pub run_effects: StoredValue<EffectsFn, LocalStorage>,
     pub show_draft: StoredValue<Box<dyn Fn(bool)>, LocalStorage>,
     pub editor_key: StoredValue<Box<dyn Fn(KeyboardEvent)>, LocalStorage>,
     pub field_paste: StoredValue<Box<dyn Fn(ClipboardEvent)>, LocalStorage>,
@@ -76,6 +78,23 @@ pub fn focus_by_id(id: &str) {
     {
         let _ = el.focus();
     }
+}
+
+/// Focus the active worksheet tab (falling back to any mounted tab).
+fn focus_active_sheet_tab() -> bool {
+    let Some(d) = doc() else {
+        return false;
+    };
+    let target = d
+        .query_selector("#sheetTabs .sheet-tab.active, #sheetTabs .sheet-tab")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlElement>().ok());
+    if let Some(el) = target {
+        let _ = el.focus();
+        return true;
+    }
+    false
 }
 
 /// A key press, as the sheet reads it. AltGr types a character: it is no shortcut.
@@ -590,6 +609,23 @@ pub fn JadawelWorkspaceView(
                     return;
                 };
                 let key = sheet_key(&kev);
+                // Accessible keyboard exit from the grid when not editing a cell:
+                // Escape and F6 move focus forward to the active worksheet tab (or toolbar);
+                // Shift+F6 moves focus backward to the toolbar Name Box.
+                let editing = sheet_formula.with_untracked(|f| f.editing);
+                if !editing
+                    && !key.composing
+                    && !key.ctrl
+                    && !key.alt
+                    && matches!(key.key.as_str(), "Escape" | "F6")
+                {
+                    kev.prevent_default();
+                    sheet_grid.update(|g| g.end_mode = false);
+                    if (key.key == "F6" && key.shift) || !focus_active_sheet_tab() {
+                        focus_by_id("sheetNameBox");
+                    }
+                    return;
+                }
                 let typing = key.types_text();
                 if emit_input(SheetInput::Key(key)) && !typing {
                     kev.prevent_default();
@@ -656,7 +692,7 @@ pub fn JadawelWorkspaceView(
                 }
             });
 
-            // Delegated sheet tab clicks
+            // Delegated sheet tab clicks and WAI-ARIA tablist keyboard navigation
             bag.on(&tabs_row, "click", move |ev| {
                 let tab = ev
                     .target()
@@ -667,6 +703,90 @@ pub fn JadawelWorkspaceView(
                     .and_then(|v| v.parse::<u32>().ok())
                 {
                     emit_input(SheetInput::Sheet(SheetId(id)));
+                }
+            });
+            let tabs_for_keys = tabs_row.clone();
+            bag.on(&tabs_row, "keydown", move |ev| {
+                let Ok(kev) = ev.dyn_into::<KeyboardEvent>() else {
+                    return;
+                };
+                if kev.ctrl_key() || kev.meta_key() || kev.alt_key() || kev.is_composing() {
+                    return;
+                }
+                let Some(current) = kev
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|el| el.closest(".sheet-tab").ok().flatten())
+                else {
+                    return;
+                };
+                let Ok(list) = tabs_for_keys.query_selector_all(".sheet-tab") else {
+                    return;
+                };
+                let len = list.length();
+                if len == 0 {
+                    return;
+                }
+                let mut tabs = Vec::with_capacity(len as usize);
+                let mut cur_idx = None;
+                for i in 0..len {
+                    if let Some(el) = list.get(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                        if el == current {
+                            cur_idx = Some(tabs.len());
+                        }
+                        tabs.push(el);
+                    }
+                }
+                let Some(idx) = cur_idx else {
+                    return;
+                };
+                let rtl = locale.get_untracked() == Locale::Ar;
+                let target_idx = match kev.key().as_str() {
+                    "ArrowRight" => Some(if rtl {
+                        (idx + tabs.len() - 1) % tabs.len()
+                    } else {
+                        (idx + 1) % tabs.len()
+                    }),
+                    "ArrowLeft" => Some(if rtl {
+                        (idx + 1) % tabs.len()
+                    } else {
+                        (idx + tabs.len() - 1) % tabs.len()
+                    }),
+                    "Home" => Some(0),
+                    "End" => Some(tabs.len() - 1),
+                    "Enter" | " " => {
+                        kev.prevent_default();
+                        if let Some(id) = current
+                            .get_attribute("data-sheet-tab")
+                            .and_then(|v| v.parse::<u32>().ok())
+                        {
+                            emit_input(SheetInput::Sheet(SheetId(id)));
+                        }
+                        focus_by_id("jadawelGrid");
+                        return;
+                    }
+                    "Escape" => {
+                        kev.prevent_default();
+                        focus_by_id("jadawelGrid");
+                        return;
+                    }
+                    _ => None,
+                };
+                if let Some(next_idx) = target_idx {
+                    kev.prevent_default();
+                    let next = &tabs[next_idx];
+                    for (i, tab) in tabs.iter().enumerate() {
+                        attr(tab, "tabindex", if i == next_idx { "0" } else { "-1" });
+                    }
+                    if let Some(html) = next.dyn_ref::<HtmlElement>() {
+                        let _ = html.focus();
+                    }
+                    if let Some(id) = next
+                        .get_attribute("data-sheet-tab")
+                        .and_then(|v| v.parse::<u32>().ok())
+                    {
+                        emit_input(SheetInput::Sheet(SheetId(id)));
+                    }
                 }
             });
         });
@@ -1045,6 +1165,7 @@ pub fn JadawelWorkspaceView(
                                     "aria-selected",
                                     if is_active { "true" } else { "false" },
                                 );
+                                attr(btn, "tabindex", if is_active { "0" } else { "-1" });
                             }
                         });
                     } else {
@@ -1070,6 +1191,7 @@ pub fn JadawelWorkspaceView(
                                 "aria-selected",
                                 if is_active { "true" } else { "false" },
                             );
+                            attr(&btn, "tabindex", if is_active { "0" } else { "-1" });
                             attr(&btn, "data-sheet-tab", &tab.id.0.to_string());
                             let bdi = mk(&d, "bdi", "", "");
                             bdi.set_text_content(Some(&tab.name));

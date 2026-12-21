@@ -785,6 +785,67 @@ for (const engine of [chromium, firefox, webkit]) {
       await openSheet(page, "saved.xlsx", XLSX_MIME, saved);
       await page.waitForFunction(() => document.querySelector("#grid-cell-r2-c0")?.textContent === "saved last");
       assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "3");
+
+      // P2-4: Grid never traps keyboard focus (Tab/Shift+Tab at A1, Escape exit, sheet tab arrows).
+      await goTo(page, "A1");
+      await page.keyboard.press("Tab");
+      await page.locator('#jadawelWorkspace[data-sheet-active="B1"]').waitFor();
+      await page.keyboard.press("Shift+Tab");
+      await page.locator('#jadawelWorkspace[data-sheet-active="A1"]').waitFor();
+      await page.keyboard.press("Shift+Tab");
+      assert.notEqual(await page.evaluate(() => document.activeElement?.id), "jadawelGrid");
+
+      await page.locator("#jadawelGrid").focus();
+      await page.keyboard.press("Escape");
+      await page.locator('#sheetTabs .sheet-tab[aria-selected="true"]:focus').waitFor();
+      await page.keyboard.press("Enter");
+      await page.locator("#jadawelGrid:focus").waitFor();
+
+      // P2-3: Synchronous >192 KiB paste refusal reconciles pending state so Export never hangs.
+      await goTo(page, "B3");
+      await page.evaluate(() => {
+        const data = new DataTransfer();
+        data.setData("text/plain", "x".repeat(200_000));
+        document
+          .querySelector("#jadawelGrid")
+          ?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+      await page.locator("#sheetExportXlsx").click();
+      await page.locator("#sheetRefusedBanner").waitFor();
+      await settled(page);
+      await page.locator("#sheetDismissRefused").click();
+      const [recoveredExport] = await Promise.all([
+        page.waitForEvent("download"),
+        page.locator("#sheetExportXlsx").click(),
+      ]);
+      assert.ok(readFileSync((await recoveredExport.path())!).length > 0);
+
+      // P2-6: Resizing the viewport and toggling theme synchronize sheet canvas geometry cleanly.
+      await page.setViewportSize({ width: 960, height: 720 });
+      await page.waitForFunction(() => {
+        const c = document.querySelector("#engineCanvas") as HTMLCanvasElement | null;
+        if (!c) return false;
+        const rect = c.getBoundingClientRect();
+        return rect.width >= 64 && Math.abs(c.width - Math.round(rect.width * devicePixelRatio)) <= 2;
+      });
+      await settled(page);
+      await page.locator("#themeToggle").click();
+      await settled(page);
+      await page.locator("#themeToggle").click();
+      await settled(page);
+      await page.setViewportSize({ width: 1440, height: 1100 });
+      await settled(page);
+
+      // P2-4 multi-sheet tablist keyboard navigation (ArrowRight + Enter returns to grid).
+      await closeDoc(page);
+      await openSheet(page, "rtl-frozen.xlsx", XLSX_MIME, rtlFrozenXlsx);
+      await page.locator("#jadawelGrid").focus();
+      await page.keyboard.press("Escape");
+      await page.locator('#sheetTabs .sheet-tab[data-sheet-tab="1"][aria-selected="true"]:focus').waitFor();
+      await page.keyboard.press("ArrowRight");
+      await page.locator('#sheetTabs .sheet-tab[data-sheet-tab="2"][aria-selected="true"]:focus').waitFor();
+      await page.keyboard.press("Enter");
+      await page.locator("#jadawelGrid:focus").waitFor();
       await closeDoc(page);
 
       assert.deepEqual(errors, []);

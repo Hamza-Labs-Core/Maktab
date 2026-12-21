@@ -79,6 +79,7 @@ web-sys = { version = "0.3", features = [
     "RequestCache",
     "RequestCredentials",
     "RequestInit",
+    "ResizeObserver",
     "Response",
     "Storage",
     "SubmitEvent",

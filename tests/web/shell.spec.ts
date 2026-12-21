@@ -48,6 +48,11 @@ describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () 
       new URL("../../crates/maktab-web/src/app.rs", import.meta.url),
       "utf8",
     );
+    const shellViewsRs = readFileSync(
+      new URL("../../crates/maktab-web/src/shell_views.rs", import.meta.url),
+      "utf8",
+    );
+    const shellRs = appRs + "\n" + shellViewsRs;
 
     for (const forbidden of [
       "fonts.googleapis.com",
@@ -59,6 +64,10 @@ describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () 
       assert.ok(!html.includes(forbidden), `index.html contains forbidden ref: ${forbidden}`);
       assert.ok(!css.includes(forbidden), `style.css contains forbidden ref: ${forbidden}`);
       assert.ok(!appRs.includes(forbidden), `app.rs contains forbidden ref: ${forbidden}`);
+      assert.ok(
+        !shellViewsRs.includes(forbidden),
+        `shell_views.rs contains forbidden ref: ${forbidden}`,
+      );
     }
 
     // Verify self-hosted visual tokens, logical properties, bidi isolation, and noopener links.
@@ -73,9 +82,15 @@ describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () 
     assert.match(css, /\.titlebar \{[^}]*height: 40px/);
     assert.doesNotMatch(css, /margin-left|margin-right|padding-left|padding-right/);
     assert.ok(css.includes(".skip-link"));
-    assert.ok(appRs.includes("<bdi>"));
-    assert.ok(appRs.includes('rel="noopener noreferrer"'));
-    assert.ok(appRs.includes('referrerpolicy="no-referrer"'));
+    assert.ok(shellRs.includes("<bdi>"));
+    assert.ok(
+      shellRs.includes('rel="noopener noreferrer"') ||
+        shellRs.includes('"rel", "noopener noreferrer"'),
+    );
+    assert.ok(
+      shellRs.includes('referrerpolicy="no-referrer"') ||
+        shellRs.includes('"referrerpolicy", "no-referrer"'),
+    );
   });
 
   it("enforces <=750 KiB launcher budget, zero eager engines, and fails on 4 MiB + 1 byte fixture", () => {
@@ -185,21 +200,31 @@ it("runs the lockfile-matched web build, complete transfer gate and browser suit
 
 it("draws controls and states as icons with one accessible tooltip pattern", () => {
   const app = source("crates/maktab-web/src/app.rs");
+  const views = source("crates/maktab-web/src/shell_views.rs");
+  const shell = app + "\n" + views;
   const icons = source("crates/maktab-web/src/icons.rs");
   // No bare title attributes: every hint is a role="tooltip" element.
-  assert.doesNotMatch(app, /\stitle=/);
+  assert.doesNotMatch(shell, /\stitle=/);
   // Each anchor names its tooltip in both data-tip and aria-describedby, and the
   // tooltip with that id is rendered beside it.
-  const anchors = [...app.matchAll(/data-tip="([a-z-]+)"/g)].map(m => m[1]);
-  assert.ok(anchors.length >= 15, "expected icon anchors, found " + anchors.length);
-  for (const id of anchors) {
+  const appAnchors = [...app.matchAll(/data-tip="([a-z-]+)"/g)].map(m => m[1]);
+  const viewAnchors = [...views.matchAll(/"data-tip",\s*"([a-z-]+)"/g)].map(m => m[1]);
+  const totalAnchors = appAnchors.length + viewAnchors.length;
+  assert.ok(totalAnchors >= 15, "expected icon anchors, found " + totalAnchors);
+  for (const id of appAnchors) {
     assert.ok(app.includes('aria-describedby="' + id + '"'), id);
     assert.ok(app.includes('tip("' + id + '"'), id);
+  }
+  for (const id of viewAnchors) {
+    assert.ok(views.includes('"aria-describedby", "' + id + '"'), id);
+    assert.ok(views.includes('"tip", "' + id + '"'), id);
   }
   // Former text buttons and state text are icons now; primary actions keep labels.
   for (const id of ["btnSaveTop", "btnKeepTop", "btnKeepMain", "btnCloseDoc", "nextFile", "btnStay",
     "btnRecoverySave", "retryDownload", "themeToggle", "langToggle", "modeChip", "tbSaved"]) {
-    assert.match(app, new RegExp('id="' + id + '"[\\s\\S]{0,700}?inner_html=(move \\|\\| [^\\n]*)?icons::'), id);
+    const inApp = new RegExp('id="' + id + '"[\\s\\S]{0,700}?inner_html=(move \\|\\| [^\\n]*)?icons::').test(app);
+    const inViews = new RegExp('"' + id + '"[\\s\\S]{0,700}?set_inner_html\\(icons::').test(views);
+    assert.ok(inApp || inViews, id);
   }
   assert.match(app, /id="btnOpenTop"[\s\S]{0,1200}?strings\.get\(\)\.open_file/);
   // Vector icons only, decorative to assistive technology; only directional icons mirror.

@@ -186,6 +186,7 @@ pub struct JadawelSession {
     active_sheet: SheetId,
     active_viewport: GridViewport,
     layout_cache: Option<(usize, u64, GridLayout)>,
+    fingerprint_cache: Option<(u64, bool, [u8; 32])>,
     renderer: Renderer,
     last_font_epoch: u32,
     security_limits: SecurityLimits,
@@ -239,6 +240,7 @@ impl JadawelSession {
                 nav_seq: 0,
             },
             layout_cache: None,
+            fingerprint_cache: None,
             renderer: Renderer::new(),
             last_font_epoch: 0,
             security_limits: web_jadawel_limits(),
@@ -291,6 +293,18 @@ impl JadawelSession {
             sess.recalc_report(),
             self.cache_only,
         ))
+    }
+
+    fn cached_fingerprint(&mut self) -> Result<[u8; 32], WebErrorCode> {
+        let rev = self.session()?.revision();
+        if let Some((cached_rev, cached_only, fp)) = self.fingerprint_cache {
+            if cached_rev == rev && cached_only == self.cache_only {
+                return Ok(fp);
+            }
+        }
+        let fp = self.fingerprint()?;
+        self.fingerprint_cache = Some((rev, self.cache_only, fp));
+        Ok(fp)
     }
 
     fn layout_for(&mut self, sheet_idx: usize) -> Result<GridLayout, WebErrorCode> {
@@ -371,6 +385,7 @@ impl JadawelSession {
             .map_err(|e| map_jadawel_error(&e))?;
         self.cache_only = false;
         self.layout_cache = None;
+        self.fingerprint_cache = None;
         self.emit_recalc_event(&report, started);
         Ok(report)
     }
@@ -440,6 +455,7 @@ impl JadawelSession {
         }
         self.cache_only = false;
         self.layout_cache = None;
+        self.fingerprint_cache = None;
         self.emit_recalc_event(&report, started);
         Ok(report)
     }
@@ -488,6 +504,7 @@ impl EngineSession for JadawelSession {
         self.active_viewport.sel_focus_col = 0;
         self.active_viewport.nav_seq = 0;
         self.layout_cache = None;
+        self.fingerprint_cache = None;
         self.journaled_date = None;
 
         tracing::info!(
@@ -538,6 +555,7 @@ impl EngineSession for JadawelSession {
         self.active_viewport.active_row = RowId(0);
         self.active_viewport.active_col = ColId(0);
         self.layout_cache = None;
+        self.fingerprint_cache = None;
 
         tracing::info!(
             name: "grid.open",
@@ -653,6 +671,7 @@ impl EngineSession for JadawelSession {
                         return Err(WebErrorCode::Conflict);
                     }
                     self.layout_cache = None;
+                    self.fingerprint_cache = None;
                     let status = if self.session()?.recalc_report().incomplete() {
                         PatchStatus::Partial
                     } else {
@@ -688,6 +707,7 @@ impl EngineSession for JadawelSession {
                         self.emit_recalc_event(&report, started);
                     }
                     self.layout_cache = None;
+                    self.fingerprint_cache = None;
                     let status = if self.session()?.recalc_report().incomplete() {
                         PatchStatus::Partial
                     } else {
@@ -813,10 +833,14 @@ impl EngineSession for JadawelSession {
             .unwrap_or(0);
         let layout = self.layout_for(sheet_idx)?;
 
-        // Compute DPR from wire viewport vs logical CSS dimensions while keeping exact
-        // `view.w x view.h` backing-store dimensions.
+        // Derive DPR from the wire viewport scale (falling back to backing/CSS ratio if zero)
+        // while keeping exact `view.w x view.h` backing-store dimensions.
         let mut core_vp = to_core_viewport(&self.active_viewport);
-        let dpr = ((f64::from(view.w) / f64::from(core_vp.width.max(1.0))) as f32).clamp(0.5, 3.0);
+        let dpr = if view.scale > 0 {
+            (view.scale as f32 / Viewport::UNIT_SCALE as f32).clamp(0.5, 3.0)
+        } else {
+            ((f64::from(view.w) / f64::from(core_vp.width.max(1.0))) as f32).clamp(0.5, 3.0)
+        };
         core_vp.width = view.w as f32 / dpr;
         core_vp.height = view.h as f32 / dpr;
 
@@ -1015,6 +1039,7 @@ impl EngineSession for JadawelSession {
         self.edit = None;
         self.original_bytes.clear();
         self.layout_cache = None;
+        self.fingerprint_cache = None;
         self.editable = false;
         self.cache_only = true;
     }
@@ -1058,16 +1083,11 @@ impl EngineSession for JadawelSession {
         self.active_viewport = painted;
         let layout = self.layout_for(sheet_idx)?;
         let core_vp = to_core_viewport(&painted);
+        let fp = self.cached_fingerprint()?;
         let sess = self.session()?;
         let wb = sess.workbook();
         let sheet = &wb.sheets[sheet_idx];
         let dl = layout.build_display_list(wb, sheet, &core_vp, self.renderer.shaper());
-        let fp = workbook_fingerprint(
-            self.original_format,
-            wb,
-            sess.recalc_report(),
-            self.cache_only,
-        );
         Ok(project_grid_patch(
             wb,
             vp.sheet,

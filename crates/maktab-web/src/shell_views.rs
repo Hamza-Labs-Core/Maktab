@@ -5,20 +5,22 @@
 
 use crate::commands::CommandId;
 use crate::icons;
-use crate::locale::LocaleStrings;
+use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::nosos::semantics::Mode;
 use crate::regions::REGIONAL_TARGETS;
 use crate::session::Route;
+use crate::suite::SUITE_APPS;
 use crate::supervisor::EngineStatus;
 use crate::worker_host::EngineView;
-use leptos::html::{Aside, Div};
+use leptos::html::{Aside, Div, Footer, Nav};
 use leptos::prelude::*;
 use maktab_protocol::web::{RegionalCloudStatus, WebEngine, WebErrorCode};
 use maktab_protocol::HomeRegion;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{
-    Document, Element, Event, EventTarget, HtmlInputElement, KeyboardEvent, PointerEvent,
+    Document, Element, Event, EventTarget, HtmlInputElement, KeyboardEvent, MouseEvent,
+    PointerEvent,
 };
 
 type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
@@ -747,5 +749,315 @@ pub fn AppGridView(
 
     view! {
         <div node_ref=root></div>
+    }
+}
+
+#[component]
+pub fn SuiteMenuView(switcher_open: RwSignal<bool>, strings: Memo<LocaleStrings>) -> impl IntoView {
+    let root = NodeRef::<Nav>::new();
+    let listeners = StoredValue::new_local(Listeners::default());
+    on_cleanup(move || listeners.update_value(Listeners::clear));
+
+    let mounted = StoredValue::new_local(false);
+    Effect::new(move |_| {
+        let Some(host) = root.get() else {
+            return;
+        };
+        if mounted.get_value() {
+            return;
+        }
+        mounted.set_value(true);
+        let Some(d) = doc() else {
+            return;
+        };
+        let host_el: Element = host.into();
+
+        let label = mk(&d, "div", "tb-dropdown-label", "");
+        let _ = host_el.append_child(&label);
+
+        let mut items = Vec::with_capacity(SUITE_APPS.len());
+        for app in SUITE_APPS {
+            let start = mk(&d, "span", "tb-dropdown-start", "");
+            let dd_icon = mk(&d, "span", "dd-icon", "");
+            dd_icon.set_inner_html(app.icon_svg());
+            let dd_name = mk(&d, "span", "dd-name", "");
+            let _ = start.append_child(&dd_icon);
+            let _ = start.append_child(&dd_name);
+
+            let dd_tag = mk(&d, "span", "dd-tag", "");
+            set_text(&dd_tag, app.tag());
+
+            match app.page_url() {
+                None => {
+                    let row = mk(&d, "span", "tb-dropdown-item active", "");
+                    attr(&row, "data-suite", app.slug());
+                    attr(&row, "aria-current", "page");
+                    let state = mk(&d, "span", "dd-state", "");
+                    attr(&state, "role", "img");
+                    state.set_inner_html(icons::CHECK);
+                    let _ = row.append_child(&start);
+                    let _ = row.append_child(&dd_tag);
+                    let _ = row.append_child(&state);
+                    let _ = host_el.append_child(&row);
+                    items.push((app, dd_name, Some(state), None));
+                }
+                Some(url) => {
+                    let tip_id = format!("tip-suite-{}", app.slug());
+                    let wrap = mk(&d, "span", "tipw", "");
+                    let link = mk(&d, "a", "tb-dropdown-item", "");
+                    attr(&link, "data-suite", app.slug());
+                    attr(&link, "href", url);
+                    attr(&link, "target", "_blank");
+                    attr(&link, "rel", "noopener noreferrer");
+                    attr(&link, "referrerpolicy", "no-referrer");
+                    attr(&link, "aria-describedby", &tip_id);
+                    attr(&link, "data-tip", &tip_id);
+                    let _ = link.append_child(&start);
+                    let _ = link.append_child(&dd_tag);
+                    listeners.update_value(|l| {
+                        l.on(&link, "click", move |_| switcher_open.set(false));
+                    });
+                    let tip = mk(&d, "span", "tip", &tip_id);
+                    attr(&tip, "role", "tooltip");
+                    let tip_txt = mk(&d, "span", "tip-text", "");
+                    let _ = tip.append_child(&tip_txt);
+                    let _ = wrap.append_child(&link);
+                    let _ = wrap.append_child(&tip);
+                    let _ = host_el.append_child(&wrap);
+                    items.push((app, dd_name, None, Some(tip_txt)));
+                }
+            }
+        }
+
+        Effect::new(move |_| {
+            let s = strings.get();
+            attr(&host_el, "aria-label", &s.suite_heading);
+            set_text(&label, &s.suite_heading);
+            for (app, dd_name, state, tip_txt) in &items {
+                let name = app.name(&s);
+                set_text(dd_name, &name);
+                if let Some(st) = state {
+                    attr(st, "aria-label", &s.suite_current);
+                }
+                if let Some(tt) = tip_txt {
+                    set_text(tt, &format!("{name} · {}", s.new_tab_hint));
+                }
+            }
+        });
+    });
+
+    view! {
+        <nav class="tb-dropdown" id="suiteMenu" node_ref=root></nav>
+    }
+}
+
+type ActivateQueuedFn = Box<dyn Fn(MouseEvent, usize)>;
+
+#[component]
+pub fn QueuedFilesView(
+    queued: RwSignal<Vec<String>>,
+    locale: ReadSignal<Locale>,
+    strings: Memo<LocaleStrings>,
+    on_activate: StoredValue<ActivateQueuedFn, LocalStorage>,
+) -> impl IntoView {
+    let root = NodeRef::<Div>::new();
+    let listeners = StoredValue::new_local(Listeners::default());
+    on_cleanup(move || listeners.update_value(Listeners::clear));
+
+    let mounted = StoredValue::new_local(false);
+    Effect::new(move |_| {
+        let Some(host) = root.get() else {
+            return;
+        };
+        if mounted.get_value() {
+            return;
+        }
+        mounted.set_value(true);
+        let Some(d) = doc() else {
+            return;
+        };
+        let host_el: Element = host.into();
+
+        let state = mk(&d, "span", "state-icon state-count", "queueState");
+        attr(&state, "role", "img");
+        attr(&state, "aria-describedby", "tip-queue");
+        attr(&state, "data-tip", "tip-queue");
+        let glyph = mk(&d, "span", "state-glyph", "");
+        glyph.set_inner_html(icons::QUEUE);
+        let num = mk(&d, "span", "state-num", "");
+        attr(&num, "aria-hidden", "true");
+        let _ = state.append_child(&glyph);
+        let _ = state.append_child(&num);
+
+        let tip_q = mk(&d, "span", "tip", "tip-queue");
+        attr(&tip_q, "role", "tooltip");
+        let tip_q_txt = mk(&d, "span", "tip-text", "");
+        let _ = tip_q.append_child(&tip_q_txt);
+
+        let next_btn = mk(&d, "button", "icon-btn", "nextFile");
+        attr(&next_btn, "type", "button");
+        attr(&next_btn, "aria-describedby", "tip-next");
+        attr(&next_btn, "data-tip", "tip-next");
+        next_btn.set_inner_html(icons::NEXT);
+
+        let tip_n = mk(&d, "span", "tip", "tip-next");
+        attr(&tip_n, "role", "tooltip");
+        let tip_n_txt = mk(&d, "span", "tip-text", "");
+        let _ = tip_n.append_child(&tip_n_txt);
+
+        let _ = host_el.append_child(&state);
+        let _ = host_el.append_child(&tip_q);
+        let _ = host_el.append_child(&next_btn);
+        let _ = host_el.append_child(&tip_n);
+
+        listeners.update_value(|l| {
+            l.on(&next_btn, "click", move |ev| {
+                if let Ok(mev) = ev.dyn_into::<MouseEvent>() {
+                    on_activate.with_value(|f| f(mev, 0));
+                }
+            });
+            l.on(&host_el, "click", move |ev| {
+                let Ok(mev) = ev.dyn_into::<MouseEvent>() else {
+                    return;
+                };
+                let idx = mev
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|el| el.closest("[data-queued-idx]").ok().flatten())
+                    .and_then(|el| el.get_attribute("data-queued-idx"))
+                    .and_then(|v| v.parse::<usize>().ok());
+                if let Some(index) = idx {
+                    on_activate.with_value(|f| f(mev, index));
+                }
+            });
+        });
+
+        let dynamic_btns = StoredValue::new_local(Vec::<Element>::new());
+        Effect::new(move |_| {
+            let s = strings.get();
+            let loc = locale.get();
+            let items = queued.get();
+            let count = format_localized_count(loc, items.len());
+            let q_label = format!("{} ({count})", s.queued_files);
+            attr(&state, "aria-label", &q_label);
+            set_text(&num, &count);
+            set_text(&tip_q_txt, &q_label);
+            attr(&next_btn, "aria-label", &s.next_file);
+            set_text(&tip_n_txt, &s.next_file);
+
+            dynamic_btns.update_value(|prev| {
+                for el in prev.drain(..) {
+                    el.remove();
+                }
+                if let Some(d) = doc() {
+                    for (index, name) in items.iter().enumerate() {
+                        let btn = mk(&d, "button", "btn btn-ghost", "");
+                        attr(&btn, "type", "button");
+                        attr(&btn, "data-queued-idx", &index.to_string());
+                        let bdi = mk(&d, "bdi", "", "");
+                        set_text(&bdi, name);
+                        let _ = btn.append_child(&bdi);
+                        let _ = host_el.append_child(&btn);
+                        prev.push(btn);
+                    }
+                }
+            });
+        });
+    });
+
+    view! {
+        <div class="toolbar-right" id="queuedFiles" node_ref=root></div>
+    }
+}
+
+#[component]
+pub fn StatusBarView(
+    filename: ReadSignal<Option<String>>,
+    status_live: ReadSignal<String>,
+    status_assertive: ReadSignal<bool>,
+    strings: Memo<LocaleStrings>,
+) -> impl IntoView {
+    let root = NodeRef::<Footer>::new();
+    let mounted = StoredValue::new_local(false);
+    Effect::new(move |_| {
+        let Some(host) = root.get() else {
+            return;
+        };
+        if mounted.get_value() {
+            return;
+        }
+        mounted.set_value(true);
+        let Some(d) = doc() else {
+            return;
+        };
+        let host_el: Element = host.into();
+
+        let g1 = mk(&d, "div", "status-group", "");
+        let no_sign = mk(&d, "span", "state-icon state-ok", "stateNoSignIn");
+        attr(&no_sign, "role", "img");
+        attr(&no_sign, "aria-describedby", "tip-no-sign-in");
+        attr(&no_sign, "data-tip", "tip-no-sign-in");
+        no_sign.set_inner_html(icons::UNLOCKED);
+        let tip1 = mk(&d, "span", "tip", "tip-no-sign-in");
+        attr(&tip1, "role", "tooltip");
+        let tip1_txt = mk(&d, "span", "tip-text", "");
+        let _ = tip1.append_child(&tip1_txt);
+        let div1 = mk(&d, "span", "status-divider hide-sm", "");
+        set_text(&div1, "|");
+        let status_file = mk(&d, "span", "status-file hide-sm", "statusFile");
+        let status_bdi = mk(&d, "bdi", "", "");
+        let _ = status_file.append_child(&status_bdi);
+        let _ = g1.append_child(&no_sign);
+        let _ = g1.append_child(&tip1);
+        let _ = g1.append_child(&div1);
+        let _ = g1.append_child(&status_file);
+
+        let g2 = mk(&d, "div", "status-group", "");
+        let not_up = mk(&d, "span", "state-icon", "stateNotUploaded");
+        attr(&not_up, "role", "img");
+        attr(&not_up, "aria-describedby", "tip-not-uploaded");
+        attr(&not_up, "data-tip", "tip-not-uploaded");
+        not_up.set_inner_html(icons::CLOUD_OFF);
+        let tip2 = mk(&d, "span", "tip", "tip-not-uploaded");
+        attr(&tip2, "role", "tooltip");
+        let tip2_txt = mk(&d, "span", "tip-text", "");
+        let _ = tip2.append_child(&tip2_txt);
+        let div2 = mk(&d, "span", "status-divider", "");
+        set_text(&div2, "·");
+        let brand = mk(&d, "span", "", "");
+        set_text(&brand, "Hamza Labs");
+        let _ = g2.append_child(&not_up);
+        let _ = g2.append_child(&tip2);
+        let _ = g2.append_child(&div2);
+        let _ = g2.append_child(&brand);
+
+        let _ = host_el.append_child(&g1);
+        let _ = host_el.append_child(&g2);
+
+        Effect::new(move |_| {
+            let s = strings.get();
+            let live = status_live.get();
+            let assertive = status_assertive.get();
+            let text = if !live.is_empty() {
+                live
+            } else {
+                filename.get().unwrap_or_else(|| s.status_ready.clone())
+            };
+            attr(&host_el, "aria-label", &s.status_local);
+            attr(
+                &host_el,
+                "aria-live",
+                if assertive { "assertive" } else { "polite" },
+            );
+            attr(&no_sign, "aria-label", &s.status_local);
+            set_text(&tip1_txt, &s.status_local);
+            set_text(&status_bdi, &text);
+            attr(&not_up, "aria-label", &s.status_offline);
+            set_text(&tip2_txt, &s.status_offline);
+        });
+    });
+
+    view! {
+        <footer class="statusbar" role="status" node_ref=root></footer>
     }
 }

@@ -48,9 +48,9 @@ use crate::shara2e7::slides::nudge_shape;
 use crate::shara2e7::Shara2e7EditorState;
 use crate::shell_views::{
     AppGridView, CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem,
-    SideRailView,
+    QueuedFilesView, SideRailView, StatusBarView, SuiteMenuView,
 };
-use crate::suite::{SuiteApp, SUITE_APPS};
+use crate::suite::SuiteApp;
 use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
@@ -71,7 +71,6 @@ use maktab_protocol::web::pdf::UnlockInput;
 use maktab_protocol::web::scene::{
     AudienceEvent, SceneFallbackReason, SceneOp, ScenePoint, SceneTarget,
 };
-use maktab_protocol::web::sheet::GridEdit;
 use maktab_protocol::web::{
     LocalFormat, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
@@ -419,7 +418,11 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             let id = if filename.with_untracked(Option::is_some) {
-                semantics::textbox_id(engine_view.get_untracked().rich)
+                if is_sheet_document.get_untracked() {
+                    "jadawelGrid"
+                } else {
+                    semantics::textbox_id(engine_view.get_untracked().rich)
+                }
             } else {
                 "btnOpenTop"
             };
@@ -706,16 +709,16 @@ pub fn AppShell() -> impl IntoView {
             }
         }
     };
-    let apply_sheet_edit = move |edit: GridEdit| {
-        if let Err(code) = engine_host.get_value().sheet_edit(edit.clone()) {
-            announce_error(sheet_edit_refusal(&strings.get_untracked(), code));
-            // An entry is kept for the user to correct, as if the worker had refused it.
-            sheet_grid.update(|g| g.on_refused(vec![edit]));
+    Effect::new(move |_| {
+        let dark = theme.get() == Theme::Dark;
+        if is_sheet_document.get_untracked() && sheet_grid.with_untracked(|g| g.dark != dark) {
+            sync_sheet_viewport();
         }
-    };
+    });
     let run_sheet_effects = move |effects: Vec<SheetEffect>| {
         let mut sync = false;
-        for effect in effects {
+        let mut queue: std::collections::VecDeque<SheetEffect> = effects.into();
+        while let Some(effect) = queue.pop_front() {
             match effect {
                 SheetEffect::Held => {}
                 SheetEffect::Sync => sync = true,
@@ -732,7 +735,34 @@ pub fn AppShell() -> impl IntoView {
                         sheet_grid.update(JadawelGridState::forget_requests);
                     }
                 }
-                SheetEffect::Apply(edit) => apply_sheet_edit(edit),
+                SheetEffect::Apply(edit) => {
+                    if let Err(code) = engine_host.get_value().sheet_edit(edit.clone()) {
+                        let (pending, stalled) = engine_host.get_value().sheet_edit_state();
+                        let room = engine_host.get_value().sheet_edit_room();
+                        let mut cancelled_export = false;
+                        // Reconcile pending edit state immediately after a synchronous refusal
+                        // and cancel any waiting export so Save/Export can never hang.
+                        let follow_up = sheet_step(sheet_grid, sheet_formula, |g, f| {
+                            cancelled_export = g.on_refused(vec![edit]);
+                            g.set_edit_room(room);
+                            let mut out = Vec::new();
+                            if g.set_edit_state(f, pending, stalled) {
+                                out.push(SheetEffect::Sync);
+                            }
+                            out.extend(g.repeat_requests());
+                            out.extend(g.run(f, local_civil_date()));
+                            out
+                        });
+                        let s = strings.get_untracked();
+                        let msg = if cancelled_export {
+                            s.sheet_export_refused
+                        } else {
+                            sheet_edit_refusal(&s, code)
+                        };
+                        announce_error(msg);
+                        queue.extend(follow_up);
+                    }
+                }
                 SheetEffect::FocusEditor => open_sheet_editor(),
                 SheetEffect::FocusGrid => focus_sheet_grid(),
                 SheetEffect::ShowDraft => show_sheet_draft(true),
@@ -962,9 +992,17 @@ pub fn AppShell() -> impl IntoView {
                 settle_sheet();
             }
             SheetHostEvent::EditRejected(code) => {
-                announce_error(sheet_edit_refusal(&strings.get_untracked(), code));
                 let refused = engine_host.get_value().take_refused_sheet_edits();
-                sheet_grid.update(|g| g.on_refused(refused));
+                let cancelled_export = sheet_grid
+                    .try_update(|g| g.on_refused(refused))
+                    .unwrap_or(false);
+                let s = strings.get_untracked();
+                let msg = if cancelled_export && code != WebErrorCode::MergeSize {
+                    s.sheet_export_refused
+                } else {
+                    sheet_edit_refusal(&s, code)
+                };
+                announce_error(msg);
                 settle_sheet();
             }
             SheetHostEvent::Exported { format, bytes } => {
@@ -998,6 +1036,17 @@ pub fn AppShell() -> impl IntoView {
             SheetHostEvent::WorkerRestarted => {
                 // An open draft stays open: it was never sent, so nothing is replayed.
                 sheet_grid.update(JadawelGridState::on_worker_restarted);
+            }
+            SheetHostEvent::CanvasResized {
+                width_px,
+                height_px,
+            } => {
+                let changed = sheet_grid
+                    .try_update(|g| g.set_viewport_size(width_px, height_px))
+                    .unwrap_or(false);
+                if changed {
+                    sync_sheet_viewport();
+                }
             }
         });
     let sync_presenter_host_slides = move || {
@@ -3045,13 +3094,10 @@ pub fn AppShell() -> impl IntoView {
             strings.get().local_only
         }
     };
-    let queue_label = move || {
-        format!(
-            "{} ({})",
-            strings.get().queued_files,
-            format_localized_count(locale.get(), queued.get().len())
-        )
-    };
+    let queued_activate_cb = StoredValue::new_local(Box::new(move |ev: ev::MouseEvent, index| {
+        remember_button(&ev);
+        activate(index);
+    }) as Box<dyn Fn(ev::MouseEvent, usize)>);
     let theme_label = move || {
         if theme.get() == Theme::Dark {
             strings.get().theme_to_light
@@ -3149,45 +3195,7 @@ pub fn AppShell() -> impl IntoView {
                     </button>
                     {tip("tip-suite", move || strings.get().suite_switcher_label, None)}
                     <Show when=move || switcher_open.get()>
-                        <nav class="tb-dropdown" id="suiteMenu" aria-label=move || strings.get().suite_heading>
-                            <div class="tb-dropdown-label">{move || strings.get().suite_heading}</div>
-                            {SUITE_APPS.into_iter().map(|app| {
-                                let name = move || app.name(&strings.get());
-                                let body = view! {
-                                    <span class="tb-dropdown-start">
-                                        <span class="dd-icon" inner_html=app.icon_svg()></span>
-                                        <span class="dd-name">{name}</span>
-                                    </span>
-                                    <span class="dd-tag">{app.tag()}</span>
-                                };
-                                match app.page_url() {
-                                    None => view! {
-                                        <span class="tb-dropdown-item active" data-suite=app.slug() aria-current="page">
-                                            {body}
-                                            <span class="dd-state" role="img" aria-label=move || strings.get().suite_current inner_html=icons::CHECK></span>
-                                        </span>
-                                    }.into_any(),
-                                    Some(url) => view! {
-                                        <span class="tipw">
-                                        <a
-                                            class="tb-dropdown-item"
-                                            data-suite=app.slug()
-                                            href=url
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            referrerpolicy="no-referrer"
-                                            aria-describedby=format!("tip-suite-{}", app.slug())
-                                            data-tip=format!("tip-suite-{}", app.slug())
-                                            on:click=move |_| switcher_open.set(false)
-                                        >
-                                            {body}
-                                        </a>
-                                        {tip(format!("tip-suite-{}", app.slug()), move || format!("{} · {}", name(), strings.get().new_tab_hint), None)}
-                                        </span>
-                                    }.into_any(),
-                                }
-                            }).collect_view()}
-                        </nav>
+                        <SuiteMenuView switcher_open=switcher_open strings=strings />
                     </Show>
                 </div>
                 <a class="brand" href="/" on:click=on_back_to_launcher aria-describedby="tip-brand" data-tip="tip-brand">
@@ -3351,34 +3359,12 @@ pub fn AppShell() -> impl IntoView {
                         {tip("tip-retry", move || strings.get().retry_download, None)}
                     </Show>
                     <Show when=move || !queued.get().is_empty()>
-                        <div class="toolbar-right" id="queuedFiles">
-                            <span
-                                class="state-icon state-count"
-                                id="queueState"
-                                role="img"
-                                aria-label=queue_label
-                                aria-describedby="tip-queue"
-                                data-tip="tip-queue"
-                            >
-                                <span class="state-glyph" inner_html=icons::QUEUE></span>
-                                <span class="state-num" aria-hidden="true">{move || format_localized_count(locale.get(), queued.get().len())}</span>
-                            </span>
-                            {tip("tip-queue", queue_label, None)}
-                            <button
-                                type="button"
-                                id="nextFile"
-                                class="icon-btn"
-                                aria-label=move || strings.get().next_file
-                                aria-describedby="tip-next"
-                                data-tip="tip-next"
-                                inner_html=icons::NEXT
-                                on:click=move |ev| { remember_button(&ev); activate(0); }
-                            ></button>
-                            {tip("tip-next", move || strings.get().next_file, None)}
-                            {move || queued.get().into_iter().enumerate().map(|(index, name)| view! {
-                                <button type="button" class="btn btn-ghost" on:click=move |ev| { remember_button(&ev); activate(index); }><bdi>{name}</bdi></button>
-                            }).collect_view()}
-                        </div>
+                        <QueuedFilesView
+                            queued=queued
+                            locale=locale
+                            strings=strings
+                            on_activate=queued_activate_cb
+                        />
                     </Show>
 
                     <Show when=move || phase.get() == Phase::Recovering>
@@ -3765,52 +3751,12 @@ pub fn AppShell() -> impl IntoView {
             <SideRailView strings=strings />
         </main>
 
-        <footer
-            class="statusbar"
-            role="status"
-            aria-label=move || strings.get().status_local
-            aria-live=move || if status_assertive.get() { "assertive" } else { "polite" }
-        >
-            <div class="status-group">
-                <span
-                    class="state-icon state-ok"
-                    id="stateNoSignIn"
-                    role="img"
-                    aria-label=move || strings.get().status_local
-                    aria-describedby="tip-no-sign-in"
-                    data-tip="tip-no-sign-in"
-                    inner_html=icons::UNLOCKED
-                ></span>
-                {tip("tip-no-sign-in", move || strings.get().status_local, None)}
-                <span class="status-divider hide-sm">"|"</span>
-                <span class="status-file hide-sm" id="statusFile">
-                    <bdi>
-                        {move || {
-                            let live = status_live.get();
-                            if !live.is_empty() {
-                                live
-                            } else {
-                                filename.get().unwrap_or_else(|| strings.get().status_ready)
-                            }
-                        }}
-                    </bdi>
-                </span>
-            </div>
-            <div class="status-group">
-                <span
-                    class="state-icon"
-                    id="stateNotUploaded"
-                    role="img"
-                    aria-label=move || strings.get().status_offline
-                    aria-describedby="tip-not-uploaded"
-                    data-tip="tip-not-uploaded"
-                    inner_html=icons::CLOUD_OFF
-                ></span>
-                {tip("tip-not-uploaded", move || strings.get().status_offline, None)}
-                <span class="status-divider">"·"</span>
-                <span>"Hamza Labs"</span>
-            </div>
-        </footer>
+        <StatusBarView
+            filename=filename
+            status_live=status_live
+            status_assertive=status_assertive
+            strings=strings
+        />
 
         <div
             class="toast"

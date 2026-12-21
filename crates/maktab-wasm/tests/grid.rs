@@ -1257,3 +1257,56 @@ fn uneven_merges_are_refused_with_their_own_code() {
     ));
     assert!(!sync(&mut rig, a1("A3"), a1("A3")).can_undo);
 }
+
+#[test]
+fn paint_uses_wire_scale_dpr_and_caches_fingerprint_by_revision() {
+    let mut rig = open_sheet(sheet_with(&["A1", "B2"], &[]));
+    let p1 = sync(&mut rig, a1("A1"), a1("A1"));
+    let p2 = sync(&mut rig, a1("B2"), a1("B2"));
+    assert_eq!(
+        p1.fingerprint, p2.fingerprint,
+        "cached fingerprint must stay identical across read-only viewport syncs"
+    );
+
+    // Painting with a resized backing store and explicit 1x wire scale must succeed and
+    // return exact surface dimensions without deriving a bogus DPR from the old CSS width.
+    let (reply, payload) = rig.send(
+        Request::Paint(Viewport {
+            x: 0,
+            y: 0,
+            w: 1200,
+            h: 600,
+            scale: Viewport::UNIT_SCALE,
+            font_epoch: 0,
+        }),
+        None,
+    );
+    assert!(
+        matches!(reply, Reply::Frame(frame) if frame.w == 1200 && frame.h == 600),
+        "unexpected paint reply: {reply:?}"
+    );
+    assert!(matches!(
+        payload,
+        Payload::Bytes(b) if b.len() == 1200 * 600 * 4
+    ));
+
+    // An edit invalidates the cached fingerprint so the next viewport sync reflects the mutation.
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    assert!(matches!(
+        rig.send(
+            Request::Apply(Op {
+                id: [99; 16],
+                command: Command::Grid(GridEdit::SetInput {
+                    at: CellRef::new(1, 0, 0),
+                    raw: "changed".into(),
+                    date,
+                }),
+            }),
+            None,
+        )
+        .0,
+        Reply::Applied { .. }
+    ));
+    let p3 = sync(&mut rig, a1("A1"), a1("A1"));
+    assert_ne!(p3.fingerprint, p1.fingerprint);
+}

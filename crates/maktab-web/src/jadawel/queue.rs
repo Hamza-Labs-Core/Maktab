@@ -294,9 +294,23 @@ pub struct SheetQueue {
     /// The view asked for and not answered yet. One at a time: a newer one is asked for
     /// when it is answered.
     view_asked: Option<GridViewport>,
+    /// Scroll revision captured when `view_asked` was sent.
+    view_asked_scroll_rev: Option<u64>,
+    /// Scroll revision carried by the most recently answered viewport before `on_patch`.
+    view_last_answered_scroll_rev: Option<u64>,
     view_again: bool,
     /// Entries the worker refused, kept for the user to correct.
     refused: VecDeque<(CellRef, String)>,
+}
+
+impl SheetQueue {
+    pub(super) fn take_answered_scroll_rev(&mut self) -> Option<u64> {
+        self.view_last_answered_scroll_rev.take()
+    }
+
+    pub(super) fn has_pending_view(&self) -> bool {
+        self.view_asked.is_some() || self.view_again
+    }
 }
 
 impl JadawelGridState {
@@ -440,6 +454,14 @@ impl JadawelGridState {
             }
             if key.key == "F2" && !key.ctrl && !key.alt {
                 return self.edit_contents(formula, true);
+            }
+            if !formula.editing
+                && key.key == "Tab"
+                && !key.ctrl
+                && !key.alt
+                && self.tab_exits_grid(key.shift)
+            {
+                return out;
             }
             if !key.is_for_grid(self.is_editable()) {
                 return out;
@@ -911,6 +933,7 @@ impl JadawelGridState {
         if jump {
             self.queue.jump.take().is_some()
         } else {
+            self.queue.view_last_answered_scroll_rev = None;
             self.queue.view_failed = Some(nav_seq);
             false
         }
@@ -951,17 +974,28 @@ impl JadawelGridState {
         true
     }
 
-    /// The worker refused an edit. The edits after it were not sent. The first, if it was
-    /// an entry, is kept for the user to correct; the others are sent again, in order.
-    pub fn on_refused(&mut self, edits: Vec<GridEdit>) {
+    /// The worker or supervisor refused an edit. The edits after it were not sent. The first,
+    /// if it was an entry, is kept for the user to correct; the others are sent again, in order.
+    /// Any queued save or export behind the refused edit is cancelled so it neither hangs nor
+    /// exports without the refused change. Returns whether a waiting save or export was cancelled.
+    pub fn on_refused(&mut self, edits: Vec<GridEdit>) -> bool {
         let mut edits = edits.into_iter();
         if let Some(GridEdit::SetInput { at, raw, .. }) = edits.next() {
             self.queue.refused.push_back((at, raw));
         }
+        let before = self.queue.steps.len();
+        self.queue.steps.retain(|step| {
+            !matches!(
+                step,
+                Step::Input(SheetInput::Save(_) | SheetInput::ExportCsv(_))
+            )
+        });
+        let cancelled_export = self.queue.steps.len() != before;
         let rest: Vec<GridEdit> = edits.collect();
         for edit in rest.into_iter().rev() {
             self.queue.steps.push_front(Step::Resend(edit));
         }
+        cancelled_export
     }
 
     /// The oldest refused entry: its cell and its text.
@@ -1006,6 +1040,8 @@ impl JadawelGridState {
             return None;
         }
         let view = self.to_viewport();
+        self.queue.view_asked_scroll_rev = Some(self.scroll_rev);
+        self.queue.view_last_answered_scroll_rev = None;
         self.queue.view_asked = Some(view);
         Some(view)
     }
@@ -1013,12 +1049,14 @@ impl JadawelGridState {
     /// The view request did not go out.
     pub fn view_not_sent(&mut self) {
         self.queue.view_asked = None;
+        self.queue.view_asked_scroll_rev = None;
     }
 
     /// The worker answered the view request, or refused it. Returns whether to ask for a
     /// newer one.
     pub fn view_answered(&mut self) -> bool {
         self.queue.view_asked = None;
+        self.queue.view_last_answered_scroll_rev = self.queue.view_asked_scroll_rev.take();
         std::mem::take(&mut self.queue.view_again)
     }
 
@@ -1026,6 +1064,8 @@ impl JadawelGridState {
     pub fn forget_requests(&mut self) {
         self.queue.view_failed = None;
         self.queue.view_asked = None;
+        self.queue.view_asked_scroll_rev = None;
+        self.queue.view_last_answered_scroll_rev = None;
         self.queue.view_again = false;
         if let Some(jump) = &mut self.queue.jump {
             jump.asked = false;
