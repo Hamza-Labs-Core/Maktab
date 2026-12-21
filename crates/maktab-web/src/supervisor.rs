@@ -28,6 +28,9 @@ use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
+use maktab_protocol::web::scene::{
+    DeckSummary, DiagramSummary, ScenePoint, SceneReply, SceneRequest, SceneTarget, SlideDetail,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -208,6 +211,28 @@ pub enum HostAction {
     },
     /// A delayed PDF tile from an older view or revision was closed and discarded.
     PdfTileDiscarded,
+    /// Rosoom diagram summary (pages, nodes, live connector points, partial/simplified flags).
+    SceneDiagram(DiagramSummary),
+    /// Shara2e7 deck summary (lightweight per-slide metadata, flattened/truncated flags).
+    SceneDeck(DeckSummary),
+    /// Per-slide full payload (untruncated notes and shapes up to 64 KiB each).
+    SceneSlideDetail(SlideDetail),
+    /// Per-slide detail request failed (e.g., `Limit` without crashing or clipping).
+    SceneSlideDetailFailed {
+        slide: u64,
+        code: WebErrorCode,
+    },
+    /// The summary the editing tools need did not arrive, for example because the
+    /// document is too large for it. The document itself stays open.
+    SceneInspectFailed(WebErrorCode),
+    /// Scene hit-test target.
+    SceneHit(Option<SceneTarget>),
+    /// Rendered Shara2e7 slide or thumbnail frame (bounded within the shared 32 MiB lease cache).
+    DrawSlideFrame {
+        slide: u64,
+        thumbnail: bool,
+        frame: FrameMeta,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -228,6 +253,10 @@ enum Pending {
     PdfUnlock,
     PdfSearch,
     PdfTile { req: PdfTileRequest, retries: u8 },
+    SceneInspect,
+    SceneSlideDetail(u64),
+    SceneHit,
+    SceneRenderSlide { slide: u64, thumbnail: bool },
 }
 
 struct InFlight {
@@ -334,6 +363,8 @@ pub struct WorkerSupervisor {
     /// An acknowledged edit moved blocks, and the nodes after it are still to be
     /// described again. Kept until no edit is queued behind it.
     redescribe: bool,
+    /// A save asked for while edits were still on their way to the worker.
+    export_waiting: Option<LocalFormat>,
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
@@ -383,6 +414,7 @@ impl WorkerSupervisor {
             in_flight: None,
             queued: VecDeque::new(),
             redescribe: false,
+            export_waiting: None,
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
@@ -412,6 +444,11 @@ impl WorkerSupervisor {
 
     pub fn status(&self) -> EngineStatus {
         self.status
+    }
+
+    /// Random nonce of this document session.
+    pub fn session(&self) -> [u8; 16] {
+        self.session
     }
 
     pub fn generation(&self) -> u32 {
@@ -733,9 +770,17 @@ impl WorkerSupervisor {
                 None,
                 Some((Pending::PdfInspect, OPEN_WATCHDOG_MS)),
             );
+        } else if matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7) {
+            let _ = self.send(
+                out,
+                Request::Scene(SceneRequest::Inspect),
+                None,
+                Some((Pending::SceneInspect, OPEN_WATCHDOG_MS)),
+            );
         }
         self.schedule_paint(out);
         self.pump_edits(out);
+        self.send_waiting_export(out);
     }
 
     /// Terminate the worker and wait for an explicit retry. The original, the journal
@@ -747,6 +792,7 @@ impl WorkerSupervisor {
             });
         }
         self.invalidate(out);
+        self.drop_waiting_export(out, WebErrorCode::Trap);
         self.stage = Stage::Failed;
         self.recovering = false;
         self.set_status(out, status);
@@ -819,10 +865,20 @@ impl WorkerSupervisor {
         self.spawn(out);
     }
 
-    /// A watchdog armed by [`HostAction::Watch`] fired.
-    pub fn timed_out(&mut self, generation: u32, request: u32) -> Vec<HostAction> {
+    /// A watchdog armed by [`HostAction::Watch`] during `session` fired. Every opened
+    /// document counts its generations and requests from the start again, so a timer
+    /// left over from the previous document names the same numbers as a live request.
+    pub fn timed_out(
+        &mut self,
+        session: [u8; 16],
+        generation: u32,
+        request: u32,
+    ) -> Vec<HostAction> {
         let mut out = Vec::new();
-        if generation != self.generation || matches!(self.stage, Stage::Idle | Stage::Failed) {
+        if session != self.session
+            || generation != self.generation
+            || matches!(self.stage, Stage::Idle | Stage::Failed)
+        {
             return out;
         }
         let waiting = if request == BOOT_REQUEST {
@@ -875,6 +931,7 @@ impl WorkerSupervisor {
             });
         }
         self.invalidate(&mut out);
+        self.export_waiting = None;
         self.stage = Stage::Idle;
         self.source = None;
         self.journal.clear();
@@ -956,8 +1013,8 @@ impl WorkerSupervisor {
             }
             Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Pdf(edit) => !edit.is_within_limits(),
-            Command::Scene(_) => false,
-            Command::Doc(_) => false,
+            Command::SceneOp(op) => !op.is_within_limits(),
+            Command::Scene(_) | Command::Doc(_) => false,
         };
         if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
             return Err(WebErrorCode::Limit);
@@ -991,7 +1048,7 @@ impl WorkerSupervisor {
             Err(code) => {
                 self.queued.clear();
                 out.push(HostAction::EditRejected(code));
-                return;
+                return self.drop_waiting_export(out, code);
             }
         };
         let sent = self.send(
@@ -1006,6 +1063,7 @@ impl WorkerSupervisor {
                 self.journal.release(reserved);
                 self.queued.clear();
                 out.push(HostAction::EditRejected(code));
+                self.drop_waiting_export(out, code);
             }
         }
     }
@@ -1157,6 +1215,41 @@ impl WorkerSupervisor {
         Ok(out)
     }
 
+    /// Like [`Self::export`], but a save pressed right after an edit waits for that
+    /// edit instead of failing.
+    pub fn export_when_idle(
+        &mut self,
+        format: LocalFormat,
+    ) -> Result<Vec<HostAction>, WebErrorCode> {
+        if self.stage == Stage::Ready && !self.is_idle() {
+            self.export_waiting = Some(format);
+            return Ok(Vec::new());
+        }
+        self.export(format)
+    }
+
+    fn send_waiting_export(&mut self, out: &mut Vec<HostAction>) {
+        if !self.is_idle() {
+            return;
+        }
+        if !self.drafts.is_empty() {
+            // The file would miss the edits the last fault held back.
+            return self.drop_waiting_export(out, WebErrorCode::Conflict);
+        }
+        if let Some(format) = self.export_waiting.take() {
+            match self.export(format) {
+                Ok(actions) => out.extend(actions),
+                Err(code) => out.push(HostAction::ExportFailed(code)),
+            }
+        }
+    }
+
+    fn drop_waiting_export(&mut self, out: &mut Vec<HostAction>, code: WebErrorCode) {
+        if self.export_waiting.take().is_some() {
+            out.push(HostAction::ExportFailed(code));
+        }
+    }
+
     /// Request a fresh Wathaeq PDF document summary and security report.
     pub fn pdf_inspect(&mut self) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -1280,6 +1373,81 @@ impl WorkerSupervisor {
                 break;
             }
         }
+    }
+
+    /// Request a fresh Rosoom diagram or Shara2e7 deck summary.
+    pub fn scene_inspect(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready
+            && matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
+        {
+            let _ = self.send(
+                &mut out,
+                Request::Scene(SceneRequest::Inspect),
+                None,
+                Some((Pending::SceneInspect, OPEN_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Fetch full untruncated notes and shapes for one Shara2e7 slide.
+    pub fn scene_slide_detail(&mut self, slide: u64) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Shara2e7 {
+            let _ = self.send(
+                &mut out,
+                Request::Scene(SceneRequest::SlideDetail { slide }),
+                None,
+                Some((Pending::SceneSlideDetail(slide), EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Run a rotation-aware hit-test inside the active Rosoom or Shara2e7 worker.
+    pub fn scene_hit_test(&mut self, page_or_slide: u64, point: ScenePoint) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready
+            && matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
+        {
+            let _ = self.send(
+                &mut out,
+                Request::Scene(SceneRequest::HitTest {
+                    page_or_slide,
+                    point,
+                }),
+                None,
+                Some((Pending::SceneHit, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Render a single Shara2e7 slide or thumbnail within the shared frame-credit budget.
+    pub fn scene_render_slide(
+        &mut self,
+        slide: u64,
+        long_edge: u32,
+        thumbnail: bool,
+    ) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Shara2e7 && self.visible {
+            let _ = self.send(
+                &mut out,
+                Request::Scene(SceneRequest::RenderSlide {
+                    slide,
+                    long_edge,
+                    thumbnail,
+                }),
+                None,
+                Some((
+                    Pending::SceneRenderSlide { slide, thumbnail },
+                    EDIT_WATCHDOG_MS,
+                )),
+            );
+        }
+        out
     }
 
     /// One message from the worker of `generation`.
@@ -1408,8 +1576,16 @@ impl WorkerSupervisor {
                         None,
                         Some((Pending::PdfInspect, EDIT_WATCHDOG_MS)),
                     );
+                } else if matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7) {
+                    let _ = self.send(
+                        &mut out,
+                        Request::Scene(SceneRequest::Inspect),
+                        None,
+                        Some((Pending::SceneInspect, EDIT_WATCHDOG_MS)),
+                    );
                 }
                 self.pump_edits(&mut out);
+                self.send_waiting_export(&mut out);
                 if self.redescribe && self.in_flight.is_none() && self.queued.is_empty() {
                     self.redescribe = false;
                     self.describe(&mut out);
@@ -1423,6 +1599,7 @@ impl WorkerSupervisor {
                 // Later edits were typed on top of the refused one.
                 self.queued.clear();
                 out.push(HostAction::EditRejected(code));
+                self.drop_waiting_export(&mut out, code);
                 if std::mem::take(&mut self.redescribe) {
                     self.describe(&mut out);
                 }
@@ -1518,6 +1695,49 @@ impl WorkerSupervisor {
                 }
                 self.pump_pdf_tiles(&mut out);
             }
+            (Pending::SceneInspect, Reply::Scene(SceneReply::Diagram(summary))) => {
+                out.push(HostAction::SceneDiagram(summary));
+            }
+            (Pending::SceneInspect, Reply::Scene(SceneReply::Deck(summary))) => {
+                out.push(HostAction::SceneDeck(summary));
+            }
+            (Pending::SceneInspect, Reply::Failed { code, .. }) => {
+                out.push(HostAction::SceneInspectFailed(code));
+            }
+            (Pending::SceneSlideDetail(_), Reply::Scene(SceneReply::SlideDetail(detail))) => {
+                out.push(HostAction::SceneSlideDetail(detail));
+            }
+            (Pending::SceneSlideDetail(slide), Reply::Failed { code, .. }) => {
+                out.push(HostAction::SceneSlideDetailFailed { slide, code });
+            }
+            (Pending::SceneHit, Reply::Scene(SceneReply::Hit(target))) => {
+                out.push(HostAction::SceneHit(target));
+            }
+            (Pending::SceneHit, Reply::Failed { .. }) => {}
+            (Pending::SceneRenderSlide { slide, thumbnail }, Reply::Frame(frame)) => {
+                if self.ledger.admit(&frame).is_err() {
+                    out.push(HostAction::Discard);
+                    self.fail(&mut out, Fault::Transfer);
+                } else {
+                    let current = envelope.rev == self.rev;
+                    if current {
+                        out.push(HostAction::DrawSlideFrame {
+                            slide,
+                            thumbnail,
+                            frame,
+                        });
+                    } else {
+                        out.push(HostAction::Discard);
+                    }
+                    if self.ledger.settle(frame.lease, current) {
+                        let _ = self.send(&mut out, Request::Release(frame.lease), None, None);
+                    }
+                }
+            }
+            (Pending::SceneRenderSlide { .. }, Reply::NeedPack(id)) => {
+                self.want_pack(&mut out, id);
+            }
+            (Pending::SceneRenderSlide { .. }, Reply::Failed { .. }) => {}
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
                 if let Pending::Export(_) = pending {

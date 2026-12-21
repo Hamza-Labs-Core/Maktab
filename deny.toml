@@ -21,14 +21,22 @@ private = { ignore = true }
 # libFuzzer itself is under the permissive University of Illinois/NCSA licence. It is
 # linked only into the fuzz targets under `fuzz/`, never into a shipped binary.
 # The Nosos and Wathaeq engine crates are Hamza Labs' own code under MPL-2.0, linked
-# only into their respective web workers. The exceptions name these crates and nothing else.
+# only into their respective web workers. `imbl` and `imbl-sized-chunks` are Loro 1.21.1's
+# transitive persistent-collection crates under weak file-level MPL-2.0. The exceptions name
+# these crates and nothing else.
 exceptions = [
     { allow = ["NCSA"], crate = "libfuzzer-sys" },
+    { allow = ["MPL-2.0"], crate = "imbl" },
+    { allow = ["MPL-2.0"], crate = "imbl-sized-chunks" },
     { allow = ["MPL-2.0"], crate = "nosos-core" },
     { allow = ["MPL-2.0"], crate = "nosos-render" },
     { allow = ["MPL-2.0"], crate = "nosos-text" },
     { allow = ["MPL-2.0"], crate = "wathaeq-core" },
     { allow = ["MPL-2.0"], crate = "wathaeq-render" },
+    { allow = ["MPL-2.0"], crate = "rosoom-core" },
+    { allow = ["MPL-2.0"], crate = "rosoom-render" },
+    { allow = ["MPL-2.0"], crate = "shara2e7-core" },
+    { allow = ["MPL-2.0"], crate = "shara2e7-render" },
 ]
 
 [bans]
@@ -46,4 +54,6 @@ unknown-git = "deny"
 allow-git = [
     "https://github.com/Hamza-Labs-Core/Nosos",
     "https://github.com/Hamza-Labs-Core/Wathaeq",
+    "https://github.com/Hamza-Labs-Core/Rosoom",
+    "https://github.com/Hamza-Labs-Core/Shara2e7",
 ]

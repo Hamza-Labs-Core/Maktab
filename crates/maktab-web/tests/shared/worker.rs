@@ -84,6 +84,8 @@ pub(crate) struct Rig {
     pub(crate) patches: usize,
     pub(crate) carets: usize,
     pub(crate) caret_failed: Vec<WebErrorCode>,
+    pub(crate) inspect_failed: Vec<WebErrorCode>,
+    pub(crate) slide_failed: Vec<(u64, WebErrorCode)>,
 }
 
 impl Rig {
@@ -123,6 +125,8 @@ impl Rig {
             patches: 0,
             carets: 0,
             caret_failed: Vec::new(),
+            inspect_failed: Vec::new(),
+            slide_failed: Vec::new(),
         }
     }
 
@@ -207,6 +211,10 @@ impl Rig {
                 HostAction::ExportFailed(code) => self.export_failed.push(code),
                 HostAction::EditRejected(code) => self.rejected.push(code),
                 HostAction::Status(status) => self.statuses.push(status),
+                HostAction::SceneInspectFailed(code) => self.inspect_failed.push(code),
+                HostAction::SceneSlideDetailFailed { slide, code } => {
+                    self.slide_failed.push((slide, code));
+                }
                 HostAction::PdfDocument(_)
                 | HostAction::PdfInspectFailed(_)
                 | HostAction::PdfPageMeta { .. }
@@ -214,7 +222,12 @@ impl Rig {
                 | HostAction::PdfSearch(_)
                 | HostAction::PdfUnlockFailed(_)
                 | HostAction::DrawPdfTile { .. }
-                | HostAction::PdfTileDiscarded => {}
+                | HostAction::PdfTileDiscarded
+                | HostAction::SceneDiagram(_)
+                | HostAction::SceneDeck(_)
+                | HostAction::SceneSlideDetail(_)
+                | HostAction::SceneHit(_)
+                | HostAction::DrawSlideFrame { .. } => {}
             }
         }
         assert!(

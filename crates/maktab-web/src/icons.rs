@@ -103,8 +103,113 @@ pub const CLOUD_OFF: &str = icon!(
 /// Current app in the suite switcher: a check mark.
 pub const CHECK: &str = icon!(r#"<polyline points="5 12.5 10 17.5 19 7"/>"#);
 
+/// A box.
+pub const RECT: &str = icon!(r#"<rect x="3" y="6" width="18" height="12"/>"#);
+
+/// A box with round corners.
+pub const ROUNDED: &str = icon!(r#"<rect x="3" y="6" width="18" height="12" rx="5"/>"#);
+
+/// An oval.
+pub const ELLIPSE: &str = icon!(r#"<ellipse cx="12" cy="12" rx="9" ry="6"/>"#);
+
+/// A diamond.
+pub const DIAMOND: &str = icon!(r#"<polygon points="12 3 21 12 12 21 3 12"/>"#);
+
+/// Text: a letter T.
+pub const TEXT: &str = icon!(r#"<path d="M5 7V4h14v3M12 4v16M9 20h6"/>"#);
+
+/// A line between two shapes.
+pub const CONNECT: &str = icon!(
+    r#"<rect x="3" y="3" width="6" height="6"/><rect x="15" y="15" width="6" height="6"/><path d="M6 9v9h9"/>"#
+);
+
+/// Move up.
+pub const ARROW_UP: &str = icon!(r#"<path d="M12 20V4M5 11l7-7 7 7"/>"#);
+
+/// Move down.
+pub const ARROW_DOWN: &str = icon!(r#"<path d="M12 4v16M5 13l7 7 7-7"/>"#);
+
+/// Move to the left of the page, in every language.
+pub const ARROW_LEFT: &str = icon!(r#"<path d="M20 12H4M11 5l-7 7 7 7"/>"#);
+
+/// Move to the right of the page, in every language.
+pub const ARROW_RIGHT: &str = icon!(r#"<path d="M4 12h16M13 5l7 7-7 7"/>"#);
+
+/// Larger: arrows that point out.
+pub const LARGER: &str = icon!(r#"<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>"#);
+
+/// Smaller: arrows that point in.
+pub const SMALLER: &str = icon!(r#"<path d="M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7"/>"#);
+
+/// Turn clockwise.
+pub const ROTATE: &str = icon!(r#"<path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 3v5h-5"/>"#);
+
+/// Bring to front: the filled sheet is on top.
+pub const TO_FRONT: &str = icon!(
+    r#"<path d="M9 5V3h12v12h-2"/><rect x="3" y="9" width="12" height="12" fill="currentColor"/>"#
+);
+
+/// Send to back: the filled sheet is behind.
+pub const TO_BACK: &str = icon!(
+    r#"<path d="M9 5V3h12v12h-2z" fill="currentColor"/><rect x="3" y="9" width="12" height="12"/>"#
+);
+
+/// A bin.
+pub const DELETE: &str = icon!(r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>"#);
+
+/// Undo: an arrow that turns back.
+pub const UNDO: &str = icon!(r#"<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>"#);
+
+/// Redo: an arrow that turns forward.
+pub const REDO: &str = icon!(r#"<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>"#);
+
+/// Save as a picture.
+pub const PICTURE: &str = icon!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/>"#
+);
+
+/// Start or resume the show.
+pub const PLAY: &str = icon!(r#"<polygon points="7 4 20 12 7 20" fill="currentColor"/>"#);
+
+/// Pause the show.
+pub const PAUSE: &str = icon!(r#"<path d="M8 5v14M16 5v14" stroke-width="3"/>"#);
+
+/// End the show.
+pub const STOP: &str =
+    icon!(r#"<rect x="5" y="5" width="14" height="14" rx="1.5" fill="currentColor"/>"#);
+
+/// Black screen.
+pub const SCREEN_BLACK: &str = icon!(
+    r#"<rect x="3" y="4" width="18" height="13" rx="1.5" fill="currentColor"/><path d="M8 21h8"/>"#
+);
+
+/// White screen.
+pub const SCREEN_WHITE: &str =
+    icon!(r#"<rect x="3" y="4" width="18" height="13" rx="1.5"/><path d="M8 21h8"/>"#);
+
+/// Full screen: four corners.
+pub const FULLSCREEN: &str = icon!(r#"<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>"#);
+
+/// Add a slide.
+pub const ADD_SLIDE: &str =
+    icon!(r#"<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M12 9v6M9 12h6"/>"#);
+
+/// Two sheets.
+pub const DUPLICATE: &str =
+    icon!(r#"<rect x="8" y="8" width="13" height="13" rx="1.5"/><path d="M4 16H3V3h13v1"/>"#);
+
+/// Shown: an eye.
+pub const EYE: &str = icon!(
+    r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#
+);
+
+/// Hidden: a crossed-out eye.
+pub const EYE_OFF: &str = icon!(
+    r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/>"#
+);
+
 /// Every icon, for tests that check the set stays well-formed.
-pub const ALL: [&str; 17] = [
+pub const ALL: [&str; 46] = [
     CHECK,
     SAVE,
     EDIT,
@@ -122,4 +227,33 @@ pub const ALL: [&str; 17] = [
     CLOCK,
     UNLOCKED,
     CLOUD_OFF,
+    RECT,
+    ROUNDED,
+    ELLIPSE,
+    DIAMOND,
+    TEXT,
+    CONNECT,
+    ARROW_UP,
+    ARROW_DOWN,
+    ARROW_LEFT,
+    ARROW_RIGHT,
+    LARGER,
+    SMALLER,
+    ROTATE,
+    TO_FRONT,
+    TO_BACK,
+    DELETE,
+    UNDO,
+    REDO,
+    PICTURE,
+    PLAY,
+    PAUSE,
+    STOP,
+    SCREEN_BLACK,
+    SCREEN_WHITE,
+    FULLSCREEN,
+    ADD_SLIDE,
+    DUPLICATE,
+    EYE,
+    EYE_OFF,
 ];

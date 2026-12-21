@@ -24,6 +24,7 @@ struct SafeFields {
     /// Set only while recording a `pack.verify` event, the one place the public
     /// release manifest digest is accepted.
     allow_manifest: bool,
+    allow_collab: bool,
     /// Set only while recording an S06-02 sharing event.
     allow_share: bool,
     allow_drive_gateway: bool,
@@ -32,6 +33,9 @@ struct SafeFields {
     /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
     /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
     allow_pdf: bool,
+    /// Set only while recording exact S01-06 Rosoom/Shara2e7 events (`scene.open`,
+    /// `scene.commit`, `scene.partial`, `present.state`, `scene.export`).
+    allow_scene: bool,
 }
 
 impl Visit for SafeFields {
@@ -66,7 +70,8 @@ impl Visit for SafeFields {
                 | "generation"
                 | "byte_len"
                 | "replay_count"
-        ) || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
+        ) || (self.allow_collab && collab_u64(field.name()))
+            || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
             || (self.allow_pdf && matches!(field.name(), "tile_w" | "tile_h" | "page_count"))
         {
             self.fields.insert(field.name().into(), value.into());
@@ -175,7 +180,9 @@ impl Visit for SafeFields {
             || (self.allow_upload && upload_code(field.name(), value))
             || (self.allow_share && share_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
+            || (self.allow_collab && collab_code(field.name(), value))
             || (self.allow_pdf && pdf_code(field.name(), value))
+            || (self.allow_scene && scene_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -345,6 +352,23 @@ fn pdf_code(name: &str, value: &str) -> bool {
     }
 }
 
+/// S01-06 Rosoom/Shara2e7 events (`scene.open`, `scene.commit`, `scene.partial`,
+/// `present.state`, `scene.export`) allow only fixed enum values. Labels, SVG/XML,
+/// notes, media, raw pointers, windows, port nonces and audience messages are dropped.
+fn scene_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::web::scene::{is_valid_scene_action, SceneFallbackReason};
+    match name {
+        "action" => is_valid_scene_action(value),
+        "frame_mode" => matches!(value, "bitmap" | "straight_rgba8" | "none"),
+        "present_state" => matches!(
+            value,
+            "editing" | "starting" | "live" | "paused" | "recovering" | "ended"
+        ),
+        "fallback_reason" => SceneFallbackReason::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
 /// S04-02 native auth events (`native.start`, `native.exchange`, `native.device`,
 /// `native.poll`, `native.refresh`, `native.proof`, `native.revoke`, `native.callback`,
 /// `native.keyring`) carry fixed outcome and OAuth error codes only.
@@ -353,6 +377,37 @@ fn native_code(name: &str, value: &str) -> bool {
     match name {
         "outcome" => NativeOutcome::from_code(value).is_some(),
         "reason" => value == "none" || NativeError::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// Exact S05-01 collaboration event names permitted to emit collab allowlist fields.
+fn is_collab_event(name: &str) -> bool {
+    matches!(
+        name,
+        "collab.genesis"
+            | "engine.commit"
+            | "engine.import"
+            | "engine.undo"
+            | "preservation.verify"
+    )
+}
+
+/// S05-01 collaboration numeric fields (`schema`, `epoch`, `pending_count`, `changed_parts`).
+fn collab_u64(name: &str) -> bool {
+    matches!(name, "schema" | "epoch" | "pending_count" | "changed_parts")
+}
+
+/// S05-01 collaboration events (`collab.genesis`, `engine.commit`, `engine.import`,
+/// `engine.undo`, `preservation.verify`) allow only typed opaque protocol codes.
+/// Native file paths, document text, user content hashes, and raw updates never match.
+fn collab_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::collab::{Codec, CollabErrorCode, CollabOutcome, ExportRoute};
+    match name {
+        "codec" => Codec::from_code(value).is_some(),
+        "export_route" => ExportRoute::from_code(value).is_some(),
+        "outcome" => CollabOutcome::from_code(value).is_some(),
+        "reason" => CollabErrorCode::from_code(value).is_some(),
         _ => false,
     }
 }
@@ -425,6 +480,18 @@ fn is_engine_internal_target(target: &str) -> bool {
         || target == "hayro"
         || target.starts_with("hayro::")
         || target.starts_with("hayro_")
+        || target == "rosoom_core"
+        || target.starts_with("rosoom_core::")
+        || target == "rosoom_render"
+        || target.starts_with("rosoom_render::")
+        || target == "shara2e7_core"
+        || target.starts_with("shara2e7_core::")
+        || target == "shara2e7_render"
+        || target.starts_with("shara2e7_render::")
+        || target == "usvg"
+        || target.starts_with("usvg::")
+        || target == "resvg"
+        || target.starts_with("resvg::")
 }
 
 impl Layer<Registry> for JsonLayer {
@@ -488,6 +555,7 @@ impl Layer<Registry> for JsonLayer {
                     | "audit.checkpoint"
             ),
             allow_manifest: event_name == "pack.verify",
+            allow_collab: is_collab_event(event_name),
             allow_share: matches!(
                 event_name,
                 "acl.resolve" | "invite.accept" | "link.redeem" | "gateway.check"
@@ -500,6 +568,10 @@ impl Layer<Registry> for JsonLayer {
             allow_pdf: matches!(
                 event_name,
                 "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"
+            ),
+            allow_scene: matches!(
+                event_name,
+                "scene.open" | "scene.commit" | "scene.partial" | "present.state" | "scene.export"
             ),
         };
         event.record(&mut own);

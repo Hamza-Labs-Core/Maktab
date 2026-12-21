@@ -1,0 +1,486 @@
+//! Rosoom worker integration tests (`--features rosoom`, S01-06).
+
+mod support;
+
+use maktab_protocol::web::frame::{
+    release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
+    WEB_RELEASE,
+};
+use maktab_protocol::web::scene::{
+    DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint,
+    ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget,
+};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
+use maktab_wasm::rosoom::RosoomSession;
+use support::base_pack;
+
+struct RosoomHarness {
+    dispatcher: Dispatcher<RosoomSession>,
+    session: [u8; 16],
+    request: u32,
+}
+
+impl RosoomHarness {
+    fn ready() -> Self {
+        let mut h = Self {
+            dispatcher: Dispatcher::new(
+                WebEngine::Rosoom,
+                release_tag(WEB_RELEASE),
+                RosoomSession::default(),
+            ),
+            session: *b"ROSOOM-TEST-0016",
+            request: 0,
+        };
+        assert!(matches!(
+            h.send(
+                Request::Hello {
+                    engine: WebEngine::Rosoom,
+                    release: release_tag(WEB_RELEASE),
+                    bitmap: false,
+                },
+                None,
+            )
+            .0,
+            Reply::Ready(_)
+        ));
+        let pack = base_pack();
+        assert_eq!(
+            h.send(Request::Install(pack.key), Some(&pack.compressed)).0,
+            Reply::Installed(pack.key.id)
+        );
+        h
+    }
+
+    fn send(&mut self, body: Request, attachment: Option<&[u8]>) -> (Reply, Payload) {
+        self.request += 1;
+        let header = Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: 1,
+            request: self.request,
+            rev: self.dispatcher.rev(),
+            view: 1,
+            body,
+        }
+        .encode()
+        .expect("encode request");
+        let inbound = attachment.map_or(Inbound::None, Inbound::Bytes);
+        let out = self
+            .dispatcher
+            .handle(&header, inbound)
+            .expect("expected reply");
+        let reply = Envelope::<Reply>::decode(&out.header)
+            .expect("decode reply")
+            .body;
+        (reply, out.payload)
+    }
+
+    fn apply(&mut self, id: u8, op: SceneOp) -> Reply {
+        self.send(
+            Request::Apply(Op {
+                id: [id; 16],
+                command: Command::SceneOp(op),
+            }),
+            None,
+        )
+        .0
+    }
+
+    fn inspect(&mut self) -> DiagramSummary {
+        match self.send(Request::Scene(SceneRequest::Inspect), None).0 {
+            Reply::Scene(SceneReply::Diagram(sum)) => sum,
+            other => panic!("expected DiagramSummary, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn diagram_create_edit_connect_rotate_label_undo_save_and_reopen() {
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        h.send(Request::New { rtl: true }, None).0,
+        Reply::Opened(_)
+    ));
+
+    let r1 = h.apply(
+        1,
+        SceneOp::AddNode {
+            page: 0,
+            kind: DiagramNodeKind::RoundedRect,
+            bounds: SceneRect::new(100.0, 100.0, 160.0, 80.0).unwrap(),
+            label: "البداية".into(),
+            rtl: Some(true),
+        },
+    );
+    assert!(matches!(r1, Reply::Applied { .. }));
+
+    let r2 = h.apply(
+        2,
+        SceneOp::AddNode {
+            page: 0,
+            kind: DiagramNodeKind::Diamond,
+            bounds: SceneRect::new(400.0, 120.0, 140.0, 80.0).unwrap(),
+            label: "قرار".into(),
+            rtl: Some(true),
+        },
+    );
+    assert!(matches!(r2, Reply::Applied { .. }));
+
+    let sum = h.inspect();
+    assert_eq!(sum.pages.len(), 1);
+    assert_eq!(sum.pages[0].nodes.len(), 2);
+    let n1 = sum.pages[0].nodes[0].id;
+    let n2 = sum.pages[0].nodes[1].id;
+
+    // Connect East of n1 to West of n2.
+    assert!(matches!(
+        h.apply(
+            3,
+            SceneOp::Connect {
+                from: PortRef {
+                    page: 0,
+                    node: n1,
+                    port: ScenePort::East,
+                },
+                to: PortRef {
+                    page: 0,
+                    node: n2,
+                    port: ScenePort::West,
+                },
+                orthogonal: true,
+                label: "تدفق".into(),
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+
+    let sum_conn = h.inspect();
+    assert_eq!(sum_conn.pages[0].edges.len(), 1);
+    let edge_id = sum_conn.pages[0].edges[0].id;
+    let pts_before = &sum_conn.pages[0].edges[0].points;
+    assert!(pts_before.len() >= 2);
+    assert!((pts_before.first().unwrap().x() - 260.0).abs() < 0.2);
+
+    // Move n2 and confirm connector tracks live anchor.
+    assert!(matches!(
+        h.apply(
+            4,
+            SceneOp::Move {
+                target: SceneTarget::Node { page: 0, node: n2 },
+                delta: SceneDelta::new(40.0, 20.0).unwrap(),
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+    let sum_moved = h.inspect();
+    let last_pt = sum_moved.pages[0].edges[0].points.last().unwrap();
+    assert!((last_pt.x() - 440.0).abs() < 0.2);
+
+    // Resize & rotate n1, then hit-test rotated node.
+    assert!(matches!(
+        h.apply(
+            5,
+            SceneOp::Resize {
+                target: SceneTarget::Node { page: 0, node: n1 },
+                bounds: SceneRect::new(100.0, 100.0, 180.0, 90.0).unwrap(),
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+    assert!(matches!(
+        h.apply(
+            6,
+            SceneOp::Rotate {
+                target: SceneTarget::Node { page: 0, node: n1 },
+                angle: SceneAngle::new(90.0).unwrap(),
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+    let hit = h
+        .send(
+            Request::Scene(SceneRequest::HitTest {
+                page_or_slide: 0,
+                point: ScenePoint::new(190.0, 145.0).unwrap(),
+            }),
+            None,
+        )
+        .0;
+    assert_eq!(
+        hit,
+        Reply::Scene(SceneReply::Hit(Some(SceneTarget::Node {
+            page: 0,
+            node: n1
+        })))
+    );
+
+    // Compose Arabic + Latin + arrow + Arabic-Indic digit on node label, verify 1-step undo.
+    let mixed = "مُدْخَل A → ٢";
+    assert!(matches!(
+        h.apply(
+            7,
+            SceneOp::Label {
+                target: SceneTarget::Node { page: 0, node: n1 },
+                text: mixed.into(),
+                rtl: Some(true),
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(h.inspect().pages[0].nodes[0].label, mixed);
+    assert!(matches!(h.apply(8, SceneOp::Undo), Reply::Applied { .. }));
+    assert_eq!(h.inspect().pages[0].nodes[0].label, "البداية");
+    assert!(matches!(h.apply(9, SceneOp::Redo), Reply::Applied { .. }));
+    assert_eq!(h.inspect().pages[0].nodes[0].label, mixed);
+
+    // Label the connector edge too.
+    assert!(matches!(
+        h.apply(
+            10,
+            SceneOp::Label {
+                target: SceneTarget::Edge {
+                    page: 0,
+                    edge: edge_id,
+                },
+                text: "مسار ١".into(),
+                rtl: Some(true),
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+
+    // Render page viewport and verify non-empty straight RGBA8 frame.
+    let (frame_reply, frame_payload) = h.send(
+        Request::Paint(Viewport {
+            x: 0,
+            y: 0,
+            w: 400,
+            h: 300,
+            scale: Viewport::UNIT_SCALE,
+            font_epoch: 1,
+        }),
+        None,
+    );
+    assert!(matches!(frame_reply, Reply::Frame(meta) if meta.w == 400 && meta.h == 300));
+    assert!(matches!(frame_payload, Payload::Bytes(ref b) if b.len() == 400 * 300 * 4));
+
+    // Export .drawio and single-page .svg, then reopen .drawio in a fresh worker.
+    let (exp_reply, exp_payload) = h.send(Request::Export(LocalFormat::Drawio), None);
+    assert!(matches!(exp_reply, Reply::Bytes { len } if len > 0));
+    let Payload::Bytes(drawio_bytes) = exp_payload else {
+        panic!("expected drawio bytes");
+    };
+    let (svg_reply, svg_payload) = h.send(Request::Export(LocalFormat::Svg), None);
+    assert!(matches!(svg_reply, Reply::Bytes { len } if len > 0));
+    let Payload::Bytes(svg_bytes) = svg_payload else {
+        panic!("expected svg bytes");
+    };
+    let svg_str = std::str::from_utf8(&svg_bytes).unwrap();
+    assert!(svg_str.contains("<svg") && !svg_str.contains("<script"));
+
+    let mut h2 = RosoomHarness::ready();
+    assert!(matches!(
+        h2.send(
+            Request::Open {
+                format: LocalFormat::Drawio,
+                len: drawio_bytes.len() as u32,
+            },
+            Some(&drawio_bytes),
+        )
+        .0,
+        Reply::Opened(_)
+    ));
+    let reopened = h2.inspect();
+    assert_eq!(reopened.pages[0].nodes.len(), 2);
+    assert_eq!(reopened.pages[0].edges.len(), 1);
+    assert!(reopened.pages[0]
+        .nodes
+        .iter()
+        .any(|n| n.label == mixed && n.rtl == Some(true)));
+
+    // Unchanged export preserves exact original bytes.
+    let (_, unchanged_payload) = h2.send(Request::Export(LocalFormat::Drawio), None);
+    let Payload::Bytes(unchanged) = unchanged_payload else {
+        panic!("expected unchanged bytes");
+    };
+    assert_eq!(unchanged, drawio_bytes);
+
+    // Deleted target fails with Conflict rather than silently retargeting another node.
+    let del_id = reopened.pages[0].nodes[0].id;
+    assert!(matches!(
+        h2.apply(
+            1,
+            SceneOp::DeleteTarget {
+                target: SceneTarget::Node {
+                    page: 0,
+                    node: del_id,
+                }
+            }
+        ),
+        Reply::Applied { .. }
+    ));
+    let stale_move = h2.apply(
+        2,
+        SceneOp::Move {
+            target: SceneTarget::Node {
+                page: 0,
+                node: del_id,
+            },
+            delta: SceneDelta::new(5.0, 5.0).unwrap(),
+        },
+    );
+    assert!(matches!(
+        stale_move,
+        Reply::Failed {
+            code: WebErrorCode::Conflict,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn svg_security_and_malformed_xml_fail_closed_without_network() {
+    // 1. Standalone SVG with remote external image becomes inert read-only placeholder; edits refused.
+    let remote_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+        <rect x="10" y="10" width="80" height="40" fill="#2563eb"/>
+        <image href="https://evil.example/track.png" x="100" y="10" width="40" height="40"/>
+    </svg>"##;
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        h.send(
+            Request::Open {
+                format: LocalFormat::Svg,
+                len: remote_svg.len() as u32,
+            },
+            Some(remote_svg),
+        )
+        .0,
+        Reply::Opened(meta) if !meta.editable
+    ));
+    let sum = h.inspect();
+    assert!(!sum.editable);
+    assert!(sum.partial, "remote SVG resource must be flagged visibly");
+    let refused = h.apply(
+        1,
+        SceneOp::AddNode {
+            page: 0,
+            kind: DiagramNodeKind::Rectangle,
+            bounds: SceneRect::new(10.0, 10.0, 50.0, 50.0).unwrap(),
+            label: "nope".into(),
+            rtl: None,
+        },
+    );
+    assert!(matches!(
+        refused,
+        Reply::Failed {
+            code: WebErrorCode::Permission,
+            ..
+        }
+    ));
+
+    // 2. SVG with <script> is rejected outright.
+    let script_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><script>alert(1)</script></svg>"#;
+    let mut h_script = RosoomHarness::ready();
+    assert!(matches!(
+        h_script
+            .send(
+                Request::Open {
+                    format: LocalFormat::Svg,
+                    len: script_svg.len() as u32,
+                },
+                Some(script_svg),
+            )
+            .0,
+        Reply::Failed {
+            code: WebErrorCode::Unsupported,
+            ..
+        }
+    ));
+
+    // 3. Malformed XML fails closed.
+    let malformed = b"<mxfile><diagram><unclosed";
+    let mut h_bad = RosoomHarness::ready();
+    assert!(matches!(
+        h_bad
+            .send(
+                Request::Open {
+                    format: LocalFormat::Drawio,
+                    len: malformed.len() as u32,
+                },
+                Some(malformed),
+            )
+            .0,
+        Reply::Failed { .. }
+    ));
+
+    // 4. Semantic describe works cleanly on read-only SVG.
+    assert!(matches!(
+        h.send(Request::Describe(Window { start: 0, len: 16 }), None)
+            .0,
+        Reply::Semantics(_)
+    ));
+}
+
+#[test]
+fn ports_drawio_fixture_opens_edits_and_exports_cleanly() {
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/web/fixtures/ports.drawio"),
+    )
+    .expect("read ports.drawio fixture");
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        h.send(
+            Request::Open {
+                format: LocalFormat::Drawio,
+                len: bytes.len() as u32,
+            },
+            Some(&bytes),
+        )
+        .0,
+        Reply::Opened(_)
+    ));
+    let sum = h.inspect();
+    assert!(sum.editable);
+    assert_eq!(sum.pages.len(), 1);
+    assert_eq!(sum.pages[0].nodes.len(), 2);
+    assert_eq!(sum.pages[0].edges.len(), 1);
+}
+
+#[test]
+fn a_diagram_with_more_shapes_than_the_list_holds_says_so() {
+    let open = |nodes: usize| {
+        let cells: String = (0..nodes)
+            .map(|i| {
+                format!(
+                    r#"<mxCell id="n{i}" value="{i}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="{}" y="{}" width="40" height="20" as="geometry"/></mxCell>"#,
+                    (i % 30) * 50,
+                    (i / 30) * 30
+                )
+            })
+            .collect();
+        let xml = format!(
+            r#"<mxfile><diagram id="d" name="p"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>{cells}</root></mxGraphModel></diagram></mxfile>"#
+        );
+        let mut h = RosoomHarness::ready();
+        let request = Request::Open {
+            format: LocalFormat::Drawio,
+            len: xml.len() as u32,
+        };
+        assert!(matches!(
+            h.send(request, Some(xml.as_bytes())).0,
+            Reply::Opened(_)
+        ));
+        h.inspect()
+    };
+    let all = open(512);
+    assert_eq!(all.pages[0].nodes.len(), 512);
+    assert!(!all.partial);
+    let clipped = open(513);
+    assert_eq!(clipped.pages[0].nodes.len(), 512);
+    assert!(
+        clipped.partial,
+        "the shape left out of the list is reported"
+    );
+}
