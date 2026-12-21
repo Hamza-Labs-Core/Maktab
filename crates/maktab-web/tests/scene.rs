@@ -1286,6 +1286,19 @@ fn switching_diagram_page_defers_until_async_label_confirmation_and_keeps_draft_
     assert_eq!(state.active_page, 1);
     assert_eq!(state.selected, None);
     assert_eq!((state.transform.pan_x, state.transform.pan_y), (0.0, 0.0));
+
+    // If the worker restarts mid-label-save and the user discards the interrupted edit
+    // (leaving rev unchanged), subsequent page switches must not stay blocked.
+    state.show_page(0);
+    state.select(Some(NODE));
+    state.label.text = "interrupted label".into();
+    let ops = state.take_text_edits();
+    assert_eq!(ops.len(), 1);
+    state.sent(ops.into_iter().next().unwrap());
+    assert!(!state.show_page_if_saved(1, true));
+    state.on_worker_restarted();
+    assert!(state.show_page_if_saved(1, true));
+    assert_eq!(state.active_page, 1);
 }
 
 #[test]

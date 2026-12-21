@@ -479,6 +479,7 @@ impl RosoomEditorState {
         self.gesture = None;
         self.active_guides.clear();
         self.connect_from = None;
+        self.text_sent_rev = None;
         self.pending_page = None;
         self.worker_restarted_notice = true;
     }
