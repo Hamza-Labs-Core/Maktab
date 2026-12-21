@@ -13,6 +13,7 @@ pub mod pack;
 pub mod patch;
 pub mod pdf;
 pub mod scene;
+pub mod sheet;
 pub mod text;
 
 /// Default tab memory allowance for local anonymous sessions (64 MiB).
@@ -202,6 +203,8 @@ pub enum WebErrorCode {
     Trap,
     TimedOut,
     Cancelled,
+    /// Merged cells of different sizes make the fill impossible.
+    MergeSize,
 }
 
 impl WebErrorCode {
@@ -219,6 +222,7 @@ impl WebErrorCode {
             Self::Trap => "trap",
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
+            Self::MergeSize => "merge_size",
         }
     }
 }

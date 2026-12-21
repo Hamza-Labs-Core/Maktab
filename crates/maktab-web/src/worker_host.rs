@@ -11,6 +11,7 @@ use crate::font_cache::{
     fetch_pack, IdbPackStore, LoadAction, PackLoader, PackSource, ReleaseManifest,
 };
 use crate::graphemes::diff_edit;
+use crate::jadawel::queue::{NavKind, NavRequest};
 use crate::recovery::DocSource;
 use crate::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
@@ -32,6 +33,10 @@ use maktab_protocol::web::scene::{
     AudienceEvent, AudienceNavIntent, DeckSummary, DiagramSummary, SceneOp, ScenePoint,
     SceneTarget, SlideDetail,
 };
+use maktab_protocol::web::sheet::{
+    CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridPatch, GridViewport, SheetId,
+    WorkbookSummary,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -40,8 +45,8 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
-    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, Worker, WorkerOptions,
-    WorkerType,
+    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, ResizeObserver, Worker,
+    WorkerOptions, WorkerType,
 };
 use zeroize::Zeroize;
 
@@ -102,6 +107,37 @@ pub enum PdfHostEvent {
     },
     ExportFailed(WebErrorCode),
     WorkerRestarted,
+}
+
+/// Events delivered from the engine host to Jadawel grid and formula-bar state.
+#[derive(Clone, Debug)]
+pub enum SheetHostEvent {
+    Workbook(WorkbookSummary),
+    Grid(GridPatch),
+    /// Where click `id` landed, if anywhere.
+    Hit {
+        id: u32,
+        hit: Option<GridHit>,
+    },
+    Cell(CellDetail),
+    Edge(GridEdge),
+    NavFailed {
+        jump: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
+    EditRejected(WebErrorCode),
+    Exported {
+        format: LocalFormat,
+        bytes: Vec<u8>,
+    },
+    ExportFailed(WebErrorCode),
+    Conflict,
+    WorkerRestarted,
+    CanvasResized {
+        width_px: u32,
+        height_px: u32,
+    },
 }
 
 /// Events delivered from the engine host to Rosoom / Shara2e7 scene & presenter state.
@@ -208,6 +244,8 @@ impl Running {
     }
 }
 
+type CanvasObserver = (ResizeObserver, Closure<dyn FnMut(Array)>);
+
 struct Inner {
     manifest: Option<ReleaseManifest>,
     loader: Option<PackLoader>,
@@ -242,12 +280,15 @@ struct Inner {
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
     on_pdf: Option<Rc<dyn Fn(PdfHostEvent)>>,
+    on_sheet: Option<Rc<dyn Fn(SheetHostEvent)>>,
     on_scene: Option<Rc<dyn Fn(SceneHostEvent)>>,
     active_slide: Option<u64>,
     presenter_current_slide: Option<u64>,
     presenter_next_slide: Option<u64>,
     presenter_blanked: bool,
     audience_port: Option<MessagePort>,
+    canvas_observer: Option<CanvasObserver>,
+    resize_scheduled: bool,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -365,12 +406,15 @@ impl EngineHost {
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
             on_pdf: None,
+            on_sheet: None,
             on_scene: None,
             active_slide: None,
             presenter_current_slide: None,
             presenter_next_slide: None,
             presenter_blanked: false,
             audience_port: None,
+            canvas_observer: None,
+            resize_scheduled: false,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -567,13 +611,20 @@ impl EngineHost {
             if let Some(port) = inner.audience_port.take() {
                 port.close();
             }
+            if let Some((observer, _cb)) = inner.canvas_observer.take() {
+                observer.disconnect();
+            }
+            inner.resize_scheduled = false;
         }
         self.run(actions, None);
         if engine != WebEngine::Wathaeq {
+            self.observe_canvas();
             let weak = self.weak();
             request_animation_frame(move || {
                 if let Some(inner) = weak.upgrade() {
-                    EngineHost(inner).measure();
+                    let host = EngineHost(inner);
+                    host.observe_canvas();
+                    host.measure();
                 }
             });
         }
@@ -594,11 +645,142 @@ impl EngineHost {
         }
     }
 
+    pub fn set_sheet_listener(&self, listener: impl Fn(SheetHostEvent) + 'static) {
+        self.0.borrow_mut().on_sheet = Some(Rc::new(listener));
+    }
+
+    fn emit_sheet(&self, event: SheetHostEvent) {
+        let cb = self.0.borrow().on_sheet.clone();
+        if let Some(cb) = cb {
+            cb(event);
+        }
+    }
+
     fn emit_scene(&self, event: SceneHostEvent) {
         let cb = self.0.borrow().on_scene.clone();
         if let Some(cb) = cb {
             cb(event);
         }
+    }
+
+    /// Submit one journaled Jadawel grid edit (carrying a validated CivilDate when applicable).
+    pub fn sheet_edit(&self, edit: GridEdit) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.edit(Command::Grid(edit))?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Synchronize the Jadawel viewport and retrieve the bounded accessible grid patch.
+    /// Returns whether the request went out, and so will be answered.
+    pub fn sheet_sync_viewport(&self, vp: GridViewport) -> bool {
+        let actions = self.with_supervisor(|supervisor| supervisor.sheet_sync_viewport(vp));
+        let sent = !actions.is_empty();
+        self.run(actions, None);
+        sent
+    }
+
+    /// Hit-test CSS viewport coordinates in the active Jadawel sheet, for click `id`.
+    /// Returns whether the request went out.
+    pub fn sheet_hit_test(&self, id: u32, vp: GridViewport, x_px: i32, y_px: i32) -> bool {
+        let actions =
+            self.with_supervisor(|supervisor| supervisor.sheet_hit_test(id, vp, x_px, y_px));
+        let sent = !actions.is_empty();
+        self.run(actions, None);
+        sent
+    }
+
+    /// How many more sheet edits the worker can take now.
+    pub fn sheet_edit_room(&self) -> usize {
+        self.0
+            .borrow()
+            .supervisor
+            .as_ref()
+            .map_or(0, WorkerSupervisor::edit_room)
+    }
+
+    /// Whether sheet edits are still on their way to the worker, and whether a new one
+    /// would be refused now.
+    pub fn sheet_edit_state(&self) -> (bool, bool) {
+        let inner = self.0.borrow();
+        match inner.supervisor.as_ref() {
+            Some(supervisor) => (!supervisor.is_idle(), !supervisor.accepts_edits()),
+            None => (false, true),
+        }
+    }
+
+    /// The cell entries the worker refused, and the edits that were not sent because of
+    /// that: entries come back to be offered again, other edits are sent again.
+    pub fn take_refused_sheet_edits(&self) -> Vec<GridEdit> {
+        self.0
+            .borrow_mut()
+            .supervisor
+            .as_mut()
+            .map(WorkerSupervisor::take_refused)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|op| match op.command {
+                Command::Grid(edit) => Some(edit),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Request raw/display cell details for formula bar hydration.
+    pub fn sheet_cell_detail(&self, at: CellRef) {
+        let actions = self.with_supervisor(|supervisor| supervisor.sheet_cell_detail(at));
+        self.run(actions, None);
+    }
+
+    /// Ask the worker where a jump over the whole sheet lands. Returns whether the
+    /// request went out.
+    pub fn sheet_navigate(&self, ask: NavRequest) -> bool {
+        let NavRequest {
+            kind,
+            sheet,
+            from_row,
+            from_col,
+            direction,
+            nav_epoch,
+            nav_seq,
+        } = ask;
+        let actions = self.with_supervisor(|supervisor| match kind {
+            NavKind::Edge { extend } => supervisor.sheet_find_edge(
+                sheet, from_row, from_col, direction, extend, nav_epoch, nav_seq,
+            ),
+            NavKind::Extend {
+                anchor_row,
+                anchor_col,
+            } => supervisor.sheet_extend_selection(
+                sheet,
+                (anchor_row, anchor_col),
+                (from_row, from_col),
+                direction,
+                nav_epoch,
+                nav_seq,
+            ),
+        });
+        let sent = !actions.is_empty();
+        self.run(actions, None);
+        sent
+    }
+
+    /// Explicitly export one Jadawel sheet as delimited CSV/TSV with formula neutralization.
+    pub fn sheet_export_delimited(
+        &self,
+        sheet: SheetId,
+        delimiter: u8,
+    ) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.sheet_export_delimited(sheet, delimiter)?
+        };
+        self.run(actions, None);
+        Ok(())
     }
 
     /// Submit one typed Rosoom or Shara2e7 scene edit to the active worker.
@@ -868,6 +1050,10 @@ impl EngineHost {
             if let Some(port) = inner.audience_port.take() {
                 port.close();
             }
+            if let Some((observer, _cb)) = inner.canvas_observer.take() {
+                observer.disconnect();
+            }
+            inner.resize_scheduled = false;
         }
         clear_surface();
         self.publish();
@@ -912,13 +1098,19 @@ impl EngineHost {
                 return None;
             }
             supervisor.discard_drafts();
-            let text = replay_text(inner.base.as_deref()?, supervisor.journal())?;
-            inner.shadow = Some(text.clone());
-            inner.latest = Some(text.clone());
+            // A sheet or a PDF has no shell text: only the drafts go.
+            let text = inner
+                .base
+                .as_deref()
+                .and_then(|base| replay_text(base, supervisor.journal()));
+            if let Some(text) = &text {
+                inner.shadow = Some(text.clone());
+                inner.latest = Some(text.clone());
+            }
             text
         };
         self.run(Vec::new(), None);
-        Some(text)
+        text
     }
 
     /// Reopen the session from the current shell text. The journal starts empty again
@@ -1081,30 +1273,34 @@ impl EngineHost {
     /// Wathaeq manages its own bounded viewport canvas and tile grid, so it returns `None`.
     fn measure_viewport(&self) -> Option<Viewport> {
         let canvas = canvas()?;
-        if self
-            .0
-            .borrow()
-            .supervisor
-            .as_ref()
-            .is_none_or(|sup| sup.engine() == WebEngine::Wathaeq)
-        {
+        let engine = self.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
+        if engine.is_none_or(|e| e == WebEngine::Wathaeq) {
             return None;
         }
-        let ratio = web_sys::window()
-            .map_or(1.0, |window| window.device_pixel_ratio())
-            .clamp(1.0, 4.0);
-        let scaled = |css: i32| (f64::from(css.max(0)) * ratio).round() as u32;
-        let (mut w, mut h) = (
-            scaled(canvas.client_width()),
-            scaled(canvas.client_height()),
-        );
-        if w == 0 || h == 0 {
-            (w, h) = FALLBACK_SURFACE;
-        }
-        // Keep the visible surface a single tile.
-        while u64::from(w) * u64::from(h) > u64::from(compositor::MAX_SURFACE_PX) {
-            h /= 2;
-        }
+        let raw_ratio = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
+        let (w, h, ratio) = if engine == Some(WebEngine::Jadawel) {
+            crate::jadawel::jadawel_surface_geometry(
+                canvas.client_width().max(0) as u32,
+                canvas.client_height().max(0) as u32,
+                raw_ratio,
+                u64::from(compositor::MAX_SURFACE_PX),
+            )
+        } else {
+            let ratio = raw_ratio.clamp(1.0, 4.0);
+            let scaled = |css: i32| (f64::from(css.max(0)) * ratio).round() as u32;
+            let (mut w, mut h) = (
+                scaled(canvas.client_width()),
+                scaled(canvas.client_height()),
+            );
+            if w == 0 || h == 0 {
+                (w, h) = FALLBACK_SURFACE;
+            }
+            // Keep the visible surface a single tile.
+            while u64::from(w) * u64::from(h) > u64::from(compositor::MAX_SURFACE_PX) {
+                h /= 2;
+            }
+            (w, h, ratio)
+        };
         if canvas.width() != w {
             canvas.set_width(w);
         }
@@ -1125,9 +1321,48 @@ impl EngineHost {
             y: (y * ratio).round() as i32,
             w,
             h,
-            scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)) as u32,
+            scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)).round() as u32,
             font_epoch: 0,
         })
+    }
+
+    /// Attach a `ResizeObserver` to the engine canvas so container or window resizes
+    /// synchronize the backing store and sheet CSS viewport geometry.
+    fn observe_canvas(&self) {
+        if self.0.borrow().canvas_observer.is_some() {
+            return;
+        }
+        let Some(el) = canvas() else {
+            return;
+        };
+        let weak = self.weak();
+        let cb = Closure::<dyn FnMut(Array)>::new(move |_entries: Array| {
+            if let Some(inner) = weak.upgrade() {
+                EngineHost(inner).schedule_measure();
+            }
+        });
+        if let Ok(observer) = ResizeObserver::new(cb.as_ref().unchecked_ref()) {
+            observer.observe(&el);
+            self.0.borrow_mut().canvas_observer = Some((observer, cb));
+        }
+    }
+
+    /// Coalesce canvas resize observations to one measurement per animation frame.
+    fn schedule_measure(&self) {
+        {
+            let mut inner = self.0.borrow_mut();
+            if inner.resize_scheduled {
+                return;
+            }
+            inner.resize_scheduled = true;
+        }
+        let weak = self.weak();
+        request_animation_frame(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.borrow_mut().resize_scheduled = false;
+                EngineHost(inner).measure();
+            }
+        });
     }
 
     /// Size the backing store to the laid out canvas and request that viewport.
@@ -1136,6 +1371,28 @@ impl EngineHost {
         let Some(viewport) = self.measure_viewport() else {
             return;
         };
+        let is_jadawel = self
+            .0
+            .borrow()
+            .supervisor
+            .as_ref()
+            .is_some_and(|sup| sup.engine() == WebEngine::Jadawel);
+        if is_jadawel {
+            // Sync Jadawel's CSS viewport geometry before requesting Paint so the worker
+            // updates `active_viewport` and hit-testing geometry alongside the backing store.
+            let (width_px, height_px) = canvas()
+                .map(|c| {
+                    let rect = c.get_bounding_client_rect();
+                    (rect.width().round() as u32, rect.height().round() as u32)
+                })
+                .unwrap_or((0, 0));
+            if width_px >= 64 && height_px >= 64 {
+                self.emit_sheet(SheetHostEvent::CanvasResized {
+                    width_px,
+                    height_px,
+                });
+            }
+        }
         let actions = self.with_supervisor(|supervisor| supervisor.set_viewport(viewport));
         self.run(actions, None);
     }
@@ -1353,9 +1610,26 @@ impl EngineHost {
                     // The worker no longer matches the shell text. Stop sending edits
                     // instead of building on a state the user is not looking at.
                     self.0.borrow_mut().shadow = None;
-                    events.push(EngineEvent::Rejected(code));
-                    self.emit_pdf(PdfHostEvent::EditRejected(code));
-                    self.emit_scene(SceneHostEvent::EditRejected(code));
+                    let engine = self
+                        .0
+                        .borrow()
+                        .supervisor
+                        .as_ref()
+                        .map(WorkerSupervisor::engine);
+                    // A sheet says why itself, more exactly than the general message.
+                    if engine != Some(WebEngine::Jadawel) {
+                        events.push(EngineEvent::Rejected(code));
+                    }
+                    match engine {
+                        Some(WebEngine::Wathaeq) => self.emit_pdf(PdfHostEvent::EditRejected(code)),
+                        Some(WebEngine::Jadawel) => {
+                            self.emit_sheet(SheetHostEvent::EditRejected(code))
+                        }
+                        Some(WebEngine::Rosoom | WebEngine::Shara2e7) => {
+                            self.emit_scene(SceneHostEvent::EditRejected(code))
+                        }
+                        _ => {}
+                    }
                 }
                 HostAction::Exported { format, .. } => {
                     // The exported file is copied out of the transferred buffer. It
@@ -1379,6 +1653,12 @@ impl EngineHost {
                         (Some(WebEngine::Wathaeq), None) => {
                             self.emit_pdf(PdfHostEvent::ExportFailed(WebErrorCode::BadFrame));
                         }
+                        (Some(WebEngine::Jadawel), Some(bytes)) => {
+                            self.emit_sheet(SheetHostEvent::Exported { format, bytes });
+                        }
+                        (Some(WebEngine::Jadawel), None) => {
+                            self.emit_sheet(SheetHostEvent::ExportFailed(WebErrorCode::BadFrame));
+                        }
                         (Some(WebEngine::Rosoom | WebEngine::Shara2e7), Some(bytes)) => {
                             self.emit_scene(SceneHostEvent::Exported { format, bytes });
                         }
@@ -1393,9 +1673,23 @@ impl EngineHost {
                 }
                 HostAction::ExportFailed(code) => {
                     consumed = true;
+                    let engine = self
+                        .0
+                        .borrow()
+                        .supervisor
+                        .as_ref()
+                        .map(WorkerSupervisor::engine);
                     events.push(EngineEvent::ExportFailed(code));
-                    self.emit_pdf(PdfHostEvent::ExportFailed(code));
-                    self.emit_scene(SceneHostEvent::ExportFailed(code));
+                    match engine {
+                        Some(WebEngine::Wathaeq) => self.emit_pdf(PdfHostEvent::ExportFailed(code)),
+                        Some(WebEngine::Jadawel) => {
+                            self.emit_sheet(SheetHostEvent::ExportFailed(code))
+                        }
+                        Some(WebEngine::Rosoom | WebEngine::Shara2e7) => {
+                            self.emit_scene(SceneHostEvent::ExportFailed(code))
+                        }
+                        _ => {}
+                    }
                 }
                 HostAction::PdfDocument(summary) => {
                     {
@@ -1518,8 +1812,38 @@ impl EngineHost {
                         }
                         self.send_audience_event(AudienceEvent::Blank);
                         self.emit_pdf(PdfHostEvent::WorkerRestarted);
+                        self.emit_sheet(SheetHostEvent::WorkerRestarted);
                         self.emit_scene(SceneHostEvent::WorkerRestarted);
                     }
+                }
+                HostAction::SheetWorkbook(summary) => {
+                    self.emit_sheet(SheetHostEvent::Workbook(summary));
+                }
+                HostAction::SheetGrid(patch) => {
+                    self.emit_sheet(SheetHostEvent::Grid(patch));
+                }
+                HostAction::SheetHit { id, hit } => {
+                    self.emit_sheet(SheetHostEvent::Hit { id, hit });
+                }
+                HostAction::SheetCell(detail) => {
+                    self.emit_sheet(SheetHostEvent::Cell(detail));
+                }
+                HostAction::SheetEdge(edge) => {
+                    self.emit_sheet(SheetHostEvent::Edge(edge));
+                }
+                HostAction::SheetNavFailed {
+                    jump,
+                    nav_epoch,
+                    nav_seq,
+                } => {
+                    self.emit_sheet(SheetHostEvent::NavFailed {
+                        jump,
+                        nav_epoch,
+                        nav_seq,
+                    });
+                }
+                HostAction::SheetConflict => {
+                    self.emit_sheet(SheetHostEvent::Conflict);
                 }
                 HostAction::Selection(selection) => events.push(EngineEvent::Selection(selection)),
                 HostAction::Caret(caret) => events.push(EngineEvent::Caret(caret)),

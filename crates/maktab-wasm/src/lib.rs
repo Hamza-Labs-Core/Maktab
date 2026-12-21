@@ -13,6 +13,8 @@
 pub mod adapter;
 pub mod dispatch;
 pub mod fonts;
+#[cfg(feature = "jadawel")]
+pub mod jadawel;
 pub mod limits;
 #[cfg(feature = "nosos")]
 pub mod nosos;
@@ -55,6 +57,8 @@ compile_error!(
 pub type Session = nosos::NososAdapter;
 #[cfg(feature = "wathaeq")]
 pub type Session = wathaeq::WathaeqSession;
+#[cfg(feature = "jadawel")]
+pub type Session = jadawel::JadawelSession;
 #[cfg(feature = "rosoom")]
 pub type Session = rosoom::RosoomSession;
 #[cfg(feature = "shara2e7")]
@@ -62,6 +66,7 @@ pub type Session = shara2e7::Shara2e7Session;
 #[cfg(not(any(
     feature = "nosos",
     feature = "wathaeq",
+    feature = "jadawel",
     feature = "rosoom",
     feature = "shara2e7"
 )))]
@@ -82,6 +87,14 @@ pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
 }
 
 /// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
+#[cfg(feature = "jadawel")]
+pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
+    let mut sess = jadawel::JadawelSession::new();
+    crate::dispatch::EngineSession::set_clock(&mut sess, clock);
+    sess
+}
+
+/// A fresh session for `engine`. `clock` gives milliseconds for duration buckets.
 #[cfg(feature = "rosoom")]
 pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
     rosoom::RosoomSession::new(clock)
@@ -97,6 +110,7 @@ pub fn session(_engine: WebEngine, clock: fn() -> u64) -> Session {
 #[cfg(not(any(
     feature = "nosos",
     feature = "wathaeq",
+    feature = "jadawel",
     feature = "rosoom",
     feature = "shara2e7"
 )))]

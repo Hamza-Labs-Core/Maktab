@@ -5,10 +5,12 @@
 
 use super::RichEditor;
 use crate::locale::LocaleStrings;
-use leptos::ev;
+use leptos::html::Div;
 use leptos::prelude::*;
 use maktab_protocol::web::frame::{marks, FormatPatch};
+use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
+use web_sys::{Element, Event, EventTarget, HtmlElement, KeyboardEvent, MouseEvent};
 
 const PLAIN: FormatPatch = FormatPatch {
     bold: Some(false),
@@ -16,14 +18,36 @@ const PLAIN: FormatPatch = FormatPatch {
     underline: Some(false),
 };
 
+type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
+
+#[derive(Default)]
+struct Listeners {
+    entries: Vec<ListenerEntry>,
+}
+
+impl Listeners {
+    fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
+        let cb = Closure::<dyn FnMut(Event)>::new(f);
+        let target: EventTarget = el.clone().into();
+        let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+        self.entries.push((target, ev, cb));
+    }
+
+    fn clear(&mut self) {
+        for (target, ev, cb) in self.entries.drain(..) {
+            let _ = target.remove_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+        }
+    }
+}
+
 /// Make `button` the toolbar's one tab stop, so Tab comes back to the button used
 /// last, as a roving tab index does.
-fn take_stop(bar: &web_sys::Element, button: &web_sys::Element) {
+fn take_stop(bar: &Element, button: &Element) {
     if let Ok(buttons) = bar.query_selector_all("button") {
         for index in 0..buttons.length() {
             if let Some(other) = buttons
                 .item(index)
-                .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+                .and_then(|node| node.dyn_into::<Element>().ok())
             {
                 let _ = other.set_attribute("tabindex", "-1");
             }
@@ -33,13 +57,13 @@ fn take_stop(bar: &web_sys::Element, button: &web_sys::Element) {
 }
 
 /// A button pressed in the toolbar becomes its tab stop.
-fn used(ev: &ev::MouseEvent) {
+fn used(ev: &MouseEvent) {
     let bar = ev
         .current_target()
-        .and_then(|target| target.dyn_into::<web_sys::Element>().ok());
+        .and_then(|target| target.dyn_into::<Element>().ok());
     let button = ev
         .target()
-        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .and_then(|target| target.dyn_into::<Element>().ok())
         .and_then(|target| target.closest("button").ok().flatten());
     if let (Some(bar), Some(button)) = (bar, button) {
         take_stop(&bar, &button);
@@ -47,7 +71,7 @@ fn used(ev: &ev::MouseEvent) {
 }
 
 /// Move focus to the next or previous enabled button of the toolbar.
-fn rove(ev: &ev::KeyboardEvent) {
+fn rove(ev: &KeyboardEvent) {
     let step: i32 = match ev.key().as_str() {
         "ArrowRight" | "ArrowDown" => 1,
         "ArrowLeft" | "ArrowUp" => -1,
@@ -55,7 +79,7 @@ fn rove(ev: &ev::KeyboardEvent) {
     };
     let Some(bar) = ev
         .current_target()
-        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .and_then(|target| target.dyn_into::<Element>().ok())
     else {
         return;
     };
@@ -71,7 +95,7 @@ fn rove(ev: &ev::KeyboardEvent) {
         .find(|index| {
             buttons
                 .item(*index as u32)
-                .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+                .and_then(|node| node.dyn_into::<Element>().ok())
                 == active
         })
         .unwrap_or(0);
@@ -85,7 +109,7 @@ fn rove(ev: &ev::KeyboardEvent) {
     let next = (current + if rtl { -step } else { step }).rem_euclid(count);
     if let Some(button) = buttons
         .item(next as u32)
-        .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
+        .and_then(|node| node.dyn_into::<HtmlElement>().ok())
     {
         ev.prevent_default();
         take_stop(&bar, &button);
@@ -93,56 +117,197 @@ fn rove(ev: &ev::KeyboardEvent) {
     }
 }
 
+fn attr(el: &Element, k: &str, v: &str) {
+    if el.get_attribute(k).as_deref() != Some(v) {
+        let _ = el.set_attribute(k, v);
+    }
+}
+
+fn set_flag(el: &Element, name: &str, on: bool) {
+    if on {
+        let _ = el.set_attribute(name, "");
+    } else {
+        let _ = el.remove_attribute(name);
+    }
+}
+
+fn set_text(el: &Element, text: &str) {
+    if el.text_content().as_deref() != Some(text) {
+        el.set_text_content(Some(text));
+    }
+}
+
 #[component]
 pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl IntoView {
-    let idle = move || editor.surface.get().is_none() || editor.busy.get();
-    // A pointer press must not take the selection away from the overlay.
-    let keep = |ev: ev::MouseEvent| ev.prevent_default();
-    // A switch says whether the selection has its format, as Word's buttons do.
-    let pressed = move |mark: u8| move || (editor.pressed.get() & mark != 0).to_string();
-    view! {
-        <div
-            class="rich-toolbar"
-            id="richToolbar"
-            role="toolbar"
-            aria-label=move || strings.get().rich_toolbar_label
-            aria-controls="caretOverlay"
-            on:keydown=move |ev: ev::KeyboardEvent| rove(&ev)
-            on:click=move |ev: ev::MouseEvent| used(&ev)
-        >
-            <button type="button" class="btn rich-btn rich-bold" id="richBold" tabindex="0"
-                aria-keyshortcuts="Control+B Meta+B" disabled=idle aria-pressed=pressed(marks::BOLD)
-                on:mousedown=keep on:click=move |_| editor.toggle(marks::BOLD)>
-                {move || strings.get().rich_bold}
-            </button>
-            <button type="button" class="btn rich-btn rich-italic" id="richItalic" tabindex="-1"
-                aria-keyshortcuts="Control+I Meta+I" disabled=idle aria-pressed=pressed(marks::ITALIC)
-                on:mousedown=keep on:click=move |_| editor.toggle(marks::ITALIC)>
-                {move || strings.get().rich_italic}
-            </button>
-            <button type="button" class="btn rich-btn rich-underline" id="richUnderline" tabindex="-1"
-                aria-keyshortcuts="Control+U Meta+U" disabled=idle aria-pressed=pressed(marks::UNDERLINE)
-                on:mousedown=keep on:click=move |_| editor.toggle(marks::UNDERLINE)>
-                {move || strings.get().rich_underline}
-            </button>
-            <button type="button" class="btn rich-btn" id="richClear" tabindex="-1" disabled=idle
-                on:mousedown=keep on:click=move |_| editor.format(PLAIN)>
-                {move || strings.get().rich_clear_format}
-            </button>
-            <button type="button" class="btn rich-btn" id="richUndo" tabindex="-1"
-                aria-keyshortcuts="Control+Z Meta+Z" disabled=idle
-                on:mousedown=keep on:click=move |_| editor.undo()>
-                {move || strings.get().rich_undo}
-            </button>
-            <button type="button" class="btn rich-btn" id="richRedo" tabindex="-1"
-                aria-keyshortcuts="Control+Y Meta+Shift+Z" disabled=idle
-                on:mousedown=keep on:click=move |_| editor.redo()>
-                {move || strings.get().rich_redo}
-            </button>
-        </div>
+    let wrap = NodeRef::<Div>::new();
+    let listeners = StoredValue::new_local(Listeners::default());
+
+    on_cleanup(move || {
+        listeners.update_value(Listeners::clear);
+    });
+
+    let mounted = StoredValue::new_local(false);
+    Effect::new(move |_| {
+        let Some(host) = wrap.get() else {
+            return;
+        };
+        if mounted.get_value() {
+            return;
+        }
+        mounted.set_value(true);
+        let d = document();
+        let host_el: Element = host.into();
+        let mut bag = Listeners::default();
+
+        let bar = d.create_element("div").expect("div");
+        bar.set_class_name("rich-toolbar");
+        bar.set_id("richToolbar");
+        attr(&bar, "role", "toolbar");
+        attr(&bar, "aria-controls", "caretOverlay");
+        bag.on(&bar, "keydown", move |ev| {
+            if let Ok(kev) = ev.dyn_into::<KeyboardEvent>() {
+                rove(&kev);
+            }
+        });
+        bag.on(&bar, "click", move |ev| {
+            if let Ok(mev) = ev.dyn_into::<MouseEvent>() {
+                used(&mev);
+            }
+        });
+
+        let mk_btn = |bag: &mut Listeners,
+                      cls: &str,
+                      id: &str,
+                      tab: &str,
+                      keys: Option<&str>,
+                      mut on_click: Box<dyn FnMut()>|
+         -> Element {
+            let b = d.create_element("button").expect("button");
+            b.set_class_name(cls);
+            b.set_id(id);
+            attr(&b, "type", "button");
+            attr(&b, "tabindex", tab);
+            if let Some(k) = keys {
+                attr(&b, "aria-keyshortcuts", k);
+            }
+            // A pointer press must not take the selection away from the overlay.
+            bag.on(&b, "mousedown", move |ev| {
+                ev.prevent_default();
+            });
+            bag.on(&b, "click", move |_| on_click());
+            b
+        };
+
+        let bold = mk_btn(
+            &mut bag,
+            "btn rich-btn rich-bold",
+            "richBold",
+            "0",
+            Some("Control+B Meta+B"),
+            Box::new(move || editor.toggle(marks::BOLD)),
+        );
+        let italic = mk_btn(
+            &mut bag,
+            "btn rich-btn rich-italic",
+            "richItalic",
+            "-1",
+            Some("Control+I Meta+I"),
+            Box::new(move || editor.toggle(marks::ITALIC)),
+        );
+        let underline = mk_btn(
+            &mut bag,
+            "btn rich-btn rich-underline",
+            "richUnderline",
+            "-1",
+            Some("Control+U Meta+U"),
+            Box::new(move || editor.toggle(marks::UNDERLINE)),
+        );
+        let clear = mk_btn(
+            &mut bag,
+            "btn rich-btn",
+            "richClear",
+            "-1",
+            None,
+            Box::new(move || editor.format(PLAIN)),
+        );
+        let undo = mk_btn(
+            &mut bag,
+            "btn rich-btn",
+            "richUndo",
+            "-1",
+            Some("Control+Z Meta+Z"),
+            Box::new(move || editor.undo()),
+        );
+        let redo = mk_btn(
+            &mut bag,
+            "btn rich-btn",
+            "richRedo",
+            "-1",
+            Some("Control+Y Meta+Shift+Z"),
+            Box::new(move || editor.redo()),
+        );
+
+        for b in [&bold, &italic, &underline, &clear, &undo, &redo] {
+            let _ = bar.append_child(b);
+        }
+
         // Outside the toolbar, which holds controls only.
-        <span class="visually-hidden" id="richAnnounce" role="status" aria-live="polite">
-            {move || editor.said.get()}
-        </span>
+        let announce = d.create_element("span").expect("span");
+        announce.set_class_name("visually-hidden");
+        announce.set_id("richAnnounce");
+        attr(&announce, "role", "status");
+        attr(&announce, "aria-live", "polite");
+
+        let _ = host_el.append_child(&bar);
+        let _ = host_el.append_child(&announce);
+        listeners.set_value(bag);
+
+        Effect::new(move |_| {
+            let s = strings.get();
+            let idle = editor.surface.get().is_none() || editor.busy.get();
+            let p = editor.pressed.get();
+            attr(&bar, "aria-label", &s.rich_toolbar_label);
+            set_text(&bold, &s.rich_bold);
+            set_text(&italic, &s.rich_italic);
+            set_text(&underline, &s.rich_underline);
+            set_text(&clear, &s.rich_clear_format);
+            set_text(&undo, &s.rich_undo);
+            set_text(&redo, &s.rich_redo);
+            for b in [&bold, &italic, &underline, &clear, &undo, &redo] {
+                set_flag(b, "disabled", idle);
+            }
+            attr(
+                &bold,
+                "aria-pressed",
+                if p & marks::BOLD != 0 {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            attr(
+                &italic,
+                "aria-pressed",
+                if p & marks::ITALIC != 0 {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            attr(
+                &underline,
+                "aria-pressed",
+                if p & marks::UNDERLINE != 0 {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            set_text(&announce, &editor.said.get());
+        });
+    });
+
+    view! {
+        <div node_ref=wrap></div>
     }
 }

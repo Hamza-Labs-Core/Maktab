@@ -19,6 +19,10 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, UnlockInput,
 };
 use maktab_protocol::web::scene::{ScenePoint, SceneReply, SceneRequest, SceneTarget};
+use maktab_protocol::web::sheet::{
+    CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
+    RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -92,6 +96,61 @@ pub trait EngineSession {
         _limits: &Limits,
         _fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn sheet_inspect(&self) -> Result<WorkbookSummary, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn sheet_sync_viewport(&mut self, _vp: &GridViewport) -> Result<GridPatch, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn sheet_hit_test(
+        &self,
+        _vp: &GridViewport,
+        _x_px: i32,
+        _y_px: i32,
+    ) -> Result<GridHit, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn sheet_cell_detail(&self, _at: CellRef) -> Result<CellDetail, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn sheet_export_delimited(
+        &self,
+        _sheet: SheetId,
+        _delimiter: u8,
+    ) -> Result<Vec<u8>, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sheet_find_edge(
+        &self,
+        _sheet: SheetId,
+        _from_row: RowId,
+        _from_col: ColId,
+        _direction: GridNavDirection,
+        _extend: bool,
+        _nav_epoch: u32,
+        _nav_seq: u64,
+    ) -> Result<GridEdge, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn sheet_extend_selection(
+        &self,
+        _sheet: SheetId,
+        _anchor: (RowId, ColId),
+        _from: (RowId, ColId),
+        _direction: GridNavDirection,
+        _nav_epoch: u32,
+        _nav_seq: u64,
+    ) -> Result<GridEdge, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 
@@ -481,6 +540,7 @@ impl<E: EngineSession> Dispatcher<E> {
                 Ok((Reply::Closed, Payload::None))
             }
             Request::Pdf(pdf) => self.handle_pdf(&head, pdf, started),
+            Request::Sheet(sheet) => self.handle_sheet(&head, sheet),
             Request::Scene(scene) => self.handle_scene(&head, scene, started),
         };
         Some(match result {
@@ -574,6 +634,11 @@ impl<E: EngineSession> Dispatcher<E> {
             }
         }
         if let Command::Pdf(edit) = &op.command {
+            if !edit.is_within_limits() {
+                return Err(WebErrorCode::BadFrame);
+            }
+        }
+        if let Command::Grid(edit) = &op.command {
             if !edit.is_within_limits() {
                 return Err(WebErrorCode::BadFrame);
             }
@@ -793,6 +858,82 @@ impl<E: EngineSession> Dispatcher<E> {
                 };
                 Ok((Reply::Frame(frame), payload))
             }
+        }
+    }
+
+    fn handle_sheet(
+        &mut self,
+        head: &EnvelopeHead,
+        sheet: SheetRequest,
+    ) -> Result<(Reply, Payload), WebErrorCode> {
+        if self.engine != WebEngine::Jadawel {
+            return Err(WebErrorCode::Unsupported);
+        }
+        self.opened()?;
+        let _guard = Self::context(head, None).span().entered();
+        match sheet {
+            SheetRequest::Inspect => self
+                .document
+                .sheet_inspect()
+                .map(|wb| (Reply::Sheet(SheetReply::Workbook(wb)), Payload::None)),
+            SheetRequest::SyncViewport(vp) => self
+                .document
+                .sheet_sync_viewport(&vp)
+                .map(|grid| (Reply::Sheet(SheetReply::Grid(grid)), Payload::None)),
+            SheetRequest::HitTest {
+                viewport,
+                x_px,
+                y_px,
+            } => self
+                .document
+                .sheet_hit_test(&viewport, x_px, y_px)
+                .map(|hit| (Reply::Sheet(SheetReply::Hit(hit)), Payload::None)),
+            SheetRequest::CellDetail { at } => self
+                .document
+                .sheet_cell_detail(at)
+                .map(|detail| (Reply::Sheet(SheetReply::Cell(detail)), Payload::None)),
+            SheetRequest::ExportDelimited { sheet, delimiter } => {
+                let bytes = self.document.sheet_export_delimited(sheet, delimiter)?;
+                if bytes.len() > self.limits.max_export_bytes {
+                    return Err(WebErrorCode::Limit);
+                }
+                let len = u32::try_from(bytes.len()).map_err(|_| WebErrorCode::Limit)?;
+                Ok((Reply::Bytes { len }, Payload::Bytes(bytes)))
+            }
+            SheetRequest::FindEdge {
+                sheet,
+                from_row,
+                from_col,
+                direction,
+                extend,
+                nav_epoch,
+                nav_seq,
+            } => self
+                .document
+                .sheet_find_edge(
+                    sheet, from_row, from_col, direction, extend, nav_epoch, nav_seq,
+                )
+                .map(|edge| (Reply::Sheet(SheetReply::Edge(edge)), Payload::None)),
+            SheetRequest::ExtendSelection {
+                sheet,
+                anchor_row,
+                anchor_col,
+                from_row,
+                from_col,
+                direction,
+                nav_epoch,
+                nav_seq,
+            } => self
+                .document
+                .sheet_extend_selection(
+                    sheet,
+                    (anchor_row, anchor_col),
+                    (from_row, from_col),
+                    direction,
+                    nav_epoch,
+                    nav_seq,
+                )
+                .map(|edge| (Reply::Sheet(SheetReply::Edge(edge)), Payload::None)),
         }
     }
 

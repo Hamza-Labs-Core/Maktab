@@ -23,11 +23,45 @@ pub fn tip(
     text: impl Fn() -> String + Send + Sync + 'static,
     shortcut: Option<&'static str>,
 ) -> impl IntoView {
+    tip_inner(id.into(), Box::new(text), shortcut)
+}
+
+fn tip_inner(
+    id: String,
+    text: Box<dyn Fn() -> String + Send + Sync>,
+    shortcut: Option<&'static str>,
+) -> impl IntoView {
+    let span = NodeRef::<leptos::html::Span>::new();
+    let mounted = StoredValue::new_local(false);
+    let label = StoredValue::new_local(text);
+    Effect::new(move |_| {
+        let Some(host) = span.get() else {
+            return;
+        };
+        if mounted.get_value() {
+            return;
+        }
+        mounted.set_value(true);
+        let d = document();
+        let host_el: Element = host.into();
+        let txt = d.create_element("span").expect("span");
+        txt.set_class_name("tip-text");
+        let _ = host_el.append_child(&txt);
+        if let Some(keys) = shortcut {
+            let kbd = d.create_element("kbd").expect("kbd");
+            kbd.set_class_name("tip-kbd");
+            kbd.set_text_content(Some(keys));
+            let _ = host_el.append_child(&kbd);
+        }
+        Effect::new(move |_| {
+            let val = label.with_value(|f| f());
+            if txt.text_content().as_deref() != Some(val.as_str()) {
+                txt.set_text_content(Some(&val));
+            }
+        });
+    });
     view! {
-        <span class="tip" role="tooltip" id=id.into()>
-            <span class="tip-text">{text}</span>
-            {shortcut.map(|keys| view! { <kbd class="tip-kbd">{keys}</kbd> })}
-        </span>
+        <span class="tip" role="tooltip" id=id node_ref=span></span>
     }
 }
 

@@ -215,6 +215,13 @@ impl PdfRig {
                     | HostAction::Selection(_)
                     | HostAction::EditRejected(_)
                     | HostAction::PdfUnlockFailed(_)
+                    | HostAction::SheetWorkbook(_)
+                    | HostAction::SheetGrid(_)
+                    | HostAction::SheetHit { .. }
+                    | HostAction::SheetCell(_)
+                    | HostAction::SheetEdge(_)
+                    | HostAction::SheetNavFailed { .. }
+                    | HostAction::SheetConflict
                     | HostAction::SceneDiagram(_)
                     | HostAction::SceneDeck(_)
                     | HostAction::SceneSlideDetail { .. }

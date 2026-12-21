@@ -513,9 +513,16 @@ async function openPdf(page: Page, name: string, buffer: Buffer) {
   await page.locator("#wathaeqViewer").waitFor();
 }
 
-async function closeDoc(page: Page) {
+/** Close the file. An edited one asks first and is discarded; an untouched one never asks. */
+async function closeDoc(page: Page, edited = false) {
   await page.locator("#btnCloseDoc").click();
+  const prompt = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
+  if (edited) {
+    await prompt.waitFor();
+    await prompt.locator(".btn-primary").click();
+  }
   await page.locator("#btnOpenTop:focus").waitFor();
+  assert.equal(await prompt.count(), 0);
 }
 
 async function setLang(page: Page, lang: string) {
@@ -647,7 +654,17 @@ for (const engine of [chromium, firefox, webkit]) {
     const savedBytes = readFileSync(await download.path());
     assert.ok(savedBytes.length > arabicRotatedPdf.length);
 
-    await closeDoc(page);
+    // A plain digit never starts another app while a file is open, and another app asks
+    // before the organized pages are thrown away. Staying keeps them.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    for (const digit of ["1", "2", "3", "4", "5"]) await page.keyboard.press(digit);
+    await page.waitForTimeout(300);
+    await page.locator('#wathaeqViewer[data-pdf-pages="11"]').waitFor();
+    await page.locator('[data-app="jadawel"]').click();
+    await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
+    await page.locator("#btnStay").click();
+    await page.locator('#wathaeqViewer[data-pdf-pages="11"]').waitFor();
+    await closeDoc(page, true);
     await openPdf(page, "organized-copy.pdf", savedBytes);
     await page.locator('#wathaeqViewer[data-pdf-pages="11"]:not([data-pdf-tiles="0"])').waitFor();
     assert.equal(await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"]').getAttribute("data-label"), "A-1");
@@ -879,7 +896,7 @@ for (const engine of [chromium, firefox, webkit]) {
       const d = ctx.getImageData(120, 120, 1, 1).data;
       return d[1] > 140 && d[0] < 80 && d[3] > 200;
     });
-    await closeDoc(page);
+    await closeDoc(page, true);
 
     // 2. 600-page PDF (past MAX_PDF_SUMMARY_PAGES = 512): O(1) move page 3, jump to page 590 (blue).
     await openPdf(page, "large-600.pdf", sixHundredPagePdf);

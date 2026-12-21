@@ -172,7 +172,7 @@ macro_rules! locale_strings {
 
 locale_strings! {
 /// Typed catalog of localized UI strings loaded from `locales/{ar,en}.json`.
-#[derive(Debug, Default, Eq)]
+#[derive(Default, Eq)]
 pub struct LocaleStrings {
     pub brand: String,
     pub host_tag: String,
@@ -356,6 +356,38 @@ pub struct LocaleStrings {
     pub pdf_blocked_link: String,
     pub pdf_save_refused: String,
     pub pdf_reading_label: String,
+    pub sheet_workspace_label: String,
+    pub sheet_toolbar_label: String,
+    pub sheet_formula_bar_label: String,
+    pub sheet_formula_placeholder: String,
+    pub sheet_name_box_label: String,
+    pub sheet_zoom_label: String,
+    pub sheet_recalc: String,
+    pub sheet_fill_down: String,
+    pub sheet_export_xlsx: String,
+    pub sheet_export_csv: String,
+    pub sheet_tabs_label: String,
+    pub sheet_grid_label: String,
+    pub sheet_inline_editor_label: String,
+    pub sheet_cache_only_banner: String,
+    pub sheet_incomplete_banner: String,
+    pub sheet_protected_banner: String,
+    pub sheet_truncated_banner: String,
+    pub sheet_external_refs_banner: String,
+    pub sheet_conflict_banner: String,
+    pub sheet_draft_candidate: String,
+    pub sheet_reapply_draft: String,
+    pub sheet_csv_confirm_title: String,
+    pub sheet_csv_confirm_body: String,
+    pub sheet_csv_confirm_btn: String,
+    pub sheet_export_refused: String,
+    pub sheet_protected_edit_refused: String,
+    pub sheet_finish_first: String,
+    pub sheet_busy: String,
+    pub sheet_refused_entry: String,
+    pub sheet_edit_refused: String,
+    pub sheet_dismiss_refused: String,
+    pub sheet_fill_merge_refused: String,
     pub drive_search_placeholder: String,
     pub drive_search_label: String,
     pub drive_search_no_results: String,
@@ -453,6 +485,16 @@ pub struct LocaleStrings {
     pub present_fullscreen_refused: String,
     pub audience_fullscreen: String,
 }
+}
+
+impl std::fmt::Debug for LocaleStrings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("LocaleStrings");
+        for ((field, _), value) in Self::FIELDS.iter().zip(self.slots()) {
+            s.field(field, value);
+        }
+        s.finish()
+    }
 }
 
 impl Clone for LocaleStrings {

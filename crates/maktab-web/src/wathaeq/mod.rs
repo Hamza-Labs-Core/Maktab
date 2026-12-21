@@ -8,6 +8,8 @@ pub mod organizer;
 pub mod search;
 pub mod semantics;
 pub mod viewer;
+#[cfg(target_arch = "wasm32")]
+pub mod views;
 
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::pdf::{

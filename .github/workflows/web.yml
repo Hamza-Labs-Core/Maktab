@@ -57,7 +57,7 @@ jobs:
           echo "${BINARYEN_SHA256}  target/binaryen.tar.gz" | sha256sum -c -
           mkdir -p target/binaryen
           tar -xzf target/binaryen.tar.gz --strip-components=1 -C target/binaryen
-          target/binaryen/bin/wasm-opt -Oz --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
+          target/binaryen/bin/wasm-opt -Oz --converge --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
           mv target/web-bindgen/maktab-web_bg.opt.wasm target/web-bindgen/maktab-web_bg.wasm
       - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
@@ -65,8 +65,8 @@ jobs:
             TREE="$(cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e normal)"
             # Each worker carries at most its own engine crate. No worker carries a
             # sibling engine, a UI toolkit, a runtime or system fonts.
-            FORBIDDEN=(jadawel-core slint loro yrs tokio rayon "rsa v0.")
-            if [ "$engine" != nosos ] && [ "$engine" != rosoom ] && [ "$engine" != shara2e7 ]; then
+            FORBIDDEN=(slint loro yrs tokio rayon "rsa v0.")
+            if [ "$engine" != nosos ] && [ "$engine" != jadawel ] && [ "$engine" != rosoom ] && [ "$engine" != shara2e7 ]; then
               FORBIDDEN+=(nosos-text)
             fi
             if [ "$engine" != nosos ]; then
@@ -74,6 +74,9 @@ jobs:
             fi
             if [ "$engine" != wathaeq ]; then
               FORBIDDEN+=(wathaeq-core wathaeq-render)
+            fi
+            if [ "$engine" != jadawel ]; then
+              FORBIDDEN+=(jadawel-core jadawel-render)
             fi
             if [ "$engine" != rosoom ] && [ "$engine" != shara2e7 ]; then
               FORBIDDEN+=(rosoom-core rosoom-render fontdb)
@@ -89,7 +92,7 @@ jobs:
             done
           done
           # Engines are built without bundled fonts or filesystem/system font loading.
-          for engine in nosos rosoom shara2e7; do
+          for engine in nosos jadawel rosoom shara2e7; do
             FEATURES="$(cargo tree -p maktab-wasm --features "$engine" --target wasm32-unknown-unknown -e features)"
             for banned_feat in "bundled-fonts" 'fontdb feature "fs"' 'fontdb feature "memmap"' 'usvg feature "system-fonts"'; do
               if grep -Fq "$banned_feat" <<< "$FEATURES"; then
@@ -140,7 +143,7 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
           npx playwright install --with-deps chromium firefox webkit
-          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts
+          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts
 
   # The Nosos engine behind the worker session, natively, with the real Base pack
   # fonts. The workspace jobs build without the engine feature, so it is linted and
@@ -179,6 +182,19 @@ jobs:
       - run: cargo clippy -p maktab-wasm --features wathaeq --all-targets -- -D warnings
       - name: Test the worker crate with the Wathaeq engine
         run: cargo test -p maktab-wasm --features wathaeq
+
+  # The Jadawel spreadsheet engine behind the worker session, natively. The workspace
+  # jobs build without the engine feature, so it is linted and tested here.
+  jadawel-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - run: cargo clippy -p maktab-wasm --features jadawel --all-targets -- -D warnings
+      - name: Test the worker crate with the Jadawel engine
+        run: cargo test -p maktab-wasm --features jadawel
 
   # The Rosoom diagram engine behind the worker session, natively.
   rosoom-engine:

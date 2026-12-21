@@ -21,10 +21,55 @@ mod wired {
     use crate::supervisor::EngineStatus;
     use crate::worker_host::{EngineEvent, EngineHost, EngineView, CANVAS_ID};
     use leptos::ev;
-    use leptos::html::Textarea;
+    use leptos::html::{Div, Textarea};
     use leptos::prelude::*;
     use maktab_protocol::web::frame::{FormatPatch, Point};
     use maktab_protocol::web::WebErrorCode;
+    use wasm_bindgen::prelude::Closure;
+    use wasm_bindgen::JsCast;
+    use web_sys::{Element, Event, EventTarget, InputEvent, KeyboardEvent};
+
+    type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
+
+    #[derive(Default)]
+    struct Listeners {
+        entries: Vec<ListenerEntry>,
+    }
+
+    impl Listeners {
+        fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
+            let cb = Closure::<dyn FnMut(Event)>::new(f);
+            let target: EventTarget = el.clone().into();
+            let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+            self.entries.push((target, ev, cb));
+        }
+
+        fn clear(&mut self) {
+            for (target, ev, cb) in self.entries.drain(..) {
+                let _ = target.remove_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+            }
+        }
+    }
+
+    fn attr(el: &Element, k: &str, v: &str) {
+        if el.get_attribute(k).as_deref() != Some(v) {
+            let _ = el.set_attribute(k, v);
+        }
+    }
+
+    fn set_flag(el: &Element, name: &str, on: bool) {
+        if on {
+            let _ = el.set_attribute(name, "");
+        } else {
+            let _ = el.remove_attribute(name);
+        }
+    }
+
+    fn set_text(el: &Element, text: &str) {
+        if el.text_content().as_deref() != Some(text) {
+            el.set_text_content(Some(text));
+        }
+    }
 
     /// Binds one [`RichDocument`] to the engine host and the overlay element.
     #[derive(Clone, Copy)]
@@ -374,9 +419,54 @@ mod wired {
         strings: Memo<LocaleStrings>,
         locale: ReadSignal<Locale>,
     ) -> impl IntoView {
-        let label = move || {
+        let listeners = StoredValue::new_local(Listeners::default());
+        on_cleanup(move || listeners.update_value(Listeners::clear));
+
+        let wired = StoredValue::new_local(false);
+        Effect::new(move |_| {
+            let Some(area) = editor.area.get() else {
+                return;
+            };
+            let el: Element = area.unchecked_into();
+            if !wired.get_value() {
+                wired.set_value(true);
+                attr(&el, "spellcheck", "false");
+                attr(&el, "autocapitalize", "off");
+                attr(&el, "rows", "1");
+                attr(&el, "aria-multiline", "true");
+                let mut bag = Listeners::default();
+                bag.on(&el, "focus", move |_| editor.on_focus());
+                bag.on(&el, "keydown", move |ev| {
+                    if let Ok(kev) = ev.dyn_into::<KeyboardEvent>() {
+                        editor.on_key(&kev);
+                    }
+                });
+                bag.on(&el, "keyup", move |_| editor.refresh_pressed());
+                bag.on(&el, "select", move |_| editor.refresh_pressed());
+                bag.on(&el, "pointerdown", move |_| {
+                    editor.doc.write_value().moved()
+                });
+                bag.on(&el, "pointerup", move |_| editor.refresh_pressed());
+                bag.on(&el, "beforeinput", move |ev| {
+                    if let Ok(iev) = ev.dyn_into::<InputEvent>() {
+                        editor.on_before_input(&iev);
+                    }
+                });
+                bag.on(&el, "compositionstart", move |_| {
+                    editor.on_composition_start();
+                });
+                bag.on(&el, "compositionend", move |_| editor.on_composition_end());
+                bag.on(&el, "input", move |_| editor.on_input());
+                bag.on(&el, "blur", move |_| editor.on_blur());
+                listeners.set_value(bag);
+            }
+
+            let _scroll = view.get().scroll;
+            let surface = editor.surface.get();
+            let composing = editor.composing.get();
+            let busy = editor.busy.get();
             let s = strings.get();
-            match editor.surface.get() {
+            let label = match surface.as_ref() {
                 Some(surface) => semantics::paragraph_label(
                     &s.rich_paragraph_label,
                     locale.get(),
@@ -384,46 +474,46 @@ mod wired {
                     surface.blocks,
                 ),
                 None => s.rich_surface_label,
+            };
+            el.set_class_name(if composing {
+                "caret-overlay composing"
+            } else {
+                "caret-overlay"
+            });
+            attr(&el, "aria-label", &label);
+            attr(&el, "aria-busy", if busy { "true" } else { "false" });
+            attr(
+                &el,
+                "dir",
+                surface.as_ref().map_or("auto", |sf| semantics::dir(sf.rtl)),
+            );
+            match surface.as_ref().and_then(|sf| semantics::lang(&sf.text)) {
+                Some(lang) => attr(&el, "lang", lang),
+                None => {
+                    let _ = el.remove_attribute("lang");
+                }
             }
-        };
-        // The view scrolled, or the element was mounted: the box follows.
-        Effect::new(move |_| {
-            let _scroll = view.get().scroll;
-            let _mounted = editor.area.get();
-            editor.place(editor.surface.get().as_ref());
+            // Read-only while the paragraph is looked up, but never under an open
+            // composition: that would end it.
+            set_flag(
+                &el,
+                "readonly",
+                !composing && surface.as_ref().is_none_or(|sf| sf.read_only),
+            );
+            match surface.as_ref() {
+                Some(sf) => attr(&el, "data-block", &sf.block.to_string()),
+                None => {
+                    let _ = el.remove_attribute("data-block");
+                }
+            }
+            editor.place(surface.as_ref());
         });
+
         view! {
             <textarea
                 class="caret-overlay"
-                class:composing=move || editor.composing.get()
                 id=semantics::OVERLAY_ID
                 node_ref=editor.area
-                spellcheck="false"
-                autocapitalize="off"
-                rows="1"
-                aria-label=label
-                aria-multiline="true"
-                aria-busy=move || editor.busy.get().to_string()
-                dir=move || editor.surface.get().map_or("auto", |surface| semantics::dir(surface.rtl))
-                lang=move || editor.surface.get().and_then(|surface| semantics::lang(&surface.text))
-                // Read-only while the paragraph is looked up, but never under an open
-                // composition: that would end it.
-                readonly=move || {
-                    !editor.composing.get()
-                        && editor.surface.get().is_none_or(|surface| surface.read_only)
-                }
-                data-block=move || editor.surface.get().map(|surface| surface.block.to_string())
-                on:focus=move |_| editor.on_focus()
-                on:keydown=move |ev: ev::KeyboardEvent| editor.on_key(&ev)
-                on:keyup=move |_| editor.refresh_pressed()
-                on:select=move |_| editor.refresh_pressed()
-                on:pointerdown=move |_| editor.doc.write_value().moved()
-                on:pointerup=move |_| editor.refresh_pressed()
-                on:beforeinput=move |ev: ev::InputEvent| editor.on_before_input(&ev)
-                on:compositionstart=move |_| editor.on_composition_start()
-                on:compositionend=move |_| editor.on_composition_end()
-                on:input=move |_| editor.on_input()
-                on:blur=move |_| editor.on_blur()
             />
         }
     }
@@ -444,29 +534,66 @@ mod wired {
         A: Fn() + 'static,
         D: Fn() + 'static,
     {
+        let root = NodeRef::<Div>::new();
+        let listeners = StoredValue::new_local(Listeners::default());
+        let apply_cb = StoredValue::new_local(on_apply);
+        let discard_cb = StoredValue::new_local(on_discard);
+
+        on_cleanup(move || listeners.update_value(Listeners::clear));
+
+        let mounted = StoredValue::new_local(false);
+        Effect::new(move |_| {
+            let Some(host) = root.get() else {
+                return;
+            };
+            if mounted.get_value() {
+                return;
+            }
+            mounted.set_value(true);
+            let d = document();
+            let host_el: Element = host.into();
+            attr(&host_el, "role", "group");
+            let mut bag = Listeners::default();
+
+            let title = d.create_element("span").expect("span");
+            title.set_class_name("draft-title");
+            let text = d.create_element("bdi").expect("bdi");
+            text.set_class_name("draft-text");
+            text.set_id("draftText");
+            let apply_btn = d.create_element("button").expect("button");
+            apply_btn.set_class_name("btn");
+            apply_btn.set_id("draftApply");
+            attr(&apply_btn, "type", "button");
+            bag.on(&apply_btn, "click", move |_| apply_cb.with_value(|f| f()));
+            let discard_btn = d.create_element("button").expect("button");
+            discard_btn.set_class_name("btn");
+            discard_btn.set_id("draftDiscard");
+            attr(&discard_btn, "type", "button");
+            bag.on(&discard_btn, "click", move |_| {
+                discard_cb.with_value(|f| f());
+            });
+
+            let _ = host_el.append_child(&title);
+            let _ = host_el.append_child(&text);
+            let _ = host_el.append_child(&apply_btn);
+            let _ = host_el.append_child(&discard_btn);
+            listeners.set_value(bag);
+
+            Effect::new(move |_| {
+                let s = strings.get();
+                let current = draft.get();
+                attr(&host_el, "aria-label", &s.draft_review_title);
+                set_flag(&host_el, "hidden", current.is_none());
+                set_text(&title, &s.draft_review_title);
+                set_text(&text, current.as_deref().unwrap_or(""));
+                set_flag(&apply_btn, "disabled", blocked.get());
+                set_text(&apply_btn, &s.draft_apply);
+                set_text(&discard_btn, &s.draft_discard);
+            });
+        });
+
         view! {
-            <div
-                class="draft-review"
-                id="draftReview"
-                role="group"
-                aria-label=move || strings.get().draft_review_title
-                hidden=move || draft.get().is_none()
-            >
-                <span class="draft-title">{move || strings.get().draft_review_title}</span>
-                <bdi class="draft-text" id="draftText">{move || draft.get().unwrap_or_default()}</bdi>
-                <button
-                    type="button"
-                    class="btn"
-                    id="draftApply"
-                    disabled=move || blocked.get()
-                    on:click=move |_| on_apply()
-                >
-                    {move || strings.get().draft_apply}
-                </button>
-                <button type="button" class="btn" id="draftDiscard" on:click=move |_| on_discard()>
-                    {move || strings.get().draft_discard}
-                </button>
-            </div>
+            <div class="draft-review" id="draftReview" node_ref=root></div>
         }
     }
 

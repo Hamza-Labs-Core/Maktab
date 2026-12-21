@@ -152,6 +152,8 @@ pub struct SessionSupervisor<P: SessionPort> {
     editable: bool,
     /// The engine edits this document in place and writes the file itself.
     engine_writer: bool,
+    /// Typing or edits that are not part of the document yet, as the shell last said.
+    loose_work: bool,
     /// A slide or diagram editor holds edits or typing not yet saved as a file.
     scene_unsaved: bool,
     /// Revision the retained engine-written file belongs to.
@@ -186,6 +188,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
             restart_succeeded: false,
             editable: false,
             engine_writer: false,
+            loose_work: false,
             scene_unsaved: false,
             draft_rev: 0,
             in_flight_save: None,
@@ -344,6 +347,17 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.enqueue_sources([blank])
     }
 
+    /// Work that is not part of the document yet: typing not entered, or edits on their
+    /// way to the worker. The shell says so just before a file is replaced or closed.
+    pub fn set_loose_work(&mut self, loose: bool) {
+        self.loose_work = loose;
+    }
+
+    /// Replacing or closing the document now would lose work.
+    pub fn has_unsaved_work(&self) -> bool {
+        self.has_unsaved()
+    }
+
     pub fn request_close(&mut self) -> Result<(), WebErrorCode> {
         if self.in_flight_save.is_some() || self.pending_replace.is_some() {
             return Err(WebErrorCode::Conflict);
@@ -415,6 +429,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 self.draft_bytes = source.original_bytes.clone();
                 self.editable = source.can_edit_text();
                 self.engine_writer = false;
+                self.loose_work = false;
                 self.scene_unsaved = false;
                 self.draft_rev = 0;
                 self.restart_succeeded = false;
@@ -501,7 +516,9 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     /// Edits that closing or replacing the document would lose.
     pub fn has_unsaved(&self) -> bool {
-        self.state.is_dirty() || self.scene_unsaved
+        self.state.is_dirty()
+            || self.scene_unsaved
+            || (self.loose_work && self.active_source.is_some())
     }
 
     /// True while the retained file is older than the document. Saving waits for it.
@@ -518,6 +535,22 @@ impl<P: SessionPort> SessionSupervisor<P> {
             return Err(WebErrorCode::Conflict);
         }
         if !self.engine_writer {
+            return Err(WebErrorCode::UnsafeExport);
+        }
+        let next_rev = self.state.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
+        self.state.rev = next_rev;
+        Ok(next_rev)
+    }
+
+    /// The worker changed a sheet or a PDF. Only the worker holds the change, so the
+    /// document has unsaved work from now until it is saved.
+    pub fn record_worker_edit(&mut self) -> Result<u32, WebErrorCode> {
+        let engine = self
+            .active_source
+            .as_ref()
+            .map(|source| source.engine)
+            .ok_or(WebErrorCode::Conflict)?;
+        if self.engine_writer || !matches!(engine, WebEngine::Jadawel | WebEngine::Wathaeq) {
             return Err(WebErrorCode::UnsafeExport);
         }
         let next_rev = self.state.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
@@ -963,6 +996,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         if self.has_unsaved() && !allow_discard_dirty {
             return Err(WebErrorCode::Conflict);
         }
+        self.loose_work = false;
         self.editable = false;
         self.engine_writer = false;
         self.scene_unsaved = false;

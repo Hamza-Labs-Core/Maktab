@@ -32,6 +32,10 @@ use maktab_protocol::web::scene::{
     DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget,
     SlideDetail,
 };
+use maktab_protocol::web::sheet::{
+    CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
+    RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
+};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -45,6 +49,8 @@ pub const BOOT_WATCHDOG_MS: u32 = 15_000;
 pub const OPEN_WATCHDOG_MS: u32 = 30_000;
 /// An edit, a replayed edit or one tile may take this long.
 pub const EDIT_WATCHDOG_MS: u32 = 5_000;
+/// Spreadsheet recalculation watchdog (strictly above the engine's 2s internal deadline).
+pub const CALC_WATCHDOG_MS: u32 = 10_000;
 /// Edits waiting behind the one in flight.
 pub const MAX_QUEUED_EDITS: usize = 64;
 /// Automatic restarts between explicit starts and retries. A worker that keeps
@@ -212,6 +218,27 @@ pub enum HostAction {
     },
     /// A delayed PDF tile from an older view or revision was closed and discarded.
     PdfTileDiscarded,
+    /// Jadawel workbook metadata, sheet list and recalculation summary.
+    SheetWorkbook(WorkbookSummary),
+    /// Jadawel bounded virtual grid patch for the active viewport.
+    SheetGrid(GridPatch),
+    /// Jadawel viewport hit-test result for click `id`, or `None` if the worker could not say.
+    SheetHit {
+        id: u32,
+        hit: Option<GridHit>,
+    },
+    /// Jadawel cell detail for formula bar hydration.
+    SheetCell(CellDetail),
+    /// Jadawel whole-sheet data-edge navigation result (`Ctrl+Arrow` / `End+Arrow`).
+    SheetEdge(GridEdge),
+    /// The worker refused a jump, or the viewport that follows one (`jump == false`).
+    SheetNavFailed {
+        jump: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
+    /// Replay after a Jadawel worker crash diverged from the acknowledged calculation outcome.
+    SheetConflict,
     /// Rosoom diagram summary (pages, nodes, live connector points, partial/simplified flags).
     SceneDiagram(DiagramSummary),
     /// Shara2e7 deck summary (lightweight per-slide metadata, flattened/truncated flags).
@@ -257,6 +284,11 @@ enum Pending {
     PdfUnlock,
     PdfSearch,
     PdfTile { req: PdfTileRequest, retries: u8 },
+    SheetInspect,
+    SheetSync { nav_epoch: u32, nav_seq: u64 },
+    SheetHit(u32),
+    SheetCell,
+    SheetEdge { nav_epoch: u32, nav_seq: u64 },
     SceneInspect,
     SceneSlideDetail(u64),
     SceneHit,
@@ -367,6 +399,8 @@ pub struct WorkerSupervisor {
     font_epoch: u32,
     pending: BTreeMap<u32, Pending>,
     in_flight: Option<InFlight>,
+    /// Edits the worker refused, and the ones queued behind them, which were not sent.
+    refused: Vec<Op>,
     queued: VecDeque<Op>,
     /// An acknowledged edit moved blocks, and the nodes after it are still to be
     /// described again. Kept until no edit is queued behind it.
@@ -422,6 +456,7 @@ impl WorkerSupervisor {
             font_epoch: 0,
             pending: BTreeMap::new(),
             in_flight: None,
+            refused: Vec::new(),
             queued: VecDeque::new(),
             redescribe: false,
             export_waiting: None,
@@ -730,11 +765,16 @@ impl WorkerSupervisor {
             return self.become_ready(out);
         };
         self.stage = Stage::Replaying;
+        let timeout = if matches!(op.command, Command::Grid(_)) {
+            CALC_WATCHDOG_MS
+        } else {
+            EDIT_WATCHDOG_MS
+        };
         let sent = self.send(
             out,
             Request::Apply(op),
             None,
-            Some((Pending::Replay(index), EDIT_WATCHDOG_MS)),
+            Some((Pending::Replay(index), timeout)),
         );
         if sent.is_err() {
             self.diverged(out);
@@ -755,6 +795,9 @@ impl WorkerSupervisor {
             );
         }
         // Never continue from a state that differs from what the user was shown.
+        if self.engine == WebEngine::Jadawel {
+            out.push(HostAction::SheetConflict);
+        }
         self.stop(out, EngineStatus::Stopped(WebErrorCode::Conflict));
     }
 
@@ -787,6 +830,14 @@ impl WorkerSupervisor {
                 Request::Scene(SceneRequest::Inspect),
                 None,
                 Some((Pending::SceneInspect, OPEN_WATCHDOG_MS)),
+            );
+        }
+        if self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                out,
+                Request::Sheet(SheetRequest::Inspect),
+                None,
+                Some((Pending::SheetInspect, OPEN_WATCHDOG_MS)),
             );
         }
         self.schedule_paint(out);
@@ -1024,6 +1075,7 @@ impl WorkerSupervisor {
             }
             Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
             Command::Pdf(edit) => !edit.is_within_limits(),
+            Command::Grid(edit) => !edit.is_within_limits(),
             Command::SceneOp(op) => !op.is_within_limits(),
             Command::Scene(_) | Command::Doc(_) => false,
         };
@@ -1070,23 +1122,30 @@ impl WorkerSupervisor {
         let reserved = match self.journal.reserve(&op) {
             Ok(reserved) => reserved,
             Err(code) => {
-                self.queued.clear();
+                self.refused.push(op);
+                self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
                 self.request_scene_inspect(out);
                 return self.drop_waiting_export(out, code);
             }
         };
+        let timeout = if matches!(op.command, Command::Grid(_)) {
+            CALC_WATCHDOG_MS
+        } else {
+            EDIT_WATCHDOG_MS
+        };
         let sent = self.send(
             out,
             Request::Apply(op.clone()),
             None,
-            Some((Pending::Edit, EDIT_WATCHDOG_MS)),
+            Some((Pending::Edit, timeout)),
         );
         match sent {
             Ok(_) => self.in_flight = Some(InFlight { op, reserved }),
             Err(code) => {
                 self.journal.release(reserved);
-                self.queued.clear();
+                self.refused.push(op);
+                self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
                 self.request_scene_inspect(out);
                 self.drop_waiting_export(out, code);
@@ -1106,6 +1165,24 @@ impl WorkerSupervisor {
 
     pub fn discard_drafts(&mut self) {
         self.drafts.clear();
+    }
+
+    /// Take the edits that were refused, or not sent because one before them was.
+    pub fn take_refused(&mut self) -> Vec<Op> {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// Whether [`Self::edit`] would take one more edit now.
+    pub fn accepts_edits(&self) -> bool {
+        (matches!(self.stage, Stage::Ready | Stage::Replaying | Stage::Opening) || self.recovering)
+            && self.meta.is_none_or(|meta| meta.editable)
+            && self.drafts.is_empty()
+            && self.queued.len() < MAX_QUEUED_EDITS
+    }
+
+    /// How many more edits can be queued now.
+    pub fn edit_room(&self) -> usize {
+        MAX_QUEUED_EDITS.saturating_sub(self.queued.len())
     }
 
     /// No edit is in flight or queued. Pending drafts may still exist.
@@ -1441,6 +1518,165 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Request fresh Jadawel workbook metadata and recalculation status.
+    pub fn sheet_inspect(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::Inspect),
+                None,
+                Some((Pending::SheetInspect, OPEN_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Synchronize the Jadawel viewport and retrieve the bounded accessible grid patch.
+    pub fn sheet_sync_viewport(&mut self, vp: GridViewport) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::SyncViewport(vp)),
+                None,
+                Some((
+                    Pending::SheetSync {
+                        nav_epoch: vp.nav_epoch,
+                        nav_seq: vp.nav_seq,
+                    },
+                    EDIT_WATCHDOG_MS,
+                )),
+            );
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
+    /// Hit-test CSS viewport coordinates in the active Jadawel sheet.
+    pub fn sheet_hit_test(
+        &mut self,
+        id: u32,
+        viewport: GridViewport,
+        x_px: i32,
+        y_px: i32,
+    ) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::HitTest {
+                    viewport,
+                    x_px,
+                    y_px,
+                }),
+                None,
+                Some((Pending::SheetHit(id), EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Inspect one cell for formula bar hydration.
+    pub fn sheet_cell_detail(&mut self, at: CellRef) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::CellDetail { at }),
+                None,
+                Some((Pending::SheetCell, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Find the whole-sheet Excel data edge for `Ctrl+Arrow` / `End+Arrow` / `Ctrl+Shift+Arrow`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sheet_find_edge(
+        &mut self,
+        sheet: SheetId,
+        from_row: u32,
+        from_col: u32,
+        direction: GridNavDirection,
+        extend: bool,
+        nav_epoch: u32,
+        nav_seq: u64,
+    ) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::FindEdge {
+                    sheet,
+                    from_row: RowId(from_row),
+                    from_col: ColId(from_col),
+                    direction,
+                    extend,
+                    nav_epoch,
+                    nav_seq,
+                }),
+                None,
+                Some((Pending::SheetEdge { nav_epoch, nav_seq }, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Find where `Shift+Arrow` moves the far end of a selection that can meet merged cells.
+    pub fn sheet_extend_selection(
+        &mut self,
+        sheet: SheetId,
+        anchor: (u32, u32),
+        from: (u32, u32),
+        direction: GridNavDirection,
+        nav_epoch: u32,
+        nav_seq: u64,
+    ) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready && self.engine == WebEngine::Jadawel {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::ExtendSelection {
+                    sheet,
+                    anchor_row: RowId(anchor.0),
+                    anchor_col: ColId(anchor.1),
+                    from_row: RowId(from.0),
+                    from_col: ColId(from.1),
+                    direction,
+                    nav_epoch,
+                    nav_seq,
+                }),
+                None,
+                Some((Pending::SheetEdge { nav_epoch, nav_seq }, EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
+    /// Explicitly export one Jadawel sheet as delimited text (CSV/TSV) with formula neutralization.
+    pub fn sheet_export_delimited(
+        &mut self,
+        sheet: SheetId,
+        delimiter: u8,
+    ) -> Result<Vec<HostAction>, WebErrorCode> {
+        if self.stage != Stage::Ready
+            || self.engine != WebEngine::Jadawel
+            || self.in_flight.is_some()
+            || !self.queued.is_empty()
+        {
+            return Err(WebErrorCode::Conflict);
+        }
+        let mut out = Vec::new();
+        self.send(
+            &mut out,
+            Request::Sheet(SheetRequest::ExportDelimited { sheet, delimiter }),
+            None,
+            Some((Pending::Export(LocalFormat::Csv), OPEN_WATCHDOG_MS)),
+        )?;
+        Ok(out)
+    }
+
     fn pump_pdf_tiles(&mut self, out: &mut Vec<HostAction>) {
         if self.stage != Stage::Ready || !self.visible {
             return;
@@ -1675,6 +1911,14 @@ impl WorkerSupervisor {
                         Some((Pending::SceneInspect, EDIT_WATCHDOG_MS)),
                     );
                 }
+                if self.engine == WebEngine::Jadawel {
+                    let _ = self.send(
+                        &mut out,
+                        Request::Sheet(SheetRequest::Inspect),
+                        None,
+                        Some((Pending::SheetInspect, EDIT_WATCHDOG_MS)),
+                    );
+                }
                 self.pump_edits(&mut out);
                 self.send_waiting_export(&mut out);
                 if self.redescribe && self.in_flight.is_none() && self.queued.is_empty() {
@@ -1686,9 +1930,11 @@ impl WorkerSupervisor {
             (Pending::Edit, Reply::Failed { code, .. }) => {
                 if let Some(edit) = self.in_flight.take() {
                     self.journal.release(edit.reserved);
+                    self.refused.push(edit.op);
                 }
-                // Later edits were typed on top of the refused one.
-                self.queued.clear();
+                // Later edits were typed on top of the refused one. They are not sent, but
+                // kept for the shell to offer again.
+                self.refused.extend(self.queued.drain(..));
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
@@ -1787,6 +2033,40 @@ impl WorkerSupervisor {
                 }
                 self.pump_pdf_tiles(&mut out);
             }
+            (Pending::SheetInspect, Reply::Sheet(SheetReply::Workbook(summary))) => {
+                out.push(HostAction::SheetWorkbook(summary));
+            }
+            (Pending::SheetSync { .. }, Reply::Sheet(SheetReply::Grid(patch))) => {
+                out.push(HostAction::SheetGrid(patch));
+            }
+            (Pending::SheetHit(id), Reply::Sheet(SheetReply::Hit(hit))) => {
+                out.push(HostAction::SheetHit { id, hit: Some(hit) });
+            }
+            // The click is not lost: the shell is told that nothing was found there.
+            (Pending::SheetHit(id), Reply::Failed { .. }) => {
+                out.push(HostAction::SheetHit { id, hit: None });
+            }
+            (Pending::SheetCell, Reply::Sheet(SheetReply::Cell(cell))) => {
+                out.push(HostAction::SheetCell(cell));
+            }
+            (Pending::SheetEdge { .. }, Reply::Sheet(SheetReply::Edge(edge))) => {
+                out.push(HostAction::SheetEdge(edge));
+            }
+            (Pending::SheetSync { nav_epoch, nav_seq }, Reply::Failed { .. }) => {
+                out.push(HostAction::SheetNavFailed {
+                    jump: false,
+                    nav_epoch,
+                    nav_seq,
+                });
+            }
+            (Pending::SheetEdge { nav_epoch, nav_seq }, Reply::Failed { .. }) => {
+                out.push(HostAction::SheetNavFailed {
+                    jump: true,
+                    nav_epoch,
+                    nav_seq,
+                });
+            }
+            (Pending::SheetInspect | Pending::SheetCell, Reply::Failed { .. }) => {}
             (Pending::SceneInspect, Reply::Scene(SceneReply::Diagram(summary))) => {
                 out.push(HostAction::SceneDiagram(summary));
             }

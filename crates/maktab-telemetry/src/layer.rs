@@ -33,6 +33,9 @@ struct SafeFields {
     /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
     /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
     allow_pdf: bool,
+    /// Set only while recording exact S01-05 Jadawel spreadsheet events (`grid.open`,
+    /// `grid.paint`, `formula.recalc`, `clock.invalid`, `sheet.export`).
+    allow_sheet: bool,
     /// Set only while recording exact S06-03 search and templates events (`index.publish`,
     /// `search.authorize`, `search.rank`, `template.clone`).
     allow_search_templates: bool,
@@ -76,6 +79,19 @@ impl Visit for SafeFields {
         ) || (self.allow_collab && collab_u64(field.name()))
             || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
             || (self.allow_pdf && matches!(field.name(), "tile_w" | "tile_h" | "page_count"))
+            || (self.allow_sheet
+                && matches!(
+                    field.name(),
+                    "sheet_count"
+                        | "cell_count"
+                        | "visible_cells"
+                        | "evaluated_cells"
+                        | "circular_cells"
+                        | "unsupported_cells"
+                        | "steps_used"
+                        | "row_count"
+                        | "col_count"
+                ))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -177,6 +193,7 @@ impl Visit for SafeFields {
                         | "permission"
                         | "conflict"
                         | "unsafe_export"
+                        | "merge_size"
                         | "trap"
                         | "timed_out"
                         | "cancelled"
@@ -191,6 +208,7 @@ impl Visit for SafeFields {
             || (self.allow_native && native_code(field.name(), value))
             || (self.allow_collab && collab_code(field.name(), value))
             || (self.allow_pdf && pdf_code(field.name(), value))
+            || (self.allow_sheet && sheet_code(field.name(), value))
             || (self.allow_search_templates && search_template_code(field.name(), value))
             || (self.allow_scene && scene_code(field.name(), value))
         {
@@ -362,6 +380,24 @@ fn pdf_code(name: &str, value: &str) -> bool {
     }
 }
 
+/// S01-05 Jadawel spreadsheet events (`grid.open`, `grid.paint`, `formula.recalc`,
+/// `clock.invalid` and `sheet.export`) carry only fixed allowlisted enums and bounded
+/// counters. Sheet names, raw inputs, formulas, cell addresses, dates and workbook
+/// names are dropped.
+fn sheet_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::web::sheet::{
+        ClockFaultKind, DeadlineOutcome, SheetCacheState, SheetExportMode,
+    };
+    match name {
+        "cache_state" => SheetCacheState::from_code(value).is_some(),
+        "deadline_outcome" => DeadlineOutcome::from_code(value).is_some(),
+        "export_mode" => SheetExportMode::from_code(value).is_some(),
+        "clock_fault" => ClockFaultKind::from_code(value).is_some(),
+        "direction" => matches!(value, "rtl" | "ltr"),
+        _ => false,
+    }
+}
+
 /// S06-03 search and template events (`index.publish`, `search.authorize`, `search.rank`,
 /// `template.clone`) allow only `elapsed_bucket`, `clone_outcome` and `outcome` codes in
 /// addition to shared correlation fields, `index_revision` and `returned_count`.
@@ -503,6 +539,12 @@ fn is_engine_internal_target(target: &str) -> bool {
         || target.starts_with("wathaeq_core::")
         || target == "wathaeq_render"
         || target.starts_with("wathaeq_render::")
+        || target == "jadawel_core"
+        || target.starts_with("jadawel_core::")
+        || target == "jadawel_render"
+        || target.starts_with("jadawel_render::")
+        || target == "nosos_text"
+        || target.starts_with("nosos_text::")
         || target == "hayro"
         || target.starts_with("hayro::")
         || target.starts_with("hayro_")
@@ -522,6 +564,9 @@ fn is_engine_internal_target(target: &str) -> bool {
 
 impl Layer<Registry> for JsonLayer {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, Registry>) {
+        if is_engine_internal_target(attrs.metadata().target()) {
+            return;
+        }
         let span_name = attrs.metadata().name();
         let mut fields = SafeFields {
             allow_drive_gateway: is_drive_gateway_event(span_name),
@@ -594,6 +639,10 @@ impl Layer<Registry> for JsonLayer {
             allow_pdf: matches!(
                 event_name,
                 "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"
+            ),
+            allow_sheet: matches!(
+                event_name,
+                "grid.open" | "grid.paint" | "formula.recalc" | "clock.invalid" | "sheet.export"
             ),
             allow_search_templates: matches!(
                 event_name,

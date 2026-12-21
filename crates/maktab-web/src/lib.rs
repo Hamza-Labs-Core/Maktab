@@ -20,6 +20,7 @@ pub mod font_cache;
 pub mod gallery;
 pub mod graphemes;
 pub mod icons;
+pub mod jadawel;
 pub mod locale;
 pub mod nosos;
 pub mod overlay;
@@ -33,6 +34,8 @@ pub mod scene_views;
 pub mod selection;
 pub mod session;
 pub mod shara2e7;
+#[cfg(target_arch = "wasm32")]
+pub mod shell_views;
 pub mod suite;
 pub mod supervisor;
 pub mod theme;

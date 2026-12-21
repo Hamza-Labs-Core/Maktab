@@ -672,3 +672,48 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.ar.richModeEditing);
   });
 }
+
+for (const engine of [chromium, firefox, webkit]) {
+  const name = engine.name();
+
+  test(name + " Nosos: digits stay in the document, and another app asks before an edited file goes", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    await openFile(page, fixture.docxFilename, twoPages());
+    await rich(page, { generation: "1", rev: "0" });
+    const filename = await page.locator("#docFilename").innerText();
+
+    // Digits typed in the document are text, not app keys.
+    await overlay(page).focus();
+    await at(page, 0, fixture.mixedLine);
+    await selectEnd(page);
+    await page.keyboard.press("ArrowDown");
+    await at(page, 1, fixture.latinLine);
+    await select(page, 0);
+    await page.keyboard.type("123");
+    await nodeIs(page, 1, "123" + fixture.latinLine);
+    await revIs(page, 3);
+    // With nothing focused a digit still does not start another app while a file is open.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    for (const digit of ["1", "2", "3", "4", "5"]) await page.keyboard.press(digit);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator("#docFilename").innerText(), filename);
+    assert.ok(await page.locator("#editorView.active").isVisible());
+    await revIs(page, 3);
+
+    // Another app asks first; staying keeps the edit.
+    await page.locator('[data-app="jadawel"]').click();
+    await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
+    await page.locator("#btnStay").click();
+    assert.equal(await page.locator("#docFilename").innerText(), filename);
+    await nodeIs(page, 1, "123" + fixture.latinLine);
+
+    // Closing asks too, and discarding closes.
+    await page.locator("#btnCloseDoc").click();
+    await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
+    await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"] .btn-primary').click();
+    await page.locator("#btnOpenTop:focus").waitFor();
+  });
+}

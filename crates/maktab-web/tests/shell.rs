@@ -19,7 +19,7 @@ use maktab_web::locale::{
     verify_locale_key_parity, Direction, Locale, LocaleStrings,
 };
 use maktab_web::regions::{resolve_handoff_url, validate_navigation_target, REGIONAL_TARGETS};
-use maktab_web::session::{InMemorySessionPort, SessionSupervisor};
+use maktab_web::session::{InMemorySessionPort, Route, SessionSupervisor};
 
 #[test]
 fn locale_precedence_explicit_then_browser_then_arabic_default() {
@@ -215,20 +215,41 @@ fn command_registry_has_no_duplicates_and_suppresses_ime_composition() {
         ),
         None
     );
+    // With a document open a plain digit is text wherever the focus is: in a sheet, a
+    // PDF, a field or on nothing at all. Only the launcher starts an app with it.
+    let digit = |in_editor: bool| KeyEventInput {
+        key: "2",
+        ctrl: false,
+        meta: false,
+        alt: false,
+        shift: false,
+        is_composing: false,
+        in_editor,
+    };
+    assert_eq!(dispatch_keyboard_shortcut(digit(false), ready_ctx), None);
+    let launcher_ctx = CommandContext {
+        has_document: false,
+        can_export: false,
+        is_dirty: false,
+        ..ready_ctx
+    };
+    assert_eq!(
+        dispatch_keyboard_shortcut(digit(false), launcher_ctx),
+        Some(CommandId::LaunchEngine(WebEngine::Nosos))
+    );
+    assert_eq!(dispatch_keyboard_shortcut(digit(true), launcher_ctx), None);
+    // Shortcuts with Ctrl or Cmd still work in a document.
     assert_eq!(
         dispatch_keyboard_shortcut(
             KeyEventInput {
-                key: "2",
-                ctrl: false,
-                meta: false,
-                alt: false,
-                shift: false,
-                is_composing: false,
+                key: "o",
+                ctrl: true,
                 in_editor: false,
+                ..digit(false)
             },
             ready_ctx
         ),
-        Some(CommandId::LaunchEngine(WebEngine::Nosos))
+        Some(CommandId::OpenFile)
     );
 
     // Recovery commands are enabled only during recovery; normal saves are paused during recovery.
@@ -517,4 +538,54 @@ fn saved_badge_shows_only_after_a_confirmed_write_of_the_current_edits() {
     assert!(sup.state().saved_on_device());
     sup.record_edit(b"draft 2".to_vec()).unwrap();
     assert!(!sup.state().saved_on_device());
+}
+
+#[test]
+fn edited_sheets_and_pdfs_and_unfinished_work_ask_before_they_are_replaced() {
+    for (engine, name) in [
+        (WebEngine::Jadawel, "Book.xlsx"),
+        (WebEngine::Wathaeq, "Scan.pdf"),
+    ] {
+        let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+        sup.launch_engine(engine, name).unwrap();
+        assert!(sup.active_source().is_some());
+        assert!(!sup.has_unsaved_work());
+        // Only the worker holds the edit: the document has unsaved work all the same.
+        sup.record_worker_edit().unwrap();
+        assert!(sup.has_unsaved_work());
+        // Another app, or another file, asks first; staying keeps the document.
+        sup.launch_engine(WebEngine::Nosos, "Untitled.txt").unwrap();
+        assert!(sup.pending_replace().is_some(), "{engine:?}");
+        sup.cancel_replace_dirty();
+        assert_eq!(sup.state().route, Route::Local(engine));
+        // So does closing it.
+        sup.request_close().unwrap();
+        assert!(sup.pending_close());
+        sup.cancel_replace_dirty();
+        assert!(sup.close_document(false).is_err());
+        assert_eq!(sup.state().route, Route::Local(engine));
+        // Discarding is the user's choice.
+        sup.request_close().unwrap();
+        sup.confirm_replace_dirty().unwrap();
+        assert_eq!(sup.state().route, Route::Home);
+    }
+
+    // Text is recorded by the shell itself, so a worker step adds nothing to it.
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+    sup.launch_engine(WebEngine::Nosos, "Untitled.txt").unwrap();
+    assert!(sup.record_worker_edit().is_err());
+    assert!(!sup.has_unsaved_work());
+
+    // Work that is not in the document yet, such as an entry still being typed, asks
+    // too, and is forgotten with the document it belonged to.
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+    sup.launch_engine(WebEngine::Jadawel, "Book.xlsx").unwrap();
+    sup.set_loose_work(true);
+    sup.launch_engine(WebEngine::Wathaeq, "Scan.pdf").unwrap();
+    assert!(sup.pending_replace().is_some());
+    sup.confirm_replace_dirty().unwrap();
+    assert_eq!(sup.state().route, Route::Local(WebEngine::Wathaeq));
+    assert!(!sup.has_unsaved_work());
+    sup.request_close().unwrap();
+    assert_eq!(sup.state().route, Route::Home);
 }
