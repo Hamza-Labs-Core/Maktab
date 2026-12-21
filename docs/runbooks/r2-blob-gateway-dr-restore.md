@@ -19,9 +19,10 @@ To prevent revocation rollback:
    - `user:<actor>` on the nil document: the account removed from a group, or turned from member into guest.
    - `member:<actor>` on the nil document: the account removed from the workspace, deactivated, or given an earlier end date. The entry keeps that date.
    - `workspace:<workspace>` on the nil document: a permission taken out of the organization ceiling. The entry keeps the new ceiling.
-   - `workspace:<workspace>` on an item: the item moved (the entry keeps its new folder), moved to the Trash, or deleted permanently. A deleted folder writes one entry per item in it.
+   - `workspace:<workspace>` on an item: the item moved (the entry keeps its new folder), moved to the Trash, or deleted permanently. A permanent deletion writes one entry that lists every item it deleted (`RevocationLedgerEntry::items`). If the deletion's commit fails after the append, the entry names items the database still has: the reconcile puts them back in the Trash to be purged again, restricted.
    - `share:<link>` on the linked item: the link revoked, its secret rotated, or narrowed (passcode set, narrower audience, lower role, earlier expiry, one-time code or tiles-only turned on). A change that only widens a link writes nothing.
    - `invite:<invitation>` on the item: a pending invitation cancelled.
+   - `counter:<link>` on the linked item: a browser locked out of a link's passcode, or the link's daily ceiling of wrong passcodes reached. The entry keeps the counts, and the reconcile raises the restored counts back to them. Wrong attempts below the lockout threshold are not recorded, so after a restore a guesser can get back the attempts they made after the backup, up to that threshold but never past a lockout.
    - `offer:<actor>` on the item: a pending ownership transfer to that account withdrawn, or replaced by an offer to someone else.
 
    `min_generation` is the workspace ACL epoch the change raised (for `invite:` and `offer:`, which change nobody's access, the current one). A failed append fails the change.
@@ -59,19 +60,41 @@ To prevent revocation rollback:
      - identity and the organization ceiling: removes the member or the group or the group membership, deactivates the member, brings their end date forward again, turns them into a guest, or narrows the ceiling. These run first, through an admin connection (`PgDriveStoreBuilder::with_admin_connection`, the `maktab_drive_admin` login), while the workspace is still fenced. Without it the reconcile cannot correct identity changes. It is needed only while one is left to apply.
      - links: revokes the link again (a revoked, rotated or narrowed link is revoked; its owner makes a new one);
      - pending invitations and ownership transfers: cancels **all** of them in every workspace it lifts the fence of, not only the ledgered ones. A restored invitation may have been used, and the access it gave removed, after the backup; it would give that access back. The numbers are logged as `drive.restore_offers_cancelled`. **Tell the owners of those workspaces to send their open invitations and transfers again.**
-   - Then, in one transaction, lifts the fence, raises `workspaces.acl_epoch` past every decision made on the restored state and to at least the highest `min_generation` of that workspace's entries, revokes the access rows of the entries applied now at that epoch, and writes one `drive.epoch_reconcile` audit record per change. A retry after a stop partway also writes the records the stopped attempt still owed; after that it finds nothing to change and writes nothing.
+   - Then, in one transaction, lifts the fence, gives the workspace a new `restore_generation`, raises `workspaces.acl_epoch` past every decision made on the restored state and to at least the highest `min_generation` of that workspace's entries, revokes the access rows of the entries applied now at that epoch, and writes one `drive.epoch_reconcile` audit record per change. A retry after a stop partway also writes the records the stopped attempt still owed; after that it finds nothing to change and writes nothing.
+   - Cached permission decisions are keyed by the ACL epoch and the `restore_generation`. A server that kept running through the restore cannot reuse a decision cached before it, even when the restored epoch comes back to the same number.
    - From then on the corrected ACL decides, as before the restore: a later ACL change in the workspace does not bring a revoked account back. Only granting the same access again does.
    - A workspace the restored database does not have is logged as `drive.blob_reconcile_missing_workspace` and skipped.
    - **Last resort, manual repair.** Only if a workspace was somehow served unfenced between the restore and the reconcile (for example, a store started against the restored database without the ledger attached): the reconcile still decides every entry from `drive_ledger_applied`, so the ledgered revocations are made either way. Check afterwards that each revoked account in that workspace is refused, and make any revocation that is not again through the permissions service.
-4. **Update the regional Worker's `MIN_GRANT_EPOCH` binding** to the new epoch returned by step 3.
+4. **Reconcile the identity tables from the identity ledger** before anyone signs in. See [Sign-outs, devices and memberships](#sign-outs-devices-and-memberships) below. Until it has run, the restored region refuses every sign-in, session, refresh and socket ticket.
+5. **Update the regional Worker's `MIN_GRANT_EPOCH` binding** to the new epoch returned by step 3.
    - Note: `MIN_GRANT_EPOCH` is validated strictly as a positive base-10 integer; any malformed value fails closed with HTTP `503`.
-5. **Rotate signing keys if compromise is suspected** (`GRANT_VERIFY_KEYS_JSON` + regional signer key), keeping `ROLLOUT_MODE = "deny_first"` until verification succeeds.
-6. **Verify via canary workspace (`ROLLOUT_MODE = "canary"`):**
+6. **Rotate signing keys if compromise is suspected** (`GRANT_VERIFY_KEYS_JSON` + regional signer key), keeping `ROLLOUT_MODE = "deny_first"` until verification succeeds.
+7. **Verify via canary workspace (`ROLLOUT_MODE = "canary"`):**
    - Confirm no workspace is still fenced (`SELECT count(*) FROM workspaces WHERE reconcile_pending` is `0`; a fenced workspace answers `503` everywhere).
    - Confirm revoked subjects receive `403` with zero R2 calls, including accounts whose grant, group or membership was removed after the snapshot.
    - Confirm pre-restore grants with the old epoch receive `403` with zero R2 calls.
    - Confirm non-revoked owners can read and write normally.
-7. **Restore normal traffic (`ROLLOUT_MODE = "enabled"`).**
+   - Confirm no identity store is still fenced (`SELECT auth_restore_pending()` is `false`) and that a session signed out after the snapshot is refused.
+8. **Restore normal traffic (`ROLLOUT_MODE = "enabled"`).**
+
+## Sign-outs, devices and memberships
+
+A restore also takes the identity tables back (`web_sessions`, `devices`, `grant_families`, `refreshes`, `org_members`, `org_identity_bindings`). Without a record outside the database, a session that was stolen and signed out after the backup would work again. So every change that ends or narrows one of these appends an entry to the region's object-locked identity ledger (`IdentityLedgerSink`, the same kind of bucket as the Drive ledger, kept apart from it) and records the entry's id in `auth_ledger_applied` in the same transaction (migration `0609_identity_restore`):
+
+- a browser sign-out, a rotated session, and a session ended because its membership or binding is no longer current (`session`);
+- a back-channel sign-out from the identity provider, which is also how a password change or an account closed there reaches the region (`sessions_for_sid`, `families_for_sid`);
+- a native sign-out, a reused refresh secret (`family`), and a device removed (`device`);
+- a member suspended or removed, or their account deleted (`member`), and an organization binding moved to a newer version or turned off (`binding`).
+
+The app role cannot make any of these changes by writing the tables: it may only extend a session's idle deadline. Each change goes through a function that takes the entry id, and a missing id refuses it.
+
+Sign-outs go ahead even when the ledger cannot be written, logged as `auth.ledger_unavailable` with `outcome = signed_out`: refusing one would leave a stolen session working now, and the restore signs every restored session out anyway. Removing a device, ending a membership or changing a binding outlasts that sign-out, so these are refused (`outcome = refused`) until the ledger takes the entry.
+
+After a restore:
+
+1. Right after restoring the database, fence the identity store (`IdentityRestore::mark_restored`, `SELECT auth_restore_fence()`). Startup also fences it by itself when the ledger names an entry the database has not applied (`fence_unreconciled`, logged as `auth.restore_fence_set`). While it is fenced, nothing can sign in, and no session, refresh secret, sign-in transaction or socket ticket is honored.
+2. Run the reconcile (`reconcile_region`, or `PgIdentityRestore::reconcile_identity` on the primary). In one transaction it makes every entry the database lacks again, then signs out every session and native sign-in issued no later than the restore point or the newest ledger entry, whichever is later, ends every open sign-in transaction and socket ticket, and lifts the fence. It is logged as `auth.restore_reconcile` with the counts. A failure rolls it all back and leaves the store fenced: run it again.
+3. **Everyone signs in again.** Devices stay enrolled, and memberships and bindings keep what the ledger says. This is the safe default for what no entry records, such as a refresh secret spent or a session rotated after the backup.
 
 ## Admin Recovery: Clearing `drive_published_objects.pending_delete_at`
 

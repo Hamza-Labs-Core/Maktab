@@ -106,7 +106,8 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         assert_eq!(ids.iter().filter(|listed| **listed == id).count(), 1);
     }
     // The audit regions migration widens a table of 0301_drive_blob_grants, so it runs
-    // after it; only storage and search/templates migrations, appended later, follow it.
+    // after it; only the storage, restore and search/templates migrations, appended later,
+    // follow it.
     let blob = ids
         .iter()
         .position(|id| *id == "0301_drive_blob_grants")
@@ -117,7 +118,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         .expect("0604_share_audit_regions is listed");
     assert!(blob < regions);
     assert!(ids[regions + 1..].iter().all(|id| {
-        ["0605_", "0606_", "0607_", "0608_", "0610_"]
+        ["0605_", "0606_", "0607_", "0608_", "0609_", "0610_"]
             .iter()
             .any(|prefix| id.starts_with(prefix))
     }));
@@ -136,6 +137,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0606_quarantine_audit",
             "0607_restore_reconcile_fence",
             "0608_tile_cleanup",
+            "0609_identity_restore",
             "0610_search_templates",
         ]
     );

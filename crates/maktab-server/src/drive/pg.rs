@@ -390,6 +390,7 @@ fn row_to_workspace(row: &Row) -> Result<WorkspaceRow, DriveError> {
             .ok()
             .and_then(maktab_protocol::acl::Permissions::from_bits)
             .ok_or_else(|| DriveError::new(DriveErrorCode::Unavailable))?,
+        restore_generation: row.get(9),
     })
 }
 
@@ -526,7 +527,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits, reconcile_pending \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits, reconcile_pending, restore_generation \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2 \
                   FOR UPDATE",
@@ -541,7 +542,7 @@ impl DriveTxBackend for PgDriveTx<'_> {
         let row = self
             .tx
             .query_opt(
-                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits, reconcile_pending \
+                "SELECT tenant_id, workspace_id, home_region, acl_epoch, quota_bytes, used_bytes, reserved_bytes, ceiling_bits, reconcile_pending, restore_generation \
                    FROM workspaces \
                   WHERE tenant_id = $1 AND workspace_id = $2",
                 &[&scope.tenant_id.0, &scope.workspace_id.0],

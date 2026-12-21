@@ -683,8 +683,9 @@ pub enum AclRevocation {
     Moved { item_id: ItemId, parent: ItemId },
     /// `item_id` was moved to the Trash.
     Trashed { item_id: ItemId },
-    /// `item_id` was deleted permanently. Each item of a deleted folder has an entry of its
-    /// own: a restored database may still have it in another folder.
+    /// `item_id` was deleted permanently, with everything in it. The entry's `items` lists
+    /// every item of the deletion, top down: a restored database may have any of them in
+    /// another folder. One entry per deletion, in one append.
     Purged { item_id: ItemId },
     /// The link on `item_id` was revoked. A revoked link is revoked again whatever the
     /// restored state.
@@ -698,6 +699,27 @@ pub enum AclRevocation {
     /// The pending offer of `item_id` to `successor` was withdrawn, or replaced by an offer
     /// to someone else.
     TransferWithdrawn { item_id: ItemId, successor: ActorId },
+    /// A source of wrong passcodes or one-time codes on the link was made to wait
+    /// (`link_failures`): `failures` in a row and `day_failures` on `day`, waiting until
+    /// `until`. A restore would reset the count and let the guessing go on, so the
+    /// reconcile keeps the higher count and the later wait.
+    LinkLockout {
+        item_id: ItemId,
+        link: LinkId,
+        source: Mac32,
+        failures: u32,
+        day: u64,
+        day_failures: u32,
+        until: UnixTime,
+    },
+    /// The link reached its daily ceiling of wrong attempts (`link_pressure`): `failures`
+    /// on `day`. The reconcile keeps the higher count, so the link stays at its ceiling.
+    LinkCeiling {
+        item_id: ItemId,
+        link: LinkId,
+        day: u64,
+        failures: u32,
+    },
 }
 
 impl AclRevocation {
@@ -713,7 +735,9 @@ impl AclRevocation {
             | Self::LinkRevoked { item_id, .. }
             | Self::LinkChanged { item_id, .. }
             | Self::InviteCancelled { item_id, .. }
-            | Self::TransferWithdrawn { item_id, .. } => Some(item_id),
+            | Self::TransferWithdrawn { item_id, .. }
+            | Self::LinkLockout { item_id, .. }
+            | Self::LinkCeiling { item_id, .. } => Some(item_id),
             Self::GroupRemoved { .. }
             | Self::GroupMemberRemoved { .. }
             | Self::MemberRemoved { .. }
@@ -770,6 +794,10 @@ impl AclRevocation {
             }
             Self::InviteCancelled { invite, .. } => format!("invite:{}", invite.0),
             Self::TransferWithdrawn { successor, .. } => format!("offer:{}", successor.0),
+            // No access row has this subject: the reconcile never revokes one for it.
+            Self::LinkLockout { link, .. } | Self::LinkCeiling { link, .. } => {
+                format!("counter:{}", link.0)
+            }
         }
     }
 }
@@ -1221,6 +1249,10 @@ struct CacheKey {
     principal: ActorId,
     item_id: ItemId,
     epoch: AclEpoch,
+    /// A restore winds `epoch` back, and the reconcile then moves it to values a server
+    /// that kept running may have cached under. The restore generation is new after every
+    /// reconcile, so no decision cached before it can match after it.
+    restore_generation: Uuid,
 }
 
 #[derive(Clone, Copy)]
@@ -1229,7 +1261,8 @@ struct CacheEntry {
     valid_until: Option<UnixTime>,
 }
 
-/// Positive decision cache keyed by region, tenant, workspace, principal, item and epoch.
+/// Positive decision cache keyed by region, tenant, workspace, principal, item, epoch and
+/// restore generation.
 ///
 /// The epoch in the key is always the value just read from the primary, so an entry from
 /// before any ACL, group, membership, owner, boundary, move, Trash, restore or link change
@@ -1374,12 +1407,48 @@ impl AclAuthority {
         })
     }
 
+    /// Ledger one permanent deletion: a single entry that names every item of it, top
+    /// down, appended once. Either the ledger has the whole deletion or none of it, and
+    /// its id is recorded as applied in the deleting transaction, so the reconcile knows
+    /// whether the database made it: recorded, it did all of it; not recorded (restored
+    /// from before it, or its commit failed after the append), it made none of it, and
+    /// the reconcile puts every item of it back in the Trash, restricted.
+    pub(crate) fn ledger_purge(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        scope: DriveScope,
+        items: &[ItemId],
+        epoch: AclEpoch,
+    ) -> Result<(), DriveError> {
+        let Some(&root) = items.first() else {
+            return Ok(());
+        };
+        self.ledger_entry(
+            scope,
+            AclRevocation::Purged { item_id: root },
+            items.to_vec(),
+            epoch,
+            || tx.backend().ledger_entry_applied(scope),
+        )
+    }
+
     /// [`Self::ledger_revocation`] for a transaction that is not a Drive one: `record`
     /// inserts the `drive_ledger_applied` row and returns its id.
     pub(crate) fn ledger_change(
         &self,
         scope: DriveScope,
         revocation: AclRevocation,
+        epoch: AclEpoch,
+        record: impl FnOnce() -> Result<Uuid, DriveError>,
+    ) -> Result<(), DriveError> {
+        self.ledger_entry(scope, revocation, Vec::new(), epoch, record)
+    }
+
+    fn ledger_entry(
+        &self,
+        scope: DriveScope,
+        revocation: AclRevocation,
+        items: Vec<ItemId>,
         epoch: AclEpoch,
         record: impl FnOnce() -> Result<Uuid, DriveError>,
     ) -> Result<(), DriveError> {
@@ -1410,6 +1479,7 @@ impl AclAuthority {
                 min_generation,
                 revoked_at: self.now(),
                 acl: Some(revocation),
+                items,
             })
             .map(|_| ())
             .map_err(|_| DriveError::new(DriveErrorCode::Unavailable))
@@ -1439,8 +1509,20 @@ impl AclAuthority {
         backend: &mut dyn DriveTxBackend,
         scope: DriveScope,
     ) -> Result<(AclEpoch, Permissions), Denied> {
+        Self::primary_state(backend, scope).map(|(epoch, ceiling, _)| (epoch, ceiling))
+    }
+
+    /// [`Self::primary_policy`] and the workspace's restore generation.
+    fn primary_state(
+        backend: &mut dyn DriveTxBackend,
+        scope: DriveScope,
+    ) -> Result<(AclEpoch, Permissions, Uuid), Denied> {
         match backend.get_workspace(scope) {
-            Ok(workspace) => Ok((workspace.acl_epoch, workspace.ceiling)),
+            Ok(workspace) => Ok((
+                workspace.acl_epoch,
+                workspace.ceiling,
+                workspace.restore_generation,
+            )),
             Err(err) if err.code == DriveErrorCode::NotFound => Err(Denied::Hidden),
             Err(_) => Err(Denied::Unavailable),
         }
@@ -1486,12 +1568,13 @@ impl AclAuthority {
         include_trashed: bool,
     ) -> Result<Effective, Denied> {
         // The epoch always comes from the primary first, even when the cache could answer.
-        let (epoch, ceiling) = Self::primary_policy(backend, scope)?;
+        let (epoch, ceiling, restore_generation) = Self::primary_state(backend, scope)?;
         let key = CacheKey {
             scope,
             principal: actor_id,
             item_id,
             epoch,
+            restore_generation,
         };
         let cache = self.cache.as_ref().filter(|_| !include_trashed);
         if let Some(grant) = cache.and_then(|cache| cache.get(&key, self.now())) {
@@ -1674,6 +1757,16 @@ impl DriveAuthorizer for AclAuthority {
     ) -> Result<(), DriveError> {
         let scope = tx.scope();
         self.ledger_revocation(tx, scope, revocation, epoch)
+    }
+
+    fn record_purge(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        items: &[ItemId],
+        epoch: AclEpoch,
+    ) -> Result<(), DriveError> {
+        let scope = tx.scope();
+        self.ledger_purge(tx, scope, items, epoch)
     }
 }
 
@@ -3343,6 +3436,7 @@ mod tests {
             principal: actor(BOB),
             item_id: item(30),
             epoch: AclEpoch(epoch),
+            restore_generation: Uuid::nil(),
         };
         let grant = Grant {
             role: ShareRole::Editor,
@@ -3360,6 +3454,13 @@ mod tests {
         assert_eq!(cache.get(&key(5), UnixTime(99)), Some(grant));
         // A newer epoch read from the primary never matches the stale entry.
         assert_eq!(cache.get(&key(6), UnixTime(99)), None);
+        // After a restore the epoch can come back to 5, but under a new restore
+        // generation: the decision cached before the restore never matches again.
+        let restored = CacheKey {
+            restore_generation: Uuid::from_u128(7),
+            ..key(5)
+        };
+        assert_eq!(cache.get(&restored, UnixTime(99)), None);
         // The membership behind the entry has lapsed.
         assert_eq!(cache.get(&key(5), UnixTime(100)), None);
         assert_eq!(cache.len(), 1);
