@@ -42,6 +42,7 @@ use web_sys::{
 
 /// Local UI callback wrapper safe inside Leptos `<Show>` closures.
 pub type LocalCb<T> = StoredValue<Box<dyn Fn(T)>, LocalStorage>;
+pub type LocalRetCb<T, R> = StoredValue<Box<dyn Fn(T) -> R>, LocalStorage>;
 pub type LocalVoidCb = StoredValue<Box<dyn Fn()>, LocalStorage>;
 
 const BTN_SEC: &str = "icon-btn";
@@ -174,6 +175,85 @@ fn dress_all(d: &Document, items: &[(&str, &str, &str)]) {
 }
 
 /// Say why a document is open for viewing only, or hide the message.
+/// Zoom levels offered in the list, in percent.
+const ZOOM_STEPS: [u32; 8] = [25, 50, 75, 100, 150, 200, 300, 400];
+
+/// The laid out size of the drawing canvas, in CSS pixels.
+fn canvas_size() -> (f32, f32) {
+    doc()
+        .and_then(|d| d.get_element_by_id(CANVAS_ID))
+        .map_or((800.0, 600.0), |c| {
+            (
+                c.client_width().max(1) as f32,
+                c.client_height().max(1) as f32,
+            )
+        })
+}
+
+/// One tab per page, the shown one selected, and the zoom level shown.
+fn sync_pages(d: &Document, st: &RosoomEditorState, sig: &Rc<RefCell<Vec<(u32, String)>>>) {
+    let pages: Vec<(u32, String)> = st
+        .summary
+        .as_ref()
+        .map(|s| s.pages.iter().map(|p| (p.index, p.name.clone())).collect())
+        .unwrap_or_default();
+    if let Some(tabs) = d.get_element_by_id("rosoomPageTabs") {
+        if *sig.borrow() != pages {
+            tabs.set_inner_html("");
+            for (index, name) in &pages {
+                let b = mk(d, "button", "scene-page-tab", "");
+                attr(&b, "type", "button");
+                attr(&b, "role", "tab");
+                attr(&b, "data-page", &index.to_string());
+                let bdi = mk(d, "bdi", "", "");
+                attr(&bdi, "dir", "auto");
+                let label = if name.trim().is_empty() {
+                    (index + 1).to_string()
+                } else {
+                    name.clone()
+                };
+                set_text(&bdi, &label);
+                let _ = b.append_child(&bdi);
+                let _ = tabs.append_child(&b);
+            }
+            *sig.borrow_mut() = pages;
+        }
+        let shown = st.active_page_summary().map(|p| p.index);
+        let tabs_list = tabs.children();
+        for i in 0..tabs_list.length() {
+            if let Some(tab) = tabs_list.item(i) {
+                let on = tab.get_attribute("data-page").and_then(|v| v.parse().ok()) == shown;
+                attr(&tab, "aria-selected", &on.to_string());
+                attr(&tab, "tabindex", if on { "0" } else { "-1" });
+            }
+        }
+    }
+    let pct = (st.transform.zoom * 100.0).round() as u32;
+    if let Some(sec) = d.get_element_by_id("rosoomEditor") {
+        attr(&sec, "data-rosoom-page", &st.active_page.to_string());
+        attr(&sec, "data-rosoom-zoom", &pct.to_string());
+    }
+    if let Some(sel) = d
+        .get_element_by_id("rosoomZoomLevel")
+        .and_then(|el| el.dyn_into::<web_sys::HtmlSelectElement>().ok())
+    {
+        if let Some(custom) = d.get_element_by_id("rosoomZoomCustom") {
+            attr(&custom, "value", &pct.to_string());
+            set_text(&custom, &format!("{pct}%"));
+        }
+        let value = pct.to_string();
+        if sel.value() != value {
+            sel.set_value(&value);
+            if sel.value() != value {
+                if let Some(custom) = d.get_element_by_id("rosoomZoomCustom") {
+                    let _ = custom.set_attribute("selected", "");
+                }
+                sel.set_selected_index(0);
+            }
+        }
+    }
+}
+
 fn sync_view_only(
     d: &Document,
     id: &str,
@@ -213,6 +293,7 @@ pub fn RosoomEditorView(
     strings: Memo<LocaleStrings>,
     on_op: LocalCb<SceneOp>,
     on_select: LocalCb<Option<SceneTarget>>,
+    on_select_page: LocalRetCb<u32, bool>,
     on_commit_text: LocalVoidCb,
     on_export: LocalCb<LocalFormat>,
 ) -> impl IntoView {
@@ -268,6 +349,20 @@ pub fn RosoomEditorView(
             emit_op(op);
         }
     };
+
+    // Zoom around the middle of the canvas, as the zoom buttons and the zoom list do.
+    let zoom_to = move |zoom: f32| {
+        let (w, h) = canvas_size();
+        rosoom.update(|st| {
+            let factor = zoom / st.transform.zoom;
+            if let Ok(mid) = ScenePoint::new(w * 0.5, h * 0.5) {
+                let _ = st.transform.zoom_at(factor, mid);
+            }
+        });
+    };
+    let zoom_by =
+        move |factor: f32| zoom_to(rosoom.with_untracked(|st| st.transform.zoom) * factor);
+    let pages_sig: Rc<RefCell<Vec<(u32, String)>>> = Rc::new(RefCell::new(Vec::new()));
 
     let mounted = Rc::new(RefCell::new(false));
     let outline_sig: Rc<RefCell<OutlineSig>> = Rc::new(RefCell::new(Vec::new()));
@@ -447,6 +542,92 @@ pub fn RosoomEditorView(
                 attr(&b_apply, "type", "submit");
                 let _ = body.append_child(&form);
                 let _ = sec.append_child(&body);
+
+                // Pages as tabs along the bottom, as in Visio, beside the zoom controls.
+                let bar = mk(&d, "div", "scene-page-bar", "rosoomPageBar");
+                let tabs = mk(&d, "div", "scene-page-tabs", "rosoomPageTabs");
+                attr(&tabs, "role", "tablist");
+                bag.on(&tabs, "click", move |ev| {
+                    let page = ev
+                        .target()
+                        .and_then(|t| t.dyn_into::<Element>().ok())
+                        .and_then(|el| el.closest("[data-page]").ok().flatten())
+                        .and_then(|el| el.get_attribute("data-page"))
+                        .and_then(|v| v.parse::<u32>().ok());
+                    if let Some(page) = page {
+                        on_select_page.with_value(|f| f(page));
+                    }
+                });
+                bag.on(&tabs, "keydown", move |ev| {
+                    let Some(ev) = ev.dyn_ref::<web_sys::KeyboardEvent>() else {
+                        return;
+                    };
+                    let step: i32 = match ev.key().as_str() {
+                        "ArrowRight" => 1,
+                        "ArrowLeft" => -1,
+                        _ => return,
+                    };
+                    ev.prevent_default();
+                    // Arrows follow the reading direction of the page.
+                    let rtl = doc()
+                        .and_then(|d| d.document_element())
+                        .and_then(|el| el.get_attribute("dir"))
+                        .is_some_and(|dir| dir == "rtl");
+                    let step = if rtl { -step } else { step };
+                    let next = rosoom.with_untracked(|st| {
+                        let pages: Vec<u32> =
+                            st.summary.as_ref()?.pages.iter().map(|p| p.index).collect();
+                        let at = pages.iter().position(|p| *p == st.active_page)? as i32;
+                        pages
+                            .get((at + step).clamp(0, pages.len() as i32 - 1) as usize)
+                            .copied()
+                    });
+                    if let Some(page) = next {
+                        if on_select_page.with_value(|f| f(page)) {
+                            if let Some(tab) = doc().and_then(|d| {
+                                d.query_selector(&format!("#rosoomPageTabs [data-page=\"{page}\"]"))
+                                    .ok()
+                                    .flatten()
+                            }) {
+                                if let Ok(tab) = tab.dyn_into::<web_sys::HtmlElement>() {
+                                    let _ = tab.focus();
+                                }
+                            }
+                        }
+                    }
+                });
+                let _ = bar.append_child(&tabs);
+                let zg = mk(&d, "div", "pdf-toolbar-group scene-zoom", "rosoomZoomBar");
+                attr(&zg, "role", "toolbar");
+                icon_btn(&d, bag, &zg, BTN_SEC, "rosoomZoomOut", move || {
+                    zoom_by(1.0 / 1.25)
+                });
+                let sel = mk(&d, "select", "scene-zoom-level", "rosoomZoomLevel");
+                let custom = mk(&d, "option", "", "rosoomZoomCustom");
+                attr(&custom, "hidden", "");
+                let _ = sel.append_child(&custom);
+                for pct in ZOOM_STEPS {
+                    let opt = mk(&d, "option", "", "");
+                    attr(&opt, "value", &pct.to_string());
+                    set_text(&opt, &format!("{pct}%"));
+                    let _ = sel.append_child(&opt);
+                }
+                bag.on(&sel, "change", move |ev| {
+                    let pct = ev
+                        .target()
+                        .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
+                        .and_then(|el| el.value().parse::<f32>().ok());
+                    if let Some(pct) = pct {
+                        zoom_to(pct / 100.0);
+                    }
+                });
+                with_tip(&d, &zg, &sel);
+                icon_btn(&d, bag, &zg, BTN_SEC, "rosoomZoomIn", move || zoom_by(1.25));
+                icon_btn(&d, bag, &zg, BTN_SEC, "rosoomFitPage", move || {
+                    rosoom.update(|st| st.fit_pending = true)
+                });
+                let _ = bar.append_child(&zg);
+                let _ = sec.append_child(&bar);
                 let _ = host.append_child(&sec);
             });
         }
@@ -501,8 +682,18 @@ pub fn RosoomEditorView(
                     ("rosoomSaveDrawio", icons::SAVE, &s.save_copy),
                     ("rosoomExportSvg", icons::PICTURE, &s.rosoom_export_svg),
                     ("rosoomLabelApply", icons::CHECK, &s.rosoom_label_apply),
+                    ("rosoomZoomIn", icons::ZOOM_IN, &s.rosoom_zoom_in),
+                    ("rosoomZoomOut", icons::ZOOM_OUT, &s.rosoom_zoom_out),
+                    ("rosoomFitPage", icons::FIT_PAGE, &s.rosoom_fit_page),
+                    ("rosoomZoomLevel", "", &s.rosoom_zoom_level),
                 ],
             );
+            if let Some(el) = by_id("rosoomPageTabs") {
+                attr(&el, "aria-label", &s.rosoom_pages);
+            }
+            if let Some(el) = by_id("rosoomZoomBar") {
+                attr(&el, "aria-label", &s.rosoom_zoom_level);
+            }
             for (bid, txt) in [
                 ("rosoomPartialBanner", s.rosoom_partial_warning.as_str()),
                 (
@@ -589,7 +780,19 @@ pub fn RosoomEditorView(
                     }
                 });
             }
-            sync_view_only(&d, "rosoomViewOnlyBanner", st.inspect_failed, strings);
+            // Too large to edit, it is open for viewing with what could be shown.
+            let too_large = st
+                .summary
+                .as_ref()
+                .is_some_and(|x| x.too_large)
+                .then_some(WebErrorCode::Limit);
+            sync_view_only(
+                &d,
+                "rosoomViewOnlyBanner",
+                st.inspect_failed.or(too_large),
+                strings,
+            );
+            sync_pages(&d, st, &pages_sig);
             for id in [
                 "rosoomAddRect",
                 "rosoomAddRounded",
@@ -2024,6 +2227,7 @@ impl SceneSurface {
         let input = |grid| DragInput {
             shift: ev.shift_key(),
             alt: ev.alt_key(),
+            ctrl: ev.ctrl_key() || ev.meta_key(),
             grid,
             threshold: DRAG_THRESHOLD_PX * scale,
         };

@@ -267,5 +267,10 @@
   "shara2e7ShapesUnlisted": "في هذه الشريحة عناصر كثيرة. تظهر في القائمة العناصر الأولى فقط ويمكن تغييرها هنا.",
   "presentFullscreenHint": "لا تسمح المتصفحات بملء الشاشة إلا من نافذة الجمهور. انتقل إليها وانقر «انقر لملء الشاشة»، أو اضغط F فيها.",
   "presentFullscreenRefused": "لم يسمح المتصفح بملء الشاشة. يستمر العرض في هذه النافذة.",
-  "audienceFullscreen": "انقر لملء الشاشة"
+  "audienceFullscreen": "انقر لملء الشاشة",
+  "rosoomZoomIn": "تكبير",
+  "rosoomZoomOut": "تصغير",
+  "rosoomFitPage": "ملاءمة الصفحة للنافذة",
+  "rosoomZoomLevel": "مستوى التكبير",
+  "rosoomPages": "صفحات المخطط"
 }

@@ -1874,6 +1874,50 @@ html[dir="rtl"] .icon-dir {
 
 .scene-canvas-stage .engine-canvas {
   height: 320px;
+  /* Two fingers pinch to zoom and one drags a shape, so the page does not scroll. */
+  touch-action: none;
+}
+
+.scene-page-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 6px;
+  border-block-start: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+}
+
+.scene-page-tabs {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.scene-page-tab {
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: 0 0 6px 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.scene-page-tab[aria-selected="true"] {
+  border-color: var(--border, rgba(127, 127, 127, 0.3));
+  border-block-start-color: transparent;
+  font-weight: 600;
+}
+
+.scene-zoom-level {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 6px;
+  padding: 2px 4px;
 }
 
 /* A slide keeps its own proportions, so what is drawn and the handles on it line up. */

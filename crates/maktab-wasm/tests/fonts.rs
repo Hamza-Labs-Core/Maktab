@@ -541,9 +541,12 @@ fn worker_sources_respect_the_platform_guardrails() {
                 "{line}"
             );
         } else if line.starts_with("rosoom = [") {
+            // The reader that shows what fits of a diagram too large to read whole
+            // names five crates rosoom-core already depends on, at the same versions,
+            // so the engine's dependency tree is unchanged. Nothing else may join.
             assert_eq!(
                 line,
-                "rosoom = [\"dep:rosoom-core\", \"dep:rosoom-render\"]"
+                "rosoom = [\"dep:rosoom-core\", \"dep:rosoom-render\", \"dep:roxmltree\", \"dep:flate2\", \"dep:base64\", \"dep:percent-encoding\", \"dep:anyhow\"]"
             );
         } else if line.starts_with("shara2e7-") {
             shara2e7_crates += 1;
@@ -638,7 +641,12 @@ fn worker_sources_respect_the_platform_guardrails() {
     );
     let wathaeq_dir = root.join("src").join("wathaeq");
     let nosos_file = root.join("src").join("nosos.rs");
-    let rosoom_file = root.join("src").join("rosoom.rs");
+    // The Rosoom worker's sources: the session, and the reader that shows what fits
+    // of a diagram too large to read whole. Both build only with the rosoom feature.
+    let rosoom_files = [
+        root.join("src").join("rosoom.rs"),
+        root.join("src").join("rosoom_fit.rs"),
+    ];
     let shara2e7_file = root.join("src").join("shara2e7.rs");
     for (path, text) in &source_files {
         for needle in always_forbidden {
@@ -678,7 +686,7 @@ fn worker_sources_respect_the_platform_guardrails() {
                 );
             }
         }
-        if path != &rosoom_file {
+        if !rosoom_files.contains(path) {
             for engine_crate in [
                 "rosoom-core",
                 "rosoom_core",
