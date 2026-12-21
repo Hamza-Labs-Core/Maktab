@@ -24,6 +24,7 @@ struct SafeFields {
     /// Set only while recording a `pack.verify` event, the one place the public
     /// release manifest digest is accepted.
     allow_manifest: bool,
+    allow_collab: bool,
     /// Set only while recording an S06-02 sharing event.
     allow_share: bool,
     allow_drive_gateway: bool,
@@ -69,7 +70,8 @@ impl Visit for SafeFields {
                 | "generation"
                 | "byte_len"
                 | "replay_count"
-        ) || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
+        ) || (self.allow_collab && collab_u64(field.name()))
+            || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
             || (self.allow_pdf && matches!(field.name(), "tile_w" | "tile_h" | "page_count"))
         {
             self.fields.insert(field.name().into(), value.into());
@@ -178,6 +180,7 @@ impl Visit for SafeFields {
             || (self.allow_upload && upload_code(field.name(), value))
             || (self.allow_share && share_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
+            || (self.allow_collab && collab_code(field.name(), value))
             || (self.allow_pdf && pdf_code(field.name(), value))
             || (self.allow_scene && scene_code(field.name(), value))
         {
@@ -378,6 +381,37 @@ fn native_code(name: &str, value: &str) -> bool {
     }
 }
 
+/// Exact S05-01 collaboration event names permitted to emit collab allowlist fields.
+fn is_collab_event(name: &str) -> bool {
+    matches!(
+        name,
+        "collab.genesis"
+            | "engine.commit"
+            | "engine.import"
+            | "engine.undo"
+            | "preservation.verify"
+    )
+}
+
+/// S05-01 collaboration numeric fields (`schema`, `epoch`, `pending_count`, `changed_parts`).
+fn collab_u64(name: &str) -> bool {
+    matches!(name, "schema" | "epoch" | "pending_count" | "changed_parts")
+}
+
+/// S05-01 collaboration events (`collab.genesis`, `engine.commit`, `engine.import`,
+/// `engine.undo`, `preservation.verify`) allow only typed opaque protocol codes.
+/// Native file paths, document text, user content hashes, and raw updates never match.
+fn collab_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::collab::{Codec, CollabErrorCode, CollabOutcome, ExportRoute};
+    match name {
+        "codec" => Codec::from_code(value).is_some(),
+        "export_route" => ExportRoute::from_code(value).is_some(),
+        "outcome" => CollabOutcome::from_code(value).is_some(),
+        "reason" => CollabErrorCode::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
 pub(crate) struct JsonLayer {
     #[cfg(not(target_arch = "wasm32"))]
     file: std::sync::Mutex<RollingFileAppender>,
@@ -521,6 +555,7 @@ impl Layer<Registry> for JsonLayer {
                     | "audit.checkpoint"
             ),
             allow_manifest: event_name == "pack.verify",
+            allow_collab: is_collab_event(event_name),
             allow_share: matches!(
                 event_name,
                 "acl.resolve" | "invite.accept" | "link.redeem" | "gateway.check"

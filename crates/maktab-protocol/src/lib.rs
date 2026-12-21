@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub mod acl;
 pub mod audit;
 pub mod auth;
+pub mod collab;
 pub mod drive;
 pub mod drive_gateway;
 pub mod native;

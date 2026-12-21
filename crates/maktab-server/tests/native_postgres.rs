@@ -724,7 +724,7 @@ fn runtime_login_holds_nothing_outside_an_app_transaction() {
             (row.get(0), row.get(1))
         };
         assert_eq!(role, "maktab_app");
-        assert_eq!(path, "pg_catalog, public");
+        assert_eq!(path, "pg_catalog, public, pg_temp");
         tx.commit().unwrap();
     }
     let role: String = app
