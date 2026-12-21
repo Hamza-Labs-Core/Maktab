@@ -13,6 +13,7 @@ mod support;
 mod shared {
     include!("shared/worker.rs");
 }
+use maktab_protocol::web::scene::SceneRequest;
 use shared::*;
 
 #[test]
@@ -1671,4 +1672,39 @@ fn scene_text_that_is_too_long_is_refused_before_it_is_sent() {
     );
     assert_eq!(rig.applies(), 0);
     assert_eq!(rig.sup.stage(), Stage::Ready);
+}
+
+#[test]
+fn a_diagram_paints_its_open_page_and_asks_for_another_by_number() {
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    let render_pages = |rig: &Rig| -> Vec<u32> {
+        rig.posts
+            .iter()
+            .filter_map(|(req, _)| match req {
+                Request::Scene(SceneRequest::RenderPage { page, .. }) => Some(*page),
+                _ => None,
+            })
+            .collect()
+    };
+    // The first page is painted as the worker opened it.
+    assert!(rig
+        .posts
+        .iter()
+        .any(|(req, _)| matches!(req, Request::Paint(_))));
+    assert!(render_pages(&rig).is_empty());
+
+    // Another page is asked for by number, once.
+    let actions = rig.sup.set_scene_page(1);
+    rig.run(actions);
+    let pages = render_pages(&rig);
+    assert!(
+        !pages.is_empty() && pages.iter().all(|p| *p == 1),
+        "{pages:?}"
+    );
+    // The same page again asks for nothing more.
+    assert!(rig.sup.set_scene_page(1).is_empty());
 }

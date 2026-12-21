@@ -541,9 +541,12 @@ fn worker_sources_respect_the_platform_guardrails() {
                 "{line}"
             );
         } else if line.starts_with("rosoom = [") {
+            // The reader that shows what fits of a diagram too large to read whole
+            // names five crates rosoom-core already depends on, at the same versions,
+            // so the engine's dependency tree is unchanged. Nothing else may join.
             assert_eq!(
                 line,
-                "rosoom = [\"dep:rosoom-core\", \"dep:rosoom-render\"]"
+                "rosoom = [\"dep:rosoom-core\", \"dep:rosoom-render\", \"dep:roxmltree\", \"dep:flate2\", \"dep:base64\", \"dep:percent-encoding\", \"dep:anyhow\"]"
             );
         } else if line.starts_with("shara2e7-") {
             shara2e7_crates += 1;

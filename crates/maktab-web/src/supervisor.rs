@@ -359,6 +359,8 @@ pub struct WorkerSupervisor {
     viewport: Option<Viewport>,
     /// Diagram page the canvas shows.
     scene_page: u32,
+    /// Diagram page the worker has open. A fresh worker starts on the first one.
+    worker_page: u32,
     font_epoch: u32,
     pending: BTreeMap<u32, Pending>,
     in_flight: Option<InFlight>,
@@ -413,6 +415,7 @@ impl WorkerSupervisor {
             view: 0,
             viewport: None,
             scene_page: 0,
+            worker_page: 0,
             font_epoch: 0,
             pending: BTreeMap::new(),
             in_flight: None,
@@ -557,6 +560,7 @@ impl WorkerSupervisor {
 
     fn spawn(&mut self, out: &mut Vec<HostAction>) {
         self.generation = self.generation.wrapping_add(1).max(1);
+        self.worker_page = 0;
         self.stage = Stage::Booting;
         self.pending.clear();
         self.tiles.clear();
@@ -1181,8 +1185,10 @@ impl WorkerSupervisor {
         let Some(tile) = self.tiles.pop_front() else {
             return;
         };
-        // A diagram draws the page the user is on.
-        let body = if self.engine == WebEngine::Rosoom {
+        // A paint draws the page the worker has open. Another diagram page is opened
+        // and drawn by asking for it by number.
+        let turn = self.engine == WebEngine::Rosoom && self.scene_page != self.worker_page;
+        let body = if turn {
             Request::Scene(SceneRequest::RenderPage {
                 page: self.scene_page,
                 x: tile.x,
@@ -1204,6 +1210,8 @@ impl WorkerSupervisor {
         self.painting = sent.is_ok();
         if sent.is_err() {
             self.tiles.clear();
+        } else if turn {
+            self.worker_page = self.scene_page;
         }
     }
 

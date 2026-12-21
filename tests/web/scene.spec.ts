@@ -689,10 +689,11 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#rosoomUndo:enabled").click();
     await waitNum(page, box, "data-node-w", w);
 
-    // Two moves made one after the other, without waiting: both count.
+    // Two moves made one after the other, without waiting: both count. Alt turns
+    // snapping off, so the shape lands exactly where it is dropped, not on a guide.
     const rev = Number(await page.locator("#rosoomEditor").getAttribute("data-rosoom-rev"));
-    await dragBy(page, box, 40, 0);
-    await dragBy(page, box, 0, 30);
+    await dragBy(page, box, 40, 0, { keys: ["Alt"] });
+    await dragBy(page, box, 0, 30, { keys: ["Alt"] });
     await page.locator(`#rosoomEditor[data-rosoom-rev="${rev + 2}"]`).waitFor();
     await waitNum(page, box, "data-node-x", x + 40);
     await waitNum(page, box, "data-node-y", y + 30);
@@ -714,7 +715,16 @@ for (const engine of [chromium, firefox, webkit]) {
     // What fits is drawn and listed, and the editor says part is left out.
     await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
     await page.locator("#rosoomPartialBanner").waitFor();
-    assert.ok(Number(await page.locator("#rosoomEditor").getAttribute("data-rosoom-nodes")) > 0);
+    // Read-only diagrams list no shapes; what fits is drawn on the canvas.
+    const ink = await page.locator("#engineCanvas").evaluate((c: HTMLCanvasElement) => {
+      const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] > 0 && (d[i] < 160 || d[i + 1] < 160 || d[i + 2] < 160)) n++;
+      }
+      return n;
+    });
+    assert.ok(ink > 200, "the shapes that fit are drawn: " + ink + " dark pixels");
     assert.equal(await page.getByText(/can.t be shown here/i).count(), 0);
     assert.ok(await page.locator("#rosoomAddRect").isDisabled());
     assert.deepEqual(errors, []);
