@@ -710,12 +710,10 @@ impl Harness {
     pub fn with(environment: AuthEnvironment, region: HomeRegion, mode: OrgIdentityMode) -> Self {
         let clock = Arc::new(ManualClock::new(UnixTime(START_TIME)));
         let identity_ledger = Arc::new(ObjectLockedIdentityLedger::new(region));
-        let store = Arc::new(
-            InMemoryAuthStore::new().with_identity_ledger(IdentityRecorder::new(
-                identity_ledger.clone(),
-                Arc::new(OsRandom),
-            )),
-        );
+        let store = Arc::new(InMemoryAuthStore::new().with_identity_ledger(
+            IdentityRecorder::new(identity_ledger.clone(), Arc::new(OsRandom)),
+            clock.now(),
+        ));
         let streams = Arc::new(InMemoryStreams::default());
         let client_secret = random_token();
         let idp = Arc::new(FakeIdp::new(environment, clock.clone(), &client_secret));

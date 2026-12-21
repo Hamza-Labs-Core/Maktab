@@ -61,6 +61,14 @@ pub const BEGIN_APP_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_app; \
 /// only [`LOOKUP_GUC`], never a tenant or workspace scope.
 pub const DRIVE_LOCATOR_SERVICE_ROLE: &str = "maktab_drive_locator";
 
+/// The identity restore role (`0610_identity_restore_fence.sql`): the only role that may
+/// fence the identity store, read which ledger entries it has applied, and lift the fence.
+pub const IDENTITY_RESTORE_SERVICE_ROLE: &str = "maktab_identity_restore";
+
+/// Start of every transaction of the identity restore path.
+pub const BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_identity_restore; \
+     SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true);";
+
 /// First statement of every locator transaction.
 pub const SET_DRIVE_LOCATOR_ROLE_SQL: &str = "SET LOCAL ROLE maktab_drive_locator";
 

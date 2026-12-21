@@ -7,8 +7,8 @@
 //! lock, which gives the same atomicity.
 
 use crate::auth::ledger::{
-    entries_for, newest, IdentityLedgerEntry, IdentityReconcile, IdentityRecorder, IdentityRestore,
-    IdentityRevocation, IdentityTables,
+    checkpoint_after, entries_for, newest, startup, IdentityLedgerEntry, IdentityReconcile,
+    IdentityRecorder, IdentityRestore, IdentityRevocation, IdentityTables,
 };
 use crate::auth::store::StoreError;
 use maktab_crypto::dpop::Thumbprint;
@@ -251,6 +251,8 @@ struct MemoryState {
     applied: HashSet<Uuid>,
     /// `auth_restore_state.reconcile_pending`.
     restore_pending: bool,
+    /// `auth_restore_state.ledger_checkpoint`: every ledger entry older than it is applied.
+    checkpoint: Option<UnixTime>,
     unavailable: bool,
     replay_unavailable: bool,
 }
@@ -287,8 +289,14 @@ impl InMemoryNativeStore {
 
     /// Write every revocation to `recorder`'s identity ledger (see
     /// [`crate::auth::ledger`]).
-    pub fn with_identity_ledger(mut self, recorder: IdentityRecorder) -> Self {
+    pub fn with_identity_ledger(mut self, recorder: IdentityRecorder, now: UnixTime) -> Self {
+        let ledger = recorder.ledger().clone();
         self.recorder = Some(recorder);
+        // Startup: make the entries the store lacks. A ledger that cannot be read leaves
+        // the store fenced until the reconcile has run.
+        if startup(&self, ledger.as_ref(), now).is_err() {
+            self.admin().restore_pending = true;
+        }
         self
     }
 
@@ -309,7 +317,9 @@ impl InMemoryNativeStore {
         now: UnixTime,
     ) -> Result<(), StoreError> {
         match &self.recorder {
-            Some(recorder) => recorder.record(&mut state.applied, revocation, now),
+            Some(recorder) => recorder
+                .record(&mut state.applied, revocation, now)
+                .map(|_| ()),
             None => Ok(()),
         }
     }
@@ -704,20 +714,72 @@ fn revoke_sid_locked(state: &mut MemoryState, sid_mac: &Mac32, now: UnixTime) ->
     revoked
 }
 
+/// Make one ledger entry of the native tables again. Whether it was one of them.
+fn redo_locked(state: &mut MemoryState, revocation: &IdentityRevocation, now: UnixTime) -> bool {
+    match revocation {
+        IdentityRevocation::Family { family, .. } => {
+            revoke_family_locked(state, *family, now);
+        }
+        IdentityRevocation::FamiliesForSid { sid_mac } => {
+            revoke_sid_locked(state, sid_mac, now);
+        }
+        IdentityRevocation::Device { tenant, device } => {
+            revoke_device_locked(state, *tenant, *device, now);
+        }
+        _ => return false,
+    }
+    true
+}
+
+impl InMemoryNativeStore {
+    /// Make every entry of `ledger` the state lacks again. How many.
+    fn redo_missing(
+        &self,
+        state: &mut MemoryState,
+        ledger: &[IdentityLedgerEntry],
+        now: UnixTime,
+    ) -> usize {
+        let region = self.recorder.as_ref().map(|r| r.ledger().region());
+        let mut redone = 0;
+        for entry in entries_for(ledger, region, IdentityTables::Native) {
+            if !state.applied.contains(&entry.entry_id)
+                && redo_locked(state, &entry.revocation, now)
+            {
+                state.applied.insert(entry.entry_id);
+                redone += 1;
+            }
+        }
+        if let Some(checkpoint) = checkpoint_after(ledger) {
+            state.checkpoint = state.checkpoint.max(Some(checkpoint));
+        }
+        redone
+    }
+}
+
 impl IdentityRestore for InMemoryNativeStore {
     fn mark_restored(&self) -> Result<(), StoreError> {
         self.lock()?.restore_pending = true;
         Ok(())
     }
 
-    fn fence_unreconciled(&self, ledger: &[IdentityLedgerEntry]) -> Result<bool, StoreError> {
+    fn fenced(&self) -> Result<bool, StoreError> {
+        Ok(self.lock()?.restore_pending)
+    }
+
+    fn checkpoint(&self) -> Result<Option<UnixTime>, StoreError> {
+        Ok(self.lock()?.checkpoint)
+    }
+
+    fn apply_missing(
+        &self,
+        ledger: &[IdentityLedgerEntry],
+        now: UnixTime,
+    ) -> Result<usize, StoreError> {
         let mut state = self.lock()?;
-        let region = self.recorder.as_ref().map(|r| r.ledger().region());
-        let missing = entries_for(ledger, region, IdentityTables::Native)
-            .iter()
-            .any(|entry| !state.applied.contains(&entry.entry_id));
-        state.restore_pending |= missing;
-        Ok(state.restore_pending)
+        if state.restore_pending {
+            return Ok(0);
+        }
+        Ok(self.redo_missing(&mut state, ledger, now))
     }
 
     fn reconcile_identity(
@@ -726,34 +788,13 @@ impl IdentityRestore for InMemoryNativeStore {
         now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError> {
         let mut state = self.lock()?;
-        let region = self.recorder.as_ref().map(|r| r.ledger().region());
-        let entries = entries_for(ledger, region, IdentityTables::Native);
-        if !state.restore_pending
-            && entries
-                .iter()
-                .all(|entry| state.applied.contains(&entry.entry_id))
-        {
-            return Ok(IdentityReconcile::default());
-        }
-        let mut done = IdentityReconcile::default();
-        for entry in entries {
-            if state.applied.contains(&entry.entry_id) {
-                continue;
-            }
-            match &entry.revocation {
-                IdentityRevocation::Family { family, .. } => {
-                    revoke_family_locked(&mut state, *family, now);
-                }
-                IdentityRevocation::FamiliesForSid { sid_mac } => {
-                    revoke_sid_locked(&mut state, sid_mac, now);
-                }
-                IdentityRevocation::Device { tenant, device } => {
-                    revoke_device_locked(&mut state, *tenant, *device, now);
-                }
-                _ => continue,
-            }
-            state.applied.insert(entry.entry_id);
-            done.redone += 1;
+        let redone = self.redo_missing(&mut state, ledger, now);
+        let mut done = IdentityReconcile {
+            redone,
+            ..IdentityReconcile::default()
+        };
+        if !state.restore_pending {
+            return Ok(done);
         }
         // The safe default: a refresh secret spent after the backup is unspent again here,
         // so every native sign-in issued before the restore point (and the newest ledger
@@ -770,7 +811,7 @@ impl IdentityRestore for InMemoryNativeStore {
                 transaction.used_at = Some(now);
             }
         }
-        done.lifted = state.restore_pending;
+        done.lifted = true;
         state.restore_pending = false;
         Ok(done)
     }

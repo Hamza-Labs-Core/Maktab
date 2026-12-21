@@ -30,8 +30,8 @@ use maktab_protocol::drive::{
 };
 use maktab_protocol::drive_gateway::{BlobRegion, RolloutMode};
 use maktab_protocol::sharing::{
-    CreateInviteRequest, GroupId, InviteId, LinkAudience, LinkId, PatchLinkRequest, ShareAction,
-    ShareChannel, ShareRole,
+    CreateInviteRequest, CreateLinkRequest, GroupId, InviteId, LinkAudience, LinkId,
+    PatchLinkRequest, ShareAction, ShareChannel, ShareRole,
 };
 use maktab_protocol::DocumentId;
 use maktab_server::clock::ManualClock;
@@ -1136,6 +1136,10 @@ const WRITES: &[Write] = &[
         &[("drive/gateway/pg_store.rs::reconcile_workspace", RECONCILE)],
     ),
     (
+        "drive/pg/share.rs::link_visits_end_all",
+        &[("drive/gateway/pg_store.rs::reconcile_workspace", RECONCILE)],
+    ),
+    (
         "drive/pg/share.rs::link_update",
         &[
             ("drive/links.rs::patch", LINK_PATCHES),
@@ -1504,6 +1508,33 @@ fn the_guard_sees_split_quoted_lower_case_and_dynamic_writes() {
         ),
         ("SELECT 1 FROM acl_entries FOR UPDATE", false),
         ("UPDATE share_links SET revoked = true", false),
+        // A comment between the keyword and the table.
+        ("UPDATE /* the grants */ acl_entries SET role = 1", true),
+        ("DELETE -- every row\n FROM acl_entries", true),
+        (
+            "UPDATE /* outer /* nested */ still */ acl_entries SET a = 1",
+            true,
+        ),
+        // `--` inside a string literal is not a comment.
+        ("SELECT '--'; UPDATE acl_entries SET role = 1", true),
+        ("SELECT 'it''s -- fine'; DELETE FROM acl_entries", true),
+        // A comment is not a write.
+        ("SELECT 1; -- UPDATE acl_entries SET role = 1", false),
+        ("SELECT 1 /* DELETE FROM acl_entries */", false),
+        // MERGE writes the merged table when it updates or deletes.
+        (
+            "MERGE INTO acl_entries e USING src s ON e.a = s.a \
+             WHEN MATCHED THEN UPDATE SET role = s.role",
+            true,
+        ),
+        (
+            "merge into public.acl_entries e using src s on true when matched then delete",
+            true,
+        ),
+        (
+            "MERGE INTO share_links l USING acl_entries e ON true WHEN MATCHED THEN DELETE",
+            false,
+        ),
     ] {
         let found = write_guard::writes(&write_guard::normalize(sql), &tables);
         assert_eq!(!found.tables.is_empty(), expected, "{sql}");
@@ -1532,6 +1563,47 @@ fn the_guard_sees_split_quoted_lower_case_and_dynamic_writes() {
     assert!(write_guard::writes(&write_guard::rust_sql(built), &tables).dynamic);
     let locked = "tx.query(\"SELECT 1 FROM acl_entries FOR UPDATE\", &[&a])";
     assert!(!write_guard::writes(&write_guard::rust_sql(locked), &tables).dynamic);
+    // A `--` in a Rust string ends with that string.
+    let pieces =
+        "tx.execute(\"SELECT 1 -- note\", &[]); tx.execute(\"DELETE FROM acl_entries\", &[])";
+    assert_eq!(
+        write_guard::writes(&write_guard::rust_sql(pieces), &tables).tables,
+        ["acl_entries"]
+    );
+    let commented = "tx.execute(\"UPDATE /* x */ acl_entries SET a = 1\", &[])";
+    assert_eq!(
+        write_guard::writes(&write_guard::rust_sql(commented), &tables).tables,
+        ["acl_entries"]
+    );
+    // A function body under any dollar tag is read whole, also past a `$$` inside it.
+    let migration = "-- header\n\
+        CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $body$\n\
+        BEGIN\n\
+            EXECUTE $q$SELECT 1$q$;\n\
+            PERFORM '$$';\n\
+            DELETE FROM acl_entries;\n\
+        END\n\
+        $body$;\n\
+        CREATE FUNCTION g() RETURNS void LANGUAGE sql AS $$ SELECT 1 $$;\n\
+        UPDATE acl_entries SET a = 1; -- a one-off statement\n";
+    let bodies = write_guard::migration_functions("x.sql", migration);
+    let found: Vec<(&str, Vec<String>)> = bodies
+        .iter()
+        .map(|body| {
+            (
+                body.at.as_str(),
+                write_guard::writes(&body.sql, &tables).tables,
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("x.sql::f", vec![String::from("acl_entries")]),
+            ("x.sql::g", vec![]),
+            ("x.sql::(statement)", vec![String::from("acl_entries")]),
+        ]
+    );
     // A name passed on rather than called.
     let code = "fn caller() { let f = Store::acl_delete_entry; tx.map(f) }";
     assert!(write_guard::references(code, "acl_delete_entry"));
@@ -1639,6 +1711,98 @@ fn counters(s: &Stage) -> Counters {
         .expect("link_pressure")
         .map(|row| (row.get(0), row.get(1), row.get(2)));
     (sources, pressure)
+}
+
+/// A restore must not reopen a one-time code that was used after the backup, or keep a
+/// link visitor's session alive across the restore.
+#[test]
+fn a_restore_ends_one_time_codes_and_link_sessions() {
+    let Some(s) = Stage::new("link_visits") else {
+        return;
+    };
+    let w = &s.w;
+    let request = CreateLinkRequest {
+        passcode: Some(String::from("open sesame")),
+        otp_required: true,
+        ..w.link_request(LinkAudience::Anyone, ShareRole::Viewer)
+    };
+    let (_, token) = w.link(s.shared, &request);
+    let location = w.locate_link(&token).expect("routable");
+    let passcode = SecretString::new("open sesame");
+    let nonce = share_db::browser_nonce();
+    let bare = w.gate(&token, &nonce);
+    let gated = GateRequest {
+        passcode: Some(&passcode),
+        ..bare
+    };
+    let mailbox = SecretString::new("visitor@example.com");
+    let (challenge, code, _) = w
+        .challenge(location, gated, Some(&mailbox))
+        .expect("a code is mailed");
+    let live_sessions = || -> i64 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT count(*) FROM link_sessions WHERE revoked_at IS NULL",
+                &[],
+            )
+            .expect("link sessions")
+            .get(0)
+    };
+    let open_challenges = || -> i64 {
+        w.db.connect_superuser()
+            .query_one(
+                "SELECT count(*) FROM link_challenges WHERE consumed_at IS NULL",
+                &[],
+            )
+            .expect("challenges")
+            .get(0)
+    };
+    assert!(live_sessions() > 0, "the stage's visitors have sessions");
+    s.known.set(w.ledger.read_all().expect("ledger").len());
+    s.backup("backup");
+
+    // After the backup the visitor uses the code, once.
+    let redeem = || {
+        w.redeem(
+            location,
+            &Redemption {
+                gate: bare,
+                otp: Some((challenge, &code)),
+            },
+        )
+        .granted()
+        .is_some()
+    };
+    assert!(redeem());
+    assert!(!redeem(), "a code opens the link once");
+    // Something is taken away after the backup, so the workspace is reconciled.
+    let narrow = PatchLinkRequest {
+        tiles_only: Some(true),
+        ..PatchLinkRequest::default()
+    };
+    s.patch(s.shared, &s.folder_link, narrow);
+
+    s.restore("backup");
+    assert_eq!(open_challenges(), 1, "the restored code is open again");
+    assert_eq!(s.fence(), 1);
+    s.reconcile();
+    assert_eq!(open_challenges(), 0);
+    assert!(!redeem(), "the code used after the backup stays used");
+    assert_eq!(live_sessions(), 0, "every visitor opens the link again");
+    // A new code works as usual.
+    let (again, again_code, _) = w
+        .challenge(location, gated, Some(&mailbox))
+        .expect("a new code");
+    assert!(w
+        .redeem(
+            location,
+            &Redemption {
+                gate: bare,
+                otp: Some((again, &again_code)),
+            },
+        )
+        .granted()
+        .is_some());
 }
 
 /// A restore must not reset a passcode lockout or take a link off its daily ceiling of

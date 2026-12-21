@@ -7,6 +7,11 @@
 //! (`UPDATE {table}`, `format!`, `EXECUTE format('UPDATE %I ...')`, `|| quote_ident(...)`)
 //! is dynamic: the guards refuse it unless it is listed. Callers are found by name, also
 //! where a function is passed on or stored rather than called (`.map(Self::revoke)`).
+//!
+//! SQL comments (`--` and `/* */`, also between a keyword and its table) are removed
+//! first, but never inside a string literal (`'--'`). A function body may be quoted with
+//! any dollar tag (`$body$ ... $body$`), and `MERGE ... THEN UPDATE` or `THEN DELETE`
+//! writes the merged table.
 
 #![allow(dead_code)]
 
@@ -141,10 +146,69 @@ fn classify(text: &[u8]) -> Vec<Kind> {
     kinds
 }
 
-/// Lower case, without double quotes, with single quotes, backslashes and punctuation that splits SQL across string
-/// pieces turned into spaces, and runs of space folded.
+/// SQL without its comments: `-- ...` to the end of the line and `/* ... */` (nested)
+/// become a space. String literals (`'...'`, with `''` inside) and quoted names (`"..."`)
+/// are kept whole, so `'--'` is not a comment. Dollar quotes are kept as they are: the
+/// SQL inside a function body is read too.
+pub fn strip_sql_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if c == b'-' && next == Some(b'-') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(b' ');
+        } else if c == b'/' && next == Some(b'*') {
+            let mut depth = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push(b' ');
+        } else if c == b'\'' || c == b'"' {
+            // A string literal or a quoted name, kept whole; a doubled quote stays inside.
+            out.push(c);
+            i += 1;
+            while i < bytes.len() {
+                out.push(bytes[i]);
+                if bytes[i] == c {
+                    if bytes.get(i + 1) == Some(&c) {
+                        out.push(c);
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).expect("comments end at ASCII bytes")
+}
+
+/// Lower case, without comments and double quotes, with single quotes, backslashes and
+/// punctuation that splits SQL across string pieces turned into spaces, and runs of space
+/// folded.
 pub fn normalize(text: &str) -> String {
-    let spaced: String = text
+    let spaced: String = strip_sql_comments(text)
         .chars()
         .map(|c| match c {
             '\'' | '\\' | '(' | ')' | ',' | ';' | '\n' | '\r' | '\t' => ' ',
@@ -187,6 +251,7 @@ pub fn writes(sql: &str, tables: &[&str]) -> Writes {
     let words: Vec<&str> = sql.split(' ').collect();
     let mut found = Writes::default();
     let mut inserting: Option<&str> = None;
+    let mut merging: Option<&str> = None;
     let target = |found: &mut Writes, from: usize| {
         let mut at = from;
         while let Some(word) = words.get(at) {
@@ -208,6 +273,23 @@ pub fn writes(sql: &str, tables: &[&str]) -> Writes {
         match *word {
             "insert" if next == "into" => {
                 inserting = words.get(i + 2).map(|word| ident(word));
+            }
+            "merge" if next == "into" => {
+                let at = if words.get(i + 2) == Some(&"only") {
+                    i + 3
+                } else {
+                    i + 2
+                };
+                merging = words.get(at).map(|word| ident(word));
+                if words.get(at).is_some_and(|word| is_dynamic(word)) {
+                    found.dynamic = true;
+                }
+            }
+            // MERGE ... WHEN MATCHED THEN UPDATE / THEN DELETE writes the merged table.
+            "update" | "delete" if before == "then" => {
+                if let Some(table) = merging.filter(|table| tables.contains(table)) {
+                    found.tables.push(table.to_owned());
+                }
             }
             "update" if before == "do" => {
                 if let Some(table) = inserting.filter(|table| tables.contains(table)) {
@@ -267,7 +349,8 @@ fn sql_of(bytes: &[u8], kinds: &[Kind]) -> String {
                         .trim_end_matches(['"', ','])
                         .trim()
                         .is_empty();
-                    sql += if joins { " " } else { " {code} " };
+                    // A line break between pieces: a `--` in one string ends with it.
+                    sql += if joins { "\n" } else { "\n{code}\n" };
                     code.clear();
                 }
                 sql.push(*b as char);
@@ -278,7 +361,7 @@ fn sql_of(bytes: &[u8], kinds: &[Kind]) -> String {
     }
     // Code after the last string can still add to it.
     if !code.trim().trim_start_matches('"').trim().is_empty() {
-        sql += " {code} ";
+        sql += "\n{code}\n";
     }
     sql
 }
@@ -354,41 +437,68 @@ pub fn sql_functions() -> Vec<Body> {
             .to_string_lossy()
             .into_owned();
         let text = std::fs::read_to_string(&path).expect("migration text");
-        // Without comments.
-        let text: String = text
-            .lines()
-            .map(|line| line.split("--").next().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let lower = text.to_ascii_lowercase();
-        let mut statements = String::new();
-        let mut rest = 0;
-        loop {
-            let Some(found) = find_function(&lower[rest..]) else {
-                statements += &text[rest..];
-                break;
-            };
-            let (start, name) = (rest + found.0, found.1);
-            statements += &text[rest..start];
-            // The body is between the first two `$$` after the name; the function ends
-            // after the second.
-            let open = lower[start..].find("$$").map(|at| start + at + 2);
-            let close = open.and_then(|open| lower[open..].find("$$").map(|at| open + at + 2));
-            let end = close.unwrap_or(text.len());
-            bodies.push(Body {
-                at: format!("{file}::{name}"),
-                sql: normalize(&text[start..end]),
-                code: String::new(),
-            });
-            rest = end;
-        }
-        bodies.push(Body {
-            at: format!("{file}::(statement)"),
-            sql: normalize(&statements),
-            code: String::new(),
-        });
+        bodies.extend(migration_functions(&file, &text));
     }
     bodies
+}
+
+/// The functions of one migration whole, and its other statements as `file::(statement)`.
+pub fn migration_functions(file: &str, text: &str) -> Vec<Body> {
+    let text = strip_sql_comments(text);
+    let lower = text.to_ascii_lowercase();
+    let mut bodies = Vec::new();
+    let mut statements = String::new();
+    let mut rest = 0;
+    loop {
+        let Some(found) = find_function(&lower[rest..]) else {
+            statements += &text[rest..];
+            break;
+        };
+        let (start, name) = (rest + found.0, found.1);
+        statements += &text[rest..start];
+        // The body is quoted with the first dollar tag after the name (`$$`, `$body$`);
+        // the function ends where the same tag closes it.
+        let end = dollar_tag(&lower[start..])
+            .and_then(|(at, tag)| {
+                let open = start + at + tag.len();
+                lower[open..]
+                    .find(&tag)
+                    .map(|close| open + close + tag.len())
+            })
+            .unwrap_or(text.len());
+        bodies.push(Body {
+            at: format!("{file}::{name}"),
+            sql: normalize(&text[start..end]),
+            code: String::new(),
+        });
+        rest = end;
+    }
+    bodies.push(Body {
+        at: format!("{file}::(statement)"),
+        sql: normalize(&statements),
+        code: String::new(),
+    });
+    bodies
+}
+
+/// The first dollar-quote tag (`$$`, `$body$`) in `lower`: where it starts, and the tag.
+fn dollar_tag(lower: &str) -> Option<(usize, String)> {
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find('$') {
+        let start = from + at;
+        let mut end = start + 1;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            end += 1;
+        }
+        // `$1` is a parameter, not a tag.
+        let tag_is_name = end == start + 1 || !bytes[start + 1].is_ascii_digit();
+        if bytes.get(end) == Some(&b'$') && tag_is_name {
+            return Some((start, lower[start..=end].to_owned()));
+        }
+        from = start + 1;
+    }
+    None
 }
 
 /// The next `CREATE [OR REPLACE] FUNCTION name` in lower-case SQL: where it starts, and

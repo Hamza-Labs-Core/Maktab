@@ -6,8 +6,8 @@
 //! requests succeed at most once.
 
 use super::ledger::{
-    entries_for, newest, IdentityLedgerEntry, IdentityReconcile, IdentityRecorder, IdentityRestore,
-    IdentityRevocation, IdentityTables,
+    checkpoint_after, entries_for, newest, startup, IdentityLedgerEntry, IdentityReconcile,
+    IdentityRecorder, IdentityRestore, IdentityRevocation, IdentityTables,
 };
 use super::{MemberStatus, Membership, OrgBinding, OrgHandle};
 use maktab_crypto::{Mac32, SealedBox};
@@ -149,6 +149,8 @@ struct MemoryState {
     applied: HashSet<Uuid>,
     /// `auth_restore_state.reconcile_pending`: restored and not reconciled yet.
     restore_pending: bool,
+    /// `auth_restore_state.ledger_checkpoint`: every ledger entry older than it is applied.
+    checkpoint: Option<UnixTime>,
     unavailable: bool,
 }
 
@@ -170,8 +172,14 @@ impl InMemoryAuthStore {
     }
 
     /// Write every revocation to `recorder`'s identity ledger (see [`super::ledger`]).
-    pub fn with_identity_ledger(mut self, recorder: IdentityRecorder) -> Self {
+    pub fn with_identity_ledger(mut self, recorder: IdentityRecorder, now: UnixTime) -> Self {
+        let ledger = recorder.ledger().clone();
         self.recorder = Some(recorder);
+        // Startup: make the entries the store lacks. A ledger that cannot be read leaves
+        // the store fenced until the reconcile has run.
+        if startup(&self, ledger.as_ref(), now).is_err() {
+            self.admin().restore_pending = true;
+        }
         self
     }
 
@@ -201,7 +209,9 @@ impl InMemoryAuthStore {
         now: UnixTime,
     ) -> Result<(), StoreError> {
         match &self.recorder {
-            Some(recorder) => recorder.record(&mut state.applied, revocation, now),
+            Some(recorder) => recorder
+                .record(&mut state.applied, revocation, now)
+                .map(|_| ()),
             None => Ok(()),
         }
     }
@@ -592,20 +602,86 @@ fn lower_binding_locked(
     changed
 }
 
+/// Make one ledger entry of the session tables again. Whether it was one of them.
+fn redo_locked(state: &mut MemoryState, revocation: &IdentityRevocation, now: UnixTime) -> bool {
+    match revocation {
+        IdentityRevocation::Session { handle_mac, .. } => {
+            revoke_session_locked(state, handle_mac, now);
+        }
+        IdentityRevocation::SessionsForSid { issuer, sid_mac } => {
+            revoke_sid_locked(state, issuer, sid_mac, now);
+        }
+        IdentityRevocation::Member {
+            tenant,
+            actor,
+            status,
+        } => {
+            end_member_locked(state, *tenant, *actor, *status);
+        }
+        IdentityRevocation::Binding {
+            tenant,
+            binding_ver,
+            enabled,
+        } => {
+            lower_binding_locked(state, *tenant, *binding_ver, *enabled);
+        }
+        _ => return false,
+    }
+    true
+}
+
+impl InMemoryAuthStore {
+    fn region(&self) -> Option<HomeRegion> {
+        self.recorder.as_ref().map(|r| r.ledger().region())
+    }
+
+    /// Make every entry of `ledger` the state lacks again. How many.
+    fn redo_missing(
+        &self,
+        state: &mut MemoryState,
+        ledger: &[IdentityLedgerEntry],
+        now: UnixTime,
+    ) -> usize {
+        let mut redone = 0;
+        for entry in entries_for(ledger, self.region(), IdentityTables::Sessions) {
+            if !state.applied.contains(&entry.entry_id)
+                && redo_locked(state, &entry.revocation, now)
+            {
+                state.applied.insert(entry.entry_id);
+                redone += 1;
+            }
+        }
+        if let Some(checkpoint) = checkpoint_after(ledger) {
+            state.checkpoint = state.checkpoint.max(Some(checkpoint));
+        }
+        redone
+    }
+}
+
 impl IdentityRestore for InMemoryAuthStore {
     fn mark_restored(&self) -> Result<(), StoreError> {
         self.lock()?.restore_pending = true;
         Ok(())
     }
 
-    fn fence_unreconciled(&self, ledger: &[IdentityLedgerEntry]) -> Result<bool, StoreError> {
+    fn fenced(&self) -> Result<bool, StoreError> {
+        Ok(self.lock()?.restore_pending)
+    }
+
+    fn checkpoint(&self) -> Result<Option<UnixTime>, StoreError> {
+        Ok(self.lock()?.checkpoint)
+    }
+
+    fn apply_missing(
+        &self,
+        ledger: &[IdentityLedgerEntry],
+        now: UnixTime,
+    ) -> Result<usize, StoreError> {
         let mut state = self.lock()?;
-        let region = self.recorder.as_ref().map(|r| r.ledger().region());
-        let missing = entries_for(ledger, region, IdentityTables::Sessions)
-            .iter()
-            .any(|entry| !state.applied.contains(&entry.entry_id));
-        state.restore_pending |= missing;
-        Ok(state.restore_pending)
+        if state.restore_pending {
+            return Ok(0);
+        }
+        Ok(self.redo_missing(&mut state, ledger, now))
     }
 
     fn reconcile_identity(
@@ -614,46 +690,18 @@ impl IdentityRestore for InMemoryAuthStore {
         now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError> {
         let mut state = self.lock()?;
-        let region = self.recorder.as_ref().map(|r| r.ledger().region());
-        let entries = entries_for(ledger, region, IdentityTables::Sessions);
-        if !state.restore_pending
-            && entries
-                .iter()
-                .all(|entry| state.applied.contains(&entry.entry_id))
-        {
-            return Ok(IdentityReconcile::default());
+        if !state.restore_pending {
+            // Not restored: only what is missing, as at startup.
+            let redone = self.redo_missing(&mut state, ledger, now);
+            return Ok(IdentityReconcile {
+                redone,
+                ..IdentityReconcile::default()
+            });
         }
-        let mut done = IdentityReconcile::default();
-        for entry in entries {
-            if state.applied.contains(&entry.entry_id) {
-                continue;
-            }
-            match &entry.revocation {
-                IdentityRevocation::Session { handle_mac, .. } => {
-                    revoke_session_locked(&mut state, handle_mac, now);
-                }
-                IdentityRevocation::SessionsForSid { issuer, sid_mac } => {
-                    revoke_sid_locked(&mut state, issuer, sid_mac, now);
-                }
-                IdentityRevocation::Member {
-                    tenant,
-                    actor,
-                    status,
-                } => {
-                    end_member_locked(&mut state, *tenant, *actor, *status);
-                }
-                IdentityRevocation::Binding {
-                    tenant,
-                    binding_ver,
-                    enabled,
-                } => {
-                    lower_binding_locked(&mut state, *tenant, *binding_ver, *enabled);
-                }
-                _ => continue,
-            }
-            state.applied.insert(entry.entry_id);
-            done.redone += 1;
-        }
+        let mut done = IdentityReconcile {
+            redone: self.redo_missing(&mut state, ledger, now),
+            ..IdentityReconcile::default()
+        };
         // The safe default: every session issued before the restore point, and before the
         // newest ledger entry, signs in again. Nothing could sign in while the store was
         // fenced, so that is every live session it holds.
@@ -666,7 +714,7 @@ impl IdentityRestore for InMemoryAuthStore {
         }
         state.login_tx.clear();
         state.socket_tickets.clear();
-        done.lifted = state.restore_pending;
+        done.lifted = true;
         state.restore_pending = false;
         Ok(done)
     }
