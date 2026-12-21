@@ -2084,8 +2084,8 @@ fn excel_worksheet_local_defined_names_are_scoped_per_sheet() {
         &xlsx(
             r#"<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>"#,
             &[&nested_sheet],
-            styles,
             "",
+            styles,
             &[],
             &[],
         ),
@@ -2097,5 +2097,38 @@ fn excel_worksheet_local_defined_names_are_scoped_per_sheet() {
     assert!(
         s3.contains(r#"COUNTIF(B1:B5,LOWER("Paid"))"#) && s3.contains("<v>3</v>"),
         "nested LOWER() inside COUNTIF criterion must survive 0;-0;0;: {s3}"
+    );
+
+    // A style referencing an undefined custom numFmtId (>= 164) fails closed rather
+    // than silently treating the cell as visible.
+    let missing_custom_fmt_styles = r#"
+        <fonts count="1"><font><sz val="11"/><color rgb="FF000000"/></font></fonts>
+        <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+        <borders count="1"><border/></borders>
+        <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+        <cellXfs count="2">
+            <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+            <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+        </cellXfs>
+    "#;
+    let missing_fmt_sheet = row(r#"<c r="A1" s="1" t="str"><v>Visible?</v></c>"#, "");
+    let missing_fmt_err = sanitize_template_bytes(
+        x,
+        &xlsx(
+            r#"<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>"#,
+            &[&missing_fmt_sheet],
+            "",
+            missing_custom_fmt_styles,
+            &[],
+            &[],
+        ),
+        None,
+        None,
+    )
+    .expect_err("undefined custom numFmtId >= 164 must fail closed");
+    assert_eq!(
+        missing_fmt_err.refusal,
+        Some(TemplateRefusal::HiddenFormatting),
+        "undefined custom numFmtId should refuse as HiddenFormatting: {missing_fmt_err:?}"
     );
 }
