@@ -3,7 +3,7 @@
  * across Arabic & English and dark & light themes:
  * - Launcher (home)
  * - Nosos (bilingual DOCX)
- * - Jadawel (RTL frozen sheet)
+ * - Jadawel (desktop branch sales workbooks)
  * - Shara2e7 editor + Presenter console + isolated Audience window
  * - Rosoom (bilingual approval workflow .drawio)
  * - Wathaeq (PDF viewer with search)
@@ -30,7 +30,7 @@ function desktopSample(name: string): Buffer {
   return readFileSync(new URL("./fixtures/desktop/" + name, import.meta.url));
 }
 
-// Inventory of the original shell, formatting and diagram commands. A disabled
+// Inventory of shell and editor commands. A disabled
 // command stays visible while its document/selection precondition is unmet.
 const commands = {
   wathaeq: "pdfPrevPage pdfPageInput pdfNextPage pdfZoomOut pdfZoomIn pdfRotateView pdfSearchInput " +
@@ -146,6 +146,10 @@ async function main() {
 
         // 1. Launcher
         await checkCommands(page, "shell");
+        for (const app of ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq", "sign"]) {
+          await page.locator(`.app-card[data-app="${app}"]`).click({ trial: true });
+        }
+        await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-launcher-${tag}.png`) });
 
         if (tag === "en-dark") {

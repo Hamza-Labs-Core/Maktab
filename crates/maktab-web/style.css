@@ -2766,6 +2766,17 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
   overflow: hidden;
   clip-path: inset(50%);
 }
+#wathaeqViewer .pdf-banners:empty { display: none; }
+#wathaeqViewer .confirm-dialog {
+  position: fixed;
+  z-index: 30;
+  inset-inline: 0;
+  top: 20%;
+  margin-inline: auto;
+  width: min(500px, 94vw);
+  max-height: 70dvh;
+  overflow: auto;
+}
 #wathaeqViewer .pdf-banners:not(:empty) {
   position: absolute;
   z-index: 3;
