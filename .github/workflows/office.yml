@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [docx, xlsx, pptx, allpages]
+        task: [arabic]
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     steps:

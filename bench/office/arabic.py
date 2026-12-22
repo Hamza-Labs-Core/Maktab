@@ -37,13 +37,15 @@ for ext, app in files.items():
     sp.run(['pdftotext', pdf, folder / 'copy.txt'], check=True)
 
 draw, _ = package('drawio-desktop')
-exe = next(draw.rglob('drawio'))
+sp.run(['sudo', 'apt-get', 'install', '-y', '--no-install-recommends', _], check=True)
+exe = '/opt/drawio/drawio'
 print(exe)
 picture('drawio-desktop-drawio', [exe, '--disable-gpu', out / 'audit.drawio'], 8)
 oo, _ = package('DesktopEditors')
-exe = next(oo.rglob('DesktopEditors'))
+exe = next(p for p in oo.rglob('DesktopEditors') if p.is_file())
 print(exe, flush=True)
 sp.run(['ldd', exe])
 for ext in files:
     if ext != 'drawio':
         picture('DesktopEditors-' + ext, [exe, out / ('audit.' + ext)], 10)
+
