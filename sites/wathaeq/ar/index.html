@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>وثائق · اقرأ ملفات PDF وابحث فيها | Hamza Labs</title>
-  <meta name="description" content="تصفّح المستند على حاسوبك وكبّر التفاصيل الدقيقة.">
+  <title>وثائق · اعثر على الصفحة المطلوبة وجهّز نسخة | Hamza Labs</title>
+  <meta name="description" content="ابحث في ملف PDF عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل.">
   <link rel="icon" href="../icons/wathaeq.svg">
   <link rel="stylesheet" href="../app.css">
 </head>
-<body>
+<body class="wathaeq">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="../icons/wathaeq.svg" alt="">وثائق</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">اقرأ ملفات PDF وابحث فيها</h1>
-    <p class="hero-lead">تصفّح المستند على حاسوبك وكبّر التفاصيل الدقيقة.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">ملفات PDF</p>
+      <h1 class="hero-title">اعثر على الصفحة المطلوبة وجهّز نسخة</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">ابحث في ملف PDF عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,34 +38,45 @@
       </a>
       <a class="btn btn-outline" href="#downloads">كل الأنظمة</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="../dark.png" alt="جزء من عقد عربي ومصغّرات الصفحات في وثائق">
-      <img class="light" src="../light.png" alt="جزء من عقد عربي ومصغّرات الصفحات في وثائق">
     </div>
+    <div class="editor-frame"><img class="dark" width="1440" height="900" src="dark.webp" alt="مستند PDF ومصغّرات الصفحات في وثائق">
+<img class="light" width="1440" height="900" src="light.webp" alt="مستند PDF ومصغّرات الصفحات في وثائق"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">تصفّح الصفحات</h2>
-      <p class="feature-copy">اختر مصغّر الصفحة للانتقال إليها مباشرة.</p></div>
-    <div><h2 class="feature-title">ابحث عن كلمة</h2>
-      <p class="feature-copy">اعثر على الكلمات في الملفات التي تحتوي على نص قابل للتحديد.</p></div>
-    <div><h2 class="feature-title">كبّر الصفحة</h2>
-      <p class="feature-copy">قرّب الصفحة لقراءة الخط الصغير.</p></div>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="300" height="900" src="detail-dark.webp" alt="أدوات تنظيم الصفحات والعلامة المائية والاقتصاص">
+<img class="light" width="300" height="900" src="detail-light.webp" alt="أدوات تنظيم الصفحات والعلامة المائية والاقتصاص"></div>
+    <div class="focus">    <div><h2 class="feature-title">ميّز المسوّدة</h2>
+      <p class="feature-copy">أضف علامة مائية نصية واضبط شفافيتها ليبقى النص واضحًا.</p></div>
+    <div><h2 class="feature-title">اضبط الهوامش</h2>
+      <p class="feature-copy">حدّد مساحة العرض لإخفاء الهوامش الزائدة من دون حذف محتوى الصفحة.</p></div></div>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">صيغ الملفات</h2>
     <div class="filetypes-rule"></div>
     <div class="filetypes-grid">
       <p class="filetype-text"><strong class="filetype-name">فتح</strong>PDF</p>
-      <p class="filetype-text"><strong class="filetype-name">الحفظ والتصدير</strong>دوّر الصفحات واحفظ نسخة جديدة بصيغة PDF.</p>
+      <p class="filetype-text"><strong class="filetype-name">الحفظ والتصدير</strong>احفظ نسخة PDF جديدة. الاقتصاص يخفي المحتوى فقط ولا يصلح لطمس المعلومات الحساسة.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="../icons/wathaeq.svg" alt="تنزيل وثائق"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">دعم العربية</h2>
-      <p class="arabic-copy">ابحث في النص العربي واستخدم العارض بواجهة عربية.</p>
-    </div>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">ابحث بالعربية</h2>
+      <p class="feature-copy">ابحث عن كلمة في ملف يحتوي على نص قابل للتحديد لتصل إليها دون تصفّح كل الصفحات.</p></div>
+    <div><h2 class="feature-title">تصفّح المصغّرات</h2>
+      <p class="feature-copy">تعرّف على الصفحة من شكلها وانتقل إليها مباشرة.</p></div>
+    <div><h2 class="feature-title">صحّح الاتجاه</h2>
+      <p class="feature-copy">دوّر الصفحات المائلة لتقرأ المستند كله في اتجاه واحد.</p></div>
+    <div><h2 class="feature-title">احتفظ بالأصل</h2>
+      <p class="feature-copy">يحفظ التطبيق التعديلات في ملف PDF مستقل ويختار اسمًا غير مستخدم إذا وجدت نسخة سابقة.</p></div>
+    <div><h2 class="feature-title">اعمل بلا اتصال</h2>
+      <p class="feature-copy">افتح الملفات على حاسوبك من دون تسجيل الدخول أو رفعها إلى الإنترنت.</p></div>
+    <div><h2 class="feature-title">حدّث في الوقت المناسب</h2>
+      <p class="feature-copy">تحقّق من التحديثات داخل التطبيق وثبّت الإصدار الجديد عندما يناسبك.</p></div>
   </section>
+  <section class="container keys">
+    <h2 class="feature-title">اختصارات لوحة المفاتيح</h2>
+    <ul><li><kbd dir="ltr">Ctrl+F</kbd> بحث</li><li><kbd dir="ltr">Ctrl+0</kbd> ملاءمة العرض</li><li><kbd dir="ltr">Ctrl++</kbd> تكبير</li></ul>
+  </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">تنزيل وثائق</h2>
     <div class="platform-grid">
@@ -87,7 +102,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.7/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/tag/v0.1.7">ملاحظات الإصدار</a>
-      <a href="https://github.com/Hamza-Labs-Core/Wathaeq">الشيفرة المصدرية</a>
+      <a href="https://github.com/Hamza-Labs-Core/Wathaeq">مفتوح المصدر · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">

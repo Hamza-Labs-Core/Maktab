@@ -8,7 +8,7 @@
   <link rel="icon" href="${root}icons/$slug.svg">
   <link rel="stylesheet" href="${root}app.css">
 </head>
-<body>
+<body class="$slug">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="${root}icons/$slug.svg" alt="">$name</a>
   <div class="header-actions">
@@ -23,7 +23,11 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">$headline</h1>
+    <div class="hero-heading">
+      <p class="eyebrow">$kind</p>
+      <h1 class="hero-title">$headline</h1>
+    </div>
+    <div class="hero-copy">
     <p class="hero-lead">$intro</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
@@ -34,14 +38,22 @@
       </a>
       <a class="btn btn-outline" href="#downloads">$systems</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="${root}dark.png" alt="$alt">
-      <img class="light" src="${root}light.png" alt="$alt">
     </div>
+    <div class="editor-frame">$main</div>
   </section>
-  <section class="container features-section features-grid">
+<!-- sections -->
+<!-- detail -->
+  <section class="container detail">
+    <div class="closeup">$detail</div>
+    <div class="focus">$focus</div>
+  </section>
+<!-- end -->
+<!-- features -->
+  <section class="container features-grid">
 $features
   </section>
+<!-- end -->
+<!-- formats -->
   <section class="container filetypes-section">
     <h2 class="section-heading">$formats</h2>
     <div class="filetypes-rule"></div>
@@ -50,13 +62,13 @@ $features
       <p class="filetype-text"><strong class="filetype-name">$saves</strong>$write</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="${root}icons/$slug.svg" alt="$download $name"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">$support</h2>
-      <p class="arabic-copy">$arabic</p>
-    </div>
+<!-- end -->
+<!-- keys -->
+  <section class="container keys">
+    <h2 class="feature-title">$keys</h2>
+    <ul>$shortcuts</ul>
   </section>
+<!-- end -->
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">$download $name</h2>
     <div class="platform-grid">

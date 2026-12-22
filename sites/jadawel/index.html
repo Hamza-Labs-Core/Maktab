@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Jadawel · Work with spreadsheets | Hamza Labs</title>
-  <meta name="description" content="Open a workbook to review the figures or use edit mode to update them.">
+  <title>Jadawel · Make sense of your monthly figures | Hamza Labs</title>
+  <meta name="description" content="Compare sales, calculate totals and read Hijri dates in the same spreadsheet.">
   <link rel="icon" href="icons/jadawel.svg">
   <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="jadawel">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="icons/jadawel.svg" alt="">Jadawel</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">Work with spreadsheets</h1>
-    <p class="hero-lead">Open a workbook to review the figures or use edit mode to update them.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">Spreadsheets</p>
+      <h1 class="hero-title">Make sense of your monthly figures</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">Compare sales, calculate totals and read Hijri dates in the same spreadsheet.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,34 +38,45 @@
       </a>
       <a class="btn btn-outline" href="#downloads">All platforms</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="dark.png" alt="A sales sheet with a total in Jadawel">
-      <img class="light" src="light.png" alt="A sales sheet with a total in Jadawel">
     </div>
+    <div class="editor-frame"><img class="dark" width="1440" height="900" src="dark.webp" alt="A right-to-left worksheet in Jadawel">
+<img class="light" width="1440" height="900" src="light.webp" alt="A right-to-left worksheet in Jadawel"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">Edit formulas</h2>
-      <p class="feature-copy">Select a cell and work in the formula bar.</p></div>
-    <div><h2 class="feature-title">Freeze headings</h2>
-      <p class="feature-copy">Keep rows and columns in view as you scroll.</p></div>
-    <div><h2 class="feature-title">Export a sheet</h2>
-      <p class="feature-copy">Write the active sheet’s values to a CSV or TSV file.</p></div>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">Read Hijri dates</h2>
+      <p class="feature-copy">Supported date formats display the Hijri calendar, including Umm al-Qura.</p></div>
+    <div><h2 class="feature-title">Check a calculation</h2>
+      <p class="feature-copy">Select a cell to inspect or edit its expression in the formula bar.</p></div>
+    <div><h2 class="feature-title">Keep headings visible</h2>
+      <p class="feature-copy">Freeze rows or columns to see which month and branch a number belongs to as you scroll.</p></div>
+    <div><h2 class="feature-title">Choose sheet direction</h2>
+      <p class="feature-copy">Keep column A on the right of an Arabic sheet even with English menus.</p></div>
+    <div><h2 class="feature-title">Work offline</h2>
+      <p class="feature-copy">Open local files on your computer without signing in or uploading them.</p></div>
+    <div><h2 class="feature-title">Choose when to update</h2>
+      <p class="feature-copy">Check for updates in the app and install a new version when you are ready.</p></div>
+  </section>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="448" height="615" src="detail-dark.webp" alt="Cell formatting controls">
+<img class="light" width="448" height="615" src="detail-light.webp" alt="Cell formatting controls"></div>
+    <div class="focus">    <div><h2 class="feature-title">Find a command</h2>
+      <p class="feature-copy">Search for an action by name to run it without looking through the toolbar.</p></div>
+    <div><h2 class="feature-title">Format cells</h2>
+      <p class="feature-copy">Give totals a distinct fill or a bold label so they stand out from individual entries.</p></div></div>
+  </section>
+  <section class="container keys">
+    <h2 class="feature-title">Keyboard shortcuts</h2>
+    <ul><li><kbd dir="ltr">Ctrl+K</kbd> Find a command</li><li><kbd dir="ltr">F2</kbd> Edit cell</li><li><kbd dir="ltr">Tab</kbd> Next column</li></ul>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">File types</h2>
     <div class="filetypes-rule"></div>
     <div class="filetypes-grid">
       <p class="filetype-text"><strong class="filetype-name">Open</strong>XLSX</p>
-      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>Save as a new XLSX file. Export CSV or TSV.</p>
+      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>Save a new XLSX workbook or export the active sheet’s values as CSV or TSV.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="icons/jadawel.svg" alt="Download Jadawel"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">Arabic support</h2>
-      <p class="arabic-copy">Change the interface language independently of the sheet direction.</p>
-    </div>
-  </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">Download Jadawel</h2>
     <div class="platform-grid">
@@ -87,7 +102,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.8/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/tag/v0.1.8">Release notes</a>
-      <a href="https://github.com/Hamza-Labs-Core/Jadawel">Source code</a>
+      <a href="https://github.com/Hamza-Labs-Core/Jadawel">Open source · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">

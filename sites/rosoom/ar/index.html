@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>رسوم · ارسم خطوات العمل | Hamza Labs</title>
-  <meta name="description" content="وضّح مراحل العمل بالأشكال والأسهم على حاسوبك.">
+  <title>رسوم · وضّح مسار كل قرار | Hamza Labs</title>
+  <meta name="description" content="ارسم مراحل المراجعة من تقديم الطلب إلى اعتماده، وبيّن متى يعود للتعديل.">
   <link rel="icon" href="../icons/rosoom.svg">
   <link rel="stylesheet" href="../app.css">
 </head>
-<body>
+<body class="rosoom">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="../icons/rosoom.svg" alt="">رسوم</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">ارسم خطوات العمل</h1>
-    <p class="hero-lead">وضّح مراحل العمل بالأشكال والأسهم على حاسوبك.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">المخططات</p>
+      <h1 class="hero-title">وضّح مسار كل قرار</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">ارسم مراحل المراجعة من تقديم الطلب إلى اعتماده، وبيّن متى يعود للتعديل.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,34 +38,45 @@
       </a>
       <a class="btn btn-outline" href="#downloads">كل الأنظمة</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="../dark.png" alt="مخطط مسار الموافقات في رسوم">
-      <img class="light" src="../light.png" alt="مخطط مسار الموافقات في رسوم">
     </div>
+    <div class="editor-frame"><img class="dark" width="1440" height="900" src="dark.webp" alt="مخطط مراجعة مستند في رسوم">
+<img class="light" width="1440" height="900" src="light.webp" alt="مخطط مراجعة مستند في رسوم"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">أضف الأشكال</h2>
-      <p class="feature-copy">اضغط R لرسم مستطيل أو D لرسم مُعيّن لنقطة قرار.</p></div>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">سمِّ الفروع</h2>
+      <p class="feature-copy">أضف إلى الخط تسمية توضّح ما يترتب على الإجابة بنعم أو لا.</p></div>
+    <div><h2 class="feature-title">حاذِ مجموعة أشكال</h2>
+      <p class="feature-copy">حدّد عدة أشكال وحاذِها معًا من دون نقل كل شكل على حدة.</p></div>
+    <div><h2 class="feature-title">اجمع بين لغتين</h2>
+      <p class="feature-copy">اكتب التسميات بالعربية وأبقِ المصطلحات التقنية بالإنجليزية في المخطط نفسه.</p></div>
+    <div><h2 class="feature-title">شارك صفحة واحدة</h2>
+      <p class="feature-copy">صدّر الصفحة الحالية كصورة لإدراجها في تقرير أو عرض تقديمي.</p></div>
+    <div><h2 class="feature-title">اعمل بلا اتصال</h2>
+      <p class="feature-copy">افتح الملفات على حاسوبك من دون تسجيل الدخول أو رفعها إلى الإنترنت.</p></div>
+    <div><h2 class="feature-title">حدّث في الوقت المناسب</h2>
+      <p class="feature-copy">تحقّق من التحديثات داخل التطبيق وثبّت الإصدار الجديد عندما يناسبك.</p></div>
+  </section>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="320" height="480" src="detail-dark.webp" alt="لوحة الأشكال ورموز المخطط الانسيابي">
+<img class="light" width="320" height="480" src="detail-light.webp" alt="لوحة الأشكال ورموز المخطط الانسيابي"></div>
+    <div class="focus">    <div><h2 class="feature-title">اختر الشكل المناسب</h2>
+      <p class="feature-copy">استخدم المستطيلات للخطوات والمُعيّنات للقرارات ليسهل التمييز بينها.</p></div>
     <div><h2 class="feature-title">اربط الخطوات</h2>
-      <p class="feature-copy">حدّد نقطتي الاتصال واختر شكل رأس السهم.</p></div>
-    <div><h2 class="feature-title">حاذِ الأشكال</h2>
-      <p class="feature-copy">اضغط باستمرار على Shift واختر الأشكال التي تريد محاذاتها.</p></div>
+      <p class="feature-copy">صِل بين نقطتين واختر رأس السهم لتوضيح اتجاه سير العمل.</p></div></div>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">صيغ الملفات</h2>
     <div class="filetypes-rule"></div>
     <div class="filetypes-grid">
       <p class="filetype-text"><strong class="filetype-name">فتح</strong>مخططات draw.io التي تستخدم الأشكال المدعومة</p>
-      <p class="filetype-text"><strong class="filetype-name">الحفظ والتصدير</strong>احفظ المخطط في ملف ‎.drawio جديد أو صدّر صفحة بصيغة SVG أو PNG.</p>
+      <p class="filetype-text"><strong class="filetype-name">الحفظ والتصدير</strong>احفظ كل الصفحات في ملف ‎.drawio جديد أو صدّر صفحة بصيغة SVG أو PNG.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="../icons/rosoom.svg" alt="تنزيل رسوم"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">دعم العربية</h2>
-      <p class="arabic-copy">اجمع التسميات العربية والإنجليزية في مخطط واحد.</p>
-    </div>
+  <section class="container keys">
+    <h2 class="feature-title">اختصارات لوحة المفاتيح</h2>
+    <ul><li><kbd dir="ltr">R</kbd> مستطيل</li><li><kbd dir="ltr">D</kbd> مُعيّن</li><li><kbd dir="ltr">C</kbd> توصيل</li></ul>
   </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">تنزيل رسوم</h2>
     <div class="platform-grid">
@@ -87,7 +102,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/tag/v0.1.5">ملاحظات الإصدار</a>
-      <a href="https://github.com/Hamza-Labs-Core/Rosoom">الشيفرة المصدرية</a>
+      <a href="https://github.com/Hamza-Labs-Core/Rosoom">مفتوح المصدر · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">

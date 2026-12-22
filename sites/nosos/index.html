@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Nosos · Write and edit documents | Hamza Labs</title>
-  <meta name="description" content="Read a report or open it in edit mode to make changes.">
+  <title>Nosos · Write in two languages on one page | Hamza Labs</title>
+  <meta name="description" content="Draft a report in Arabic, add an English paragraph and keep each one flowing in the right direction.">
   <link rel="icon" href="icons/nosos.svg">
   <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="nosos">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="icons/nosos.svg" alt="">Nosos</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">Write and edit documents</h1>
-    <p class="hero-lead">Read a report or open it in edit mode to make changes.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">Documents</p>
+      <h1 class="hero-title">Write in two languages on one page</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">Draft a report in Arabic, add an English paragraph and keep each one flowing in the right direction.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,34 +38,45 @@
       </a>
       <a class="btn btn-outline" href="#downloads">All platforms</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="dark.png" alt="A quarterly report with a table in Nosos">
-      <img class="light" src="light.png" alt="A quarterly report with a table in Nosos">
     </div>
+    <div class="editor-frame"><img class="dark" width="1440" height="900" src="dark.webp" alt="Nosos editing an Arabic report">
+<img class="light" width="1440" height="900" src="light.webp" alt="Nosos editing an Arabic report"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">Format text</h2>
-      <p class="feature-copy">Make a selection bold, italic or underlined.</p></div>
-    <div><h2 class="feature-title">Insert a table</h2>
-      <p class="feature-copy">Start with two rows and two columns. Press Tab to move between cells.</p></div>
-    <div><h2 class="feature-title">Save a copy</h2>
-      <p class="feature-copy">Press F12 to save under a new name.</p></div>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="250" height="451" src="detail-dark.webp" alt="Right-to-left paragraph controls">
+<img class="light" width="1440" height="500" src="detail-light.webp" alt="Report in the document viewer"></div>
+    <div class="focus">    <div><h2 class="feature-title">Read before you edit</h2>
+      <p class="feature-copy">Open a document in the viewer to check its contents without changing the file.</p></div>
+    <div><h2 class="feature-title">Set direction by paragraph</h2>
+      <p class="feature-copy">Switch the menus to English while keeping your Arabic paragraphs right to left.</p></div></div>
+  </section>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">Find a section</h2>
+      <p class="feature-copy">Jump through a long report using its outline or page thumbnails.</p></div>
+    <div><h2 class="feature-title">Highlight key words</h2>
+      <p class="feature-copy">Use bold, italics or underlining to draw attention to a figure or phrase.</p></div>
+    <div><h2 class="feature-title">Compare figures</h2>
+      <p class="feature-copy">Insert a two-by-two table to put values side by side.</p></div>
+    <div><h2 class="feature-title">Keep another version</h2>
+      <p class="feature-copy">Use Save As to try a revision in a new file while keeping the original.</p></div>
+    <div><h2 class="feature-title">Work offline</h2>
+      <p class="feature-copy">Open local files on your computer without signing in or uploading them.</p></div>
+    <div><h2 class="feature-title">Choose when to update</h2>
+      <p class="feature-copy">Check for updates in the app and install a new version when you are ready.</p></div>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">File types</h2>
     <div class="filetypes-rule"></div>
     <div class="filetypes-grid">
       <p class="filetype-text"><strong class="filetype-name">Open</strong>DOCX and ODT</p>
-      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>DOCX. Export text as Markdown, HTML or TXT. Some ODT content prevents conversion.</p>
+      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>DOCX, Markdown, HTML and plain text. Some ODT content prevents conversion to DOCX.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="icons/nosos.svg" alt="Download Nosos"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">Arabic support</h2>
-      <p class="arabic-copy">Switch the menus to Arabic without changing paragraph direction.</p>
-    </div>
+  <section class="container keys">
+    <h2 class="feature-title">Keyboard shortcuts</h2>
+    <ul><li><kbd dir="ltr">F12</kbd> Save As</li><li><kbd dir="ltr">Ctrl+B</kbd> Bold</li><li><kbd dir="ltr">Ctrl+Z</kbd> Undo</li></ul>
   </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">Download Nosos</h2>
     <div class="platform-grid">
@@ -87,7 +102,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.7/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Nosos/releases/tag/v0.1.7">Release notes</a>
-      <a href="https://github.com/Hamza-Labs-Core/Nosos">Source code</a>
+      <a href="https://github.com/Hamza-Labs-Core/Nosos">Open source · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">

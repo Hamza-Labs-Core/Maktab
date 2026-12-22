@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rosoom · Draw diagrams and flows | Hamza Labs</title>
-  <meta name="description" content="Map a process with shapes, labels and arrows on your desktop.">
+  <title>Rosoom · Show where each decision leads | Hamza Labs</title>
+  <meta name="description" content="Draw a review process from the first request to approval, including the steps that send it back for changes.">
   <link rel="icon" href="icons/rosoom.svg">
   <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="rosoom">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="icons/rosoom.svg" alt="">Rosoom</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">Draw diagrams and flows</h1>
-    <p class="hero-lead">Map a process with shapes, labels and arrows on your desktop.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">Diagrams</p>
+      <h1 class="hero-title">Show where each decision leads</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">Draw a review process from the first request to approval, including the steps that send it back for changes.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,34 +38,45 @@
       </a>
       <a class="btn btn-outline" href="#downloads">All platforms</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="dark.png" alt="An approval flowchart in Rosoom">
-      <img class="light" src="light.png" alt="An approval flowchart in Rosoom">
     </div>
+    <div class="editor-frame"><img class="dark" width="1440" height="900" src="dark.webp" alt="A document review flowchart in Rosoom">
+<img class="light" width="1440" height="900" src="light.webp" alt="A document review flowchart in Rosoom"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">Add shapes</h2>
-      <p class="feature-copy">Press R for a rectangle or D for a decision diamond.</p></div>
-    <div><h2 class="feature-title">Connect steps</h2>
-      <p class="feature-copy">Choose two connection points and pick an arrowhead.</p></div>
-    <div><h2 class="feature-title">Align shapes</h2>
-      <p class="feature-copy">Hold Shift and click several shapes to align them.</p></div>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">Label a branch</h2>
+      <p class="feature-copy">Add a label to a line to explain what happens after a yes or no.</p></div>
+    <div><h2 class="feature-title">Align a group</h2>
+      <p class="feature-copy">Select several shapes and line them up without moving each one by hand.</p></div>
+    <div><h2 class="feature-title">Mix languages</h2>
+      <p class="feature-copy">Use Arabic and English labels together when a process includes technical terms.</p></div>
+    <div><h2 class="feature-title">Share one page</h2>
+      <p class="feature-copy">Export just the current page as an image for a report or presentation.</p></div>
+    <div><h2 class="feature-title">Work offline</h2>
+      <p class="feature-copy">Open local files on your computer without signing in or uploading them.</p></div>
+    <div><h2 class="feature-title">Choose when to update</h2>
+      <p class="feature-copy">Check for updates in the app and install a new version when you are ready.</p></div>
+  </section>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="320" height="480" src="detail-dark.webp" alt="Shapes panel with flowchart symbols">
+<img class="light" width="320" height="480" src="detail-light.webp" alt="Shapes panel with flowchart symbols"></div>
+    <div class="focus">    <div><h2 class="feature-title">Choose a shape</h2>
+      <p class="feature-copy">Use rectangles for steps and diamonds for decisions so readers can tell them apart.</p></div>
+    <div><h2 class="feature-title">Connect the steps</h2>
+      <p class="feature-copy">Join two points and choose an arrowhead to show which way the work moves.</p></div></div>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">File types</h2>
     <div class="filetypes-rule"></div>
     <div class="filetypes-grid">
       <p class="filetype-text"><strong class="filetype-name">Open</strong>draw.io diagrams with supported shapes</p>
-      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>Save as a new .drawio file. Export a page as SVG or PNG.</p>
+      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>Save all pages in a new .drawio file. Export a page as SVG or PNG.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="icons/rosoom.svg" alt="Download Rosoom"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">Arabic support</h2>
-      <p class="arabic-copy">Mix Arabic and English labels in the same diagram.</p>
-    </div>
+  <section class="container keys">
+    <h2 class="feature-title">Keyboard shortcuts</h2>
+    <ul><li><kbd dir="ltr">R</kbd> Rectangle</li><li><kbd dir="ltr">D</kbd> Diamond</li><li><kbd dir="ltr">C</kbd> Connect</li></ul>
   </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">Download Rosoom</h2>
     <div class="platform-grid">
@@ -87,7 +102,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/tag/v0.1.5">Release notes</a>
-      <a href="https://github.com/Hamza-Labs-Core/Rosoom">Source code</a>
+      <a href="https://github.com/Hamza-Labs-Core/Rosoom">Open source · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">

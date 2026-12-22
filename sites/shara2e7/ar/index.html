@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>شرائح · صمّم شرائحك وقدّم عرضك | Hamza Labs</title>
-  <meta name="description" content="أنشئ عرضًا أو افتح عرضًا سابقًا في وضع التحرير للعمل على نسخة منه.">
+  <title>شرائح · قدّم عرضك وملاحظاتك أمامك | Hamza Labs</title>
+  <meta name="description" content="جهّز شرائحك واعرضها للجمهور في نافذة مستقلة، وتابع ملاحظاتك والشريحة التالية في نافذتك.">
   <link rel="icon" href="../icons/shara2e7.svg">
   <link rel="stylesheet" href="../app.css">
 </head>
-<body>
+<body class="shara2e7">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="../icons/shara2e7.svg" alt="">شرائح</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">صمّم شرائحك وقدّم عرضك</h1>
-    <p class="hero-lead">أنشئ عرضًا أو افتح عرضًا سابقًا في وضع التحرير للعمل على نسخة منه.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">العروض</p>
+      <h1 class="hero-title">قدّم عرضك وملاحظاتك أمامك</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">جهّز شرائحك واعرضها للجمهور في نافذة مستقلة، وتابع ملاحظاتك والشريحة التالية في نافذتك.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,18 +38,36 @@
       </a>
       <a class="btn btn-outline" href="#downloads">كل الأنظمة</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="../dark.png" alt="شريحة النتائج وملاحظات المتحدث في شرائح">
-      <img class="light" src="../light.png" alt="شريحة النتائج وملاحظات المتحدث في شرائح">
     </div>
+    <div class="editor-frame"><div class="strip" aria-hidden="true"><img src="../arabic-slide.webp" width="960" height="540" alt=""><img src="../pptx-table.webp" width="960" height="540" alt=""><img src="../pptx-text.webp" width="960" height="540" alt=""></div>
+<img class="dark" width="1440" height="900" src="dark.webp" alt="شريحة مدن على الماء في محرّر شرائح">
+<img class="light" width="1440" height="900" src="light.webp" alt="شريحة مدن على الماء في محرّر شرائح"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">اختر التخطيط</h2>
-      <p class="feature-copy">حدّد ترتيب العناصر عند إضافة كل شريحة.</p></div>
-    <div><h2 class="feature-title">رتّب العناصر</h2>
-      <p class="feature-copy">اسحب الأشكال إلى مواضعها وغيّر حجمها من الزوايا.</p></div>
-    <div><h2 class="feature-title">استعن بملاحظاتك</h2>
-      <p class="feature-copy">اضغط F5 لتبدأ العرض وتابع ملاحظاتك والشريحة التالية في نافذتك.</p></div>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="1440" height="900" src="detail-dark.webp" alt="عرض شريحة مدن على الماء">
+<img class="light" width="1440" height="900" src="detail-light.webp" alt="عرض شريحة مدن على الماء"></div>
+    <div class="focus">    <div><h2 class="feature-title">حضّر نقاط الحديث</h2>
+      <p class="feature-copy">أضف ملاحظاتك إلى كل شريحة واكتفِ على الشريحة بالعناوين المهمة.</p></div>
+    <div><h2 class="feature-title">تدرّب على جزء محدد</h2>
+      <p class="feature-copy">ابدأ العرض من الشريحة الحالية لتراجع هذا الجزء من دون العودة إلى البداية.</p></div></div>
+  </section>
+  <section class="container keys">
+    <h2 class="feature-title">اختصارات لوحة المفاتيح</h2>
+    <ul><li><kbd dir="ltr">F5</kbd> بدء العرض</li><li><kbd dir="ltr">Shift+F5</kbd> من هذه الشريحة</li><li><kbd dir="ltr">Esc</kbd> إنهاء العرض</li></ul>
+  </section>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">ابدأ بتخطيط</h2>
+      <p class="feature-copy">اختر تخطيطًا لكل شريحة جديدة يحدّد مكان العنوان والمحتوى.</p></div>
+    <div><h2 class="feature-title">رتّب عناصر الشريحة</h2>
+      <p class="feature-copy">اسحب الأشكال وغيّر حجمها لتترك مساحة كافية للنص.</p></div>
+    <div><h2 class="feature-title">اكتب بالعربية</h2>
+      <p class="feature-copy">اضبط اتجاه النص من اليمين إلى اليسار للعناوين والقوائم العربية.</p></div>
+    <div><h2 class="feature-title">تجاوز الشرائح الاختيارية</h2>
+      <p class="feature-copy">احتفظ بالشرائح المخفية في الملف من دون إظهارها للجمهور أثناء العرض.</p></div>
+    <div><h2 class="feature-title">اعمل بلا اتصال</h2>
+      <p class="feature-copy">افتح الملفات على حاسوبك من دون تسجيل الدخول أو رفعها إلى الإنترنت.</p></div>
+    <div><h2 class="feature-title">حدّث في الوقت المناسب</h2>
+      <p class="feature-copy">تحقّق من التحديثات داخل التطبيق وثبّت الإصدار الجديد عندما يناسبك.</p></div>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">صيغ الملفات</h2>
@@ -55,13 +77,7 @@
       <p class="filetype-text"><strong class="filetype-name">الحفظ والتصدير</strong>احفظ العرض في ملف PPTX جديد.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="../icons/shara2e7.svg" alt="تنزيل شرائح"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">دعم العربية</h2>
-      <p class="arabic-copy">اكتب نصوص الشرائح بالعربية من اليمين إلى اليسار.</p>
-    </div>
-  </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">تنزيل شرائح</h2>
     <div class="platform-grid">
@@ -87,7 +103,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/tag/v0.1.7">ملاحظات الإصدار</a>
-      <a href="https://github.com/Hamza-Labs-Core/Shara2e7">الشيفرة المصدرية</a>
+      <a href="https://github.com/Hamza-Labs-Core/Shara2e7">مفتوح المصدر · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">

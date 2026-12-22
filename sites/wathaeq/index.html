@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Wathaeq · Read and search PDFs | Hamza Labs</title>
-  <meta name="description" content="Review a document on your computer, from the first page to the fine print.">
+  <title>Wathaeq · Find the right page and prepare a copy | Hamza Labs</title>
+  <meta name="description" content="Search an Arabic PDF, rotate sideways pages and mark a copy for review while keeping the original.">
   <link rel="icon" href="icons/wathaeq.svg">
   <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="wathaeq">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="icons/wathaeq.svg" alt="">Wathaeq</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">Read and search PDFs</h1>
-    <p class="hero-lead">Review a document on your computer, from the first page to the fine print.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">PDF</p>
+      <h1 class="hero-title">Find the right page and prepare a copy</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">Search an Arabic PDF, rotate sideways pages and mark a copy for review while keeping the original.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,34 +38,45 @@
       </a>
       <a class="btn btn-outline" href="#downloads">All platforms</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="dark.png" alt="An Arabic PDF contract and page thumbnails in Wathaeq">
-      <img class="light" src="light.png" alt="An Arabic PDF contract and page thumbnails in Wathaeq">
     </div>
+    <div class="editor-frame"><img class="dark" width="1440" height="900" src="dark.webp" alt="A PDF with page thumbnails in Wathaeq">
+<img class="light" width="1440" height="900" src="light.webp" alt="A PDF with page thumbnails in Wathaeq"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">Browse pages</h2>
-      <p class="feature-copy">Use thumbnails to jump to a page.</p></div>
-    <div><h2 class="feature-title">Find text</h2>
-      <p class="feature-copy">Search for a word in a PDF with selectable text.</p></div>
-    <div><h2 class="feature-title">Adjust the view</h2>
-      <p class="feature-copy">Zoom in to read small type.</p></div>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="300" height="900" src="detail-dark.webp" alt="Page organizer with watermark and crop tools">
+<img class="light" width="300" height="900" src="detail-light.webp" alt="Page organizer with watermark and crop tools"></div>
+    <div class="focus">    <div><h2 class="feature-title">Mark a draft</h2>
+      <p class="feature-copy">Apply a text watermark and adjust its opacity so the page stays readable.</p></div>
+    <div><h2 class="feature-title">Trim the margins</h2>
+      <p class="feature-copy">Set a visible crop area to bring the useful part of a page into view.</p></div></div>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">File types</h2>
     <div class="filetypes-rule"></div>
     <div class="filetypes-grid">
       <p class="filetype-text"><strong class="filetype-name">Open</strong>PDF</p>
-      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>Rotate pages and save a new PDF.</p>
+      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>Save a new PDF. Visual cropping only hides content and is unsuitable for redaction.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="icons/wathaeq.svg" alt="Download Wathaeq"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">Arabic support</h2>
-      <p class="arabic-copy">Search Arabic text and use the viewer in Arabic.</p>
-    </div>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">Find Arabic text</h2>
+      <p class="feature-copy">Search for a word in a PDF with selectable text instead of scanning every page.</p></div>
+    <div><h2 class="feature-title">Browse thumbnails</h2>
+      <p class="feature-copy">Recognise a page by its layout and jump straight to it.</p></div>
+    <div><h2 class="feature-title">Correct orientation</h2>
+      <p class="feature-copy">Rotate sideways pages so the document reads in one direction.</p></div>
+    <div><h2 class="feature-title">Preserve the original</h2>
+      <p class="feature-copy">The desktop app writes edits to a separate PDF and picks an unused name if a copy already exists.</p></div>
+    <div><h2 class="feature-title">Work offline</h2>
+      <p class="feature-copy">Open local files on your computer without signing in or uploading them.</p></div>
+    <div><h2 class="feature-title">Choose when to update</h2>
+      <p class="feature-copy">Check for updates in the app and install a new version when you are ready.</p></div>
   </section>
+  <section class="container keys">
+    <h2 class="feature-title">Keyboard shortcuts</h2>
+    <ul><li><kbd dir="ltr">Ctrl+F</kbd> Find</li><li><kbd dir="ltr">Ctrl+0</kbd> Fit width</li><li><kbd dir="ltr">Ctrl++</kbd> Zoom in</li></ul>
+  </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">Download Wathaeq</h2>
     <div class="platform-grid">
@@ -87,7 +102,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.7/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/tag/v0.1.7">Release notes</a>
-      <a href="https://github.com/Hamza-Labs-Core/Wathaeq">Source code</a>
+      <a href="https://github.com/Hamza-Labs-Core/Wathaeq">Open source · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">

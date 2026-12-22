@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>جداول · رتّب بياناتك واحسب المجاميع | Hamza Labs</title>
-  <meta name="description" content="راجع الأرقام في المصنّف، وافتحه في وضع التحرير لتحديثها.">
+  <title>جداول · راجع أرقام الشهر في ورقة واحدة | Hamza Labs</title>
+  <meta name="description" content="قارن المبيعات واحسب المجاميع واقرأ التواريخ الهجرية في جدول واحد.">
   <link rel="icon" href="../icons/jadawel.svg">
   <link rel="stylesheet" href="../app.css">
 </head>
-<body>
+<body class="jadawel">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="../icons/jadawel.svg" alt="">جداول</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">رتّب بياناتك واحسب المجاميع</h1>
-    <p class="hero-lead">راجع الأرقام في المصنّف، وافتحه في وضع التحرير لتحديثها.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">الجداول</p>
+      <h1 class="hero-title">راجع أرقام الشهر في ورقة واحدة</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">قارن المبيعات واحسب المجاميع واقرأ التواريخ الهجرية في جدول واحد.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,34 +38,45 @@
       </a>
       <a class="btn btn-outline" href="#downloads">كل الأنظمة</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="../dark.png" alt="ورقة مبيعات وصفّ الإجمالي في جداول">
-      <img class="light" src="../light.png" alt="ورقة مبيعات وصفّ الإجمالي في جداول">
     </div>
+    <div class="editor-frame"><img class="dark" width="1440" height="900" src="dark.webp" alt="ورقة عمل من اليمين إلى اليسار في جداول">
+<img class="light" width="1440" height="900" src="light.webp" alt="ورقة عمل من اليمين إلى اليسار في جداول"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">عدّل الصيغ</h2>
-      <p class="feature-copy">اختر الخلية واكتب الصيغة في شريط الصيغ.</p></div>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">اقرأ التواريخ الهجرية</h2>
+      <p class="feature-copy">اعرض التواريخ بتنسيقات التقويم الهجري المدعومة، ومنها تقويم أم القرى.</p></div>
+    <div><h2 class="feature-title">راجع طريقة الحساب</h2>
+      <p class="feature-copy">حدّد الخلية لقراءة معادلتها أو تعديلها في شريط الصيغ.</p></div>
     <div><h2 class="feature-title">ثبّت العناوين</h2>
-      <p class="feature-copy">أبقِ الصفوف والأعمدة ظاهرة أثناء التمرير.</p></div>
-    <div><h2 class="feature-title">صدّر ورقة</h2>
-      <p class="feature-copy">احفظ قيم الورقة الحالية في ملف CSV أو TSV.</p></div>
+      <p class="feature-copy">ثبّت الصفوف أو الأعمدة ليبقى الشهر والفرع ظاهرين أثناء التمرير.</p></div>
+    <div><h2 class="feature-title">اختر اتجاه الورقة</h2>
+      <p class="feature-copy">أبقِ العمود A على يمين الورقة العربية حتى عند استخدام القوائم الإنجليزية.</p></div>
+    <div><h2 class="feature-title">اعمل بلا اتصال</h2>
+      <p class="feature-copy">افتح الملفات على حاسوبك من دون تسجيل الدخول أو رفعها إلى الإنترنت.</p></div>
+    <div><h2 class="feature-title">حدّث في الوقت المناسب</h2>
+      <p class="feature-copy">تحقّق من التحديثات داخل التطبيق وثبّت الإصدار الجديد عندما يناسبك.</p></div>
+  </section>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="560" height="392" src="detail-dark.webp" alt="قائمة الأوامر في جداول">
+<img class="light" width="448" height="615" src="detail-light.webp" alt="خيارات تنسيق الخلايا"></div>
+    <div class="focus">    <div><h2 class="feature-title">ابحث عن أمر</h2>
+      <p class="feature-copy">اكتب اسم الأمر ونفّذه من قائمة النتائج بدلًا من البحث في شريط الأدوات.</p></div>
+    <div><h2 class="feature-title">ميّز المجاميع</h2>
+      <p class="feature-copy">غيّر لون الخلية أو اجعل عنوانها عريضًا لتمييز الإجمالي عن بقية الأرقام.</p></div></div>
+  </section>
+  <section class="container keys">
+    <h2 class="feature-title">اختصارات لوحة المفاتيح</h2>
+    <ul><li><kbd dir="ltr">Ctrl+K</kbd> بحث عن أمر</li><li><kbd dir="ltr">F2</kbd> تحرير الخلية</li><li><kbd dir="ltr">Tab</kbd> العمود التالي</li></ul>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">صيغ الملفات</h2>
     <div class="filetypes-rule"></div>
     <div class="filetypes-grid">
       <p class="filetype-text"><strong class="filetype-name">فتح</strong>XLSX</p>
-      <p class="filetype-text"><strong class="filetype-name">الحفظ والتصدير</strong>احفظ في ملف XLSX جديد أو صدّر بصيغة CSV أو TSV.</p>
+      <p class="filetype-text"><strong class="filetype-name">الحفظ والتصدير</strong>احفظ مصنّف XLSX جديدًا أو صدّر قيم الورقة الحالية بصيغة CSV أو TSV.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="../icons/jadawel.svg" alt="تنزيل جداول"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">دعم العربية</h2>
-      <p class="arabic-copy">اختر لغة الواجهة من دون تغيير اتجاه ورقة العمل.</p>
-    </div>
-  </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">تنزيل جداول</h2>
     <div class="platform-grid">
@@ -87,7 +102,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.8/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/tag/v0.1.8">ملاحظات الإصدار</a>
-      <a href="https://github.com/Hamza-Labs-Core/Jadawel">الشيفرة المصدرية</a>
+      <a href="https://github.com/Hamza-Labs-Core/Jadawel">مفتوح المصدر · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">

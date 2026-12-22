@@ -115,6 +115,7 @@ def app_checks(browser):
         ("Macintosh", "macOS", "arm", "macos"),
         ("Macintosh", "macOS", "x86", None),
         ("Android Mobile", "Android", "arm", None),
+        ("Unknown", "Unknown", "x86", None),
     ]:
         page = browser.new_page(user_agent=ua)
         page.add_init_script(f"""Object.defineProperty(navigator, 'userAgentData', {{value: {{
@@ -145,9 +146,12 @@ def app_checks(browser):
                     assert page.locator("html").get_attribute("lang") == lang
                     assert page.locator("html").get_attribute("dir") == ("rtl" if lang == "ar" else "ltr")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), path
-                    assert page.locator("img:not([alt]), .editor-frame img[alt='']").count() == 0
+                    assert page.locator("img:not([alt]), .editor-frame > img[alt=''], .closeup img[alt='']").count() == 0
                     assert page.evaluate("Array.from(document.images).every(i => i.naturalWidth > 0)")
-                    assert page.locator(f".{theme}").is_visible()
+                    assert page.locator(f".editor-frame .{theme}").is_visible()
+                    assert page.locator(f".closeup .{theme}").is_visible()
+                    assert page.locator("img:not([width]), img:not([height])").count() == 0
+                    assert page.evaluate("Array.from(document.images).filter(i => i.src.endsWith('.webp')).every(i => i.naturalWidth == i.getAttribute('width') && i.naturalHeight == i.getAttribute('height'))")
                     for system, file in info["files"].items():
                         assert page.locator("#" + system).get_attribute("href") == file["url"]
                     assert page.locator("#primary").get_attribute("href") == info["files"]["linux"]["url"]
@@ -169,7 +173,7 @@ def app_checks(browser):
                     })).violations.map(v => v.nodes.map(n => [n.target, n.failureSummary]))""")
                     assert not violations, (path, theme, violations)
                     page.locator("#theme").check()
-                    assert not page.locator(f".{theme}").is_visible()
+                    assert not page.locator(f".editor-frame .{theme}").is_visible()
                     assert not errors, errors
                     page.close()
             page = browser.new_page(java_script_enabled=False)

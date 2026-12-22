@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Shara2e7 · Create and present slides | Hamza Labs</title>
-  <meta name="description" content="Build a deck or open a presentation in edit mode to work on a copy.">
+  <title>Shara2e7 · Keep your notes in sight as you present | Hamza Labs</title>
+  <meta name="description" content="Build a slide deck and show it in a separate audience window while you follow your notes and the next slide.">
   <link rel="icon" href="icons/shara2e7.svg">
   <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="shara2e7">
 <header class="container site-header">
   <a class="brand" href="#top"><img width="32" height="32" src="icons/shara2e7.svg" alt="">Shara2e7</a>
   <div class="header-actions">
@@ -23,8 +23,12 @@
 </header>
 <main id="top">
   <section class="container hero">
-    <h1 class="hero-title">Create and present slides</h1>
-    <p class="hero-lead">Build a deck or open a presentation in edit mode to work on a copy.</p>
+    <div class="hero-heading">
+      <p class="eyebrow">Slides</p>
+      <h1 class="hero-title">Keep your notes in sight as you present</h1>
+    </div>
+    <div class="hero-copy">
+    <p class="hero-lead">Build a slide deck and show it in a separate audience window while you follow your notes and the next slide.</p>
     <div class="hero-buttons">
       <a class="btn btn-primary" id="primary" href="#downloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -34,18 +38,36 @@
       </a>
       <a class="btn btn-outline" href="#downloads">All platforms</a>
     </div>
-    <div class="hero-editor-wrap editor-frame">
-      <img class="dark" src="dark.png" alt="A results slide and speaker notes in Shara2e7">
-      <img class="light" src="light.png" alt="A results slide and speaker notes in Shara2e7">
     </div>
+    <div class="editor-frame"><div class="strip" aria-hidden="true"><img src="english-slide.webp" width="960" height="540" alt=""><img src="pptx-table.webp" width="960" height="540" alt=""><img src="pptx-text.webp" width="960" height="540" alt=""></div>
+<img class="dark" width="1440" height="900" src="dark.webp" alt="The Cities on Water slide in the Shara2e7 editor">
+<img class="light" width="1440" height="900" src="light.webp" alt="The Cities on Water slide in the Shara2e7 editor"></div>
   </section>
-  <section class="container features-section features-grid">
-    <div><h2 class="feature-title">Choose a layout</h2>
-      <p class="feature-copy">Pick a layout each time you add a slide.</p></div>
-    <div><h2 class="feature-title">Arrange objects</h2>
-      <p class="feature-copy">Drag shapes into place and resize them from the corners.</p></div>
-    <div><h2 class="feature-title">Present with notes</h2>
-      <p class="feature-copy">Press F5. See your notes and the next slide in your own window.</p></div>
+  <section class="container detail">
+    <div class="closeup"><img class="dark" width="250" height="368" src="detail-dark.webp" alt="Slide background and speaker notes">
+<img class="light" width="250" height="368" src="detail-light.webp" alt="Slide background and speaker notes"></div>
+    <div class="focus">    <div><h2 class="feature-title">Prepare your cues</h2>
+      <p class="feature-copy">Add speaker notes to each slide so you can keep the slide itself short.</p></div>
+    <div><h2 class="feature-title">Rehearse a section</h2>
+      <p class="feature-copy">Start at the current slide to practise one part without replaying the whole deck.</p></div></div>
+  </section>
+  <section class="container keys">
+    <h2 class="feature-title">Keyboard shortcuts</h2>
+    <ul><li><kbd dir="ltr">F5</kbd> Present</li><li><kbd dir="ltr">Shift+F5</kbd> From this slide</li><li><kbd dir="ltr">Esc</kbd> End show</li></ul>
+  </section>
+  <section class="container features-grid">
+    <div><h2 class="feature-title">Start with a layout</h2>
+      <p class="feature-copy">Pick a layout for each new slide to give the title and content a place.</p></div>
+    <div><h2 class="feature-title">Arrange the slide</h2>
+      <p class="feature-copy">Drag shapes into position and resize them to make room for the text.</p></div>
+    <div><h2 class="feature-title">Write in Arabic</h2>
+      <p class="feature-copy">Set text direction from right to left for Arabic headings and lists.</p></div>
+    <div><h2 class="feature-title">Skip optional slides</h2>
+      <p class="feature-copy">Hidden slides stay in the deck while the audience sees only the slides you present.</p></div>
+    <div><h2 class="feature-title">Work offline</h2>
+      <p class="feature-copy">Open local files on your computer without signing in or uploading them.</p></div>
+    <div><h2 class="feature-title">Choose when to update</h2>
+      <p class="feature-copy">Check for updates in the app and install a new version when you are ready.</p></div>
   </section>
   <section class="container filetypes-section">
     <h2 class="section-heading">File types</h2>
@@ -55,13 +77,7 @@
       <p class="filetype-text"><strong class="filetype-name">Save and export</strong>Save as a new PPTX file.</p>
     </div>
   </section>
-  <section class="container arabic-section">
-    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="icons/shara2e7.svg" alt="Download Shara2e7"></a>
-    <div class="arabic-content">
-      <h2 class="section-heading">Arabic support</h2>
-      <p class="arabic-copy">Use right-to-left text in Arabic slides.</p>
-    </div>
-  </section>
+
   <section class="container downloads-section" id="downloads">
     <h2 class="section-heading">Download Shara2e7</h2>
     <div class="platform-grid">
@@ -87,7 +103,7 @@
     <div class="links">
       <a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/SHA256SUMS.txt">SHA256SUMS</a>
       <a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/tag/v0.1.7">Release notes</a>
-      <a href="https://github.com/Hamza-Labs-Core/Shara2e7">Source code</a>
+      <a href="https://github.com/Hamza-Labs-Core/Shara2e7">Open source · MPL-2.0</a>
     </div>
   </section>
   <section class="container apps-section">
