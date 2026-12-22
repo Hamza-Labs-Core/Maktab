@@ -349,10 +349,10 @@
       enTitle: "Wathaeq · PDF",
       arLink: "تعرّف على وثائق",
       enLink: "Explore Wathaeq",
-      arCap: "قراءة ملفات PDF والبحث بالعربية، مع منظّم صفحات وعلامة مائية وحفظ نسخة مستقلة.",
-      enCap: "PDF viewer with Arabic search, page organizer, text watermarks, and separate copy saving.",
-      arAlt: "نافذة تطبيق وثائق يعرض ملف PDF مع المصغّرات وشريط البحث",
-      enAlt: "Full window of Wathaeq displaying a PDF with page thumbnails and search"
+      arCap: "قراءة ملفات PDF والبحث بالعربية، مع صفحات داكنة اختيارية ومنظّم صفحات وعلامة مائية وحفظ نسخة مستقلة.",
+      enCap: "PDF viewer with Arabic search, optional dark pages, page organizer, text watermarks, and separate copy saving.",
+      arAlt: "نافذة تطبيق وثائق يعرض عقد PDF عربيًا مع مخطط الأقسام وشريط البحث العربي وزر الصفحة البيضاء",
+      enAlt: "Full window of Wathaeq displaying a PDF contract with document outline, search bar, and optional dark pages"
     },
     bareed: {
       color: "var(--app-bareed)",

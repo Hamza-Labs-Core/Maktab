@@ -96,16 +96,12 @@ def encode_verified(image: Image.Image, label: str, mode: str, max_w: int | None
     if max_w is not None and image.width > max_w:
         new_h = round(image.height * max_w / image.width)
         image = image.resize((max_w, new_h), Image.Resampling.LANCZOS)
-    if label.startswith("wathaeq"):
-        # Wathaeq renders white PDF paper inside dark/light viewer chrome: check the top window chrome.
-        box = (0, 0, image.width, max(1, int(image.height * 0.08)))
-    else:
-        box = (
-            int(image.width * 0.22),
-            int(image.height * 0.22),
-            int(image.width * 0.78),
-            int(image.height * 0.78),
-        )
+    box = (
+        int(image.width * 0.22),
+        int(image.height * 0.22),
+        int(image.width * 0.78),
+        int(image.height * 0.78),
+    )
     doc_luma = ImageStat.Stat(image.crop(box).convert("L")).mean[0]
     if (mode == "dark" and doc_luma >= 100) or (mode == "light" and doc_luma <= 190):
         raise ValueError(f"{label} failed luminance check: {doc_luma:.1f} for {mode}")

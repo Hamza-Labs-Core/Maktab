@@ -236,10 +236,7 @@ def check_images() -> None:
             continue
         im = Image.open(path).convert("RGB")
         w, h = im.size
-        if path.name.startswith("wathaeq"):
-            box = (0, 0, w, max(1, int(h * 0.08)))
-        else:
-            box = (int(w * 0.22), int(h * 0.22), int(w * 0.78), int(h * 0.78))
+        box = (int(w * 0.22), int(h * 0.22), int(w * 0.78), int(h * 0.78))
         luma = ImageStat.Stat(im.crop(box).convert("L")).mean[0]
         mode = "dark" if ("-dark." in path.name or "-dark@" in path.name) else "light"
         assert (mode == "dark" and luma < 100) or (mode == "light" and luma > 190), (path.name, mode, luma)
