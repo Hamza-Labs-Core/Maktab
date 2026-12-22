@@ -102,7 +102,7 @@ KEYS = {
 }
 DETAIL = {
     "Nosos": (("Right-to-left paragraph controls", "Report in the document viewer"), ("تقرير في عارض المستندات",) * 2),
-    "Jadawel": (("Cell formatting controls",) * 2, ("قائمة الأوامر في جداول", "خيارات تنسيق الخلايا")),
+    "Jadawel": (("Cell formatting controls", "Branch sales with Hijri dates and a bold total"), ("قائمة الأوامر في جداول", "مبيعات الفروع بالتاريخ الهجري وصفّ الإجمالي بخط عريض")),
     "Shara2e7": (("Slide background and speaker notes",) * 2, ("عرض شريحة مدن على الماء",) * 2),
     "Rosoom": (("Shapes panel with flowchart symbols",) * 2, ("لوحة الأشكال ورموز المخطط الانسيابي",) * 2),
     "Wathaeq": (("Page organizer with watermark and crop tools",) * 2, ("أدوات تنظيم الصفحات والعلامة المائية والاقتصاص",) * 2),
