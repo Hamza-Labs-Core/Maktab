@@ -631,11 +631,10 @@ fn invalidating_a_gateway_row_locks_in_the_gateways_order() {
     for _ in 0..200 {
         let row = watcher
             .query_one(
-                "SELECT coalesce(wait_event_type = 'Lock', false) \
-                   FROM pg_stat_activity WHERE pid = $1",
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)",
                 &[&pid],
             )
-            .expect("activity");
+            .expect("locks");
         if row.get::<_, bool>(0) {
             waited = true;
             break;
@@ -1401,8 +1400,13 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
         let waiting = (0..2_000).any(|_| {
             let blocked: i64 = watcher
                 .query_one(
-                    "SELECT count(*) FROM pg_stat_activity \
-                      WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    "SELECT count(*) FROM pg_locks l \
+                      WHERE NOT l.granted \
+                        AND l.pid IN ( \
+                            SELECT l2.pid FROM pg_locks l2 \
+                              JOIN pg_database d ON d.oid = l2.database \
+                             WHERE d.datname = current_database() \
+                        )",
                     &[],
                 )
                 .expect("lock waits")
@@ -1444,60 +1448,145 @@ fn reconcile_never_holds_the_audit_lock_into_the_next_workspace() {
     );
 }
 
-/// The tables a restore from an older backup takes back to that backup.
-const RESTORED_TABLES: [&str; 12] = [
-    "invites",
-    "ownership_transfers",
-    "workspaces",
-    "drive_items",
-    "workspace_members",
-    "workspace_groups",
-    "group_members",
-    "acl_entries",
-    "share_links",
-    "link_sessions",
-    "drive_access_grants",
-    "drive_ledger_applied",
-];
-
-/// Take a backup of the ACL, the links and the blob gateway's access rows.
+/// Take a backup of every table in `public`, as a snapshot of the regional database would.
 fn backup(w: &World) {
     let mut client = w.db.connect_superuser();
-    for table in RESTORED_TABLES {
-        client
-            .batch_execute(&format!(
-                "DROP TABLE IF EXISTS backup_{table}; CREATE TABLE backup_{table} AS TABLE {table}"
-            ))
-            .expect("back up a table");
+    let mut script = String::from("BEGIN; CREATE SCHEMA IF NOT EXISTS backup_snap;");
+    for (table, _) in public_tables_topo(&mut client) {
+        script += &format!(
+            "DROP TABLE IF EXISTS backup_snap.{table}; \
+             CREATE TABLE backup_snap.{table} AS TABLE public.{table};"
+        );
     }
+    client
+        .batch_execute(&format!("{script} COMMIT;"))
+        .expect("back up tables");
 }
 
 /// Put the backup back, as a restore of the database would. The revocation ledger lives
 /// outside the database and keeps every entry.
 fn restore(w: &World) {
     let mut client = w.db.connect_superuser();
-    let mut tx = client.transaction().expect("restore transaction");
-    tx.batch_execute("SET LOCAL session_replication_role = replica")
-        .expect("restore without triggers");
-    for table in RESTORED_TABLES {
-        // A generated column is computed again, never restored.
-        let columns: String = tx
-            .query_one(
-                "SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) \
-                 FROM pg_attribute \
-                 WHERE attrelid = $1::text::regclass AND attnum > 0 \
-                   AND NOT attisdropped AND attgenerated = ''",
-                &[&table],
-            )
-            .expect("the table's columns")
-            .get(0);
-        tx.batch_execute(&format!(
-            "DELETE FROM {table}; \
-             INSERT INTO {table} ({columns}) SELECT {columns} FROM backup_{table}"
-        ))
-        .expect("restore a table");
+    let ordered = public_tables_topo(&mut client);
+    let mut script = String::from("BEGIN; SET CONSTRAINTS ALL DEFERRED;");
+    for (table, _) in &ordered {
+        script += &format!("ALTER TABLE public.{table} DISABLE TRIGGER USER;");
     }
-    tx.commit().expect("restore");
+    let list = ordered
+        .iter()
+        .map(|(t, _)| format!("public.{t}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !list.is_empty() {
+        script += &format!("TRUNCATE TABLE {list} CASCADE;");
+    }
+    for (table, columns) in &ordered {
+        if table == "drive_items" {
+            script += &format!(
+                "WITH RECURSIVE ordered AS ( \
+                     SELECT *, 0 AS _ord FROM backup_snap.drive_items WHERE parent_id IS NULL \
+                     UNION ALL \
+                     SELECT c.*, o._ord + 1 FROM backup_snap.drive_items c \
+                       JOIN ordered o ON o.tenant_id = c.tenant_id \
+                        AND o.workspace_id = c.workspace_id AND o.item_id = c.parent_id \
+                 ) \
+                 INSERT INTO public.drive_items ({columns}) \
+                 SELECT {columns} FROM ordered ORDER BY _ord;"
+            );
+        } else if table == "versions" {
+            script += &format!(
+                "INSERT INTO public.versions ({columns}) \
+                 SELECT {columns} FROM backup_snap.versions ORDER BY seq ASC;"
+            );
+        } else {
+            script += &format!(
+                "INSERT INTO public.{table} ({columns}) \
+                 SELECT {columns} FROM backup_snap.{table};"
+            );
+        }
+    }
+    script += "SET CONSTRAINTS ALL IMMEDIATE;";
+    for (table, _) in &ordered {
+        script += &format!("ALTER TABLE public.{table} ENABLE TRIGGER USER;");
+    }
+    client
+        .batch_execute(&format!("{script} COMMIT;"))
+        .expect("restore");
+}
+
+/// Every regular table in `public` in parent-before-child foreign-key order (excluding
+/// self-FKs and the deferrable `own_head` cycle).
+fn public_tables_topo(client: &mut postgres::Client) -> Vec<(String, String)> {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    let rows = client
+        .query(
+            "SELECT c.relname::text, \
+                    string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum) \
+               FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid \
+              WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' \
+                AND c.relname NOT IN ('drive_grant_epochs', 'schema_migrations') \
+                AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' \
+              GROUP BY c.relname ORDER BY 1",
+            &[],
+        )
+        .expect("tables");
+    let mut cols: BTreeMap<String, String> = BTreeMap::new();
+    let mut indeg: BTreeMap<String, usize> = BTreeMap::new();
+    let mut children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in rows {
+        let name: String = row.get(0);
+        let col_list: String = row.get(1);
+        cols.insert(name.clone(), col_list);
+        indeg.insert(name.clone(), 0);
+        children.entry(name).or_default();
+    }
+    let edges = client
+        .query(
+            "SELECT DISTINCT child.relname::text, parent.relname::text \
+               FROM pg_constraint con \
+               JOIN pg_class child ON child.oid = con.conrelid \
+               JOIN pg_class parent ON parent.oid = con.confrelid \
+              WHERE con.contype = 'f' \
+                AND con.connamespace = 'public'::regnamespace \
+                AND con.conrelid <> con.confrelid \
+                AND NOT con.condeferrable",
+            &[],
+        )
+        .expect("fk edges");
+    for row in edges {
+        let child: String = row.get(0);
+        let parent: String = row.get(1);
+        if cols.contains_key(&child)
+            && cols.contains_key(&parent)
+            && children.entry(parent).or_default().insert(child.clone())
+        {
+            *indeg.entry(child).or_default() += 1;
+        }
+    }
+    let mut queue: VecDeque<String> = indeg
+        .iter()
+        .filter(|(_, &d)| d == 0)
+        .map(|(k, _)| k.clone())
+        .collect();
+    let mut out = Vec::with_capacity(cols.len());
+    while let Some(name) = queue.pop_front() {
+        if let Some(col_list) = cols.remove(&name) {
+            out.push((name.clone(), col_list));
+        }
+        if let Some(kids) = children.get(&name) {
+            for kid in kids {
+                let d = indeg.get_mut(kid).unwrap();
+                *d -= 1;
+                if *d == 0 {
+                    queue.push_back(kid.clone());
+                }
+            }
+        }
+    }
+    for (name, col_list) in cols {
+        out.push((name, col_list));
+    }
+    out
 }
 
 /// What a restart does: fence every workspace whose database has not applied all of its

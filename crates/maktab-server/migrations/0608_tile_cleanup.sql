@@ -25,6 +25,16 @@ CREATE INDEX drive_tile_derivatives_item_idx
     ON drive_tile_derivatives (tenant_id, workspace_id, item_id);
 
 -- The same function as in 0606, with the tiles. Its owner and grants are kept.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format('GRANT maktab_intake_definer TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO maktab_intake_definer;
+        SET LOCAL ROLE maktab_intake_definer;
+    END IF;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION quarantine_withdraw_orphans(p_limit integer)
 RETURNS SETOF bytea
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
@@ -122,6 +132,16 @@ BEGIN
                                     'failed', 1, v_ops[i]);
     END LOOP;
     RETURN;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user) THEN
+        RESET ROLE;
+        REVOKE CREATE ON SCHEMA public FROM maktab_intake_definer;
+        EXECUTE format('REVOKE maktab_intake_definer FROM %I GRANTED BY %I', current_user, current_user);
+    END IF;
 END
 $$;
 

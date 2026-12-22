@@ -1000,19 +1000,27 @@ fn the_request_role_cannot_touch_the_scanner_tasks() {
     )
     .expect("another entry");
     let bind = |tx: &mut Transaction<'_>, role: &str| {
-        tx.batch_execute(&format!(
-            "SET LOCAL ROLE {role}; \
-             SET LOCAL maktab.tenant_id = '{}'; \
-             SET LOCAL maktab.workspace_id = '{}'; \
-             SET LOCAL maktab.region = '{}'",
-            sc.tenant_id.0,
-            sc.workspace_id.0,
-            sc.region.as_str()
-        ))
-        .expect("bind the role");
+        tx.batch_execute(&format!("SET LOCAL ROLE {role}"))
+            .expect("bind the role");
+        tx.query_one(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2, true), \
+                    pg_catalog.set_config('maktab.region', $3, true)",
+            &[
+                &sc.tenant_id.0.to_string(),
+                &sc.workspace_id.0.to_string(),
+                &sc.region.as_str(),
+            ],
+        )
+        .expect("bind scope");
     };
-    for role in ["maktab_drive_app", "maktab_drive_purge"] {
-        let mut tx = raw.transaction().expect("begin");
+    let (mut app_conn, _) = world.db.connect_app();
+    let (mut purge_conn, _) = world.db.connect_purge();
+    for (role, conn) in [
+        ("maktab_drive_app", &mut app_conn),
+        ("maktab_drive_purge", &mut purge_conn),
+    ] {
+        let mut tx = conn.transaction().expect("begin");
         bind(&mut tx, role);
         let moved = tx
             .query(
@@ -1030,7 +1038,7 @@ fn the_request_role_cannot_touch_the_scanner_tasks() {
         );
         tx.rollback().expect("rollback");
         for topic in ["upload.scan", "upload.derive"] {
-            let mut tx = raw.transaction().expect("begin");
+            let mut tx = conn.transaction().expect("begin");
             bind(&mut tx, role);
             let refused = tx
                 .execute(

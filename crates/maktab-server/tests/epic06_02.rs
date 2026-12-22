@@ -1682,12 +1682,14 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     assert_eq!(partitioned.release(b"chunk-1"), Ok(b"chunk-1".as_slice()));
 
     // A gateway cut off from the primary releases nothing more, revoked or not.
-    w.db.connect_superuser()
+    // Terminate from a second session of the same login role so non-superuser owners
+    // do not need `pg_signal_backend`.
+    let (mut terminator, _) = w.db.connect_app();
+    terminator
         .execute("SELECT pg_catalog.pg_terminate_backend($1)", &[&cut_pid])
         .expect("cut the gateway connection");
-    let mut observer = w.db.connect_superuser();
     for _ in 0..500 {
-        let alive: i64 = observer
+        let alive: i64 = terminator
             .query_one(
                 "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE pid = $1",
                 &[&cut_pid],
