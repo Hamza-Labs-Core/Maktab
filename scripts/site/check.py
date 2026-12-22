@@ -162,7 +162,7 @@ def app_checks(browser):
                     target = "#downloads" if width == 390 else info["files"]["linux"]["url"]
                     assert page.locator("#primary").get_attribute("href") == target
                     assert "  " not in page.locator("#primary span").text_content()
-                    assert page.locator(".feature-copy").count() == 8
+                    assert page.locator(".feature-copy").count() == 6
                     assert page.locator("kbd").count() == 3
                     assert page.locator(f'a[href="{info["checksums"]}"]').count() == 1
                     assert page.locator(".app-card").count() == 5
