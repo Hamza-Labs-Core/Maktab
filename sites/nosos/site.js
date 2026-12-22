@@ -237,7 +237,7 @@
   "rosoom-detail": {
     "w1": 1280,
     "h1": 800,
-    "w2": null,
+    "w2": 2560,
     "alwaysAr": true
   },
   "wathaeq": {
@@ -289,7 +289,7 @@
   const APP_SLUGS = ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq", "bareed"];
   const APP_KEYS = ["Nosos", "Jadawel", "Shara2e7", "Rosoom", "Wathaeq", "Bareed"];
   const OS_KEYS = ["windows", "macos", "linux"];
-  const JOB_KEYS = ["report", "sales", "deck", "contract"];
+  const JOB_KEYS = ["report", "sales", "deck", "approval", "contract"];
   const SHOT_NAMES = [
     "nosos", "nosos-report", "jadawel", "jadawel-detail", "jadawel-hijri", "jadawel-hijri-detail",
     "shara2e7", "shara2e7-slide2", "shara2e7-slide3", "shara2e7-slide4",

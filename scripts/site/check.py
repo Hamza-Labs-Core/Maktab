@@ -510,7 +510,15 @@ def browser_checks() -> None:
                             src = invoice.evaluate("img => img.currentSrc")
                             assert src.endswith(f"/jadawel-hijri-detail-ar-{mode}@2x.webp"), src
                             assert file_widths[src.split("/")[-1]] == 2628, src
-                    page.click("#theme-toggle")
+                        page.click('[data-job="approval"]')
+                        diagram = page.locator('[data-job-panel="approval"] img[data-shot]')
+                        assert diagram.is_visible()
+                        for mode in ("light", "dark"):
+                            if mode == "dark":
+                                page.click("#theme-toggle")
+                            diagram.evaluate("img => img.decode()")
+                            src = diagram.evaluate("img => img.currentSrc")
+                            assert src.endswith(f"/rosoom-detail-ar-{mode}@2x.webp"), src
                     # Switch stage to Rosoom (which has real 2x) -> verify srcset & currentSrc load @2x
                     page.click('.dock-tab[data-stage-app="rosoom"]')
                     stage_info = page.evaluate("""async () => {
