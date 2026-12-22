@@ -97,8 +97,6 @@ small img { width:24px; height:24px }
 .close img { width:auto; max-width:100%; max-height:440px; object-fit:contain }
 .formats { font-size:16px; line-height:1.8; max-width:70ch; margin:18px 0 }
 .story { grid-template-columns:1fr 1.2fr; border-bottom:1px solid var(--line) }
-.story:nth-child(even) { grid-template-columns:1.2fr 1fr }
-.story:nth-child(even) .close { grid-row:1; grid-column:1 }
 .band:nth-of-type(even) .product {
   grid-template-areas:"picture pitch" "picture packages";
   grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)
@@ -150,8 +148,7 @@ nav a { padding:6px }
     grid-template-columns:100%; grid-template-areas:"pitch" "picture" "packages"; padding-block:32px
   }
   .product .close { margin-top:24px }
-  .story,.story:nth-child(even) { grid-template-columns:100%; gap:16px; padding-block:28px }
-  .story:nth-child(even) .close { grid-area:auto }
+  .story { grid-template-columns:100%; gap:16px; padding-block:28px }
   .close img { max-height:350px }
   .keys ul { display:grid; gap:14px }
   .photos { padding-bottom:28px }

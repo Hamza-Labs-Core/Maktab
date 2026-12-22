@@ -40,7 +40,7 @@ def pictures(browser):
         detail = path.parent == assets
         # Measure the real window chrome around paper, never the paper itself.
         region = "all"
-        if not detail and app in ("nosos", "shara2e7"):
+        if app == "shara2e7" or (app == "nosos" and not detail):
             region = "toolbar"
         if not detail and app == "wathaeq":
             region = "right" if lang == "ar" else "left"
@@ -171,7 +171,7 @@ def browser_checks(browser):
                             if width in (390, 1440):
                                 assert page.evaluate("document.body.scrollHeight") <= (9500 if width == 390 else 6500)
                         else:
-                            assert page.locator(".story .picture:visible").count() == 2
+                            assert page.locator(".story .picture:visible").count() == 1
                             assert page.locator("kbd").count() == 3
                             if width in (1280, 1440):
                                 lines = page.locator("h1").evaluate("h => h.offsetHeight / parseFloat(getComputedStyle(h).lineHeight)")

@@ -40,21 +40,15 @@ The shared screenshot library is read-only. Paths below are relative to its app 
 | --- | --- | --- |
 | Nosos | `editor-{ar-dark,ar-light,en-dark}.png` and `kit/editor-en-light.png` | Paragraph panel from the main window (x=0 Arabic, 1190 English, y=0, 245 × 334). |
 | Jadawel | `jadawel-{ar,en}-{dark,light}.png` (x=384 Arabic, 412 English, y=112, 757 × 168) | Columns A and B from the original capture (x=803 Arabic, 831 English, y=93, 338 × 187). |
-| Shara2e7 | `editor-{ar,en}-{dark,light}.png` with Cities on Water | Slide background palette (x=0 Arabic, 1190 English, y=86, 246 × 86). |
+| Shara2e7 | `editor-{ar,en}-{dark,light}.png` with Cities on Water, excluding the empty notes panel (x=244 Arabic or 0 English, y=0, 1196 × 900) | Arabic title and list with toolbar from the original capture (x=250 Arabic or 290 English, y=0, 900 × 735). |
 | Rosoom | `kit/editor-{dark,light,english-dark,english}.png` | Decision branches from the main window (312,307,379,398). |
 | Wathaeq | `wathaeq-{ar,en}-{dark,light}.png` (0,90,1440,740) | Watermark controls from `kit-0.3/after-{ar,en}-{dark,light}-organize.png` (x=0 Arabic, 1140 English, y=0, 300 × 420). |
 | Bareed | Message list and reading pane from the website’s demo inbox. English uses `inbox.png` and `inbox-light.png` (417,238,1351,313). Arabic uses `inbox-ar.png` (2,248,1350,347). The crops exclude addresses and account details. | No Arabic dark capture. Omit the picture in that combination. |
 
-Second close-ups are in `scripts/site/assets/extra/`. Each uses the same language and mode suffix as the main image.
-
-- Nosos uses the outline (x=1217 Arabic or 0 English, y=85, 223 × 195, height 120 for English light).
-- Jadawel uses the sheet list from the original window (x=1168 Arabic or 0 English, y=120, 272 × 160).
-- Shara2e7 uses the title and Arabic list with the toolbar (x=250 Arabic or 290 English, y=0, 900 × 735). A populated presenter view with the next slide is still needed to illustrate speaker notes.
-- Rosoom uses the shapes panel from `icons/after/editor-{ar,en}-{dark,light}.png` (x=1120 Arabic or 0 English, y=0, 320 × 480). The current flowchart sample has Arabic labels. A diagram with mixed Arabic and English labels is still needed.
-- Wathaeq uses the thumbnail sidebar (x=1210 Arabic or 0 English, y=0, 230 × 376) from the current main image.
+The Nosos task tab on narrow screens uses a toolbar crop in `scripts/site/assets/extra/` (x=748 Arabic or 342 English, y=0, 380 × 336). This keeps the direction controls visible above the report. The Nosos download section shows the paragraph panel.
 
 Replace main images in `website/assets/ui/` and close-ups in `scripts/site/assets/` and its `extra/` directory. Keep lossless WebP and the same filenames. Run the generator to copy the crops and update image dimensions. Check both languages at phone and desktop sizes before publishing.
 
-The check measures mean luma on a 0–255 scale. Dark captures must fall below 70 and light captures above 200. For document and slide windows it samples the top 80 pixels of the toolbar, or the 85 × 34 outer corner of the PDF sidebar containing its tabs. Paper and slides retain their actual colours. The same control samples apply to the outline, slide and thumbnail close-ups. Other pictures are measured in full. Update the sample coordinates when controls move.
+The check measures mean luma on a 0–255 scale. Dark captures must fall below 70 and light captures above 200. For document and slide windows it samples the top 80 pixels of the toolbar, or the 85 × 34 outer corner of the PDF sidebar containing its tabs. Paper and slides retain their actual colours. The same toolbar sample applies to the Nosos phone preview and slide close-ups. Other pictures are measured in full. Update the sample coordinates when controls move.
 
 `measure.js` checks computed text, link and boundary colours against the nearest opaque background, including selected tabs. App marks are decorative beside visible names. Screenshot contents are checked separately from page contrast. The browser suite exercises both languages, both themes and widths from 360 to 1920 pixels. Set `AXE_PATH` to override the location of axe.min.js.

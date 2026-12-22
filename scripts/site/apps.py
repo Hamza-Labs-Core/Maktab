@@ -10,23 +10,21 @@ from downloads import APPS, BASE, DATA, SITE, bilingual, platforms, render
 HERE = Path(__file__).resolve().parent
 OUTPUT = SITE.parent / "sites"
 
-# Each entry pairs English and Arabic for the window description, headline, intro and four tasks.
+# Each entry pairs English and Arabic for the window description, headline, intro, illustrated task and short features.
 COPY = {
     "Nosos": (
         ("Nosos editing an Arabic report", "تقرير عربي في محرّر نصوص"),
         ("Write in two languages on one page", "اكتب بلغتين في صفحة واحدة"),
         ("Choose right-to-left for your Arabic report and left-to-right for the English summary.", "اكتب تقريرك بالعربية وأضف إليه فقرة بالإنجليزية، واختر لكل فقرة اتجاهها."),
-        ("Each paragraph in its own direction|Arabic runs from the right and English from the left, on the same page.", "لكل فقرة اتجاهها|العربية من اليمين والإنجليزية من اليسار، في الصفحة نفسها."),
-        ("Find your place in a long report|The outline and page thumbnails take you straight to any section.", "تنقّل في التقارير الطويلة|ينقلك مخطط المستند ومصغّرات الصفحات إلى أي قسم مباشرة."),
+        ("Set direction paragraph by paragraph|Start an Arabic paragraph on the right and its English translation on the left.", "اتجاه مستقل لكل فقرة|ابدأ الفقرة العربية من اليمين وترجمتها الإنجليزية من اليسار."),
         ("Menus in the language you prefer|Switch between Arabic and English. Your document stays as you wrote it.", "القوائم باللغة التي تفضّلها|بدّل بين العربية والإنجليزية، ويبقى مستندك كما كتبته."),
-        ("Use your text elsewhere|Export it as Markdown, HTML or plain text.", "انقل نصّك إلى أي مكان|صدّره بصيغة Markdown أو HTML أو نصًا عاديًا."),
+        ("Export text as Markdown or HTML|Take just the words from a formatted report, without its page layout.", "تصدير النص بصيغة Markdown أو HTML|استخرج نصّ التقرير من دون تخطيط الصفحات."),
     ),
     "Jadawel": (
         ("Branch sales by Hijri date in Jadawel", "مبيعات الفروع بالتاريخ الهجري في جداول"),
-        ("Make sense of your monthly figures", "راجع أرقام الشهر في ورقة واحدة"),
-        ("Compare sales, calculate totals and read Hijri dates in the same spreadsheet.", "قارن المبيعات واحسب المجاميع واقرأ التواريخ الهجرية في جدول واحد."),
-        ("Column A on the right|An Arabic sheet starts from the right, even when the menus are in English.", "العمود A على اليمين|تبدأ الورقة العربية من اليمين حتى إن كانت القوائم بالإنجليزية."),
-        ("Switch between sheets in two languages|Pick the Arabic sales report or the English quarterly summary from the sheet list.", "تقرير المبيعات وملخّص الربع|تنقّل بين تقرير المبيعات بالعربية والملخّص بالإنجليزية من قائمة الأوراق."),
+        ("Track sales by Hijri date", "تابع المبيعات بالتاريخ الهجري"),
+        ("Set each sheet’s direction independently, even when the menus are in English.", "اختر اتجاه كل ورقة على حدة، حتى لو كانت القوائم بالإنجليزية."),
+        ("Column A on the right|Keep the branch names on the right and read sales figures to their left.", "العمود A على اليمين|ضع أسماء الفروع على اليمين واقرأ أرقام المبيعات إلى يسارها."),
         ("Hijri dates built in|Show the dates in your cells in the Umm al-Qura calendar.", "التاريخ الهجري جزء من التطبيق|اعرض تواريخ الخلايا بتقويم أم القرى."),
         ("Find a command by name|Press Ctrl+K and type the command you want.", "البحث عن أمر بالاسم|اضغط Ctrl+K واكتب اسم الأمر الذي تريده."),
     ),
@@ -34,26 +32,23 @@ COPY = {
         ("The Cities on Water slide in the Shara2e7 editor", "شريحة مدن على الماء في محرّر شرائح"),
         ("Build slides from right to left", "صمّم شرائحك من اليمين إلى اليسار"),
         ("Set the direction of Arabic headings and lists. Present in a separate window while you follow your notes.", "اضبط اتجاه العناوين والقوائم العربية، واعرض الشرائح للجمهور في نافذة مستقلة بينما تتابع ملاحظاتك."),
-        ("Choose a slide background|Pick a colour for the current slide from the background palette.", "خلفية لكل شريحة|اختر لون الشريحة الحالية من لوحة ألوان الخلفية."),
-        ("Slides that start from the right|Set Arabic headings and lists to run right to left.", "شرائح تبدأ من اليمين|اضبط العناوين والقوائم العربية من اليمين إلى اليسار."),
+        ("Arabic bullet points and numbering|Place bullets and list numbers to the right of Arabic text.", "التعداد من اليمين|ضع النقاط وأرقام القائمة على يمين النص العربي."),
         ("Rehearse from any slide|Press Shift+F5 to start where you are instead of from the beginning.", "تدرّب من أي شريحة|اضغط Shift+F5 لتبدأ من الشريحة الحالية لا من أول العرض."),
         ("Your notes stay with you|The audience sees the slide. You see your notes and the slide that comes next.", "ملاحظاتك لك وحدك|يرى الجمهور الشريحة، وترى أنت ملاحظاتك والشريحة التالية."),
     ),
     "Rosoom": (
         ("A document review flowchart in Rosoom", "مخطط مراجعة مستند في رسوم"),
-        ("Show where each decision leads", "وضّح مسار كل قرار"),
-        ("Draw a review process from the first request to approval, including the steps that send it back for changes.", "ارسم مراحل المراجعة من تقديم الطلب إلى اعتماده، وبيّن متى يعود للتعديل."),
-        ("Flowchart shapes at hand|Steps, decisions and other symbols sit in a panel beside your drawing.", "رموز المخططات بين يديك|الخطوات والقرارات وغيرها في لوحة بجوار الرسم."),
-        ("Show both outcomes of a decision|Connect a decision to approval on one branch and a request for changes on the other.", "مساران لكل قرار|صِل المعيّن بمسار للموافقة وآخر لطلب التعديلات."),
+        ("Draw an Arabic approval workflow", "ارسم مسار الموافقة بالعربية"),
+        ("Map a review from right to left and label each decision branch in Arabic.", "ارسم مراحل المراجعة من اليمين إلى اليسار، وسمِّ مساري القرار بالعربية."),
+        ("Label decision branches in Arabic|Use نعم for approval and لا for the route back to revision.", "سمِّ مساري القرار بالعربية|اكتب «نعم» على مسار الموافقة و«لا» على مسار طلب التعديلات."),
         ("Draw from the keyboard|Press R for a rectangle, D for a diamond and C to connect them.", "ارسم من لوحة المفاتيح|اضغط R للمستطيل وD للمُعيّن وC للتوصيل بينهما."),
         ("Two languages in one diagram|Write the steps in Arabic and keep technical terms in English.", "لغتان في مخطط واحد|اكتب الخطوات بالعربية وأبقِ المصطلحات التقنية بالإنجليزية."),
     ),
     "Wathaeq": (
         ("A sample supply contract and page thumbnails in Wathaeq", "نموذج عقد توريد ومصغّرات الصفحات في وثائق"),
-        ("Review a contract page by page", "راجع العقد صفحةً صفحة"),
+        ("Watermark a copy of a contract", "أضف علامة مائية إلى نسخة من العقد"),
         ("Search an Arabic PDF, rotate sideways pages and mark a copy for review while keeping the original.", "ابحث في ملف PDF عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل."),
         ("Mark a copy as a draft|Put a text watermark on the pages and choose how strongly it shows.", "ميّز نسخة المسوّدة|ضع علامة مائية نصية على الصفحات واختر درجة شفافيتها."),
-        ("Jump to a page by its thumbnail|Pick a page from the sidebar to see it at reading size.", "انتقل إلى الصفحة من مصغّرها|اختر مصغّر الصفحة من الشريط الجانبي لعرضها بحجم يسهل قراءته."),
         ("Hide wide margins|Crop the page to the part you want to see. The rest is hidden, not deleted.", "أخفِ الهوامش الواسعة|اقتصّ الصفحة إلى الجزء الذي تريده. يُخفى الباقي ولا يُحذف."),
         ("Search in Arabic|Find a word in a PDF with selectable text.", "ابحث بالعربية|اعثر على كلمة في ملف PDF يمكن تحديد نصّه."),
     ),
@@ -64,14 +59,14 @@ COPY = {
 APPS_UI = {
     "Nosos": ("#163781", "#dfe9ff", "Write", "اكتب", "Paragraph direction", "اتجاه الفقرة"),
     "Jadawel": ("#07513c", "#d5f5e7", "Calculate", "احسب", "Sales by Hijri date", "المبيعات بالتاريخ الهجري"),
-    "Shara2e7": ("#792f0b", "#ffe8d6", "Present", "اعرض", "Slide background colours", "ألوان خلفية الشريحة"),
+    "Shara2e7": ("#792f0b", "#ffe8d6", "Present", "اعرض", "Arabic title and right-to-left list", "عنوان عربي وقائمة من اليمين إلى اليسار"),
     "Rosoom": ("#074858", "#d3f4fa", "Draw", "ارسم", "Decision branches", "مسارات القرار"),
     "Wathaeq": ("#781335", "#ffe1e6", "Review", "راجع", "Watermark controls", "أدوات العلامة المائية"),
     "Bareed": ("#462280", "#ebe3ff", "Email", "راسل", "A flight confirmation beside the inbox list", "تأكيد حجز الرحلة بجوار قائمة الرسائل"),
 }
 
 TASKS = {
-    "Nosos": ("Navigate a report by its headings", "تنقّل في التقرير من عناوينه",
+    "Nosos": ("Choose the direction of each paragraph", "اختر اتجاه كل فقرة",
               "Save as DOCX. Some ODT files can’t be converted. Markdown, HTML and plain text exports include text only.",
               "افتح DOCX وODT واحفظ بصيغة DOCX. قد يتعذّر تحويل بعض ملفات ODT. صدّر النص وحده بصيغة Markdown أو HTML أو كنص عادي."),
     "Jadawel": ("Start column A on the right", "ابدأ بالعمود A من اليمين",
@@ -80,15 +75,15 @@ TASKS = {
     "Shara2e7": ("Start a list from the right", "ابدأ القائمة من اليمين",
                  "Save as PPTX. ODP and unsupported PPTX slides import as pictures in edit mode.",
                  "احفظ نسخة بصيغة PPTX. عند التحرير تظهر شرائح ODP وشرائح PPTX غير المدعومة على هيئة صور."),
-    "Rosoom": ("Trace a decision to approval or revision", "تتبّع القرار حتى الموافقة أو طلب التعديل",
+    "Rosoom": ("Label decision branches in Arabic", "سمِّ مساري القرار بالعربية",
                "Open supported draw.io diagrams. Save all pages in a new .drawio file or export one page as SVG or PNG.",
                "افتح مخططات draw.io ذات الأشكال المدعومة. احفظ كل الصفحات في ملف .drawio جديد أو صدّر صفحة واحدة بصيغة SVG أو PNG."),
-    "Wathaeq": ("Browse contract pages by thumbnail", "تصفّح العقد من مصغّرات الصفحات",
+    "Wathaeq": ("Set the opacity of a PDF watermark", "اضبط شفافية العلامة المائية في ملف PDF",
                 "Save a separate PDF. Cropping hides content without deleting it. Don’t use it to redact sensitive information.",
                 "احفظ نسخة PDF مستقلة. يخفي الاقتصاص المحتوى دون حذفه، فلا تستخدمه لطمس المعلومات الحساسة."),
-    "Bareed": ("Read a message beside your inbox", "اقرأ الرسالة بجوار قائمة الوارد",
-               "Select a flight confirmation to check the departure details in the reading pane.",
-               "اختر رسالة تأكيد الحجز لتراجع تفاصيل الرحلة في جزء القراءة."),
+    "Bareed": ("See labels in the inbox and reading pane", "تصنيفات الرسائل في الوارد وجزء القراءة",
+               "The Travel label appears beside the flight confirmation in both the list and the reading pane.",
+               "يظهر تصنيف «سفر» مع رسالة تأكيد الحجز في قائمة الرسائل وفي جزء القراءة."),
 }
 
 
@@ -118,23 +113,11 @@ KEYS = {
     "Wathaeq": [("Ctrl+F", "Find", "بحث"), ("Ctrl+0", "Fit width", "ملاءمة العرض"), ("Ctrl++", "Zoom in", "تكبير")],
 }
 
-FOCUS = {app: ("detail", "extra") for app in COPY}
-FOCUS["Rosoom"] = ("extra", "detail")
-
-EXTRA = {
-    "Nosos": ("Report headings in the outline", "عناوين التقرير في مخطط المستند"),
-    "Jadawel": ("Arabic and English sheet names", "أسماء أوراق بالعربية والإنجليزية"),
-    "Shara2e7": ("Arabic title and right-to-left list", "عنوان عربي وقائمة من اليمين إلى اليسار"),
-    "Rosoom": ("Flowchart shapes panel", "لوحة أشكال المخطط الانسيابي"),
-    "Wathaeq": ("Page thumbnails", "مصغّرات الصفحات"),
-}
-
-
 def picture(app, lang, folder, home=False):
     slug = app.lower()
     label = APPS_UI[app][4:]
     if folder == "extra":
-        label = EXTRA[app]
+        label = ("Paragraph direction in the report toolbar", "اتجاه الفقرة في شريط أدوات التقرير")
     elif folder == "ui" and app in COPY:
         label = COPY[app][0]
     alt = label[lang == "ar"]
@@ -161,7 +144,7 @@ def photo(app, lang, home=False):
     if app != "Bareed":
         window = f'<div class="window">{window}</div>'
         if home:
-            compact = "detail" if app in ("Jadawel", "Rosoom") else "extra"
+            compact = "extra" if app == "Nosos" else "detail"
             window += f'<div class="compact">{picture(app, lang, compact, True)}</div>'
         if app == "Wathaeq":
             window += f'<div class="organizer">{picture(app, lang, "detail", home)}</div>'
@@ -169,7 +152,7 @@ def photo(app, lang, home=False):
 
 
 def band_picture(app):
-    folder = {"Bareed": "ui", "Jadawel": "ui", "Shara2e7": "extra"}.get(app, "detail")
+    folder = {"Bareed": "ui", "Jadawel": "ui"}.get(app, "detail")
     return "".join(f'<div class="close {lang}">{picture(app, lang, folder, True)}</div>'
                    for lang in ("ar", "en"))
 
@@ -215,8 +198,6 @@ def home_page(data):
         links = tr(f'<a href="{site(app, False)}">Explore {app}</a>',
                    f'<a href="{site(app, True)}">تعرّف على تطبيق {APPS[app]}</a>')
         benefit = tr(*COPY[app][1]) if app in COPY else tr(headline, ar_headline)
-        if app == "Wathaeq":
-            benefit = tr("Mark a PDF copy with a watermark", "أضف علامة مائية إلى نسخة من العقد")
         bands.append(f'''<section class="band" id="get-{slug}" style="{colors(app)}"><div class="wrap product">
           <div class="pitch"><div class="brand">{icon(app)}{name}</div><h3>{benefit}</h3>{links}</div>
           {band_picture(app)}
@@ -249,9 +230,8 @@ def page(app, info, ar):
     for index, pair in enumerate(COPY[app][3:]):
         title, body = tr(*pair).split("|")
         text = f'<div><h2>{isolate(title) if ar else title}</h2><p>{isolate(body) if ar else body}</p></div>'
-        if index < 2:
-            folder = FOCUS[app][index]
-            shot = picture(app, lang, folder)
+        if index == 0:
+            shot = picture(app, lang, "detail")
             features.append(f'<section class="wrap story">{text}<div class="close">{shot}</div></section>')
         else:
             features.append(text)
@@ -266,8 +246,8 @@ def page(app, info, ar):
       <h1>{headline}</h1></div><div><p>{isolate(intro) if ar else intro}</p>
       <a id="primary" class="btn" href="#downloads">{action} ↓</a></div></div>
       {photo(app, lang)}</div></div>
-    <div class="stories">{"".join(features[:2])}</div>
-    <section class="wrap row section">{"".join(features[2:])}</section>
+    <div class="stories">{features[0]}</div>
+    <section class="wrap row section">{"".join(features[1:])}</section>
     <section class="wrap keys"><h2>{tr("Keyboard shortcuts", "اختصارات لوحة المفاتيح")}</h2>
       <ul>{keys}</ul></section>
     <section class="band" style="{colors(app)}" id="downloads"><div class="wrap row">
@@ -299,9 +279,8 @@ def build(check=False):
     home.update({k: v for k, v in shared.items() if v != SITE / k})
     for app in COPY:
         for source in (HERE / "assets").glob(app.lower() + "-*.webp"):
-            if app != "Shara2e7":
-                home["assets/detail/" + source.name] = source
-            if app not in ("Jadawel", "Rosoom"):
+            home["assets/detail/" + source.name] = source
+            if app == "Nosos":
                 home["assets/extra/" + source.name] = HERE / "assets/extra" / source.name
     write_files(SITE, home, check)
     for name in APPS:
@@ -315,7 +294,6 @@ def build(check=False):
             for mode in ("dark", "light"):
                 image = f"{slug}-{lang}-{mode}.webp"
                 files[f"{prefix}{mode}.webp"] = SITE / "assets/ui" / image
-                files[f"{prefix}extra-{mode}.webp"] = HERE / "assets/extra" / image
                 files[f"{prefix}detail-{mode}.webp"] = HERE / "assets" / image
         files["index.html"] = page(app, data[app], False)
         files["ar/index.html"] = page(app, data[app], True)
