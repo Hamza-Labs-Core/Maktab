@@ -1001,6 +1001,7 @@ pub fn Shara2e7EditorView(
     locale: ReadSignal<Locale>,
     strings: Memo<LocaleStrings>,
     on_op: LocalCb<SceneOp>,
+    on_previews: LocalCb<Vec<u64>>,
     on_select_slide: LocalCb<u64>,
     on_select_shape: LocalCb<u64>,
     on_commit_text: LocalVoidCb,
@@ -1023,6 +1024,47 @@ pub fn Shara2e7EditorView(
 
     let emit_op = move |op: SceneOp| on_op.with_value(|f| f(op));
     let emit_export = move |fmt: LocalFormat| on_export.with_value(|f| f(fmt));
+    let last_window = StoredValue::new_local(None);
+    let refresh_previews = move || {
+        let by_id = |id: &str| doc()?.get_element_by_id(id);
+        let Some(rail) = by_id("shara2e7SlideRail") else {
+            return;
+        };
+        let Some(first) = by_id("shara2e7SlideList").and_then(|el| el.first_element_child()) else {
+            return;
+        };
+        let height = first
+            .next_element_sibling()
+            .map_or(1., |second| {
+                second.get_bounding_client_rect().top() - first.get_bounding_client_rect().top()
+            })
+            .max(1.);
+        let start = (((rail.get_bounding_client_rect().top()
+            - first.get_bounding_client_rect().top())
+            / height) as usize)
+            .saturating_sub(2);
+        deck.with_untracked(|state| {
+            let Some(summary) = &state.summary else {
+                return;
+            };
+            let key = (start, summary.rev, state.active_slide);
+            if last_window.get_value() == Some(key) {
+                return;
+            }
+            last_window.set_value(Some(key));
+            let mut ids: Vec<_> = summary
+                .slides
+                .iter()
+                .skip(start)
+                .take(12)
+                .map(|s| s.id)
+                .collect();
+            if let Some(active) = state.active_slide.filter(|id| !ids.contains(id)) {
+                ids.push(active);
+            }
+            on_previews.with_value(|f| f(ids));
+        });
+    };
     let emit_select = move |sid: u64| on_select_slide.with_value(|f| f(sid));
 
     let mounted = Rc::new(RefCell::new(false));
@@ -1194,6 +1236,7 @@ pub fn Shara2e7EditorView(
 
                 let grid = mk(&d, "div", "scene-deck-grid", "");
                 let rail = mk(&d, "aside", "scene-slide-rail", "shara2e7SlideRail");
+                bag.on(&rail, "scroll", move |_| refresh_previews());
                 attr(&rail, "role", "region");
                 let rtitle = mk(&d, "div", "pdf-organizer-title", "shara2e7SlideRailTitle");
                 let slist = mk(&d, "ul", "pdf-organizer-list", "shara2e7SlideList");
@@ -1574,6 +1617,14 @@ pub fn Shara2e7EditorView(
                         .map(|slide| by_id(&format!("slide-thumb-{}", slide.id)))
                         .collect();
                     let total = slides.len();
+                    let focused = d
+                        .active_element()
+                        .and_then(|el| {
+                            el.closest("#shara2e7SlideList [data-slide-id]")
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(|el| el.get_attribute("data-slide-id"));
                     slide_listeners.update_value(|bag| {
                         bag.clear();
                         ul.set_text_content(None);
@@ -1722,8 +1773,19 @@ pub fn Shara2e7EditorView(
                             let _ = ul.append_child(&li);
                         }
                     });
+                    if let Some(id) = focused {
+                        if let Ok(Some(btn)) = ul
+                            .query_selector(&format!(r#"[data-slide-id="{id}"] .slide-select-btn"#))
+                        {
+                            if let Some(btn) = btn.dyn_ref::<HtmlElement>() {
+                                let _ = btn.focus();
+                            }
+                        }
+                    }
+                    last_window.set_value(None);
                 }
             }
+            refresh_previews();
 
             let shapes = st
                 .active_slide_detail()

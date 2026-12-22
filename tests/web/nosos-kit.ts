@@ -25,7 +25,7 @@ export const sentinel = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 export const docxType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 /** A ZIP archive of stored entries. */
-function zip(entries: [string, Buffer][]): Buffer {
+export function zip(entries: [string, Buffer][]): Buffer {
   const parts: Buffer[] = [];
   const directory: Buffer[] = [];
   let offset = 0;

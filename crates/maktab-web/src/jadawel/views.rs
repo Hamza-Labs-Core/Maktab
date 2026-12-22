@@ -505,9 +505,9 @@ pub fn JadawelWorkspaceView(
             bag.on(&fill_btn, "click", move |_| {
                 emit_input(SheetInput::Command(SheetKey::ctrl("d")));
             });
-            let notice = b_cache.clone();
             bag.on(&dismiss, "click", move |_| {
-                set_flag(&notice, "hidden", true)
+                sheet_grid.update(|grid| grid.cache_banner_dismissed = true);
+                focus_by_id("jadawelGrid");
             });
             bag.on(&xlsx_btn, "click", move |_| {
                 emit_input(SheetInput::Save(LocalFormat::Xlsx));
@@ -1055,7 +1055,7 @@ pub fn JadawelWorkspaceView(
                     set_flag(&formula_input, "readonly", !editable);
                     set_text(&state_badge, cell_state_label(loc, active_state));
 
-                    sync_attached(&banners, &b_cache, cache_only);
+                    sync_attached(&banners, &b_cache, cache_only && !g.cache_banner_dismissed);
                     sync_attached(&banners, &b_incomp, incomplete);
                     sync_attached(&banners, &b_prot, protected);
                     sync_attached(&banners, &b_trunc, truncated);

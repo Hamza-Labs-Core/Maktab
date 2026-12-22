@@ -12,6 +12,7 @@
  */
 
 import assert from "node:assert/strict";
+import { zip } from "./nosos-kit.ts";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -697,6 +698,52 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(await at(), [x, y, w, h]);
     assert.deepEqual(errors, []);
   });
+  test(name + " a view-only ODP saves exactly and a truncated deck explains why Save is disabled", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await openApp(browser, origin);
+    for (const truncated of [false, true]) {
+      const mimeType = "application/vnd.oasis.opendocument.presentation";
+      const depth = truncated ? 14 : 0;
+      const xml = `<document-content><body><presentation><page name="One">${"<g>".repeat(depth)}<rect width="3cm" height="2cm"/>${"</g>".repeat(depth)}</page></presentation></body></document-content>`;
+      const buffer = zip([["mimetype", Buffer.from(mimeType)], ["styles.xml", Buffer.from("<document-styles/>")],
+        ["content.xml", Buffer.from(xml)]]);
+      await page.locator("#fileInput").setInputFiles({ name: "view.odp", mimeType, buffer });
+      await page.locator(`#shara2e7Editor[data-deck-slides="1"][data-deck-truncated="${truncated}"]`).waitFor();
+      const save = page.locator("#btnSaveTop");
+      assert.equal(await save.isDisabled(), truncated);
+      if (truncated) {
+        assert.match(await save.getAttribute("aria-label") ?? "", /part of the deck|بالكامل/);
+      } else {
+        const [file] = await Promise.all([page.waitForEvent("download"), save.click()]);
+        assert.deepEqual(await readDownload(file), buffer);
+        assert.match(file.suggestedFilename(), /\.odp$/);
+        await page.locator("#btnCloseDoc").click();
+        await page.locator("#btnOpenMain").waitFor();
+      }
+    }
+  });
+
+  test(name + " scrolling the sorter paints slide thirteen", async t => {
+    const { page } = await openNotes(t);
+    for (let count = 4; count <= 13; count++) {
+      // Append every copy so slide 13 cannot inherit an already-painted canvas.
+      await page.locator("#shara2e7SlideList .slide-select-btn").last().click();
+      await page.locator(`[data-slide-index="${count - 2}"].active`).waitFor();
+      await page.locator("#shara2e7DuplicateSlide").click();
+      await page.locator(`#shara2e7Editor[data-deck-slides="${count}"]`).waitFor();
+    }
+    const last = page.locator("#shara2e7SlideList canvas").last();
+    await last.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => {
+      const c = document.querySelector<HTMLCanvasElement>('[data-slide-index="12"] canvas');
+      if (!c) return false;
+      const pixels = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+      return new Set(new Uint32Array(pixels.data.buffer)).size > 1;
+    });
+  });
+
   test(name + " reorders numbered slide previews by keyboard and menu", async t => {
     const { page } = await openNotes(t);
     const rows = page.locator("#shara2e7SlideList .slide-sorter-item");
@@ -704,6 +751,11 @@ for (const engine of [chromium, firefox, webkit]) {
     const moved = page.locator(`#shara2e7SlideList [data-slide-id="${id}"]`);
     await moved.locator(".slide-select-btn").press("Alt+ArrowDown");
     await page.locator(`[data-slide-id="${id}"][data-slide-index="1"]`).waitFor();
+    await moved.locator(".slide-select-btn:focus").waitFor();
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.locator(`[data-slide-id="${id}"][data-slide-index="2"] .slide-select-btn:focus`).waitFor();
+    await page.keyboard.press("Alt+ArrowUp");
+    await page.locator(`[data-slide-id="${id}"][data-slide-index="1"] .slide-select-btn:focus`).waitFor();
     await moved.locator("summary").click();
     await moved.locator("[data-slide-move-earlier]").click();
     await page.locator(`[data-slide-id="${id}"][data-slide-index="0"]`).waitFor();

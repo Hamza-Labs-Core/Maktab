@@ -2074,7 +2074,6 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneDiagram(summary));
             }
             (Pending::SceneInspect, Reply::Scene(SceneReply::Deck(summary))) => {
-                self.sorter = summary.slides.iter().take(12).map(|s| s.id).collect();
                 out.push(HostAction::SceneDeck(summary));
             }
             (Pending::SceneInspect, Reply::Failed { code, .. }) => {
@@ -2128,6 +2127,18 @@ impl WorkerSupervisor {
         }
         // The viewport and active slide can occupy both worker frame credits.
         // Send one preview after their releases, then advance on each reply.
+        self.advance_sorter(&mut out);
+        out
+    }
+
+    pub fn sorter_previews(&mut self, slides: Vec<u64>) -> Vec<HostAction> {
+        self.sorter = slides.into();
+        let mut out = Vec::new();
+        self.advance_sorter(&mut out);
+        out
+    }
+
+    fn advance_sorter(&mut self, out: &mut Vec<HostAction>) {
         if !self.sorter.is_empty()
             && self.visible
             && self.stage == Stage::Ready
@@ -2143,7 +2154,6 @@ impl WorkerSupervisor {
                 out.extend(self.scene_render_slide(slide, 180, true));
             }
         }
-        out
     }
 
     fn on_ready(&mut self, out: &mut Vec<HostAction>, request: u32, caps: Caps) {

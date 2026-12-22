@@ -214,6 +214,11 @@ for (const engine of [chromium, firefox, webkit]) {
       // 1. Cache-first load: RTL sheet, A4 shows stale cached 999 without evaluation.
       await page.locator('#jadawelWorkspace[data-sheet-rtl="true"][data-sheet-cache-only="true"]').waitFor();
       await page.locator("#sheetCacheOnlyBanner").waitFor();
+      await page.locator("#sheetDismissCache").click();
+      assert.equal(await page.locator("#sheetCacheOnlyBanner").isVisible(), false);
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "jadawelGrid");
+      await openSheet(page, "second.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", rtlFrozenXlsx);
+      await page.locator("#sheetCacheOnlyBanner").waitFor();
       assert.equal(await page.locator("#jadawelGrid").getAttribute("dir"), "rtl");
       assert.equal(await page.locator("#jadawelGrid").getAttribute("role"), "grid");
       assert.equal(await page.locator("#grid-cell-r3-c0").innerText(), "999");

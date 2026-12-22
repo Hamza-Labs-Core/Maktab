@@ -44,6 +44,7 @@ pub enum GridKeyOutcome {
 #[derive(Clone, Debug)]
 pub struct JadawelGridState {
     pub summary: Option<WorkbookSummary>,
+    pub cache_banner_dismissed: bool,
     pub patch: Option<GridPatch>,
     pub active_sheet: SheetId,
     pub active_row: u32,
@@ -81,6 +82,7 @@ impl Default for JadawelGridState {
     fn default() -> Self {
         Self {
             summary: None,
+            cache_banner_dismissed: false,
             patch: None,
             active_sheet: SheetId(1),
             active_row: 0,

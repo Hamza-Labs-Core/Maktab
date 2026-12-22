@@ -875,6 +875,11 @@ impl EngineHost {
         self.run(actions, None);
     }
 
+    pub fn sorter_previews(&self, slides: Vec<u64>) {
+        let actions = self.with_supervisor(|supervisor| supervisor.sorter_previews(slides));
+        self.run(actions, None);
+    }
+
     /// Request a bounded raster render of a specific Shara2e7 slide (full or thumbnail).
     pub fn scene_render_slide(&self, slide: u64, long_edge: u32, thumbnail: bool) {
         let actions = self.with_supervisor(|supervisor| {

@@ -3691,6 +3691,7 @@ pub fn AppShell() -> impl IntoView {
                                 locale=locale
                                 strings=strings
                                 on_op=apply_scene_op
+                                on_previews=StoredValue::new_local(Box::new(move |ids| engine_host.get_value().sorter_previews(ids)) as Box<dyn Fn(Vec<u64>)>)
                                 on_select_slide=select_shara2e7_slide
                                 on_select_shape=select_slide_shape
                                 on_commit_text=commit_scene_text
