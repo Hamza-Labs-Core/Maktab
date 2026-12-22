@@ -826,7 +826,7 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
                          CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                      END IF; \
                  END $$; \
-                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{pw}'; \
+                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOBYPASSRLS PASSWORD '{pw}'; \
                  GRANT {COLLAB_SERVICE_ROLE} TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
                  GRANT USAGE ON SCHEMA public TO {COLLAB_SERVICE_ROLE};",
@@ -1840,7 +1840,7 @@ impl PgCollabFixture {
                              CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                          END IF; \
                      END $$; \
-                     ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{pw}'; \
+                     ALTER ROLE {LOGIN_ROLE} NOINHERIT NOBYPASSRLS PASSWORD '{pw}'; \
                      GRANT {COLLAB_SERVICE_ROLE} TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
                      GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
                      GRANT USAGE ON SCHEMA public TO {COLLAB_SERVICE_ROLE};",
@@ -4498,6 +4498,60 @@ fn postgres_a1_active_web_editor_renews_idle_caps_at_absolute_and_cuts_off_idle_
         touch_expired.is_none(),
         "Postgres A1: collab_touch_web_session must NOT revive an expired web session"
     );
+
+    // 2b. While `auth_restore_pending()` is true, `collab_touch_web_session` MUST do nothing
+    //     so a restored old session can never be kept alive across the identity restore fence!
+    {
+        let fenced_actor = Uuid::from_u128(0xAA00_2314);
+        let fenced_sid = fx.seed_web_actor(fenced_actor, "member", None, 120, 3_600);
+        let before_idle: i64 = {
+            let mut admin = fx.admin_db();
+            admin
+                .execute(
+                    "UPDATE auth_restore_state SET reconcile_pending = true",
+                    &[],
+                )
+                .unwrap();
+            admin
+                .query_one(
+                    "SELECT floor(extract(epoch FROM idle_until) * 1000)::bigint \
+                       FROM web_sessions WHERE tenant_id = $1 AND session_id = $2",
+                    &[&fx.scope.tenant_id.0, &fenced_sid],
+                )
+                .unwrap()
+                .get(0)
+        };
+        let touch_fenced = room
+            .wal()
+            .touch_web_session(fx.scope, ActorId(fenced_actor), fenced_sid)
+            .unwrap();
+        assert!(
+            touch_fenced.is_none(),
+            "Postgres A1(c): collab_touch_web_session must return NULL while auth_restore_pending() is true"
+        );
+        let after_idle: i64 = {
+            let mut admin = fx.admin_db();
+            let v = admin
+                .query_one(
+                    "SELECT floor(extract(epoch FROM idle_until) * 1000)::bigint \
+                       FROM web_sessions WHERE tenant_id = $1 AND session_id = $2",
+                    &[&fx.scope.tenant_id.0, &fenced_sid],
+                )
+                .unwrap()
+                .get(0);
+            admin
+                .execute(
+                    "UPDATE auth_restore_state SET reconcile_pending = false",
+                    &[],
+                )
+                .unwrap();
+            v
+        };
+        assert_eq!(
+            after_idle, before_idle,
+            "Postgres A1(c): web_sessions.idle_until must remain unchanged while auth_restore_pending() is true"
+        );
+    }
 
     // 3. Logout on `logout_sid` -> 1 s tick closes `sock_logout` with non-retryable Revoked!
     {

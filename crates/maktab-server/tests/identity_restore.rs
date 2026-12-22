@@ -1514,6 +1514,10 @@ const IDENTITY_SQL_WRITES: &[(&str, Why)] = &[
         "0610_identity_restore_fence.sql::auth_restore_lift",
         No("the restore reconcile's own sign-out, after every entry is applied"),
     ),
+    (
+        "0502_collab_log.sql::collab_touch_web_session",
+        No("renews web_sessions.idle_until on active collab socket input without ending a session, capped at absolute_until and gated by auth_restore_pending()"),
+    ),
 ];
 
 #[test]

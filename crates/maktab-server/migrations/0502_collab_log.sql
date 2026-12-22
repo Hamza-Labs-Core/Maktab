@@ -5,7 +5,8 @@
 -- Applied independently in every regional database after 0611_search_templates.sql.
 -- Nothing here is replicated across regions.
 --
--- * MUST run as a superuser (never as a runtime login role).
+-- * MUST run as the database owner with CREATEROLE (or a superuser), never as a runtime
+--   login role.
 -- * Every table carries composite `D = (tenant_id, workspace_id, doc_id)` keys and
 --   ENABLE + FORCE ROW LEVEL SECURITY bound to `maktab.tenant_id`, `maktab.workspace_id`,
 --   and `maktab.region` through parameterized `pg_catalog.set_config(..., true)`.
@@ -80,8 +81,15 @@ BEGIN
     END IF;
 
     IF EXISTS (
-        SELECT 1 FROM pg_catalog.pg_auth_members m
-         WHERE m.member = v_oid OR m.roleid = v_oid
+        SELECT 1
+          FROM pg_catalog.pg_auth_members m
+          JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
+         WHERE m.member = v_oid
+            OR (
+                m.roleid = v_oid
+                AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                         AND mr.rolcreaterole)
+            )
     ) THEN
         RAISE EXCEPTION 'maktab_collab_definer must have no members and belong to no role';
     END IF;
@@ -94,7 +102,27 @@ $$;
 
 GRANT USAGE ON SCHEMA public TO maktab_collab, maktab_collab_definer;
 GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid) TO maktab_collab, maktab_collab_definer;
-GRANT EXECUTE ON FUNCTION auth_restore_pending() TO maktab_collab_definer;
+-- `auth_restore_pending()` is owned by `maktab_preauth` (0609_identity_restore.sql), so a
+-- non-superuser owner temporarily assumes `maktab_preauth` to grant EXECUTE and revokes it.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format(
+            'GRANT maktab_preauth TO %I WITH INHERIT FALSE, SET TRUE',
+            current_user
+        );
+        SET LOCAL ROLE maktab_preauth;
+        GRANT EXECUTE ON FUNCTION public.auth_restore_pending() TO maktab_collab_definer;
+        RESET ROLE;
+        EXECUTE format(
+            'REVOKE maktab_preauth FROM %I GRANTED BY %I',
+            current_user, current_user
+        );
+    ELSE
+        GRANT EXECUTE ON FUNCTION public.auth_restore_pending() TO maktab_collab_definer;
+    END IF;
+END
+$$;
 GRANT SELECT ON workspaces, drive_items, item_ancestors, versions, quarantine_uploads,
     workspace_members, group_members, acl_entries TO maktab_collab_definer;
 -- A6: Strictly column-scoped grants on identity/session tables so `maktab_collab_definer`
@@ -407,12 +435,35 @@ BEGIN
 END
 $$;
 
-ALTER FUNCTION collab_sources_published_gate() OWNER TO maktab_collab_definer;
 REVOKE ALL ON FUNCTION collab_sources_published_gate() FROM PUBLIC;
 
 CREATE TRIGGER collab_sources_require_published_upload
     BEFORE INSERT ON collab_sources
     FOR EACH ROW EXECUTE FUNCTION collab_sources_published_gate();
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format(
+            'GRANT maktab_collab_definer TO %I WITH INHERIT FALSE, SET TRUE',
+            current_user
+        );
+        GRANT CREATE ON SCHEMA public TO maktab_collab_definer;
+    END IF;
+END
+$$;
+ALTER FUNCTION collab_sources_published_gate() OWNER TO maktab_collab_definer;
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        REVOKE CREATE ON SCHEMA public FROM maktab_collab_definer;
+        EXECUTE format(
+            'REVOKE maktab_collab_definer FROM %I GRANTED BY %I',
+            current_user, current_user
+        );
+    END IF;
+END
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 2. Collaboration rooms, WAL, receipts, checkpoints, outbox, peer high-water marks
@@ -1297,8 +1348,13 @@ AS $$
 $$;
 
 -- A1(b): Narrow SECURITY DEFINER renewal of `web_sessions.idle_until` on real user socket
--- activity (accepted edits or user-input presence, throttled ~60 s). Never extends past
--- `absolute_until`, and never renews a revoked, already-expired, or inactive-member session.
+-- activity (accepted edits or user-input presence, throttled ~60 s).
+-- * Updates `idle_until` alone, never lowers it, and never extends past `absolute_until`.
+-- * Touches no revoked, already-expired, or inactive-member session.
+-- * Does nothing while `auth_restore_pending()` or `workspaces.reconcile_pending` is true
+--   so a restored old session can never be kept alive across a restore fence.
+-- * Executable ONLY by `maktab_collab`, scoped to the caller's own actor, session, tenant,
+--   workspace, and home region.
 CREATE FUNCTION collab_touch_web_session(
     p_actor_id   uuid,
     p_session_id uuid,
@@ -1312,19 +1368,33 @@ DECLARE
     v_now      timestamptz := pg_catalog.clock_timestamp();
     v_tenant   uuid;
     v_ws       uuid;
+    v_region   text;
+    v_actor    uuid;
     v_new_idle timestamptz;
 BEGIN
     v_tenant := nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid;
     v_ws := nullif(pg_catalog.current_setting('maktab.workspace_id', true), '')::uuid;
-    IF p_actor_id IS NULL OR p_session_id IS NULL OR v_tenant IS NULL OR v_ws IS NULL
+    v_region := pg_catalog.current_setting('maktab.region', true);
+    v_actor := nullif(pg_catalog.current_setting('maktab.actor_id', true), '')::uuid;
+
+    IF p_actor_id IS NULL OR p_session_id IS NULL
+       OR v_tenant IS NULL OR v_ws IS NULL OR v_actor IS NULL
+       OR v_actor <> p_actor_id
+       OR v_region IS NULL OR v_region NOT IN ('me-ksa', 'eu', 'us', 'ae')
        OR NOT public.drive_scope(v_tenant, v_ws)
        OR p_idle_secs IS NULL OR p_idle_secs < 60 OR p_idle_secs > 1800 THEN
         RETURN NULL;
     END IF;
 
+    IF public.auth_restore_pending() THEN
+        RETURN NULL;
+    END IF;
+
     UPDATE public.web_sessions ws
        SET idle_until = least(ws.absolute_until, v_now + (p_idle_secs::text || ' seconds')::interval)
-      FROM public.org_members om
+      FROM public.org_members om,
+           public.workspaces w,
+           public.workspace_members wm
      WHERE ws.tenant_id = v_tenant
        AND ws.session_id = p_session_id
        AND ws.actor_id = p_actor_id
@@ -1334,23 +1404,21 @@ BEGIN
        AND om.tenant_id = ws.tenant_id
        AND om.actor_id = ws.actor_id
        AND om.status = 'active'
+       AND w.tenant_id = v_tenant
+       AND w.workspace_id = v_ws
+       AND w.home_region = v_region
+       AND NOT w.reconcile_pending
+       AND wm.tenant_id = v_tenant
+       AND wm.workspace_id = v_ws
+       AND wm.principal_id = p_actor_id
+       AND wm.active
+       AND (wm.expires_at IS NULL OR wm.expires_at > v_now)
        AND least(ws.absolute_until, v_now + (p_idle_secs::text || ' seconds')::interval) > ws.idle_until
      RETURNING ws.idle_until INTO v_new_idle;
 
     RETURN v_new_idle;
 END
 $$;
-
-ALTER FUNCTION collab_room_access_state(uuid) OWNER TO maktab_collab_definer;
-ALTER FUNCTION collab_room_access_state_locked(uuid) OWNER TO maktab_collab_definer;
-ALTER FUNCTION collab_actor_access_state(uuid, text, uuid) OWNER TO maktab_collab_definer;
-ALTER FUNCTION collab_actors_access_state(uuid[], text[], uuid[]) OWNER TO maktab_collab_definer;
-ALTER FUNCTION collab_touch_web_session(uuid, uuid, integer) OWNER TO maktab_collab_definer;
-ALTER FUNCTION collab_room_acquire_lease(uuid, uuid, integer) OWNER TO maktab_collab_definer;
-ALTER FUNCTION collab_room_renew_lease(uuid, uuid, bigint, integer) OWNER TO maktab_collab_definer;
-ALTER FUNCTION collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid)
-    OWNER TO maktab_collab_definer;
-ALTER FUNCTION collab_prune_covered_changes(uuid, bigint, bigint) OWNER TO maktab_collab_definer;
 
 REVOKE ALL ON FUNCTION
     collab_room_access_state(uuid),
@@ -1375,5 +1443,40 @@ GRANT EXECUTE ON FUNCTION
     collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid),
     collab_prune_covered_changes(uuid, bigint, bigint)
 TO maktab_collab;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format(
+            'GRANT maktab_collab_definer TO %I WITH INHERIT FALSE, SET TRUE',
+            current_user
+        );
+        GRANT CREATE ON SCHEMA public TO maktab_collab_definer;
+    END IF;
+END
+$$;
+
+ALTER FUNCTION collab_room_access_state(uuid) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_room_access_state_locked(uuid) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_actor_access_state(uuid, text, uuid) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_actors_access_state(uuid[], text[], uuid[]) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_touch_web_session(uuid, uuid, integer) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_room_acquire_lease(uuid, uuid, integer) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_room_renew_lease(uuid, uuid, bigint, integer) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid)
+    OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_prune_covered_changes(uuid, bigint, bigint) OWNER TO maktab_collab_definer;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        REVOKE CREATE ON SCHEMA public FROM maktab_collab_definer;
+        EXECUTE format(
+            'REVOKE maktab_collab_definer FROM %I GRANTED BY %I',
+            current_user, current_user
+        );
+    END IF;
+END
+$$;
 
 COMMIT;

@@ -1953,6 +1953,12 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             }
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
             let mut tx = begin_tx(&mut client, scope)?;
+            let actor_str = actor_id.0.to_string();
+            tx.execute(
+                "SELECT pg_catalog.set_config('maktab.actor_id', $1::text, true)",
+                &[&actor_str],
+            )
+            .map_err(|e| map_pg_err(&e))?;
             let row = tx
                 .query_one(
                     "SELECT floor(extract(epoch FROM collab_touch_web_session($1, $2, 1800)) * 1000)::bigint",

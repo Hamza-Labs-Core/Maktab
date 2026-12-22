@@ -71,23 +71,41 @@ BEGIN
 END
 $$;
 
--- 3. `maktab_collab_definer` is unprivileged, NOINHERIT, owns no table, has no members,
---    and every S05-02 SECURITY DEFINER function pins `search_path` including `pg_temp`.
+-- 3. `maktab_collab_definer` is unprivileged, NOINHERIT, owns no table, has no members
+--    (excluding only the PG 16+ CREATEROLE creator's pure ADMIN-only grant), and every
+--    S05-02 SECURITY DEFINER function is owned by `maktab_collab_definer` and pins
+--    `search_path` including `pg_temp`.
 DO $$
 DECLARE
     f record;
     v_count integer := 0;
 BEGIN
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_auth_members m
+          JOIN pg_catalog.pg_roles def ON def.oid = m.roleid
+          JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
+         WHERE def.rolname = 'maktab_collab_definer'
+           AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                    AND mr.rolcreaterole)
+    ) THEN
+        RAISE EXCEPTION 'maktab_collab_definer has unexpected members';
+    END IF;
+
     FOR f IN
-        SELECT p.oid, p.proname, p.prosecdef, p.proconfig
+        SELECT p.oid, p.proname, p.prosecdef, p.proconfig, r.rolname AS owner_name,
+               r.rolsuper, r.rolbypassrls, r.rolcanlogin
           FROM pg_catalog.pg_proc p
           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
          WHERE n.nspname = 'public'
            AND p.proname IN (
                'collab_sources_published_gate',
                'collab_room_access_state',
                'collab_room_access_state_locked',
                'collab_actor_access_state',
+               'collab_actors_access_state',
+               'collab_touch_web_session',
                'collab_room_acquire_lease',
                'collab_room_renew_lease',
                'collab_room_publish_shallow_epoch',
@@ -97,6 +115,10 @@ BEGIN
         v_count := v_count + 1;
         IF NOT f.prosecdef THEN
             RAISE EXCEPTION '% must be SECURITY DEFINER', f.proname;
+        END IF;
+        IF f.owner_name <> 'maktab_collab_definer' OR f.rolsuper OR f.rolbypassrls OR f.rolcanlogin THEN
+            RAISE EXCEPTION '% must be owned by unprivileged NOLOGIN NOBYPASSRLS maktab_collab_definer (found %)',
+                f.proname, f.owner_name;
         END IF;
         IF f.proconfig IS NULL
            OR NOT EXISTS (
@@ -109,8 +131,8 @@ BEGIN
             RAISE EXCEPTION 'PUBLIC must not execute %', f.proname;
         END IF;
     END LOOP;
-    IF v_count <> 8 THEN
-        RAISE EXCEPTION 'expected 8 S05-02 SECURITY DEFINER functions, found %', v_count;
+    IF v_count <> 10 THEN
+        RAISE EXCEPTION 'expected 10 S05-02 SECURITY DEFINER functions, found %', v_count;
     END IF;
 END
 $$;
@@ -221,6 +243,28 @@ BEGIN
     END IF;
     IF NOT pg_catalog.has_column_privilege('maktab_collab_definer', 'public.web_sessions', 'idle_until', 'SELECT') THEN
         RAISE EXCEPTION 'A6: maktab_collab_definer must have SELECT on web_sessions.idle_until';
+    END IF;
+END
+$$;
+
+-- 8. `collab_touch_web_session` is executable ONLY by `maktab_collab` (never PUBLIC or other roles).
+DO $$
+BEGIN
+    IF NOT pg_catalog.has_function_privilege(
+        'maktab_collab', 'public.collab_touch_web_session(uuid, uuid, integer)', 'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'maktab_collab must have EXECUTE on collab_touch_web_session';
+    END IF;
+    IF pg_catalog.has_function_privilege(
+        'public', 'public.collab_touch_web_session(uuid, uuid, integer)', 'EXECUTE'
+    )
+    OR pg_catalog.has_function_privilege(
+        'maktab_app', 'public.collab_touch_web_session(uuid, uuid, integer)', 'EXECUTE'
+    )
+    OR pg_catalog.has_function_privilege(
+        'maktab_drive_app', 'public.collab_touch_web_session(uuid, uuid, integer)', 'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'collab_touch_web_session must be executable ONLY by maktab_collab';
     END IF;
 END
 $$;
