@@ -2371,8 +2371,12 @@ html[dir="rtl"] .icon-flip .icon-dir {
   cursor: pointer;
 }
 .titlebar #btnOpenTop:hover, .paper-control:hover { background: var(--bg-control); }
-.titlebar .tb-doc-title { min-width: 0; }
-.titlebar .tb-start { gap: 6px; }
+.titlebar .tb-doc-title { min-width: 64px; }
+.titlebar .tb-start { gap: 6px; container-type: inline-size; }
+@container (max-width: 380px) {
+  .tb-start .brand, .tb-start .tb-divider, .tb-start #btnOpenTop kbd { display: none; }
+  .tb-start .toolbar-row { flex: none; }
+}
 .titlebar .mode-chip {
   width: 8px;
   height: 8px;

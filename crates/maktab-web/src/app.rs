@@ -3122,6 +3122,13 @@ pub fn AppShell() -> impl IntoView {
     let word_meta_text = move || {
         let loc = locale.get();
         let s = strings.get();
+        if !editable.get() {
+            return if is_dirty.get() {
+                s.status_dirty
+            } else {
+                s.local_only
+            };
+        }
         let words = count_words(&editor_text.get());
         format!("{} {}", format_localized_count(loc, words), s.words_label)
     };
@@ -3199,7 +3206,7 @@ pub fn AppShell() -> impl IntoView {
     });
 
     view! {
-        <a class="skip-link" href="#main-workspace">
+        <a class="skip-link" href="#main-workspace" tabindex="0">
             {move || strings.get().skip_to_main}
         </a>
 
@@ -3811,7 +3818,7 @@ pub fn AppShell() -> impl IntoView {
 
         <div
             class="toast"
-            class:show=move || toast_message.get().is_some()
+            class:show=move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get())
             id="toast"
             role="status"
             aria-live="polite"

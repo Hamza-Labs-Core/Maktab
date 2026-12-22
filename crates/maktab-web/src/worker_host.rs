@@ -375,7 +375,13 @@ fn project(patch: &Patch) {
         if let Some(list) = &outline {
             let id = format!("outline-{}", node.id);
             let row = document.get_element_by_id(&id);
-            if node.text.trim().is_empty() || node.text.chars().count() > 72 {
+            let text = node.text.trim();
+            if node.role != maktab_protocol::web::patch::Role::Paragraph
+                || text.is_empty()
+                || text.starts_with(['•', '“', '«'])
+                || text.ends_with(['.', '!', '?', '؟'])
+                || text.chars().count() > 56
+            {
                 if let Some(row) = row {
                     row.remove();
                 }
