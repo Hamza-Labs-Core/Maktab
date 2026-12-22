@@ -10,6 +10,7 @@ Checks:
    zero JS errors, zero broken/wrong-theme images, zero horizontal overflow,
    contrast >= 7:1 body and >= 4.5:1 all, optional axe-core WCAG 2.1 AA, and screenshots in shots/*.png.
 """
+import ast
 from concurrent.futures import ThreadPoolExecutor
 import http.server
 import json
@@ -27,6 +28,7 @@ from playwright.sync_api import sync_playwright
 
 import apps
 from downloads import APPS, DATA, SITE
+import pictures
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -112,8 +114,37 @@ def check_images() -> None:
         box = (int(w * 0.22), int(h * 0.22), int(w * 0.78), int(h * 0.78))
         luma = ImageStat.Stat(im.crop(box).convert("L")).mean[0]
         mode = "dark" if "-dark." in path.name else "light"
-        min_light = 155 if path.name.startswith("jadawel-detail-") else 190
-        assert (mode == "dark" and luma < 100) or (mode == "light" and luma > min_light), (path.name, mode, luma)
+        assert (mode == "dark" and luma < 100) or (mode == "light" and luma > 190), (path.name, mode, luma)
+
+
+def check_pictures_guard() -> None:
+    """Enforce that detail pictures are only made by one uncut crop() + resize from a single table."""
+    src = (HERE / "pictures.py").read_text(encoding="utf-8")
+    tree = ast.parse(src, filename="pictures.py")
+    forbidden_calls = {"paste", "new", "alpha_composite", "composite", "blend", "ImageDraw"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in forbidden_calls:
+            raise AssertionError(f"pictures.py must not composite or retouch images (found .{node.attr})")
+        if isinstance(node, ast.Name) and node.id in forbidden_calls:
+            raise AssertionError(f"pictures.py must not composite or retouch images (found {node.id})")
+    crop_fn = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "crop_detail"),
+        None,
+    )
+    assert crop_fn is not None, "pictures.py must define crop_detail()"
+    crop_calls = [
+        n for n in ast.walk(crop_fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "crop"
+    ]
+    assert len(crop_calls) == 1, f"crop_detail() must perform exactly one crop() call, found {len(crop_calls)}"
+    assert isinstance(pictures.DETAIL_CROPS, dict) and pictures.DETAIL_CROPS, "DETAIL_CROPS table required"
+    for name, entry in pictures.DETAIL_CROPS.items():
+        src_name, rect = entry
+        src_path = HERE / "img" / src_name
+        assert src_path.is_file(), f"DETAIL_CROPS[{name!r}] missing source {src_name}"
+        x0, y0, x1, y1 = rect
+        with Image.open(src_path) as im:
+            assert 0 <= x0 < x1 <= im.width and 0 <= y0 < y1 <= im.height, (name, rect, im.size)
 
 
 def check_iso() -> None:
@@ -254,6 +285,7 @@ def browser_checks() -> None:
 
 def main() -> None:
     check_iso()
+    check_pictures_guard()
     apps.build(check=True)
     check_images()
     check_lint()

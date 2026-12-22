@@ -1,5 +1,9 @@
 """Import full-window website captures from GitHub Actions into scripts/site/img/.
 
+Rule for every picture on the site: either a whole real capture or ONE uncut
+rectangle from one real capture (a single crop() call plus optional resize).
+No pasting, removing, moving, redrawing, or retouching.
+
 Requires gh and Pillow. Validates that dark captures have dark documents inside
 (center document-area mean luma < 100) and light captures have light documents (> 190).
 """
@@ -17,6 +21,20 @@ HERE = Path(__file__).resolve().parent
 IMG_DIR = HERE / "img"
 APPS = ("Nosos", "Jadawel", "Shara2e7", "Rosoom", "Wathaeq")
 WEB_SLOTS = ("web-launcher", "web-nosos", "web-jadawel", "web-shara2e7", "web-presenter", "web-rosoom", "web-wathaeq")
+
+# Single source-and-rectangle table for every cropped detail picture.
+# Whole real captures (nosos-report, jadawel-detail from compact-*, rosoom-detail)
+# are imported untouched and do not appear here.
+DETAIL_CROPS: dict[str, tuple[str, tuple[int, int, int, int]]] = {
+    "wathaeq-detail-ar-dark": ("wathaeq-ar-dark.webp", (120, 36, 980, 574)),
+    "wathaeq-detail-ar-light": ("wathaeq-ar-light.webp", (110, 36, 970, 574)),
+    "wathaeq-detail-en-dark": ("wathaeq-en-dark.webp", (310, 36, 1170, 574)),
+    "wathaeq-detail-en-light": ("wathaeq-en-light.webp", (310, 36, 1170, 574)),
+    "bareed-detail-ar-dark": ("bareed-ar-dark.webp", (295, 90, 1265, 696)),
+    "bareed-detail-ar-light": ("bareed-ar-light.webp", (15, 90, 985, 696)),
+    "bareed-detail-en-dark": ("bareed-en-dark.webp", (295, 90, 1265, 696)),
+    "bareed-detail-en-light": ("bareed-en-light.webp", (295, 90, 1265, 696)),
+}
 
 
 def artifact(app: str, number: str | None) -> ZipFile:
@@ -37,7 +55,7 @@ def extract_image(archive: ZipFile, filename: str) -> Image.Image | None:
         return im.convert("RGB")
 
 
-def encode_verified(image: Image.Image, label: str, mode: str, max_w: int = 1280, min_light: float = 190.0) -> bytes:
+def encode_verified(image: Image.Image, label: str, mode: str, max_w: int = 1280) -> bytes:
     if image.width > max_w:
         new_h = round(image.height * max_w / image.width)
         image = image.resize((max_w, new_h), Image.Resampling.LANCZOS)
@@ -48,7 +66,7 @@ def encode_verified(image: Image.Image, label: str, mode: str, max_w: int = 1280
         int(image.height * 0.78),
     )
     doc_luma = ImageStat.Stat(image.crop(box).convert("L")).mean[0]
-    if (mode == "dark" and doc_luma >= 100) or (mode == "light" and doc_luma <= min_light):
+    if (mode == "dark" and doc_luma >= 100) or (mode == "light" and doc_luma <= 190):
         raise ValueError(f"{label} failed document-area luminance check: {doc_luma:.1f} for {mode}")
     buf = BytesIO()
     image.save(buf, "WEBP", quality=90, method=6)
@@ -57,53 +75,14 @@ def encode_verified(image: Image.Image, label: str, mode: str, max_w: int = 1280
     return data
 
 
-def build_jadawel_detail(im: Image.Image, lang: str) -> Image.Image:
-    """Build a crisp 1280x740 formula/buttons/E15/status detail view from a 2x 2880x1800 retina capture."""
-    w, h = im.size
-    if w < 2400 or h < 1500:
-        raise ValueError(f"Expected 2x Jadawel retina capture (>=2400x1500), got {w}x{h}")
-    cw = 1617  # colA (772) + colEF (845)
-    ch = 90 + 72 + 51 + 96 + 564 + 62  # 935 -> scales to 1280x740
-    canvas = Image.new("RGB", (cw, ch))
-    if lang == "en":
-        y = 0
-        # 1. Toolbar: Formula + formatting on left, Number format / Hijri date / SAR on right
-        canvas.paste(im.crop((0, 77, 995, 167)), (0, y))
-        canvas.paste(im.crop((2258, 77, 2880, 167)), (995, y)); y += 90
-        # 2. Formula bar: E15 fx =SUM(E4:E14)
-        canvas.paste(im.crop((0, 167, cw, 239)), (0, y)); y += 72
-        # 3. Column headers: A | E (green) | F
-        canvas.paste(im.crop((0, 239, 772, 290)), (0, y))
-        canvas.paste(im.crop((2033, 239, 2878, 290)), (772, y)); y += 51
-        # 4. Row 2 headers: Branch | Q1 sales | Target
-        canvas.paste(im.crop((0, 439, 772, 535)), (0, y))
-        canvas.paste(im.crop((2033, 439, 2878, 535)), (772, y)); y += 96
-        # 5. Rows 10-15 including green E15 cell
-        canvas.paste(im.crop((0, 1174, 772, 1738)), (0, y))
-        canvas.paste(im.crop((2033, 1174, 2878, 1738)), (772, y)); y += 564
-        # 6. Status bar: Q1 sales · Sum · Average + Saved on this device + 100%
-        canvas.paste(im.crop((0, 1738, 950, 1800)), (0, y))
-        canvas.paste(im.crop((2213, 1738, 2880, 1800)), (950, y))
-    else:
-        y = 0
-        # 1. Toolbar (RTL): SAR / Hijri date / Number format on left, formatting + Formula on right
-        canvas.paste(im.crop((0, 77, 615, 167)), (0, y))
-        canvas.paste(im.crop((1878, 77, 2880, 167)), (615, y)); y += 90
-        # 2. Formula bar (RTL): =SUM(E4:E14) fx E15
-        canvas.paste(im.crop((w - cw, 167, w, 239)), (0, y)); y += 72
-        # 3. Column headers (RTL): F | E (green) | A
-        canvas.paste(im.crop((2, 239, 847, 290)), (0, y))
-        canvas.paste(im.crop((2108, 239, 2880, 290)), (845, y)); y += 51
-        # 4. Row 2 headers (RTL): Target | Q1 sales | Branch
-        canvas.paste(im.crop((2, 439, 847, 535)), (0, y))
-        canvas.paste(im.crop((2108, 439, 2880, 535)), (845, y)); y += 96
-        # 5. Rows 10-15 (RTL) including green E15 cell
-        canvas.paste(im.crop((2, 1174, 847, 1738)), (0, y))
-        canvas.paste(im.crop((2108, 1174, 2880, 1738)), (845, y)); y += 564
-        # 6. Status bar (RTL): 100% + Saved on this device on left, Sum & Average on right
-        canvas.paste(im.crop((0, 1738, 667, 1800)), (0, y))
-        canvas.paste(im.crop((1930, 1738, 2880, 1800)), (667, y))
-    return canvas
+def crop_detail(source: Image.Image, rect: tuple[int, int, int, int], target_w: int = 1280) -> Image.Image:
+    """Create a detail view using ONE uncut rectangle crop() plus a single resize."""
+    x0, y0, x1, y1 = rect
+    if not (0 <= x0 < x1 <= source.width and 0 <= y0 < y1 <= source.height):
+        raise ValueError(f"Crop rectangle {rect} out of bounds for {source.size}")
+    cropped = source.crop(rect)
+    new_h = round(cropped.height * target_w / cropped.width)
+    return cropped.resize((target_w, new_h), Image.Resampling.LANCZOS)
 
 
 def main() -> None:
@@ -111,12 +90,13 @@ def main() -> None:
     parser.add_argument("--check", action="store_true", help="Validate without writing files")
     parser.add_argument("--app", action="append", choices=APPS, help="Limit to specific app(s)")
     parser.add_argument("--artifact", action="append", default=[], metavar="App=ID")
+    parser.add_argument("--details", action="store_true", help="Regenerate cropped detail images from DETAIL_CROPS")
     parser.add_argument("--web-artifact", metavar="ID", help="Import web-captures CI artifact from Hamza-Labs-Core/Maktab")
     parser.add_argument("--web-slot", action="append", choices=WEB_SLOTS, help="Limit web capture import to specific slot(s)")
     args = parser.parse_args()
 
     pins = dict(pair.split("=", 1) for pair in args.artifact)
-    selected = args.app or list(pins.keys()) or ([] if args.web_artifact else list(APPS))
+    selected = args.app or list(pins.keys()) or ([] if (args.web_artifact or args.details) else list(APPS))
     pending: dict[Path, bytes] = {}
 
     if args.web_artifact:
@@ -155,11 +135,12 @@ def main() -> None:
                                 rep, f"nosos-report-{lang}-{mode}", mode
                             )
                     elif app == "Jadawel":
-                        if im.width >= 2400 and im.height >= 1500:
-                            det = build_jadawel_detail(im, lang)
-                            pending[IMG_DIR / f"jadawel-detail-{lang}-{mode}.webp"] = encode_verified(
-                                det, f"jadawel-detail-{lang}-{mode}", mode, min_light=155.0
-                            )
+                        compact = extract_image(archive, f"compact-{lang}-{mode}.png")
+                        if compact is None:
+                            raise ValueError(f"Jadawel: missing compact-{lang}-{mode}.png")
+                        pending[IMG_DIR / f"jadawel-detail-{lang}-{mode}.webp"] = encode_verified(
+                            compact, f"jadawel-detail-{lang}-{mode}", mode
+                        )
                     elif app == "Rosoom":
                         det = extract_image(archive, f"editor-{lang}-detail-{mode}.png")
                         if det is not None:
@@ -173,6 +154,20 @@ def main() -> None:
                                 pending[IMG_DIR / f"shara2e7-slide{n}-{lang}-{mode}.webp"] = encode_verified(
                                     sl, f"shara2e7-slide{n}-{lang}-{mode}", mode
                                 )
+
+    if args.details or "Wathaeq" in selected:
+        for name, (src_name, rect) in DETAIL_CROPS.items():
+            if not args.details and not name.startswith("wathaeq-"):
+                continue
+            src_path = IMG_DIR / src_name
+            if src_path in pending:
+                src_im = Image.open(BytesIO(pending[src_path])).convert("RGB")
+            else:
+                src_im = Image.open(src_path).convert("RGB")
+            mode = "dark" if name.endswith("-dark") else "light"
+            pending[IMG_DIR / f"{name}.webp"] = encode_verified(
+                crop_detail(src_im, rect), name, mode
+            )
 
     if not args.check:
         IMG_DIR.mkdir(parents=True, exist_ok=True)
