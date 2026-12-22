@@ -35,8 +35,9 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4.76.0"
-          workingDirectory: website
-          command: deploy
+          # Not run inside website/: the action installs Wrangler where it runs,
+          # and everything in that folder is published.
+          command: deploy --config website/wrangler.jsonc
       - name: Check the live site
         run: |
           curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors https://maktab.hamzalabs.dev/ -o live.html
