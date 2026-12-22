@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { type TestContext } from "node:test";
+import { gzipSync } from "node:zlib";
+import { type Browser, type Page } from "playwright";
+import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
+
+export const dir = "workers/edge-gateway/public";
+const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url), "utf8");
+
+export async function serve(t: TestContext) {
+  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const server = createServer(async (req, res) => {
+    const path = req.url!;
+    let injected = false;
+    const response = await handleRequest(
+      new Request("https://" + CANONICAL_HOST + path, { method: req.method }),
+      {
+        ASSETS: {
+          async fetch(request) {
+            const asset = new URL(request.url).pathname;
+            let raw = readFileSync(join(dir, asset));
+            if (asset === manifest.workers.jadawel && state.traps.length) {
+              injected = true;
+              const after = String(state.traps.shift());
+              raw = Buffer.concat([
+                raw,
+                Buffer.from("\n" + trapSource.replace('"__TRAP_AFTER__"', after)),
+              ]);
+            }
+            if (asset.endsWith(".woff2") || asset.endsWith(".bin")) return new Response(raw);
+            return new Response(gzipSync(raw, { level: 9 }), {
+              headers: { "content-encoding": "gzip" },
+            });
+          },
+        },
+      },
+    );
+    const body = Buffer.from(await response.arrayBuffer());
+    const headers = Object.fromEntries(response.headers);
+    if (injected) headers["cache-control"] = "no-store";
+    if (path !== "/favicon.ico") state.served.push({ path, bytes: body.length });
+    res.writeHead(response.status, headers);
+    res.end(body);
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return { state, origin: "http://127.0.0.1:" + address.port };
+}
+
+export async function openApp(browser: Browser, origin: string, forceRgba = false) {
+  const context = await browser.newContext({
+    locale: "en-US",
+    viewport: { width: 1440, height: 1100 },
+    reducedMotion: "reduce",
+    acceptDownloads: true,
+  });
+  const page = await context.newPage();
+  const log: string[] = [];
+  const external: string[] = [];
+  const errors: string[] = [];
+  page.on("console", (msg) => log.push(msg.text()));
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("request", (request) => {
+    if (new URL(request.url()).origin !== origin) external.push(request.url());
+  });
+  if (forceRgba) {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "OffscreenCanvas", {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+    });
+  }
+  await page.goto(origin);
+  await page.locator("#btnOpenMain").waitFor();
+  return { context, page, log, external, errors };
+}
+
+export async function openSheet(page: Page, name: string, mimeType: string, buffer: Buffer) {
+  await page.locator("#fileInput").setInputFiles({ name, mimeType, buffer });
+  await page.locator("#jadawelWorkspace").waitFor();
+  await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+}
+
+export async function settled(page: Page) {
+  const ready = () =>
+    document.querySelector("#jadawelWorkspace")?.getAttribute("data-sheet-settled") === "true" &&
+    document.querySelector("#enginePanel")?.getAttribute("data-engine-status") === "ready";
+  await page.waitForFunction(ready);
+  // A view asked for after the last edit may still be on its way.
+  await page.waitForTimeout(40);
+  await page.waitForFunction(ready);
+}
+
+export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
