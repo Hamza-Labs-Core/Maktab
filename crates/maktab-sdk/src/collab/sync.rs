@@ -55,6 +55,7 @@ pub enum SaveStatus {
     EditRejected,
     RecoveryPending,
     RecoveryRequired,
+    SessionExpired,
     Revoked,
 }
 
@@ -67,6 +68,7 @@ impl SaveStatus {
             Self::EditRejected => SyncStatusLabel::EditRejected,
             Self::RecoveryPending => SyncStatusLabel::EpochResetPending,
             Self::RecoveryRequired => SyncStatusLabel::RecoveryBranchReady,
+            Self::SessionExpired => SyncStatusLabel::SessionExpired,
             Self::Revoked => SyncStatusLabel::AccessRevoked,
         }
     }
@@ -140,6 +142,7 @@ pub struct SyncClient<J: OfflineJournal> {
     state: SyncState,
     quota_exhausted: bool,
     revoked: bool,
+    session_expired: bool,
     recovery_saved: bool,
     pending_snapshot: Option<SnapshotPayload>,
     buffered_during_snapshot: BTreeMap<u64, BufferedSnapshotPair>,
@@ -367,6 +370,7 @@ impl<J: OfflineJournal> SyncClient<J> {
             },
             quota_exhausted: false,
             revoked,
+            session_expired: false,
             recovery_saved: false,
             pending_snapshot: None,
             buffered_during_snapshot: BTreeMap::new(),
@@ -460,6 +464,9 @@ impl<J: OfflineJournal> SyncClient<J> {
     pub fn save_status(&self) -> SaveStatus {
         if self.revoked || self.state == SyncState::Revoked {
             return SaveStatus::Revoked;
+        }
+        if self.session_expired {
+            return SaveStatus::SessionExpired;
         }
         if self.quota_exhausted {
             return SaveStatus::UnsavedQuotaFull;
@@ -600,6 +607,7 @@ impl<J: OfflineJournal> SyncClient<J> {
         }
         self.inbound = InboundSequencer::new(StreamDirection::ServerToClient);
         self.outbound = OutboundSequencer::new();
+        self.session_expired = false;
         self.pending_snapshot = None;
         self.buffered_during_snapshot.clear();
         self.buffered_snapshot_bytes = 0;
@@ -1109,6 +1117,13 @@ impl<J: OfflineJournal> SyncClient<J> {
                 }
                 self.refresh_connection_state();
                 Ok(Vec::new())
+            }
+            WireErrorCode::SessionExpired => {
+                // A1(c): Login/idle timeout is NOT access revocation! Keep ALL unsent edits
+                // intact on this device and prompt the user to sign in again and reconnect.
+                self.session_expired = true;
+                self.on_disconnect();
+                Ok(vec![ClientAction::CloseSocket { retryable: true }])
             }
             WireErrorCode::Unavailable | WireErrorCode::LeaseLost | WireErrorCode::RateLimited => {
                 self.on_disconnect();

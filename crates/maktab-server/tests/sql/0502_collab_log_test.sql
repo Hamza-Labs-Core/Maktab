@@ -192,4 +192,37 @@ BEGIN
 END
 $$;
 
+-- 7. A6: maktab_collab_definer SELECT on auth tables is column-scoped (cannot read token/handle hashes).
+DO $$
+BEGIN
+    IF pg_catalog.has_column_privilege('maktab_collab_definer', 'public.web_sessions', 'handle_mac', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must NOT have SELECT on web_sessions.handle_mac';
+    END IF;
+    IF pg_catalog.has_column_privilege('maktab_collab_definer', 'public.web_sessions', 'sid_mac', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must NOT have SELECT on web_sessions.sid_mac';
+    END IF;
+    IF pg_catalog.has_column_privilege('maktab_collab_definer', 'public.web_sessions', 'csrf_mac', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must NOT have SELECT on web_sessions.csrf_mac';
+    END IF;
+    IF pg_catalog.has_column_privilege('maktab_collab_definer', 'public.grant_families', 'sid_mac', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must NOT have SELECT on grant_families.sid_mac';
+    END IF;
+    IF pg_catalog.has_column_privilege('maktab_collab_definer', 'public.grant_families', 'jkt', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must NOT have SELECT on grant_families.jkt';
+    END IF;
+    IF pg_catalog.has_column_privilege('maktab_collab_definer', 'public.grant_families', 'upstream_box', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must NOT have SELECT on grant_families.upstream_box';
+    END IF;
+    IF pg_catalog.has_column_privilege('maktab_collab_definer', 'public.devices', 'jkt', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must NOT have SELECT on devices.jkt';
+    END IF;
+    IF pg_catalog.has_column_privilege('maktab_collab_definer', 'public.org_members', 'role', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must NOT have SELECT on org_members.role';
+    END IF;
+    IF NOT pg_catalog.has_column_privilege('maktab_collab_definer', 'public.web_sessions', 'idle_until', 'SELECT') THEN
+        RAISE EXCEPTION 'A6: maktab_collab_definer must have SELECT on web_sessions.idle_until';
+    END IF;
+END
+$$;
+
 ROLLBACK;

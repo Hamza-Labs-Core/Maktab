@@ -9,8 +9,8 @@ use maktab_collab::open_engine;
 use maktab_crypto::{CryptoError, OsRandom, SecureRandom};
 use maktab_protocol::collab::{
     decode_frame, encode_frame, ActionSource, Codec, Cut, Digest, EntityId, FrameBody,
-    HelloPayload, Intent, LocalOrigin, OfferMetadata, PeerId, PresencePayload, WireErrorCode,
-    COLLAB_SCHEMA_VERSION, COLLAB_SUBPROTOCOL,
+    HelloPayload, Intent, LocalOrigin, OfferMetadata, PeerId, PingPongPayload, PresencePayload,
+    WireErrorCode, COLLAB_SCHEMA_VERSION, COLLAB_SUBPROTOCOL,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, KeyId, OperationId, TenantId, WorkspaceId,
@@ -20,7 +20,7 @@ use maktab_server::collab::{
     AuthenticatedSession, CheckpointCutKind, CollabSocketSession, CompactionConfig,
     InMemoryCheckpointBlobStore, InMemoryRoomWalStore, RoomActor, RoomCipherKey, RoomOutbound,
     RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, UpgradeAuth, WalFault, WsMessage,
-    WsUpgradeRequest, ACCESS_RECHECK_INTERVAL_MS,
+    WsUpgradeRequest, ACCESS_RECHECK_INTERVAL_MS, SESSION_TOUCH_THROTTLE_MS,
 };
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -154,7 +154,7 @@ fn make_session(
         acl_generation: 1,
         restore_generation: Uuid::nil(),
         expires_at_ms: None,
-        auth_session: None,
+        auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_0000 + id)),
         tile_only: false,
         revoked: false,
     }
@@ -1384,7 +1384,8 @@ fn guest_expiry_and_login_session_revocation_cut_off_idle_sockets_and_deny_retri
     let mut web_user = make_session(scope, 3, 3, 43, DocumentRole::Editor);
     let web_sid = Uuid::from_u128(0xABCD_0001);
     guest.expires_at_ms = Some(15_000);
-    web_user.auth_session = Some(AuthSessionRef::WebSession(web_sid));
+    guest.auth_session = AuthSessionRef::NativeFamily(Uuid::from_u128(0xFA11_0002));
+    web_user.auth_session = AuthSessionRef::WebSession(web_sid);
     editor.expires_at_ms = None;
 
     wal.set_member_access(scope, editor.actor_id, true, None);
@@ -2144,5 +2145,411 @@ fn c13_two_offline_edits_after_full_compaction_both_commit_via_head_history() {
             Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 3
         ),
         "C13: second offline edit A2 after full compaction MUST commit (not NeedBase), got {r_a2:?}"
+    );
+}
+
+#[test]
+fn a1_active_web_editor_renews_idle_and_honours_extended_deadline() {
+    let (scope, _key, wal, mut room) =
+        setup_room(90, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    // 1. Active web editor editing past 31+ minutes of fake time stays connected;
+    //    real edits & user-input presence renew idle_until (throttled ~1/min), while
+    //    automatic PING/empty presence do NOT renew idle_until!
+    let active_sid = Uuid::from_u128(0xA100_0001);
+    let mut active = make_session(scope, 1, 1, 111, DocumentRole::Editor);
+    active.auth_session = AuthSessionRef::WebSession(active_sid);
+    // Initial idle = +30 min (1_800_000 ms), absolute = +120 min (7_200_000 ms).
+    let t0 = wal.now_ms();
+    wal.set_web_session_windows(active_sid, t0 + 1_800_000, t0 + 7_200_000);
+    let (mut active_sock, _) = connect_hello(&mut room, active.clone(), Codec::LoroV1, 0);
+
+    // Truly idle editor starts with the same 30-min idle window.
+    let idle_sid = Uuid::from_u128(0xA100_0002);
+    let mut idle_user = make_session(scope, 2, 2, 112, DocumentRole::Editor);
+    idle_user.auth_session = AuthSessionRef::WebSession(idle_sid);
+    wal.set_web_session_windows(idle_sid, t0 + 1_800_000, t0 + 7_200_000);
+    let (mut idle_sock, _) = connect_hello(&mut room, idle_user.clone(), Codec::LoroV1, 0);
+
+    // HTTP-renewed + extended-membership editor: initially expires at +30 min, then extended!
+    let ext_sid = Uuid::from_u128(0xA100_0003);
+    let mut ext_user = make_session(scope, 3, 3, 113, DocumentRole::Editor);
+    ext_user.auth_session = AuthSessionRef::WebSession(ext_sid);
+    wal.set_web_session_windows(ext_sid, t0 + 1_800_000, t0 + 7_200_000);
+    wal.set_member_access(scope, ext_user.actor_id, true, Some(t0 + 1_800_000));
+    let (mut ext_sock, _) = connect_hello(&mut room, ext_user.clone(), Codec::LoroV1, 0);
+
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: active.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+
+    // Send an edit every 10 minutes across 40 minutes (well past the 30-minute idle limit!),
+    // keeping the room's 15 s writer lease alive as a live server node does.
+    // Also send PING + empty presence on `idle_sock` to prove non-input traffic does NOT renew idle_until.
+    let mut mono = 10_000u64;
+    for step in 1u64..=4 {
+        for _ in 0..60 {
+            wal.advance_clock_ms(10_000);
+            room.renew_lease().unwrap();
+        }
+        mono += 600_000;
+
+        // Extend `ext_user`'s HTTP idle_until AND membership expiry at t = +20 min!
+        if step == 2 {
+            let now = wal.now_ms();
+            wal.set_web_session_windows(ext_sid, now + 3_600_000, t0 + 7_200_000);
+            wal.set_member_access(scope, ext_user.actor_id, true, Some(now + 3_600_000));
+        }
+
+        // On `idle_sock`: send automatic PING + empty presence -> MUST NOT touch web session!
+        if !idle_sock.is_closed() {
+            let ping = encode_frame(
+                scope.doc_id,
+                1,
+                100 + step as u32,
+                &FrameBody::Ping(PingPongPayload { nonce: step }),
+            )
+            .unwrap();
+            let _ = idle_sock.on_message(WsMessage::Binary(ping), mono, &mut room, &OsRandom);
+            room.handle_presence_at(
+                idle_user.session_id,
+                PresencePayload {
+                    session: idle_user.session_id,
+                    tick: step,
+                    focus: String::new(),
+                    selection: None,
+                    ghost: None,
+                    viewport: None,
+                    following: None,
+                },
+                mono,
+            );
+        }
+
+        // On `active_sock`: commit a real edit -> renews `idle_until` (throttled ~1/min)!
+        let b = eng
+            .transact(
+                LocalOrigin {
+                    doc_id: scope.doc_id,
+                    account_id: active.actor_id,
+                    peer: active.bound_peer,
+                    action_group: Uuid::from_u128(0xA100 + u128::from(step)),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: format!("min_{}", step * 10),
+                    value: Some(String::from("typing")),
+                },
+            )
+            .unwrap();
+        let o = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(step);
+        let fo = encode_frame(scope.doc_id, 1, (step * 2) as u32, &FrameBody::Offer(o)).unwrap();
+        let fu = encode_frame(
+            scope.doc_id,
+            1,
+            (step * 2 + 1) as u32,
+            &FrameBody::Update(b.raw),
+        )
+        .unwrap();
+        let _ = active_sock.on_message(WsMessage::Binary(fo), mono, &mut room, &OsRandom);
+        let res = active_sock.on_message(WsMessage::Binary(fu), mono + 1, &mut room, &OsRandom);
+        assert!(
+            res.iter()
+                .any(|m| matches!(m, WsMessage::Binary(bytes) if matches!(
+                    decode_frame(bytes, Some(scope.doc_id)).map(|f| f.body),
+                    Ok(FrameBody::Ack(a)) if a.lsn == step
+                ))),
+            "A1: active editor at +{} min must stay connected and commit, got {res:?}",
+            step * 10
+        );
+
+        let _ = active_sock.on_tick(mono + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+        let ext_tick = ext_sock.on_tick(mono + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+        // Reply PONG to server PING heartbeats on `ext_sock` so heartbeat timeout does not fire.
+        for msg in &ext_tick {
+            if let WsMessage::Binary(bytes) = msg {
+                if let Ok(FrameBody::Ping(p)) =
+                    decode_frame(bytes, Some(scope.doc_id)).map(|f| f.body)
+                {
+                    let pong =
+                        encode_frame(scope.doc_id, 1, 200 + step as u32, &FrameBody::Pong(p))
+                            .unwrap();
+                    let _ = ext_sock.on_message(
+                        WsMessage::Binary(pong),
+                        mono + ACCESS_RECHECK_INTERVAL_MS + 1,
+                        &mut room,
+                        &OsRandom,
+                    );
+                }
+            }
+        }
+        let idle_tick = idle_sock.on_tick(mono + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+        if step == 3 {
+            // At +30 min, idle tab MUST be cut off with retryable SessionExpired (NOT Revoked)!
+            assert!(
+                idle_tick.contains(&WsMessage::Close) && idle_sock.is_closed(),
+                "A1: truly idle tab must time out at 30 min despite PING/empty presence"
+            );
+            let saw_session_expired = idle_tick.iter().any(|m| {
+                if let WsMessage::Binary(bytes) = m {
+                    matches!(
+                        decode_frame(bytes, Some(scope.doc_id)).map(|f| f.body),
+                        Ok(FrameBody::Error(e))
+                            if e.code == WireErrorCode::SessionExpired && e.retryable
+                    )
+                } else {
+                    false
+                }
+            });
+            assert!(
+                saw_session_expired,
+                "A1: idle timeout must emit retryable SessionExpired (not Revoked)"
+            );
+        }
+    }
+
+    // Active editor AND HTTP-renewed/extended-membership editor are BOTH still connected at +40 min!
+    assert!(!active_sock.is_closed());
+    assert!(!ext_sock.is_closed());
+
+    // Verify 60-second touch throttle: rapid user presence within SESSION_TOUCH_THROTTLE_MS
+    // does NOT issue extra touch_web_session calls, while presence after 60 s DOES!
+    let touches_before = wal.touch_session_calls();
+    room.handle_presence_at(
+        active.session_id,
+        PresencePayload {
+            session: active.session_id,
+            tick: 10,
+            focus: String::from("node-1"),
+            selection: None,
+            ghost: None,
+            viewport: None,
+            following: None,
+        },
+        mono + 5_000,
+    );
+    assert_eq!(
+        wal.touch_session_calls(),
+        touches_before,
+        "A1: touch_web_session must be throttled within 60 s"
+    );
+    room.handle_presence_at(
+        active.session_id,
+        PresencePayload {
+            session: active.session_id,
+            tick: 11,
+            focus: String::from("node-2"),
+            selection: None,
+            ghost: None,
+            viewport: None,
+            following: None,
+        },
+        mono + SESSION_TOUCH_THROTTLE_MS + 1_000,
+    );
+    assert_eq!(
+        wal.touch_session_calls(),
+        touches_before + 1,
+        "A1: distinct user presence after throttle interval must renew idle_until"
+    );
+
+    // 2. Logout cuts off `ext_sock` within 1 s with non-retryable Revoked!
+    wal.revoke_auth_session(AuthSessionRef::WebSession(ext_sid));
+    let logout_tick = ext_sock.on_tick(mono + SESSION_TOUCH_THROTTLE_MS + 2_000, &mut room);
+    assert!(logout_tick.contains(&WsMessage::Close) && ext_sock.is_closed());
+    let saw_revoked = logout_tick.iter().any(|m| {
+        if let WsMessage::Binary(bytes) = m {
+            matches!(
+                decode_frame(bytes, Some(scope.doc_id)).map(|f| f.body),
+                Ok(FrameBody::Error(e)) if e.code == WireErrorCode::Revoked && !e.retryable
+            )
+        } else {
+            false
+        }
+    });
+    assert!(saw_revoked, "A1: logout must still emit Revoked");
+
+    // 3. Absolute limit (`absolute_until` = t0 + 120 min) MUST cut off even an active editor!
+    wal.advance_clock_ms(5_000_000); // now > t0 + 7_200_000
+    let abs_tick = active_sock.on_tick(mono + 5_000_000, &mut room);
+    assert!(
+        abs_tick.contains(&WsMessage::Close) && active_sock.is_closed(),
+        "A1: absolute_until must still end even an active editor's session"
+    );
+    let saw_abs_expired = abs_tick.iter().any(|m| {
+        if let WsMessage::Binary(bytes) = m {
+            matches!(
+                decode_frame(bytes, Some(scope.doc_id)).map(|f| f.body),
+                Ok(FrameBody::Error(e)) if e.code == WireErrorCode::SessionExpired && e.retryable
+            )
+        } else {
+            false
+        }
+    });
+    assert!(
+        saw_abs_expired,
+        "A1: absolute session limit must emit retryable SessionExpired"
+    );
+}
+
+#[test]
+fn a3_missing_auth_session_fails_closed_at_upgrade() {
+    let (scope, _key, _wal, room) =
+        setup_room(93, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let web_auth = UpgradeAuth::WebSession {
+        origin: String::from("https://me.maktab.hamzalabs.dev"),
+        expected_origin: String::from("https://me.maktab.hamzalabs.dev"),
+    };
+
+    // 1. TestUnchecked fails closed at WebSocket upgrade!
+    let mut sess = make_session(scope, 1, 1, 118, DocumentRole::Editor);
+    sess.auth_session = AuthSessionRef::TestUnchecked;
+    let upgrade = WsUpgradeRequest {
+        tls: true,
+        host_region: HomeRegion::MeKsa,
+        subprotocol: String::from(COLLAB_SUBPROTOCOL),
+        auth: web_auth.clone(),
+        session: sess.clone(),
+    };
+    assert_eq!(
+        validate_ws_upgrade_at(&upgrade, room.room(), None),
+        Err(WireErrorCode::Denied),
+        "A3: TestUnchecked auth_session MUST fail closed at WebSocket upgrade"
+    );
+
+    // 2. Nil session UUID fails closed at WebSocket upgrade!
+    sess.auth_session = AuthSessionRef::WebSession(Uuid::nil());
+    let nil_upgrade = WsUpgradeRequest {
+        session: sess.clone(),
+        ..upgrade.clone()
+    };
+    assert_eq!(
+        validate_ws_upgrade_at(&nil_upgrade, room.room(), None),
+        Err(WireErrorCode::Denied),
+        "A3: nil WebSession UUID MUST fail closed at WebSocket upgrade"
+    );
+
+    // 3. Mismatched NativeFamily on WebSession upgrade fails closed!
+    sess.auth_session = AuthSessionRef::NativeFamily(Uuid::from_u128(0xFA11_0118));
+    let mismatch_upgrade = WsUpgradeRequest {
+        session: sess.clone(),
+        ..upgrade.clone()
+    };
+    assert_eq!(
+        validate_ws_upgrade_at(&mismatch_upgrade, room.room(), None),
+        Err(WireErrorCode::Denied),
+        "A3: mismatched UpgradeAuth vs AuthSessionRef MUST fail closed"
+    );
+
+    // 4. Valid non-nil WebSession matching UpgradeAuth::WebSession succeeds!
+    sess.auth_session = AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_0118));
+    let valid_upgrade = WsUpgradeRequest {
+        session: sess,
+        ..upgrade
+    };
+    assert_eq!(
+        validate_ws_upgrade_at(&valid_upgrade, room.room(), None),
+        Ok(())
+    );
+}
+
+#[test]
+fn a5_monotonic_tick_clock_does_not_corrupt_unix_database_deadlines() {
+    let (scope, _key, wal, mut room) =
+        setup_room(94, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    // Database Unix clock is ~10_000; membership expires at 60_000 (50 s in the future).
+    let mut sess = make_session(scope, 1, 1, 119, DocumentRole::Editor);
+    sess.expires_at_ms = Some(60_000);
+    wal.set_member_access(scope, sess.actor_id, true, Some(60_000));
+    // Monotonic clock is COMPLETELY independent (e.g., process uptime = 500_000 > 60_000)!
+    let mut sock = CollabSocketSession::new(sess.clone(), 500_000);
+    let h = encode_frame(
+        scope.doc_id,
+        1,
+        1,
+        &FrameBody::Hello(HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: sess.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        }),
+    )
+    .unwrap();
+    let r = sock.on_message(WsMessage::Binary(h), 500_000, &mut room, &OsRandom);
+    assert!(
+        !r.contains(&WsMessage::Close) && !sock.is_closed(),
+        "A5: monotonic clock (500_000) MUST NOT falsely expire a DB Unix deadline (60_000 when DB now=10_000)"
+    );
+}
+
+#[test]
+fn a4_presence_uses_cached_access_and_tick_batches_50_subscribers_in_one_query() {
+    let (scope, _key, wal, mut room) =
+        setup_room(95, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let mut sessions = Vec::new();
+    for i in 1u128..=50 {
+        let s = make_session(scope, i, i, 200 + i as u64, DocumentRole::Editor);
+        let (_sock, _) = connect_hello(&mut room, s.clone(), Codec::LoroV1, 0);
+        sessions.push(s);
+    }
+
+    // 1. One 1 s tick with 50 connected subscribers MUST batch all 50 into ONE actor query!
+    wal.reset_call_counts();
+    let closed = room.tick_access_recheck(20_000).unwrap();
+    assert_eq!(closed, 0);
+    let (load_calls, actor_calls) = wal.call_counts();
+    assert!(
+        load_calls <= 1 && actor_calls <= 1,
+        "A4: 1 s tick for 50 subscribers must batch into <=1 load_room + <=1 actor query, got load={load_calls}, actor={actor_calls}"
+    );
+
+    // 2. Sending 50 presence frames within the 1 s window MUST use cached access state (0 DB queries)!
+    wal.reset_call_counts();
+    for s in &sessions {
+        room.handle_presence(
+            s.session_id,
+            PresencePayload {
+                session: s.session_id,
+                tick: 1,
+                focus: String::new(),
+                selection: None,
+                ghost: None,
+                viewport: None,
+                following: None,
+            },
+        );
+    }
+    let (pres_load, pres_actor) = wal.call_counts();
+    assert_eq!(
+        (pres_load, pres_actor),
+        (0, 0),
+        "A4: presence frames within the 1 s recheck window must not hit DB (got load={pres_load}, actor={pres_actor})"
     );
 }

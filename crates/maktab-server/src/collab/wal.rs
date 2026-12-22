@@ -118,6 +118,9 @@ pub struct RenewedLease {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ActorAccessState {
     pub allowed: bool,
+    /// When `allowed == false`, distinguishes `WireErrorCode::SessionExpired` (idle/absolute
+    /// timeout on an unrevoked session of an active member) from `WireErrorCode::Revoked`.
+    pub deny_code: Option<WireErrorCode>,
     pub effective_expires_at_ms: Option<u64>,
     pub now_ms: u64,
 }
@@ -135,7 +138,7 @@ pub struct WalCommitInput {
     pub expected_policy_rev: u64,
     pub op_id: OperationId,
     pub actor_id: ActorId,
-    pub auth_session: Option<AuthSessionRef>,
+    pub auth_session: AuthSessionRef,
     pub peer: PeerId,
     pub peer_counter: u64,
     pub peer_clock: u64,
@@ -234,15 +237,31 @@ pub trait RoomWalStore: Send + Sync {
     /// Fails closed with `Denied` if the backing Drive item was permanently deleted.
     fn load_room(&self, scope: RoomScope) -> Result<Option<RoomRow>, WireErrorCode>;
 
-    /// Evaluate the actor's live workspace membership (active + `expires_at > now`) and
-    /// optional backing login session (`web_sessions` / `grant_families` + `devices`)
+    /// Evaluate one actor's live workspace membership and required backing login session
     /// against the authoritative database clock.
     fn check_actor_access(
         &self,
         scope: RoomScope,
         actor_id: ActorId,
-        auth_session: Option<AuthSessionRef>,
+        auth_session: AuthSessionRef,
     ) -> Result<ActorAccessState, WireErrorCode>;
+
+    /// Batched evaluation of all connected subscribers in ONE query/transaction (`A4`).
+    fn check_actors_access_batch(
+        &self,
+        scope: RoomScope,
+        checks: &[(ActorId, AuthSessionRef)],
+    ) -> Result<Vec<ActorAccessState>, WireErrorCode>;
+
+    /// Renew `web_sessions.idle_until` (never past `absolute_until`, never for revoked or
+    /// already-expired sessions) on real user socket activity (`A1`). Returns the updated
+    /// `idle_until` in Unix milliseconds if extended.
+    fn touch_web_session(
+        &self,
+        scope: RoomScope,
+        actor_id: ActorId,
+        session_id: Uuid,
+    ) -> Result<Option<u64>, WireErrorCode>;
 
     /// Acquire a database-clock writer lease (`ttl_ms`, default 15,000 ms), advancing `writer_fence`.
     fn acquire_lease(
@@ -402,15 +421,24 @@ struct InMemoryRoomState {
     peer_hwm: BTreeMap<u64, PeerHighWater>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct InMemoryAuthSession {
+    revoked: bool,
+    idle_until_ms: Option<u64>,
+    absolute_until_ms: Option<u64>,
+}
+
 #[derive(Default)]
 struct InMemoryWalInner {
     now_ms: u64,
     identity_fenced: bool,
     rooms: BTreeMap<(Uuid, Uuid, Uuid), InMemoryRoomState>,
     members: BTreeMap<(Uuid, Uuid, Uuid), InMemoryMemberAccess>,
-    auth_deadlines: BTreeMap<AuthSessionRef, u64>,
-    revoked_auth_sessions: std::collections::BTreeSet<AuthSessionRef>,
+    auth_sessions: BTreeMap<AuthSessionRef, InMemoryAuthSession>,
     fault: Option<WalFault>,
+    load_room_calls: u64,
+    actor_check_calls: u64,
+    touch_session_calls: u64,
 }
 
 /// Thread-safe in-memory [`RoomWalStore`] mirroring `0502_collab_log.sql` semantics,
@@ -428,11 +456,32 @@ impl InMemoryRoomWalStore {
                 identity_fenced: false,
                 rooms: BTreeMap::new(),
                 members: BTreeMap::new(),
-                auth_deadlines: BTreeMap::new(),
-                revoked_auth_sessions: std::collections::BTreeSet::new(),
+                auth_sessions: BTreeMap::new(),
                 fault: None,
+                load_room_calls: 0,
+                actor_check_calls: 0,
+                touch_session_calls: 0,
             })),
         }
+    }
+
+    pub fn reset_call_counts(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.load_room_calls = 0;
+        g.actor_check_calls = 0;
+        g.touch_session_calls = 0;
+    }
+
+    pub fn call_counts(&self) -> (u64, u64) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (g.load_room_calls, g.actor_check_calls)
+    }
+
+    pub fn touch_session_calls(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .touch_session_calls
     }
 
     /// Configure a workspace member's live active/expiry state (`workspace_members`).
@@ -456,13 +505,30 @@ impl InMemoryRoomWalStore {
     /// Configure an expiry deadline for a backing login session (`web_sessions` / `grant_families`).
     pub fn set_auth_session_deadline(&self, auth: AuthSessionRef, expires_at_ms: u64) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.auth_deadlines.insert(auth, expires_at_ms);
+        let entry = g.auth_sessions.entry(auth).or_default();
+        entry.idle_until_ms = Some(expires_at_ms);
+    }
+
+    /// Configure both `idle_until_ms` and `absolute_until_ms` on an in-memory web session (`A1`).
+    pub fn set_web_session_windows(
+        &self,
+        session_id: Uuid,
+        idle_until_ms: u64,
+        absolute_until_ms: u64,
+    ) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = g
+            .auth_sessions
+            .entry(AuthSessionRef::WebSession(session_id))
+            .or_default();
+        entry.idle_until_ms = Some(idle_until_ms);
+        entry.absolute_until_ms = Some(absolute_until_ms);
     }
 
     /// Revoke a backing login session (logout or native device/grant-family revocation).
     pub fn revoke_auth_session(&self, auth: AuthSessionRef) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.revoked_auth_sessions.insert(auth);
+        g.auth_sessions.entry(auth).or_default().revoked = true;
     }
 
     /// Simulate permanent deletion of the backing `drive_items` row (purge sweeper).
@@ -627,6 +693,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
 
     fn load_room(&self, scope: RoomScope) -> Result<Option<RoomRow>, WireErrorCode> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.load_room_calls = g.load_room_calls.saturating_add(1);
         if matches!(g.fault, Some(WalFault::FailNextRead)) {
             g.fault = None;
             return Err(WireErrorCode::Unavailable);
@@ -652,60 +719,86 @@ impl RoomWalStore for InMemoryRoomWalStore {
         &self,
         scope: RoomScope,
         actor_id: ActorId,
-        auth_session: Option<AuthSessionRef>,
+        auth_session: AuthSessionRef,
     ) -> Result<ActorAccessState, WireErrorCode> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.actor_check_calls = g.actor_check_calls.saturating_add(1);
         if matches!(g.fault, Some(WalFault::FailNextRead)) {
             g.fault = None;
             return Err(WireErrorCode::Unavailable);
         }
-        let now = g.now_ms;
-        if let Some(st) = g
-            .rooms
+        if g.rooms
             .get(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
+            .is_some_and(|st| st.deleted)
         {
-            if st.deleted {
-                return Err(WireErrorCode::Denied);
-            }
+            return Err(WireErrorCode::Denied);
         }
-        let mut eff_exp: Option<u64> = None;
-        if let Some(m) = g
-            .members
-            .get(&(scope.tenant_id.0, scope.workspace_id.0, actor_id.0))
+        Ok(eval_in_memory_actor_access(
+            &g,
+            scope,
+            actor_id,
+            auth_session,
+        ))
+    }
+
+    fn check_actors_access_batch(
+        &self,
+        scope: RoomScope,
+        checks: &[(ActorId, AuthSessionRef)],
+    ) -> Result<Vec<ActorAccessState>, WireErrorCode> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.actor_check_calls = g.actor_check_calls.saturating_add(1);
+        if matches!(g.fault, Some(WalFault::FailNextRead)) {
+            g.fault = None;
+            return Err(WireErrorCode::Unavailable);
+        }
+        if g.rooms
+            .get(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
+            .is_some_and(|st| st.deleted)
         {
-            if !m.active || m.expires_at_ms.is_some_and(|exp| now >= exp) {
-                return Ok(ActorAccessState {
-                    allowed: false,
-                    effective_expires_at_ms: m.expires_at_ms,
-                    now_ms: now,
-                });
-            }
-            eff_exp = m.expires_at_ms;
+            return Err(WireErrorCode::Denied);
         }
-        if let Some(auth) = auth_session {
-            if g.revoked_auth_sessions.contains(&auth) {
-                return Ok(ActorAccessState {
-                    allowed: false,
-                    effective_expires_at_ms: eff_exp,
-                    now_ms: now,
-                });
-            }
-            if let Some(&auth_exp) = g.auth_deadlines.get(&auth) {
-                if now >= auth_exp {
-                    return Ok(ActorAccessState {
-                        allowed: false,
-                        effective_expires_at_ms: Some(auth_exp),
-                        now_ms: now,
-                    });
-                }
-                eff_exp = Some(eff_exp.map_or(auth_exp, |cur| cur.min(auth_exp)));
-            }
+        Ok(checks
+            .iter()
+            .map(|&(actor_id, auth_session)| {
+                eval_in_memory_actor_access(&g, scope, actor_id, auth_session)
+            })
+            .collect())
+    }
+
+    fn touch_web_session(
+        &self,
+        _scope: RoomScope,
+        _actor_id: ActorId,
+        session_id: Uuid,
+    ) -> Result<Option<u64>, WireErrorCode> {
+        const SESSION_IDLE_MS: u64 = 1_800_000;
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.touch_session_calls = g.touch_session_calls.saturating_add(1);
+        let now = g.now_ms;
+        let auth = AuthSessionRef::WebSession(session_id);
+        let Some(sess) = g.auth_sessions.get_mut(&auth) else {
+            return Ok(None);
+        };
+        if sess.revoked {
+            return Ok(None);
         }
-        Ok(ActorAccessState {
-            allowed: true,
-            effective_expires_at_ms: eff_exp,
-            now_ms: now,
-        })
+        if sess.idle_until_ms.is_some_and(|u| u <= now)
+            || sess.absolute_until_ms.is_some_and(|a| a <= now)
+        {
+            return Ok(None);
+        }
+        let target = now.saturating_add(SESSION_IDLE_MS);
+        let capped = match sess.absolute_until_ms {
+            Some(abs) => target.min(abs),
+            None => target,
+        };
+        if sess.idle_until_ms.is_none_or(|cur| capped > cur) {
+            sess.idle_until_ms = Some(capped);
+            Ok(Some(capped))
+        } else {
+            Ok(sess.idle_until_ms)
+        }
     }
 
     fn acquire_lease(
@@ -846,21 +939,10 @@ impl RoomWalStore for InMemoryRoomWalStore {
         let now = g.now_ms;
         // Recheck live workspace membership and login session against the store clock
         // inside the commit critical section before writing any WAL/receipt/outbox row.
-        if let Some(m) = g.members.get(&(
-            input.scope.tenant_id.0,
-            input.scope.workspace_id.0,
-            input.actor_id.0,
-        )) {
-            if !m.active || m.expires_at_ms.is_some_and(|exp| now >= exp) {
-                return Err(WireErrorCode::Revoked);
-            }
-        }
-        if let Some(auth) = input.auth_session {
-            if g.revoked_auth_sessions.contains(&auth)
-                || g.auth_deadlines.get(&auth).is_some_and(|&exp| now >= exp)
-            {
-                return Err(WireErrorCode::Revoked);
-            }
+        let actor_st =
+            eval_in_memory_actor_access(&g, input.scope, input.actor_id, input.auth_session);
+        if !actor_st.allowed {
+            return Err(actor_st.deny_code.unwrap_or(WireErrorCode::Revoked));
         }
         let st = g
             .rooms
@@ -1403,6 +1485,75 @@ impl RoomWalStore for InMemoryRoomWalStore {
 // Production PostgreSQL 16 WAL store (`0502_collab_log.sql`)
 // ---------------------------------------------------------------------------
 
+fn eval_in_memory_actor_access(
+    g: &InMemoryWalInner,
+    scope: RoomScope,
+    actor_id: ActorId,
+    auth_session: AuthSessionRef,
+) -> ActorAccessState {
+    let now = g.now_ms;
+    let mut eff_exp: Option<u64> = None;
+    if let Some(m) = g
+        .members
+        .get(&(scope.tenant_id.0, scope.workspace_id.0, actor_id.0))
+    {
+        if !m.active || m.expires_at_ms.is_some_and(|exp| now >= exp) {
+            return ActorAccessState {
+                allowed: false,
+                deny_code: Some(WireErrorCode::Revoked),
+                effective_expires_at_ms: m.expires_at_ms,
+                now_ms: now,
+            };
+        }
+        eff_exp = m.expires_at_ms;
+    }
+
+    if let Some((_, auth_id)) = auth_session.kind_and_id() {
+        if auth_id.is_nil() {
+            return ActorAccessState {
+                allowed: false,
+                deny_code: Some(WireErrorCode::Revoked),
+                effective_expires_at_ms: eff_exp,
+                now_ms: now,
+            };
+        }
+        if let Some(sess) = g.auth_sessions.get(&auth_session) {
+            if sess.revoked {
+                return ActorAccessState {
+                    allowed: false,
+                    deny_code: Some(WireErrorCode::Revoked),
+                    effective_expires_at_ms: eff_exp,
+                    now_ms: now,
+                };
+            }
+            let sess_exp = match (sess.idle_until_ms, sess.absolute_until_ms) {
+                (Some(i), Some(a)) => Some(i.min(a)),
+                (Some(i), None) => Some(i),
+                (None, Some(a)) => Some(a),
+                (None, None) => None,
+            };
+            if let Some(exp) = sess_exp {
+                if now >= exp {
+                    return ActorAccessState {
+                        allowed: false,
+                        deny_code: Some(WireErrorCode::SessionExpired),
+                        effective_expires_at_ms: Some(exp),
+                        now_ms: now,
+                    };
+                }
+                eff_exp = Some(eff_exp.map_or(exp, |cur| cur.min(exp)));
+            }
+        }
+    }
+
+    ActorAccessState {
+        allowed: true,
+        deny_code: None,
+        effective_expires_at_ms: eff_exp,
+        now_ms: now,
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg_wal {
     use super::*;
@@ -1490,6 +1641,16 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
     fn parse_digest(v: Vec<u8>) -> Result<Digest, WireErrorCode> {
         let arr: [u8; 32] = v.try_into().map_err(|_| WireErrorCode::CorruptCheckpoint)?;
         Ok(Digest(arr))
+    }
+
+    fn parse_deny_reason(allowed: bool, reason: Option<&str>) -> Option<WireErrorCode> {
+        if allowed {
+            return None;
+        }
+        match reason {
+            Some("session_expired") => Some(WireErrorCode::SessionExpired),
+            _ => Some(WireErrorCode::Revoked),
+        }
     }
 
     impl RoomWalStore for PostgresRoomWalStore {
@@ -1688,15 +1849,19 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             &self,
             scope: RoomScope,
             actor_id: ActorId,
-            auth_session: Option<AuthSessionRef>,
+            auth_session: AuthSessionRef,
         ) -> Result<ActorAccessState, WireErrorCode> {
-            let auth_kind: Option<&str> = auth_session.map(AuthSessionRef::kind_str);
-            let auth_id: Option<Uuid> = auth_session.map(AuthSessionRef::id);
+            let Some((auth_kind, auth_id)) = auth_session.kind_and_id() else {
+                return Err(WireErrorCode::Denied);
+            };
+            if auth_id.is_nil() {
+                return Err(WireErrorCode::Denied);
+            }
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
             let mut tx = begin_tx(&mut client, scope)?;
             let row = tx
                 .query_one(
-                    "SELECT allowed, \
+                    "SELECT allowed, deny_reason, \
                             floor(extract(epoch FROM effective_expires_at) * 1000)::bigint, \
                             floor(extract(epoch FROM db_now) * 1000)::bigint \
                        FROM collab_actor_access_state($1, $2, $3)",
@@ -1705,13 +1870,90 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 .map_err(|e| map_pg_err(&e))?;
             tx.commit().map_err(|e| map_pg_err(&e))?;
             let allowed: bool = row.get(0);
-            let eff_exp: Option<i64> = row.get(1);
-            let db_now: i64 = row.get(2);
+            let deny_reason: Option<String> = row.get(1);
+            let eff_exp: Option<i64> = row.get(2);
+            let db_now: i64 = row.get(3);
             Ok(ActorAccessState {
                 allowed,
+                deny_code: parse_deny_reason(allowed, deny_reason.as_deref()),
                 effective_expires_at_ms: eff_exp.map(|v| v.max(0) as u64),
                 now_ms: db_now.max(0) as u64,
             })
+        }
+
+        fn check_actors_access_batch(
+            &self,
+            scope: RoomScope,
+            checks: &[(ActorId, AuthSessionRef)],
+        ) -> Result<Vec<ActorAccessState>, WireErrorCode> {
+            if checks.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut actor_ids = Vec::with_capacity(checks.len());
+            let mut auth_kinds: Vec<String> = Vec::with_capacity(checks.len());
+            let mut auth_ids = Vec::with_capacity(checks.len());
+            for &(actor_id, auth_session) in checks {
+                let Some((kind, id)) = auth_session.kind_and_id() else {
+                    return Err(WireErrorCode::Denied);
+                };
+                if id.is_nil() {
+                    return Err(WireErrorCode::Denied);
+                }
+                actor_ids.push(actor_id.0);
+                auth_kinds.push(String::from(kind));
+                auth_ids.push(id);
+            }
+            let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tx = begin_tx(&mut client, scope)?;
+            let rows = tx
+                .query(
+                    "SELECT allowed, deny_reason, \
+                            floor(extract(epoch FROM effective_expires_at) * 1000)::bigint, \
+                            floor(extract(epoch FROM db_now) * 1000)::bigint \
+                       FROM collab_actors_access_state($1, $2, $3)",
+                    &[&actor_ids, &auth_kinds, &auth_ids],
+                )
+                .map_err(|e| map_pg_err(&e))?;
+            tx.commit().map_err(|e| map_pg_err(&e))?;
+            if rows.len() != checks.len() {
+                return Err(WireErrorCode::Unavailable);
+            }
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let allowed: bool = row.get(0);
+                let deny_reason: Option<String> = row.get(1);
+                let eff_exp: Option<i64> = row.get(2);
+                let db_now: i64 = row.get(3);
+                out.push(ActorAccessState {
+                    allowed,
+                    deny_code: parse_deny_reason(allowed, deny_reason.as_deref()),
+                    effective_expires_at_ms: eff_exp.map(|v| v.max(0) as u64),
+                    now_ms: db_now.max(0) as u64,
+                });
+            }
+            Ok(out)
+        }
+
+        fn touch_web_session(
+            &self,
+            scope: RoomScope,
+            actor_id: ActorId,
+            session_id: Uuid,
+        ) -> Result<Option<u64>, WireErrorCode> {
+            if session_id.is_nil() {
+                return Ok(None);
+            }
+            let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tx = begin_tx(&mut client, scope)?;
+            let row = tx
+                .query_one(
+                    "SELECT floor(extract(epoch FROM collab_touch_web_session($1, $2, 1800)) * 1000)::bigint",
+                    &[&actor_id.0, &session_id],
+                )
+                .map_err(|e| map_pg_err(&e))?;
+            tx.commit().map_err(|e| map_pg_err(&e))?;
+            let new_idle: Option<i64> = row.get(0);
+            Ok(new_idle.map(|v| v.max(0) as u64))
         }
 
         fn acquire_lease(
@@ -1928,20 +2170,26 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 return Err(WireErrorCode::Revoked);
             }
 
-            // P1-1: Check the actor's live workspace membership (active + `expires_at > clock_timestamp()`)
-            // and optional backing login session (`web_sessions` / `grant_families` + `devices`)
-            // against the DATABASE clock inside this same transaction AFTER the workspace FOR SHARE lock.
-            let auth_kind: Option<&str> = input.auth_session.map(AuthSessionRef::kind_str);
-            let auth_id: Option<Uuid> = input.auth_session.map(AuthSessionRef::id);
+            // P1-1 & A3: Check the actor's live workspace membership AND required backing login
+            // session against the DATABASE clock inside this same transaction AFTER the workspace
+            // FOR SHARE lock.
+            let Some((auth_kind, auth_id)) = input.auth_session.kind_and_id() else {
+                return Err(WireErrorCode::Denied);
+            };
+            if auth_id.is_nil() {
+                return Err(WireErrorCode::Denied);
+            }
             let actor_row = tx
                 .query_one(
-                    "SELECT allowed FROM collab_actor_access_state($1, $2, $3)",
+                    "SELECT allowed, deny_reason FROM collab_actor_access_state($1, $2, $3)",
                     &[&input.actor_id.0, &auth_kind, &auth_id],
                 )
                 .map_err(|e| map_pg_err(&e))?;
             let actor_allowed: bool = actor_row.get(0);
             if !actor_allowed {
-                return Err(WireErrorCode::Revoked);
+                let deny_reason: Option<String> = actor_row.get(1);
+                return Err(parse_deny_reason(false, deny_reason.as_deref())
+                    .unwrap_or(WireErrorCode::Revoked));
             }
 
             // Advance head_lsn and sync live acl_generation / restore_generation on the room row

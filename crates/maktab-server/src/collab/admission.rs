@@ -25,25 +25,37 @@ use uuid::Uuid;
 
 /// Reference to the backing login session whose logout, revocation, or expiry must cut off
 /// an open collaboration socket immediately on recheck and inside commit transactions.
+///
+/// Required on every real connection (`A3`). Shipped builds only expose `WebSession` and
+/// `NativeFamily`; `TestUnchecked` is compiled solely for in-memory unit tests and is
+/// unconditionally rejected by `validate_ws_upgrade_at` and `PostgresRoomWalStore`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AuthSessionRef {
     /// Web session backed by `web_sessions.session_id` (S04-01).
     WebSession(Uuid),
     /// Native device grant family backed by `grant_families.id` + `devices` (S04-02).
     NativeFamily(Uuid),
+    /// Explicit test-only sentinel for in-memory unit tests that do not test login-session
+    /// lookup. Never available in shipped builds and rejected at WebSocket upgrade & Postgres.
+    #[cfg(any(test, feature = "test-support"))]
+    TestUnchecked,
 }
 
 impl AuthSessionRef {
-    pub const fn kind_str(self) -> &'static str {
+    pub const fn kind_and_id(self) -> Option<(&'static str, Uuid)> {
         match self {
-            Self::WebSession(_) => "web",
-            Self::NativeFamily(_) => "native",
+            Self::WebSession(id) => Some(("web", id)),
+            Self::NativeFamily(id) => Some(("native", id)),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::TestUnchecked => None,
         }
     }
 
-    pub const fn id(self) -> Uuid {
+    pub const fn is_real_non_nil(self) -> bool {
         match self {
-            Self::WebSession(id) | Self::NativeFamily(id) => id,
+            Self::WebSession(id) | Self::NativeFamily(id) => !id.is_nil(),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::TestUnchecked => false,
         }
     }
 }
@@ -62,12 +74,12 @@ pub struct AuthenticatedSession {
     pub restore_generation: Uuid,
     /// Authoritative earliest access deadline in Unix milliseconds (minimum of
     /// `workspace_members.expires_at` and login-session `idle_until`/`absolute_until`).
-    /// Matches `drive/acl.rs` `MemberRow::is_current`: valid strictly while `now_ms < expires_at_ms`.
+    /// Replaced from the authoritative DB value on each recheck so renewed `idle_until`
+    /// or extended memberships take effect immediately (`A1`).
     pub expires_at_ms: Option<u64>,
-    /// Optional backing login session (`web_sessions` or `grant_families`) verified against
-    /// PostgreSQL on periodic rechecks and inside atomic WAL commits so logout or device
-    /// revocation cuts off open sockets promptly.
-    pub auth_session: Option<AuthSessionRef>,
+    /// Required backing login session (`web_sessions` or `grant_families`) verified against
+    /// PostgreSQL on periodic rechecks and inside atomic WAL commits (`A3`).
+    pub auth_session: AuthSessionRef,
     /// True for watermarked view-only link sessions (disallowed from CRDT rooms).
     pub tile_only: bool,
     /// True if the session has been explicitly revoked.
@@ -81,23 +93,19 @@ impl AuthenticatedSession {
             && !self.revoked
     }
 
-    /// Returns `true` when `now_ms` has reached or passed `expires_at_ms` (matching
-    /// `drive/acl.rs` `MemberRow::is_current` where `now < expires_at`).
-    pub const fn is_expired_at(&self, now_ms: u64) -> bool {
+    /// Returns `true` when database Unix `db_now_ms` has reached or passed `expires_at_ms`
+    /// (matching `drive/acl.rs` `MemberRow::is_current` where `now < expires_at`).
+    pub const fn is_expired_at(&self, db_now_ms: u64) -> bool {
         match self.expires_at_ms {
-            Some(exp) => now_ms >= exp,
+            Some(exp) => db_now_ms >= exp,
             None => false,
         }
     }
 
-    /// Tighten the session's access deadline if a stricter deadline is observed from the DB.
-    pub fn tighten_deadline(&mut self, deadline_ms: Option<u64>) {
-        if let Some(d) = deadline_ms {
-            self.expires_at_ms = Some(match self.expires_at_ms {
-                Some(cur) => cur.min(d),
-                None => d,
-            });
-        }
+    /// Replace the cached access deadline with the fresh authoritative database value so
+    /// renewed `idle_until` or extended memberships take effect instead of latching (`A1`).
+    pub fn sync_deadline(&mut self, deadline_ms: Option<u64>) {
+        self.expires_at_ms = deadline_ms;
     }
 }
 
@@ -377,10 +385,14 @@ pub fn admit_offer_pair(
             .effective_expires_at_ms
             .is_some_and(|exp| actor_access.now_ms >= exp)
     {
-        emit_validate(room, "rejected", WireErrorCode::Revoked.as_str());
-        return reject(WireErrorCode::Revoked);
+        let code = actor_access.deny_code.unwrap_or(WireErrorCode::Revoked);
+        emit_validate(room, "rejected", code.as_str());
+        return reject(code);
     }
-    if let Err(code) = authorize_session_for_room_at(session, room, true, Some(actor_access.now_ms))
+    let mut refreshed_session = session.clone();
+    refreshed_session.sync_deadline(actor_access.effective_expires_at_ms);
+    if let Err(code) =
+        authorize_session_for_room_at(&refreshed_session, room, true, Some(actor_access.now_ms))
     {
         emit_validate(room, "rejected", code.as_str());
         return reject(code);

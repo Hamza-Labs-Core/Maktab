@@ -30,9 +30,9 @@ use maktab_sdk::journal::{
     CommittedRemoteRow, JournalCipherKey, JournalError, JournalScope, OfflineJournal, OutboxState,
 };
 use maktab_server::collab::{
-    upload_and_verify_checkpoint, AuthenticatedSession, CheckpointCutKind, CollabSocketSession,
-    CompactionConfig, InMemoryCheckpointBlobStore, InMemoryRoomWalStore, RoomActor, RoomCipherKey,
-    RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, WsMessage,
+    upload_and_verify_checkpoint, AuthSessionRef, AuthenticatedSession, CheckpointCutKind,
+    CollabSocketSession, CompactionConfig, InMemoryCheckpointBlobStore, InMemoryRoomWalStore,
+    RoomActor, RoomCipherKey, RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, WsMessage,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
@@ -55,7 +55,7 @@ fn test_cipher_key() -> JournalCipherKey {
 fn caps() -> EngineCapabilities {
     EngineCapabilities {
         loro_enabled: true,
-        yrs_enabled: false,
+        yrs_enabled: true,
     }
 }
 
@@ -1928,7 +1928,7 @@ fn three_real_sdk_clients_over_encoded_sockets_with_reconnects_converge_and_surv
             acl_generation: 1,
             restore_generation: Uuid::nil(),
             expires_at_ms: None,
-            auth_session: None,
+            auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_2600 + idx)),
             tile_only: false,
             revoked: false,
         };
@@ -2371,7 +2371,7 @@ fn c2_fresh_client_installs_non_empty_genesis_snapshot_at_lsn_zero() {
         acl_generation: 1,
         restore_generation: Uuid::nil(),
         expires_at_ms: None,
-        auth_session: None,
+        auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_0001)),
         tile_only: false,
         revoked: false,
     };
@@ -2568,7 +2568,7 @@ fn c4_fallback_server_advertises_fallback_floor_so_reconnecting_client_applies_t
         acl_generation: 1,
         restore_generation: Uuid::nil(),
         expires_at_ms: None,
-        auth_session: None,
+        auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_0001)),
         tile_only: false,
         revoked: false,
     };
@@ -2703,7 +2703,7 @@ fn c4_fallback_server_advertises_fallback_floor_so_reconnecting_client_applies_t
         acl_generation: 1,
         restore_generation: Uuid::nil(),
         expires_at_ms: None,
-        auth_session: None,
+        auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_0001)),
         tile_only: false,
         revoked: false,
     };
@@ -2915,7 +2915,7 @@ fn c11_paged_replay_beyond_64_updates_requests_continuation_until_live() {
         acl_generation: 1,
         restore_generation: Uuid::nil(),
         expires_at_ms: None,
-        auth_session: None,
+        auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_0001)),
         tile_only: false,
         revoked: false,
     };
@@ -3006,7 +3006,7 @@ fn c11_paged_replay_beyond_64_updates_requests_continuation_until_live() {
         acl_generation: 1,
         restore_generation: Uuid::nil(),
         expires_at_ms: None,
-        auth_session: None,
+        auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_0001)),
         tile_only: false,
         revoked: false,
     };
@@ -3227,4 +3227,97 @@ fn c16_partial_recovery_reapply_retry_is_idempotent_without_duplicating_edits() 
         text, "A",
         "C16: retrying a partially failed recovery reapply must NOT duplicate the first edit"
     );
+}
+
+#[test]
+fn a1_client_session_expired_keeps_unsent_edits_and_prompts_signin() {
+    for (seed, codec) in [(190u128, Codec::LoroV1), (191u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sc = test_scope(seed);
+        let manifest = Digest([0x44; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease = reg
+            .allocate_exclusive(sc.doc_id, format!("a1-sess-{seed}"))
+            .unwrap();
+        let peer = lease.peer();
+        let j = SqliteJournal::open(
+            dir.path().join("a1.sqlite"),
+            test_cipher_key(),
+            Arc::new(OsRandom),
+            None,
+        )
+        .unwrap();
+        let mut client = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xA100 + seed),
+            caps(),
+            lease,
+            j,
+        )
+        .unwrap();
+
+        // Create an unsent local edit.
+        client
+            .apply_local_edit(
+                editor_origin(sc, peer),
+                Intent::SetMetadata {
+                    key: String::from("unsent"),
+                    value: Some(String::from("must_stay_safe")),
+                },
+            )
+            .unwrap();
+        assert_eq!(client.outbox().len(), 1);
+
+        // Server sends retryable ERROR(SessionExpired) (idle timeout, NOT Revoked!).
+        let err_frame = encode_frame(
+            sc.doc_id,
+            1,
+            99,
+            &FrameBody::Error(ErrorPayload {
+                code: WireErrorCode::SessionExpired,
+                op_id: None,
+                retryable: true,
+                policy_rev: Some(1),
+            }),
+        )
+        .unwrap();
+        let acts = client.on_server_binary(&err_frame, 2_000, false).unwrap();
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, ClientAction::CloseSocket { retryable: true })),
+            "A1 ({codec:?}): SessionExpired must close socket as retryable"
+        );
+        assert_eq!(
+            client.save_status(),
+            SaveStatus::SessionExpired,
+            "A1 ({codec:?}): must prompt user to sign in again, NOT show Revoked or Synced"
+        );
+        assert_eq!(
+            client.save_status().label(),
+            SyncStatusLabel::SessionExpired,
+            "A1 ({codec:?}): SyncStatusLabel must be SessionExpired"
+        );
+        assert!(!SyncStatusLabel::SessionExpired.text(Locale::En).is_empty());
+        assert!(!SyncStatusLabel::SessionExpired.text(Locale::Ar).is_empty());
+        assert_eq!(
+            client.outbox().len(),
+            1,
+            "A1 ({codec:?}): SessionExpired MUST keep all unsent edits intact in local journal!"
+        );
+        assert_eq!(
+            client
+                .project_live()
+                .unwrap()
+                .metadata
+                .get("unsent")
+                .map(String::as_str),
+            Some("must_stay_safe")
+        );
+    }
 }

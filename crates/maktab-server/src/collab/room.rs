@@ -64,6 +64,8 @@ pub const DEFAULT_REPLAY_PAGE_BYTES: usize = 512 * 1024;
 /// Maximum interval (1 second) between periodic access/restore-fence/trash rechecks so idle
 /// connections belonging to revoked users are cut off promptly without waiting for traffic.
 pub const ACCESS_RECHECK_INTERVAL_MS: u64 = 1_000;
+/// Minimum monotonic interval between web-session `idle_until` renewal writes (`A1`).
+pub const SESSION_TOUCH_THROTTLE_MS: u64 = 60_000;
 
 /// Durable downstream consumer for committed `collab_outbox` domain events (`S05-02`).
 ///
@@ -171,6 +173,37 @@ impl RoomOutbound {
     }
 }
 
+/// Fingerprint of user-driven presence fields (`focus`, `selection`, `ghost`, `viewport`,
+/// `following`) used to distinguish real user input from automatic heartbeat/tick presence (`A1`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PresenceInputFingerprint {
+    focus: String,
+    selection: Option<Vec<u8>>,
+    ghost: Option<Vec<u8>>,
+    viewport: Option<Vec<u8>>,
+    following: Option<Uuid>,
+}
+
+impl PresenceInputFingerprint {
+    fn from_payload(p: &PresencePayload) -> Self {
+        Self {
+            focus: p.focus.clone(),
+            selection: p.selection.clone(),
+            ghost: p.ghost.clone(),
+            viewport: p.viewport.clone(),
+            following: p.following,
+        }
+    }
+
+    fn has_user_input(&self) -> bool {
+        !self.focus.is_empty()
+            || self.selection.as_ref().is_some_and(|v| !v.is_empty())
+            || self.ghost.as_ref().is_some_and(|v| !v.is_empty())
+            || self.viewport.as_ref().is_some_and(|v| !v.is_empty())
+            || self.following.is_some()
+    }
+}
+
 /// Active subscriber state inside a live [`RoomActor`].
 #[derive(Clone, Debug)]
 pub struct SubscriberState {
@@ -183,6 +216,8 @@ pub struct SubscriberState {
     pub queue: VecDeque<RoomOutbound>,
     pub queued_bytes: usize,
     pub dropped_presence: u64,
+    last_session_touch_mono_ms: Option<u64>,
+    last_presence_input: Option<PresenceInputFingerprint>,
 }
 
 impl SubscriberState {
@@ -196,6 +231,8 @@ impl SubscriberState {
             queue: VecDeque::new(),
             queued_bytes: 0,
             dropped_presence: 0,
+            last_session_touch_mono_ms: None,
+            last_presence_input: None,
         }
     }
 
@@ -327,6 +364,8 @@ pub struct RoomActor<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard
     replay_page_bytes: usize,
     access_recheck_interval_ms: u64,
     last_access_recheck_ms: u64,
+    last_db_now_ms: u64,
+    last_db_mono_ms: u64,
     writes_frozen: bool,
     recovered_from_fallback: bool,
     pending_outbox_events: Vec<Uuid>,
@@ -398,6 +437,8 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             replay_page_bytes: DEFAULT_REPLAY_PAGE_BYTES,
             access_recheck_interval_ms: ACCESS_RECHECK_INTERVAL_MS,
             last_access_recheck_ms: 0,
+            last_db_now_ms: 0,
+            last_db_mono_ms: 0,
             writes_frozen: false,
             recovered_from_fallback: used_fallback,
             pending_outbox_events,
@@ -570,31 +611,20 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         Ok(0)
     }
 
-    /// Verify one subscriber's live membership deadline and backing login session against
-    /// the database clock; cuts off that subscriber immediately if expired or revoked, and
-    /// fails closed on any database error.
-    fn verify_subscriber_actor_access(
-        &mut self,
-        session_id: Uuid,
-        local_now_ms: Option<u64>,
-    ) -> Result<(), WireErrorCode> {
-        let (actor_id, auth_session, local_expired) = {
+    /// Verify one subscriber's live membership deadline and required backing login session
+    /// against the authoritative DATABASE clock (`A1`, `A3`, `A5`). Replaces the cached
+    /// deadline with the fresh database value so renewed `idle_until` or extended memberships
+    /// take effect immediately instead of latching.
+    fn verify_subscriber_actor_access(&mut self, session_id: Uuid) -> Result<(), WireErrorCode> {
+        let (actor_id, auth_session) = {
             let Some(sub) = self.subscribers.get(&session_id) else {
                 return Err(WireErrorCode::Revoked);
             };
             if sub.closed {
                 return Err(sub.close_reason.unwrap_or(WireErrorCode::Revoked));
             }
-            (
-                sub.session.actor_id,
-                sub.session.auth_session,
-                local_now_ms.is_some_and(|t| sub.session.is_expired_at(t)),
-            )
+            (sub.session.actor_id, sub.session.auth_session)
         };
-        if local_expired {
-            self.revoke_single_subscriber(session_id, WireErrorCode::Revoked);
-            return Err(WireErrorCode::Revoked);
-        }
         let state = match self
             .wal
             .check_actor_access(self.scope, actor_id, auth_session)
@@ -605,36 +635,85 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 return Err(code);
             }
         };
-        let db_expired = !state.allowed
+        self.last_db_now_ms = state.now_ms;
+        self.apply_actor_access_state(session_id, state)
+    }
+
+    fn apply_actor_access_state(
+        &mut self,
+        session_id: Uuid,
+        state: crate::collab::wal::ActorAccessState,
+    ) -> Result<(), WireErrorCode> {
+        if !state.allowed
             || state
                 .effective_expires_at_ms
                 .is_some_and(|exp| state.now_ms >= exp)
-            || self
-                .subscribers
-                .get(&session_id)
-                .is_some_and(|s| s.session.is_expired_at(state.now_ms));
-        if db_expired {
-            self.revoke_single_subscriber(session_id, WireErrorCode::Revoked);
-            return Err(WireErrorCode::Revoked);
+        {
+            let code = state.deny_code.unwrap_or(WireErrorCode::Revoked);
+            self.revoke_single_subscriber(session_id, code);
+            return Err(code);
         }
         if let Some(sub) = self.subscribers.get_mut(&session_id) {
-            sub.session.tighten_deadline(state.effective_expires_at_ms);
+            // A1(a): Replace (do not latch) with the fresh DB deadline so renewed `idle_until`
+            // or an extended membership takes effect immediately!
+            sub.session.sync_deadline(state.effective_expires_at_ms);
         }
         Ok(())
     }
 
+    fn maybe_touch_web_session(&mut self, session_id: Uuid, mono_now_ms: u64) {
+        let Some((actor_id, web_sid, last_touch)) =
+            self.subscribers.get(&session_id).and_then(|s| {
+                if s.closed {
+                    return None;
+                }
+                match s.session.auth_session {
+                    crate::collab::admission::AuthSessionRef::WebSession(wid) if !wid.is_nil() => {
+                        Some((s.session.actor_id, wid, s.last_session_touch_mono_ms))
+                    }
+                    _ => None,
+                }
+            })
+        else {
+            return;
+        };
+        if let Some(prev) = last_touch {
+            if mono_now_ms.saturating_sub(prev) < SESSION_TOUCH_THROTTLE_MS {
+                return;
+            }
+        }
+        if let Ok(new_idle_opt) = self.wal.touch_web_session(self.scope, actor_id, web_sid) {
+            if let Some(sub) = self.subscribers.get_mut(&session_id) {
+                sub.last_session_touch_mono_ms = Some(mono_now_ms);
+                if let Some(new_idle) = new_idle_opt {
+                    if sub.session.expires_at_ms.is_some_and(|cur| new_idle > cur) {
+                        // Refresh cached deadline conservatively only when DB extended idle_until
+                        // (next recheck syncs exact least(member_exp, idle_until, absolute_until)).
+                        sub.session.expires_at_ms = Some(new_idle);
+                    }
+                }
+            }
+        }
+    }
+
     fn revoke_single_subscriber(&mut self, session_id: Uuid, code: WireErrorCode) -> bool {
+        let retryable = matches!(
+            code,
+            WireErrorCode::Unavailable | WireErrorCode::SessionExpired
+        );
         let delta = if let Some(sub) = self.subscribers.get_mut(&session_id) {
             if sub.closed {
                 return false;
             }
-            sub.session.revoked = true;
+            if code != WireErrorCode::SessionExpired {
+                sub.session.revoked = true;
+            }
             sub.force_close(
                 code,
                 Some(FrameBody::Error(ErrorPayload {
                     op_id: None,
                     code,
-                    retryable: code == WireErrorCode::Unavailable,
+                    retryable,
                     policy_rev: Some(self.room.policy_rev),
                 })),
             )
@@ -645,35 +724,52 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         true
     }
 
-    /// Server event-loop hook called periodically with monotonic `now_ms`.
+    /// Server event-loop hook called periodically with monotonic `mono_now_ms` (`A4`, `A5`).
     ///
     /// Guarantees that even completely idle open connections are rechecked against the
-    /// regional primary within `access_recheck_interval_ms` (default 1 s) and immediately
-    /// cut off on membership expiry, login-session logout/revocation, ACL/restore change,
-    /// restore fence, item/folder trash, permanent item deletion, or DB read outage.
-    pub fn tick_access_recheck(&mut self, now_ms: u64) -> Result<usize, WireErrorCode> {
+    /// regional primary within `access_recheck_interval_ms` (default 1 s) using ONE batched
+    /// query for all connected subscribers (never O(N) queries), comparing deadlines strictly
+    /// against database Unix time (never monotonic `mono_now_ms`).
+    pub fn tick_access_recheck(&mut self, mono_now_ms: u64) -> Result<usize, WireErrorCode> {
         if self.last_access_recheck_ms != 0
-            && now_ms.saturating_sub(self.last_access_recheck_ms) < self.access_recheck_interval_ms
+            && mono_now_ms.saturating_sub(self.last_access_recheck_ms)
+                < self.access_recheck_interval_ms
         {
             return Ok(0);
         }
-        self.last_access_recheck_ms = now_ms;
+        self.last_access_recheck_ms = mono_now_ms;
         let mut closed = self.sync_access_from_store()?;
-        let open_ids: Vec<Uuid> = self
+        let open_entries: Vec<(Uuid, ActorId, crate::collab::admission::AuthSessionRef)> = self
             .subscribers
             .iter()
             .filter(|(_, s)| !s.closed)
-            .map(|(&id, _)| id)
+            .map(|(&id, s)| (id, s.session.actor_id, s.session.auth_session))
             .collect();
-        for sid in open_ids {
-            match self.verify_subscriber_actor_access(sid, Some(now_ms)) {
-                Ok(()) => {}
-                Err(WireErrorCode::Revoked) => {
-                    closed += 1;
-                }
-                Err(code) => {
-                    return Err(code);
-                }
+        if open_entries.is_empty() {
+            return Ok(closed);
+        }
+        let checks: Vec<(ActorId, crate::collab::admission::AuthSessionRef)> = open_entries
+            .iter()
+            .map(|&(_, actor, auth)| (actor, auth))
+            .collect();
+        let states = match self.wal.check_actors_access_batch(self.scope, &checks) {
+            Ok(st) => st,
+            Err(code) => {
+                self.cut_off_all(code);
+                return Err(code);
+            }
+        };
+        if states.len() != open_entries.len() {
+            self.cut_off_all(WireErrorCode::Unavailable);
+            return Err(WireErrorCode::Unavailable);
+        }
+        if let Some(first) = states.first() {
+            self.last_db_now_ms = first.now_ms;
+            self.last_db_mono_ms = mono_now_ms;
+        }
+        for ((sid, _, _), st) in open_entries.into_iter().zip(states.into_iter()) {
+            if self.apply_actor_access_state(sid, st).is_err() {
+                closed += 1;
             }
         }
         Ok(closed)
@@ -817,9 +913,10 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                     ];
                 }
             };
-        session.tighten_deadline(actor_state.effective_expires_at_ms);
+        self.last_db_now_ms = actor_state.now_ms;
+        session.sync_deadline(actor_state.effective_expires_at_ms);
         let auth_check = if !actor_state.allowed {
-            Err(WireErrorCode::Revoked)
+            Err(actor_state.deny_code.unwrap_or(WireErrorCode::Revoked))
         } else {
             authorize_session_for_room_at(&session, &self.room, false, Some(actor_state.now_ms))
         };
@@ -835,7 +932,10 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 RoomOutbound::Control(FrameBody::Error(ErrorPayload {
                     op_id: None,
                     code,
-                    retryable: code == WireErrorCode::Unavailable,
+                    retryable: matches!(
+                        code,
+                        WireErrorCode::Unavailable | WireErrorCode::SessionExpired
+                    ),
                     policy_rev: Some(self.room.policy_rev),
                 })),
                 RoomOutbound::Close {
@@ -1004,6 +1104,19 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         peer_counter: u64,
         rng: &dyn SecureRandom,
     ) -> Vec<RoomOutbound> {
+        let mono_now = self.last_access_recheck_ms;
+        self.handle_client_offer_at(session_id, offer, raw, peer_counter, mono_now, rng)
+    }
+
+    pub fn handle_client_offer_at(
+        &mut self,
+        session_id: Uuid,
+        offer: &OfferMetadata,
+        raw: &[u8],
+        peer_counter: u64,
+        mono_now_ms: u64,
+        rng: &dyn SecureRandom,
+    ) -> Vec<RoomOutbound> {
         if let Err(code) = self.sync_access_from_store() {
             return vec![RoomOutbound::Control(FrameBody::Error(ErrorPayload {
                 op_id: Some(offer.op_id),
@@ -1012,11 +1125,14 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 policy_rev: Some(self.room.policy_rev),
             }))];
         }
-        if let Err(code) = self.verify_subscriber_actor_access(session_id, None) {
+        if let Err(code) = self.verify_subscriber_actor_access(session_id) {
             return vec![RoomOutbound::Control(FrameBody::Error(ErrorPayload {
                 op_id: Some(offer.op_id),
                 code,
-                retryable: code == WireErrorCode::Unavailable,
+                retryable: matches!(
+                    code,
+                    WireErrorCode::Unavailable | WireErrorCode::SessionExpired
+                ),
                 policy_rev: Some(self.room.policy_rev),
             }))];
         }
@@ -1102,6 +1218,10 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                     *hwm = (*hwm).max(lsn);
                 }
 
+                // A1(b): Accepted edit is real user activity -> renew web session idle_until
+                // (throttled to ~60 s, never past absolute_until or for revoked sessions).
+                self.maybe_touch_web_session(session_id, mono_now_ms);
+
                 // Record outbox event as pending delivery (NEVER mark dispatched until a durable
                 // consumer accepts it via `dispatch_pending_outbox`).
                 if let Some(ev_id) = outcome.outbox_event_id {
@@ -1145,6 +1265,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                         WireErrorCode::Unavailable
                             | WireErrorCode::LeaseLost
                             | WireErrorCode::RateLimited
+                            | WireErrorCode::SessionExpired
                     ),
                     policy_rev: Some(self.room.policy_rev),
                 }))]
@@ -1207,7 +1328,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         uploaded_bytes: &[u8],
     ) -> Result<(), WireErrorCode> {
         self.sync_access_from_store()?;
-        self.verify_subscriber_actor_access(session_id, None)?;
+        self.verify_subscriber_actor_access(session_id)?;
         let sub = self
             .subscribers
             .get(&session_id)
@@ -1234,11 +1355,14 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 policy_rev: Some(self.room.policy_rev),
             }))];
         }
-        if let Err(code) = self.verify_subscriber_actor_access(session_id, None) {
+        if let Err(code) = self.verify_subscriber_actor_access(session_id) {
             return vec![RoomOutbound::Control(FrameBody::Error(ErrorPayload {
                 op_id: None,
                 code,
-                retryable: code == WireErrorCode::Unavailable,
+                retryable: matches!(
+                    code,
+                    WireErrorCode::Unavailable | WireErrorCode::SessionExpired
+                ),
                 policy_rev: Some(self.room.policy_rev),
             }))];
         }
@@ -1323,27 +1447,54 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         (out, delivered)
     }
 
-    /// Relay an ephemeral `PRESENCE` frame to other open subscribers, shedding first on
-    /// congestion and failing closed if access state cannot be verified or sender is closed.
+    /// Relay an ephemeral `PRESENCE` frame using access state cached within the 1 s recheck
+    /// window (0 extra DB round trips inside the window, `A4`). Renews web session `idle_until`
+    /// (throttled ~60 s) ONLY when the presence frame carries changed user input (`A1`).
     pub fn handle_presence(&mut self, sender_session: Uuid, presence: PresencePayload) {
-        if self.sync_access_from_store().is_err() {
-            return;
-        }
-        if self
-            .verify_subscriber_actor_access(sender_session, None)
-            .is_err()
+        let mono_now = self.last_access_recheck_ms;
+        self.handle_presence_at(sender_session, presence, mono_now);
+    }
+
+    pub fn handle_presence_at(
+        &mut self,
+        sender_session: Uuid,
+        presence: PresencePayload,
+        mono_now_ms: u64,
+    ) {
+        // Refresh room + all subscribers in ONE batched query only if cached state is >= 1 s old.
+        if self.last_access_recheck_ms == 0
+            || mono_now_ms.saturating_sub(self.last_access_recheck_ms)
+                >= self.access_recheck_interval_ms
         {
+            if self.tick_access_recheck(mono_now_ms).is_err() {
+                return;
+            }
+        }
+        if self.room.restore_fenced || self.room.trashed || self.room.is_vault {
             return;
         }
-        if self.room.restore_fenced || self.room.trashed {
-            return;
-        }
-        if self
-            .subscribers
-            .get(&sender_session)
-            .is_none_or(|s| s.closed)
-        {
-            return;
+        let est_db_now = self
+            .last_db_now_ms
+            .saturating_add(mono_now_ms.saturating_sub(self.last_db_mono_ms));
+        let user_input_changed = {
+            let Some(sub) = self.subscribers.get_mut(&sender_session) else {
+                return;
+            };
+            if sub.closed
+                || sub.session.revoked
+                || (self.last_db_now_ms > 0 && sub.session.is_expired_at(est_db_now))
+            {
+                return;
+            }
+            let fp = PresenceInputFingerprint::from_payload(&presence);
+            let changed = fp.has_user_input() && sub.last_presence_input.as_ref() != Some(&fp);
+            if changed {
+                sub.last_presence_input = Some(fp);
+            }
+            changed
+        };
+        if user_input_changed {
+            self.maybe_touch_web_session(sender_session, mono_now_ms);
         }
         let cap = self.subscriber_queue_cap;
         let max_sub_bytes = self.subscriber_max_bytes;

@@ -66,6 +66,7 @@ pub struct CollabWorkerBridge {
     in_flight_deliveries: BTreeMap<u64, (OperationId, Digest)>,
     rejected_ops: BTreeSet<OperationId>,
     storage_persisted: bool,
+    session_expired: bool,
     pending_snapshot: bool,
     recovery_branch_saved: bool,
     inbound: InboundSequencer,
@@ -93,6 +94,7 @@ impl CollabWorkerBridge {
             in_flight_deliveries: BTreeMap::new(),
             rejected_ops: BTreeSet::new(),
             storage_persisted: true,
+            session_expired: false,
             pending_snapshot: false,
             recovery_branch_saved: false,
             inbound: InboundSequencer::new(StreamDirection::ServerToClient),
@@ -212,6 +214,9 @@ impl CollabWorkerBridge {
         if self.state == SyncState::Revoked {
             return SyncStatusLabel::AccessRevoked;
         }
+        if self.session_expired {
+            return SyncStatusLabel::SessionExpired;
+        }
         if self.state == SyncState::Recovering {
             return if self.recovery_branch_saved {
                 SyncStatusLabel::RecoveryBranchReady
@@ -255,6 +260,7 @@ impl CollabWorkerBridge {
         self.inbound = InboundSequencer::new(StreamDirection::ServerToClient);
         self.outbound = OutboundSequencer::new();
         self.in_flight_deliveries.clear();
+        self.session_expired = false;
         self.pending_snapshot = false;
         self.last_activity_ms = now_ms;
         self.pending_ping_nonce = None;
@@ -489,6 +495,18 @@ impl CollabWorkerBridge {
                 ]
             }
             FrameBody::Error(err) => {
+                if err.code == WireErrorCode::SessionExpired {
+                    self.session_expired = true;
+                    self.state = SyncState::Offline;
+                    self.inbound.reset_on_disconnect();
+                    self.in_flight_deliveries.clear();
+                    return vec![
+                        WorkerBridgeOutput::Notice(
+                            self.notice(SyncStatusLabel::SessionExpired, Some(err.code)),
+                        ),
+                        WorkerBridgeOutput::CloseSocket { retryable: true },
+                    ];
+                }
                 if err.code == WireErrorCode::Revoked {
                     self.state = SyncState::Revoked;
                     self.inbound.reset_on_disconnect();

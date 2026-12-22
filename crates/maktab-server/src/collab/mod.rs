@@ -45,6 +45,7 @@ pub use room::{
     InMemoryOutboxConsumer, OutboxConsumer, RoomActor, RoomOutbound, SubscriberState,
     ACCESS_RECHECK_INTERVAL_MS, DEFAULT_REPLAY_PAGE_BYTES, DEFAULT_REPLAY_PAGE_LIMIT,
     DEFAULT_ROOM_MAX_OUTBOUND_BYTES, DEFAULT_SUBSCRIBER_MAX_BYTES, DEFAULT_SUBSCRIBER_QUEUE_CAP,
+    SESSION_TOUCH_THROTTLE_MS,
 };
 pub use socket::{
     validate_ws_upgrade, validate_ws_upgrade_at, CollabSocketSession, UpgradeAuth, WsMessage,

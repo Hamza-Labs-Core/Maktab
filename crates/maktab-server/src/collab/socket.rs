@@ -6,7 +6,7 @@
 //! and production TLS WebSocket adapters.
 
 use crate::collab::admission::{
-    authorize_session_for_room_at, AuthenticatedSession, RoomPolicyGuard,
+    authorize_session_for_room_at, AuthSessionRef, AuthenticatedSession, RoomPolicyGuard,
 };
 use crate::collab::checkpoint::CheckpointBlobStore;
 use crate::collab::crypto::sha256_digest;
@@ -62,20 +62,25 @@ pub fn validate_ws_upgrade_at(
     if req.host_region != room.scope.region {
         return Err(WireErrorCode::RegionMismatch);
     }
-    match &req.auth {
-        UpgradeAuth::WebSession {
-            origin,
-            expected_origin,
-        } => {
-            if origin.is_empty() || origin != expected_origin {
+    match (&req.auth, req.session.auth_session) {
+        (
+            UpgradeAuth::WebSession {
+                origin,
+                expected_origin,
+            },
+            AuthSessionRef::WebSession(sid),
+        ) => {
+            if origin.is_empty() || origin != expected_origin || sid.is_nil() {
                 return Err(WireErrorCode::Denied);
             }
         }
-        UpgradeAuth::NativeDpop { dpop_verified } => {
-            if !dpop_verified {
+        (UpgradeAuth::NativeDpop { dpop_verified }, AuthSessionRef::NativeFamily(fid)) => {
+            if !dpop_verified || fid.is_nil() {
                 return Err(WireErrorCode::Denied);
             }
         }
+        // A3: Missing, mismatched, nil, or test-only login session MUST fail closed at upgrade.
+        _ => return Err(WireErrorCode::Denied),
     }
     authorize_session_for_room_at(&req.session, room, false, now_ms)
 }
@@ -203,7 +208,7 @@ impl CollabSocketSession {
     pub fn on_message<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard>(
         &mut self,
         msg: WsMessage,
-        now_ms: u64,
+        mono_now_ms: u64,
         room: &mut RoomActor<W, B, P>,
         rng: &dyn SecureRandom,
     ) -> Vec<WsMessage> {
@@ -211,11 +216,9 @@ impl CollabSocketSession {
             room.disconnect_subscriber(self.session.session_id);
             return vec![WsMessage::Close];
         }
-        if self.session.is_expired_at(now_ms) {
-            room.disconnect_subscriber(self.session.session_id);
-            return self.fail_and_close(WireErrorCode::Revoked);
-        }
-        self.last_activity_ms = now_ms;
+        // A5: `mono_now_ms` is monotonic (used strictly for heartbeat/recheck/touch intervals);
+        // access deadlines are checked against the database Unix clock inside `room`.
+        self.last_activity_ms = mono_now_ms;
 
         let bytes = match msg {
             WsMessage::Binary(b) => b,
@@ -256,11 +259,12 @@ impl CollabSocketSession {
                     return self.fail_and_close(WireErrorCode::InvalidFrame);
                 }
                 let peer_counter = pair.offer.peer_counter.unwrap_or(0);
-                room.handle_client_offer(
+                room.handle_client_offer_at(
                     self.session.session_id,
                     &pair.offer,
                     &pair.raw,
                     peer_counter,
+                    mono_now_ms,
                     rng,
                 )
             }
@@ -289,7 +293,7 @@ impl CollabSocketSession {
                 }
                 FrameBody::Presence(pres) => {
                     if self.state == SyncState::Live {
-                        room.handle_presence(self.session.session_id, pres);
+                        room.handle_presence_at(self.session.session_id, pres, mono_now_ms);
                     }
                     Vec::new()
                 }

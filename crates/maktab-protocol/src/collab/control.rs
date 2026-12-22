@@ -34,6 +34,7 @@ pub enum WireErrorCode {
     BudgetExceeded,
     RateLimited,
     Revoked,
+    SessionExpired,
     RegionMismatch,
     Unavailable,
     LeaseLost,
@@ -42,7 +43,7 @@ pub enum WireErrorCode {
 }
 
 impl WireErrorCode {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::UpgradeRequired,
         Self::Denied,
         Self::Protected,
@@ -56,6 +57,7 @@ impl WireErrorCode {
         Self::BudgetExceeded,
         Self::RateLimited,
         Self::Revoked,
+        Self::SessionExpired,
         Self::RegionMismatch,
         Self::Unavailable,
         Self::LeaseLost,
@@ -78,6 +80,7 @@ impl WireErrorCode {
             Self::BudgetExceeded => "budget_exceeded",
             Self::RateLimited => "rate_limited",
             Self::Revoked => "revoked",
+            Self::SessionExpired => "session_expired",
             Self::RegionMismatch => "region_mismatch",
             Self::Unavailable => "unavailable",
             Self::LeaseLost => "lease_lost",
@@ -170,6 +173,12 @@ impl WireErrorCode {
             }
             (Self::Revoked, Locale::Ar) => {
                 "تم إلغاء صلاحية وصولك إلى هذا المستند."
+            }
+            (Self::SessionExpired, Locale::En) => {
+                "Your session timed out. Sign in again to keep syncing — your unsent edits remain saved on this device."
+            }
+            (Self::SessionExpired, Locale::Ar) => {
+                "انتهت مهلة جلستك. سجّل الدخول مجددًا لمتابعة المزامنة — تبقى تعديلاتك غير المرسلة محفوظة على هذا الجهاز."
             }
             (Self::RegionMismatch, Locale::En) => {
                 "This document belongs to a different data region."
@@ -335,6 +344,7 @@ pub enum SyncStatusLabel {
     EditRejected,
     EpochResetPending,
     RecoveryBranchReady,
+    SessionExpired,
     AccessRevoked,
     CorruptLocalJournal,
     ReviewAndReapply,
@@ -342,7 +352,7 @@ pub enum SyncStatusLabel {
 }
 
 impl SyncStatusLabel {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::SavedOnDevice,
         Self::SavedInSessionOnly,
         Self::Synced,
@@ -353,6 +363,7 @@ impl SyncStatusLabel {
         Self::EditRejected,
         Self::EpochResetPending,
         Self::RecoveryBranchReady,
+        Self::SessionExpired,
         Self::AccessRevoked,
         Self::CorruptLocalJournal,
         Self::ReviewAndReapply,
@@ -398,6 +409,12 @@ impl SyncStatusLabel {
             }
             (Self::RecoveryBranchReady, Locale::Ar) => {
                 "حُفظت التعديلات غير المرسلة في فرع استرداد. راجعها قبل إعادة تطبيقها."
+            }
+            (Self::SessionExpired, Locale::En) => {
+                "Session timed out · Sign in again to resume syncing (unsent edits kept on this device)."
+            }
+            (Self::SessionExpired, Locale::Ar) => {
+                "انتهت مهلة الجلسة · سجّل الدخول مجددًا لاستئناف المزامنة (تبقى تعديلاتك غير المرسلة محفوظة على هذا الجهاز)."
             }
             (Self::AccessRevoked, Locale::En) => "Access ended · Offline cache locked per policy.",
             (Self::AccessRevoked, Locale::Ar) => {

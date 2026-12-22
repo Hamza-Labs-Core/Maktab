@@ -96,8 +96,17 @@ GRANT USAGE ON SCHEMA public TO maktab_collab, maktab_collab_definer;
 GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid) TO maktab_collab, maktab_collab_definer;
 GRANT EXECUTE ON FUNCTION auth_restore_pending() TO maktab_collab_definer;
 GRANT SELECT ON workspaces, drive_items, item_ancestors, versions, quarantine_uploads,
-    workspace_members, group_members, acl_entries,
-    org_members, web_sessions, devices, grant_families TO maktab_collab_definer;
+    workspace_members, group_members, acl_entries TO maktab_collab_definer;
+-- A6: Strictly column-scoped grants on identity/session tables so `maktab_collab_definer`
+-- can NEVER read session handle/CSRF/SID MACs, device JKT public keys, or refresh boxes.
+GRANT SELECT (tenant_id, actor_id, status) ON org_members TO maktab_collab_definer;
+GRANT SELECT (tenant_id, session_id, actor_id, revoked_at, idle_until, absolute_until)
+    ON web_sessions TO maktab_collab_definer;
+GRANT UPDATE (idle_until) ON web_sessions TO maktab_collab_definer;
+GRANT SELECT (tenant_id, device_id, actor_id, status, revoked_at)
+    ON devices TO maktab_collab_definer;
+GRANT SELECT (tenant_id, id, device_id, revoked_at, absolute_until)
+    ON grant_families TO maktab_collab_definer;
 -- PostgreSQL requires column UPDATE privilege on `workspaces` for `SELECT ... FOR SHARE OF w`.
 -- `maktab_collab_definer` never updates `workspaces`; it only takes `FOR SHARE` row locks
 -- to serialize room commits and lease checks against concurrent sharing/revocation mutations.
@@ -117,6 +126,11 @@ CREATE POLICY org_members_collab_read ON org_members
 CREATE POLICY web_sessions_collab_read ON web_sessions
     FOR SELECT TO maktab_collab_definer
     USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid);
+
+CREATE POLICY web_sessions_collab_touch ON web_sessions
+    FOR UPDATE TO maktab_collab_definer
+    USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid);
 
 CREATE POLICY devices_collab_read ON devices
     FOR SELECT TO maktab_collab_definer
@@ -1139,10 +1153,12 @@ END
 $$;
 
 -- Check an actor's live workspace membership (matching `drive/acl.rs` `MemberRow::is_current`,
--- i.e. `active AND (expires_at IS NULL OR expires_at > clock_timestamp())`) and optional
+-- i.e. `active AND (expires_at IS NULL OR expires_at > clock_timestamp())`) AND required
 -- login session (`web_sessions` or `grant_families` + `devices` + `org_members`) against the
--- authoritative DATABASE clock. Used both on periodic idle socket rechecks and inside the
--- WAL commit transaction right after `collab_room_access_state_locked` (`FOR SHARE`).
+-- authoritative DATABASE clock. Fails closed if `p_auth_kind` or `p_auth_id` is NULL.
+-- Distinguishes `deny_reason = 'session_expired'` (idle/absolute timeout on an unrevoked
+-- session of an active member) from `deny_reason = 'revoked'` (membership removed/expired,
+-- explicit logout, or device/org revocation).
 CREATE FUNCTION collab_actor_access_state(
     p_actor_id  uuid,
     p_auth_kind text,
@@ -1150,6 +1166,7 @@ CREATE FUNCTION collab_actor_access_state(
 )
 RETURNS TABLE (
     allowed              boolean,
+    deny_reason          text,
     effective_expires_at timestamptz,
     db_now               timestamptz
 )
@@ -1161,14 +1178,17 @@ DECLARE
     v_tenant   uuid;
     v_ws       uuid;
     v_mem_exp  timestamptz;
+    v_ws_row   record;
+    v_gf_row   record;
     v_sess_exp timestamptz;
     v_eff_exp  timestamptz;
 BEGIN
     v_tenant := nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid;
     v_ws := nullif(pg_catalog.current_setting('maktab.workspace_id', true), '')::uuid;
-    IF p_actor_id IS NULL OR v_tenant IS NULL OR v_ws IS NULL
+    IF p_actor_id IS NULL OR p_auth_kind IS NULL OR p_auth_id IS NULL
+       OR v_tenant IS NULL OR v_ws IS NULL
        OR NOT public.drive_scope(v_tenant, v_ws) THEN
-        RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+        RETURN QUERY SELECT false, 'revoked'::text, NULL::timestamptz, v_now;
         RETURN;
     END IF;
 
@@ -1182,75 +1202,150 @@ BEGIN
        AND (m.expires_at IS NULL OR m.expires_at > v_now);
 
     IF NOT FOUND THEN
-        RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+        RETURN QUERY SELECT false, 'revoked'::text, NULL::timestamptz, v_now;
         RETURN;
     END IF;
 
     v_eff_exp := v_mem_exp;
 
-    IF p_auth_kind IS NOT NULL THEN
-        IF p_auth_id IS NULL THEN
-            RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+    IF p_auth_kind = 'web' THEN
+        SELECT ws.revoked_at, ws.idle_until, ws.absolute_until, om.status AS org_status
+          INTO v_ws_row
+          FROM public.web_sessions ws
+          JOIN public.org_members om
+            ON om.tenant_id = ws.tenant_id
+           AND om.actor_id = ws.actor_id
+         WHERE ws.tenant_id = v_tenant
+           AND ws.session_id = p_auth_id
+           AND ws.actor_id = p_actor_id;
+
+        IF NOT FOUND OR v_ws_row.revoked_at IS NOT NULL OR v_ws_row.org_status <> 'active' THEN
+            RETURN QUERY SELECT false, 'revoked'::text, NULL::timestamptz, v_now;
             RETURN;
         END IF;
 
-        IF p_auth_kind = 'web' THEN
-            SELECT least(ws.idle_until, ws.absolute_until)
-              INTO v_sess_exp
-              FROM public.web_sessions ws
-              JOIN public.org_members om
-                ON om.tenant_id = ws.tenant_id
-               AND om.actor_id = ws.actor_id
-             WHERE ws.tenant_id = v_tenant
-               AND ws.session_id = p_auth_id
-               AND ws.actor_id = p_actor_id
-               AND ws.revoked_at IS NULL
-               AND ws.idle_until > v_now
-               AND ws.absolute_until > v_now
-               AND om.status = 'active';
-            IF NOT FOUND THEN
-                RETURN QUERY SELECT false, NULL::timestamptz, v_now;
-                RETURN;
-            END IF;
-        ELSIF p_auth_kind = 'native' THEN
-            SELECT gf.absolute_until
-              INTO v_sess_exp
-              FROM public.grant_families gf
-              JOIN public.devices d
-                ON d.tenant_id = gf.tenant_id
-               AND d.device_id = gf.device_id
-              JOIN public.org_members om
-                ON om.tenant_id = d.tenant_id
-               AND om.actor_id = d.actor_id
-             WHERE gf.tenant_id = v_tenant
-               AND gf.id = p_auth_id
-               AND d.actor_id = p_actor_id
-               AND gf.revoked_at IS NULL
-               AND gf.absolute_until > v_now
-               AND d.status = 'active'
-               AND d.revoked_at IS NULL
-               AND om.status = 'active';
-            IF NOT FOUND THEN
-                RETURN QUERY SELECT false, NULL::timestamptz, v_now;
-                RETURN;
-            END IF;
-        ELSE
-            RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+        v_sess_exp := least(v_ws_row.idle_until, v_ws_row.absolute_until);
+        IF v_sess_exp <= v_now THEN
+            RETURN QUERY SELECT false, 'session_expired'::text, v_sess_exp, v_now;
+            RETURN;
+        END IF;
+    ELSIF p_auth_kind = 'native' THEN
+        SELECT gf.revoked_at AS gf_revoked, gf.absolute_until,
+               d.status AS dev_status, d.revoked_at AS dev_revoked,
+               om.status AS org_status
+          INTO v_gf_row
+          FROM public.grant_families gf
+          JOIN public.devices d
+            ON d.tenant_id = gf.tenant_id
+           AND d.device_id = gf.device_id
+          JOIN public.org_members om
+            ON om.tenant_id = d.tenant_id
+           AND om.actor_id = d.actor_id
+         WHERE gf.tenant_id = v_tenant
+           AND gf.id = p_auth_id
+           AND d.actor_id = p_actor_id;
+
+        IF NOT FOUND OR v_gf_row.gf_revoked IS NOT NULL OR v_gf_row.dev_revoked IS NOT NULL
+           OR v_gf_row.dev_status <> 'active' OR v_gf_row.org_status <> 'active' THEN
+            RETURN QUERY SELECT false, 'revoked'::text, NULL::timestamptz, v_now;
             RETURN;
         END IF;
 
-        IF v_eff_exp IS NULL OR v_sess_exp < v_eff_exp THEN
-            v_eff_exp := v_sess_exp;
+        v_sess_exp := v_gf_row.absolute_until;
+        IF v_sess_exp <= v_now THEN
+            RETURN QUERY SELECT false, 'session_expired'::text, v_sess_exp, v_now;
+            RETURN;
         END IF;
+    ELSE
+        RETURN QUERY SELECT false, 'revoked'::text, NULL::timestamptz, v_now;
+        RETURN;
     END IF;
 
-    RETURN QUERY SELECT true, v_eff_exp, v_now;
+    IF v_eff_exp IS NULL OR v_sess_exp < v_eff_exp THEN
+        v_eff_exp := v_sess_exp;
+    END IF;
+
+    RETURN QUERY SELECT true, NULL::text, v_eff_exp, v_now;
+END
+$$;
+
+-- A4: Batched single-query check of all open subscribers on the 1 s periodic room tick.
+CREATE FUNCTION collab_actors_access_state(
+    p_actor_ids  uuid[],
+    p_auth_kinds text[],
+    p_auth_ids   uuid[]
+)
+RETURNS TABLE (
+    idx                  integer,
+    allowed              boolean,
+    deny_reason          text,
+    effective_expires_at timestamptz,
+    db_now               timestamptz
+)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT u.ord::integer AS idx,
+           st.allowed,
+           st.deny_reason,
+           st.effective_expires_at,
+           st.db_now
+      FROM unnest(p_actor_ids, p_auth_kinds, p_auth_ids)
+           WITH ORDINALITY AS u(actor_id, auth_kind, auth_id, ord)
+      CROSS JOIN LATERAL public.collab_actor_access_state(u.actor_id, u.auth_kind, u.auth_id) AS st
+     ORDER BY u.ord ASC;
+$$;
+
+-- A1(b): Narrow SECURITY DEFINER renewal of `web_sessions.idle_until` on real user socket
+-- activity (accepted edits or user-input presence, throttled ~60 s). Never extends past
+-- `absolute_until`, and never renews a revoked, already-expired, or inactive-member session.
+CREATE FUNCTION collab_touch_web_session(
+    p_actor_id   uuid,
+    p_session_id uuid,
+    p_idle_secs  integer DEFAULT 1800
+)
+RETURNS timestamptz
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_now      timestamptz := pg_catalog.clock_timestamp();
+    v_tenant   uuid;
+    v_ws       uuid;
+    v_new_idle timestamptz;
+BEGIN
+    v_tenant := nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid;
+    v_ws := nullif(pg_catalog.current_setting('maktab.workspace_id', true), '')::uuid;
+    IF p_actor_id IS NULL OR p_session_id IS NULL OR v_tenant IS NULL OR v_ws IS NULL
+       OR NOT public.drive_scope(v_tenant, v_ws)
+       OR p_idle_secs IS NULL OR p_idle_secs < 60 OR p_idle_secs > 1800 THEN
+        RETURN NULL;
+    END IF;
+
+    UPDATE public.web_sessions ws
+       SET idle_until = least(ws.absolute_until, v_now + (p_idle_secs::text || ' seconds')::interval)
+      FROM public.org_members om
+     WHERE ws.tenant_id = v_tenant
+       AND ws.session_id = p_session_id
+       AND ws.actor_id = p_actor_id
+       AND ws.revoked_at IS NULL
+       AND ws.idle_until > v_now
+       AND ws.absolute_until > v_now
+       AND om.tenant_id = ws.tenant_id
+       AND om.actor_id = ws.actor_id
+       AND om.status = 'active'
+       AND least(ws.absolute_until, v_now + (p_idle_secs::text || ' seconds')::interval) > ws.idle_until
+     RETURNING ws.idle_until INTO v_new_idle;
+
+    RETURN v_new_idle;
 END
 $$;
 
 ALTER FUNCTION collab_room_access_state(uuid) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_room_access_state_locked(uuid) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_actor_access_state(uuid, text, uuid) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_actors_access_state(uuid[], text[], uuid[]) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_touch_web_session(uuid, uuid, integer) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_room_acquire_lease(uuid, uuid, integer) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_room_renew_lease(uuid, uuid, bigint, integer) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid)
@@ -1261,6 +1356,8 @@ REVOKE ALL ON FUNCTION
     collab_room_access_state(uuid),
     collab_room_access_state_locked(uuid),
     collab_actor_access_state(uuid, text, uuid),
+    collab_actors_access_state(uuid[], text[], uuid[]),
+    collab_touch_web_session(uuid, uuid, integer),
     collab_room_acquire_lease(uuid, uuid, integer),
     collab_room_renew_lease(uuid, uuid, bigint, integer),
     collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid),
@@ -1271,6 +1368,8 @@ GRANT EXECUTE ON FUNCTION
     collab_room_access_state(uuid),
     collab_room_access_state_locked(uuid),
     collab_actor_access_state(uuid, text, uuid),
+    collab_actors_access_state(uuid[], text[], uuid[]),
+    collab_touch_web_session(uuid, uuid, integer),
     collab_room_acquire_lease(uuid, uuid, integer),
     collab_room_renew_lease(uuid, uuid, bigint, integer),
     collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid),
