@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from capture import Client, selected
-from timing import colors, commands, shown, window, deadline
+from timing import bounds, mask, colors, commands, shown, window, deadline
 
 
 def document():
@@ -67,6 +67,39 @@ class TimingTests(unittest.TestCase):
         with Image.open('results/frames/docx/DesktopEditors-small-0.png') as frame:
             self.assertFalse(shown(frame, 'Nosos', 'docx'))
 
+    def test_glyphs_required(self):
+        # Start from actual frames, preserving the marker, background and rules.
+        for app, ext in bounds:
+            with self.subTest(app=app, ext=ext):
+                path = Path('results/frames') / ext / f'{app}-very-large-0.png'
+                with Image.open(path) as source:
+                    frame = source.convert('RGB')
+                self.assertTrue(shown(frame, app, ext))
+                area = bounds[app, ext]
+                page = frame.crop(area)
+                l, t, r, b = mask(page, (208, 33, 122)).getbbox()
+                if ext == 'drawio':
+                    # Erase just the labels in the second row, retaining node borders.
+                    for n in range(4):
+                        x = l + 60 + 140*n
+                        page.paste('#dddddd', (x-22, t+102, x+22, t+142))
+                else:
+                    box = (0, 0, page.width, t) if ext == 'pptx' else (
+                        0, b, page.width, page.height)
+                    dark = page.crop(box).convert('L').point([255 if v < 170 else 0 for v in range(256)])
+                    page.paste('white', box, dark)
+                frame.paste(page, area)
+                self.assertFalse(shown(frame, app, ext))
+
+    def test_cli_glyphs_required(self):
+        for app in ('MuPDF', 'Poppler', 'Wathaeq'):
+            with self.subTest(app=app):
+                with Image.open(f'results/frames/pdf/{app}-very-large-page-0.png') as source:
+                    frame = source.convert('RGB')
+                self.assertTrue(shown(frame))
+                frame.paste('white', (0, 135, frame.width, frame.height))
+                self.assertFalse(shown(frame))
+
     def test_deadlines(self):
         self.assertAlmostEqual(deadline(1, 1.001), 1.05)
         self.assertAlmostEqual(deadline(1, 1.039), 1.05)
@@ -84,7 +117,7 @@ class TimingTests(unittest.TestCase):
         blank = Image.new('RGB', (1600, 1200))
         valid = Image.open('results/frames/docx/Nosos-small-0.png')
         self.addCleanup(valid.close)
-        first.return_value = (0, 42, valid)
+        first.return_value = (0, 42, valid, .01)
         process.return_value.children.return_value = []
         # A lost or obscured client returns no capture. A replacement XID
         # cannot substitute for the client that supplied the first content.

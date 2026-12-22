@@ -44,25 +44,53 @@ def reference(app, ext):
 
 
 def content(im, app, ext, left, top, width, height):
+    # Threshold before resampling so fills and antialiasing cannot become text.
+    dark = im.convert('L').point([255 if v < 145 else 0 for v in range(256)])
     # Coordinates are multiples of one marker band, in full-resolution pixels.
     if ext == 'pptx':
         region = (-.15, -2.74, 3.15, -.1)
     elif ext == 'drawio':
-        region = (0, 1.26, 3, 2.6)
+        # Only the interiors of the three labelled nodes in row two.
+        labels = Image.new('L', (3*width, height))
+        for n in range(3):
+            cx = left + round((.5 + n*7/6)*width)
+            cy = top + round(1.92*height)
+            labels.paste(dark.crop((cx-width//4, cy-height//3, cx+width//4, cy+height//3)),
+                         (n*width, 0))
+        return normalize(labels)
     elif ext == 'xlsx':
-        region = (-.8, 1.04, 3.5, 2.75)
+        region = (.1, 1.08, 2.99, 2.7)
+    elif not app:
+        # Stable PDF row prefix, excluding variable page and amount fields.
+        region = (-.75, 1.1, -.16, 2.95)
     else:
         region = (-.85 if ext == 'pdf' else -.08, 1.04, 1.65, 2.85)
     box = tuple(round(start + scale * fraction) for start, scale, fraction in
                 zip((left, top)*2, (width, height)*2, region))
-    return im.crop(box).convert('L').resize((160, 72)).filter(ImageFilter.GaussianBlur(1))
+    glyphs = dark.crop(box)
+    if ext == 'xlsx':
+        # Suppress even dark rules spanning most of a row or column.
+        for axis in (0, 1):
+            for y in range(glyphs.height):
+                line = (0, y, glyphs.width, y+1)
+                if glyphs.crop(line).histogram()[255] > .65 * glyphs.width:
+                    glyphs.paste(0, line)
+            glyphs = glyphs.transpose(Image.Transpose.TRANSPOSE)
+    return normalize(glyphs)
+
+
+def normalize(glyphs):
+    return glyphs.resize((160, 72), Image.Resampling.BOX).filter(ImageFilter.GaussianBlur(1.5))
 
 
 def matches(patch, expected):
-    # Score overlap relative to reference ink, so white space cannot dominate.
-    error = sum(ImageChops.difference(patch, expected).tobytes())
-    ink = sum(ImageChops.invert(expected).tobytes())
-    return ink > 5000 and error < .55 * ink
+    # Same symmetric soft Dice score for every renderer and format.
+    ink = sum(patch.tobytes())
+    target = sum(expected.tobytes())
+    # Half-resolution marker detection can round the horizontal anchor.
+    overlap = max(sum(ImageChops.darker(ImageChops.offset(patch, dx, 0), expected).tobytes())
+                  for dx in (-2, 0, 2))
+    return target > 0 and 2 * overlap >= .65 * (ink + target)
 
 
 def mask(im, rgb):
@@ -102,19 +130,11 @@ def shown(im, app=None, ext='pdf'):
                 return False
         boxes.append(box)
     left = boxes[0][0]
-    if app:
-        if ext == 'xlsx' and h < .85 * (boxes[0][2]-left):
-            # The read-only infobar can clip the tops of the first row.
-            h = boxes[0][2]-left
-            y = b-h
-        patch = content(original, app, ext, 2*left, 2*y, 2*(boxes[0][2]-left), 2*h)
-        return matches(patch, reference(app, ext))
-    # Require ink in adjacent rows or the slide title, outside the marker.
-    region = (max(0, left-w), b+2, r, min(im.height, b+2*h))
-    if region[3] <= region[1]:
-        return False
-    ink = im.crop(region).convert('L').histogram()
-    return sum(ink[:160]) >= 30 and sum(ink[190:]) > sum(ink)*.6
+    if ext == 'xlsx' and h < .85 * (boxes[0][2]-left):
+        h = boxes[0][2]-left
+        y = b-h
+    patch = content(original, app, ext, 2*left, 2*y, 2*(boxes[0][2]-left), 2*h)
+    return matches(patch, reference(app or 'CLI', ext))
 
 
 def welcome():
@@ -161,7 +181,7 @@ def window(app, file, trial):
     display()
     start = time.perf_counter()
     proc = sp.Popen([*commands[app], file])
-    captured, client, im = first_frame(proc, app, ext, start,
+    captured, client, im, end = first_frame(proc, app, ext, start,
                                        app == 'LibreOffice' and trial == 'first')
     time.sleep(max(0, captured + 1 - time.perf_counter()))
     root = psutil.Process(proc.pid)
@@ -187,7 +207,8 @@ def window(app, file, trial):
         raise RuntimeError((app, file.name, 'import or exit failed', code))
     save(f'{app}-{file.stem}-{trial}.json',
          dict(launcher=proc.pid, owner=client.pid, xid=client.xid, region=client.rect,
-              captured_ms=(captured-start)*1000, settled_ms=(check[0]-start)*1000))
+              captured_ms=(captured-start)*1000, capture_end_ms=(end-start)*1000,
+              settled_ms=(check[0]-start)*1000, settled_end_ms=(check[3]-start)*1000))
     return {'open ms': (captured-start)*1000, 'PSS bytes': memory}
 
 

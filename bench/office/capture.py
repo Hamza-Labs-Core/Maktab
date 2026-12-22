@@ -95,8 +95,9 @@ class Display:
             l, t, r, b = client.rect
             if l < 0 or t < 0 or r > 1600 or b > 1200:
                 return None
-            pixels = target.get_image(0, 0, r-l, b-t, self.X.ZPixmap, 0xffffffff)
             stamp = time.perf_counter()
+            pixels = target.get_image(0, 0, r-l, b-t, self.X.ZPixmap, 0xffffffff)
+            end = time.perf_counter()
         except self.errors:
             return None
         finally:
@@ -105,4 +106,4 @@ class Display:
         # Preserve desktop coordinates for the fixed crops, with no external pixels.
         im = Image.new('RGB', (1600, 1200))
         im.paste(Image.frombytes('RGB', (r-l, b-t), pixels.data, 'raw', 'BGRX'), (l, t))
-        return stamp, client, im
+        return stamp, client, im, end
