@@ -2748,7 +2748,7 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
   background: var(--bg-pane);
 }
 #pdfToolbar .pdf-toolbar-group { flex: none; }
-:is(#pdfToolbar, #sheetToolbar) button:has(svg)::after { content: attr(aria-label); }
+#pdfRotateView::after, #sheetToolbar button:has(svg)::after { content: attr(aria-label); }
 :is(#pdfToolbar, #sheetToolbar) button svg { width: 16px; height: 16px; flex: none; }
 #pdfReadingToggle[aria-pressed="true"], #pdfOrganizer .active { border-color: var(--accent-wathaeq); }
 #wathaeqViewer .pdf-workspace-grid {
@@ -2847,3 +2847,13 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
   .shell:not(:has(.editor-view.active)) .workspace-window { min-height: 0; }
   .shortcuts-card .shortcut-list { gap: 8px; }
 }
+
+#pdfToolbar .tipw button { padding: 6px 9px; min-height: 34px; }
+#pdfToolbar .tipw button svg { width: 18px; height: 18px; }
+#pdfOrganizerList .pdf-org-item { position: relative; }
+#pdfOrganizerList .pdf-page-select { display: flex; flex-direction: column; gap: 6px; width: 100%; height: auto; }
+#pdfOrganizerList .pdf-thumbnail { width: 100%; max-width: 132px; height: auto; box-shadow: 0 2px 6px #0002; }
+#pdfOrganizerList .pdf-thumbnail:not([data-painted]) { display: none; }
+#pdfOrganizerList .item-menu[open] { z-index: 2; padding: 4px; box-shadow: 0 3px 12px #0003; }
+#pdfOrganizerList .pdf-org-actions { flex-direction: column; align-items: stretch; }
+.app-card .app-badge svg { width: 44px; height: 44px; }

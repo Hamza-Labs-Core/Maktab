@@ -7,6 +7,7 @@
 //! the 750 KiB cold transfer budget without hundreds of `tachys` monomorphizations.
 
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
+use crate::scene_views::{dress, with_tip};
 use crate::wathaeq::organizer::{
     delete_slot_count, handle_organizer_key_at, move_slot_earlier_at, move_slot_later_at,
     move_slot_to, redo_edit, rotate_slot_cw, undo_edit, OrganizerIntent,
@@ -55,7 +56,7 @@ pub struct WathaeqViewActions {
     pub render_pdf_tiles: StoredValue<Box<dyn Fn()>, LocalStorage>,
     pub run_pdf_search: StoredValue<Box<dyn Fn(String)>, LocalStorage>,
     pub apply_pdf_edit: StoredValue<Box<dyn Fn(PdfEdit)>, LocalStorage>,
-    pub trigger_save_copy: StoredValue<Box<dyn Fn()>, LocalStorage>,
+
     pub unlock_pdf: StoredValue<Box<dyn Fn(UnlockInput)>, LocalStorage>,
     pub scrub_pdf_unlock_value: StoredValue<Box<dyn Fn()>, LocalStorage>,
 }
@@ -219,10 +220,10 @@ pub fn WathaeqViewerView(
                 actions.handle_page_nav.with_value(|f| f(outcome));
             },
         );
-        let _ = g1.append_child(&prev_btn);
+        with_tip(&d, &g1, &prev_btn);
         let _ = g1.append_child(&jump_form);
         let _ = g1.append_child(&page_count);
-        let _ = g1.append_child(&next_btn);
+        with_tip(&d, &g1, &next_btn);
         let _ = toolbar.append_child(&g1);
 
         // Group 2: zoom & view rotation
@@ -258,10 +259,10 @@ pub fn WathaeqViewerView(
                 actions.render_pdf_tiles.with_value(|f| f());
             },
         );
-        let _ = g2.append_child(&zoom_out);
+        with_tip(&d, &g2, &zoom_out);
         let _ = g2.append_child(&zoom_level);
-        let _ = g2.append_child(&zoom_in);
-        let _ = g2.append_child(&rotate_view);
+        with_tip(&d, &g2, &zoom_in);
+        with_tip(&d, &g2, &rotate_view);
         let _ = toolbar.append_child(&g2);
 
         // Group 3: search
@@ -335,8 +336,8 @@ pub fn WathaeqViewerView(
         attr(&search_status, "role", "status");
         attr(&search_status, "aria-live", "polite");
         let _ = g3.append_child(&search_input);
-        let _ = g3.append_child(&search_prev);
-        let _ = g3.append_child(&search_next);
+        with_tip(&d, &g3, &search_prev);
+        with_tip(&d, &g3, &search_next);
         let _ = g3.append_child(&search_status);
         let _ = toolbar.append_child(&g3);
 
@@ -368,18 +369,10 @@ pub fn WathaeqViewerView(
                 }
             },
         );
-        let save_btn = mk_btn(
-            &d,
-            &mut bag,
-            "btn btn-primary btn-xs",
-            "pdfSaveCopy",
-            move || {
-                actions.trigger_save_copy.with_value(|f| f());
-            },
-        );
-        let _ = g4.append_child(&undo_btn);
-        let _ = g4.append_child(&redo_btn);
-        let _ = g4.append_child(&save_btn);
+
+        with_tip(&d, &g4, &undo_btn);
+        with_tip(&d, &g4, &redo_btn);
+
         let reading = mk(&d, "button", "btn btn-secondary btn-xs", "pdfReadingToggle");
         attr(&reading, "type", "button");
         attr(&reading, "aria-controls", "pdfReadingSections");
@@ -598,23 +591,18 @@ pub fn WathaeqViewerView(
                 let loc = locale.get();
                 attr(&root_el, "aria-label", &s.pdf_viewer_label);
                 attr(&toolbar, "aria-label", &s.pdf_toolbar_label);
-                set_text(&prev_btn, &s.pdf_prev_page);
+                dress(&prev_btn, crate::icons::ARROW_UP, &s.pdf_prev_page);
                 attr(&page_input, "aria-label", &s.pdf_page_jump_label);
-                set_text(&next_btn, &s.pdf_next_page);
-                crate::shell_views::tool_label(&zoom_out, crate::icons::ZOOM_OUT, &s.pdf_zoom_out);
-                crate::shell_views::tool_label(&zoom_in, crate::icons::ZOOM_IN, &s.pdf_zoom_in);
-                crate::shell_views::tool_label(
-                    &rotate_view,
-                    crate::icons::ROTATE,
-                    &s.pdf_rotate_view,
-                );
+                dress(&next_btn, crate::icons::ARROW_DOWN, &s.pdf_next_page);
+                dress(&zoom_out, crate::icons::ZOOM_OUT, &s.pdf_zoom_out);
+                dress(&zoom_in, crate::icons::ZOOM_IN, &s.pdf_zoom_in);
+                dress(&rotate_view, crate::icons::ROTATE, &s.pdf_rotate_view);
                 attr(&search_input, "aria-label", &s.pdf_search_label);
                 attr(&search_input, "placeholder", &s.pdf_search_placeholder);
-                set_text(&search_prev, &s.pdf_search_prev);
-                set_text(&search_next, &s.pdf_search_next);
-                crate::shell_views::tool_label(&undo_btn, crate::icons::UNDO, &s.pdf_undo);
-                crate::shell_views::tool_label(&redo_btn, crate::icons::REDO, &s.pdf_redo);
-                crate::shell_views::tool_label(&save_btn, crate::icons::SAVE, &s.save_copy);
+                dress(&search_prev, crate::icons::ARROW_UP, &s.pdf_search_prev);
+                dress(&search_next, crate::icons::ARROW_DOWN, &s.pdf_search_next);
+                dress(&undo_btn, crate::icons::UNDO, &s.pdf_undo);
+                dress(&redo_btn, crate::icons::REDO, &s.pdf_redo);
 
                 attr(&organizer, "aria-label", &s.pdf_organizer_label);
                 set_text(&org_title, &s.pdf_organizer_label);
@@ -901,6 +889,21 @@ pub fn WathaeqViewerView(
                         v.total_pages() as usize,
                     )
                 });
+                let current = pages
+                    .iter()
+                    .position(|p| Some(p.slot) == active_slot)
+                    .unwrap_or(0);
+                let mut previews: std::collections::BTreeMap<_, _> = pages
+                    .iter()
+                    .skip(current.saturating_sub(4))
+                    .take(9)
+                    .map(|p| {
+                        let key = p.slot.to_hex();
+                        let id = format!("pdf-thumb-{key}");
+                        let preview = d.get_element_by_id(&id);
+                        (key, (id, preview))
+                    })
+                    .collect();
                 org_listeners.update_value(Listeners::clear);
                 org_list.set_inner_html("");
                 let mut item_bag = Listeners::default();
@@ -967,12 +970,26 @@ pub fn WathaeqViewerView(
                         },
                     );
                     let bdi = mk(&d, "bdi", "", "");
-                    set_text(&bdi, &format!("{pos_text} · {}", page.label));
+                    let label = if page.label.is_empty() || page.label == pos_text {
+                        pos_text.clone()
+                    } else {
+                        format!("{pos_text} · {}", page.label)
+                    };
+                    set_text(&bdi, &label);
+                    attr(&sel_btn, "aria-pressed", &is_active.to_string());
+                    if let Some((id, preview)) = previews.remove(&slot.to_hex()) {
+                        let thumb =
+                            preview.unwrap_or_else(|| mk(&d, "canvas", "pdf-thumbnail", &id));
+                        attr(&thumb, "aria-hidden", "true");
+                        let _ = sel_btn.append_child(&thumb);
+                    }
                     let _ = sel_btn.append_child(&bdi);
                     let rot_chip = mk(&d, "span", "pdf-meta-chip", "");
                     set_text(&rot_chip, &format!("{eff_rot}°"));
                     let _ = head.append_child(&sel_btn);
-                    let _ = head.append_child(&rot_chip);
+                    if eff_rot != 0 {
+                        let _ = head.append_child(&rot_chip);
+                    }
 
                     let act_row = mk(&d, "div", "pdf-org-actions", "");
                     let up_btn = mk_btn(
@@ -1041,7 +1058,17 @@ pub fn WathaeqViewerView(
                     let _ = act_row.append_child(&del_btn);
 
                     let _ = li.append_child(&head);
-                    let _ = li.append_child(&act_row);
+                    let menu = mk(&d, "details", "item-menu", "");
+                    let toggle = mk(&d, "summary", "", "");
+                    attr(
+                        &toggle,
+                        "aria-label",
+                        &format!("{} {pos_text}", s.pdf_organizer_label),
+                    );
+                    set_text(&toggle, "⋯");
+                    let _ = menu.append_child(&toggle);
+                    let _ = menu.append_child(&act_row);
+                    let _ = li.append_child(&menu);
                     let _ = org_list.append_child(&li);
                 }
                 org_listeners.set_value(item_bag);

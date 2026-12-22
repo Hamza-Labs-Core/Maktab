@@ -154,7 +154,7 @@ for (const engine of [chromium, firefox, webkit]) {
         assert.equal((await control.textContent())?.trim(), label);
         assert.ok((await control.getAttribute("aria-label"))?.includes(label));
       }
-      for (const id of ["btnSaveTop", "btnKeepTop", "btnKeepMain", "stateNoSignIn", "stateNotUploaded", "nosos"]) {
+      for (const id of ["btnSaveTop", "btnKeepTop", "stateNoSignIn", "stateNotUploaded", "nosos"]) {
         assert.ok(icons.includes(id), id + " should be an icon with a tooltip");
       }
       // Hover shows the tooltip, with the shortcut.

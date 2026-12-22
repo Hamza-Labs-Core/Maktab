@@ -234,7 +234,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
     // A quick note is still plain text in the shell's own surface.
     const note = await open(browser, origin);
-    await note.page.locator("#btnKeepMain").click();
+    await note.page.locator("#btnKeepTop").click();
     await note.page.locator("#editorSurface:focus").waitFor();
     await presented(note.page, { rich: "false" });
     assert.equal(await note.page.getByRole("textbox").count(), 1);

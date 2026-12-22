@@ -328,6 +328,17 @@ fn canvas_by_id(id: &str) -> Option<HtmlCanvasElement> {
         .ok()
 }
 
+fn pdf_thumbnail(
+    slot: PageSlotId,
+    region: maktab_protocol::web::pdf::RegionPx,
+) -> Option<HtmlCanvasElement> {
+    let target = canvas_by_id(&format!("pdf-thumb-{}", slot.to_hex()))?;
+    target.set_width(region.width);
+    target.set_height(region.height);
+    target.set_attribute("data-painted", "true").ok()?;
+    Some(target)
+}
+
 fn canvas() -> Option<HtmlCanvasElement> {
     canvas_by_id(CANVAS_ID)
 }
@@ -1031,6 +1042,11 @@ impl EngineHost {
         let cache_stats = {
             let mut inner = self.0.borrow_mut();
             for tile in tiles {
+                let thumb = tile
+                    .thumbnail
+                    .then(|| pdf_thumbnail(tile.key.slot, tile.region))
+                    .flatten();
+                let canvas = if tile.thumbnail { &thumb } else { &canvas };
                 let key = TileCacheKey::new(tile.key, tile.region);
                 if let (Some(canvas), Some(cached)) =
                     (canvas.as_ref(), inner.pdf_tile_cache.get_mut(&key))
@@ -1612,7 +1628,13 @@ impl EngineHost {
                 } => {
                     if let Some(payload) = payload.filter(|_| !consumed) {
                         consumed = true;
-                        match canvas() {
+                        let target =
+                            if key.options & maktab_protocol::web::pdf::TILE_OPT_THUMBNAIL != 0 {
+                                pdf_thumbnail(key.slot, region)
+                            } else {
+                                canvas()
+                            };
+                        match target {
                             Some(canvas) => {
                                 match compositor::draw_and_retain(&canvas, &frame, payload, dx, dy)
                                 {

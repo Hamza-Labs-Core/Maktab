@@ -34,7 +34,7 @@ function desktopSample(name: string): Buffer {
 // command stays visible while its document/selection precondition is unmet.
 const commands = {
   wathaeq: "pdfPrevPage pdfPageInput pdfNextPage pdfZoomOut pdfZoomIn pdfRotateView pdfSearchInput " +
-    "pdfSearchPrev pdfSearchNext pdfUndo pdfRedo pdfSaveCopy pdfReadingToggle",
+    "pdfSearchPrev pdfSearchNext pdfUndo pdfRedo btnSaveTop pdfReadingToggle",
   shell: "suiteSwitcher btnOpenTop btnSaveTop btnKeepTop commandField themeToggle langToggle",
   jadawel: "sheetNameBox sheetZoomOut sheetZoomInput sheetZoomIn sheetRecalcBtn sheetUndoBtn " +
     "sheetRedoBtn sheetFillDownBtn btnSaveTop sheetExportCsv sheetFormulaInput sheetGridMode",
@@ -275,6 +275,9 @@ async function main() {
         await page.locator('#wathaeqViewer:not([data-pdf-tiles="0"])').waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
         await checkCommands(page, "wathaeq");
+        await page.locator("#pdfOrganizerList .active canvas[data-painted]").waitFor();
+        assert.ok(await page.locator("#pdfToolbar").evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+          "PDF toolbar should fit without scrolling");
         if (theme === "dark" && await page.locator("#enginePanel").getAttribute("data-paper") === "white") {
           await page.locator("#paperToggle").click();
         }

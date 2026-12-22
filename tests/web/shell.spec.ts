@@ -225,7 +225,7 @@ it("draws controls and states as icons with one accessible tooltip pattern", () 
     assert.ok(views.includes('"tip", "' + id + '"'), id);
   }
   // Former text buttons and state text are icons now; primary actions keep labels.
-  for (const id of ["btnSaveTop", "btnKeepTop", "btnKeepMain", "btnCloseDoc", "nextFile", "btnStay",
+  for (const id of ["btnSaveTop", "btnKeepTop", "btnCloseDoc", "nextFile", "btnStay",
     "btnRecoverySave", "retryDownload", "themeToggle", "langToggle", "modeChip", "tbSaved"]) {
     const inApp = new RegExp('id="' + id + '"[\\s\\S]{0,700}?inner_html=(move \\|\\| [^\\n]*)?icons::').test(app);
     const inViews = new RegExp('"' + id + '"[\\s\\S]{0,700}?set_inner_html\\(icons::').test(views);

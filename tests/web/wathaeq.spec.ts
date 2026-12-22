@@ -633,11 +633,14 @@ for (const engine of [chromium, firefox, webkit]) {
 
     const originalSlot0 = await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"]').getAttribute("data-slot-id");
     assert.ok(originalSlot0);
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-move-later').click();
     await page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="1"][data-slot-id="${originalSlot0}"]`).waitFor();
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"] .pdf-rotate-cw').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"][data-rotation="180"]').waitFor();
 
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] .pdf-delete-page').click();
     await page.locator("#pdfDeleteConfirmDialog").waitFor();
     await page.locator("#pdfDeleteConfirmBtn").click();
@@ -650,7 +653,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-pages="11"]').waitFor();
 
     // Save organized incremental copy and reopen it.
-    const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#pdfSaveCopy").click()]);
+    const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     const savedBytes = readFileSync(await download.path());
     assert.ok(savedBytes.length > arabicRotatedPdf.length);
 
@@ -737,7 +740,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.match(await page.locator("#pdfSignatureBanner").innerText(), /تعذّر التحقق/);
     await setLang(page, "en");
     assert.equal(await page.locator("#pdfOrganizerList .pdf-rotate-cw").first().isDisabled(), true);
-    await page.locator("#pdfSaveCopy").click();
+    await page.locator("#btnSaveTop").click();
     await page.locator("#statusFile").getByText(/Export refused/).waitFor();
     await closeDoc(page);
 
@@ -769,7 +772,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-can-export"), "false");
     await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Encrypted body/).waitFor();
-    await page.locator("#pdfSaveCopy").click();
+    await page.locator("#btnSaveTop").click();
     await page.locator("#statusFile").getByText(/Export refused/).waitFor();
     await closeDoc(page);
 
@@ -787,7 +790,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfSecurityBanner").waitFor();
     await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Owner restricted view/).waitFor();
-    await page.locator("#pdfSaveCopy").click();
+    await page.locator("#btnSaveTop").click();
     await page.locator("#statusFile").getByText(/Export refused/).waitFor();
     await closeDoc(page);
 
@@ -833,6 +836,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(originalSlot0);
 
     // Move page 1 later -> becomes index 1, then zoom in to trigger tile messages & hit the trap.
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-move-later').click();
     await page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="1"][data-slot-id="${originalSlot0}"]`).waitFor();
     for (let i = 0; i < 6; i++) {
@@ -869,6 +873,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-page="5"]').waitFor();
     await page.locator("#pdfZoomIn").click();
     await page.locator('#wathaeqViewer[data-pdf-zoom="125"]').waitFor();
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="4"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="4"] .pdf-rotate-cw').click();
     await page.locator('#wathaeqViewer[data-pdf-rev="1"][data-pdf-page="5"][data-pdf-rotation="90"]').waitFor();
 
@@ -907,6 +912,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-pages="600"]:not([data-pdf-tiles="0"])').waitFor();
     const slotPage3 = await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"]').getAttribute("data-slot-id");
     assert.ok(slotPage3);
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] .pdf-move-later').click();
     await page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="3"][data-slot-id="${slotPage3}"]`).waitFor();
     await page.locator('#wathaeqViewer[data-pdf-rev="1"][data-pdf-pages="600"]').waitFor();

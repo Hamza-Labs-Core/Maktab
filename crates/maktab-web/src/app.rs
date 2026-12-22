@@ -459,6 +459,7 @@ pub fn AppShell() -> impl IntoView {
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);
             tiles = viewer.plan_active_tiles();
+            viewer.append_thumbnails(&mut tiles);
             if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
                 announcement = Some(format_page_position(
                     loc,
@@ -3335,7 +3336,6 @@ pub fn AppShell() -> impl IntoView {
         render_pdf_tiles: StoredValue::new_local(Box::new(render_pdf_tiles)),
         run_pdf_search: StoredValue::new_local(Box::new(run_pdf_search)),
         apply_pdf_edit: StoredValue::new_local(Box::new(apply_pdf_edit)),
-        trigger_save_copy: StoredValue::new_local(Box::new(trigger_save_copy)),
         unlock_pdf: StoredValue::new_local(Box::new(move |input: UnlockInput| {
             let _ = engine_host.get_value().pdf_unlock(input);
         })),
@@ -3704,18 +3704,6 @@ pub fn AppShell() -> impl IntoView {
                                 <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
                                 <span>{move || strings.get().open_file}</span>
                             </button>
-                            <button
-                                type="button"
-                                class="icon-btn icon-btn-lg"
-                                id="btnKeepMain"
-                                aria-label=move || strings.get().keep_editing
-                                aria-keyshortcuts="Control+E Meta+E"
-                                aria-describedby="tip-keep-main"
-                                data-tip="tip-keep-main"
-                                inner_html=icons::EDIT
-                                on:click=move |_| keep_editing_action()
-                            ></button>
-                            {tip("tip-keep-main", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
                         </div>
                         <p class="drop-formats">".pdf · .docx · .xlsx · .pptx · .drawio · .svg · .mktb · .txt"</p>
                     </div>
