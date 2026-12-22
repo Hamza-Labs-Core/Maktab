@@ -262,7 +262,16 @@ def check_pictures_guard() -> None:
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "crop"
     ]
     assert len(crop_calls) == 1, f"crop_detail() must perform exactly one crop() call, found {len(crop_calls)}"
-    assert isinstance(pictures.DETAIL_CROPS, dict) and pictures.DETAIL_CROPS, "DETAIL_CROPS table required"
+    assert isinstance(pictures.DETAIL_CROPS, dict)
+    # Full-window captures need no crops. Every published view must support 2x.
+    for shot in pictures.PICTURES:
+        if not (HERE / "img" / f"{shot}-ar-dark.webp").exists():
+            continue
+        for lang in ("ar", "en"):
+            for theme in ("dark", "light"):
+                stem = HERE / "img" / f"{shot}-{lang}-{theme}"
+                with Image.open(f"{stem}.webp") as small, Image.open(f"{stem}@2x.webp") as large:
+                    assert large.width >= 2 * small.width, stem
     for name, (src_stem, rect, base_w) in pictures.DETAIL_CROPS.items():
         src_path = HERE / "img" / f"{src_stem}.webp"
         assert src_path.is_file(), f"DETAIL_CROPS[{name!r}] missing source {src_stem}.webp"

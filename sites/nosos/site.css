@@ -914,6 +914,14 @@ html.theme-init #stage-img {
   text-underline-offset: 4px;
 }
 
+.text-only-hero {
+  max-width: min(100% - 32px, 800px);
+}
+
+.live-stage-wrap:has(#stage-img[src*="/nosos-"]) {
+  max-width: 720px;
+}
+
 .stage-screen {
   position: relative;
   aspect-ratio: 16 / 10;
@@ -938,7 +946,7 @@ html.theme-init #stage-img {
 
 .stage-dock {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
 }
 

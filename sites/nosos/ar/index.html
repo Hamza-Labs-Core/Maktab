@@ -14,8 +14,8 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://nosos.hamzalabs.dev/img/og-nosos-ar.png" />
   <link rel="icon" type="image/svg+xml" href="../img/nosos.svg" />
-  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="../img/nosos-ar-light.webp" imagesrcset="../img/nosos-ar-light.webp 1280w, ../img/nosos-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="../img/nosos-ar-dark.webp" imagesrcset="../img/nosos-ar-dark.webp 1280w, ../img/nosos-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="../img/nosos-ar-light.webp" imagesrcset="../img/nosos-ar-light.webp 720w, ../img/nosos-ar-light@2x.webp 1440w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="../img/nosos-ar-dark.webp" imagesrcset="../img/nosos-ar-dark.webp 720w, ../img/nosos-ar-dark@2x.webp 1440w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="../site.css" />
 </head>
@@ -186,8 +186,9 @@
           <ul class="hero-facts"><li>يعمل على جهازك دون اتصال</li><li>اتجاه مستقل لكل فقرة</li><li><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></li><li><span><bdi dir="ltr">Windows · macOS · Linux</bdi></span></li></ul>
         </div>
 
-        <figure class="shot-frame">
-          <img data-shot="nosos" src="../img/nosos-ar-dark.webp" srcset="../img/nosos-ar-dark.webp 1280w, ../img/nosos-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار اتجاه الفقرة والمحاذاة" />
+
+        <figure class="shot-frame shot-closeup" style="--shot-max-w: 720px;">
+          <img data-shot="nosos" data-max-display-w="720" src="../img/nosos-ar-dark.webp" srcset="../img/nosos-ar-dark.webp 720w, ../img/nosos-ar-dark@2x.webp 1440w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="720" height="450" fetchpriority="high" alt="تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار اتجاه الفقرة والمحاذاة" />
           <figcaption>
             <span>تقرير «دار الخزف» في «نصوص» مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة</span>
             <span class="mono"><bdi dir="ltr">Nosos v0.1.10</bdi></span>
@@ -205,8 +206,8 @@
           <p>اكتب الفقرة العربية من اليمين وأضف إليها ملخّصًا أو عنوانًا بالإنجليزية من اليسار في الصفحة نفسها، مع جدول واضح واقتباس مميّز وتعداد نقطي.</p>
           <ul class="feat-list"><li>اتجاه مستقل لكل فقرة بين اليمين واليسار دون إفساد بقية الصفحة.</li><li>مخطط مستند مرقّم ومصغّرات صفحات للتنقّل بين أقسام التقرير.</li><li>ورقة داكنة مريحة للقراءة ليلًا مع زر للتبديل إلى صفحة بيضاء عند الحاجة.</li></ul>
         </div>
-        <figure class="shot-frame feat-media shot-closeup" style="--shot-max-w: 800px;">
-          <img data-shot="nosos-report" data-shot-lang="ar" data-max-display-w="800" src="../img/nosos-report-ar-dark.webp" srcset="../img/nosos-report-ar-dark.webp 1240w, ../img/nosos-report-ar-dark@2x.webp 2480w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1240" height="1200" loading="lazy" alt="صفحة تقرير دار الخزف النهائية بجدول المبيعات حسب الفرع" />
+        <figure class="shot-frame feat-media shot-closeup" style="--shot-max-w: 620px;">
+          <img data-shot="nosos-report" data-shot-lang="ar" data-max-display-w="620" src="../img/nosos-report-ar-dark.webp" srcset="../img/nosos-report-ar-dark.webp 620w, ../img/nosos-report-ar-dark@2x.webp 1240w" sizes="(max-width: 960px) calc(100vw - 32px), 620px" width="620" height="600" loading="lazy" alt="صفحة تقرير دار الخزف النهائية بجدول المبيعات حسب الفرع" />
           <figcaption>
             <span>التقرير النهائي داخل «نصوص» مع الجدول والعناوين</span>
             <span class="mono">Nosos · DOCX</span>
@@ -382,7 +383,7 @@
                 <img src="../img/jadawel.svg" alt="" width="30" height="30" />
                 <div>
                   <strong>جداول</strong>
-                  <span class="ltr">Jadawel · v0.1.12</span>
+                  <span class="ltr">Jadawel · v0.1.13</span>
                 </div>
               </div>
               <p>أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</p>
@@ -391,7 +392,7 @@
                 <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
                 <div>
                   <strong>شرائح</strong>
-                  <span class="ltr">Shara2e7 · v0.1.9</span>
+                  <span class="ltr">Shara2e7 · v0.1.10</span>
                 </div>
               </div>
               <p>عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</p>
@@ -400,7 +401,7 @@
                 <img src="../img/rosoom.svg" alt="" width="30" height="30" />
                 <div>
                   <strong>رسوم</strong>
-                  <span class="ltr">Rosoom · v0.1.7</span>
+                  <span class="ltr">Rosoom · v0.1.8</span>
                 </div>
               </div>
               <p>ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</p>

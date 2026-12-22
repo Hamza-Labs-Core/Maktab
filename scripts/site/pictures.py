@@ -31,8 +31,8 @@ WEBP_QUALITY = 95
 # - closeup: True when the shot is a close-up / compact view with a display width cap
 # - max_display_w: CSS max display width in px (caps close-ups so they never enlarge)
 PICTURES: dict[str, dict] = {
-    "nosos":           {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
-    "nosos-report":    {"w": 1240, "h": 1200, "always_ar": True,  "closeup": True,  "max_display_w": 800},
+    "nosos":           {"w": 720, "h": 450, "always_ar": False, "closeup": True, "max_display_w": 720},
+    "nosos-report":    {"w": 620, "h": 600, "always_ar": True, "closeup": True, "max_display_w": 620},
     "jadawel":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "jadawel-hijri":   {"w": 1440, "h": 900, "always_ar": True, "closeup": False},
     "jadawel-hijri-detail": {"w": 1314, "h": 716, "always_ar": True, "closeup": False},
@@ -53,22 +53,8 @@ PICTURES: dict[str, dict] = {
     "bareed-detail":   {"w": 970,  "h": 606,  "always_ar": False, "closeup": True,  "max_display_w": 760},
 }
 
-# Shots still awaiting real 2x sources (removed from this set as each app lands 2x).
-PENDING_2X = {
-    shot for shot in ("bareed", "bareed-detail")
-    if not (IMG_DIR / f"{shot}-ar-dark@2x.webp").is_file()
-}
-
-# Single source-and-rectangle table for every cropped detail picture.
-# Rectangles are defined on the 1x 1280w reference grid and scale proportionally
-# when cropping from a real 2x source (2560w / 2880w). Always ONE uncut crop(),
-# scaled down only (never enlarged).
-DETAIL_CROPS: dict[str, tuple[str, tuple[int, int, int, int], int]] = {
-    "bareed-detail-ar-dark":   ("bareed-ar-dark",   (295, 90, 1265, 696), 1280),
-    "bareed-detail-ar-light":  ("bareed-ar-light",  (15, 90, 985, 696), 1280),
-    "bareed-detail-en-dark":   ("bareed-en-dark",   (295, 90, 1265, 696), 1280),
-    "bareed-detail-en-light":  ("bareed-en-light",  (295, 90, 1265, 696), 1280),
-}
+PENDING_2X: set[str] = set()
+DETAIL_CROPS: dict[str, tuple[str, tuple[int, int, int, int], int]] = {}
 
 
 def artifact(app: str, number: str | None) -> ZipFile:
@@ -172,6 +158,15 @@ def import_app_images(
                         raise ValueError(f"Expected {name} at 2880x1800")
                     shot = "bareed" if view == "inbox" else f"bareed-{view}"
                     queue_pair(pending, shot, lang, mode, None, image)
+                continue
+            # The 0.1.10 release has native 1440px and 1240px images. Limit
+            # their CSS widths to half those sizes and only downsample.
+            if app == "Nosos" and getter((f"retina-{lang}-{mode}.png",)) is None:
+                for view, shot, width in (("editor", "nosos", 720), ("report", "nosos-report", 620)):
+                    source = getter((f"{view}-{lang}-{mode}.png",))
+                    if source is None or source.width != width * 2:
+                        raise ValueError(f"Missing release image for {shot}-{lang}-{mode}")
+                    queue_pair(pending, shot, lang, mode, None, source, width, width * 2)
                 continue
             if app == "Wathaeq":
                 im_2x = getter((f"viewer-{lang}-{mode}@2x.png", f"retina-{lang}-{mode}.png"))

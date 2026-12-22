@@ -125,7 +125,7 @@ APPS_META = [
         "formats": ["Outlook", "Gmail", "Proton", "IMAP"],
         "ar_card_desc": "تطبيق بريد وتقويم لحسابات Outlook وGmail وProton وIMAP مع قواعد محلية وتقويم هجري.",
         "en_card_desc": "Desktop mail and calendar for Outlook, Gmail, Proton, and IMAP with local rules and Hijri dates.",
-        "shots": ["bareed", "bareed-detail"],
+        "shots": [],
     },
 ]
 
@@ -1288,7 +1288,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
     win_mb = mb_str(dl["apps"][key]["files"]["windows"]["bytes"])
 
     splits_html = []
-    splits = cfg["splits"]
+    splits = [] if slug == "bareed" or (slug == "rosoom" and not ROSOOM_DETAIL_READY) else cfg["splits"]
     if slug == "bareed" and (IMG_SRC / "bareed-calendar-ar-dark@2x.webp").is_file():
         # The four whole-window captures replace the legacy inbox and its crop together.
         splits = [
@@ -1361,7 +1361,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
         for num, c in enumerate(cfg["cards"], start=1)
     )
     cards_section = f"""
-    <section class="section {cards_band}"{' id="features"' if cfg.get('cards_first') else ''}>
+    <section class="section {cards_band}"{' id="features"' if cfg.get('cards_first') or not splits else ''}>
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("ماذا تفعل في " + a['ar'], "What you can do in " + a['en'], False)}</span>
@@ -1394,9 +1394,19 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
     )
     hero_facts = "".join(f"<li>{tr(ar_f, en_f)}</li>" for ar_f, en_f in cfg["facts"])
 
+    show_picture = slug != "bareed" or bool(splits)
+    hero_picture = f"""
+        <figure {frame_closeup_attrs(slug)}>
+          {img_tag(ctx, slug, cfg['hero_alt_ar'], cfg['hero_alt_en'], lazy=False, slot="hero", force_ar=bool(cfg.get('hero_arabic_claim')))}
+          <figcaption>
+            <span>{tr(cfg['hero_cap_ar'], cfg['hero_cap_en'])}</span>
+            <span class="mono"><bdi dir="ltr">{key} {tag}</bdi></span>
+          </figcaption>
+        </figure>""" if show_picture else ""
+    hero_layout = "hero-grid app-hero-grid" if show_picture else "text-only-hero"
     main_html = f"""
     <section class="hero"{' data-arabic-claim="true"' if cfg.get('hero_arabic_claim') else ''}>
-      <div class="container hero-grid app-hero-grid">
+      <div class="container {hero_layout}">
         <div>
           <div class="app-hero-top">
             {icon3d_tag(ctx, slug, "app-hero-3d", "(max-width: 640px) 88px, 104px", alt="", lazy=False)}
@@ -1413,13 +1423,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
           <ul class="hero-facts">{hero_facts}</ul>
         </div>
 
-        <figure class="shot-frame">
-          {img_tag(ctx, slug, cfg['hero_alt_ar'], cfg['hero_alt_en'], lazy=False, slot="hero", force_ar=bool(cfg.get('hero_arabic_claim')))}
-          <figcaption>
-            <span>{tr(cfg['hero_cap_ar'], cfg['hero_cap_en'])}</span>
-            <span class="mono"><bdi dir="ltr">{key} {tag}</bdi></span>
-          </figcaption>
-        </figure>
+{hero_picture}
       </div>
     </section>
 
@@ -1481,7 +1485,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
         f'<link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="{hero_src1_dark}" imagesrcset="{hero_srcset_dark}" imagesizes="{hero_sizes}" />'
     )
     og_file = f"og-{slug}-{ctx.fixed_lang or 'ar'}.png"
-    return wrap_html(ctx, f"app-{slug}", cfg["title_ar"], cfg["title_en"], cfg["lead_ar"], cfg["lead_en"], slug, main_html, og_image=og_file, preload_html=preload)
+    return wrap_html(ctx, f"app-{slug}", cfg["title_ar"], cfg["title_en"], cfg["lead_ar"], cfg["lead_en"], slug, main_html, og_image=og_file, preload_html=preload if show_picture else "")
 
 
 def render_home_html(dl: dict, preview: bool = False) -> str:
@@ -1605,7 +1609,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
               <a class="stage-app-link" id="stage-link" href="{ctx.app_href('nosos')}" data-app-site="nosos">{tr("تعرّف على نصوص", "Explore Nosos", False)}</a>
             </div>
             <div class="stage-screen">
-              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 1280w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة" />
+              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 720w, img/nosos-ar-dark@2x.webp 1440w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة" />
             </div>
             <figcaption class="stage-caption" id="stage-caption">
               مستندات DOCX وODT بمخطط مرقّم وأزرار مستقلة لاتجاه الفقرة والمحاذاة والجداول.
@@ -1613,7 +1617,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           </figure>
 
           <div class="stage-dock" role="tablist" aria-label="اختر تطبيقًا لمعاينته" data-aria-ar="اختر تطبيقًا لمعاينته" data-aria-en="Choose an app to preview">
-            {''.join(f'<button type="button" class="dock-tab" role="tab" aria-selected="{"true" if i == 0 else "false"}" data-stage-app="{a["slug"]}" style="--tab-accent: {a["color"]};"><img src="img/{a["slug"]}.svg" alt="" width="26" height="26" /><span>{tr(a["ar"], a["en"], False)}</span></button>' for i, a in enumerate(APPS_META))}
+            {''.join(f'<button type="button" class="dock-tab" role="tab" aria-selected="{"true" if i == 0 else "false"}" data-stage-app="{a["slug"]}" style="--tab-accent: {a["color"]};"><img src="img/{a["slug"]}.svg" alt="" width="26" height="26" /><span>{tr(a["ar"], a["en"], False)}</span></button>' for i, a in enumerate(APPS_META) if a["shots"])}
           </div>
         </div>
       </div>
@@ -1647,19 +1651,12 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
         <div class="web-callout">
           <div>
             <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
-            <h2>{tr("مكتب على الويب: حرّر في المتصفح وشارك مستندك", "Maktab on the web: edit in your browser and share a document", False)}</h2>
-            <p>{tr("افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف PDF في المتصفح دون تثبيت شيء، وقدّم شرائحك في نافذة مستقلة، وشارك مستندًا واحدًا برابط محمي بكلمة مرور، وابحث بالعربية والإنجليزية، وابدأ من قالب جاهز.", "Edit documents, spreadsheets, decks, diagrams, and PDFs in a browser without installing anything, present to a separate audience window, share a document by password-protected link, search in Arabic or English, and start from a template.")}</p>
-
-            <a class="btn btn-secondary btn-dl" href="{ctx.web_href}">{tr('<span class="btn-label">مزايا مكتب على الويب</span> <span class="btn-size">(قيد\u00a0التطوير)</span>', '<span class="btn-label">Explore Maktab on the web</span> <span class="btn-size">(In\u00a0development)</span>', False)}</a>
+            <h2>{tr("مكتب على الويب", "Maktab on the web", False)}</h2>
+            <a class="btn btn-secondary" href="{ctx.web_href}">{tr("حالة تطبيقات الويب", "Web app status", False)}</a>
           </div>
           <div class="web-status-box">
-            <h3>{tr("ما الذي سيتيح لك فعله في المتصفح؟", "What you will be able to do", False)}</h3>
-            <ul class="feat-list" style="margin-bottom:0;">
-              <li>{tr("تحرير DOCX وXLSX وPPTX و.drawio وPDF دون تثبيت", "Edit DOCX, XLSX, PPTX, .drawio, and PDF without installing")}</li>
-              <li>{tr("عرض الشرائح للجمهور بينما تتابع ملاحظاتك وحدك", "Present to an audience window while reading private notes", False)}</li>
-              <li>{tr("مشاركة مستند برابط (قراءة أو تعليق أو تحرير) وكلمة مرور", "Share by link with view, comment, or edit access and a password", False)}</li>
-              <li>{tr("بحث بالعربية والإنجليزية وقوالب ثنائية اللغة جاهزة", "Search shared documents in Arabic or English and start from templates", False)}</li>
-            </ul>
+            <h3>{tr("تطبيقات سطح المكتب متاحة الآن", "Desktop apps are available now", False)}</h3>
+            <a class="btn btn-primary" href="{ctx.downloads_href}">{tr("تنزيل تطبيقات سطح المكتب", "Download desktop apps", False)}</a>
           </div>
         </div>
       </div>
@@ -1678,11 +1675,11 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
             <li>{tr("قوائم عربية من اليمين في «شرائح»، وبحث عربي في «وثائق» و«بريد».", "Right-to-left lists in Shara2e7, plus Arabic search in Wathaeq and Bareed.")}</li>
           </ul>
         </div>
-        <figure {frame_closeup_attrs(ROSOOM_SECONDARY, "shot-frame", "--frame-accent: var(--app-rosoom)")}>
-          {img_tag(ctx, ROSOOM_SECONDARY, "تفاصيل مساري المراجعة وأسهم القرار بالعربية في تطبيق رسوم", "Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors", lazy=True, slot="split", force_ar=True)}
+        <figure class="shot-frame" style="--frame-accent: var(--app-jadawel)">
+          {img_tag(ctx, "jadawel-hijri", "فاتورة بتواريخ أم القرى والميلادي في جداول", "Jadawel invoice with Umm al-Qura and Gregorian dates", lazy=True, slot="split", force_ar=True)}
           <figcaption>
-            <span>{tr("تفاصيل مساري المراجعة وأسهم القرار بالعربية في «رسوم»", "Arabic approval diagram in Rosoom: legal & financial review feeding اعتماد؟ with نعم and إعادة branches", False)}</span>
-            <span class="mono">Rosoom · .drawio</span>
+            <span>{tr("التاريخ الهجري والميلادي في فاتورة واحدة", "Hijri and Gregorian dates on one invoice", False)}</span>
+            <span class="mono">Jadawel · .xlsx</span>
           </figcaption>
         </figure>
       </div>
@@ -1732,11 +1729,11 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يوجد مثبّت واحد لكل التطبيقات الستة؟", "Is there one installer for all six apps?", False)}</summary>
-            <div class="faq-body">{tr("يُثبّت كل تطبيق على حدة الآن، وسيظهر مثبّت «مكتب» المجمّع في صفحة التنزيل فور توفره.", "Each app installs individually today. The combined Maktab Setup installer will appear on Downloads as soon as it is ready.", False)}</div>
+            <div class="faq-body">{tr("لكل تطبيق ملف تثبيت مستقل.", "Each app has its own installer.", False)}</div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل يمكنني تجربة «مكتب على الويب» الآن؟", "Can I use Maktab on the web now?", False)}</summary>
-            <div class="faq-body">{tr("«مكتب على الويب» قيد التطوير، غير متاح بعد. يمكنك الاطلاع على المزايا التي نعمل عليها في صفحة ", "In development, not open yet. See what is planned for the browser on ", False)}<a href="{ctx.web_href}">{tr("مكتب على الويب (قيد التطوير)", "Maktab on the web (In development)", False)}</a>.</div>
+            <div class="faq-body">{tr("قيد التطوير، غير متاح بعد.", "In development, not open yet.", False)} <a href="{ctx.web_href}">{tr("حالة تطبيقات الويب", "Web app status", False)}</a></div>
           </details>
           <details class="faq-item">
             <summary>{tr("أين أجد اختصارات لوحة المفاتيح وبقية الأسئلة؟", "Where can I find shortcuts and more help?", False)}</summary>
@@ -1772,261 +1769,20 @@ def render_web_html(preview: bool = False) -> str:
     <section class="hero">
       <div class="container hero-single">
         <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
-        <h1>{tr("مكتب على الويب — حرّر في متصفحك وشارك مستندك.", "Maktab on the web — edit in your browser and share a document.", False)}</h1>
-        <p class="hero-lead">{tr("نعمل على محررات للمستندات والجداول والعروض والمخططات وملفات PDF في المتصفح، مع روابط لمراجعة مستند واحد.", "We’re building browser editors for documents, spreadsheets, slides, diagrams, and PDFs, with links for reviewing a single document.")}</p>
-        <ul class="hero-facts">
-          <li>{tr("لا حاجة للتثبيت لفتح الملفات", "Edit in a browser without installing")}</li>
-          <li>{tr("روابط لمراجعة مستند واحد", "Review links for individual documents")}</li>
-          <li>{tr("قيد التطوير، غير متاح بعد", "In development, not open yet")}</li>
-        </ul>
-      </div>
-    </section>
-
-    <section class="section section-band" id="browser-editors">
-      <div class="container">
-        <div class="section-head">
-          <span class="section-kicker">{tr("تحرير في المتصفح", "Edit in your browser", False)}</span>
-          <h2>{tr("خمسة محررات للمتصفح", "Five browser editors", False)}</h2>
-          <p>{tr("اختر نوع الملف لمعرفة أدوات التحرير التي نطوّرها لكل تطبيق.", "The table lists the editing tools in development for each file type.", False)}</p>
-        </div>
-        <div class="web-table-wrap">
-          <table class="web-table">
-            <thead>
-              <tr>
-                <th scope="col">{tr("التطبيق", "App", False)}</th>
-                <th scope="col">{tr("الصيغ", "Formats", False)}</th>
-                <th scope="col">{tr("ما يمكنك فعله في المتصفح", "What you can do in the browser", False)}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">{tr("نصوص", "Nosos", False)}</th>
-                <td><bdi dir="ltr">DOCX · ODT · MD · HTML</bdi></td>
-                <td>{tr("تحرير الفقرات العربية والإنجليزية وتنسيق النص وحفظ نسخة جديدة.", "Edit Arabic and English paragraphs, format text, and save a copy.", False)}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("جداول", "Jadawel", False)}</th>
-                <td><bdi dir="ltr">XLSX · CSV</bdi></td>
-                <td>{tr("تحرير الخلايا والصيغ في أوراق من اليمين إلى اليسار والتصدير إلى XLSX أو CSV.", "Edit cells and formulas in right-to-left sheets and export to XLSX or CSV.")}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("شرائح", "Shara2e7", False)}</th>
-                <td><bdi dir="ltr">PPTX</bdi></td>
-                <td>{tr("تعديل الشرائح وترتيبها وكتابة ملاحظات المتحدث وتقديم العرض.", "Edit and reorder slides, write speaker notes, and present the deck.", False)}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("رسوم", "Rosoom", False)}</th>
-                <td><bdi dir="ltr">.drawio · SVG</bdi></td>
-                <td>{tr("إضافة الأشكال والوصلات وتعديل التسميات العربية وحفظ .drawio أو SVG.", "Add shapes and connectors, edit Arabic labels, and save .drawio or SVG.")}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("وثائق", "Wathaeq", False)}</th>
-                <td><bdi dir="ltr">PDF</bdi></td>
-                <td>{tr("قراءة الملفات والبحث بالعربية وتدوير الصفحات وترتيبها وحفظ نسخة.", "Read PDFs, search in Arabic, rotate and reorder pages, and save a copy.", False)}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="cards-2" style="margin-top: 20px;">
-          <article class="info-card">
-            <h3>{tr("استعادة التعديلات", "Recovering edits", False)}</h3>
-            <p>{tr("نعمل على إعادة تطبيق التعديلات عند إعادة تشغيل محرّك المستند داخل التبويب.", "We’re working on replaying edits if the document engine restarts in an open tab.", False)}</p>
-          </article>
-          <article class="info-card">
-            <h3>{tr("التواقيع في ملفات PDF", "Signatures in PDF files")}</h3>
-            <p>{tr("في ملفات PDF الموقّعة: وجود توقيع في الملف لا يكفي لإثبات صحته ولا لإثبات أنه لم يُعدَّل.", "For signed PDFs: a signature alone doesn't establish its validity or tell you whether the file was modified.")}</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-base" id="presenter">
-      <div class="container">
-        <div class="section-head">
-          <span class="section-kicker">{tr("وضع المقدّم", "Presenter mode", False)}</span>
-          <h2>{tr("نافذة للجمهور ونافذة لملاحظاتك", "One window for the audience, one for your notes", False)}</h2>
-          <p>{tr("عند بدء العرض من «شرائح» على الويب تنفصل شاشة الجمهور عن أدوات التحرير وملاحظات المتحدث.", "Starting a presentation in Shara2e7 on the web separates the audience screen from editor controls and speaker notes.", False)}</p>
-        </div>
-        <div class="spec-grid">
-          <div class="spec-card supported">
-            <h3>{tr("ما تراه في نافذة المقدّم", "What you see in the presenter window", False)}</h3>
-            <dl class="spec-rows">
-              <div class="spec-row"><dt>{tr("الملاحظات والشريحة التالية", "Notes and next slide", False)}</dt><dd>{tr("تظهر ملاحظاتك ومؤقّت العرض والشريحة القادمة على شاشتك فقط.", "Speaker notes, an elapsed timer, and the next slide stay on your screen only.", False)}</dd></div>
-              <div class="spec-row"><dt>{tr("التحكم السريع بالعرض", "Live show controls", False)}</dt><dd>{tr("شاشة سوداء (B) أو بيضاء (W)، وإيقاف المؤقّت مؤقتًا (K)، والقفز لرقم شريحة (رقم ثم Enter).", "Black screen (B) or white screen (W), pause timer (K), and jump to any slide (number + Enter).")}</dd></div>
-              <div class="spec-row"><dt>{tr("أجهزة التقديم", "Presentation clickers", False)}</dt><dd>{tr("يعمل مع مفاتيح الأسهم وPageUp وPageDown وأجهزة التقديم عن بُعد.", "Works with arrow keys, PageUp, PageDown, and presentation clickers.")}</dd></div>
-            </dl>
-          </div>
-          <div class="spec-card">
-            <h3>{tr("ما يراه الجمهور", "What the audience sees", False)}</h3>
-            <dl class="spec-rows">
-              <div class="spec-row"><dt>{tr("الشرائح الظاهرة فقط", "Visible slides only", False)}</dt><dd>{tr("تُعرض الشريحة الحالية وحدها دون أزرار تحرير ودون ملاحظات المتحدث.", "Only the current slide is rendered—no editor buttons and no private notes.", False)}</dd></div>
-              <div class="spec-row"><dt>{tr("الشرائح المخفية", "Hidden slides", False)}</dt><dd>{tr("يتخطّى العرض الشرائح المخفية تلقائيًا أثناء التنقل.", "Hidden slides are skipped automatically as you step through the deck.", False)}</dd></div>
-              <div class="spec-row"><dt>{tr("في حال منع النوافذ المنبثقة", "When popups are blocked", False)}</dt><dd>{tr("يعرض المتصفح الشرائح داخل التبويب مع إزالة ملاحظاتك الخاصة من الشاشة.", "Falls back to an inline audience view with private notes removed from the page.", False)}</dd></div>
-            </dl>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-band" id="share-links">
-      <div class="container">
-        <div class="section-head">
-          <span class="section-kicker">{tr("مشاركة مستند برابط", "Share a document by link", False)}</span>
-          <h2>{tr("صلاحيات الرابط وخيارات الحماية", "Link roles and protection choices", False)}</h2>
-          <p>{tr("تحدد صلاحية الرابط ما يمكن للمراجع فعله بالمستند، من القراءة إلى التعليق والتحرير.", "The link role determines whether a reviewer can read, comment on, or edit a document.", False)}</p>
-        </div>
-        <div class="web-table-wrap">
-          <table class="web-table">
-            <thead>
-              <tr>
-                <th scope="col">{tr("مستوى الوصول", "Access level", False)}</th>
-                <th scope="col">{tr("القراءة", "Read", False)}</th>
-                <th scope="col">{tr("التعليق", "Comment", False)}</th>
-                <th scope="col">{tr("التحرير", "Edit", False)}</th>
-                <th scope="col">{tr("الطباعة والنسخ", "Print & copy", False)}</th>
-                <th scope="col">{tr("التنزيل", "Download", False)}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">{tr("عرض فقط (بعلامة مائية)", "View-only (watermarked)", False)}</th>
-                <td>{tr("صفحات بعلامة مائية فقط", "Watermarked pages only", False)}</td>
-                <td>{tr("لا", "No", False)}</td>
-                <td>{tr("لا", "No", False)}</td>
-                <td>{tr("معطّل", "Off", False)}</td>
-                <td>{tr("معطّل", "Off", False)}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("عرض", "View", False)}</th>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("لا", "No", False)}</td>
-                <td>{tr("لا", "No", False)}</td>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("حسب سياسة مساحة العمل", "Per workspace policy", False)}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("تعليق", "Comment", False)}</th>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("لا", "No", False)}</td>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("حسب سياسة مساحة العمل", "Per workspace policy", False)}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("تحرير", "Edit", False)}</th>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("نعم", "Yes", False)}</td>
-                <td>{tr("حسب سياسة مساحة العمل", "Per workspace policy", False)}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="cards-3" style="margin-top: 20px;">
-          <article class="info-card">
-            <span class="info-card-num">01</span>
-            <h3>{tr("كلمة مرور للرابط", "Link password", False)}</h3>
-            <p>{tr("يمكنك حماية أي رابط بكلمة مرور اختيارية يُتحقق منها قبل فتح المستند.", "Add an optional password that visitors must enter before opening the document.", False)}</p>
-          </article>
-          <article class="info-card">
-            <span class="info-card-num">02</span>
-            <h3>{tr("رمز تحقق عبر البريد", "One-time code by email", False)}</h3>
-            <p>{tr("يمكنك طلب رمز مؤقت يُرسل إلى البريد الإلكتروني قبل منح جلسة فتح للرابط.", "Require a one-time code sent by email before a link session is granted.", False)}</p>
-          </article>
-          <article class="info-card">
-            <span class="info-card-num">03</span>
-            <h3>{tr("حدود صلاحيات الرابط", "Link permissions", False)}</h3>
-            <p>{tr("روابط «أي شخص لديه الرابط» تقتصر على العرض، ولا تمنح الروابط حذف الملف أو إدارة الصلاحيات أو سجل الإصدارات أو التوقيع.", "“Anyone with the link” is capped to View, and links never grant delete, access management, version history, or signing.", False)}</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-base" id="search">
-      <div class="container">
-        <div class="section-head">
-          <span class="section-kicker">{tr("البحث بالعربية والإنجليزية", "Arabic & English search", False)}</span>
-          <h2>{tr("اعثر على أي كلمة في المستندات المصرح لك بها", "Find words across documents you are permitted to open", False)}</h2>
-        </div>
-        <div class="cards-3">
-          <article class="info-card">
-            <span class="info-card-num">01</span>
-            <h3>{tr("الصلاحيات قبل النتائج", "Permissions before results", False)}</h3>
-            <p>{tr("يُجري البحث تصفية الصلاحيات أولًا، فلا تظهر نتائج أو اقتراحات إلا من الملفات التي يحق لك فتحها. جلسات الروابط فقط لا تملك صلاحية البحث.", "Access permissions are checked first, so results and suggestions come only from files you can open. Link-only sessions cannot search.", False)}</p>
-          </article>
-          <article class="info-card">
-            <span class="info-card-num">02</span>
-            <h3>{tr("تطبيع العربية وتصفية حسب التطبيق", "Arabic matching and filters", False)}</h3>
-            <p>{tr("يتجاوز الحركات واختلافات الحروف العربية، ويعالج الاستعلامات المختلطة بين العربية والإنجليزية، مع إمكانية التصفية حسب التطبيق أو المجلد.", "Matches across Arabic diacritics and letter variants, handles mixed Arabic and English queries, and filters by app or folder.", False)}</p>
-          </article>
-          <article class="info-card">
-            <span class="info-card-num">03</span>
-            <h3>{tr("تظليل المطابقات واقتراح «هل تقصد…؟»", "Highlights and “Did you mean…?”", False)}</h3>
-            <p>{tr("يظلّل الكلمة المطابقة في المقتطف، ويقترح تصحيح الأخطاء الإملائية من الملفات المسموح لك بها فقط، ويشير إلى الفقرة أو الخلية أو الشريحة أو الصفحة.", "Highlights exact matches in snippets, suggests spelling fixes only from files you can access, and points to the matching paragraph, cell, slide, shape, or page.", False)}</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-band" id="templates">
-      <div class="container">
-        <div class="section-head">
-          <span class="section-kicker">{tr("قوالب ثنائية اللغة", "Bilingual templates", False)}</span>
-          <h2>{tr("أربعة قوالب عربية وإنجليزية للبدء منها", "Four bilingual starter templates", False)}</h2>
-          <p>{tr("صفِّ القوالب حسب الفئة أو التطبيق، وعاين القالب قبل نسخه إلى مستند جديد نظيف خالٍ من التعليقات وسجل الإصدارات والصلاحيات القديمة.", "Filter templates by category or app, preview before using, and create a fresh sanitized copy with no source comments, history, or permissions.", False)}</p>
-        </div>
-        <div class="web-table-wrap">
-          <table class="web-table">
-            <thead>
-              <tr>
-                <th scope="col">{tr("القالب", "Template", False)}</th>
-                <th scope="col">{tr("التطبيق", "App", False)}</th>
-                <th scope="col">{tr("المحتوى", "What it includes", False)}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">{tr("عقد خدمات مهنية", "Professional Services Contract", False)}</th>
-                <td>{tr("نصوص", "Nosos", False)}</td>
-                <td>{tr("اتفاقية ثنائية اللغة لنطاق العمل والمدفوعات والسرية.", "Bilingual services agreement covering scope, payment terms, and confidentiality.", False)}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("ميزانية مشروع سنوية", "Annual Project Budget", False)}</th>
-                <td>{tr("جداول", "Jadawel", False)}</td>
-                <td>{tr("جدول مالي للإيرادات والمصروفات التشغيلية والتدفق النقدي.", "Financial workbook for revenue, operating expenses, and cash flow.", False)}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("عرض تقديمي للمشروع", "Project Pitch Deck", False)}</th>
-                <td>{tr("شرائح", "Shara2e7", False)}</td>
-                <td>{tr("شرائح للمشكلة والحل وحجم السوق وخارطة الطريق.", "Slide deck for problem, solution, market sizing, and roadmap.", False)}</td>
-              </tr>
-              <tr>
-                <th scope="row">{tr("مخطط تدفق إجراءات العمل", "Process Workflow Flowchart", False)}</th>
-                <td>{tr("رسوم", "Rosoom", False)}</td>
-                <td>{tr("مخطط لمراحل الاستلام والمراجعة والاعتماد والتنفيذ.", "Diagram mapping intake, technical review, approval, and execution stages.", False)}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-base">
-      <div class="container">
-        <div class="dl-verify-bar">
-          <span>{tr("تطبيقات سطح المكتب الستة جاهزة للاستخدام اليوم على Windows وmacOS وLinux.", "All six desktop apps are ready to use today on Windows, macOS, and Linux.")}</span>
-          <a class="btn btn-primary btn-sm" href="{ctx.downloads_href}">{tr("تنزيل تطبيقات سطح المكتب", "Download desktop apps", False)}</a>
+        <h1>{tr("مكتب على الويب", "Maktab on the web", False)}</h1>
+        <p class="hero-lead">{tr("تطبيقات سطح المكتب الستة متاحة للتنزيل على Windows وmacOS وLinux. اختر تطبيقًا وثبّته على جهازك.", "All six desktop apps are available for Windows, macOS, and Linux. Choose the apps you need and install them individually.")}</p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="{ctx.downloads_href}">{tr("تنزيل تطبيقات سطح المكتب", "Download desktop apps", False)}</a>
+          <a class="btn btn-secondary" href="{ctx.help_href}">{tr("المساعدة", "Help", False)}</a>
         </div>
       </div>
     </section>"""
-
     return wrap_html(
         ctx, "page-web",
         "مكتب على الويب (قيد التطوير، غير متاح بعد) — مكتب",
         "Maktab on the web (In development, not open yet) — Maktab",
-        "مكتب على الويب قيد التطوير وغير متاح بعد: تحرير المستندات والجداول والشرائح والمخططات وملفات PDF في المتصفح ومشاركتها.",
-        "Maktab on the web is in development and not open yet: browser editors, presenter mode, link sharing, bilingual search, and templates.",
+        "مكتب على الويب قيد التطوير وغير متاح بعد.",
+        "Maktab on the web is in development and not open yet.",
         "maktab", main_html,
     )
 
@@ -2081,7 +1837,7 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
             <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="macos"><bdi dir="ltr">macOS (arm64)</bdi></button>
             <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="linux"><bdi dir="ltr">Linux (x64)</bdi></button>
           </div>
-          <span class="suite-dl-note" id="setup-note">{tr("يُثبّت كل تطبيق على حدة الآن؛ سيظهر مثبّت Maktab Setup هنا تلقائيًا عند توفره.", "Each app installs individually today; Maktab Setup will appear here once published.")}</span>
+          <span class="suite-dl-note" id="setup-note">{tr("لكل تطبيق ملف تثبيت مستقل.", "Each app has its own installer.", False)}</span>
         </div>
 
         <div class="dl-grid" id="dl-grid"></div>
@@ -2196,11 +1952,11 @@ def render_help_html(preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يتوفر مثبّت واحد لكل الحزمة؟", "Is there a combined suite installer?", False)}</summary>
-            <div class="faq-body">{tr("يُثبّت كل تطبيق على حدة الآن، وسيظهر مثبّت «مكتب» المجمّع تلقائيًا في ", "Each app installs individually today. Maktab Setup will appear automatically on the ", False)}<a href="{ctx.downloads_href}">{tr("صفحة التنزيل", "Downloads page", False)}</a>{tr(" فور توفره.", " once available.", False)}</div>
+            <div class="faq-body">{tr("لكل تطبيق ملف تثبيت مستقل.", "Each app has its own installer.", False)}</div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل «مكتب على الويب» متاح الآن؟", "Is Maktab on the web open now?", False)}</summary>
-            <div class="faq-body">{tr("لا، «مكتب على الويب» قيد التطوير وغير متاح بعد. يمكنك قراءة مزاياه في صفحة ", "No, Maktab on the web is in development and not open yet. Read about its features on ", False)}<a href="{ctx.web_href}">{tr("مكتب على الويب (قيد التطوير)", "Maktab on the web (In development)", False)}</a>.</div>
+            <div class="faq-body">{tr("قيد التطوير، غير متاح بعد.", "In development, not open yet.", False)} <a href="{ctx.web_href}">{tr("حالة تطبيقات الويب", "Web app status", False)}</a></div>
           </details>
           <details class="faq-item">
             <summary>{tr("كيف أبلّغ عن مشكلة أو أراجع الشفرة المصدرية؟", "How do I report an issue or read the source?", False)}</summary>

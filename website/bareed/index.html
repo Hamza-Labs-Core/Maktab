@@ -14,8 +14,6 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://maktab.hamzalabs.dev/img/og-bareed-ar.png" />
   <link rel="icon" type="image/svg+xml" href="../img/bareed.svg" />
-  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="../img/bareed-ar-light.webp" imagesrcset="../img/bareed-ar-light.webp 1280w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="../img/bareed-ar-dark.webp" imagesrcset="../img/bareed-ar-dark.webp 1280w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var l=p.get('lang')||localStorage.getItem('maktab_lang')||'ar';document.documentElement.lang=l==='en'?'en':'ar';document.documentElement.dir=l==='en'?'ltr':'rtl';var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="../site.css" />
 </head>
@@ -169,7 +167,7 @@
   <main id="main">
 
     <section class="hero">
-      <div class="container hero-grid app-hero-grid">
+      <div class="container text-only-hero">
         <div>
           <div class="app-hero-top">
             <img class="app-hero-3d" src="../img/icon3d-bareed-320.webp" srcset="../img/icon3d-bareed-160.webp 160w, ../img/icon3d-bareed-320.webp 320w, ../img/icon3d-bareed-640.webp 640w" sizes="(max-width: 640px) 88px, 104px" width="320" height="289" alt="" />
@@ -186,18 +184,12 @@
           <ul class="hero-facts"><li><span class="ar">رسائلك مشفّرة على جهازك</span><span class="en">Encrypted local mail cache</span></li><li><span class="ar"><bdi dir="ltr">Outlook</bdi> و<bdi dir="ltr">Gmail</bdi> و<bdi dir="ltr">Proton</bdi> و<bdi dir="ltr">IMAP</bdi></span><span class="en">Outlook, Gmail, Proton & IMAP</span></li><li><span class="ar">تقويم هجري وقواعد محلية</span><span class="en">Hijri calendar & local rules</span></li><li><span class="ar"><bdi dir="ltr">Windows · macOS · Linux</bdi></span><span class="en">Windows · macOS · Linux</span></li></ul>
         </div>
 
-        <figure class="shot-frame">
-          <img data-shot="bareed" data-alt-ar="تطبيق بريد يعرض البريد الوارد وقائمة المجلدات وجزء القراءة" data-alt-en="Bareed showing Focused inbox, folder pane, and reading pane" src="../img/bareed-ar-dark.webp" srcset="../img/bareed-ar-dark.webp 1280w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="803" fetchpriority="high" alt="تطبيق بريد يعرض البريد الوارد وقائمة المجلدات وجزء القراءة" />
-          <figcaption>
-            <span><span class="ar">البريد الوارد وجزء القراءة في «بريد»</span><span class="en">Focused inbox and reading pane in Bareed</span></span>
-            <span class="mono"><bdi dir="ltr">Bareed v0.6.59</bdi></span>
-          </figcaption>
-        </figure>
+
       </div>
     </section>
 
     
-    <section class="section section-base" id="features">
+    <section class="section section-band" id="features">
       <div class="container">
         <div class="section-head">
           <span class="section-kicker"><span class="ar">ماذا تفعل في بريد</span><span class="en">What you can do in Bareed</span></span>
@@ -222,23 +214,6 @@
           <p><span class="ar">أرشفة حقيقية في <bdi dir="ltr">Gmail</bdi> إلى <bdi dir="ltr">All Mail</bdi>، وتسجيل دخول مباشر إلى <bdi dir="ltr">Proton Mail</bdi> (معاينة) أو عبر <bdi dir="ltr">Bridge</bdi>.</span><span class="en">Real Gmail archiving into All Mail, plus direct Proton Mail sign-in (preview) alongside Proton Mail Bridge.</span></p>
         </article>
         </div>
-      </div>
-    </section>
-    <section class="section section-band">
-      <div class="container feature-split">
-        <div class="feat-copy">
-          <span class="section-kicker"><span class="ar">البريد الوارد والخصوصية</span><span class="en">Inbox & privacy</span></span>
-          <h3><span class="ar">المركَّز والتنظيف والتأجيل وحماية ذكية من الصور والانتحال</span><span class="en">Focused inbox, Sweep, Snooze, and evidence-based picture privacy</span></h3>
-          <p><span class="ar">يعرض «بريد» رسائلك اليومية كما أُرسلت، ولا يحجب الصور إلا عند وجود سبب واضح (بريد عشوائي، مرسِل محظور، فشل التحقق من المرسِل، أو انتحال رابط)، مع خيار «السؤال قبل تنزيل الصور».</span><span class="en">Bareed shows everyday mail as sent and holds pictures back on real evidence—junk, blocked sender, failed sender checks, or spoofing—or whenever you turn on Ask before downloading pictures.</span></p>
-          <ul class="feat-list"><li><span class="ar">تبويبا «المركَّز» و«أخرى»، وتنظيف رسائل المرسِل، وتثبيت المهم، وتأجيل الرسائل.</span><span class="en">Focused and Other tabs, Sweep, Pin, Flag, Snooze, and Undo recent moves.</span></li><li><span class="ar">حدّد متى يطلب «بريد» إذنك قبل تنزيل الصور.</span><span class="en">Choose when Bareed asks before downloading pictures.</span></li><li><span class="ar">للتفاصيل الكاملة وجولة التقويم والقواعد زر <bdi dir="ltr">bareed.hamzalabs.dev</bdi>.</span><span class="en">Visit bareed.hamzalabs.dev for the full tour of calendar, rules, and sender checks.</span></li></ul>
-        </div>
-        <figure class="shot-frame feat-media shot-closeup" style="--shot-max-w: 760px;">
-          <img data-shot="bareed-detail" data-max-display-w="760" data-alt-ar="لقطة مقرّبة لقائمة المركَّز وجزء القراءة في تطبيق بريد" data-alt-en="Close-up of the Focused inbox list and reading pane in Bareed" src="../img/bareed-detail-ar-dark.webp" srcset="../img/bareed-detail-ar-dark.webp 970w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="970" height="606" loading="lazy" alt="لقطة مقرّبة لقائمة المركَّز وجزء القراءة في تطبيق بريد" />
-          <figcaption>
-            <span><span class="ar">قائمة «المركَّز» وجزء القراءة المقرّبان في «بريد»</span><span class="en">Close-up of the Focused inbox list and reading pane in Bareed</span></span>
-            <span class="mono">Bareed · Detail</span>
-          </figcaption>
-        </figure>
       </div>
     </section>
 
@@ -359,7 +334,7 @@
                 <img src="../img/jadawel.svg" alt="" width="30" height="30" />
                 <div>
                   <strong><span class="ar">جداول</span><span class="en">Jadawel</span></strong>
-                  <span class="ltr">Jadawel · v0.1.12</span>
+                  <span class="ltr">Jadawel · v0.1.13</span>
                 </div>
               </div>
               <p><span class="ar">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span><span class="en">Right-to-left sheets with Umm al-Qura dates and formulas</span></p>
@@ -368,7 +343,7 @@
                 <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
                 <div>
                   <strong><span class="ar">شرائح</span><span class="en">Shara2e7</span></strong>
-                  <span class="ltr">Shara2e7 · v0.1.9</span>
+                  <span class="ltr">Shara2e7 · v0.1.10</span>
                 </div>
               </div>
               <p><span class="ar">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span><span class="en">Right-to-left decks with separate speaker notes</span></p>
@@ -377,7 +352,7 @@
                 <img src="../img/rosoom.svg" alt="" width="30" height="30" />
                 <div>
                   <strong><span class="ar">رسوم</span><span class="en">Rosoom</span></strong>
-                  <span class="ltr">Rosoom · v0.1.7</span>
+                  <span class="ltr">Rosoom · v0.1.8</span>
                 </div>
               </div>
               <p><span class="ar">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span><span class="en">Draw workflows and approvals with Arabic and English labels</span></p>
