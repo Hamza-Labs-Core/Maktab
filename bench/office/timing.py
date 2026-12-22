@@ -46,7 +46,7 @@ def reference(app, ext):
 def content(im, app, ext, left, top, width, height):
     # Coordinates are multiples of one marker band, in full-resolution pixels.
     if ext == 'pptx':
-        region = (-.15, -3, 3.15, -.1)
+        region = (-.15, -2.74, 3.15, -.1)
     elif ext == 'drawio':
         region = (0, 1.26, 3, 2.6)
     elif ext == 'xlsx':
@@ -103,6 +103,10 @@ def shown(im, app=None, ext='pdf'):
         boxes.append(box)
     left = boxes[0][0]
     if app:
+        if ext == 'xlsx' and h < .85 * (boxes[0][2]-left):
+            # The read-only infobar can clip the tops of the first row.
+            h = boxes[0][2]-left
+            y = b-h
         patch = content(original, app, ext, 2*left, 2*y, 2*(boxes[0][2]-left), 2*h)
         return matches(patch, reference(app, ext))
     # Require ink in adjacent rows or the slide title, outside the marker.
@@ -110,7 +114,7 @@ def shown(im, app=None, ext='pdf'):
     if region[3] <= region[1]:
         return False
     ink = im.crop(region).convert('L').histogram()
-    return sum(ink[:160]) >= (5 if ext in ('drawio', 'xlsx') else 30) and sum(ink[190:]) > sum(ink)*.6
+    return sum(ink[:160]) >= 30 and sum(ink[190:]) > sum(ink)*.6
 
 
 def welcome():

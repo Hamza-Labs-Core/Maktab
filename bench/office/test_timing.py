@@ -31,6 +31,11 @@ class TimingTests(unittest.TestCase):
         with Image.open('testdata/Jadawel.png') as frame:
             self.assertTrue(shown(frame, 'Jadawel', 'xlsx'))
 
+    def test_layout_change(self):
+        for ext in ('pptx', 'xlsx'):
+            with Image.open(f'testdata/settled-{ext}.png') as frame:
+                self.assertTrue(shown(frame, 'LibreOffice', ext))
+
     def test_warning(self):
         with Image.open('results/stress/Nosos-very-large.png') as frame:
             self.assertFalse(shown(frame, 'Nosos', 'docx'))

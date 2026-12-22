@@ -89,7 +89,9 @@ def paired(file):
             sp.run(['xdotool', 'key', 'alt+F4'], check=True)
             if proc.wait(timeout=12):
                 raise RuntimeError('failed exit')
+            # The original included detection, the next revision timestamped the grab.
+            stop = end if detect is original else captured
             rows.append(dict(trial=trial, method=detect.__name__, polls=polls,
-                             ms=1000*(end-start), analysis_ms=1000*analysis,
+                             ms=1000*(stop-start), analysis_ms=1000*analysis,
                              cpu_ms=1000*(cpu.user+cpu.system)))
     save('paired.json', dict(sha256=sha(file), samples=rows))
