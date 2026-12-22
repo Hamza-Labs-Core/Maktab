@@ -2732,7 +2732,12 @@
           "Wathaeq showing a sample supply contract with page thumbnails"
         ]
       };
+      function syncBareedShots() {
+        const src = htmlEl.dataset.theme === "light" ? "assets/in-0.png" : "assets/bareed-inbox-dark.png";
+        document.querySelectorAll('img[src="assets/in-0.png"], img[src="assets/bareed-inbox-dark.png"]').forEach(img => { if (img.getAttribute("src") !== src) img.src = src; });
+      }
       function updateScreenshots(resetTheme = false) {
+        syncBareedShots();
         for (const [app, labels] of Object.entries(screenshotAlt)) {
           const img = document.getElementById(app + "-shot");
           const buttons = document.querySelectorAll('[data-shot-target="' + img.id + '"]');
@@ -2904,6 +2909,7 @@
           });
           bareedTitle.textContent = currentLang === "ar" ? bareedViews[v].titleAr : bareedViews[v].titleEn;
           bareedBody.innerHTML = bareedViews[v].html;
+          syncBareedShots();
         });
       });
 
