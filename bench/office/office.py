@@ -23,8 +23,6 @@ marker.save('marker.png')
 
 
 def fixture(size, count):
-    if ext == 'drawio':
-        count = min(count, 1200) if size != 'large' else 400
     path = out / f'{size}.{ext}'
     if ext == 'docx':
         doc = Document()
@@ -38,12 +36,12 @@ def fixture(size, count):
         sheet.row_dimensions[1].height = 45
         for i, color in enumerate(colors):
             sheet.cell(1, i+2).fill = PatternFill('solid', fgColor='FF'+color[1:])
-        for n in range(min(count * 5, 99000)):
+        for n in range(count):
             sheet.append([n, n+1, n+2, n+3, n+4])
         book.save(path)
     if ext == 'pptx':
         deck = Presentation()
-        for n in range(max(1, count // 20)):
+        for n in range(count):
             slide = deck.slides.add_slide(deck.slide_layouts[5])
             slide.shapes.title.text = f'Office audit slide {n+1}'
             slide.shapes.add_picture('marker.png', SlideInches(2), SlideInches(3), SlideInches(5))
@@ -65,7 +63,9 @@ def fixture(size, count):
     return path
 
 
-files = {k: fixture(k, n) for k, n in [('small', 20), ('large', 2000), ('very-large', 10000 if ext == 'pptx' else 20000)]}
+workloads = {'docx': (20, 2000, 6000), 'xlsx': (100, 10000, 99000),
+             'pptx': (1, 100, 500), 'drawio': (20, 400, 1200)}
+files = {k: fixture(k, n) for k, n in zip(('small', 'large', 'very-large'), workloads[ext])}
 peer = 'LibreOffice'
 if ext == 'drawio':
     peer = 'drawio-desktop'
