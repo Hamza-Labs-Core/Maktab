@@ -75,7 +75,10 @@ small img { width:24px; height:24px }
 .window { width:100% }
 .compact { display:none }
 .organizer { width:28% }
-.bareed .picture { max-width:337px }
+.bareed .picture { width:100% }
+.directory { padding-block:22px }
+.directory p { margin:2px 0 0; font-size:16px }
+#get-bareed .close:empty { display:none }
 .band h1 { font-size:clamp(36px,4vw,56px) }
 .product,.story {
   display:grid;
@@ -101,9 +104,18 @@ small img { width:24px; height:24px }
   grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)
 }
 @media(min-width:1001px) {
+  #get-bareed .product,#get-jadawel .product {
+    grid-template-columns:1fr 1.35fr;
+    grid-template-areas:"pitch packages" "picture picture";
+    row-gap:28px
+  }
+  #get-bareed .pitch,#get-jadawel .pitch { align-self:center }
+  #get-bareed .close .picture,#get-jadawel .close .picture { width:100% }
+  #get-bareed .close img,#get-jadawel .close img { width:100% }
+  #get-jadawel .close { width:85%; justify-self:center }
   .product .close img,.story .close img { min-width:310px }
   html[lang=ar][data-theme=dark] #get-bareed .product {
-    grid-template-areas:"packages pitch"; grid-template-columns:1.35fr 1fr
+    grid-template-areas:"pitch packages"; grid-template-columns:1fr 1.35fr
   }
   html[lang=ar][data-theme=dark] #get-bareed .close { display:none }
   html[lang=ar][data-theme=dark] #get-bareed :is(.pitch,.packages) { align-self:center }

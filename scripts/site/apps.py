@@ -26,36 +26,36 @@ COPY = {
         ("Make sense of your monthly figures", "راجع أرقام الشهر في ورقة واحدة"),
         ("Compare sales, calculate totals and read Hijri dates in the same spreadsheet.", "قارن المبيعات واحسب المجاميع واقرأ التواريخ الهجرية في جدول واحد."),
         ("Column A on the right|An Arabic sheet starts from the right, even when the menus are in English.", "العمود A على اليمين|تبدأ الورقة العربية من اليمين حتى إن كانت القوائم بالإنجليزية."),
-        ("Type the command you want|Press Ctrl+K and type its name instead of hunting through the toolbar.", "اكتب الأمر الذي تريده|اضغط Ctrl+K واكتب اسمه بدلًا من البحث في شريط الأدوات."),
+        ("Switch between sheets in two languages|Pick the Arabic sales report or the English quarterly summary from the sheet list.", "تقرير المبيعات وملخّص الربع|تنقّل بين تقرير المبيعات بالعربية والملخّص بالإنجليزية من قائمة الأوراق."),
         ("Hijri dates built in|Show the dates in your cells in the Umm al-Qura calendar.", "التاريخ الهجري جزء من التطبيق|اعرض تواريخ الخلايا بتقويم أم القرى."),
-        ("Formatting beside your figures|Colours, bold and number formats sit in a panel next to the sheet.", "التنسيق بجانب أرقامك|الألوان والخط العريض وتنسيق الأرقام في لوحة بجوار الورقة."),
+        ("Find a command by name|Press Ctrl+K and type the command you want.", "البحث عن أمر بالاسم|اضغط Ctrl+K واكتب اسم الأمر الذي تريده."),
     ),
     "Shara2e7": (
         ("The Cities on Water slide in the Shara2e7 editor", "شريحة مدن على الماء في محرّر شرائح"),
-        ("Keep your notes in sight as you present", "قدّم عرضك وملاحظاتك أمامك"),
-        ("Build a slide deck and show it in a separate audience window while you follow your notes and the next slide.", "جهّز شرائحك واعرضها للجمهور في نافذة مستقلة، وتابع ملاحظاتك والشريحة التالية في نافذتك."),
-        ("Your notes stay with you|The audience sees the slide. You see your notes and the slide that comes next.", "ملاحظاتك لك وحدك|يرى الجمهور الشريحة، وترى أنت ملاحظاتك والشريحة التالية."),
+        ("Build slides from right to left", "صمّم شرائحك من اليمين إلى اليسار"),
+        ("Set the direction of Arabic headings and lists. Present in a separate window while you follow your notes.", "اضبط اتجاه العناوين والقوائم العربية، واعرض الشرائح للجمهور في نافذة مستقلة بينما تتابع ملاحظاتك."),
+        ("Choose a slide background|Pick a colour for the current slide from the background palette.", "خلفية لكل شريحة|اختر لون الشريحة الحالية من لوحة ألوان الخلفية."),
         ("Slides that start from the right|Set Arabic headings and lists to run right to left.", "شرائح تبدأ من اليمين|اضبط العناوين والقوائم العربية من اليمين إلى اليسار."),
         ("Rehearse from any slide|Press Shift+F5 to start where you are instead of from the beginning.", "تدرّب من أي شريحة|اضغط Shift+F5 لتبدأ من الشريحة الحالية لا من أول العرض."),
-        ("One deck for different audiences|Hide the slides you don’t need today. They stay in the file for next time.", "عرض واحد لأكثر من جمهور|أخفِ الشرائح التي لا تحتاج إليها اليوم، وتبقى في الملف للمرة القادمة."),
+        ("Your notes stay with you|The audience sees the slide. You see your notes and the slide that comes next.", "ملاحظاتك لك وحدك|يرى الجمهور الشريحة، وترى أنت ملاحظاتك والشريحة التالية."),
     ),
     "Rosoom": (
         ("A document review flowchart in Rosoom", "مخطط مراجعة مستند في رسوم"),
         ("Show where each decision leads", "وضّح مسار كل قرار"),
         ("Draw a review process from the first request to approval, including the steps that send it back for changes.", "ارسم مراحل المراجعة من تقديم الطلب إلى اعتماده، وبيّن متى يعود للتعديل."),
         ("Flowchart shapes at hand|Steps, decisions and other symbols sit in a panel beside your drawing.", "رموز المخططات بين يديك|الخطوات والقرارات وغيرها في لوحة بجوار الرسم."),
-        ("Two languages in one diagram|Write the steps in Arabic and keep technical terms in English.", "لغتان في مخطط واحد|اكتب الخطوات بالعربية وأبقِ المصطلحات التقنية بالإنجليزية."),
+        ("Show both outcomes of a decision|Connect a decision to approval on one branch and a request for changes on the other.", "مساران لكل قرار|صِل المعيّن بمسار للموافقة وآخر لطلب التعديلات."),
         ("Draw from the keyboard|Press R for a rectangle, D for a diamond and C to connect them.", "ارسم من لوحة المفاتيح|اضغط R للمستطيل وD للمُعيّن وC للتوصيل بينهما."),
-        ("Works with draw.io files|Open diagrams made with supported draw.io shapes, and save yours as .drawio.", "يعمل مع ملفات draw.io|افتح مخططات draw.io التي تستخدم الأشكال المدعومة، واحفظ مخططاتك بصيغة ‎.drawio."),
+        ("Two languages in one diagram|Write the steps in Arabic and keep technical terms in English.", "لغتان في مخطط واحد|اكتب الخطوات بالعربية وأبقِ المصطلحات التقنية بالإنجليزية."),
     ),
     "Wathaeq": (
         ("A sample supply contract and page thumbnails in Wathaeq", "نموذج عقد توريد ومصغّرات الصفحات في وثائق"),
-        ("Find the right page and prepare a copy", "اعثر على الصفحة المطلوبة وجهّز نسخة"),
+        ("Review a contract page by page", "راجع العقد صفحةً صفحة"),
         ("Search an Arabic PDF, rotate sideways pages and mark a copy for review while keeping the original.", "ابحث في ملف PDF عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل."),
         ("Mark a copy as a draft|Put a text watermark on the pages and choose how strongly it shows.", "ميّز نسخة المسوّدة|ضع علامة مائية نصية على الصفحات واختر درجة شفافيتها."),
-        ("Search in Arabic|Find a word in any PDF that has selectable text.", "ابحث بالعربية|اعثر على كلمة في أي ملف PDF يمكن تحديد نصّه."),
+        ("Jump to a page by its thumbnail|Pick a page from the sidebar to see it at reading size.", "انتقل إلى الصفحة من مصغّرها|اختر مصغّر الصفحة من الشريط الجانبي لعرضها بحجم يسهل قراءته."),
         ("Hide wide margins|Crop the page to the part you want to see. The rest is hidden, not deleted.", "أخفِ الهوامش الواسعة|اقتصّ الصفحة إلى الجزء الذي تريده. يُخفى الباقي ولا يُحذف."),
-        ("Your original stays untouched|Every change is saved to a separate PDF.", "يبقى الأصل كما هو|تُحفظ كل التعديلات في ملف PDF مستقل."),
+        ("Search in Arabic|Find a word in a PDF with selectable text.", "ابحث بالعربية|اعثر على كلمة في ملف PDF يمكن تحديد نصّه."),
     ),
 }
 
@@ -64,36 +64,36 @@ COPY = {
 APPS_UI = {
     "Nosos": ("#163781", "#dfe9ff", "Write", "اكتب", "Paragraph direction", "اتجاه الفقرة"),
     "Jadawel": ("#07513c", "#d5f5e7", "Calculate", "احسب", "Sales by Hijri date", "المبيعات بالتاريخ الهجري"),
-    "Shara2e7": ("#792f0b", "#ffe8d6", "Present", "اعرض", "Speaker notes", "ملاحظات المتحدث"),
+    "Shara2e7": ("#792f0b", "#ffe8d6", "Present", "اعرض", "Slide background colours", "ألوان خلفية الشريحة"),
     "Rosoom": ("#074858", "#d3f4fa", "Draw", "ارسم", "Decision branches", "مسارات القرار"),
     "Wathaeq": ("#781335", "#ffe1e6", "Review", "راجع", "Watermark controls", "أدوات العلامة المائية"),
-    "Bareed": ("#462280", "#ebe3ff", "Email", "راسل", "Mail folders", "مجلدات البريد"),
+    "Bareed": ("#462280", "#ebe3ff", "Email", "راسل", "A flight confirmation beside the inbox list", "تأكيد حجز الرحلة بجوار قائمة الرسائل"),
 }
 
 TASKS = {
-    "Nosos": ("Choose a direction for each paragraph", "اختر اتجاه كل فقرة",
+    "Nosos": ("Navigate a report by its headings", "تنقّل في التقرير من عناوينه",
               "Save as DOCX. Some ODT files can’t be converted. Markdown, HTML and plain text exports include text only.",
               "افتح DOCX وODT واحفظ بصيغة DOCX. قد يتعذّر تحويل بعض ملفات ODT. صدّر النص وحده بصيغة Markdown أو HTML أو كنص عادي."),
     "Jadawel": ("Start column A on the right", "ابدأ بالعمود A من اليمين",
                 "Save an XLSX copy. CSV and TSV include only the active sheet’s values.",
                 "افتح ملف XLSX واحفظ مصنّفًا جديدًا. يقتصر التصدير بصيغة CSV أو TSV على قيم الورقة الحالية."),
-    "Shara2e7": ("See the next slide before your audience does", "تابع الشريحة التالية وأنت تعرض الحالية",
+    "Shara2e7": ("Start a list from the right", "ابدأ القائمة من اليمين",
                  "Save as PPTX. ODP and unsupported PPTX slides import as pictures in edit mode.",
                  "احفظ نسخة بصيغة PPTX. عند التحرير تظهر شرائح ODP وشرائح PPTX غير المدعومة على هيئة صور."),
-    "Rosoom": ("Map an approval process in two languages", "ارسم مسار الموافقة بلغتين",
+    "Rosoom": ("Trace a decision to approval or revision", "تتبّع القرار حتى الموافقة أو طلب التعديل",
                "Open supported draw.io diagrams. Save all pages in a new .drawio file or export one page as SVG or PNG.",
                "افتح مخططات draw.io ذات الأشكال المدعومة. احفظ كل الصفحات في ملف .drawio جديد أو صدّر صفحة واحدة بصيغة SVG أو PNG."),
-    "Wathaeq": ("Find a clause in an Arabic contract", "اعثر على بند في عقد عربي",
+    "Wathaeq": ("Browse contract pages by thumbnail", "تصفّح العقد من مصغّرات الصفحات",
                 "Save a separate PDF. Cropping hides content without deleting it. Don’t use it to redact sensitive information.",
                 "احفظ نسخة PDF مستقلة. يخفي الاقتصاص المحتوى دون حذفه، فلا تستخدمه لطمس المعلومات الحساسة."),
     "Bareed": ("Read a message beside your inbox", "اقرأ الرسالة بجوار قائمة الوارد",
-               "Keep the message list in view while you read in the reading pane.",
-               "اختر رسالة من البريد الوارد لعرضها في جزء القراءة وتبقى القائمة أمامك."),
+               "Select a flight confirmation to check the departure details in the reading pane.",
+               "اختر رسالة تأكيد الحجز لتراجع تفاصيل الرحلة في جزء القراءة."),
 }
 
 
 def isolate(value):
-    return re.sub(r'[.]?[A-Za-z][A-Za-z0-9.+]*(?<!\.)', r'<bdi>\g<0></bdi>', value)
+    return re.sub(r'[.]?[A-Za-z][A-Za-z0-9.+]*(?<!\.)', r'<bdi dir="ltr">\g<0></bdi>', value)
 
 
 def colors(app):
@@ -123,7 +123,7 @@ FOCUS["Rosoom"] = ("extra", "detail")
 
 EXTRA = {
     "Nosos": ("Report headings in the outline", "عناوين التقرير في مخطط المستند"),
-    "Jadawel": ("Command search and Ctrl+K shortcut", "البحث عن الأوامر واختصار Ctrl+K"),
+    "Jadawel": ("Arabic and English sheet names", "أسماء أوراق بالعربية والإنجليزية"),
     "Shara2e7": ("Arabic title and right-to-left list", "عنوان عربي وقائمة من اليمين إلى اليسار"),
     "Rosoom": ("Flowchart shapes panel", "لوحة أشكال المخطط الانسيابي"),
     "Wathaeq": ("Page thumbnails", "مصغّرات الصفحات"),
@@ -161,7 +161,7 @@ def photo(app, lang, home=False):
     if app != "Bareed":
         window = f'<div class="window">{window}</div>'
         if home:
-            compact = "detail" if app in ("Jadawel", "Shara2e7") else "extra"
+            compact = "detail" if app in ("Jadawel", "Rosoom") else "extra"
             window += f'<div class="compact">{picture(app, lang, compact, True)}</div>'
         if app == "Wathaeq":
             window += f'<div class="organizer">{picture(app, lang, "detail", home)}</div>'
@@ -169,7 +169,7 @@ def photo(app, lang, home=False):
 
 
 def band_picture(app):
-    folder = {"Bareed": "ui", "Shara2e7": "extra"}.get(app, "detail")
+    folder = {"Bareed": "ui", "Jadawel": "ui", "Shara2e7": "extra"}.get(app, "detail")
     return "".join(f'<div class="close {lang}">{picture(app, lang, folder, True)}</div>'
                    for lang in ("ar", "en"))
 
@@ -215,6 +215,8 @@ def home_page(data):
         links = tr(f'<a href="{site(app, False)}">Explore {app}</a>',
                    f'<a href="{site(app, True)}">تعرّف على تطبيق {APPS[app]}</a>')
         benefit = tr(*COPY[app][1]) if app in COPY else tr(headline, ar_headline)
+        if app == "Wathaeq":
+            benefit = tr("Mark a PDF copy with a watermark", "أضف علامة مائية إلى نسخة من العقد")
         bands.append(f'''<section class="band" id="get-{slug}" style="{colors(app)}"><div class="wrap product">
           <div class="pitch"><div class="brand">{icon(app)}{name}</div><h3>{benefit}</h3>{links}</div>
           {band_picture(app)}
@@ -228,7 +230,7 @@ def home_page(data):
       {"".join(tabs)}</div>
     <span id="tasks" class="sr">{tr("Choose a task", "اختيار مهمة")}</span>
     {"".join(panels)}
-    <div class="wrap section"><h2 id="downloads">{tr("The Maktab apps", "تطبيقات مكتب")}</h2><p>{tr("Download each app separately.", "نزّل كل تطبيق على حدة.")}</p><!-- setup --><!-- /setup --></div>
+    <div class="wrap directory"><h2 id="downloads">{tr("The Maktab apps", "تطبيقات مكتب")}</h2><p>{tr("Download each app separately.", "نزّل كل تطبيق على حدة.")}</p><!-- setup --><!-- /setup --></div>
     {"".join(bands)}'''
     return render(shell(None, "ar", content, '<a href="#main">' + tr("Back to top", "العودة إلى الأعلى") + ' ↑</a>', tr), data)
 
@@ -297,8 +299,9 @@ def build(check=False):
     home.update({k: v for k, v in shared.items() if v != SITE / k})
     for app in COPY:
         for source in (HERE / "assets").glob(app.lower() + "-*.webp"):
-            home["assets/detail/" + source.name] = source
-            if app != "Jadawel":
+            if app != "Shara2e7":
+                home["assets/detail/" + source.name] = source
+            if app not in ("Jadawel", "Rosoom"):
                 home["assets/extra/" + source.name] = HERE / "assets/extra" / source.name
     write_files(SITE, home, check)
     for name in APPS:

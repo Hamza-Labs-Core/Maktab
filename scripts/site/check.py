@@ -73,8 +73,10 @@ def browser_checks(browser):
     axe = Path(os.environ.get("AXE_PATH", "node_modules/axe-core/axe.min.js"))
     measure = Path(__file__).with_name("measure.js").read_text()
     for ua, platform, arch, expected in [
+        ("Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0", "Linux", "x86", "linux"),
+        ("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Windows", "arm", None),
         ("Windows NT 10.0 Win64", "Windows", "x86", "windows"),
-        ("Macintosh", "macOS", "arm", "macos"),
+        ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0", "macOS", "arm", "macos"),
         ("Macintosh", "macOS", "x86", None),
         ("Linux x86_64 Android Mobile", "Android", "arm", None),
         ("iPhone like Mac OS X Mobile", "macOS", "arm", None),
@@ -85,9 +87,23 @@ def browser_checks(browser):
         page.add_init_script(f"""Object.defineProperty(navigator, 'userAgentData', {{value: {{
             getHighEntropyValues: async () => ({{platform:'{platform}', architecture:'{arch}', bitness:'64'}})
         }}}})""")
-        page.goto((OUTPUT / "nosos/index.html").as_uri())
-        target = data["apps"]["Nosos"]["files"][expected]["url"] if expected else "#downloads"
-        assert page.locator("#primary").get_attribute("href") == target
+        for app in COPY:
+            for ar in (True, False):
+                path = OUTPUT / app.lower() / ("ar/index.html" if ar else "index.html")
+                page.goto(path.as_uri())
+                target = data["apps"][app]["files"][expected]["url"] if expected else "#downloads"
+                primary = page.locator("#primary")
+                assert primary.get_attribute("href") == target, (app, ua)
+                label = primary.inner_text()
+                if expected:
+                    assert SYSTEMS[expected][0] in label, label
+                else:
+                    assert label == (f"تنزيل تطبيق {APPS[app]} ↓" if ar else f"Download {app} ↓"), label
+                if ar:
+                    assert not re.search(r"\.[a-z]+\.", page.locator("main").inner_text())
+                    for ext in page.locator("bdi").all():
+                        if ext.inner_text().startswith("."):
+                            assert ext.get_attribute("dir") == "ltr"
         page.close()
 
     for app in [None, *COPY]:

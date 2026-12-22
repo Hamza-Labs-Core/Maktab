@@ -40,16 +40,16 @@ The shared screenshot library is read-only. Paths below are relative to its app 
 | --- | --- | --- |
 | Nosos | `editor-{ar-dark,ar-light,en-dark}.png` and `kit/editor-en-light.png` | Paragraph panel from the main window (x=0 Arabic, 1190 English, y=0, 245 × 334). |
 | Jadawel | `jadawel-{ar,en}-{dark,light}.png` (x=384 Arabic, 412 English, y=112, 757 × 168) | Columns A and B from the original capture (x=803 Arabic, 831 English, y=93, 338 × 187). |
-| Shara2e7 | `editor-{ar,en}-{dark,light}.png` with Cities on Water | Notes from the main window (x=0 Arabic, 1190 English, y=0, 246 × 350). |
+| Shara2e7 | `editor-{ar,en}-{dark,light}.png` with Cities on Water | Slide background palette (x=0 Arabic, 1190 English, y=86, 246 × 86). |
 | Rosoom | `kit/editor-{dark,light,english-dark,english}.png` | Decision branches from the main window (312,307,379,398). |
 | Wathaeq | `wathaeq-{ar,en}-{dark,light}.png` (0,90,1440,740) | Watermark controls from `kit-0.3/after-{ar,en}-{dark,light}-organize.png` (x=0 Arabic, 1140 English, y=0, 300 × 420). |
-| Bareed | Folder list from the website’s `inbox.png`, `inbox-light.png` and `inbox-ar.png` (x=78 English, 1355 Arabic, y=233, 337 × 457). The crop excludes names and addresses. | No Arabic dark capture. Omit the picture in that combination. |
+| Bareed | Message list and reading pane from the website’s demo inbox. English uses `inbox.png` and `inbox-light.png` (417,238,1351,313). Arabic uses `inbox-ar.png` (2,248,1350,347). The crops exclude addresses and account details. | No Arabic dark capture. Omit the picture in that combination. |
 
 Second close-ups are in `scripts/site/assets/extra/`. Each uses the same language and mode suffix as the main image.
 
 - Nosos uses the outline (x=1217 Arabic or 0 English, y=85, 223 × 195, height 120 for English light).
-- Jadawel uses the open palette in `jadawel-ar-dark-command-palette.png` (440,0,560,392). Other combinations use the command field from the original window (520,0,400,40).
-- Shara2e7 uses the title and Arabic list with the toolbar (x=250 Arabic or 290 English, y=0, 900 × 735). The notes crop shows the editor field. A populated presenter view with the next slide is still needed.
+- Jadawel uses the sheet list from the original window (x=1168 Arabic or 0 English, y=120, 272 × 160).
+- Shara2e7 uses the title and Arabic list with the toolbar (x=250 Arabic or 290 English, y=0, 900 × 735). A populated presenter view with the next slide is still needed to illustrate speaker notes.
 - Rosoom uses the shapes panel from `icons/after/editor-{ar,en}-{dark,light}.png` (x=1120 Arabic or 0 English, y=0, 320 × 480). The current flowchart sample has Arabic labels. A diagram with mixed Arabic and English labels is still needed.
 - Wathaeq uses the thumbnail sidebar (x=1210 Arabic or 0 English, y=0, 230 × 376) from the current main image.
 
