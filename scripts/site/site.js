@@ -3,6 +3,34 @@
 
   const DOWNLOADS = /* DOWNLOADS_JSON */null;
 
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const APP_SLUGS = ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq", "bareed"];
+  const APP_KEYS = ["Nosos", "Jadawel", "Shara2e7", "Rosoom", "Wathaeq", "Bareed"];
+  const OS_KEYS = ["windows", "macos", "linux"];
+  const JOB_KEYS = ["report", "sheet", "deck", "pdf"];
+  const SHOT_NAMES = [
+    "nosos", "nosos-report", "jadawel",
+    "shara2e7", "shara2e7-slide2", "shara2e7-slide3", "shara2e7-slide4",
+    "rosoom", "rosoom-detail", "wathaeq", "bareed",
+    "web-launcher", "web-nosos", "web-jadawel", "web-shara2e7",
+    "web-presenter", "web-rosoom", "web-wathaeq"
+  ];
+  const SAFE_ROUTES = [
+    "./", "../", "ar/", "web/", "../web/", "downloads/", "../downloads/",
+    "help/", "../help/", "bareed/", "../bareed/",
+    "https://maktab.hamzalabs.dev/",
+    "https://maktab.hamzalabs.dev/web/",
+    "https://maktab.hamzalabs.dev/downloads/",
+    "https://maktab.hamzalabs.dev/help/",
+    "https://maktab.hamzalabs.dev/bareed/",
+    "https://nosos.hamzalabs.dev/", "https://nosos.hamzalabs.dev/ar/",
+    "https://jadawel.hamzalabs.dev/", "https://jadawel.hamzalabs.dev/ar/",
+    "https://shara2e7.hamzalabs.dev/", "https://shara2e7.hamzalabs.dev/ar/",
+    "https://rosoom.hamzalabs.dev/", "https://rosoom.hamzalabs.dev/ar/",
+    "https://wathaeq.hamzalabs.dev/", "https://wathaeq.hamzalabs.dev/ar/"
+  ];
+  const SAFE_HASHES = ["#verify", "#download", "#main"];
+
   const STAGE_APPS = {
     nosos: {
       color: "var(--app-nosos)",
@@ -116,17 +144,20 @@
   }
 
   const body = document.body;
-  const fixedLang = body.getAttribute("data-fixed-lang");
-  const assetPrefix = body.getAttribute("data-asset-prefix") || "";
+  const rawFixed = body.getAttribute("data-fixed-lang");
+  const fixedLang = rawFixed === "ar" ? "ar" : (rawFixed === "en" ? "en" : null);
+  const assetPrefix = body.getAttribute("data-asset-prefix") === "../" ? "../" : "";
   const params = getParams();
 
   const state = {
-    lang: fixedLang || (params.get("lang") === "en" ? "en" : (params.get("lang") === "ar" ? "ar" : (safeStorageGet("maktab_lang") || "ar"))),
-    theme: params.get("theme") === "light" ? "light" : (params.get("theme") === "dark" ? "dark" : (safeStorageGet("maktab_theme") || "dark")),
+    lang: fixedLang || (params.get("lang") === "en" ? "en" : (params.get("lang") === "ar" ? "ar" : (safeStorageGet("maktab_lang") === "en" ? "en" : "ar"))),
+    theme: params.get("theme") === "light" ? "light" : (params.get("theme") === "dark" ? "dark" : (safeStorageGet("maktab_theme") === "light" ? "light" : "dark")),
     os: detectOS(),
     stageApp: "nosos",
     job: "report"
   };
+
+  const initialHrefs = new WeakMap();
 
   function formatMB(bytes, lang) {
     const mb = (bytes / 1000000).toFixed(1);
@@ -140,64 +171,76 @@
   }
 
   function appSiteUrl(slug, lang) {
-    if (slug === "bareed") {
+    const safeSlug = APP_SLUGS.find((s) => s === slug);
+    if (!safeSlug) return assetPrefix || "./";
+    if (safeSlug === "bareed") {
       return assetPrefix + "bareed/?lang=" + lang + "&theme=" + state.theme;
     }
-    return "https://" + slug + ".hamzalabs.dev/" + (lang === "ar" ? "ar/" : "") + "?theme=" + state.theme;
+    return "https://" + safeSlug + ".hamzalabs.dev/" + (lang === "ar" ? "ar/" : "") + "?theme=" + state.theme;
   }
 
-  function carryParams(rawHref) {
-    if (!rawHref) return rawHref;
-    if (/^(mailto:|tel:|#)/i.test(rawHref)) return rawHref;
-    if (/^https?:\/\//i.test(rawHref)) {
-      if (rawHref.includes(".hamzalabs.dev")) {
-        try {
-          const u = new URL(rawHref);
-          if (u.hostname === "bareed.hamzalabs.dev") return rawHref;
-          u.searchParams.set("theme", state.theme);
-          if (u.hostname === "maktab.hamzalabs.dev") u.searchParams.set("lang", state.lang);
-          return u.toString();
-        } catch {
-          return rawHref;
-        }
-      }
-      return rawHref;
+  function safeCarryHref(rawHref) {
+    if (!rawHref) return null;
+    const hashIdx = rawHref.indexOf("#");
+    const rawHash = hashIdx >= 0 ? rawHref.slice(hashIdx) : "";
+    const beforeHash = hashIdx >= 0 ? rawHref.slice(0, hashIdx) : rawHref;
+    const queryIdx = beforeHash.indexOf("?");
+    const rawBase = queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash;
+
+    const base = SAFE_ROUTES.find((r) => r === rawBase);
+    if (!base) return null;
+    const hash = rawHash ? (SAFE_HASHES.find((h) => h === rawHash) || "") : "";
+
+    if (base.startsWith("https://maktab.hamzalabs.dev/")) {
+      return base + "?lang=" + state.lang + "&theme=" + state.theme + hash;
     }
-    const parts = rawHref.split("#");
-    const hash = parts.length > 1 ? "#" + parts[1] : "";
-    const basePart = parts[0].split("?")[0];
+    if (base.startsWith("https://")) {
+      return base + "?theme=" + state.theme + hash;
+    }
     if (fixedLang) {
-      return basePart + "?theme=" + state.theme + hash;
+      return base + "?theme=" + state.theme + hash;
     }
-    return basePart + "?lang=" + state.lang + "&theme=" + state.theme + hash;
+    return base + "?lang=" + state.lang + "&theme=" + state.theme + hash;
   }
 
   function syncUrlAndLinks() {
     try {
       const url = new URL(window.location.href);
-      if (!fixedLang) url.searchParams.set("lang", state.lang);
+      if (fixedLang) {
+        url.searchParams.delete("lang");
+      } else {
+        url.searchParams.set("lang", state.lang);
+      }
       url.searchParams.set("theme", state.theme);
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     } catch {}
 
     document.querySelectorAll("a[href]").forEach((a) => {
-      if (!a.dataset.rawHref) {
-        a.dataset.rawHref = a.getAttribute("href");
+      if (!initialHrefs.has(a)) {
+        initialHrefs.set(a, a.getAttribute("href") || "");
       }
-      const raw = a.dataset.rawHref;
       if (a.hasAttribute("data-bareed-site")) {
         a.setAttribute("href", state.lang === "ar" ? "https://bareed.hamzalabs.dev/ar/" : "https://bareed.hamzalabs.dev/");
-      } else if (a.hasAttribute("data-app-site")) {
-        const slug = a.getAttribute("data-app-site");
-        if (slug === "bareed") {
-          a.setAttribute("href", carryParams(raw));
-        } else {
-          a.setAttribute("href", "https://" + slug + ".hamzalabs.dev/" + (state.lang === "ar" ? "ar/" : "") + "?theme=" + state.theme);
+        return;
+      }
+      if (a.hasAttribute("data-app-site")) {
+        const safeSlug = APP_SLUGS.find((s) => s === a.getAttribute("data-app-site"));
+        if (safeSlug) {
+          a.setAttribute("href", appSiteUrl(safeSlug, state.lang));
         }
-      } else {
-        a.setAttribute("href", carryParams(raw));
+        return;
+      }
+      const nextHref = safeCarryHref(initialHrefs.get(a));
+      if (nextHref) {
+        a.setAttribute("href", nextHref);
       }
     });
+  }
+
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+    return node;
   }
 
   function renderTheme() {
@@ -214,9 +257,16 @@
     btn.setAttribute("aria-label", state.lang === "ar"
       ? (isLight ? "التبديل إلى المظهر الداكن" : "التبديل إلى المظهر الفاتح")
       : (isLight ? "Switch to dark theme" : "Switch to light theme"));
-    icon.innerHTML = isLight
-      ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>'
-      : '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
+    if (isLight) {
+      icon.replaceChildren(
+        svgEl("path", { d: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" })
+      );
+    } else {
+      icon.replaceChildren(
+        svgEl("circle", { cx: "12", cy: "12", r: "4" }),
+        svgEl("path", { d: "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" })
+      );
+    }
   }
 
   function renderLanguage() {
@@ -230,7 +280,8 @@
     }
 
     document.querySelectorAll("[data-aria-ar]").forEach((el) => {
-      el.setAttribute("aria-label", el.getAttribute(ar ? "data-aria-ar" : "data-aria-en"));
+      const label = el.getAttribute(ar ? "data-aria-ar" : "data-aria-en");
+      if (label) el.setAttribute("aria-label", label);
     });
 
     const langBtn = document.getElementById("lang-toggle");
@@ -243,8 +294,10 @@
 
   function renderImages() {
     document.querySelectorAll("img[data-shot]").forEach((img) => {
-      const base = img.getAttribute("data-shot");
-      img.src = assetPrefix + "img/" + base + "-" + state.lang + "-" + state.theme + ".webp";
+      const base = SHOT_NAMES.find((n) => n === img.getAttribute("data-shot"));
+      if (base) {
+        img.src = assetPrefix + "img/" + base + "-" + state.lang + "-" + state.theme + ".webp";
+      }
       const altAttr = state.lang === "ar" ? "data-alt-ar" : "data-alt-en";
       const alt = img.getAttribute(altAttr);
       if (alt) img.alt = alt;
@@ -255,6 +308,7 @@
     const stage = document.getElementById("hero-stage");
     if (!stage) return;
     const app = STAGE_APPS[state.stageApp];
+    if (!app) return;
     stage.style.setProperty("--stage-accent", app.color);
     stage.style.setProperty("--stage-text", app.textColor);
     const icon = document.getElementById("stage-icon");
@@ -269,10 +323,9 @@
     ver.textContent = app.ver;
     ver.style.setProperty("--app-color", app.color);
     link.setAttribute("href", appSiteUrl(app.slug, state.lang));
-    link.dataset.rawHref = appSiteUrl(app.slug, state.lang);
     link.setAttribute("data-app-site", app.slug);
     link.textContent = state.lang === "ar" ? app.arLink : app.enLink;
-    img.src = assetPrefix + "img/" + state.stageApp + "-" + state.lang + "-" + state.theme + ".webp";
+    img.src = assetPrefix + "img/" + app.slug + "-" + state.lang + "-" + state.theme + ".webp";
     img.alt = state.lang === "ar" ? app.arAlt : app.enAlt;
     cap.textContent = state.lang === "ar" ? app.arCap : app.enCap;
 
@@ -299,7 +352,8 @@
   function renderAppPrimaryDownload() {
     const btn = document.getElementById("app-primary-dl");
     if (!btn) return;
-    const appKey = btn.getAttribute("data-app-key");
+    const appKey = APP_KEYS.find((k) => k === btn.getAttribute("data-app-key"));
+    if (!appKey) return;
     const app = DOWNLOADS.apps[appKey];
     if (!app) return;
     const file = app.files[state.os];
@@ -308,10 +362,17 @@
     btn.textContent = state.lang === "ar"
       ? "تنزيل " + app.arName + " لنظام " + osShort(state.os) + " (" + size + ")"
       : "Download " + app.enName + " for " + osShort(state.os) + " (" + size + ")";
-    ["windows", "macos", "linux"].forEach((k) => {
+    OS_KEYS.forEach((k) => {
       const card = document.getElementById("card-" + k);
       if (card) card.classList.toggle("recommended", k === state.os);
     });
+  }
+
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
   }
 
   function renderDownloadsHub() {
@@ -342,7 +403,8 @@
       }
     }
 
-    grid.innerHTML = Object.entries(DOWNLOADS.apps).map(([key, app]) => {
+    const cards = APP_KEYS.map((key) => {
+      const app = DOWNLOADS.apps[key];
       const file = app.files[os];
       const size = formatMB(file.bytes, state.lang);
       const name = state.lang === "ar" ? app.arName : app.enName;
@@ -350,29 +412,47 @@
       const dlLabel = state.lang === "ar" ? "تنزيل لنظام " + osName : "Download for " + osName;
       const shaLabel = state.lang === "ar" ? "بصمات SHA-256" : "SHA256SUMS.txt";
       const pageLabel = state.lang === "ar" ? "تعرّف على " + app.arName : "Explore " + app.enName;
-      const slug = key.toLowerCase();
+      const slug = APP_SLUGS.find((s) => s === key.toLowerCase()) || "nosos";
       const pageHref = appSiteUrl(slug, state.lang);
 
-      return (
-        '<article class="dl-card" style="--app-color:' + app.color + '; --app-btn:' + app.btnColor + ';">' +
-          '<div class="dl-card-top">' +
-            '<div class="dl-app-id">' +
-              '<img src="' + assetPrefix + app.icon + '" alt="" width="36" height="36" />' +
-              '<div>' +
-                '<div class="dl-app-name">' + name + '</div>' +
-                '<div class="dl-app-role">' + sub + '</div>' +
-              '</div>' +
-            '</div>' +
-            '<span class="version-pill">' + app.tag + '</span>' +
-          '</div>' +
-          '<a class="btn btn-app" href="' + file.url + '">' + dlLabel + '</a>' +
-          '<div class="dl-meta">' +
-            '<span>' + size + '</span>' +
-            '<span><a href="' + pageHref + '">' + pageLabel + '</a> · <a href="' + app.checksums + '" rel="noopener noreferrer">' + shaLabel + '</a></span>' +
-          '</div>' +
-        '</article>'
+      const card = makeEl("article", "dl-card");
+      card.style.setProperty("--app-color", app.color);
+      card.style.setProperty("--app-btn", app.btnColor);
+
+      const top = makeEl("div", "dl-card-top");
+      const idBox = makeEl("div", "dl-app-id");
+      const iconImg = document.createElement("img");
+      iconImg.src = assetPrefix + app.icon;
+      iconImg.alt = "";
+      iconImg.width = 36;
+      iconImg.height = 36;
+      const textWrap = document.createElement("div");
+      textWrap.append(
+        makeEl("div", "dl-app-name", name),
+        makeEl("div", "dl-app-role", sub)
       );
-    }).join("");
+      idBox.append(iconImg, textWrap);
+      top.append(idBox, makeEl("span", "version-pill", app.tag));
+
+      const dlBtn = makeEl("a", "btn btn-app", dlLabel);
+      dlBtn.href = file.url;
+
+      const meta = makeEl("div", "dl-meta");
+      const linksSpan = document.createElement("span");
+      const pageLink = makeEl("a", "", pageLabel);
+      pageLink.setAttribute("href", pageHref);
+      pageLink.setAttribute("data-app-site", slug);
+      const shaLink = makeEl("a", "", shaLabel);
+      shaLink.href = app.checksums;
+      shaLink.rel = "noopener noreferrer";
+      linksSpan.append(pageLink, document.createTextNode(" · "), shaLink);
+      meta.append(makeEl("span", "", size), linksSpan);
+
+      card.append(top, dlBtn, meta);
+      return card;
+    });
+
+    grid.replaceChildren(...cards);
   }
 
   function wireTablist(selector, onSelect) {
@@ -487,18 +567,27 @@
   }
 
   wireTablist(".dock-tab", (tab) => {
-    state.stageApp = tab.getAttribute("data-stage-app");
-    renderStage();
+    const matched = APP_SLUGS.find((s) => s === tab.getAttribute("data-stage-app"));
+    if (matched) {
+      state.stageApp = matched;
+      renderStage();
+    }
   });
 
   wireTablist(".job-tab", (tab) => {
-    state.job = tab.getAttribute("data-job");
-    renderJobs();
+    const matched = JOB_KEYS.find((j) => j === tab.getAttribute("data-job"));
+    if (matched) {
+      state.job = matched;
+      renderJobs();
+    }
   });
 
   wireTablist(".os-tab", (tab) => {
-    state.os = tab.getAttribute("data-os");
-    renderDownloadsHub();
+    const matched = OS_KEYS.find((o) => o === tab.getAttribute("data-os"));
+    if (matched) {
+      state.os = matched;
+      renderDownloadsHub();
+    }
   });
 
   wireMenus();

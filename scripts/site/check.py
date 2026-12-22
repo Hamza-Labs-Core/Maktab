@@ -20,6 +20,7 @@ import socketserver
 import subprocess
 import sys
 import threading
+import time
 
 from PIL import Image, ImageStat
 from playwright.sync_api import sync_playwright
@@ -114,6 +115,18 @@ def check_images() -> None:
         assert (mode == "dark" and luma < 100) or (mode == "light" and luma > 190), (path.name, mode, luma)
 
 
+def check_iso() -> None:
+    assert apps.iso("ملفات DOCX و.drawio.") == 'ملفات <bdi class="ltr">DOCX</bdi> و<bdi class="ltr">.drawio</bdi>.'
+    assert apps.iso("اختصار Ctrl+Shift+R في Windows.") == 'اختصار <bdi class="ltr">Ctrl+Shift+R</bdi> في <bdi class="ltr">Windows</bdi>.'
+    assert apps.iso("على bareed.hamzalabs.dev.") == 'على <bdi class="ltr">bareed.hamzalabs.dev</bdi>.'
+    hostile = "A+" + "++" * 50_000 + "!"
+    t0 = time.perf_counter()
+    out = apps.iso(hostile)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.5, f"iso() took too long on hostile input: {elapsed:.3f}s"
+    assert out.startswith('<bdi class="ltr">A+') and out.endswith("</bdi>!")
+
+
 def check_lint() -> None:
     banned = [
         r"\bpowerful\b", r"\bseamless\b", r"\binstant\b", r"\bfastest\b",
@@ -128,6 +141,9 @@ def check_lint() -> None:
             assert not m, f"{p}: matched banned pattern {pat!r}: {m.group(0)!r}"
         if p.parent.name != "downloads":
             assert not re.search(r"SHA-?256", text, re.I), f"{p}: SHA-256 belongs on downloads only"
+    for js_file in [HERE / "site.js", SITE / "site.js"] + [SITES_DIR / s / "site.js" for s in apps.STANDALONE_SLUGS]:
+        js_text = js_file.read_text(encoding="utf-8")
+        assert "innerHTML" not in js_text, f"{js_file}: must not use innerHTML"
 
 
 def serve(directory: Path):
@@ -234,6 +250,7 @@ def browser_checks() -> None:
 
 
 def main() -> None:
+    check_iso()
     apps.build(check=True)
     check_images()
     check_lint()

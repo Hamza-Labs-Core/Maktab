@@ -129,7 +129,7 @@ def iso(ar_text: str) -> str:
         if not part or part.startswith("<"):
             continue
         parts[i] = re.sub(
-            r"(?<![A-Za-z0-9_])([.]?[A-Za-z][A-Za-z0-9.+/_:-]*(?:\+[A-Za-z0-9+]+)*)(?<!\.)",
+            r"(?<![A-Za-z0-9_])(\.?[A-Za-z](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*)",
             r'<bdi class="ltr">\1</bdi>',
             part,
         )
