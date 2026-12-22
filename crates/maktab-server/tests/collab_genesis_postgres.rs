@@ -215,6 +215,12 @@ fn seed_drive_upload(
     )
     .unwrap();
     tx.execute(
+        "INSERT INTO workspace_members (tenant_id, workspace_id, principal_id, kind, active) \
+         VALUES ($1, $2, $3, 'member', true) ON CONFLICT DO NOTHING",
+        &[&tenant, &workspace, &actor],
+    )
+    .unwrap();
+    tx.execute(
         "INSERT INTO drive_items \
             (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
          VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4, 'standard') \
@@ -425,16 +431,18 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
     let actor_a = Uuid::from_u128(0xAA01);
     let doc_a = Uuid::from_u128(0x3001);
     let doc_b = Uuid::from_u128(0x3002);
-    let doc_c = Uuid::from_u128(0x3003);
     let blob_a = Uuid::from_u128(0x4001);
+    let blob_b = Uuid::from_u128(0x4002);
     let upload_pub = Uuid::from_u128(0x7001);
+    let upload_pub_b = Uuid::from_u128(0x7005);
     let upload_quar = Uuid::from_u128(0x7002);
     let upload_rej = Uuid::from_u128(0x7003);
     let upload_ws_b = Uuid::from_u128(0x7004);
     let final_ref_a = [0xA1u8; 32];
+    let final_ref_a2 = [0xA2u8; 32];
     let final_ref_b = [0xB2u8; 32];
 
-    // Seed Drive uploads: published in ws_a, quarantined in ws_a, rejected in ws_a, published in ws_b.
+    // Seed Drive uploads: published doc_a & doc_b in ws_a, quarantined, rejected, and published in ws_b.
     {
         let mut admin = db.admin_db();
         seed_drive_upload(
@@ -447,6 +455,17 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
             final_ref_a,
             "published",
             10,
+        );
+        seed_drive_upload(
+            &mut admin,
+            tenant_a,
+            ws_a,
+            actor_a,
+            doc_b,
+            upload_pub_b,
+            final_ref_a2,
+            "published",
+            15,
         );
         seed_drive_upload(
             &mut admin,
@@ -490,6 +509,13 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
         final_ref: Digest(final_ref_a),
         home_region: HomeRegion::MeKsa,
     };
+    let pub_src_b = PublishedUploadSource {
+        item_id: doc_b,
+        version_seq: 1,
+        upload_id: upload_pub_b,
+        final_ref: Digest(final_ref_a2),
+        home_region: HomeRegion::MeKsa,
+    };
 
     let bytes = sample_docx("Hello");
     let sha = sha256_bytes(&bytes);
@@ -502,11 +528,6 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
         tenant_id: TenantId(tenant_a),
         workspace_id: WorkspaceId(ws_a),
         doc_id: DocumentId(doc_b),
-    };
-    let scope_c = GenesisScope {
-        tenant_id: TenantId(tenant_a),
-        workspace_id: WorkspaceId(ws_a),
-        doc_id: DocumentId(doc_c),
     };
 
     let mut svc = GenesisService::new(
@@ -635,8 +656,8 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
     assert_eq!(loaded.manifest, published.manifest);
     assert_eq!(svc.store().load_genesis(scope_a, 99).unwrap(), None);
 
-    // 3b. Re-importing the exact same `blob_id` with identical bytes for a second document succeeds.
-    svc.import_source(GenesisImportRequest {
+    // 3b. Attempting to bind doc_b to doc_a's source item MUST fail closed (doc_id == source_item_id).
+    let cross_doc = svc.import_source(GenesisImportRequest {
         scope: scope_b,
         actor_id: ActorId(actor_a),
         blob_id: BlobId(blob_a),
@@ -647,14 +668,29 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
         expected_bytes: bytes.len() as u64,
         source_bytes: &bytes,
         budgets: SandboxBudgets::default(),
-    })
-    .expect("idempotent source blob reuse for second doc must succeed");
+    });
+    assert_eq!(cross_doc.err(), Some(CollabError::PermissionDenied));
 
-    // 3c. Re-using `blob_id` with DIFFERENT bytes/digest MUST fail closed with DigestMismatch!
+    // Importing doc_b from its OWN published source succeeds.
+    svc.import_source(GenesisImportRequest {
+        scope: scope_b,
+        actor_id: ActorId(actor_a),
+        blob_id: BlobId(blob_b),
+        published_source: pub_src_b,
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: sha,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    })
+    .expect("genesis for second doc from its own published source must succeed");
+
+    // 3c. Re-using `blob_a` with DIFFERENT bytes/digest MUST fail closed with DigestMismatch!
     let other_bytes = sample_docx("Tampered");
     let other_sha = sha256_bytes(&other_bytes);
     let conflict = svc.import_source(GenesisImportRequest {
-        scope: scope_c,
+        scope: scope_a,
         actor_id: ActorId(actor_a),
         blob_id: BlobId(blob_a),
         published_source: pub_src_a,
@@ -806,4 +842,195 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
             code: CorruptInputCode::DigestMismatch
         })
     );
+}
+
+#[test]
+fn postgres_genesis_enforces_doc_source_item_binding_and_drive_read_acl() {
+    let Some(db) = TestDb::create("doc_acl") else {
+        return;
+    };
+    let tenant = Uuid::from_u128(0x6101);
+    let ws = Uuid::from_u128(0x6201);
+    let owner = Uuid::from_u128(0x6A01);
+    let reader = Uuid::from_u128(0x6A02);
+    let outsider = Uuid::from_u128(0x6A03);
+    let item_x = Uuid::from_u128(0x6301);
+    let item_y = Uuid::from_u128(0x6302);
+    let item_trashed = Uuid::from_u128(0x6303);
+    let up_x = Uuid::from_u128(0x6701);
+    let up_y = Uuid::from_u128(0x6702);
+    let up_t = Uuid::from_u128(0x6703);
+    let ref_x = [0x41u8; 32];
+    let ref_y = [0x42u8; 32];
+    let ref_t = [0x43u8; 32];
+
+    {
+        let mut admin = db.admin_db();
+        seed_drive_upload(
+            &mut admin,
+            tenant,
+            ws,
+            owner,
+            item_x,
+            up_x,
+            ref_x,
+            "published",
+            51,
+        );
+        seed_drive_upload(
+            &mut admin,
+            tenant,
+            ws,
+            owner,
+            item_y,
+            up_y,
+            ref_y,
+            "published",
+            52,
+        );
+        seed_drive_upload(
+            &mut admin,
+            tenant,
+            ws,
+            owner,
+            item_trashed,
+            up_t,
+            ref_t,
+            "published",
+            53,
+        );
+        // Make item_x restricted so only owner or explicit ACL readers may open it.
+        admin
+            .execute(
+                "UPDATE drive_items SET boundary = 'restricted' \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+                &[&tenant, &ws, &item_x],
+            )
+            .unwrap();
+        // Add `reader` and `outsider` as active workspace members; grant ACL read ONLY to `reader`.
+        admin
+            .execute(
+                "INSERT INTO workspace_members (tenant_id, workspace_id, principal_id, kind, active) \
+                 VALUES ($1, $2, $3, 'member', true), ($1, $2, $4, 'member', true)",
+                &[&tenant, &ws, &reader, &outsider],
+            )
+            .unwrap();
+        admin
+            .execute(
+                "INSERT INTO acl_entries \
+                    (tenant_id, workspace_id, item_id, subject_kind, subject_id, role) \
+                 VALUES ($1, $2, $3, 'user', $4, 1)",
+                &[&tenant, &ws, &item_x, &reader],
+            )
+            .unwrap();
+        // Trash `item_trashed` (respecting Drive's 720h purge_after check constraint).
+        admin
+            .execute(
+                "UPDATE drive_items \
+                    SET trashed_at = v.ts, purge_after = v.ts + interval '720 hours' \
+                   FROM (SELECT now() AS ts) v \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+                &[&tenant, &ws, &item_trashed],
+            )
+            .unwrap();
+    }
+
+    let bytes = sample_docx("ACL check");
+    let sha = sha256_bytes(&bytes);
+    let pg_store = PostgresGenesisStore::new(db.collab(), HomeRegion::MeKsa);
+    let mut svc = GenesisService::new(
+        pg_store,
+        EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: false,
+        },
+    );
+
+    let src_x = PublishedUploadSource {
+        item_id: item_x,
+        version_seq: 1,
+        upload_id: up_x,
+        final_ref: Digest(ref_x),
+        home_region: HomeRegion::MeKsa,
+    };
+    let src_t = PublishedUploadSource {
+        item_id: item_trashed,
+        version_seq: 1,
+        upload_id: up_t,
+        final_ref: Digest(ref_t),
+        home_region: HomeRegion::MeKsa,
+    };
+    let scope_x = GenesisScope {
+        tenant_id: TenantId(tenant),
+        workspace_id: WorkspaceId(ws),
+        doc_id: DocumentId(item_x),
+    };
+    let scope_t = GenesisScope {
+        tenant_id: TenantId(tenant),
+        workspace_id: WorkspaceId(ws),
+        doc_id: DocumentId(item_trashed),
+    };
+
+    // 1. Outsider without Drive ACL read on restricted item_x is refused by the DB gate!
+    let res_outsider = svc.import_source(GenesisImportRequest {
+        scope: scope_x,
+        actor_id: ActorId(outsider),
+        blob_id: BlobId(Uuid::from_u128(0x6401)),
+        published_source: src_x,
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: sha,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    });
+    assert_eq!(res_outsider.err(), Some(CollabError::PermissionDenied));
+
+    // 2. Trashed source item is refused by the DB gate even for its owner!
+    let res_trashed = svc.import_source(GenesisImportRequest {
+        scope: scope_t,
+        actor_id: ActorId(owner),
+        blob_id: BlobId(Uuid::from_u128(0x6402)),
+        published_source: src_t,
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: sha,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    });
+    assert_eq!(res_trashed.err(), Some(CollabError::PermissionDenied));
+
+    // 3. Explicit ACL reader succeeds for matching doc_id == source_item_id.
+    let blob_x = Uuid::from_u128(0x6403);
+    svc.import_source(GenesisImportRequest {
+        scope: scope_x,
+        actor_id: ActorId(reader),
+        blob_id: BlobId(blob_x),
+        published_source: src_x,
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: sha,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    })
+    .expect("ACL reader must be allowed to initialize genesis");
+
+    // 4. Direct SQL attempt to insert `collab_manifests` for `doc_id = item_y` referencing
+    //    `source_blob_id = blob_x` (whose `source_item_id` is `item_x`) MUST fail the composite FK!
+    let mut raw_client = db.collab();
+    let mut tx = bind_scope_tx(&mut raw_client, tenant, ws);
+    let dig = [0x77u8; 32];
+    let fk_err = tx.execute(
+        "INSERT INTO collab_manifests \
+            (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, manifest_ver, baseline_digest, manifest_json) \
+         VALUES ($1, $2, $3, $4, $5, 1, $4, '{}'::jsonb)",
+        &[&tenant, &ws, &item_y, &dig.as_slice(), &blob_x],
+    );
+    assert!(
+        fk_err.is_err(),
+        "collab_manifests_source_doc_fk must reject doc_id != source_item_id"
+    );
+    tx.rollback().unwrap();
 }

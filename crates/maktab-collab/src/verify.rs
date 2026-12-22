@@ -933,3 +933,75 @@ pub fn touched_entity_footprint(
     }
     footprint
 }
+
+/// Reconstruct a historical `LoroV1` checkpoint at `base_stamp` directly from a full
+/// same-epoch checkpoint that retains complete causal history (used when an offline edit
+/// is based before a full compaction's `floor_lsn`, avoiding an unnecessary `NeedBase` stall).
+#[cfg(feature = "loro-engine")]
+pub fn checkout_loro_base_checkpoint(
+    full_checkpoint: &Checkpoint,
+    base_stamp: &Stamp,
+) -> Result<Checkpoint, VerifyRejection> {
+    if full_checkpoint.at.codec != Codec::LoroV1 || base_stamp.codec != Codec::LoroV1 {
+        return Err(VerifyRejection::NeedBase);
+    }
+    if full_checkpoint.at.epoch != base_stamp.epoch
+        || full_checkpoint.at.schema != base_stamp.schema
+    {
+        return Err(VerifyRejection::NeedBase);
+    }
+    let expected_clocks = stamp_clocks(base_stamp)?;
+    if expected_clocks.is_empty() && base_stamp.frontier.is_empty() {
+        let empty = loro::LoroDoc::new();
+        let snap = empty
+            .export(loro::ExportMode::Snapshot)
+            .map_err(|_| VerifyRejection::Corrupt)?;
+        return Ok(Checkpoint {
+            at: base_stamp.clone(),
+            snapshot: snap,
+            pending: None,
+            manifest: full_checkpoint.manifest,
+        });
+    }
+
+    let doc = loro::LoroDoc::new();
+    if !full_checkpoint.snapshot.is_empty() {
+        doc.import(&full_checkpoint.snapshot)
+            .map_err(|_| VerifyRejection::NeedBase)?;
+    }
+    let frontiers =
+        loro::Frontiers::decode(&base_stamp.frontier).map_err(|_| VerifyRejection::NeedBase)?;
+    if doc.frontiers_to_vv(&frontiers).is_none() {
+        return Err(VerifyRejection::NeedBase);
+    }
+    let forked = doc
+        .fork_at(&frontiers)
+        .map_err(|_| VerifyRejection::NeedBase)?;
+    let actual_vv = forked.oplog_vv();
+    let actual_clocks: BTreeMap<u64, u64> = actual_vv
+        .iter()
+        .filter(|(_, &c)| c > 0)
+        .map(|(&p, &c)| (p, c as u64))
+        .collect();
+    if actual_clocks != expected_clocks {
+        return Err(VerifyRejection::NeedBase);
+    }
+    let snap = forked
+        .export(loro::ExportMode::Snapshot)
+        .map_err(|_| VerifyRejection::Corrupt)?;
+    Ok(Checkpoint {
+        at: base_stamp.clone(),
+        snapshot: snap,
+        pending: None,
+        manifest: full_checkpoint.manifest,
+    })
+}
+
+/// Fallback when `loro-engine` feature is disabled.
+#[cfg(not(feature = "loro-engine"))]
+pub fn checkout_loro_base_checkpoint(
+    _full_checkpoint: &Checkpoint,
+    _base_stamp: &Stamp,
+) -> Result<Checkpoint, VerifyRejection> {
+    Err(VerifyRejection::NeedBase)
+}

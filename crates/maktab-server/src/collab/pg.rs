@@ -23,7 +23,7 @@ use maktab_protocol::collab::{
     Artifact, BlobId, Checkpoint, Codec, CollabError, CorruptInputCode, Digest, Manifest,
     NativeKind, Stamp,
 };
-use maktab_protocol::HomeRegion;
+use maktab_protocol::{ActorId, HomeRegion};
 use postgres::error::SqlState;
 use postgres::{Client, Transaction};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +33,8 @@ use uuid::Uuid;
 const BIND_SCOPE_GUCS_SQL: &str = "\
 SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
        pg_catalog.set_config('maktab.workspace_id', $2::text, true), \
-       pg_catalog.set_config('maktab.region', $3::text, true)";
+       pg_catalog.set_config('maktab.region', $3::text, true), \
+       pg_catalog.set_config('maktab.actor_id', $4::text, true)";
 
 /// Production PostgreSQL 16 [`GenesisStore`] implementation.
 pub struct PostgresGenesisStore {
@@ -125,6 +126,7 @@ fn begin_scoped_tx<'a>(
     client: &'a mut Client,
     scope: GenesisScope,
     region: HomeRegion,
+    actor_id: Option<ActorId>,
 ) -> Result<Transaction<'a>, (&'static str, postgres::Error)> {
     let mut tx = client.transaction().map_err(|e| ("begin_tx", e))?;
     tx.execute(SET_COLLAB_ROLE_SQL, &[])
@@ -134,9 +136,10 @@ fn begin_scoped_tx<'a>(
     let tenant_str = scope.tenant_id.0.to_string();
     let workspace_str = scope.workspace_id.0.to_string();
     let region_str = region.as_str();
+    let actor_str = actor_id.map(|a| a.0.to_string()).unwrap_or_default();
     tx.execute(
         BIND_SCOPE_GUCS_SQL,
-        &[&tenant_str, &workspace_str, &region_str],
+        &[&tenant_str, &workspace_str, &region_str, &actor_str],
     )
     .map_err(|e| ("bind_gucs", e))?;
     Ok(tx)
@@ -204,8 +207,13 @@ impl GenesisStore for PostgresGenesisStore {
             i16::try_from(commit.checkpoint.at.schema).map_err(|_| CollabError::BudgetExceeded)?;
 
         let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        let mut tx = begin_scoped_tx(&mut client, commit.scope, self.region)
-            .map_err(|(stage, e)| self.record_pg_err(stage, &e, None))?;
+        let mut tx = begin_scoped_tx(
+            &mut client,
+            commit.scope,
+            self.region,
+            Some(commit.actor_id),
+        )
+        .map_err(|(stage, e)| self.record_pg_err(stage, &e, None))?;
 
         // 1. Insert immutable source artifact; the `collab_sources_require_published_upload`
         //    trigger enforces that the source passed quarantine and was published as a Drive
@@ -346,7 +354,7 @@ impl GenesisStore for PostgresGenesisStore {
     ) -> Result<Option<GenesisCommit>, CollabError> {
         let epoch_i32 = i32::try_from(epoch).map_err(|_| CollabError::BudgetExceeded)?;
         let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        let mut tx = begin_scoped_tx(&mut client, scope, self.region)
+        let mut tx = begin_scoped_tx(&mut client, scope, self.region, None)
             .map_err(|(stage, e)| self.record_pg_err(stage, &e, None))?;
 
         let row_opt = tx
@@ -431,6 +439,7 @@ impl GenesisStore for PostgresGenesisStore {
 
         Ok(Some(GenesisCommit {
             scope,
+            actor_id: ActorId(Uuid::nil()),
             published_source,
             storage_key,
             source: Artifact {

@@ -11,13 +11,13 @@
 
 use crate::collab::checkpoint::{CheckpointCutKind, CheckpointRecord, CheckpointStatus, RoomScope};
 use crate::collab::crypto::{
-    open_collab_payload, seal_collab_payload, CollabPayloadKind, RoomCipherKey,
+    open_collab_payload_with_dek, seal_collab_payload, CollabPayloadKind, RoomCipherKey,
 };
 use maktab_crypto::SecureRandom;
 #[cfg(not(target_arch = "wasm32"))]
 use maktab_protocol::collab::CollabError;
 use maktab_protocol::collab::{Codec, Digest, PeerId, Stamp, WireErrorCode};
-use maktab_protocol::{ActorId, OperationId};
+use maktab_protocol::{ActorId, KeyId, OperationId};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -44,6 +44,8 @@ pub struct RoomRow {
     pub restore_fenced: bool,
     /// True if the backing Drive item is Private Vault (disallowed for validated collab rooms).
     pub is_vault: bool,
+    /// True if the backing Drive item or any ancestor folder is in Trash.
+    pub trashed: bool,
 }
 
 /// Decrypted WAL change row (`collab_changes`).
@@ -54,6 +56,7 @@ pub struct WalChangeRow {
     pub op_id: OperationId,
     pub peer: PeerId,
     pub actor_id: ActorId,
+    pub dek_id: KeyId,
     pub base_vector: Vec<u8>,
     pub base_frontier: Vec<u8>,
     pub intent_json: Vec<u8>,
@@ -79,6 +82,7 @@ pub struct ReceiptRow {
 pub struct OutboxRow {
     pub event_id: Uuid,
     pub lsn: u64,
+    pub dek_id: KeyId,
     pub payload: Vec<u8>,
     pub dispatched_at_ms: Option<u64>,
 }
@@ -95,6 +99,14 @@ pub struct PeerHighWater {
 pub struct AcquiredLease {
     pub owner: Uuid,
     pub writer_fence: u64,
+    pub lease_until_ms: u64,
+    pub acl_generation: u64,
+    pub restore_generation: Uuid,
+}
+
+/// Result of renewing an active database-clock lease, including live ACL/restore generations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenewedLease {
     pub lease_until_ms: u64,
     pub acl_generation: u64,
     pub restore_generation: Uuid,
@@ -175,7 +187,11 @@ pub enum WalFault {
     FailBeforeCommit,
     FailAfterCommitBeforeAck,
     FailBeforeCas,
+    /// Commits the checkpoint CAS durably, then returns `Err(Unavailable)` (uncertain outcome).
+    CommitThenFailReturn,
     ExpireLeaseOnCommit,
+    /// Simulates a database read outage on the next `load_room` call.
+    FailNextRead,
 }
 
 /// Storage boundary for collaboration room state, encrypted WAL, receipts, checkpoints,
@@ -199,14 +215,15 @@ pub trait RoomWalStore: Send + Sync {
         ttl_ms: u64,
     ) -> Result<AcquiredLease, WireErrorCode>;
 
-    /// Renew an active database-clock lease for `(owner, writer_fence)`.
+    /// Renew an active database-clock lease for `(owner, writer_fence)`, returning the new
+    /// database-clock expiry along with live workspace ACL and restore generations.
     fn renew_lease(
         &self,
         scope: RoomScope,
         owner: Uuid,
         writer_fence: u64,
         ttl_ms: u64,
-    ) -> Result<u64, WireErrorCode>;
+    ) -> Result<RenewedLease, WireErrorCode>;
 
     /// Lookup an idempotency receipt by `(D, op_id)`.
     fn lookup_receipt(
@@ -284,16 +301,20 @@ pub trait RoomWalStore: Send + Sync {
         up_to_lsn: u64,
     ) -> Result<u64, WireErrorCode>;
 
-    /// Atomically publish a verified shallow compaction epoch transition: advances `epoch`
-    /// (`expected_epoch + 1`) and `writer_fence`, sets `checkpoint_id` and `floor_lsn`,
-    /// and never resets or reuses `head_lsn`.
+    /// Atomically publish a verified shallow compaction epoch transition: requires live lease,
+    /// exact `expected_epoch`, `expected_fence`, and exact `expected_head_lsn`, marks
+    /// `archived_checkpoint_id` archived and `shallow_checkpoint_id` verified, advances `epoch`
+    /// (`expected_epoch + 1`) and `writer_fence`, and sets `floor_lsn = expected_head_lsn`.
+    #[allow(clippy::too_many_arguments)]
     fn cas_publish_shallow_epoch(
         &self,
         scope: RoomScope,
+        lease_owner: Uuid,
         expected_epoch: u32,
         expected_fence: u64,
-        checkpoint_id: Uuid,
-        at_lsn: u64,
+        expected_head_lsn: u64,
+        archived_checkpoint_id: Uuid,
+        shallow_checkpoint_id: Uuid,
     ) -> Result<(u32, u64), WireErrorCode>;
 
     /// Count hot WAL rows currently retained for `scope`.
@@ -311,6 +332,7 @@ struct StoredWalEntry {
     op_id: OperationId,
     peer: PeerId,
     actor_id: ActorId,
+    dek_id: KeyId,
     base_vector: Vec<u8>,
     base_frontier: Vec<u8>,
     encrypted_intent: Vec<u8>,
@@ -324,6 +346,7 @@ struct StoredWalEntry {
 struct StoredOutboxEntry {
     event_id: Uuid,
     lsn: u64,
+    dek_id: KeyId,
     encrypted_event: Vec<u8>,
     dispatched_at_ms: Option<u64>,
 }
@@ -412,6 +435,30 @@ impl InMemoryRoomWalStore {
         g.identity_fenced = fenced;
     }
 
+    /// Simulate trashing or restoring the document (or an ancestor folder).
+    pub fn set_trashed(&self, scope: RoomScope, trashed: bool) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) =
+            g.rooms
+                .get_mut(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
+        {
+            st.row.trashed = trashed;
+        }
+    }
+
+    /// Test helper: override the recorded epoch of a stored WAL row to test recovery rejection.
+    pub fn tamper_wal_row_epoch(&self, scope: RoomScope, lsn: u64, new_epoch: u32) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) =
+            g.rooms
+                .get_mut(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
+        {
+            if let Some(ch) = st.changes.get_mut(&lsn) {
+                ch.epoch = new_epoch;
+            }
+        }
+    }
+
     /// Simulate a policy revision change (e.g., sheet range lock or signature guard update).
     pub fn set_policy_rev(&self, scope: RoomScope, policy_rev: u64) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -456,7 +503,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
         mut room: RoomRow,
         mut genesis_checkpoint: CheckpointRecord,
     ) -> Result<(), WireErrorCode> {
-        if room.is_vault {
+        if room.is_vault || room.trashed {
             return Err(WireErrorCode::Denied);
         }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -490,7 +537,11 @@ impl RoomWalStore for InMemoryRoomWalStore {
     }
 
     fn load_room(&self, scope: RoomScope) -> Result<Option<RoomRow>, WireErrorCode> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(g.fault, Some(WalFault::FailNextRead)) {
+            g.fault = None;
+            return Err(WireErrorCode::Unavailable);
+        }
         let Some(st) = g
             .rooms
             .get(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
@@ -526,7 +577,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
         if st.row.restore_fenced {
             return Err(WireErrorCode::Unavailable);
         }
-        if st.row.is_vault {
+        if st.row.is_vault || st.row.trashed {
             return Err(WireErrorCode::Denied);
         }
         if let (Some(cur_owner), Some(until)) = (st.row.lease_owner, st.row.lease_until_ms) {
@@ -553,7 +604,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
         owner: Uuid,
         writer_fence: u64,
         ttl_ms: u64,
-    ) -> Result<u64, WireErrorCode> {
+    ) -> Result<RenewedLease, WireErrorCode> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.identity_fenced {
             return Err(WireErrorCode::Unavailable);
@@ -569,6 +620,9 @@ impl RoomWalStore for InMemoryRoomWalStore {
         if st.row.restore_fenced {
             return Err(WireErrorCode::Unavailable);
         }
+        if st.row.is_vault || st.row.trashed {
+            return Err(WireErrorCode::Denied);
+        }
         if st.row.lease_owner != Some(owner)
             || st.row.writer_fence != writer_fence
             || st.row.lease_until_ms.is_none_or(|until| until <= now)
@@ -577,7 +631,11 @@ impl RoomWalStore for InMemoryRoomWalStore {
         }
         let new_until = now.saturating_add(ttl_ms);
         st.row.lease_until_ms = Some(new_until);
-        Ok(new_until)
+        Ok(RenewedLease {
+            lease_until_ms: new_until,
+            acl_generation: st.row.acl_generation,
+            restore_generation: st.row.restore_generation,
+        })
     }
 
     fn lookup_receipt(
@@ -646,7 +704,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
         if st.row.restore_fenced {
             return Err(WireErrorCode::Unavailable);
         }
-        if st.row.is_vault {
+        if st.row.is_vault || st.row.trashed {
             return Err(WireErrorCode::Denied);
         }
         // Recheck lease owner, expiry, fence.
@@ -729,6 +787,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
         .map_err(|_| WireErrorCode::Unavailable)?;
 
         // Atomic commit: WAL row, receipt, peer HWM, outbox, and head_lsn together.
+        let active_dek = cipher_key.dek_id;
         st.changes.insert(
             new_lsn,
             StoredWalEntry {
@@ -737,6 +796,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
                 op_id: input.op_id,
                 peer: input.peer,
                 actor_id: input.actor_id,
+                dek_id: active_dek,
                 base_vector: input.base_vector,
                 base_frontier: input.base_frontier,
                 encrypted_intent,
@@ -769,6 +829,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
             StoredOutboxEntry {
                 event_id: input.outbox_event_id,
                 lsn: new_lsn,
+                dek_id: active_dek,
                 encrypted_event,
                 dispatched_at_ms: None,
             },
@@ -804,8 +865,9 @@ impl RoomWalStore for InMemoryRoomWalStore {
         let bound = up_to_lsn.unwrap_or(u64::MAX);
         let mut out = Vec::new();
         for (&lsn, ch) in st.changes.range((after_lsn.saturating_add(1))..=bound) {
-            let intent_json = open_collab_payload(
+            let intent_json = open_collab_payload_with_dek(
                 cipher_key,
+                ch.dek_id,
                 scope.tenant_id,
                 scope.workspace_id,
                 scope.doc_id,
@@ -815,8 +877,9 @@ impl RoomWalStore for InMemoryRoomWalStore {
                 &ch.encrypted_intent,
             )
             .map_err(|_| WireErrorCode::CorruptCheckpoint)?;
-            let raw = open_collab_payload(
+            let raw = open_collab_payload_with_dek(
                 cipher_key,
+                ch.dek_id,
                 scope.tenant_id,
                 scope.workspace_id,
                 scope.doc_id,
@@ -832,6 +895,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
                 op_id: ch.op_id,
                 peer: ch.peer,
                 actor_id: ch.actor_id,
+                dek_id: ch.dek_id,
                 base_vector: ch.base_vector.clone(),
                 base_frontier: ch.base_frontier.clone(),
                 intent_json,
@@ -863,8 +927,9 @@ impl RoomWalStore for InMemoryRoomWalStore {
         let mut out = Vec::with_capacity(items.len());
         for ev in items {
             let epoch = st.changes.get(&ev.lsn).map_or(st.row.epoch, |c| c.epoch);
-            let payload = open_collab_payload(
+            let payload = open_collab_payload_with_dek(
                 cipher_key,
+                ev.dek_id,
                 scope.tenant_id,
                 scope.workspace_id,
                 scope.doc_id,
@@ -877,6 +942,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
             out.push(OutboxRow {
                 event_id: ev.event_id,
                 lsn: ev.lsn,
+                dek_id: ev.dek_id,
                 payload,
                 dispatched_at_ms: ev.dispatched_at_ms,
             });
@@ -939,7 +1005,8 @@ impl RoomWalStore for InMemoryRoomWalStore {
         new_floor_lsn: u64,
     ) -> Result<(), WireErrorCode> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(g.fault.take(), Some(WalFault::FailBeforeCas)) {
+        let fault = g.fault.take();
+        if matches!(fault, Some(WalFault::FailBeforeCas)) {
             return Err(WireErrorCode::LeaseLost);
         }
         let st = g
@@ -964,6 +1031,9 @@ impl RoomWalStore for InMemoryRoomWalStore {
         st.row.prev_checkpoint_id = prev;
         st.row.checkpoint_id = Some(checkpoint_id);
         st.row.floor_lsn = new_floor_lsn;
+        if matches!(fault, Some(WalFault::CommitThenFailReturn)) {
+            return Err(WireErrorCode::Unavailable);
+        }
         Ok(())
     }
 
@@ -982,30 +1052,91 @@ impl RoomWalStore for InMemoryRoomWalStore {
             return Err(WireErrorCode::LeaseLost);
         }
         if up_to_lsn > st.row.floor_lsn {
-            return Err(WireErrorCode::InvalidFrame);
+            return Err(WireErrorCode::DuplicateConflict);
         }
+        let active_id = st
+            .row
+            .checkpoint_id
+            .ok_or(WireErrorCode::DuplicateConflict)?;
+        let active = st
+            .checkpoints
+            .get(&active_id)
+            .ok_or(WireErrorCode::DuplicateConflict)?;
+        if active.status != CheckpointStatus::Verified || active.at_lsn < up_to_lsn {
+            return Err(WireErrorCode::DuplicateConflict);
+        }
+        let active_kind = active.cut_kind;
+        let active_epoch = active.epoch;
+
         let before = st.changes.len();
-        st.changes.retain(|&lsn, _| lsn > up_to_lsn);
+        if active_kind == CheckpointCutKind::Full {
+            let prev_id = st
+                .row
+                .prev_checkpoint_id
+                .ok_or(WireErrorCode::DuplicateConflict)?;
+            let prev = st
+                .checkpoints
+                .get(&prev_id)
+                .ok_or(WireErrorCode::DuplicateConflict)?;
+            if !matches!(
+                prev.status,
+                CheckpointStatus::Verified | CheckpointStatus::Archived
+            ) || up_to_lsn > prev.at_lsn
+            {
+                return Err(WireErrorCode::DuplicateConflict);
+            }
+            st.changes.retain(|&lsn, _| lsn > up_to_lsn);
+        } else {
+            let has_archived_prior = st.checkpoints.values().any(|c| {
+                c.cut_kind == CheckpointCutKind::Full
+                    && c.status == CheckpointStatus::Archived
+                    && c.epoch < active_epoch
+                    && c.at_lsn >= up_to_lsn
+            });
+            if !has_archived_prior {
+                return Err(WireErrorCode::DuplicateConflict);
+            }
+            st.changes
+                .retain(|&lsn, ch| !(lsn <= up_to_lsn && ch.epoch < active_epoch));
+        }
         Ok((before - st.changes.len()) as u64)
     }
 
     fn cas_publish_shallow_epoch(
         &self,
         scope: RoomScope,
+        lease_owner: Uuid,
         expected_epoch: u32,
         expected_fence: u64,
-        checkpoint_id: Uuid,
-        at_lsn: u64,
+        expected_head_lsn: u64,
+        archived_checkpoint_id: Uuid,
+        shallow_checkpoint_id: Uuid,
     ) -> Result<(u32, u64), WireErrorCode> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(g.fault.take(), Some(WalFault::FailBeforeCas)) {
+        let fault = g.fault.take();
+        if matches!(fault, Some(WalFault::FailBeforeCas)) {
             return Err(WireErrorCode::LeaseLost);
         }
+        if g.identity_fenced {
+            return Err(WireErrorCode::Unavailable);
+        }
+        let now = g.now_ms;
         let st = g
             .rooms
             .get_mut(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
             .ok_or(WireErrorCode::Denied)?;
-        if st.row.epoch != expected_epoch || st.row.writer_fence != expected_fence {
+        if st.row.restore_fenced {
+            return Err(WireErrorCode::Unavailable);
+        }
+        if st.row.is_vault || st.row.trashed {
+            return Err(WireErrorCode::Denied);
+        }
+        if st.row.lease_owner != Some(lease_owner)
+            || st.row.writer_fence != expected_fence
+            || st.row.lease_until_ms.is_none_or(|until| until <= now)
+            || st.row.epoch != expected_epoch
+            || st.row.head_lsn != expected_head_lsn
+        {
             return Err(WireErrorCode::LeaseLost);
         }
         let new_epoch = expected_epoch
@@ -1016,25 +1147,41 @@ impl RoomWalStore for InMemoryRoomWalStore {
             .writer_fence
             .checked_add(1)
             .ok_or(WireErrorCode::BudgetExceeded)?;
-        let cp = st
-            .checkpoints
-            .get_mut(&checkpoint_id)
-            .ok_or(WireErrorCode::CorruptCheckpoint)?;
-        if cp.epoch != new_epoch || cp.cut_kind != CheckpointCutKind::Shallow {
-            return Err(WireErrorCode::CorruptCheckpoint);
-        }
-        cp.status = CheckpointStatus::Verified;
-        if let Some(old_id) = st.row.checkpoint_id {
-            if let Some(old_cp) = st.checkpoints.get_mut(&old_id) {
-                old_cp.status = CheckpointStatus::Archived;
+
+        {
+            let arch = st
+                .checkpoints
+                .get_mut(&archived_checkpoint_id)
+                .ok_or(WireErrorCode::CorruptCheckpoint)?;
+            if arch.epoch != expected_epoch
+                || arch.cut_kind != CheckpointCutKind::Full
+                || arch.at_lsn != expected_head_lsn
+            {
+                return Err(WireErrorCode::CorruptCheckpoint);
             }
-            st.row.prev_checkpoint_id = Some(old_id);
+            arch.status = CheckpointStatus::Archived;
         }
+        {
+            let cp = st
+                .checkpoints
+                .get_mut(&shallow_checkpoint_id)
+                .ok_or(WireErrorCode::CorruptCheckpoint)?;
+            if cp.epoch != new_epoch
+                || cp.cut_kind != CheckpointCutKind::Shallow
+                || cp.at_lsn != expected_head_lsn
+            {
+                return Err(WireErrorCode::CorruptCheckpoint);
+            }
+            cp.status = CheckpointStatus::Verified;
+        }
+        st.row.prev_checkpoint_id = Some(archived_checkpoint_id);
         st.row.epoch = new_epoch;
         st.row.writer_fence = new_fence;
-        st.row.checkpoint_id = Some(checkpoint_id);
-        // Never reuse a document LSN across epochs: `head_lsn` stays monotonic, floor advances to `at_lsn`.
-        st.row.floor_lsn = at_lsn.min(st.row.head_lsn);
+        st.row.checkpoint_id = Some(shallow_checkpoint_id);
+        st.row.floor_lsn = expected_head_lsn;
+        if matches!(fault, Some(WalFault::CommitThenFailReturn)) {
+            return Err(WireErrorCode::Unavailable);
+        }
         Ok((new_epoch, new_fence))
     }
 
@@ -1152,12 +1299,12 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
             let mut tx = begin_tx(&mut client, room.scope)?;
 
-            // Check live workspace/item access & restore fence state inside the same tx.
+            // Check live workspace/item access, trash, & restore fence state under FOR SHARE lock.
             let access = tx
                 .query_opt(
                     "SELECT acl_epoch, restore_generation, reconcile_pending, identity_fenced, \
-                            encryption_mode, home_region \
-                       FROM collab_room_access_state($1)",
+                            encryption_mode, home_region, trashed \
+                       FROM collab_room_access_state_locked($1)",
                     &[&room.scope.doc_id.0],
                 )
                 .map_err(|e| map_pg_err(&e))?
@@ -1168,10 +1315,11 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let identity_fenced: bool = access.get(3);
             let mode: String = access.get(4);
             let region_str: String = access.get(5);
+            let trashed: bool = access.get(6);
             if reconcile_pending || identity_fenced {
                 return Err(WireErrorCode::Unavailable);
             }
-            if mode != "standard" {
+            if mode != "standard" || trashed {
                 return Err(WireErrorCode::Denied);
             }
             if region_str != room.scope.region.as_str() {
@@ -1216,12 +1364,12 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
 
             tx.execute(
                 "INSERT INTO collab_checkpoints \
-                    (tenant_id, workspace_id, doc_id, checkpoint_id, epoch, at_lsn, \
+                    (tenant_id, workspace_id, doc_id, checkpoint_id, epoch, at_lsn, dek_id, \
                      stamp_vector, stamp_frontier, blob_handle, pending_blob_handle, \
                      manifest_digest, digest, pending_digest, byte_len, peer_hwm_json, \
                      cut_kind, status) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                         ($15::text)::jsonb, $16, 'verified')",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+                         ($16::text)::jsonb, $17, 'verified')",
                 &[
                     &room.scope.tenant_id.0,
                     &room.scope.workspace_id.0,
@@ -1229,6 +1377,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                     &cp.checkpoint_id,
                     &epoch_i32,
                     &at_lsn_i64,
+                    &cp.dek_id.0,
                     &cp.stamp.vector.as_slice(),
                     &cp.stamp.frontier.as_slice(),
                     &cp.blob_handle,
@@ -1280,7 +1429,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let access = tx
                 .query_opt(
                     "SELECT acl_epoch, restore_generation, reconcile_pending, identity_fenced, \
-                            encryption_mode \
+                            encryption_mode, trashed \
                        FROM collab_room_access_state($1)",
                     &[&scope.doc_id.0],
                 )
@@ -1304,6 +1453,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let lease_until_ms: Option<i64> = row.get(13);
             let mut restore_fenced = false;
             let mut is_vault = false;
+            let mut trashed = false;
             if let Some(a) = access {
                 acl_gen = a.get::<_, i64>(0) as u64;
                 restore_gen = a.get(1);
@@ -1312,6 +1462,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 let mode: String = a.get(4);
                 restore_fenced = rec_pend || id_fenced;
                 is_vault = mode != "standard";
+                trashed = a.get(5);
             }
 
             Ok(Some(RoomRow {
@@ -1332,6 +1483,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 lease_until_ms: lease_until_ms.map(|v| v.max(0) as u64),
                 restore_fenced,
                 is_vault,
+                trashed,
             }))
         }
 
@@ -1369,19 +1521,25 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             owner: Uuid,
             writer_fence: u64,
             ttl_ms: u64,
-        ) -> Result<u64, WireErrorCode> {
+        ) -> Result<RenewedLease, WireErrorCode> {
             let fence_i64 = i64::try_from(writer_fence).map_err(|_| WireErrorCode::InvalidFrame)?;
             let ttl_i32 = i32::try_from(ttl_ms).map_err(|_| WireErrorCode::InvalidFrame)?;
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
             let mut tx = begin_tx(&mut client, scope)?;
             let row = tx
                 .query_one(
-                    "SELECT floor(extract(epoch FROM collab_room_renew_lease($1, $2, $3, $4)) * 1000)::bigint",
+                    "SELECT floor(extract(epoch FROM lease_until) * 1000)::bigint, \
+                            acl_epoch, restore_generation \
+                       FROM collab_room_renew_lease($1, $2, $3, $4)",
                     &[&scope.doc_id.0, &owner, &fence_i64, &ttl_i32],
                 )
                 .map_err(|e| map_pg_err(&e))?;
             tx.commit().map_err(|e| map_pg_err(&e))?;
-            Ok(row.get::<_, i64>(0).max(0) as u64)
+            Ok(RenewedLease {
+                lease_until_ms: row.get::<_, i64>(0).max(0) as u64,
+                acl_generation: row.get::<_, i64>(1) as u64,
+                restore_generation: row.get(2),
+            })
         }
 
         fn lookup_receipt(
@@ -1514,12 +1672,13 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
             let mut tx = begin_tx(&mut client, input.scope)?;
 
-            // Lock room row and verify live access/restore-fence state in the same transaction.
+            // Lock workspace row FOR SHARE first (same lock order as Drive sharing/trash),
+            // then check restore-fence, Standard mode, non-trashed chain, and live ACL/restore.
             let access = tx
                 .query_opt(
                     "SELECT acl_epoch, restore_generation, reconcile_pending, identity_fenced, \
-                            encryption_mode \
-                       FROM collab_room_access_state($1)",
+                            encryption_mode, trashed \
+                       FROM collab_room_access_state_locked($1)",
                     &[&input.scope.doc_id.0],
                 )
                 .map_err(|e| map_pg_err(&e))?
@@ -1529,10 +1688,11 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let rec_pend: bool = access.get(2);
             let id_fenced: bool = access.get(3);
             let mode: String = access.get(4);
+            let trashed: bool = access.get(5);
             if rec_pend || id_fenced {
                 return Err(WireErrorCode::Unavailable);
             }
-            if mode != "standard" {
+            if mode != "standard" || trashed {
                 return Err(WireErrorCode::Denied);
             }
             if live_acl as u64 != input.expected_acl_generation
@@ -1541,15 +1701,18 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 return Err(WireErrorCode::Revoked);
             }
 
+            // Advance head_lsn and sync live acl_generation / restore_generation on the room row
+            // so an unrelated sharing change or completed restore never requires a new lease.
             let updated = tx
                 .query_opt(
                     "UPDATE collab_rooms \
-                        SET head_lsn = $10 \
+                        SET head_lsn = $9, \
+                            acl_generation = $10, \
+                            restore_generation = $11 \
                       WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
                         AND lease_owner = $4 AND writer_fence = $5 \
                         AND lease_until > pg_catalog.clock_timestamp() \
                         AND epoch = $6 AND head_lsn = $7 AND policy_rev = $8 \
-                        AND acl_generation = $9 \
                      RETURNING floor(extract(epoch FROM pg_catalog.clock_timestamp()) * 1000)::bigint",
                     &[
                         &input.scope.tenant_id.0,
@@ -1560,8 +1723,9 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                         &epoch_i32,
                         &expected_head_i64,
                         &policy_i64,
-                        &live_acl,
                         &new_lsn_i64,
+                        &live_acl,
+                        &live_restore,
                     ],
                 )
                 .map_err(|e| map_pg_err(&e))?;
@@ -1569,13 +1733,14 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 return Err(WireErrorCode::LeaseLost);
             };
             let committed_at_ms = u_row.get::<_, i64>(0).max(0) as u64;
+            let active_dek = cipher_key.dek_id.0;
 
             tx.execute(
                 "INSERT INTO collab_changes \
                     (tenant_id, workspace_id, doc_id, lsn, epoch, op_id, peer_id, actor_id, \
-                     base_vector, base_frontier, encrypted_intent, encrypted_raw, raw_sha256, \
-                     policy_rev) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                     dek_id, base_vector, base_frontier, encrypted_intent, encrypted_raw, \
+                     raw_sha256, policy_rev) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
                 &[
                     &input.scope.tenant_id.0,
                     &input.scope.workspace_id.0,
@@ -1585,6 +1750,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                     &input.op_id.0,
                     &peer_i64,
                     &input.actor_id.0,
+                    &active_dek,
                     &input.base_vector.as_slice(),
                     &input.base_frontier.as_slice(),
                     &encrypted_intent.as_slice(),
@@ -1635,14 +1801,15 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
 
             tx.execute(
                 "INSERT INTO collab_outbox \
-                    (tenant_id, workspace_id, doc_id, event_id, lsn, encrypted_event) \
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+                    (tenant_id, workspace_id, doc_id, event_id, lsn, dek_id, encrypted_event) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
                 &[
                     &input.scope.tenant_id.0,
                     &input.scope.workspace_id.0,
                     &input.scope.doc_id.0,
                     &input.outbox_event_id,
                     &new_lsn_i64,
+                    &active_dek,
                     &encrypted_event.as_slice(),
                 ],
             )
@@ -1670,9 +1837,9 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let mut tx = begin_tx(&mut client, scope)?;
             let rows = tx
                 .query(
-                    "SELECT lsn, epoch, op_id, peer_id, actor_id, base_vector, base_frontier, \
-                            encrypted_intent, encrypted_raw, raw_sha256, policy_rev, \
-                            floor(extract(epoch FROM committed_at) * 1000)::bigint \
+                    "SELECT lsn, epoch, op_id, peer_id, actor_id, dek_id, base_vector, \
+                            base_frontier, encrypted_intent, encrypted_raw, raw_sha256, \
+                            policy_rev, floor(extract(epoch FROM committed_at) * 1000)::bigint \
                        FROM collab_changes \
                       WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
                         AND lsn > $4 AND lsn <= $5 \
@@ -1692,10 +1859,12 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             for row in rows {
                 let lsn = row.get::<_, i64>(0) as u64;
                 let epoch = row.get::<_, i32>(1) as u32;
-                let encrypted_intent: Vec<u8> = row.get(7);
-                let encrypted_raw: Vec<u8> = row.get(8);
-                let intent_json = open_collab_payload(
+                let row_dek = KeyId(row.get(5));
+                let encrypted_intent: Vec<u8> = row.get(8);
+                let encrypted_raw: Vec<u8> = row.get(9);
+                let intent_json = open_collab_payload_with_dek(
                     cipher_key,
+                    row_dek,
                     scope.tenant_id,
                     scope.workspace_id,
                     scope.doc_id,
@@ -1705,8 +1874,9 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                     &encrypted_intent,
                 )
                 .map_err(|_| WireErrorCode::CorruptCheckpoint)?;
-                let raw = open_collab_payload(
+                let raw = open_collab_payload_with_dek(
                     cipher_key,
+                    row_dek,
                     scope.tenant_id,
                     scope.workspace_id,
                     scope.doc_id,
@@ -1722,13 +1892,14 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                     op_id: OperationId(row.get(2)),
                     peer: PeerId(row.get::<_, i64>(3) as u64),
                     actor_id: ActorId(row.get(4)),
-                    base_vector: row.get(5),
-                    base_frontier: row.get(6),
+                    dek_id: row_dek,
+                    base_vector: row.get(6),
+                    base_frontier: row.get(7),
                     intent_json,
                     raw,
-                    raw_sha256: parse_digest(row.get(9))?,
-                    policy_rev: row.get::<_, i64>(10) as u64,
-                    committed_at_ms: row.get::<_, i64>(11).max(0) as u64,
+                    raw_sha256: parse_digest(row.get(10))?,
+                    policy_rev: row.get::<_, i64>(11) as u64,
+                    committed_at_ms: row.get::<_, i64>(12).max(0) as u64,
                 });
             }
             Ok(out)
@@ -1743,7 +1914,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let mut tx = begin_tx(&mut client, scope)?;
             let rows = tx
                 .query(
-                    "SELECT o.event_id, o.lsn, o.encrypted_event, \
+                    "SELECT o.event_id, o.lsn, o.dek_id, o.encrypted_event, \
                             coalesce(c.epoch, r.epoch) \
                        FROM collab_outbox o \
                        JOIN collab_rooms r \
@@ -1762,10 +1933,12 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 let lsn = row.get::<_, i64>(1) as u64;
-                let enc: Vec<u8> = row.get(2);
-                let epoch = row.get::<_, i32>(3) as u32;
-                let payload = open_collab_payload(
+                let row_dek = KeyId(row.get(2));
+                let enc: Vec<u8> = row.get(3);
+                let epoch = row.get::<_, i32>(4) as u32;
+                let payload = open_collab_payload_with_dek(
                     cipher_key,
+                    row_dek,
                     scope.tenant_id,
                     scope.workspace_id,
                     scope.doc_id,
@@ -1778,6 +1951,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 out.push(OutboxRow {
                     event_id: row.get(0),
                     lsn,
+                    dek_id: row_dek,
                     payload,
                     dispatched_at_ms: None,
                 });
@@ -1822,12 +1996,12 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let mut tx = begin_tx(&mut client, scope)?;
             tx.execute(
                 "INSERT INTO collab_checkpoints \
-                    (tenant_id, workspace_id, doc_id, checkpoint_id, epoch, at_lsn, \
+                    (tenant_id, workspace_id, doc_id, checkpoint_id, epoch, at_lsn, dek_id, \
                      stamp_vector, stamp_frontier, blob_handle, pending_blob_handle, \
                      manifest_digest, digest, pending_digest, byte_len, peer_hwm_json, \
                      cut_kind, status) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                         ($15::text)::jsonb, $16, 'staged')",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+                         ($16::text)::jsonb, $17, 'staged')",
                 &[
                     &scope.tenant_id.0,
                     &scope.workspace_id.0,
@@ -1835,6 +2009,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                     &cp.checkpoint_id,
                     &epoch_i32,
                     &at_lsn_i64,
+                    &cp.dek_id.0,
                     &cp.stamp.vector.as_slice(),
                     &cp.stamp.frontier.as_slice(),
                     &cp.blob_handle,
@@ -1860,7 +2035,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let mut tx = begin_tx(&mut client, scope)?;
             let row_opt = tx
                 .query_opt(
-                    "SELECT c.epoch, c.at_lsn, c.stamp_vector, c.stamp_frontier, \
+                    "SELECT c.epoch, c.at_lsn, c.dek_id, c.stamp_vector, c.stamp_frontier, \
                             c.blob_handle, c.pending_blob_handle, c.manifest_digest, \
                             c.digest, c.pending_digest, c.byte_len, c.peer_hwm_json::text, \
                             c.cut_kind, c.status, r.codec, r.schema_ver \
@@ -1883,42 +2058,44 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 return Ok(None);
             };
             let epoch = row.get::<_, i32>(0) as u32;
-            let codec_str: String = row.get(13);
+            let dek_id = KeyId(row.get(2));
+            let codec_str: String = row.get(14);
             let codec = Codec::from_code(&codec_str).ok_or(WireErrorCode::CodecMismatch)?;
-            let schema = row.get::<_, i16>(14) as u16;
-            let hwm_str: String = row.get(10);
+            let schema = row.get::<_, i16>(15) as u16;
+            let hwm_str: String = row.get(11);
             let peer_hwm: BTreeMap<u64, u64> = serde_json::from_str(&hwm_str).unwrap_or_default();
-            let cut_kind = match row.get::<_, String>(11).as_str() {
+            let cut_kind = match row.get::<_, String>(12).as_str() {
                 "shallow" => CheckpointCutKind::Shallow,
                 _ => CheckpointCutKind::Full,
             };
-            let status = match row.get::<_, String>(12).as_str() {
+            let status = match row.get::<_, String>(13).as_str() {
                 "verified" => CheckpointStatus::Verified,
                 "archived" => CheckpointStatus::Archived,
                 "superseded" => CheckpointStatus::Superseded,
                 _ => CheckpointStatus::Staged,
             };
             let pending_digest = row
-                .get::<_, Option<Vec<u8>>>(8)
+                .get::<_, Option<Vec<u8>>>(9)
                 .map(parse_digest)
                 .transpose()?;
             Ok(Some(CheckpointRecord {
                 checkpoint_id,
                 epoch,
                 at_lsn: row.get::<_, i64>(1) as u64,
+                dek_id,
                 stamp: Stamp {
                     codec,
                     schema,
                     epoch,
-                    vector: row.get(2),
-                    frontier: row.get(3),
+                    vector: row.get(3),
+                    frontier: row.get(4),
                 },
-                blob_handle: row.get(4),
-                pending_blob_handle: row.get(5),
-                manifest_digest: parse_digest(row.get(6))?,
-                digest: parse_digest(row.get(7))?,
+                blob_handle: row.get(5),
+                pending_blob_handle: row.get(6),
+                manifest_digest: parse_digest(row.get(7))?,
+                digest: parse_digest(row.get(8))?,
                 pending_digest,
-                byte_len: row.get::<_, i64>(9) as u64,
+                byte_len: row.get::<_, i64>(10) as u64,
                 peer_hwm,
                 cut_kind,
                 status,
@@ -1941,19 +2118,25 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 i64::try_from(new_floor_lsn).map_err(|_| WireErrorCode::InvalidFrame)?;
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
             let mut tx = begin_tx(&mut client, scope)?;
-            tx.execute(
-                "UPDATE collab_checkpoints SET status = 'verified' \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
-                    AND checkpoint_id = $4 AND epoch = $5 AND cut_kind = 'full'",
-                &[
-                    &scope.tenant_id.0,
-                    &scope.workspace_id.0,
-                    &scope.doc_id.0,
-                    &checkpoint_id,
-                    &epoch_i32,
-                ],
-            )
-            .map_err(|e| map_pg_err(&e))?;
+            let cp_updated = tx
+                .execute(
+                    "UPDATE collab_checkpoints SET status = 'verified' \
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
+                        AND checkpoint_id = $4 AND epoch = $5 AND cut_kind = 'full' \
+                        AND at_lsn = $6",
+                    &[
+                        &scope.tenant_id.0,
+                        &scope.workspace_id.0,
+                        &scope.doc_id.0,
+                        &checkpoint_id,
+                        &epoch_i32,
+                        &floor_i64,
+                    ],
+                )
+                .map_err(|e| map_pg_err(&e))?;
+            if cp_updated != 1 {
+                return Err(WireErrorCode::CorruptCheckpoint);
+            }
             let count = tx
                 .execute(
                     "UPDATE collab_rooms \
@@ -1973,7 +2156,7 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                     ],
                 )
                 .map_err(|e| map_pg_err(&e))?;
-            if count == 0 {
+            if count != 1 {
                 return Err(WireErrorCode::LeaseLost);
             }
             tx.commit().map_err(|e| map_pg_err(&e))
@@ -2003,70 +2186,39 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
         fn cas_publish_shallow_epoch(
             &self,
             scope: RoomScope,
+            lease_owner: Uuid,
             expected_epoch: u32,
             expected_fence: u64,
-            checkpoint_id: Uuid,
-            at_lsn: u64,
+            expected_head_lsn: u64,
+            archived_checkpoint_id: Uuid,
+            shallow_checkpoint_id: Uuid,
         ) -> Result<(u32, u64), WireErrorCode> {
-            let new_epoch = expected_epoch
-                .checked_add(1)
-                .ok_or(WireErrorCode::BudgetExceeded)?;
-            let new_fence = expected_fence
-                .checked_add(1)
-                .ok_or(WireErrorCode::BudgetExceeded)?;
             let old_epoch_i32 =
                 i32::try_from(expected_epoch).map_err(|_| WireErrorCode::InvalidFrame)?;
-            let new_epoch_i32 =
-                i32::try_from(new_epoch).map_err(|_| WireErrorCode::InvalidFrame)?;
             let old_fence_i64 =
                 i64::try_from(expected_fence).map_err(|_| WireErrorCode::InvalidFrame)?;
-            let new_fence_i64 =
-                i64::try_from(new_fence).map_err(|_| WireErrorCode::InvalidFrame)?;
-            let at_lsn_i64 = i64::try_from(at_lsn).map_err(|_| WireErrorCode::InvalidFrame)?;
+            let head_lsn_i64 =
+                i64::try_from(expected_head_lsn).map_err(|_| WireErrorCode::InvalidFrame)?;
 
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
             let mut tx = begin_tx(&mut client, scope)?;
-            tx.execute(
-                "UPDATE collab_checkpoints SET status = 'verified' \
-                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
-                    AND checkpoint_id = $4 AND epoch = $5 AND cut_kind = 'shallow'",
-                &[
-                    &scope.tenant_id.0,
-                    &scope.workspace_id.0,
-                    &scope.doc_id.0,
-                    &checkpoint_id,
-                    &new_epoch_i32,
-                ],
-            )
-            .map_err(|e| map_pg_err(&e))?;
-            let count = tx
-                .execute(
-                    "UPDATE collab_rooms \
-                        SET prev_checkpoint_id = checkpoint_id, \
-                            checkpoint_id = $6, \
-                            epoch = $7, \
-                            writer_fence = $8, \
-                            floor_lsn = least($9, head_lsn) \
-                      WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
-                        AND epoch = $4 AND writer_fence = $5",
+            let row = tx
+                .query_one(
+                    "SELECT new_epoch, new_fence \
+                       FROM collab_room_publish_shallow_epoch($1, $2, $3, $4, $5, $6, $7)",
                     &[
-                        &scope.tenant_id.0,
-                        &scope.workspace_id.0,
                         &scope.doc_id.0,
+                        &lease_owner,
                         &old_epoch_i32,
                         &old_fence_i64,
-                        &checkpoint_id,
-                        &new_epoch_i32,
-                        &new_fence_i64,
-                        &at_lsn_i64,
+                        &head_lsn_i64,
+                        &archived_checkpoint_id,
+                        &shallow_checkpoint_id,
                     ],
                 )
                 .map_err(|e| map_pg_err(&e))?;
-            if count == 0 {
-                return Err(WireErrorCode::LeaseLost);
-            }
             tx.commit().map_err(|e| map_pg_err(&e))?;
-            Ok((new_epoch, new_fence))
+            Ok((row.get::<_, i32>(0) as u32, row.get::<_, i64>(1) as u64))
         }
 
         fn hot_tail_stats(&self, scope: RoomScope) -> Result<(u64, u64), WireErrorCode> {

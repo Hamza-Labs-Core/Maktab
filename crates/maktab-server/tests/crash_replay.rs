@@ -7,23 +7,24 @@ use maktab_collab::engine::{EngineCapabilities, EngineConfig};
 use maktab_collab::open_engine;
 use maktab_crypto::{CryptoError, OsRandom, SecureRandom};
 use maktab_protocol::collab::{
-    ActionSource, Codec, Cut, Digest, EntityId, FrameBody, HelloPayload, Intent, LocalOrigin,
-    OfferMetadata, PeerId, PresencePayload, WireErrorCode, COLLAB_SCHEMA_VERSION,
+    encode_frame, ActionSource, Codec, Cut, Digest, EntityId, FrameBody, HelloPayload, Intent,
+    LocalOrigin, OfferMetadata, PeerId, PresencePayload, WireErrorCode, COLLAB_SCHEMA_VERSION,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, KeyId, TenantId, WorkspaceId,
 };
 use maktab_server::collab::{
     serve_authenticated_checkpoint_download, upload_and_verify_checkpoint, AuthenticatedSession,
-    CheckpointCutKind, CheckpointDownloadRequest, CompactionConfig, InMemoryCheckpointBlobStore,
-    InMemoryRoomWalStore, PostgresRoomWalStore, RoomActor, RoomCipherKey, RoomOutbound, RoomRow,
-    RoomScope, RoomWalStore, TestRoomPolicyGuard, WalFault,
+    CheckpointCutKind, CheckpointDownloadRequest, CollabSocketSession, CompactionConfig,
+    InMemoryCheckpointBlobStore, InMemoryOutboxConsumer, InMemoryRoomWalStore,
+    PostgresRoomWalStore, RoomActor, RoomCipherKey, RoomOutbound, RoomRow, RoomScope, RoomWalStore,
+    TestRoomPolicyGuard, WalFault, WsMessage,
 };
 use maktab_server::db::{COLLAB_SERVICE_ROLE, PIN_SEARCH_PATH_SQL, SET_COLLAB_ROLE_SQL};
 use maktab_server::MIGRATIONS;
 use postgres::{Client, NoTls};
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Barrier, Mutex, OnceLock};
 use uuid::Uuid;
 
 struct DetRng(std::sync::atomic::AtomicU8);
@@ -49,11 +50,7 @@ fn scope(seed: u128) -> RoomScope {
 }
 
 fn cipher_key(region: HomeRegion) -> RoomCipherKey {
-    RoomCipherKey {
-        region,
-        dek_id: KeyId(Uuid::from_u128(0xD502)),
-        dek: [0xA5u8; 32],
-    }
+    RoomCipherKey::new(region, KeyId(Uuid::from_u128(0xD502)), [0xA5u8; 32])
 }
 
 fn make_session(scope: RoomScope, id: u128, peer: u64) -> AuthenticatedSession {
@@ -135,6 +132,7 @@ fn create_room_world(
             lease_until_ms: None,
             restore_fenced: false,
             is_vault: false,
+            trashed: false,
         },
         cp_rec,
     )
@@ -249,7 +247,7 @@ fn chaos_crashes_before_commit_after_commit_before_ack_and_lease_fencing() {
     )
     .expect("new owner takes over expired lease");
     assert_eq!(
-        new_room.replayed_outbox_events().len(),
+        new_room.pending_outbox_events().len(),
         1,
         "crash between commit and publish must replay outbox on restart"
     );
@@ -770,6 +768,12 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
         )
         .unwrap();
         tx.execute(
+            "INSERT INTO workspace_members (tenant_id, workspace_id, principal_id, kind, active) \
+             VALUES ($1, $2, $3, 'member', true)",
+            &[&sc.tenant_id.0, &sc.workspace_id.0, &actor_id],
+        )
+        .unwrap();
+        tx.execute(
             "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
              VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4, 'standard')",
             &[&sc.tenant_id.0, &sc.workspace_id.0, &root_id, &actor_id],
@@ -852,6 +856,12 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
             &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &version_id, &actor_id, &op_id, &final_ref.as_slice()],
         )
         .unwrap();
+        let actor_s = actor_id.to_string();
+        tx.execute(
+            "SELECT pg_catalog.set_config('maktab.actor_id', $1::text, true)",
+            &[&actor_s],
+        )
+        .unwrap();
         let src_blob_id = Uuid::from_u128(0x4499);
         tx.execute(
             "INSERT INTO collab_sources (tenant_id, workspace_id, blob_id, native_kind, sha256, byte_len, storage_key, source_item_id, source_version_seq, source_upload_id, source_final_ref) \
@@ -928,6 +938,7 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
                 lease_until_ms: None,
                 restore_fenced: false,
                 is_vault: false,
+                trashed: false,
             },
             cp_rec,
         )
@@ -1007,8 +1018,9 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
         Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
     ));
 
-    // Full compaction in Postgres prunes covered hot WAL rows while preserving receipts!
-    let comp = room
+    // First full compaction has prev = genesis (at_lsn = 0), so 0 rows are pruned
+    // (keeping LSN 1 in WAL so fallback to genesis still recovers the exact document!).
+    let comp1 = room
         .compact_full(
             &OsRandom,
             CompactionConfig {
@@ -1017,9 +1029,56 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
                 prune_covered_hot_rows: true,
             },
         )
-        .expect("postgres full compaction");
-    assert_eq!(comp.pruned_rows, 1);
+        .expect("first postgres full compaction");
+    assert_eq!(comp1.pruned_rows, 0);
     assert!(room.wal().lookup_receipt(sc, b1.op_id).unwrap().is_some());
+
+    // Second edit + second full compaction now has prev = comp1 (at_lsn = 1), so LSN 1 is pruned
+    // while LSN 2 stays in WAL for fallback to comp1!
+    let b2 = client
+        .transact(
+            LocalOrigin {
+                doc_id: sc.doc_id,
+                account_id: s1.actor_id,
+                peer: s1.bound_peer,
+                action_group: Uuid::from_u128(2),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("subtitle"),
+                value: Some(String::from("ثاني")),
+            },
+        )
+        .unwrap();
+    let o2 = OfferMetadata::from_parts(
+        b2.op_id,
+        b2.peer,
+        b2.base.clone(),
+        serde_json::to_vec(&b2.intent).unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap();
+    let ack2 = room.handle_client_offer(s1.session_id, &o2, &b2.raw, 2, &OsRandom);
+    assert!(matches!(
+        ack2.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 2
+    ));
+    let comp2 = room
+        .compact_full(
+            &OsRandom,
+            CompactionConfig {
+                batch_threshold: 1,
+                tail_bytes_threshold: 1,
+                prune_covered_hot_rows: true,
+            },
+        )
+        .expect("second postgres full compaction");
+    assert_eq!(comp2.pruned_rows, 1);
+    assert!(room.wal().lookup_receipt(sc, b1.op_id).unwrap().is_some());
+    assert!(room.wal().lookup_receipt(sc, b2.op_id).unwrap().is_some());
 
     // Verify RLS isolation: wrong workspace sees 0 rows in `collab_rooms`.
     {
@@ -1056,4 +1115,1801 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
     drop(room);
     drop(migrator);
     let _ = admin.batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"));
+}
+
+// ---------------------------------------------------------------------------
+// Review round 1 & 2 regression tests (Items 2, 3, 5, 7, 8, 9, 10, 11, 14, 15, 22, 25, 27)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn full_compaction_fallback_with_production_pruning_enabled_recovers_exact_document() {
+    let (sc, key, wal, blobs, mut room) = create_room_world(40);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(sc, 1, 41);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: Digest([0x77; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let origin = LocalOrigin {
+        doc_id: sc.doc_id,
+        account_id: s1.actor_id,
+        peer: s1.bound_peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    let node_id = EntityId(Uuid::from_u128(0xE401));
+    let mut commit = |intent: Intent, counter: u64| {
+        let b = client.transact(origin, intent).unwrap();
+        let o = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(counter);
+        let res = room.handle_client_offer(s1.session_id, &o, &b.raw, counter, &OsRandom);
+        assert!(matches!(
+            res.first(),
+            Some(RoomOutbound::Control(FrameBody::Ack(_)))
+        ));
+    };
+
+    commit(
+        Intent::CreateNode {
+            id: node_id,
+            parent: None,
+            index: Some(0),
+            node_kind: String::from("paragraph"),
+            attrs: BTreeMap::new(),
+        },
+        1,
+    );
+    commit(
+        Intent::TextInsert {
+            target: node_id,
+            pos: 0,
+            text: String::from("أولاً "),
+        },
+        2,
+    );
+
+    // Pruning BEFORE any prior verified checkpoint (prev_checkpoint_id is None) MUST fail!
+    assert_eq!(
+        wal.prune_covered_changes(sc, 1),
+        Err(WireErrorCode::CorruptCheckpoint)
+    );
+
+    let prod_cfg = CompactionConfig {
+        batch_threshold: 1,
+        tail_bytes_threshold: 1,
+        prune_covered_hot_rows: true, // PRODUCTION PRUNING ON!
+    };
+    // Compaction 1 at LSN 2 (prev = genesis @ 0) -> prunes 0 rows!
+    let cp1 = room.compact_full(&OsRandom, prod_cfg).expect("cp1");
+    assert_eq!(cp1.pruned_rows, 0);
+    // Attempting to prune past prev.at_lsn (0) MUST be rejected!
+    assert_eq!(
+        wal.prune_covered_changes(sc, 2),
+        Err(WireErrorCode::CorruptCheckpoint)
+    );
+
+    commit(
+        Intent::TextInsert {
+            target: node_id,
+            pos: "أولاً ".chars().count() as u32,
+            text: String::from("ثانياً"),
+        },
+        3,
+    );
+
+    // Compaction 2 at LSN 3 (prev = cp1 @ 2) WITH PRODUCTION PRUNING ON:
+    // prunes ONLY LSN 1..=2, keeping LSN 3 so fallback to cp1 @ 2 + tail LSN 3 recovers exact text!
+    let cp2 = room.compact_full(&OsRandom, prod_cfg).expect("cp2");
+    assert_eq!(cp2.pruned_rows, 2);
+
+    // Corrupt latest checkpoint blob cp2 -> RoomActor::open MUST recover exact text via cp1 + LSN 3!
+    blobs.corrupt_blob(&cp2.checkpoint.blob_handle);
+    wal.advance_clock_ms(20_000);
+    let reopened = RoomActor::open(
+        sc,
+        Uuid::from_u128(0x9402),
+        wal.clone(),
+        blobs.clone(),
+        TestRoomPolicyGuard::permissive(),
+        key,
+        caps,
+    )
+    .expect("fallback with production pruning enabled must succeed");
+    assert!(reopened.recovered_from_fallback());
+    assert_eq!(
+        reopened.project().unwrap().plain_text(node_id).as_deref(),
+        Some("أولاً ثانياً")
+    );
+}
+
+#[test]
+fn shallow_publish_aborts_on_concurrent_head_advance_and_recovery_rejects_unexpected_tail_epoch() {
+    let (sc, key, wal, blobs, mut room) = create_room_world(41);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(sc, 1, 42);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: Digest([0x77; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let origin = LocalOrigin {
+        doc_id: sc.doc_id,
+        account_id: s1.actor_id,
+        peer: s1.bound_peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+
+    // Commit H = 1 and H+1 = 2 under the SAME fence.
+    for i in 1u64..=2 {
+        let b = client
+            .transact(
+                origin,
+                Intent::SetMetadata {
+                    key: format!("k{i}"),
+                    value: Some(format!("v{i}")),
+                },
+            )
+            .unwrap();
+        let o = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(i);
+        let r = room.handle_client_offer(s1.session_id, &o, &b.raw, i, &OsRandom);
+        assert!(matches!(
+            r.first(),
+            Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == i
+        ));
+    }
+
+    // Attempt shallow publication expecting head_lsn = 1 while head_lsn is now 2 under SAME fence!
+    let cp_full = room.prepare_full_compaction().unwrap().checkpoint;
+    let mut cp_shallow = cp_full.clone();
+    cp_shallow.at.epoch = 2;
+    let arch_id = Uuid::from_u128(0xA411);
+    let shal_id = Uuid::from_u128(0xA412);
+    let arch_rec = upload_and_verify_checkpoint(
+        &blobs,
+        &key,
+        &OsRandom,
+        sc,
+        arch_id,
+        1,
+        &cp_full,
+        BTreeMap::new(),
+        CheckpointCutKind::Full,
+    )
+    .unwrap();
+    let shal_rec = upload_and_verify_checkpoint(
+        &blobs,
+        &key,
+        &OsRandom,
+        sc,
+        shal_id,
+        1,
+        &cp_shallow,
+        BTreeMap::new(),
+        CheckpointCutKind::Shallow,
+    )
+    .unwrap();
+    wal.stage_checkpoint(sc, arch_rec).unwrap();
+    wal.stage_checkpoint(sc, shal_rec).unwrap();
+    let owner = room.room().lease_owner.unwrap();
+    let fence = room.room().writer_fence;
+    assert_eq!(
+        wal.cas_publish_shallow_epoch(sc, owner, 1, fence, 1, arch_id, shal_id),
+        Err(WireErrorCode::LeaseLost),
+        "shallow publish MUST abort if H+1 committed under same fence!"
+    );
+    assert_eq!(wal.load_room(sc).unwrap().unwrap().epoch, 1);
+    assert_eq!(wal.load_room(sc).unwrap().unwrap().head_lsn, 2);
+
+    // Unexpected epoch in WAL tail MUST be rejected during recovery!
+    wal.tamper_wal_row_epoch(sc, 2, 99);
+    wal.advance_clock_ms(20_000);
+    assert_eq!(
+        RoomActor::open(
+            sc,
+            Uuid::from_u128(0x9413),
+            wal,
+            blobs,
+            TestRoomPolicyGuard::permissive(),
+            key,
+            caps,
+        )
+        .err(),
+        Some(WireErrorCode::CorruptCheckpoint)
+    );
+}
+
+#[test]
+fn outbox_dispatch_marks_only_after_consumer_accepts_and_deduplicates_retries() {
+    let (sc, key, wal, blobs, mut room) = create_room_world(42);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(sc, 1, 43);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: Digest([0x77; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = client
+        .transact(
+            LocalOrigin {
+                doc_id: sc.doc_id,
+                account_id: s1.actor_id,
+                peer: s1.bound_peer,
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("outbox_k"),
+                value: Some(String::from("v")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap();
+    let _ = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
+
+    // Outbox event MUST NOT be marked dispatched until a durable consumer accepts it!
+    assert_eq!(wal.read_undispatched_outbox(sc, &key).unwrap().len(), 1);
+    let consumer = InMemoryOutboxConsumer::new();
+    consumer.set_fail_next(true);
+    assert_eq!(
+        room.dispatch_pending_outbox(&consumer),
+        Err(WireErrorCode::Unavailable)
+    );
+    assert_eq!(wal.read_undispatched_outbox(sc, &key).unwrap().len(), 1);
+
+    // Even after room restart, undispatched outbox is still pending and NOT auto-marked!
+    wal.advance_clock_ms(20_000);
+    let mut reopened = RoomActor::open(
+        sc,
+        Uuid::from_u128(0x9422),
+        wal.clone(),
+        blobs,
+        TestRoomPolicyGuard::permissive(),
+        key.clone(),
+        caps,
+    )
+    .unwrap();
+    assert_eq!(wal.read_undispatched_outbox(sc, &key).unwrap().len(), 1);
+
+    // Pre-deliver the event to simulate crash-after-consumer-accept-before-mark: consumer
+    // deduplicates by event_id and dispatch marks it dispatched cleanly!
+    let ev = wal.read_undispatched_outbox(sc, &key).unwrap().remove(0);
+    maktab_server::collab::OutboxConsumer::accept_event(&consumer, sc, &ev).unwrap();
+    let dispatched = reopened.dispatch_pending_outbox(&consumer).unwrap();
+    assert_eq!(dispatched, 1);
+    assert_eq!(
+        consumer.accepted_count(),
+        1,
+        "consumer must deduplicate event_id"
+    );
+    assert_eq!(wal.read_undispatched_outbox(sc, &key).unwrap().len(), 0);
+}
+
+#[test]
+fn uncertain_checkpoint_cas_commit_preserves_live_blob_while_unreachable_staged_blob_cleans_up() {
+    let (sc, key, wal, blobs, mut room) = create_room_world(43);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(sc, 1, 44);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: Digest([0x77; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = client
+        .transact(
+            LocalOrigin {
+                doc_id: sc.doc_id,
+                account_id: s1.actor_id,
+                peer: s1.bound_peer,
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("uncertain"),
+                value: Some(String::from("must_survive")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap();
+    let _ = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
+
+    // 1. Pre-CAS failure (provably unreachable staged blob) -> blob IS cleaned up.
+    let before_fail = blobs.blob_count();
+    wal.set_fault(Some(WalFault::FailBeforeCas));
+    assert!(room
+        .compact_full(
+            &OsRandom,
+            CompactionConfig {
+                batch_threshold: 1,
+                tail_bytes_threshold: 1,
+                prune_covered_hot_rows: false,
+            }
+        )
+        .is_err());
+    assert_eq!(blobs.blob_count(), before_fail);
+
+    // 2. Uncertain commit (`CommitThenFailReturn`): DB committed checkpoint pointer, then
+    //    returned a transport error -> compactor MUST reread DB state and NOT delete the live blob!
+    wal.set_fault(Some(WalFault::CommitThenFailReturn));
+    assert_eq!(
+        room.compact_full(
+            &OsRandom,
+            CompactionConfig {
+                batch_threshold: 1,
+                tail_bytes_threshold: 1,
+                prune_covered_hot_rows: false,
+            }
+        )
+        .err(),
+        Some(WireErrorCode::Unavailable)
+    );
+    assert_eq!(blobs.blob_count(), before_fail + 1);
+
+    // Reopen room -> latest checkpoint loads cleanly WITHOUT falling back!
+    wal.advance_clock_ms(20_000);
+    let reopened = RoomActor::open(
+        sc,
+        Uuid::from_u128(0x9432),
+        wal,
+        blobs,
+        TestRoomPolicyGuard::permissive(),
+        key,
+        caps,
+    )
+    .expect("live checkpoint blob must remain intact after uncertain commit");
+    assert!(!reopened.recovered_from_fallback());
+    assert_eq!(
+        reopened
+            .project()
+            .unwrap()
+            .metadata
+            .get("uncertain")
+            .map(String::as_str),
+        Some("must_survive")
+    );
+}
+
+#[test]
+fn room_and_journal_cipher_keys_redact_debug_and_support_zeroizing() {
+    let k1 = RoomCipherKey::new(
+        HomeRegion::MeKsa,
+        KeyId(Uuid::from_u128(0x1111)),
+        [0x11u8; 32],
+    );
+    let dbg = format!("{k1:?}");
+    assert!(dbg.contains("[redacted]"));
+    assert!(!dbg.contains("17, 17, 17"));
+    let k2 = k1.rotate(KeyId(Uuid::from_u128(0x2222)), [0x22u8; 32]);
+    assert_eq!(k2.dek_id, KeyId(Uuid::from_u128(0x2222)));
+    assert_eq!(
+        k2.key_for(KeyId(Uuid::from_u128(0x1111))),
+        Some(&[0x11u8; 32])
+    );
+    assert_eq!(
+        k2.key_for(KeyId(Uuid::from_u128(0x2222))),
+        Some(&[0x22u8; 32])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Shared PostgreSQL 16 test harness for Items 2, 3, 5, 7, 8, 10, 11, 14, 15
+// ---------------------------------------------------------------------------
+
+struct PgCollabFixture {
+    admin_url: String,
+    db_name: String,
+    db_url: String,
+    collab_url: String,
+    scope: RoomScope,
+    folder_id: Uuid,
+    actor_id: Uuid,
+    manifest_digest: Digest,
+    key: RoomCipherKey,
+    blobs: InMemoryCheckpointBlobStore,
+}
+
+impl PgCollabFixture {
+    fn create(db_name: &str, seed: u128) -> Option<Self> {
+        static SETUP: OnceLock<Mutex<()>> = OnceLock::new();
+        let _guard = SETUP
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base_url = base_database_url()?;
+        let mut admin = Client::connect(&base_url, NoTls).expect("connect admin");
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
+            .unwrap();
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db_name}"))
+            .unwrap();
+        let db_url = with_db_name(&base_url, db_name);
+        let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
+        for m in MIGRATIONS {
+            migrator
+                .batch_execute(m.sql)
+                .unwrap_or_else(|e| panic!("apply {}: {e}", m.id));
+        }
+        migrator
+            .batch_execute(&format!(
+                "DO $$ BEGIN \
+                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{LOGIN_ROLE}') THEN \
+                         CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
+                     END IF; \
+                 END $$; \
+                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{pw}'; \
+                 GRANT {COLLAB_SERVICE_ROLE} TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
+                 GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
+                 GRANT USAGE ON SCHEMA public TO {COLLAB_SERVICE_ROLE};",
+                pw = login_pass()
+            ))
+            .unwrap();
+
+        let sc = scope(seed);
+        let actor_id = Uuid::from_u128(0xAA00 + seed);
+        let root_id = Uuid::from_u128(0xBB00 + seed);
+        let folder_id = Uuid::from_u128(0xBC00 + seed);
+        let dek_id = Uuid::from_u128(0xCC00 + seed);
+        let upload_id = Uuid::from_u128(0xDD00 + seed);
+        let op_id = Uuid::from_u128(0xEE00 + seed);
+        let version_id = Uuid::from_u128(0xFF00 + seed);
+        let obj_id = Uuid::from_u128(0x1100 + seed);
+        let req_id = Uuid::from_u128(0x2200 + seed);
+        let job_id = Uuid::from_u128(0x3300 + seed);
+        let src_blob_id = Uuid::from_u128(0x4400 + seed);
+        let final_ref = [0x61u8; 32];
+        let manifest_digest = Digest([0x77; 32]);
+        let wrapped_dek = [0x88u8; 60];
+        let salt = [0x11u8; 32];
+        let stage_ref = [0x12u8; 32];
+        let sealed_digest = [0x13u8; 32];
+        let storage_mac = [0x14u8; 32];
+        let req_mac = [0x15u8; 32];
+
+        {
+            let mut tx = migrator.transaction().unwrap();
+            let t = sc.tenant_id.0.to_string();
+            let w = sc.workspace_id.0.to_string();
+            let a = actor_id.to_string();
+            tx.execute(
+                "SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
+                        pg_catalog.set_config('maktab.workspace_id', $2::text, true), \
+                        pg_catalog.set_config('maktab.region', 'me-ksa', true), \
+                        pg_catalog.set_config('maktab.actor_id', $3::text, true)",
+                &[&t, &w, &a],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO organizations (tenant_id) VALUES ($1)",
+                &[&sc.tenant_id.0],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO workspaces (tenant_id, workspace_id, home_region, quota_bytes) \
+                 VALUES ($1, $2, 'me-ksa', 1073741824)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO workspace_members (tenant_id, workspace_id, principal_id, kind, active) \
+                 VALUES ($1, $2, $3, 'member', true)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &actor_id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+                 VALUES ($1, $2, $3, NULL, 'folder', 'Root', $4, 'standard')",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &root_id, &actor_id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO item_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth) \
+                 VALUES ($1, $2, $3, $3, 0)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &root_id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 'folder', 'Sub', $5, 'standard')",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &folder_id, &root_id, &actor_id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO item_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth) \
+                 VALUES ($1, $2, $3, $3, 0), ($1, $2, $4, $3, 1)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &folder_id, &root_id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO drive_items (tenant_id, workspace_id, item_id, parent_id, kind, name, owner_id, encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 'nosos', 'Doc.docx', $5, 'standard')",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &folder_id, &actor_id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO item_ancestors (tenant_id, workspace_id, ancestor_id, descendant_id, depth) \
+                 VALUES ($1, $2, $3, $3, 0), ($1, $2, $4, $3, 1), ($1, $2, $5, $3, 2)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &folder_id, &root_id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO workspace_keys (tenant_id, workspace_id, dek_id, generation, kek_ref, kek_version, wrapped_dek) \
+                 VALUES ($1, $2, $3, 1, 'kms://me-ksa/cranl-ksa/key-1', 1, $4)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &dek_id, &wrapped_dek.as_slice()],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO uploads (tenant_id, workspace_id, op_id, actor_id, item_id, reserved, expires_at, request_mac, state) \
+                 VALUES ($1, $2, $3, $4, $5, 1024, now() + interval '1 hour', $6, 'open')",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &op_id, &actor_id, &sc.doc_id.0, &req_mac.as_slice()],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO quarantine_uploads \
+                    (tenant_id, workspace_id, item_id, encryption_mode, version, upload_id, actor_id, \
+                     state, engine, declared_bytes, acl_epoch, request_id, op_id, expires_at) \
+                 VALUES ($1, $2, $3, 'standard', 1, $4, $5, 'reserved', 'nosos', 128, 1, $6, $7, now() + interval '1 hour')",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &upload_id, &actor_id, &req_id, &op_id],
+            )
+            .unwrap();
+            tx.execute("UPDATE quarantine_uploads SET state = 'receiving' WHERE tenant_id = $1 AND upload_id = $2", &[&sc.tenant_id.0, &upload_id]).unwrap();
+            tx.execute(
+                "UPDATE quarantine_uploads SET state = 'quarantined', actual_bytes = 128, dek_id = $3, staging_salt = $4, staging_ref = $5, sealed_digest = $6 \
+                  WHERE tenant_id = $1 AND upload_id = $2",
+                &[&sc.tenant_id.0, &upload_id, &dek_id, &salt.as_slice(), &stage_ref.as_slice(), &sealed_digest.as_slice()],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO parse_jobs (tenant_id, workspace_id, upload_id, profile_ver, attempt, job_id, lease_until) \
+                 VALUES ($1, $2, $3, 1, 1, $4, now() + interval '60 seconds')",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &upload_id, &job_id],
+            )
+            .unwrap();
+            tx.execute("UPDATE quarantine_uploads SET state = 'scanning', attempts = 1 WHERE tenant_id = $1 AND upload_id = $2", &[&sc.tenant_id.0, &upload_id]).unwrap();
+            tx.execute(
+                "UPDATE parse_jobs SET verdict = 'complete' WHERE tenant_id = $1 AND job_id = $2",
+                &[&sc.tenant_id.0, &job_id],
+            )
+            .unwrap();
+            tx.execute("UPDATE quarantine_uploads SET state = 'clean', verdict = 'complete' WHERE tenant_id = $1 AND upload_id = $2", &[&sc.tenant_id.0, &upload_id]).unwrap();
+            tx.execute(
+                "INSERT INTO write_reservations (tenant_id, workspace_id, item_id, object_id, version, purpose, dek_id, salt, chunk_count, total_len, encryption_mode) \
+                 VALUES ($1, $2, $3, $4, 1, 1, $5, $6, 1, 128, 'standard')",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &obj_id, &dek_id, &salt.as_slice()],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO blobs (tenant_id, workspace_id, blob_id, object_id, dek_id, key_version, salt, purpose, object_version, storage_mac, size_bytes, state, item_id, encryption_mode, purpose_code, schema_ver, sealed_digest) \
+                 VALUES ($1, $2, $3, $4, $5, 1, $6, 'original', 1, $7, 128, 'ready', $8, 'standard', 1, 1, $9)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &final_ref.as_slice(), &obj_id, &dek_id, &salt.as_slice(), &storage_mac.as_slice(), &sc.doc_id.0, &sealed_digest.as_slice()],
+            )
+            .unwrap();
+            tx.execute("UPDATE quarantine_uploads SET state = 'published', final_ref = $3 WHERE tenant_id = $1 AND upload_id = $2", &[&sc.tenant_id.0, &upload_id, &final_ref.as_slice()]).unwrap();
+            tx.execute(
+                "INSERT INTO versions (tenant_id, workspace_id, item_id, version_id, seq, author_id, op_id, frontier, kind, original, snapshot, manifest, projection) \
+                 VALUES ($1, $2, $3, $4, 1, $5, $6, '\\x00'::bytea, 'import', $7, $7, $7, $7)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &version_id, &actor_id, &op_id, &final_ref.as_slice()],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO collab_sources (tenant_id, workspace_id, blob_id, native_kind, sha256, byte_len, storage_key, source_item_id, source_version_seq, source_upload_id, source_final_ref) \
+                 VALUES ($1, $2, $3, 'docx', $4, 128, 't/1/w/2/b/3', $5, 1, $6, $7)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &src_blob_id, &final_ref.as_slice(), &sc.doc_id.0, &upload_id, &final_ref.as_slice()],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO collab_manifests (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, manifest_ver, baseline_digest, manifest_json) \
+                 VALUES ($1, $2, $3, $4, $5, 1, $4, '{}'::jsonb)",
+                &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &manifest_digest.0.as_slice(), &src_blob_id],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        let collab_url = login_url(&base_url, db_name);
+        let key = cipher_key(sc.region);
+        let blobs = InMemoryCheckpointBlobStore::new();
+        let caps = EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: false,
+        };
+        let mut eng = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(1),
+                manifest: manifest_digest,
+            },
+            caps,
+        )
+        .unwrap();
+        let genesis_cp = eng.checkpoint(Cut::Full).unwrap();
+        let cp_id = Uuid::from_u128(0x8800 + seed);
+        let cp_rec = upload_and_verify_checkpoint(
+            &blobs,
+            &key,
+            &OsRandom,
+            sc,
+            cp_id,
+            0,
+            &genesis_cp,
+            BTreeMap::new(),
+            CheckpointCutKind::Full,
+        )
+        .unwrap();
+
+        let pg_wal = PostgresRoomWalStore::new(Client::connect(&collab_url, NoTls).unwrap());
+        pg_wal
+            .create_room(
+                RoomRow {
+                    scope: sc,
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    epoch: 1,
+                    head_lsn: 0,
+                    floor_lsn: 0,
+                    checkpoint_id: Some(cp_id),
+                    prev_checkpoint_id: None,
+                    manifest_digest,
+                    acl_generation: 1,
+                    restore_generation: Uuid::nil(),
+                    policy_rev: 1,
+                    writer_fence: 0,
+                    lease_owner: None,
+                    lease_until_ms: None,
+                    restore_fenced: false,
+                    is_vault: false,
+                    trashed: false,
+                },
+                cp_rec,
+            )
+            .expect("create room in postgres");
+
+        Some(Self {
+            admin_url: base_url,
+            db_name: db_name.to_owned(),
+            db_url,
+            collab_url,
+            scope: sc,
+            folder_id,
+            actor_id,
+            manifest_digest,
+            key,
+            blobs,
+        })
+    }
+
+    fn admin_db(&self) -> Client {
+        Client::connect(&self.db_url, NoTls).expect("connect admin to test db")
+    }
+
+    fn collab_wal(&self) -> PostgresRoomWalStore {
+        PostgresRoomWalStore::new(Client::connect(&self.collab_url, NoTls).expect("connect collab"))
+    }
+
+    fn open_room(
+        &self,
+        owner: Uuid,
+        key: RoomCipherKey,
+    ) -> Result<
+        RoomActor<PostgresRoomWalStore, InMemoryCheckpointBlobStore, TestRoomPolicyGuard>,
+        WireErrorCode,
+    > {
+        RoomActor::open(
+            self.scope,
+            owner,
+            self.collab_wal(),
+            self.blobs.clone(),
+            TestRoomPolicyGuard::permissive(),
+            key,
+            EngineCapabilities {
+                loro_enabled: true,
+                yrs_enabled: false,
+            },
+        )
+    }
+}
+
+impl Drop for PgCollabFixture {
+    fn drop(&mut self) {
+        if let Ok(mut admin) = Client::connect(&self.admin_url, NoTls) {
+            let _ = admin.batch_execute(&format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                self.db_name
+            ));
+        }
+    }
+}
+
+#[test]
+fn postgres_acl_and_restore_generation_change_allows_reconnected_editor_and_blocks_removed_user() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_item2", 202) else {
+        return;
+    };
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9202), fx.key.clone())
+        .unwrap();
+    let initial_fence = room.room().writer_fence;
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    // Connect editor at acl_generation = 1.
+    let s_old = make_session(fx.scope, 1, 21);
+    let _ = room.handle_hello(
+        s_old.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s_old.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+
+    // 1. Unrelated sharing change bumps workspaces.acl_epoch to 2 in Postgres!
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE workspaces SET acl_epoch = 2 WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0],
+            )
+            .unwrap();
+    }
+
+    // Old session is immediately cut off; removed user attempting to reconnect with old generation=1 is blocked.
+    assert_eq!(room.sync_access_from_store().unwrap(), 1);
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s_old.bound_peer,
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = client
+        .transact(
+            LocalOrigin {
+                doc_id: fx.scope.doc_id,
+                account_id: s_old.actor_id,
+                peer: s_old.bound_peer,
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("after_share"),
+                value: Some(String::from("saved_immediately")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let old_denied = room.handle_client_offer(s_old.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        old_denied.first(),
+        Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::Revoked
+    ));
+
+    // Reconnected editor with live acl_generation = 2 saves IMMEDIATELY on the SAME lease (same writer_fence)!
+    let mut s_reconn = make_session(fx.scope, 2, 21);
+    s_reconn.acl_generation = 2;
+    let hello2 = room.handle_hello(
+        s_reconn.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s_reconn.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 2,
+            capabilities: 1,
+        },
+    );
+    assert!(hello2
+        .iter()
+        .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Welcome(_)))));
+    let ack1 = room.handle_client_offer(s_reconn.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(
+        matches!(ack1.first(), Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1),
+        "editor must save immediately after sharing change without a new lease, got {ack1:?}"
+    );
+    assert_eq!(room.room().writer_fence, initial_fence);
+
+    // 2. Same verification for restore_generation change + lease renewal!
+    let new_restore_gen = Uuid::from_u128(0xABCD_EF01);
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE workspaces SET restore_generation = $3 WHERE tenant_id = $1 AND workspace_id = $2",
+                &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0, &new_restore_gen],
+            )
+            .unwrap();
+    }
+    room.renew_lease()
+        .expect("renew updates restore_generation");
+    assert_eq!(room.room().restore_generation, new_restore_gen);
+
+    let mut s_post_restore = make_session(fx.scope, 3, 21);
+    s_post_restore.acl_generation = 2;
+    s_post_restore.restore_generation = new_restore_gen;
+    let _ = room.handle_hello(
+        s_post_restore.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s_post_restore.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 1,
+            generation: 2,
+            capabilities: 1,
+        },
+    );
+    let b2 = client
+        .transact(
+            LocalOrigin {
+                doc_id: fx.scope.doc_id,
+                account_id: s_post_restore.actor_id,
+                peer: s_post_restore.bound_peer,
+                action_group: Uuid::from_u128(2),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("after_restore_gen"),
+                value: Some(String::from("ok")),
+            },
+        )
+        .unwrap();
+    let o2 = OfferMetadata::from_parts(
+        b2.op_id,
+        b2.peer,
+        b2.base.clone(),
+        serde_json::to_vec(&b2.intent).unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let ack2 = room.handle_client_offer(s_post_restore.session_id, &o2, &b2.raw, 2, &OsRandom);
+    assert!(matches!(
+        ack2.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 2
+    ));
+}
+
+#[test]
+fn postgres_socket_reconnect_preserves_continuous_peer_counter_and_replays_unacked_edit() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_item3", 203) else {
+        return;
+    };
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9203), fx.key.clone())
+        .unwrap();
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let peer = PeerId(31);
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer,
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let s1 = make_session(fx.scope, 1, 31);
+    let origin = LocalOrigin {
+        doc_id: fx.scope.doc_id,
+        account_id: s1.actor_id,
+        peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+
+    // Connection 1: HELLO + edit 1 (journaled counter = 1).
+    let mut sock1 = CollabSocketSession::new(s1.clone(), 1_000);
+    let h1 = encode_frame(
+        fx.scope.doc_id,
+        1,
+        1,
+        &FrameBody::Hello(HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        }),
+    )
+    .unwrap();
+    let _ = sock1.on_message(WsMessage::Binary(h1), 1_000, &mut room, &OsRandom);
+
+    let b1 = eng
+        .transact(
+            origin,
+            Intent::SetMetadata {
+                key: String::from("e1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let f1o = encode_frame(fx.scope.doc_id, 1, 2, &FrameBody::Offer(o1.clone())).unwrap();
+    let f1u = encode_frame(fx.scope.doc_id, 1, 3, &FrameBody::Update(b1.raw.clone())).unwrap();
+    let _ = sock1.on_message(WsMessage::Binary(f1o), 1_010, &mut room, &OsRandom);
+    let r1 = sock1.on_message(WsMessage::Binary(f1u), 1_011, &mut room, &OsRandom);
+    assert!(r1
+        .iter()
+        .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+            maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+            Ok(FrameBody::Ack(a)) if a.lsn == 1
+        ))));
+    // Disconnect connection 1 cleanly.
+    let _ = sock1.on_message(WsMessage::Close, 1_020, &mut room, &OsRandom);
+
+    // Connection 2: RECONNECT with the SAME peer!
+    let s2 = make_session(fx.scope, 2, 31);
+    let mut sock2 = CollabSocketSession::new(s2.clone(), 2_000);
+    let h2 = encode_frame(
+        fx.scope.doc_id,
+        1,
+        1,
+        &FrameBody::Hello(HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        }),
+    )
+    .unwrap();
+    let _ = sock2.on_message(WsMessage::Binary(h2), 2_000, &mut room, &OsRandom);
+
+    // 1. Replay unacknowledged edit 1 on the new socket -> original ACK (lsn=1), no duplicate row!
+    let r1o = encode_frame(fx.scope.doc_id, 1, 2, &FrameBody::Offer(o1)).unwrap();
+    let r1u = encode_frame(fx.scope.doc_id, 1, 3, &FrameBody::Update(b1.raw)).unwrap();
+    let _ = sock2.on_message(WsMessage::Binary(r1o), 2_010, &mut room, &OsRandom);
+    let replay_res = sock2.on_message(WsMessage::Binary(r1u), 2_011, &mut room, &OsRandom);
+    assert!(replay_res
+        .iter()
+        .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+            maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+            Ok(FrameBody::Ack(a)) if a.lsn == 1
+        ))));
+    assert_eq!(room.room().head_lsn, 1);
+
+    // 2. Refused edit (wrong policy_rev or bad intent) MUST NOT bump peer counter!
+    let b2 = eng
+        .transact(
+            origin,
+            Intent::SetMetadata {
+                key: String::from("e2"),
+                value: Some(String::from("v2")),
+            },
+        )
+        .unwrap();
+    let refused_offer = OfferMetadata::from_parts(
+        b2.op_id,
+        peer,
+        b2.base.clone(),
+        serde_json::to_vec(&Intent::SetMetadata {
+            key: String::from("WRONG_INTENT"),
+            value: None,
+        })
+        .unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let ro = encode_frame(fx.scope.doc_id, 1, 4, &FrameBody::Offer(refused_offer)).unwrap();
+    let ru = encode_frame(fx.scope.doc_id, 1, 5, &FrameBody::Update(b2.raw.clone())).unwrap();
+    let _ = sock2.on_message(WsMessage::Binary(ro), 2_020, &mut room, &OsRandom);
+    let refused_res = sock2.on_message(WsMessage::Binary(ru), 2_021, &mut room, &OsRandom);
+    assert!(refused_res
+        .iter()
+        .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+            maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+            Ok(FrameBody::Error(e)) if e.code == WireErrorCode::Denied
+        ))));
+
+    // 3. Valid edit 2 with continuous journaled counter = 2 commits cleanly at lsn = 2!
+    let o2 = OfferMetadata::from_parts(
+        b2.op_id,
+        peer,
+        b2.base.clone(),
+        serde_json::to_vec(&b2.intent).unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let f2o = encode_frame(fx.scope.doc_id, 1, 6, &FrameBody::Offer(o2)).unwrap();
+    let f2u = encode_frame(fx.scope.doc_id, 1, 7, &FrameBody::Update(b2.raw)).unwrap();
+    let _ = sock2.on_message(WsMessage::Binary(f2o), 2_030, &mut room, &OsRandom);
+    let r2 = sock2.on_message(WsMessage::Binary(f2u), 2_031, &mut room, &OsRandom);
+    assert!(
+        r2.iter()
+            .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+                maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+                Ok(FrameBody::Ack(a)) if a.lsn == 2
+            ))),
+        "valid edit 2 after reconnect + replay + refusal must commit at lsn=2, got {r2:?}"
+    );
+    assert_eq!(room.room().head_lsn, 2);
+}
+
+#[test]
+fn postgres_two_connection_commit_blocks_on_workspace_lock_and_rejects_after_acl_bump() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_item5", 205) else {
+        return;
+    };
+    let room = fx
+        .open_room(Uuid::from_u128(0x9205), fx.key.clone())
+        .unwrap();
+    let fence = room.room().writer_fence;
+    let lease_owner = room.room().lease_owner.unwrap();
+
+    // Prepare a real encrypted commit payload.
+    let commit_req = maktab_server::collab::WalCommitInput {
+        scope: fx.scope,
+        lease_owner,
+        expected_fence: fence,
+        expected_head_lsn: 0,
+        expected_epoch: 1,
+        expected_acl_generation: 1,
+        expected_restore_generation: Uuid::nil(),
+        expected_policy_rev: 1,
+        op_id: maktab_protocol::OperationId(Uuid::from_u128(0x0505)),
+        actor_id: ActorId(fx.actor_id),
+        peer: PeerId(55),
+        peer_counter: 1,
+        peer_clock: 1,
+        base_vector: Vec::new(),
+        base_frontier: Vec::new(),
+        intent_json: b"{}".to_vec(),
+        raw: vec![1, 2, 3, 4],
+        raw_sha256: Digest([0xAA; 32]),
+        request_hash: Digest([0xBB; 32]),
+        ack_vector: Vec::new(),
+        outbox_event_id: Uuid::from_u128(0x0E05),
+        outbox_payload: vec![9, 10],
+    };
+
+    // Connection 1 (Drive sharing tx) locks `workspaces FOR UPDATE` and bumps `acl_epoch = 2`
+    // without committing yet.
+    let mut conn1 = fx.admin_db();
+    let mut share_tx = conn1.transaction().unwrap();
+    share_tx
+        .execute(
+            "SELECT 1 FROM workspaces WHERE tenant_id = $1 AND workspace_id = $2 FOR UPDATE",
+            &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0],
+        )
+        .unwrap();
+    share_tx
+        .execute(
+            "UPDATE workspaces SET acl_epoch = 2 WHERE tenant_id = $1 AND workspace_id = $2",
+            &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0],
+        )
+        .unwrap();
+
+    // Phase 1: prove deterministically that `commit_change_atomic` acquires `FOR SHARE` on
+    // `workspaces` (setting lock_timeout=100ms hits lock contention while share_tx holds lock!).
+    {
+        let mut probe_client = Client::connect(&fx.collab_url, NoTls).unwrap();
+        probe_client
+            .batch_execute("SET lock_timeout = '100ms'")
+            .unwrap();
+        let probe_wal = PostgresRoomWalStore::new(probe_client);
+        let lock_res = probe_wal.commit_change_atomic(commit_req.clone(), &fx.key, &OsRandom);
+        assert!(
+            lock_res.is_err(),
+            "commit_change_atomic must block on workspaces FOR SHARE while sharing holds FOR UPDATE"
+        );
+    }
+
+    // Phase 2: Conn 2 starts `commit_change_atomic` on another thread (no lock timeout),
+    // blocks on `workspaces FOR SHARE`, then Conn 1 commits `acl_epoch = 2`. Conn 2 MUST
+    // unblock, observe `acl_epoch = 2 != 1`, and reject with `WireErrorCode::Revoked`!
+    let barrier = Barrier::new(2);
+    let collab_url = fx.collab_url.clone();
+    let req_clone = commit_req.clone();
+    let key_clone = fx.key.clone();
+    let result = std::thread::scope(|s| {
+        let handle = s.spawn(|| {
+            let wal2 = PostgresRoomWalStore::new(Client::connect(&collab_url, NoTls).unwrap());
+            barrier.wait();
+            wal2.commit_change_atomic(req_clone, &key_clone, &OsRandom)
+        });
+        barrier.wait();
+        share_tx.commit().unwrap();
+        handle.join().unwrap()
+    });
+    assert_eq!(result.err(), Some(WireErrorCode::Revoked));
+    assert_eq!(room.wal().load_room(fx.scope).unwrap().unwrap().head_lsn, 0);
+    // Keep `room` alive past the concurrent test so its lease remained valid the whole time.
+    let _ = room.room().writer_fence;
+}
+
+#[test]
+fn postgres_trashed_item_and_trashed_parent_block_collab_until_restored() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_item7", 207) else {
+        return;
+    };
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9207), fx.key.clone())
+        .unwrap();
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(fx.scope, 1, 71);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let origin = LocalOrigin {
+        doc_id: fx.scope.doc_id,
+        account_id: s1.actor_id,
+        peer: s1.bound_peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+
+    let set_trashed = |item: Uuid, trashed: bool| {
+        let mut admin = fx.admin_db();
+        if trashed {
+            admin
+                .execute(
+                    "UPDATE drive_items \
+                        SET trashed_at = v.ts, purge_after = v.ts + interval '720 hours' \
+                       FROM (SELECT now() AS ts) v \
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+                    &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0, &item],
+                )
+                .unwrap();
+        } else {
+            admin
+                .execute(
+                    "UPDATE drive_items SET trashed_at = NULL, purge_after = NULL \
+                      WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+                    &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0, &item],
+                )
+                .unwrap();
+        }
+    };
+
+    // 1. Trash the document itself -> renew, acquire, and commit ALL fail closed!
+    set_trashed(fx.scope.doc_id.0, true);
+    assert_eq!(room.renew_lease(), Err(WireErrorCode::Denied));
+    assert_eq!(
+        fx.open_room(Uuid::from_u128(0x9271), fx.key.clone()).err(),
+        Some(WireErrorCode::Denied)
+    );
+    let b1 = client
+        .transact(
+            origin,
+            Intent::SetMetadata {
+                key: String::from("t1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let r1 = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        r1.first(),
+        Some(RoomOutbound::Control(FrameBody::Error(e)))
+            if matches!(e.code, WireErrorCode::Denied | WireErrorCode::Revoked)
+    ));
+
+    // Restore the document -> renew & commit work again!
+    set_trashed(fx.scope.doc_id.0, false);
+    room.renew_lease().expect("renew after restore");
+    let _ = room.handle_hello(
+        s1.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let ack1 = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        ack1.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // 2. Trash the PARENT FOLDER -> renew, acquire, and commit ALL fail closed!
+    set_trashed(fx.folder_id, true);
+    assert_eq!(room.renew_lease(), Err(WireErrorCode::Denied));
+    assert_eq!(
+        fx.open_room(Uuid::from_u128(0x9272), fx.key.clone()).err(),
+        Some(WireErrorCode::Denied)
+    );
+    let b2 = client
+        .transact(
+            origin,
+            Intent::SetMetadata {
+                key: String::from("t2"),
+                value: Some(String::from("v2")),
+            },
+        )
+        .unwrap();
+    let o2 = OfferMetadata::from_parts(
+        b2.op_id,
+        b2.peer,
+        b2.base.clone(),
+        serde_json::to_vec(&b2.intent).unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let r2 = room.handle_client_offer(s1.session_id, &o2, &b2.raw, 2, &OsRandom);
+    assert!(matches!(
+        r2.first(),
+        Some(RoomOutbound::Control(FrameBody::Error(e)))
+            if matches!(e.code, WireErrorCode::Denied | WireErrorCode::Revoked)
+    ));
+
+    // Restore parent folder -> renew & commit work again!
+    set_trashed(fx.folder_id, false);
+    room.renew_lease().expect("renew after parent restore");
+    let _ = room.handle_hello(
+        s1.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 1,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let ack2 = room.handle_client_offer(s1.session_id, &o2, &b2.raw, 2, &OsRandom);
+    assert!(matches!(
+        ack2.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 2
+    ));
+}
+
+#[test]
+fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_item8", 208) else {
+        return;
+    };
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9208), fx.key.clone())
+        .unwrap();
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(fx.scope, 1, 81);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let origin = LocalOrigin {
+        doc_id: fx.scope.doc_id,
+        account_id: s1.actor_id,
+        peer: s1.bound_peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+
+    // Commit LSN 1.
+    let b1 = client
+        .transact(
+            origin,
+            Intent::SetMetadata {
+                key: String::from("p1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let _ = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
+
+    // 1. Pruning with prev_checkpoint_id IS NULL MUST fail in Postgres!
+    assert_eq!(
+        room.wal().prune_covered_changes(fx.scope, 1),
+        Err(WireErrorCode::CorruptCheckpoint)
+    );
+
+    // 2. Full compaction at LSN 1 sets prev = genesis@0 -> pruning up_to=1 MUST fail!
+    let _ = room
+        .compact_full(
+            &OsRandom,
+            CompactionConfig {
+                batch_threshold: 1,
+                tail_bytes_threshold: 1,
+                prune_covered_hot_rows: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        room.wal().prune_covered_changes(fx.scope, 1),
+        Err(WireErrorCode::CorruptCheckpoint)
+    );
+
+    // 3. Shallow epoch publish in Postgres rejects stale expected_head_lsn=0 when head_lsn=1,
+    //    then succeeds with exact head_lsn=1 and allows shallow-epoch pruning of epoch-1 WAL row!
+    let cut_frontier = room.stamp().frontier;
+    let shallow_res = room
+        .compact_shallow(&OsRandom, cut_frontier)
+        .expect("postgres shallow transition");
+    assert_eq!(shallow_res.new_epoch, 2);
+    let pruned = room
+        .wal()
+        .prune_covered_changes(fx.scope, 1)
+        .expect("shallow-epoch exception permits pruning epoch < active.epoch covered by archived full checkpoint");
+    assert_eq!(pruned, 1);
+}
+
+#[test]
+fn postgres_dek_rotation_reopens_pre_rotation_log_and_commits_under_new_dek() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_item10", 210) else {
+        return;
+    };
+    let k1 = fx.key.clone();
+    let k2_id = KeyId(Uuid::from_u128(0xD502_0002));
+    let k2 = k1.rotate(k2_id, [0xB6u8; 32]);
+
+    let mut room = fx.open_room(Uuid::from_u128(0x9210), k1.clone()).unwrap();
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(fx.scope, 1, 91);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let origin = LocalOrigin {
+        doc_id: fx.scope.doc_id,
+        account_id: s1.actor_id,
+        peer: s1.bound_peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+
+    // Edit 1 saved under K1.
+    let b1 = client
+        .transact(
+            origin,
+            Intent::SetMetadata {
+                key: String::from("before_rot"),
+                value: Some(String::from("under_k1")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let ack1 = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        ack1.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // Rotate live room key to K2 (retaining K1) and commit Edit 2 under K2!
+    room.rotate_cipher_key(k2.clone());
+    let b2 = client
+        .transact(
+            origin,
+            Intent::SetMetadata {
+                key: String::from("after_rot"),
+                value: Some(String::from("under_k2")),
+            },
+        )
+        .unwrap();
+    let o2 = OfferMetadata::from_parts(
+        b2.op_id,
+        b2.peer,
+        b2.base.clone(),
+        serde_json::to_vec(&b2.intent).unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let ack2 = room.handle_client_offer(s1.session_id, &o2, &b2.raw, 2, &OsRandom);
+    assert!(matches!(
+        ack2.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 2
+    ));
+
+    // Verify Postgres recorded K1 on LSN 1 and K2 on LSN 2!
+    {
+        let mut admin = fx.admin_db();
+        let dek1: Uuid = admin
+            .query_one(
+                "SELECT dek_id FROM collab_changes WHERE doc_id = $1 AND lsn = 1",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap()
+            .get(0);
+        let dek2: Uuid = admin
+            .query_one(
+                "SELECT dek_id FROM collab_changes WHERE doc_id = $1 AND lsn = 2",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(dek1, k1.dek_id.0);
+        assert_eq!(dek2, k2_id.0);
+    }
+
+    // Expire lease in Postgres so a fresh RoomActor opens using K2 (with retained K1) and replays BOTH edits!
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE collab_rooms SET lease_until = now() - interval '1 second' WHERE doc_id = $1",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap();
+    }
+    let reopened = fx.open_room(Uuid::from_u128(0x9211), k2).expect(
+        "room with rotated key K2 retaining K1 must replay pre-rotation and post-rotation edits",
+    );
+    let doc = reopened.project().unwrap();
+    assert_eq!(
+        doc.metadata.get("before_rot").map(String::as_str),
+        Some("under_k1")
+    );
+    assert_eq!(
+        doc.metadata.get("after_rot").map(String::as_str),
+        Some("under_k2")
+    );
+
+    // Without retained K1, opening MUST fail closed!
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE collab_rooms SET lease_until = now() - interval '1 second' WHERE doc_id = $1",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap();
+    }
+    let k2_only = RoomCipherKey::new(fx.scope.region, k2_id, [0xB6u8; 32]);
+    assert!(
+        fx.open_room(Uuid::from_u128(0x9212), k2_only).is_err(),
+        "missing prior DEK must fail closed"
+    );
+}
+
+#[test]
+fn postgres_collab_role_cannot_bypass_lease_functions_via_direct_update() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_item11", 211) else {
+        return;
+    };
+    let mut client = Client::connect(&fx.collab_url, NoTls).unwrap();
+    let t = fx.scope.tenant_id.0.to_string();
+    let w = fx.scope.workspace_id.0.to_string();
+    for sql in [
+        "UPDATE collab_rooms SET lease_owner = '00000000-0000-0000-0000-000000000001'::uuid WHERE doc_id = $1",
+        "UPDATE collab_rooms SET writer_fence = 999 WHERE doc_id = $1",
+        "UPDATE collab_rooms SET epoch = 99 WHERE doc_id = $1",
+        "UPDATE collab_rooms SET policy_rev = 99 WHERE doc_id = $1",
+    ] {
+        let mut tx = client.transaction().unwrap();
+        tx.execute(SET_COLLAB_ROLE_SQL, &[]).unwrap();
+        tx.execute(PIN_SEARCH_PATH_SQL, &[]).unwrap();
+        tx.execute(
+            "SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
+                    pg_catalog.set_config('maktab.workspace_id', $2::text, true), \
+                    pg_catalog.set_config('maktab.region', 'me-ksa', true)",
+            &[&t, &w],
+        )
+        .unwrap();
+        let err = tx.execute(sql, &[&fx.scope.doc_id.0]).unwrap_err();
+        assert_eq!(
+            err.code().map(|c| c.code()),
+            Some("42501"),
+            "direct update `{sql}` must fail with insufficient_privilege (42501)"
+        );
+        tx.rollback().unwrap();
+    }
 }

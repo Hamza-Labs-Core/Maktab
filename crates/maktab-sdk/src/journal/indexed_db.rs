@@ -4,9 +4,16 @@
 //! Write ordering invariant:
 //! 1. Seal payload with authenticated `MKS1` envelope.
 //! 2. Write and verify immutable OPFS object (length + SHA-256 read-back).
-//! 3. Commit IndexedDB metadata + `OpfsObjectRef` in ONE atomic transaction.
+//! 3. Commit IndexedDB metadata + `OpfsObjectRef` in ONE atomic transaction, gated by
+//!    an expiring fenced writer lease (`lease_fence` + `lease_until_ms`).
 //! 4. If step 3 fails (crash/quota/abort), the metadata remains untouched and the orphan
-//!    OPFS object is reclaimed on [`IndexedDbOpfsJournal::recover_unreferenced_opfs`].
+//!    OPFS object is reclaimed on [`IndexedDbOpfsJournal::recover_unreferenced_opfs`]
+//!    against the persisted shared IndexedDB catalog.
+//!
+//! In real browsers (Chromium, Firefox, WebKit), the matching Web Worker runtime module
+//! `crates/maktab-wasm/js/collab_journal.mjs` executes these exact invariants against
+//! native `indexedDB`, `navigator.storage.getDirectory()` + `createSyncAccessHandle()`,
+//! `navigator.locks`, and WebCrypto AES-256-GCM.
 
 use crate::journal::opfs::{
     gc_unreferenced_opfs, read_verified, write_immutable_verified, OpfsBackend, OpfsObjectRef,
@@ -14,13 +21,13 @@ use crate::journal::opfs::{
 use crate::journal::{
     open_journal_blob, seal_journal_blob, CommittedRemoteRow, DurableDocState, JournalCipherKey,
     JournalError, JournalRecordKind, JournalScope, OfflineJournal, OutboxEntry, OutboxState,
-    RecoveryBranchRecord,
+    RecoveryBranchRecord, JOURNAL_WRITER_LEASE_TTL_MS,
 };
 use maktab_crypto::SecureRandom;
 use maktab_protocol::collab::{Checkpoint, PeerId};
 use maktab_protocol::OperationId;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -32,6 +39,8 @@ struct IdbDocRecord {
     peer_counter: u64,
     max_engine_clock: u64,
     writer_lease: Option<Uuid>,
+    lease_fence: u64,
+    lease_until_ms: Option<u64>,
     checkpoint_epoch: Option<u32>,
     checkpoint_lsn: Option<u64>,
     checkpoint_ref: Option<OpfsObjectRef>,
@@ -52,6 +61,8 @@ impl IdbDocRecord {
             peer_counter: 0,
             max_engine_clock: 0,
             writer_lease: None,
+            lease_fence: 0,
+            lease_until_ms: None,
             checkpoint_epoch: None,
             checkpoint_lsn: None,
             checkpoint_ref: None,
@@ -82,28 +93,98 @@ impl IdbDocRecord {
     }
 }
 
+#[derive(Debug, Default)]
+struct IdbStoreInner {
+    docs: BTreeMap<(Uuid, &'static str, Uuid), IdbDocRecord>,
+    next_object_seq: u64,
+    clock_ms: u64,
+}
+
+/// Persistent shared IndexedDB metadata catalog surviving journal reopen / worker restart
+/// and coordinating leases and orphan cleanup across tabs/workers.
+#[derive(Clone, Debug)]
+pub struct SharedIdbStore {
+    inner: Arc<Mutex<IdbStoreInner>>,
+}
+
+impl Default for SharedIdbStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SharedIdbStore {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(IdbStoreInner {
+                docs: BTreeMap::new(),
+                next_object_seq: 1,
+                clock_ms: 1_000,
+            })),
+        }
+    }
+
+    pub fn advance_clock_ms(&self, delta_ms: u64) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.clock_ms = guard.clock_ms.saturating_add(delta_ms);
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clock_ms
+    }
+}
+
+/// Fault injection stages inside [`IndexedDbOpfsJournal::commit_epoch_reset_atomic`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IdbResetFault {
+    BeforeBranchOpfs,
+    BeforeCheckpointOpfs,
+    BeforeIdbCommit,
+}
+
 /// Atomic IndexedDB + OPFS encrypted offline journal.
 pub struct IndexedDbOpfsJournal<B: OpfsBackend> {
     opfs: B,
-    docs: BTreeMap<(Uuid, &'static str, Uuid), IdbDocRecord>,
+    idb: SharedIdbStore,
+    active_leases: BTreeMap<JournalScope, (Uuid, u64)>,
     cipher_key: JournalCipherKey,
     rng: Arc<dyn SecureRandom>,
-    next_object_seq: u64,
     /// Fault injection: simulate an IndexedDB transaction failure AFTER OPFS objects were
     /// written and verified (leaving unreferenced OPFS objects to be recovered).
     pub fail_next_idb_commit: bool,
+    /// Fault injection: fail `commit_epoch_reset_atomic` at a specific stage.
+    pub fail_reset_stage: Option<IdbResetFault>,
 }
 
 impl<B: OpfsBackend> IndexedDbOpfsJournal<B> {
     pub fn new(opfs: B, cipher_key: JournalCipherKey, rng: Arc<dyn SecureRandom>) -> Self {
+        Self::open_shared(opfs, SharedIdbStore::new(), cipher_key, rng)
+    }
+
+    /// Open a journal backed by a shared persistent IndexedDB store + OPFS store so a newly
+    /// created journal instance recovers all durable metadata and coordinates across tabs.
+    pub fn open_shared(
+        opfs: B,
+        idb: SharedIdbStore,
+        cipher_key: JournalCipherKey,
+        rng: Arc<dyn SecureRandom>,
+    ) -> Self {
         Self {
             opfs,
-            docs: BTreeMap::new(),
+            idb,
+            active_leases: BTreeMap::new(),
             cipher_key,
             rng,
-            next_object_seq: 1,
             fail_next_idb_commit: false,
+            fail_reset_stage: None,
         }
+    }
+
+    pub fn idb_store(&self) -> &SharedIdbStore {
+        &self.idb
     }
 
     pub fn opfs(&self) -> &B {
@@ -115,11 +196,15 @@ impl<B: OpfsBackend> IndexedDbOpfsJournal<B> {
     }
 
     /// Reclaim any unreferenced OPFS objects left behind by interrupted writes or crashes.
+    /// Coordinated against the shared IndexedDB catalog so live references across all
+    /// documents are never deleted.
     pub fn recover_unreferenced_opfs(&mut self) -> Result<usize, JournalError> {
         let mut live = BTreeSet::new();
-        for doc in self.docs.values() {
+        let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        for doc in guard.docs.values() {
             doc.collect_refs(&mut live);
         }
+        drop(guard);
         gc_unreferenced_opfs(&mut self.opfs, &live)
     }
 
@@ -128,8 +213,10 @@ impl<B: OpfsBackend> IndexedDbOpfsJournal<B> {
     }
 
     fn alloc_opfs_path(&mut self, scope: JournalScope, tag: &str) -> String {
-        let seq = self.next_object_seq;
-        self.next_object_seq = seq.saturating_add(1);
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let seq = guard.next_object_seq;
+        guard.next_object_seq = seq.saturating_add(1);
+        drop(guard);
         format!(
             "opfs/{}/{}/{}/{}-{seq}.mks1",
             scope.region.as_str(),
@@ -147,13 +234,26 @@ impl<B: OpfsBackend> IndexedDbOpfsJournal<B> {
         Ok(())
     }
 
-    fn ensure_not_revoked(&self, scope: JournalScope) -> Result<(), JournalError> {
-        if self
-            .docs
-            .get(&Self::doc_key(scope))
-            .is_some_and(|d| d.revoked)
-        {
-            return Err(JournalError::Revoked);
+    fn ensure_not_revoked_and_fenced(
+        &self,
+        guard: &IdbStoreInner,
+        scope: JournalScope,
+    ) -> Result<(), JournalError> {
+        if let Some(rec) = guard.docs.get(&Self::doc_key(scope)) {
+            if rec.revoked {
+                return Err(JournalError::Revoked);
+            }
+            match (rec.writer_lease, self.active_leases.get(&scope)) {
+                (Some(db_lease), Some((my_lease, my_fence))) => {
+                    if db_lease != *my_lease || rec.lease_fence != *my_fence {
+                        return Err(JournalError::LeaseConflict);
+                    }
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(JournalError::LeaseConflict);
+                }
+                (None, None) => {}
+            }
         }
         Ok(())
     }
@@ -161,8 +261,12 @@ impl<B: OpfsBackend> IndexedDbOpfsJournal<B> {
 
 impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
     fn load_doc(&self, scope: JournalScope) -> Result<Option<DurableDocState>, JournalError> {
-        let Some(rec) = self.docs.get(&Self::doc_key(scope)) else {
-            return Ok(None);
+        let rec = {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            match guard.docs.get(&Self::doc_key(scope)) {
+                Some(r) => r.clone(),
+                None => return Ok(None),
+            }
         };
         let committed_checkpoint = match &rec.checkpoint_ref {
             Some(cp_ref) => {
@@ -241,6 +345,7 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
             peer_counter: rec.peer_counter,
             max_engine_clock: rec.max_engine_clock,
             writer_lease: rec.writer_lease,
+            lease_fence: rec.lease_fence,
             committed_checkpoint,
             remote_tail,
             outbox,
@@ -257,9 +362,10 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         peer_counter: u64,
         max_engine_clock: u64,
     ) -> Result<(), JournalError> {
-        self.ensure_not_revoked(scope)?;
         self.check_idb_commit_fault()?;
-        let rec = self
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        let rec = guard
             .docs
             .entry(Self::doc_key(scope))
             .or_insert_with(|| IdbDocRecord::new(scope));
@@ -276,17 +382,33 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         scope: JournalScope,
         lease_id: Uuid,
     ) -> Result<(), JournalError> {
-        self.ensure_not_revoked(scope)?;
-        let rec = self
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let now = guard.clock_ms;
+        let rec = guard
             .docs
             .entry(Self::doc_key(scope))
             .or_insert_with(|| IdbDocRecord::new(scope));
+        if rec.revoked {
+            return Err(JournalError::Revoked);
+        }
         if let Some(cur) = rec.writer_lease {
-            if cur != lease_id {
+            let expired = rec.lease_until_ms.is_some_and(|u| u <= now);
+            if cur != lease_id && !expired {
                 return Err(JournalError::LeaseConflict);
             }
+            if cur != lease_id {
+                rec.lease_fence = rec.lease_fence.saturating_add(1);
+            } else {
+                rec.lease_fence = rec.lease_fence.max(1);
+            }
+        } else {
+            rec.lease_fence = rec.lease_fence.saturating_add(1);
         }
         rec.writer_lease = Some(lease_id);
+        rec.lease_until_ms = Some(now.saturating_add(JOURNAL_WRITER_LEASE_TTL_MS));
+        let fence = rec.lease_fence;
+        drop(guard);
+        self.active_leases.insert(scope, (lease_id, fence));
         Ok(())
     }
 
@@ -295,10 +417,20 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         scope: JournalScope,
         lease_id: Uuid,
     ) -> Result<(), JournalError> {
-        if let Some(rec) = self.docs.get_mut(&Self::doc_key(scope)) {
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(rec) = guard.docs.get_mut(&Self::doc_key(scope)) {
             if rec.writer_lease == Some(lease_id) {
                 rec.writer_lease = None;
+                rec.lease_until_ms = None;
             }
+        }
+        drop(guard);
+        if self
+            .active_leases
+            .get(&scope)
+            .is_some_and(|(id, _)| *id == lease_id)
+        {
+            self.active_leases.remove(&scope);
         }
         Ok(())
     }
@@ -310,7 +442,10 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         peer_counter: u64,
         max_engine_clock: u64,
     ) -> Result<(), JournalError> {
-        self.ensure_not_revoked(scope)?;
+        {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        }
         let plain = serde_json::to_vec(entry).map_err(|_| JournalError::CryptoFailed)?;
         let sealed = seal_journal_blob(
             &self.cipher_key,
@@ -322,11 +457,12 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
             &plain,
         )?;
         let path = self.alloc_opfs_path(scope, "outbox");
-        // Write and verify immutable OPFS object BEFORE referencing it in IndexedDB.
         let obj_ref = write_immutable_verified(&mut self.opfs, path, &sealed)?;
         self.check_idb_commit_fault()?;
 
-        let rec = self
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        let rec = guard
             .docs
             .entry(Self::doc_key(scope))
             .or_insert_with(|| IdbDocRecord::new(scope));
@@ -344,12 +480,14 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         op_id: OperationId,
         state: OutboxState,
     ) -> Result<(), JournalError> {
-        self.ensure_not_revoked(scope)?;
-        let Some((o_epoch, o_seq, old_ref)) = self
-            .docs
-            .get(&Self::doc_key(scope))
-            .and_then(|d| d.outbox.get(&op_id).cloned())
-        else {
+        let Some((o_epoch, o_seq, old_ref)) = ({
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            guard
+                .docs
+                .get(&Self::doc_key(scope))
+                .and_then(|d| d.outbox.get(&op_id).cloned())
+        }) else {
             return Ok(());
         };
         let sealed = read_verified(&self.opfs, &old_ref)?;
@@ -377,9 +515,13 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         let path = self.alloc_opfs_path(scope, "outbox");
         let new_ref = write_immutable_verified(&mut self.opfs, path, &new_sealed)?;
         self.check_idb_commit_fault()?;
-        if let Some(rec) = self.docs.get_mut(&Self::doc_key(scope)) {
-            rec.outbox
-                .insert(op_id, (entry.epoch, entry.local_seq, new_ref));
+        {
+            let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            if let Some(rec) = guard.docs.get_mut(&Self::doc_key(scope)) {
+                rec.outbox
+                    .insert(op_id, (entry.epoch, entry.local_seq, new_ref));
+            }
         }
         let _ = self.opfs.delete_file(&old_ref.path);
         Ok(())
@@ -390,10 +532,14 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         scope: JournalScope,
         op_id: OperationId,
     ) -> Result<(), JournalError> {
-        let old = self
-            .docs
-            .get_mut(&Self::doc_key(scope))
-            .and_then(|d| d.outbox.remove(&op_id));
+        let old = {
+            let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            guard
+                .docs
+                .get_mut(&Self::doc_key(scope))
+                .and_then(|d| d.outbox.remove(&op_id))
+        };
         if let Some((_, _, obj_ref)) = old {
             let _ = self.opfs.delete_file(&obj_ref.path);
         }
@@ -405,11 +551,14 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         scope: JournalScope,
         row: &CommittedRemoteRow,
     ) -> Result<(), JournalError> {
-        self.ensure_not_revoked(scope)?;
-        let cur_lsn = self
-            .docs
-            .get(&Self::doc_key(scope))
-            .map_or(0, |d| d.committed_lsn);
+        let cur_lsn = {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            guard
+                .docs
+                .get(&Self::doc_key(scope))
+                .map_or(0, |d| d.committed_lsn)
+        };
         if row.lsn <= cur_lsn {
             return Ok(());
         }
@@ -430,7 +579,9 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         let obj_ref = write_immutable_verified(&mut self.opfs, path, &sealed)?;
         self.check_idb_commit_fault()?;
 
-        let rec = self
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        let rec = guard
             .docs
             .entry(Self::doc_key(scope))
             .or_insert_with(|| IdbDocRecord::new(scope));
@@ -446,7 +597,10 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         at_lsn: u64,
         cp: &Checkpoint,
     ) -> Result<(), JournalError> {
-        self.ensure_not_revoked(scope)?;
+        {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        }
         let mut base_cp = cp.clone();
         base_cp.pending = None;
         let cp_plain = serde_json::to_vec(&base_cp).map_err(|_| JournalError::CryptoFailed)?;
@@ -481,26 +635,31 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
 
         self.check_idb_commit_fault()?;
 
-        let rec = self
-            .docs
-            .entry(Self::doc_key(scope))
-            .or_insert_with(|| IdbDocRecord::new(scope));
-        let old_cp = rec.checkpoint_ref.replace(cp_ref);
-        let old_pend = core::mem::replace(&mut rec.pending_ref, pend_ref);
-        rec.checkpoint_epoch = Some(cp.at.epoch);
-        rec.checkpoint_lsn = Some(at_lsn);
-        rec.epoch = cp.at.epoch;
-        rec.committed_lsn = rec.committed_lsn.max(at_lsn);
+        let (old_cp, old_pend, pruned_refs) = {
+            let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            let rec = guard
+                .docs
+                .entry(Self::doc_key(scope))
+                .or_insert_with(|| IdbDocRecord::new(scope));
+            let old_cp = rec.checkpoint_ref.replace(cp_ref);
+            let old_pend = core::mem::replace(&mut rec.pending_ref, pend_ref);
+            rec.checkpoint_epoch = Some(cp.at.epoch);
+            rec.checkpoint_lsn = Some(at_lsn);
+            rec.epoch = cp.at.epoch;
+            rec.committed_lsn = rec.committed_lsn.max(at_lsn);
 
-        let mut pruned_refs = Vec::new();
-        rec.remote_tail.retain(|&lsn, (_, r)| {
-            if lsn <= at_lsn {
-                pruned_refs.push(r.path.clone());
-                false
-            } else {
-                true
-            }
-        });
+            let mut pruned_refs = Vec::new();
+            rec.remote_tail.retain(|&lsn, (_, r)| {
+                if lsn <= at_lsn {
+                    pruned_refs.push(r.path.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            (old_cp, old_pend, pruned_refs)
+        };
         if let Some(old) = old_cp {
             let _ = self.opfs.delete_file(&old.path);
         }
@@ -518,7 +677,10 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         scope: JournalScope,
         branch: &RecoveryBranchRecord,
     ) -> Result<(), JournalError> {
-        self.ensure_not_revoked(scope)?;
+        {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        }
         let plain = serde_json::to_vec(branch).map_err(|_| JournalError::CryptoFailed)?;
         let sealed = seal_journal_blob(
             &self.cipher_key,
@@ -533,7 +695,9 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         let obj_ref = write_immutable_verified(&mut self.opfs, path, &sealed)?;
         self.check_idb_commit_fault()?;
 
-        let rec = self
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        let rec = guard
             .docs
             .entry(Self::doc_key(scope))
             .or_insert_with(|| IdbDocRecord::new(scope));
@@ -544,22 +708,146 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         Ok(())
     }
 
+    fn commit_epoch_reset_atomic(
+        &mut self,
+        scope: JournalScope,
+        branch: &RecoveryBranchRecord,
+        new_epoch: u32,
+        new_floor_lsn: u64,
+        new_peer: PeerId,
+        new_checkpoint: &Checkpoint,
+    ) -> Result<(), JournalError> {
+        {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        }
+        let injected = self.fail_reset_stage.take();
+
+        // 1. Write & verify encrypted recovery branch OPFS object FIRST.
+        if injected == Some(IdbResetFault::BeforeBranchOpfs) {
+            return Err(JournalError::IoFailed);
+        }
+        let branch_plain = serde_json::to_vec(branch).map_err(|_| JournalError::CryptoFailed)?;
+        let branch_sealed = seal_journal_blob(
+            &self.cipher_key,
+            self.rng.as_ref(),
+            scope,
+            branch.old_epoch,
+            JournalRecordKind::RecoveryBranch,
+            branch.created_at_ms,
+            &branch_plain,
+        )?;
+        let branch_path = self.alloc_opfs_path(scope, "recovery");
+        let branch_ref = write_immutable_verified(&mut self.opfs, branch_path, &branch_sealed)?;
+
+        // 2. Write & verify new-epoch checkpoint (+ optional pending sidecar) OPFS objects.
+        if injected == Some(IdbResetFault::BeforeCheckpointOpfs) {
+            return Err(JournalError::IoFailed);
+        }
+        let mut base_cp = new_checkpoint.clone();
+        base_cp.pending = None;
+        let cp_plain = serde_json::to_vec(&base_cp).map_err(|_| JournalError::CryptoFailed)?;
+        let cp_sealed = seal_journal_blob(
+            &self.cipher_key,
+            self.rng.as_ref(),
+            scope,
+            new_epoch,
+            JournalRecordKind::CommittedCheckpoint,
+            new_floor_lsn,
+            &cp_plain,
+        )?;
+        let cp_path = self.alloc_opfs_path(scope, "checkpoint");
+        let cp_ref = write_immutable_verified(&mut self.opfs, cp_path, &cp_sealed)?;
+
+        let pend_ref = match &new_checkpoint.pending {
+            Some(p_bytes) => {
+                let p_sealed = seal_journal_blob(
+                    &self.cipher_key,
+                    self.rng.as_ref(),
+                    scope,
+                    new_epoch,
+                    JournalRecordKind::PendingSidecar,
+                    new_floor_lsn,
+                    p_bytes,
+                )?;
+                let p_path = self.alloc_opfs_path(scope, "pending");
+                Some(write_immutable_verified(&mut self.opfs, p_path, &p_sealed)?)
+            }
+            None => None,
+        };
+
+        // 3. Commit ALL IndexedDB metadata updates in ONE atomic transaction.
+        if injected == Some(IdbResetFault::BeforeIdbCommit) {
+            return Err(JournalError::IoFailed);
+        }
+        self.check_idb_commit_fault()?;
+
+        let to_delete = {
+            let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            let rec = guard
+                .docs
+                .entry(Self::doc_key(scope))
+                .or_insert_with(|| IdbDocRecord::new(scope));
+            rec.recovery_branches.insert(
+                branch.branch_id,
+                (branch.old_epoch, branch.created_at_ms, branch_ref),
+            );
+            let mut old_paths = Vec::new();
+            if let Some(old) = rec.checkpoint_ref.replace(cp_ref) {
+                old_paths.push(old.path);
+            }
+            if let Some(old) = core::mem::replace(&mut rec.pending_ref, pend_ref) {
+                old_paths.push(old.path);
+            }
+            for (_, r) in core::mem::take(&mut rec.remote_tail).into_values() {
+                old_paths.push(r.path);
+            }
+            rec.outbox.retain(|_, (e, _, r)| {
+                if *e <= branch.old_epoch {
+                    old_paths.push(r.path.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            rec.epoch = new_epoch;
+            rec.committed_lsn = new_floor_lsn;
+            rec.peer = new_peer;
+            rec.peer_counter = 0;
+            rec.max_engine_clock = 0;
+            rec.checkpoint_epoch = Some(new_epoch);
+            rec.checkpoint_lsn = Some(new_floor_lsn);
+            old_paths
+        };
+
+        // 4. Delete superseded OPFS objects ONLY after the atomic IDB transaction succeeded.
+        for path in to_delete {
+            let _ = self.opfs.delete_file(&path);
+        }
+        Ok(())
+    }
+
     fn load_recovery_branches(
         &self,
         scope: JournalScope,
     ) -> Result<Vec<RecoveryBranchRecord>, JournalError> {
-        let Some(rec) = self.docs.get(&Self::doc_key(scope)) else {
-            return Ok(Vec::new());
+        let items: Vec<(u32, u64, OpfsObjectRef)> = {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(rec) = guard.docs.get(&Self::doc_key(scope)) else {
+                return Ok(Vec::new());
+            };
+            let mut v: Vec<_> = rec
+                .recovery_branches
+                .values()
+                .map(|(e, t, r)| (*e, *t, r.clone()))
+                .collect();
+            v.sort_by_key(|&(_, t, _)| t);
+            v
         };
-        let mut items: Vec<(u32, u64, &OpfsObjectRef)> = rec
-            .recovery_branches
-            .values()
-            .map(|(e, t, r)| (*e, *t, r))
-            .collect();
-        items.sort_by_key(|&(_, t, _)| t);
         let mut out = Vec::with_capacity(items.len());
         for (old_epoch, created_ms, r_ref) in items {
-            let sealed = read_verified(&self.opfs, r_ref)?;
+            let sealed = read_verified(&self.opfs, &r_ref)?;
             let plain = open_journal_blob(
                 &self.cipher_key,
                 scope,
@@ -581,20 +869,25 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         purge_cached_data: bool,
     ) -> Result<(), JournalError> {
         let mut to_delete = Vec::new();
-        if let Some(rec) = self.docs.get_mut(&Self::doc_key(scope)) {
-            rec.revoked = true;
-            rec.writer_lease = None;
-            if purge_cached_data {
-                let mut refs = BTreeSet::new();
-                rec.collect_refs(&mut refs);
-                to_delete.extend(refs);
-                rec.checkpoint_ref = None;
-                rec.pending_ref = None;
-                rec.outbox.clear();
-                rec.remote_tail.clear();
-                rec.recovery_branches.clear();
+        {
+            let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(rec) = guard.docs.get_mut(&Self::doc_key(scope)) {
+                rec.revoked = true;
+                rec.writer_lease = None;
+                rec.lease_until_ms = None;
+                if purge_cached_data {
+                    let mut refs = BTreeSet::new();
+                    rec.collect_refs(&mut refs);
+                    to_delete.extend(refs);
+                    rec.checkpoint_ref = None;
+                    rec.pending_ref = None;
+                    rec.outbox.clear();
+                    rec.remote_tail.clear();
+                    rec.recovery_branches.clear();
+                }
             }
         }
+        self.active_leases.remove(&scope);
         for path in to_delete {
             let _ = self.opfs.delete_file(&path);
         }

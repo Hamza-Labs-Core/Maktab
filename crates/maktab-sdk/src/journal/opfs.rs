@@ -171,3 +171,91 @@ impl OpfsBackend for InMemoryOpfs {
         self.files.values().map(|v| v.len() as u64).sum()
     }
 }
+
+/// Shared handle to an [`InMemoryOpfs`] backing store so reopening a new
+/// `IndexedDbOpfsJournal` instance on the same OPFS storage preserves every file across
+/// simulated worker termination or tab reload.
+#[derive(Clone, Debug, Default)]
+pub struct SharedOpfs {
+    inner: std::sync::Arc<std::sync::Mutex<InMemoryOpfs>>,
+}
+
+impl SharedOpfs {
+    pub fn new(quota_bytes: Option<u64>) -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(InMemoryOpfs::new(quota_bytes))),
+        }
+    }
+
+    pub fn set_quota_bytes(&self, quota: Option<u64>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .quota_bytes = quota;
+    }
+
+    pub fn set_fail_next_write(&self, fail: bool) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .fail_next_write = fail;
+    }
+
+    pub fn corrupt_file(&self, path: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .corrupt_file(path);
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .file_count()
+    }
+
+    pub fn all_raw_bytes(&self) -> Vec<u8> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .all_raw_bytes()
+    }
+}
+
+impl OpfsBackend for SharedOpfs {
+    fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), JournalError> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .write_file(path, bytes)
+    }
+
+    fn read_file(&self, path: &str) -> Result<Option<Vec<u8>>, JournalError> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .read_file(path)
+    }
+
+    fn delete_file(&mut self, path: &str) -> Result<(), JournalError> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .delete_file(path)
+    }
+
+    fn list_files(&self) -> Result<Vec<String>, JournalError> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .list_files()
+    }
+
+    fn total_bytes(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .total_bytes()
+    }
+}

@@ -11,8 +11,8 @@ use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
 use maktab_collab::verify::{
-    clocks_subset_of, inspect_checkpoint_authorship, stamp_clocks, touched_entity_footprint,
-    verify_intent_and_apply, VerifyRejection,
+    checkout_loro_base_checkpoint, clocks_subset_of, inspect_checkpoint_authorship, stamp_clocks,
+    touched_entity_footprint, verify_intent_and_apply, VerifyRejection,
 };
 use maktab_crypto::SecureRandom;
 use maktab_protocol::collab::{
@@ -148,7 +148,7 @@ pub fn authorize_session_for_room(
     if room.restore_fenced {
         return Err(WireErrorCode::Unavailable);
     }
-    if room.is_vault || session.tile_only {
+    if room.is_vault || room.trashed || session.tile_only {
         return Err(WireErrorCode::Denied);
     }
     if session.revoked
@@ -183,6 +183,14 @@ pub fn build_base_checkpoint(
     }
     let floor_clocks = stamp_clocks(&floor_checkpoint.at)?;
     if !clocks_subset_of(&floor_clocks, &base_clocks) {
+        // Offline edit based strictly before a full compaction's `floor_lsn` in the same epoch:
+        // rebuild the historical base directly from the kept full CRDT history when supported
+        // (e.g., Loro full snapshot retains full causal history back to genesis).
+        if room.codec == maktab_protocol::collab::Codec::LoroV1
+            && floor_checkpoint.at.epoch == base_stamp.epoch
+        {
+            return checkout_loro_base_checkpoint(floor_checkpoint, base_stamp);
+        }
         return Err(VerifyRejection::NeedBase);
     }
 
@@ -364,6 +372,8 @@ pub fn admit_offer_pair(
     };
 
     // Check durable peer high-water mark so trimmed ops can never be re-appended under a new ID.
+    // Retries of already-committed ops were already answered by `lookup_receipt` above, and
+    // refused offers never reach commit, so HWM advances ONLY on durable commit.
     let hwm = match wal.load_peer_hwm(room.scope, offer.peer) {
         Ok(h) => h,
         Err(code) => {
@@ -371,10 +381,15 @@ pub fn admit_offer_pair(
             return reject(code);
         }
     };
-    if peer_counter > 0 && peer_counter <= hwm.last_counter {
-        emit_validate(room, "rejected", WireErrorCode::DuplicateConflict.as_str());
-        return reject(WireErrorCode::DuplicateConflict);
-    }
+    let effective_counter = if peer_counter > 0 {
+        if peer_counter <= hwm.last_counter {
+            emit_validate(room, "rejected", WireErrorCode::DuplicateConflict.as_str());
+            return reject(WireErrorCode::DuplicateConflict);
+        }
+        peer_counter
+    } else {
+        hwm.last_counter.saturating_add(1)
+    };
 
     let base_cp = match build_base_checkpoint(
         room,
@@ -493,7 +508,7 @@ pub fn admit_offer_pair(
             op_id: offer.op_id,
             actor_id: session.actor_id,
             peer: offer.peer,
-            peer_counter,
+            peer_counter: effective_counter,
             peer_clock: verified.authorship.peer_end_clock,
             base_vector: offer.base.vector.clone(),
             base_frontier: offer.base.frontier.clone(),

@@ -23,8 +23,12 @@ use maktab_protocol::{
     ActorId, DocumentId, HomeRegion, KeyId, ObjectId, OperationId, TenantId, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
+use zeroize::Zeroizing;
+
+/// Default writer lease duration (ms) for expiring fenced journal leases.
+pub const JOURNAL_WRITER_LEASE_TTL_MS: u64 = 15_000;
 
 /// Per-account, region, and document isolation key for local offline storage.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -35,10 +39,24 @@ pub struct JournalScope {
 }
 
 /// Device-protected encryption key material for local offline journals.
+/// Zeroized on drop so raw symmetric key bytes are scrubbed from memory.
 #[derive(Clone)]
 pub struct JournalCipherKey {
     pub key_id: KeyId,
-    pub key: [u8; 32],
+    key: Zeroizing<[u8; 32]>,
+}
+
+impl JournalCipherKey {
+    pub fn new(key_id: KeyId, key: [u8; 32]) -> Self {
+        Self {
+            key_id,
+            key: Zeroizing::new(key),
+        }
+    }
+
+    pub fn key_bytes(&self) -> &[u8; 32] {
+        &self.key
+    }
 }
 
 impl core::fmt::Debug for JournalCipherKey {
@@ -148,6 +166,8 @@ impl OutboxState {
 pub struct OutboxEntry {
     pub epoch: u32,
     pub local_seq: u64,
+    #[serde(default)]
+    pub peer_counter: u64,
     pub op_id: OperationId,
     pub peer: PeerId,
     pub base: Stamp,
@@ -166,7 +186,13 @@ pub struct CommittedRemoteRow {
     pub raw: Vec<u8>,
 }
 
-/// Access-controlled recovery branch created on shallow epoch mismatch (`RESET`).
+/// Access-controlled recovery branch created on shallow epoch mismatch (`RESET`) or
+/// pre-compaction `NEED(MissingBase)`.
+///
+/// Preserves the ENTIRE original `unsent_outbox` so causal reconstruction never drops
+/// dependencies of later entries, while tracking which operations were confirmed
+/// committed on the server (`reconciled_op_ids`) and which could not be checked due to
+/// network/server unavailability (`unreconciled_op_ids`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryBranchRecord {
     pub branch_id: Uuid,
@@ -176,7 +202,9 @@ pub struct RecoveryBranchRecord {
     pub created_at_ms: u64,
     pub old_base_checkpoint: Checkpoint,
     pub unsent_outbox: Vec<OutboxEntry>,
-    pub reconciled_op_ids: BTreeSet<OperationId>,
+    pub reconciled_op_ids: BTreeMap<OperationId, u64>,
+    #[serde(default)]
+    pub unreconciled_op_ids: BTreeSet<OperationId>,
 }
 
 /// Full recovered durable local state for one `(account_id, region, doc_id)`.
@@ -189,6 +217,7 @@ pub struct DurableDocState {
     pub peer_counter: u64,
     pub max_engine_clock: u64,
     pub writer_lease: Option<Uuid>,
+    pub lease_fence: u64,
     pub committed_checkpoint: Option<Checkpoint>,
     pub remote_tail: Vec<CommittedRemoteRow>,
     pub outbox: Vec<OutboxEntry>,
@@ -243,7 +272,7 @@ pub fn seal_journal_blob(
         .try_into()
         .map_err(|_| JournalError::CryptoFailed)?;
     let ctx = derived_journal_context(key, scope, epoch, kind, seq);
-    seal(&ctx, &key.key, &salt, plaintext).map_err(|_| JournalError::CryptoFailed)
+    seal(&ctx, key.key_bytes(), &salt, plaintext).map_err(|_| JournalError::CryptoFailed)
 }
 
 /// Open and authenticate a local journal record. Any context mismatch or byte corruption
@@ -257,7 +286,7 @@ pub fn open_journal_blob(
     sealed: &[u8],
 ) -> Result<Vec<u8>, JournalError> {
     let ctx = derived_journal_context(key, scope, epoch, kind, seq);
-    let opened = open(&ctx, &key.key, sealed).map_err(|_| JournalError::CorruptStorage)?;
+    let opened = open(&ctx, key.key_bytes(), sealed).map_err(|_| JournalError::CorruptStorage)?;
     Ok(opened.to_vec())
 }
 
@@ -340,6 +369,22 @@ pub trait OfflineJournal {
         &mut self,
         scope: JournalScope,
         branch: &RecoveryBranchRecord,
+    ) -> Result<(), JournalError>;
+
+    /// Atomically commit a shallow epoch transition: persist the full encrypted recovery
+    /// branch, install the new-epoch checkpoint + fresh `PeerId` + `new_floor_lsn`, and
+    /// prune old-epoch outbox & remote tail in ONE atomic durable transaction.
+    ///
+    /// If any step fails, ZERO old-epoch outbox entries are removed and the pre-reset
+    /// state remains completely intact for retry or reload.
+    fn commit_epoch_reset_atomic(
+        &mut self,
+        scope: JournalScope,
+        branch: &RecoveryBranchRecord,
+        new_epoch: u32,
+        new_floor_lsn: u64,
+        new_peer: PeerId,
+        new_checkpoint: &Checkpoint,
     ) -> Result<(), JournalError>;
 
     /// Load all recovery branches stored for `scope`.

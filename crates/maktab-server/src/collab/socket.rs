@@ -1,5 +1,5 @@
-//! Binary `maktab.collab.v1` WebSocket session framing, upgrade checks, and heartbeat
-//! state machine (`S05-02`).
+//! Binary `maktab.collab.v1` WebSocket session framing, upgrade checks, periodic idle
+//! access-cutoff hook, and heartbeat state machine (`S05-02`).
 //!
 //! Runtime-independent (no `tokio`/`axum` dependency inside `maktab-server`), so it
 //! compiles natively and for `wasm32-unknown-unknown` and drives both integration tests
@@ -45,7 +45,7 @@ pub struct WsUpgradeRequest {
 /// - exact subprotocol `maktab.collab.v1`
 /// - workspace home region matches ingress host
 /// - web Origin matches expected home origin OR native DPoP proof verified
-/// - session authorized for room (not Vault, not tile-only, not revoked, not restore-fenced).
+/// - session authorized for room (not Vault, not trashed, not tile-only, not revoked, not restore-fenced).
 pub fn validate_ws_upgrade(req: &WsUpgradeRequest, room: &RoomRow) -> Result<(), WireErrorCode> {
     if !req.tls {
         return Err(WireErrorCode::Denied);
@@ -83,13 +83,17 @@ pub enum WsMessage {
 }
 
 /// Per-connection server-side `maktab.collab.v1` binary WebSocket driver.
+///
+/// Intentionally keeps NO per-connection peer counter: peer counter continuity comes from
+/// the client's journaled counter (carried on `OFFER`) and the room's durable `collab_peer_hwm`
+/// (advanced only on durable commit), so reconnects, retries, and refused offers never
+/// corrupt or drift the counter.
 pub struct CollabSocketSession {
     session: AuthenticatedSession,
     state: SyncState,
     epoch: u32,
     inbound: InboundSequencer,
     outbound: OutboundSequencer,
-    peer_counter: u64,
     heartbeat_ms: u64,
     last_activity_ms: u64,
     pending_ping_nonce: Option<u64>,
@@ -105,7 +109,6 @@ impl CollabSocketSession {
             epoch: 0,
             inbound: InboundSequencer::new(StreamDirection::ClientToServer),
             outbound: OutboundSequencer::new(),
-            peer_counter: 0,
             heartbeat_ms: u64::from(HEARTBEAT_INTERVAL_MS),
             last_activity_ms: now_ms,
             pending_ping_nonce: None,
@@ -124,6 +127,35 @@ impl CollabSocketSession {
 
     pub fn is_closed(&self) -> bool {
         matches!(self.state, SyncState::Offline | SyncState::Revoked)
+    }
+
+    /// Server event-loop tick hook (`S05-02`):
+    /// 1. Rechecks authoritative room access/restore-fence/trash state within the bounded
+    ///    `ACCESS_RECHECK_INTERVAL_MS` (default 1 s) even when this socket is completely idle.
+    /// 2. Flushes any queued revocation/close/broadcast frames immediately and unregisters
+    ///    this socket from `room` if it was closed.
+    /// 3. Advances the 10-second heartbeat timer (closing & unregistering after 3 missed `PONG`s).
+    pub fn on_tick<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard>(
+        &mut self,
+        now_ms: u64,
+        room: &mut RoomActor<W, B, P>,
+    ) -> Vec<WsMessage> {
+        if self.is_closed() {
+            room.disconnect_subscriber(self.session.session_id);
+            return Vec::new();
+        }
+        let _ = room.tick_access_recheck(now_ms);
+        let mut out = self.flush_room_queue(room);
+        if self.is_closed() {
+            room.disconnect_subscriber(self.session.session_id);
+            return out;
+        }
+        let hb = self.on_timer(now_ms);
+        if self.is_closed() {
+            room.disconnect_subscriber(self.session.session_id);
+        }
+        out.extend(hb);
+        out
     }
 
     /// Advance the server heartbeat timer; emits `PING` every 10 s and closes the socket
@@ -166,6 +198,7 @@ impl CollabSocketSession {
         rng: &dyn SecureRandom,
     ) -> Vec<WsMessage> {
         if self.is_closed() {
+            room.disconnect_subscriber(self.session.session_id);
             return vec![WsMessage::Close];
         }
         self.last_activity_ms = now_ms;
@@ -174,43 +207,53 @@ impl CollabSocketSession {
             WsMessage::Binary(b) => b,
             WsMessage::Text(_) => {
                 // Text frames are strictly forbidden in `maktab.collab.v1`.
+                room.disconnect_subscriber(self.session.session_id);
                 return self.fail_and_close(WireErrorCode::InvalidFrame);
             }
             WsMessage::Close => {
                 self.inbound.reset_on_disconnect();
                 self.state = SyncState::Offline;
+                room.disconnect_subscriber(self.session.session_id);
                 return vec![WsMessage::Close];
             }
         };
 
         let frame = match decode_frame(&bytes, Some(self.session.scope.doc_id)) {
             Ok(f) => f,
-            Err(_) => return self.fail_and_close(WireErrorCode::InvalidFrame),
+            Err(_) => {
+                room.disconnect_subscriber(self.session.session_id);
+                return self.fail_and_close(WireErrorCode::InvalidFrame);
+            }
         };
 
         let event = match self.inbound.accept(frame, |raw| sha256_digest(raw).0) {
             Ok(ev) => ev,
-            Err(_) => return self.fail_and_close(WireErrorCode::InvalidFrame),
+            Err(_) => {
+                room.disconnect_subscriber(self.session.session_id);
+                return self.fail_and_close(WireErrorCode::InvalidFrame);
+            }
         };
 
         let room_responses = match event {
             InboundEvent::OfferReserved { .. } => return Vec::new(),
             InboundEvent::PairReady(pair) => {
                 if self.state != SyncState::Live {
+                    room.disconnect_subscriber(self.session.session_id);
                     return self.fail_and_close(WireErrorCode::InvalidFrame);
                 }
-                self.peer_counter = self.peer_counter.saturating_add(1);
+                let peer_counter = pair.offer.peer_counter.unwrap_or(0);
                 room.handle_client_offer(
                     self.session.session_id,
                     &pair.offer,
                     &pair.raw,
-                    self.peer_counter,
+                    peer_counter,
                     rng,
                 )
             }
             InboundEvent::Control(ctrl) => match ctrl.body {
                 FrameBody::Hello(hello) => {
                     if self.state != SyncState::Negotiating {
+                        room.disconnect_subscriber(self.session.session_id);
                         return self.fail_and_close(WireErrorCode::InvalidFrame);
                     }
                     let out = room.handle_hello(self.session.clone(), ctrl.header.epoch, &hello);
@@ -225,6 +268,7 @@ impl CollabSocketSession {
                 }
                 FrameBody::Need(need) => {
                     if self.state != SyncState::Live {
+                        room.disconnect_subscriber(self.session.session_id);
                         return self.fail_and_close(WireErrorCode::InvalidFrame);
                     }
                     room.handle_need(self.session.session_id, &need)
@@ -244,20 +288,32 @@ impl CollabSocketSession {
                     Vec::new()
                 }
                 // Server-only frames arriving from a client are rejected.
-                _ => return self.fail_and_close(WireErrorCode::InvalidFrame),
+                _ => {
+                    room.disconnect_subscriber(self.session.session_id);
+                    return self.fail_and_close(WireErrorCode::InvalidFrame);
+                }
             },
         };
 
-        self.encode_room_outbound(room_responses)
+        let encoded = self.encode_room_outbound(room_responses);
+        if self.is_closed() {
+            room.disconnect_subscriber(self.session.session_id);
+        }
+        encoded
     }
 
     /// Drain broadcast / revocation / reset messages queued on `room` for this session.
+    /// Unregisters the subscriber from `room` automatically once a `Close` is drained.
     pub fn flush_room_queue<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard>(
         &mut self,
         room: &mut RoomActor<W, B, P>,
     ) -> Vec<WsMessage> {
         let queued = room.drain_subscriber(self.session.session_id);
-        self.encode_room_outbound(queued)
+        let encoded = self.encode_room_outbound(queued);
+        if self.is_closed() {
+            room.disconnect_subscriber(self.session.session_id);
+        }
+        encoded
     }
 
     fn encode_room_outbound(&mut self, items: Vec<RoomOutbound>) -> Vec<WsMessage> {
@@ -288,7 +344,7 @@ impl CollabSocketSession {
                         self.session.scope.doc_id,
                         epoch,
                         o_seq,
-                        &FrameBody::Offer(offer),
+                        &FrameBody::Offer((*offer).clone()),
                     ) else {
                         self.state = SyncState::Offline;
                         out.push(WsMessage::Close);
@@ -298,7 +354,7 @@ impl CollabSocketSession {
                         self.session.scope.doc_id,
                         epoch,
                         u_seq,
-                        &FrameBody::Update(raw),
+                        &FrameBody::Update(raw.to_vec()),
                     ) else {
                         self.state = SyncState::Offline;
                         out.push(WsMessage::Close);

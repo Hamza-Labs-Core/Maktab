@@ -23,11 +23,13 @@ pub use checkpoint::{
     InMemoryCheckpointBlobStore, RoomScope, VerifiedCheckpointDownload,
 };
 pub use compactor::{
-    run_full_compaction, run_shallow_epoch_transition, should_run_full_compaction,
-    CompactionConfig, FullCompactionResult, ShallowTransitionResult,
+    prepare_full_compaction_snapshot, publish_prepared_full_snapshot, run_full_compaction,
+    run_shallow_epoch_transition, should_run_full_compaction, CompactionConfig,
+    FullCompactionResult, PreparedFullSnapshot, ShallowTransitionResult,
 };
 pub use crypto::{
-    open_collab_payload, seal_collab_payload, sha256_digest, CollabPayloadKind, RoomCipherKey,
+    open_collab_payload, open_collab_payload_with_dek, seal_collab_payload, sha256_digest,
+    CollabPayloadKind, RoomCipherKey,
 };
 pub use genesis::{
     GenesisCommit, GenesisFailureStage, GenesisImportRequest, GenesisScope, GenesisService,
@@ -37,7 +39,11 @@ pub use genesis::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use pg::PostgresGenesisStore;
-pub use room::{RoomActor, RoomOutbound, SubscriberState, DEFAULT_SUBSCRIBER_QUEUE_CAP};
+pub use room::{
+    InMemoryOutboxConsumer, OutboxConsumer, RoomActor, RoomOutbound, SubscriberState,
+    ACCESS_RECHECK_INTERVAL_MS, DEFAULT_REPLAY_PAGE_BYTES, DEFAULT_REPLAY_PAGE_LIMIT,
+    DEFAULT_ROOM_MAX_OUTBOUND_BYTES, DEFAULT_SUBSCRIBER_MAX_BYTES, DEFAULT_SUBSCRIBER_QUEUE_CAP,
+};
 pub use socket::{
     validate_ws_upgrade, CollabSocketSession, UpgradeAuth, WsMessage, WsUpgradeRequest,
 };
@@ -45,5 +51,6 @@ pub use socket::{
 pub use wal::pg_wal::PostgresRoomWalStore;
 pub use wal::{
     canonical_request_hash, AcquiredLease, InMemoryRoomWalStore, OutboxRow, PeerHighWater,
-    ReceiptRow, RoomRow, RoomWalStore, WalChangeRow, WalCommitInput, WalCommitResult, WalFault,
+    ReceiptRow, RenewedLease, RoomRow, RoomWalStore, WalChangeRow, WalCommitInput, WalCommitResult,
+    WalFault,
 };

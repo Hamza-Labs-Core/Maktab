@@ -9,17 +9,17 @@ use maktab_collab::open_engine;
 use maktab_crypto::{CryptoError, OsRandom, SecureRandom};
 use maktab_protocol::collab::{
     decode_frame, encode_frame, ActionSource, Codec, Cut, Digest, EntityId, FrameBody,
-    HelloPayload, Intent, LocalOrigin, OfferMetadata, PeerId, WireErrorCode, COLLAB_SCHEMA_VERSION,
-    COLLAB_SUBPROTOCOL,
+    HelloPayload, Intent, LocalOrigin, OfferMetadata, PeerId, PresencePayload, WireErrorCode,
+    COLLAB_SCHEMA_VERSION, COLLAB_SUBPROTOCOL,
 };
 use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, KeyId, OperationId, TenantId, WorkspaceId,
 };
 use maktab_server::collab::{
     upload_and_verify_checkpoint, validate_ws_upgrade, AuthenticatedSession, CheckpointCutKind,
-    CollabSocketSession, InMemoryCheckpointBlobStore, InMemoryRoomWalStore, RoomActor,
-    RoomCipherKey, RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, UpgradeAuth, WsMessage,
-    WsUpgradeRequest,
+    CollabSocketSession, CompactionConfig, InMemoryCheckpointBlobStore, InMemoryRoomWalStore,
+    RoomActor, RoomCipherKey, RoomOutbound, RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard,
+    UpgradeAuth, WalFault, WsMessage, WsUpgradeRequest, ACCESS_RECHECK_INTERVAL_MS,
 };
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -47,11 +47,7 @@ fn test_scope(seed: u128) -> RoomScope {
 }
 
 fn test_key(region: HomeRegion) -> RoomCipherKey {
-    RoomCipherKey {
-        region,
-        dek_id: KeyId(Uuid::from_u128(0xD001)),
-        dek: [0x5Au8; 32],
-    }
+    RoomCipherKey::new(region, KeyId(Uuid::from_u128(0xD001)), [0x5Au8; 32])
 }
 
 fn setup_room(
@@ -121,6 +117,7 @@ fn setup_room(
             lease_until_ms: None,
             restore_fenced: false,
             is_vault: false,
+            trashed: false,
         },
         cp_rec,
     )
@@ -1015,4 +1012,348 @@ fn telemetry_drops_all_secret_and_content_canaries_in_collab_events() {
             "telemetry leaked canary `{canary}` into JSON logs!"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Review round 1 & 2 regression tests (Items 4, 19, 23, 26)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn access_store_outage_fails_closed_and_idle_revoked_socket_cuts_off_on_tick() {
+    let (scope, _key, wal, mut room) =
+        setup_room(30, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(scope, 1, 1, 11, DocumentRole::Editor);
+    let s2 = make_session(scope, 2, 2, 22, DocumentRole::Viewer);
+    let (mut sock1, _) = connect_hello(&mut room, s1.clone(), Codec::LoroV1, 0);
+    let (mut sock2, _) = connect_hello(&mut room, s2.clone(), Codec::LoroV1, 0);
+
+    // 1. DB read outage during OFFER MUST fail closed (NOT keep old access working!).
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = eng
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: s1.actor_id,
+                peer: s1.bound_peer,
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("outage"),
+                value: Some(String::from("must_fail")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    wal.set_fault(Some(WalFault::FailNextRead));
+    let fail_offer = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        fail_offer.first(),
+        Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::Unavailable
+    ));
+    assert_eq!(room.room().head_lsn, 0);
+
+    // 2. DB read outage during NEED MUST also fail closed!
+    wal.set_fault(Some(WalFault::FailNextRead));
+    let fail_need = room.handle_need(
+        s1.session_id,
+        &maktab_protocol::collab::NeedPayload {
+            after_lsn: 0,
+            vector: Vec::new(),
+            reason: maktab_protocol::collab::NeedReason::MissingTail,
+        },
+    );
+    assert!(matches!(
+        fail_need.first(),
+        Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::Unavailable
+    ));
+
+    // 3. Idle removed user MUST be cut off within ACCESS_RECHECK_INTERVAL_MS via `on_tick`
+    //    WITHOUT sending any new message, and MUST stop receiving PRESENCE!
+    wal.bump_acl_generation(scope, 2);
+    let tick_out = sock2.on_tick(10_000 + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+    assert!(
+        tick_out.contains(&WsMessage::Close),
+        "idle removed socket must be closed by bounded on_tick hook"
+    );
+    assert!(sock2.is_closed());
+    assert!(
+        room.subscriber(s2.session_id).is_none(),
+        "closed socket must be unregistered from room"
+    );
+    // Presence broadcast after cutoff must never reach sock2.
+    room.handle_presence(
+        s1.session_id,
+        PresencePayload {
+            session: s1.session_id,
+            tick: 1,
+            focus: String::from("p:1"),
+            selection: None,
+            ghost: None,
+            viewport: None,
+            following: None,
+        },
+    );
+    assert!(sock2.flush_room_queue(&mut room).is_empty());
+    let _ = sock1.on_tick(10_000 + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+}
+
+#[test]
+fn offline_loro_edit_based_before_full_compaction_commits_via_kept_history() {
+    let (scope, _key, _wal, mut room) =
+        setup_room(31, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(scope, 1, 1, 10, DocumentRole::Editor);
+    let s2 = make_session(scope, 2, 2, 20, DocumentRole::Editor);
+    let _ = connect_hello(&mut room, s1.clone(), Codec::LoroV1, 0);
+    let _ = connect_hello(&mut room, s2.clone(), Codec::LoroV1, 0);
+
+    let new_eng = |peer: u64| {
+        open_engine(
+            EngineConfig {
+                doc_id: scope.doc_id,
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(peer),
+                manifest: Digest([0x44; 32]),
+            },
+            caps,
+        )
+        .unwrap()
+    };
+    let mut e1 = new_eng(10);
+    let mut e2 = new_eng(20);
+    let node_id = EntityId(Uuid::from_u128(0xE310));
+    let o1 = LocalOrigin {
+        doc_id: scope.doc_id,
+        account_id: s1.actor_id,
+        peer: PeerId(10),
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    let o2 = LocalOrigin {
+        doc_id: scope.doc_id,
+        account_id: s2.actor_id,
+        peer: PeerId(20),
+        action_group: Uuid::from_u128(2),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+
+    // LSN 1 shared base: both clients see paragraph "بداية".
+    let b1 = e1
+        .transact(
+            o1,
+            Intent::Compound(vec![
+                Intent::CreateNode {
+                    id: node_id,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+                Intent::TextInsert {
+                    target: node_id,
+                    pos: 0,
+                    text: String::from("بداية"),
+                },
+            ]),
+        )
+        .unwrap();
+    let offer1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let _ = room.handle_client_offer(s1.session_id, &offer1, &b1.raw, 1, &OsRandom);
+    e2.import(&b1.raw).unwrap();
+
+    // e2 goes offline and writes an edit based on LSN 1 (BEFORE compaction!).
+    let offline_b = e2
+        .transact(
+            o2,
+            Intent::TextInsert {
+                target: node_id,
+                pos: 0,
+                text: String::from("[أوفلاين] "),
+            },
+        )
+        .unwrap();
+
+    // Meanwhile e1 commits 2 more edits and the room runs TWO full compactions with pruning ON,
+    // advancing `floor_lsn = 3` and pruning LSN 1 from hot WAL!
+    for idx in 2u64..=3 {
+        let b = e1
+            .transact(
+                o1,
+                Intent::SetMetadata {
+                    key: format!("m{idx}"),
+                    value: Some(String::from("ok")),
+                },
+            )
+            .unwrap();
+        let of = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(idx);
+        let _ = room.handle_client_offer(s1.session_id, &of, &b.raw, idx, &OsRandom);
+        let _ = room
+            .compact_full(
+                &OsRandom,
+                CompactionConfig {
+                    batch_threshold: 1,
+                    tail_bytes_threshold: 1,
+                    prune_covered_hot_rows: true,
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(room.room().floor_lsn, 3);
+
+    // e2 reconnects and offers its pre-compaction edit -> MUST commit cleanly via kept Loro history!
+    let offline_offer = OfferMetadata::from_parts(
+        offline_b.op_id,
+        offline_b.peer,
+        offline_b.base.clone(),
+        serde_json::to_vec(&offline_b.intent).unwrap(),
+        offline_b.raw.len(),
+        Digest(maktab_crypto::sha256(&offline_b.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let ack = room.handle_client_offer(s2.session_id, &offline_offer, &offline_b.raw, 1, &OsRandom);
+    assert!(
+        matches!(ack.first(), Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 4),
+        "pre-compaction offline Loro edit must commit via kept history, got {ack:?}"
+    );
+    assert_eq!(
+        room.project().unwrap().plain_text(node_id).as_deref(),
+        Some("[أوفلاين] بداية")
+    );
+}
+
+#[test]
+fn bounded_subscriber_and_room_memory_paged_replay_and_socket_unregister() {
+    let (scope, _key, _wal, mut room) =
+        setup_room(32, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(scope, 1, 1, 10, DocumentRole::Editor);
+    let s_slow = make_session(scope, 2, 2, 20, DocumentRole::Viewer);
+    let (mut sock1, _) = connect_hello(&mut room, s1.clone(), Codec::LoroV1, 0);
+    let (mut sock_slow, _) = connect_hello(&mut room, s_slow.clone(), Codec::LoroV1, 0);
+
+    // 1. Tight per-subscriber byte budget evicts slow consumer cleanly without unbounded memory!
+    room.set_outbound_byte_budgets(256, 512);
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(10),
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let origin = LocalOrigin {
+        doc_id: scope.doc_id,
+        account_id: s1.actor_id,
+        peer: PeerId(10),
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    for idx in 1u64..=4 {
+        let b = eng
+            .transact(
+                origin,
+                Intent::SetMetadata {
+                    key: format!("big_{idx}"),
+                    value: Some("x".repeat(120)),
+                },
+            )
+            .unwrap();
+        let of = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(idx);
+        let _ = room.handle_client_offer(s1.session_id, &of, &b.raw, idx, &OsRandom);
+        let _ = sock1.flush_room_queue(&mut room);
+    }
+    // Slow subscriber exceeded byte budget -> closed, with last_delivered_lsn still 0!
+    assert!(room.subscriber(s_slow.session_id).unwrap().closed);
+    assert_eq!(
+        room.subscriber(s_slow.session_id)
+            .unwrap()
+            .last_delivered_lsn,
+        0
+    );
+    let slow_out = sock_slow.flush_room_queue(&mut room);
+    assert!(slow_out.contains(&WsMessage::Close));
+    assert!(
+        room.subscriber(s_slow.session_id).is_none(),
+        "closing socket must unregister subscriber and free room memory"
+    );
+    assert!(room.room_queued_bytes() <= 512);
+
+    // 2. Disconnecting sock1 explicitly unregisters it too!
+    let _ = sock1.on_message(WsMessage::Close, 10_200, &mut room, &OsRandom);
+    assert_eq!(room.subscriber_count(), 0);
+    assert_eq!(room.room_queued_bytes(), 0);
 }

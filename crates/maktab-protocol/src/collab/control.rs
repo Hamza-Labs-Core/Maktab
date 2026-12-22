@@ -331,6 +331,8 @@ pub enum SyncStatusLabel {
     Reconnecting,
     CatchingUp,
     UnsavedQuotaFull,
+    EditRejected,
+    EpochResetPending,
     RecoveryBranchReady,
     AccessRevoked,
     CorruptLocalJournal,
@@ -339,13 +341,15 @@ pub enum SyncStatusLabel {
 }
 
 impl SyncStatusLabel {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::SavedOnDevice,
         Self::Synced,
         Self::OfflineWorking,
         Self::Reconnecting,
         Self::CatchingUp,
         Self::UnsavedQuotaFull,
+        Self::EditRejected,
+        Self::EpochResetPending,
         Self::RecoveryBranchReady,
         Self::AccessRevoked,
         Self::CorruptLocalJournal,
@@ -370,6 +374,16 @@ impl SyncStatusLabel {
             }
             (Self::UnsavedQuotaFull, Locale::Ar) => {
                 "غير محفوظ · مساحة تخزين الجهاز ممتلئة. وفّر مساحة أو احفظ نسخة قبل المتابعة."
+            }
+            (Self::EditRejected, Locale::En) => {
+                "Some edits were rejected · Review or save a separate copy."
+            }
+            (Self::EditRejected, Locale::Ar) => "رُفضت بعض التعديلات · راجعها أو احفظ نسخة منفصلة.",
+            (Self::EpochResetPending, Locale::En) => {
+                "Saving unsent edits to a recovery branch before updating…"
+            }
+            (Self::EpochResetPending, Locale::Ar) => {
+                "جارٍ حفظ التعديلات غير المرسلة في فرع استرداد قبل التحديث…"
             }
             (Self::RecoveryBranchReady, Locale::En) => {
                 "Unsent edits preserved in a recovery branch. Review before reapplying."

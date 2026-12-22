@@ -32,6 +32,8 @@ pub struct OfferMetadata {
     pub lsn: Option<u64>,
     pub actor: Option<ActorId>,
     pub policy_rev: u64,
+    /// Optional monotonic journaled peer operation counter carried by client offers.
+    pub peer_counter: Option<u64>,
 }
 
 impl OfferMetadata {
@@ -61,7 +63,14 @@ impl OfferMetadata {
             lsn: None,
             actor: None,
             policy_rev,
+            peer_counter: None,
         })
+    }
+
+    /// Attach the client's durable journaled peer counter to this offer.
+    pub const fn with_peer_counter(mut self, counter: u64) -> Self {
+        self.peer_counter = Some(counter);
+        self
     }
 
     /// Returns `true` when this OFFER is valid for client-to-server transmission
@@ -604,6 +613,9 @@ pub fn encode_offer_cbor(offer: &OfferMetadata) -> Result<Vec<u8>, CollabError> 
             CborVal::Bytes(actor.0.as_bytes().to_vec()),
         ));
     }
+    if let Some(counter) = offer.peer_counter {
+        fields.push((String::from("counter"), CborVal::Uint(counter)));
+    }
     encode_map_with_limit(fields, MAX_CONTROL_FRAME_BYTES)
 }
 
@@ -630,6 +642,7 @@ pub fn decode_offer_cbor(bytes: &[u8]) -> Result<OfferMetadata, CollabError> {
     let policy_rev = take_u64(&mut map, "policy_rev")?;
     let lsn = take_opt_u64(&mut map, "lsn")?;
     let actor = take_opt_uuid(&mut map, "actor")?.map(ActorId);
+    let peer_counter = take_opt_u64(&mut map, "counter")?;
     ensure_empty(&map)?;
     Ok(OfferMetadata {
         op_id,
@@ -641,5 +654,6 @@ pub fn decode_offer_cbor(bytes: &[u8]) -> Result<OfferMetadata, CollabError> {
         lsn,
         actor,
         policy_rev,
+        peer_counter,
     })
 }

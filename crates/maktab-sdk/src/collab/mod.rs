@@ -10,8 +10,9 @@ pub use document::{
     RemoteChange, WireOfferPair,
 };
 pub use recovery::{
-    build_recovery_diff, create_and_store_recovery_branch, export_recovery_copy,
-    guard_no_prefloor_import, select_intents_for_replay, ReceiptMap, ReceiptReconciler,
-    RecoveryCopy, RecoveryDiff, ReplayCandidate,
+    build_recovery_branch_record, build_recovery_diff, create_and_store_recovery_branch,
+    export_recovery_copy, guard_no_prefloor_import, reconcile_recovery_branch,
+    select_intents_for_replay, ReceiptLookup, ReceiptMap, ReceiptReconciler, RecoveryCopy,
+    RecoveryDiff, ReplayCandidate,
 };
 pub use sync::{reconnect_backoff_ms, ClientAction, SaveStatus, SyncClient};

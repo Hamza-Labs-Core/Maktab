@@ -4,16 +4,24 @@
 //! `loro`/`yrs`/`tokio` dependency) so all five single-engine WASM workers remain strictly
 //! isolated and within the launcher/worker transfer budgets while sharing byte-identical
 //! `maktab.collab.v1` wire framing with native clients and the regional server.
+//!
+//! Status labels are derived strictly from durable state and outstanding operations:
+//! - Never reports `Synced` when pending/acked/rejected operations exist, when a snapshot
+//!   is in flight, or when `committed_lsn < server_head_lsn`.
+//! - Verifies BOTH `op_id` and `sha256` digest on every `ACK`.
+//! - Reports `EpochResetPending` on `RESET` until `mark_recovery_branch_saved()` confirms
+//!   the recovery branch is durably stored.
 
 use maktab_protocol::collab::{
-    decode_frame, encode_frame, FrameBody, FrameHeader, HelloPayload, InboundEvent,
+    decode_frame, encode_frame, Digest, FrameBody, FrameHeader, HelloPayload, InboundEvent,
     InboundSequencer, NeedPayload, NeedReason, OfferMetadata, OutboundSequencer, PeerId,
     PingPongPayload, StreamDirection, SyncState, SyncStatusLabel, WireErrorCode, WireFrame,
     COLLAB_SUBPROTOCOL, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES,
 };
 use maktab_protocol::native::Locale;
-use maktab_protocol::DocumentId;
+use maktab_protocol::{DocumentId, OperationId};
 use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Sanitized host-bridge notification emitted by [`CollabWorkerBridge`] to the UI shell.
 /// Never carries raw document text, credentials, URLs, or local filenames.
@@ -51,7 +59,13 @@ pub struct CollabWorkerBridge {
     peer: PeerId,
     epoch: u32,
     committed_lsn: u64,
+    server_head_lsn: u64,
     state: SyncState,
+    pending_ops: BTreeMap<OperationId, Digest>,
+    acked_ops: BTreeSet<OperationId>,
+    rejected_ops: BTreeSet<OperationId>,
+    pending_snapshot: bool,
+    recovery_branch_saved: bool,
     inbound: InboundSequencer,
     outbound: OutboundSequencer,
     heartbeat_ms: u64,
@@ -70,7 +84,13 @@ impl CollabWorkerBridge {
             peer,
             epoch,
             committed_lsn,
+            server_head_lsn: committed_lsn,
             state: SyncState::Offline,
+            pending_ops: BTreeMap::new(),
+            acked_ops: BTreeSet::new(),
+            rejected_ops: BTreeSet::new(),
+            pending_snapshot: false,
+            recovery_branch_saved: false,
             inbound: InboundSequencer::new(StreamDirection::ServerToClient),
             outbound: OutboundSequencer::new(),
             heartbeat_ms: u64::from(HEARTBEAT_INTERVAL_MS),
@@ -93,6 +113,64 @@ impl CollabWorkerBridge {
         self.committed_lsn
     }
 
+    /// Record a locally persisted outbox edit so `WELCOME` / `ACK` never prematurely
+    /// claim `Synced` before the edit is confirmed committed.
+    pub fn track_local_pending_op(&mut self, op_id: OperationId, digest: Digest) {
+        self.pending_ops.insert(op_id, digest);
+    }
+
+    /// Clear rejected operations after the user has reviewed them.
+    pub fn clear_rejected_ops(&mut self) -> WorkerBridgeNotice {
+        self.rejected_ops.clear();
+        self.notice(self.derive_status_label(), None)
+    }
+
+    /// Mark that the recovery branch for an epoch `RESET` has been durably saved.
+    pub fn mark_recovery_branch_saved(&mut self) -> WorkerBridgeNotice {
+        self.recovery_branch_saved = true;
+        self.notice(self.derive_status_label(), None)
+    }
+
+    /// Mark that a fetched verified snapshot has been installed at `at_lsn`.
+    pub fn mark_snapshot_installed(&mut self, at_lsn: u64) -> WorkerBridgeNotice {
+        self.pending_snapshot = false;
+        self.committed_lsn = self.committed_lsn.max(at_lsn);
+        if self.committed_lsn >= self.server_head_lsn {
+            self.state = SyncState::Live;
+        }
+        self.notice(self.derive_status_label(), None)
+    }
+
+    /// Truthful status label derived strictly from current durable + wire state.
+    pub fn derive_status_label(&self) -> SyncStatusLabel {
+        if self.state == SyncState::Revoked {
+            return SyncStatusLabel::AccessRevoked;
+        }
+        if self.state == SyncState::Recovering {
+            return if self.recovery_branch_saved {
+                SyncStatusLabel::RecoveryBranchReady
+            } else {
+                SyncStatusLabel::EpochResetPending
+            };
+        }
+        if !self.rejected_ops.is_empty() {
+            return SyncStatusLabel::EditRejected;
+        }
+        if !self.pending_ops.is_empty() || !self.acked_ops.is_empty() {
+            return SyncStatusLabel::SavedOnDevice;
+        }
+        if self.pending_snapshot
+            || self.state == SyncState::CatchingUp
+            || self.committed_lsn < self.server_head_lsn
+        {
+            return SyncStatusLabel::CatchingUp;
+        }
+        if self.state == SyncState::Live {
+            return SyncStatusLabel::Synced;
+        }
+        SyncStatusLabel::SavedOnDevice
+    }
+
     /// Encode a `HELLO` frame starting a new `maktab.collab.v1` connection.
     pub fn start_session(
         &mut self,
@@ -102,6 +180,7 @@ impl CollabWorkerBridge {
     ) -> Result<Vec<u8>, WireErrorCode> {
         self.inbound = InboundSequencer::new(StreamDirection::ServerToClient);
         self.outbound = OutboundSequencer::new();
+        self.pending_snapshot = false;
         self.last_activity_ms = now_ms;
         self.pending_ping_nonce = None;
         self.missed_heartbeats = 0;
@@ -124,7 +203,8 @@ impl CollabWorkerBridge {
         Ok(frame)
     }
 
-    /// Encode a non-interleaved `(OFFER, UPDATE)` binary frame pair for a local edit.
+    /// Encode a non-interleaved `(OFFER, UPDATE)` binary frame pair for a local edit and
+    /// register its `(op_id, sha256)` for strict ACK & echo verification.
     pub fn encode_offer_pair(
         &mut self,
         offer: OfferMetadata,
@@ -133,6 +213,8 @@ impl CollabWorkerBridge {
         if offer.peer != self.peer || !offer.is_valid_client_offer() {
             return Err(WireErrorCode::ForeignClientId);
         }
+        let op_id = offer.op_id;
+        let digest = offer.sha256;
         let (o_seq, u_seq) = self
             .outbound
             .next_pair()
@@ -141,6 +223,7 @@ impl CollabWorkerBridge {
             .map_err(|_| WireErrorCode::BudgetExceeded)?;
         let update_bytes = encode_frame(self.doc_id, self.epoch, u_seq, &FrameBody::Update(raw))
             .map_err(|_| WireErrorCode::BudgetExceeded)?;
+        self.pending_ops.insert(op_id, digest);
         Ok((offer_bytes, update_bytes))
     }
 
@@ -183,6 +266,7 @@ impl CollabWorkerBridge {
                 let Some(lsn) = pair.offer.lsn else {
                     return vec![WorkerBridgeOutput::CloseSocket { retryable: true }];
                 };
+                self.server_head_lsn = self.server_head_lsn.max(lsn);
                 if lsn <= self.committed_lsn {
                     return Vec::new();
                 }
@@ -204,13 +288,20 @@ impl CollabWorkerBridge {
                     return vec![WorkerBridgeOutput::CloseSocket { retryable: true }];
                 }
                 self.committed_lsn = lsn;
-                self.state = SyncState::Live;
+                if self.pending_ops.get(&pair.offer.op_id) == Some(&pair.offer.sha256) {
+                    self.pending_ops.remove(&pair.offer.op_id);
+                }
+                self.acked_ops.remove(&pair.offer.op_id);
+                if !self.pending_snapshot && self.committed_lsn >= self.server_head_lsn {
+                    self.state = SyncState::Live;
+                }
+                let label = self.derive_status_label();
                 vec![
                     WorkerBridgeOutput::DeliverUpdate {
                         offer: pair.offer,
                         raw: pair.raw,
                     },
-                    WorkerBridgeOutput::Notice(self.notice(SyncStatusLabel::Synced, None)),
+                    WorkerBridgeOutput::Notice(self.notice(label, None)),
                 ]
             }
             InboundEvent::Control(ctrl) => self.handle_control(ctrl.header, ctrl.body),
@@ -263,25 +354,40 @@ impl CollabWorkerBridge {
         match body {
             FrameBody::Welcome(w) => {
                 self.epoch = header.epoch.max(self.epoch);
+                self.server_head_lsn = w.head_lsn;
                 self.heartbeat_ms = u64::from(w.heartbeat_ms);
                 self.state = if self.committed_lsn < w.head_lsn {
                     SyncState::CatchingUp
                 } else {
                     SyncState::Live
                 };
-                let label = if self.state == SyncState::CatchingUp {
-                    SyncStatusLabel::CatchingUp
-                } else {
-                    SyncStatusLabel::Synced
-                };
+                let label = self.derive_status_label();
                 vec![WorkerBridgeOutput::Notice(self.notice(label, None))]
             }
-            FrameBody::Ack(_) => {
-                vec![WorkerBridgeOutput::Notice(
-                    self.notice(SyncStatusLabel::Synced, None),
-                )]
+            FrameBody::Ack(ack) => {
+                // Verify BOTH `op_id` and `sha256` digest! Never emit `Synced` on an
+                // unknown/mismatched ACK or while the committed echo is still pending.
+                let expected = self.pending_ops.get(&ack.op_id).copied();
+                if expected != Some(ack.sha256) {
+                    self.inbound.reset_on_disconnect();
+                    self.state = SyncState::Offline;
+                    return vec![
+                        WorkerBridgeOutput::Notice(self.notice(
+                            SyncStatusLabel::CorruptLocalJournal,
+                            Some(WireErrorCode::InvalidFrame),
+                        )),
+                        WorkerBridgeOutput::CloseSocket { retryable: true },
+                    ];
+                }
+                self.pending_ops.remove(&ack.op_id);
+                self.acked_ops.insert(ack.op_id);
+                self.server_head_lsn = self.server_head_lsn.max(ack.lsn);
+                let label = self.derive_status_label();
+                vec![WorkerBridgeOutput::Notice(self.notice(label, None))]
             }
             FrameBody::Snapshot(snap) => {
+                self.pending_snapshot = true;
+                self.server_head_lsn = self.server_head_lsn.max(snap.at_lsn);
                 self.state = SyncState::CatchingUp;
                 vec![WorkerBridgeOutput::RequestSnapshot {
                     checkpoint_id: snap.checkpoint_id,
@@ -290,10 +396,13 @@ impl CollabWorkerBridge {
             }
             FrameBody::Reset(reset) => {
                 self.epoch = reset.current_epoch;
+                self.pending_snapshot = true;
+                self.recovery_branch_saved = false;
                 self.state = SyncState::Recovering;
+                // Do NOT say `RecoveryBranchReady` before the branch is actually saved!
                 vec![
                     WorkerBridgeOutput::Notice(self.notice(
-                        SyncStatusLabel::RecoveryBranchReady,
+                        SyncStatusLabel::EpochResetPending,
                         Some(WireErrorCode::StaleEpoch),
                     )),
                     WorkerBridgeOutput::RequestSnapshot {
@@ -313,8 +422,22 @@ impl CollabWorkerBridge {
                         WorkerBridgeOutput::CloseSocket { retryable: false },
                     ];
                 }
+                if matches!(
+                    err.code,
+                    WireErrorCode::Denied | WireErrorCode::Protected | WireErrorCode::StaleEpoch
+                ) {
+                    if let Some(op_id) = err.op_id {
+                        self.pending_ops.remove(&op_id);
+                        self.acked_ops.remove(&op_id);
+                        self.rejected_ops.insert(op_id);
+                    }
+                    return vec![WorkerBridgeOutput::Notice(
+                        self.notice(SyncStatusLabel::EditRejected, Some(err.code)),
+                    )];
+                }
+                let label = self.derive_status_label();
                 vec![WorkerBridgeOutput::Notice(
-                    self.notice(SyncStatusLabel::SavedOnDevice, Some(err.code)),
+                    self.notice(label, Some(err.code)),
                 )]
             }
             FrameBody::Ping(p) => match self.outbound.next_single().and_then(|seq| {
@@ -360,12 +483,13 @@ fn sha256_array(bytes: &[u8]) -> [u8; 32] {
 mod tests {
     use super::*;
     use maktab_protocol::collab::{
-        decode_frame_header, Codec, WelcomePayload, WireLimits, COLLAB_SCHEMA_VERSION,
+        decode_frame_header, AckPayload, Codec, ErrorPayload, ResetPayload, ResetReason, Stamp,
+        WelcomePayload, WireLimits, COLLAB_SCHEMA_VERSION,
     };
     use uuid::Uuid;
 
     #[test]
-    fn wasm_worker_codec_agrees_with_golden_header_and_handles_lifecycle() {
+    fn wasm_worker_codec_agrees_with_golden_header_and_truthful_status_labels() {
         let doc = DocumentId(Uuid::from_u128(1));
         let golden: [u8; 36] = [
             0x4d, 0x4b, 0x01, 0x04, 0x00, 0x00, 0x00, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -379,6 +503,12 @@ mod tests {
         assert_eq!(hdr.payload_len, 4);
 
         let mut bridge = CollabWorkerBridge::new(doc, PeerId(9), 1, 0);
+        // Track a pending offline edit BEFORE connecting: immediate WELCOME must NOT show Synced!
+        let op1 = OperationId(Uuid::from_u128(0x0101));
+        let raw1 = b"encrypted-update-payload".to_vec();
+        let dig1 = Digest(sha256_array(&raw1));
+        bridge.track_local_pending_op(op1, dig1);
+
         let hello_bytes = bridge
             .start_session(
                 HelloPayload {
@@ -416,9 +546,134 @@ mod tests {
         )
         .unwrap();
         let outs = bridge.on_binary_message(&welcome, 1100);
-        assert_eq!(bridge.state(), SyncState::Live);
         assert!(
-            matches!(outs.first(), Some(WorkerBridgeOutput::Notice(n)) if n.status_ar == "تمت المزامنة")
+            matches!(outs.first(), Some(WorkerBridgeOutput::Notice(n)) if n.status_ar == "حُفظ على الجهاز"),
+            "WELCOME with pending local edit must stay SavedOnDevice, not Synced"
+        );
+
+        // ACK with wrong digest MUST fail closed and never show Synced.
+        let bad_ack = encode_frame(
+            doc,
+            1,
+            2,
+            &FrameBody::Ack(AckPayload {
+                op_id: op1,
+                lsn: 1,
+                sha256: Digest([0xEE; 32]),
+                vector: Vec::new(),
+            }),
+        )
+        .unwrap();
+        let bad_outs = bridge.on_binary_message(&bad_ack, 1200);
+        assert!(bad_outs
+            .iter()
+            .any(|o| matches!(o, WorkerBridgeOutput::CloseSocket { retryable: true })));
+
+        // Reconnect and process valid ACK -> still SavedOnDevice until committed echo arrives!
+        let _ = bridge.start_session(
+            HelloPayload {
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                peer: PeerId(9),
+                vector: Vec::new(),
+                frontier: Vec::new(),
+                last_lsn: 0,
+                generation: 1,
+                capabilities: 1,
+            },
+            1300,
+            false,
+        );
+        let _ = bridge.on_binary_message(&welcome, 1310);
+        let good_ack = encode_frame(
+            doc,
+            1,
+            2,
+            &FrameBody::Ack(AckPayload {
+                op_id: op1,
+                lsn: 1,
+                sha256: dig1,
+                vector: Vec::new(),
+            }),
+        )
+        .unwrap();
+        let ack_outs = bridge.on_binary_message(&good_ack, 1320);
+        assert!(
+            matches!(ack_outs.first(), Some(WorkerBridgeOutput::Notice(n)) if n.status_en == "Saved on device")
+        );
+
+        // Committed echo delivers pair -> NOW truly Synced!
+        let mut echo_offer = OfferMetadata::from_parts(
+            op1,
+            PeerId(9),
+            Stamp::empty(Codec::LoroV1, COLLAB_SCHEMA_VERSION, 1),
+            b"{}".to_vec(),
+            raw1.len(),
+            dig1,
+            1,
+        )
+        .unwrap();
+        echo_offer.lsn = Some(1);
+        let echo_o = encode_frame(doc, 1, 3, &FrameBody::Offer(echo_offer)).unwrap();
+        let echo_u = encode_frame(doc, 1, 4, &FrameBody::Update(raw1)).unwrap();
+        assert!(bridge.on_binary_message(&echo_o, 1330).is_empty());
+        let echo_outs = bridge.on_binary_message(&echo_u, 1331);
+        assert!(echo_outs
+            .iter()
+            .any(|o| matches!(o, WorkerBridgeOutput::Notice(n) if n.status_ar == "تمت المزامنة")));
+
+        // Rejected edit MUST show EditRejected in EN & AR, NEVER Synced.
+        let op2 = OperationId(Uuid::from_u128(0x0202));
+        bridge.track_local_pending_op(op2, Digest([0x22; 32]));
+        let err_frame = encode_frame(
+            doc,
+            1,
+            5,
+            &FrameBody::Error(ErrorPayload {
+                op_id: Some(op2),
+                code: WireErrorCode::Protected,
+                retryable: false,
+                policy_rev: Some(2),
+            }),
+        )
+        .unwrap();
+        let err_outs = bridge.on_binary_message(&err_frame, 1400);
+        assert!(matches!(
+            err_outs.first(),
+            Some(WorkerBridgeOutput::Notice(n))
+                if n.status_en == SyncStatusLabel::EditRejected.text(Locale::En)
+                    && n.status_ar == SyncStatusLabel::EditRejected.text(Locale::Ar)
+        ));
+
+        // RESET MUST show EpochResetPending BEFORE recovery branch is saved, and
+        // RecoveryBranchReady ONLY after `mark_recovery_branch_saved()`.
+        let reset_frame = encode_frame(
+            doc,
+            2,
+            6,
+            &FrameBody::Reset(ResetPayload {
+                reason: ResetReason::ShallowCompaction,
+                current_epoch: 2,
+                checkpoint_id: Uuid::from_u128(0xCC02),
+                floor_lsn: 10,
+            }),
+        )
+        .unwrap();
+        let reset_outs = bridge.on_binary_message(&reset_frame, 1500);
+        assert!(matches!(
+            reset_outs.first(),
+            Some(WorkerBridgeOutput::Notice(n))
+                if n.status_en == SyncStatusLabel::EpochResetPending.text(Locale::En)
+                    && n.status_ar == SyncStatusLabel::EpochResetPending.text(Locale::Ar)
+        ));
+        let saved_notice = bridge.mark_recovery_branch_saved();
+        assert_eq!(
+            saved_notice.status_en,
+            SyncStatusLabel::RecoveryBranchReady.text(Locale::En)
+        );
+        assert_eq!(
+            saved_notice.status_ar,
+            SyncStatusLabel::RecoveryBranchReady.text(Locale::Ar)
         );
     }
 }

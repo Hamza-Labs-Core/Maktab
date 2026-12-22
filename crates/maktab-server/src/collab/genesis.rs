@@ -137,6 +137,7 @@ pub struct GenesisImportRequest<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GenesisCommit {
     pub scope: GenesisScope,
+    pub actor_id: ActorId,
     pub published_source: PublishedUploadSource,
     pub storage_key: String,
     pub source: Artifact,
@@ -188,6 +189,7 @@ pub trait GenesisStore {
 #[derive(Debug, Default)]
 pub struct InMemoryGenesisStore {
     uploads: BTreeMap<(Uuid, Uuid, Uuid, Uuid), UploadScanState>,
+    item_readers: BTreeMap<(Uuid, Uuid, Uuid), std::collections::BTreeSet<ActorId>>,
     sources: BTreeMap<(Uuid, Uuid, Uuid), (Artifact, String, PublishedUploadSource)>,
     records: BTreeMap<(Uuid, Uuid, Uuid, u32), GenesisCommit>,
     pub fail_stage: Option<GenesisFailureStage>,
@@ -209,6 +211,21 @@ impl InMemoryGenesisStore {
     ) {
         self.uploads
             .insert((tenant_id.0, workspace_id.0, item_id, upload_id), state);
+    }
+
+    /// Restrict read access on `item_id` to an explicit set of authorized actors (simulating
+    /// Drive ACL checks in-memory).
+    pub fn set_item_readers(
+        &mut self,
+        tenant_id: TenantId,
+        workspace_id: WorkspaceId,
+        item_id: Uuid,
+        readers: impl IntoIterator<Item = ActorId>,
+    ) {
+        self.item_readers.insert(
+            (tenant_id.0, workspace_id.0, item_id),
+            readers.into_iter().collect(),
+        );
     }
 
     /// Convenience helper registering a clean, scanned, published Standard Drive version.
@@ -243,6 +260,20 @@ impl InMemoryGenesisStore {
 
 impl GenesisStore for InMemoryGenesisStore {
     fn commit_genesis_atomic(&mut self, commit: GenesisCommit) -> Result<(), CollabError> {
+        // Bind `collab_genesis.doc_id` strictly to `collab_sources.source_item_id`.
+        if commit.scope.doc_id.0 != commit.published_source.item_id {
+            return Err(CollabError::PermissionDenied);
+        }
+        // Check caller read permission on the source item when ACL readers are configured.
+        if let Some(readers) = self.item_readers.get(&(
+            commit.scope.tenant_id.0,
+            commit.scope.workspace_id.0,
+            commit.published_source.item_id,
+        )) {
+            if !readers.contains(&commit.actor_id) {
+                return Err(CollabError::PermissionDenied);
+            }
+        }
         // S05-02 gate: require a published, scanned, non-Vault Drive version in the SAME workspace.
         let upload_key = (
             commit.scope.tenant_id.0,
@@ -359,7 +390,9 @@ impl<S: GenesisStore> GenesisService<S> {
                 code: CorruptInputCode::DigestMismatch,
             });
         }
-        if req.published_source.version_seq == 0 {
+        if req.published_source.version_seq == 0
+            || req.scope.doc_id.0 != req.published_source.item_id
+        {
             emit_genesis(req.codec, 0, "rejected", "permission_denied");
             return Err(CollabError::PermissionDenied);
         }
@@ -484,6 +517,7 @@ impl<S: GenesisStore> GenesisService<S> {
         let storage_key = req.scope.source_storage_key(req.blob_id);
         let commit = GenesisCommit {
             scope: req.scope,
+            actor_id: req.actor_id,
             published_source: req.published_source,
             storage_key: storage_key.clone(),
             source: inv.manifest.source.clone(),

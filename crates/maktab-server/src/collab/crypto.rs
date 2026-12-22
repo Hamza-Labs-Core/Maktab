@@ -6,20 +6,73 @@
 //! `D = (tenant_id, workspace_id, doc_id)`, `home_region`, `dek_id`, `epoch`, `purpose`,
 //! and monotonic sequence (`lsn` or checkpoint counter). No plaintext document bytes ever
 //! enter PostgreSQL or checkpoint object storage.
+//!
+//! Key material is held in [`Zeroizing`] buffers (matching the rest of `maktab-server`) and
+//! supports workspace data-key rotation: new writes always seal under the active `dek_id`,
+//! while historical WAL rows, outbox events, and checkpoints open under their recorded
+//! `dek_id` from the retained key set.
 
 use maktab_crypto::envelope::{open, seal, StandardContext};
 use maktab_crypto::SecureRandom;
 use maktab_protocol::collab::{CollabError, CorruptInputCode, Digest};
 use maktab_protocol::objects::{ObjectScope, Purpose, SALT_BYTES, STANDARD_SCHEMA_VER};
 use maktab_protocol::{DocumentId, HomeRegion, KeyId, ObjectId, TenantId, WorkspaceId};
+use std::collections::BTreeMap;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
-/// Workspace-scoped encryption key material for one regional collaboration room.
+/// Workspace-scoped encryption key material for one regional collaboration room, holding
+/// an active DEK in zeroizing memory plus any retained historical DEKs needed to read
+/// rows written prior to a workspace data-key rotation.
 #[derive(Clone)]
 pub struct RoomCipherKey {
     pub region: HomeRegion,
     pub dek_id: KeyId,
-    pub dek: [u8; 32],
+    dek: Zeroizing<[u8; 32]>,
+    retained: BTreeMap<KeyId, Zeroizing<[u8; 32]>>,
+}
+
+impl RoomCipherKey {
+    /// Construct a room cipher key with a single active DEK wrapped in [`Zeroizing`].
+    pub fn new(region: HomeRegion, dek_id: KeyId, dek: [u8; 32]) -> Self {
+        Self {
+            region,
+            dek_id,
+            dek: Zeroizing::new(dek),
+            retained: BTreeMap::new(),
+        }
+    }
+
+    /// Return a rotated key ring whose active key is `(new_dek_id, new_dek)` while retaining
+    /// the prior active key (and any previously retained keys) for reading existing rows.
+    pub fn rotate(&self, new_dek_id: KeyId, new_dek: [u8; 32]) -> Self {
+        let mut retained = self.retained.clone();
+        retained.insert(self.dek_id, self.dek.clone());
+        retained.remove(&new_dek_id);
+        Self {
+            region: self.region,
+            dek_id: new_dek_id,
+            dek: Zeroizing::new(new_dek),
+            retained,
+        }
+    }
+
+    /// Attach a historical DEK used to decrypt pre-rotation WAL/checkpoint rows.
+    pub fn with_retained(mut self, old_dek_id: KeyId, old_dek: [u8; 32]) -> Self {
+        if old_dek_id != self.dek_id {
+            self.retained.insert(old_dek_id, Zeroizing::new(old_dek));
+        }
+        self
+    }
+
+    /// Look up the zeroizing key bytes for `dek_id` (active or retained).
+    pub fn key_for(&self, dek_id: KeyId) -> Option<&[u8; 32]> {
+        if dek_id == self.dek_id {
+            Some(&self.dek)
+        } else {
+            self.retained.get(&dek_id).map(|k| &**k)
+        }
+    }
 }
 
 impl core::fmt::Debug for RoomCipherKey {
@@ -28,6 +81,7 @@ impl core::fmt::Debug for RoomCipherKey {
             .field("region", &self.region)
             .field("dek_id", &self.dek_id)
             .field("dek", &"[redacted]")
+            .field("retained_count", &self.retained.len())
             .finish()
     }
 }
@@ -74,7 +128,8 @@ fn derived_object_id(doc_id: DocumentId, epoch: u32, kind: CollabPayloadKind) ->
 }
 
 fn build_context(
-    key: &RoomCipherKey,
+    region: HomeRegion,
+    dek_id: KeyId,
     tenant_id: TenantId,
     workspace_id: WorkspaceId,
     doc_id: DocumentId,
@@ -83,8 +138,8 @@ fn build_context(
     kind: CollabPayloadKind,
 ) -> StandardContext {
     StandardContext {
-        region: key.region,
-        dek_id: key.dek_id,
+        region,
+        dek_id,
         scope: ObjectScope {
             tenant_id,
             workspace_id,
@@ -96,7 +151,8 @@ fn build_context(
     }
 }
 
-/// Seal `plaintext` into an authenticated `MKS1` envelope scoped to `(D, epoch, kind, seq)`.
+/// Seal `plaintext` into an authenticated `MKS1` envelope scoped to `(D, epoch, kind, seq)`
+/// using the active DEK on `key`.
 #[allow(clippy::too_many_arguments)]
 pub fn seal_collab_payload(
     key: &RoomCipherKey,
@@ -115,11 +171,53 @@ pub fn seal_collab_payload(
     let salt: [u8; SALT_BYTES] = salt_vec
         .try_into()
         .map_err(|_| CollabError::EntropyUnavailable)?;
-    let ctx = build_context(key, tenant_id, workspace_id, doc_id, epoch, seq, kind);
+    let ctx = build_context(
+        key.region,
+        key.dek_id,
+        tenant_id,
+        workspace_id,
+        doc_id,
+        epoch,
+        seq,
+        kind,
+    );
     seal(&ctx, &key.dek, &salt, plaintext).map_err(|_| CollabError::StorageFailed)
 }
 
-/// Open and authenticate an `MKS1` envelope scoped to `(D, epoch, kind, seq)`.
+/// Open and authenticate an `MKS1` envelope scoped to `(D, epoch, kind, seq)` under the
+/// specific `dek_id` recorded on the database row (supporting workspace DEK rotation).
+#[allow(clippy::too_many_arguments)]
+pub fn open_collab_payload_with_dek(
+    key: &RoomCipherKey,
+    dek_id: KeyId,
+    tenant_id: TenantId,
+    workspace_id: WorkspaceId,
+    doc_id: DocumentId,
+    epoch: u32,
+    seq: u64,
+    kind: CollabPayloadKind,
+    sealed: &[u8],
+) -> Result<Vec<u8>, CollabError> {
+    let dek = key.key_for(dek_id).ok_or(CollabError::CorruptInput {
+        code: CorruptInputCode::DigestMismatch,
+    })?;
+    let ctx = build_context(
+        key.region,
+        dek_id,
+        tenant_id,
+        workspace_id,
+        doc_id,
+        epoch,
+        seq,
+        kind,
+    );
+    let plain = open(&ctx, dek, sealed).map_err(|_| CollabError::CorruptInput {
+        code: CorruptInputCode::DigestMismatch,
+    })?;
+    Ok(plain.to_vec())
+}
+
+/// Open and authenticate an `MKS1` envelope under `key.dek_id`.
 #[allow(clippy::too_many_arguments)]
 pub fn open_collab_payload(
     key: &RoomCipherKey,
@@ -131,11 +229,17 @@ pub fn open_collab_payload(
     kind: CollabPayloadKind,
     sealed: &[u8],
 ) -> Result<Vec<u8>, CollabError> {
-    let ctx = build_context(key, tenant_id, workspace_id, doc_id, epoch, seq, kind);
-    let plain = open(&ctx, &key.dek, sealed).map_err(|_| CollabError::CorruptInput {
-        code: CorruptInputCode::DigestMismatch,
-    })?;
-    Ok(plain.to_vec())
+    open_collab_payload_with_dek(
+        key,
+        key.dek_id,
+        tenant_id,
+        workspace_id,
+        doc_id,
+        epoch,
+        seq,
+        kind,
+        sealed,
+    )
 }
 
 /// Compute raw SHA-256 digest.

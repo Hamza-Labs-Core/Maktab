@@ -39,8 +39,11 @@ BEGIN
 END
 $$;
 
--- 2. `collab_changes` and `collab_receipts` are append-only for `maktab_collab`.
+-- 2. `collab_changes` and `collab_receipts` are append-only for `maktab_collab`, and
+--    `collab_rooms` restricts `maktab_collab` UPDATE so it cannot bypass lease/epoch functions.
 DO $$
+DECLARE
+    col text;
 BEGIN
     IF has_table_privilege('maktab_collab', 'collab_changes', 'UPDATE')
        OR has_table_privilege('maktab_collab', 'collab_changes', 'DELETE') THEN
@@ -50,6 +53,21 @@ BEGIN
        OR has_table_privilege('maktab_collab', 'collab_receipts', 'DELETE') THEN
         RAISE EXCEPTION 'maktab_collab must not UPDATE or DELETE collab_receipts';
     END IF;
+    FOREACH col IN ARRAY ARRAY[
+        'lease_owner',
+        'lease_until',
+        'writer_fence',
+        'epoch',
+        'policy_rev',
+        'home_region',
+        'codec',
+        'schema_ver',
+        'manifest_digest'
+    ] LOOP
+        IF has_column_privilege('maktab_collab', 'collab_rooms', col, 'UPDATE') THEN
+            RAISE EXCEPTION 'maktab_collab must not UPDATE collab_rooms.% directly', col;
+        END IF;
+    END LOOP;
 END
 $$;
 
@@ -58,20 +76,24 @@ $$;
 DO $$
 DECLARE
     f record;
+    v_count integer := 0;
 BEGIN
     FOR f IN
-        SELECT p.proname, p.prosecdef, p.proconfig
+        SELECT p.oid, p.proname, p.prosecdef, p.proconfig
           FROM pg_catalog.pg_proc p
           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
          WHERE n.nspname = 'public'
            AND p.proname IN (
                'collab_sources_published_gate',
                'collab_room_access_state',
+               'collab_room_access_state_locked',
                'collab_room_acquire_lease',
                'collab_room_renew_lease',
+               'collab_room_publish_shallow_epoch',
                'collab_prune_covered_changes'
            )
     LOOP
+        v_count := v_count + 1;
         IF NOT f.prosecdef THEN
             RAISE EXCEPTION '% must be SECURITY DEFINER', f.proname;
         END IF;
@@ -82,30 +104,45 @@ BEGIN
            ) THEN
             RAISE EXCEPTION '% must pin search_path to pg_catalog, public, pg_temp', f.proname;
         END IF;
-        IF has_function_privilege('public', f.proname || '(' || (
-            SELECT pg_catalog.pg_get_function_identity_arguments(p2.oid)
-              FROM pg_catalog.pg_proc p2
-              JOIN pg_catalog.pg_namespace n2 ON n2.oid = p2.pronamespace
-             WHERE n2.nspname = 'public' AND p2.proname = f.proname
-             LIMIT 1
-        ) || ')', 'EXECUTE') THEN
+        IF has_function_privilege('public', f.oid, 'EXECUTE') THEN
             RAISE EXCEPTION 'PUBLIC must not execute %', f.proname;
         END IF;
     END LOOP;
+    IF v_count <> 7 THEN
+        RAISE EXCEPTION 'expected 7 S05-02 SECURITY DEFINER functions, found %', v_count;
+    END IF;
 END
 $$;
 
--- 4. Genesis published-original gate rejects an unlinked or unscanned `collab_sources` insert.
+-- 4. Composite FK binds `collab_manifests.doc_id` to `collab_sources.source_item_id`.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_constraint c
+          JOIN pg_catalog.pg_class rel ON rel.oid = c.conrelid
+         WHERE rel.relname = 'collab_manifests'
+           AND c.conname = 'collab_manifests_source_doc_fk'
+           AND c.contype = 'f'
+    ) THEN
+        RAISE EXCEPTION 'collab_manifests_source_doc_fk must bind doc_id to source_item_id';
+    END IF;
+END
+$$;
+
+-- 5. Genesis published-original gate rejects an unlinked or unscanned `collab_sources` insert.
 DO $$
 DECLARE
     t_id uuid := '00000000-0000-0000-0000-00000000a001';
     w_id uuid := '00000000-0000-0000-0000-00000000b001';
     b_id uuid := '00000000-0000-0000-0000-00000000c001';
+    a_id uuid := '00000000-0000-0000-0000-00000000d001';
     rejected boolean := false;
 BEGIN
     PERFORM pg_catalog.set_config('maktab.tenant_id', t_id::text, true);
     PERFORM pg_catalog.set_config('maktab.workspace_id', w_id::text, true);
     PERFORM pg_catalog.set_config('maktab.region', 'me-ksa', true);
+    PERFORM pg_catalog.set_config('maktab.actor_id', a_id::text, true);
     BEGIN
         INSERT INTO collab_sources
             (tenant_id, workspace_id, blob_id, native_kind, sha256, byte_len, storage_key)

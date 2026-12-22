@@ -203,3 +203,77 @@ fn genesis_rejects_quarantined_rejected_unuploaded_and_cross_workspace_sources()
         assert_eq!(svc.store().source_count(), 0);
     }
 }
+
+#[test]
+fn genesis_rejects_mismatched_doc_id_and_unauthorized_source_reader() {
+    let bytes = sample_docx();
+    let digest = sha256_bytes(&bytes);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let sc_doc_x = scope(30);
+    let src_item_y = pub_source(31); // item_id != sc_doc_x.doc_id
+    let src_item_x = pub_source(30); // item_id == sc_doc_x.doc_id
+    let owner = ActorId(Uuid::from_u128(0xAA30));
+    let outsider = ActorId(Uuid::from_u128(0xBB30));
+
+    let mut store = InMemoryGenesisStore::new();
+    store.register_published_upload(sc_doc_x.tenant_id, sc_doc_x.workspace_id, src_item_y);
+    store.register_published_upload(sc_doc_x.tenant_id, sc_doc_x.workspace_id, src_item_x);
+    store.set_item_readers(
+        sc_doc_x.tenant_id,
+        sc_doc_x.workspace_id,
+        src_item_x.item_id,
+        [owner],
+    );
+
+    let mut svc = GenesisService::new(store, caps);
+
+    // 1. Document X cannot be created from source file Y (doc_id != source_item_id).
+    let mismatch = svc.import_source(GenesisImportRequest {
+        scope: sc_doc_x,
+        actor_id: owner,
+        blob_id: BlobId(Uuid::from_u128(0xE031)),
+        published_source: src_item_y,
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: digest,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    });
+    assert_eq!(mismatch.err(), Some(CollabError::PermissionDenied));
+    assert_eq!(svc.store().record_count(), 0);
+
+    // 2. Outsider who cannot read source file X is denied even when doc_id == source_item_id.
+    let denied_reader = svc.import_source(GenesisImportRequest {
+        scope: sc_doc_x,
+        actor_id: outsider,
+        blob_id: BlobId(Uuid::from_u128(0xE032)),
+        published_source: src_item_x,
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: digest,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    });
+    assert_eq!(denied_reader.err(), Some(CollabError::PermissionDenied));
+    assert_eq!(svc.store().record_count(), 0);
+
+    // 3. Authorized reader with matching doc_id == source_item_id succeeds.
+    svc.import_source(GenesisImportRequest {
+        scope: sc_doc_x,
+        actor_id: owner,
+        blob_id: BlobId(Uuid::from_u128(0xE033)),
+        published_source: src_item_x,
+        kind: NativeKind::Docx,
+        codec: Codec::LoroV1,
+        expected_sha256: digest,
+        expected_bytes: bytes.len() as u64,
+        source_bytes: &bytes,
+        budgets: SandboxBudgets::default(),
+    })
+    .expect("authorized reader with matching doc_id must succeed");
+}

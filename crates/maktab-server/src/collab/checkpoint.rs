@@ -9,7 +9,8 @@
 //! previous verified checkpoint + tail, or fails closed — NEVER opens an empty room.
 
 use crate::collab::crypto::{
-    open_collab_payload, seal_collab_payload, sha256_digest, CollabPayloadKind, RoomCipherKey,
+    open_collab_payload_with_dek, seal_collab_payload, sha256_digest, CollabPayloadKind,
+    RoomCipherKey,
 };
 use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::open_engine;
@@ -17,7 +18,7 @@ use maktab_crypto::SecureRandom;
 use maktab_protocol::collab::{
     Checkpoint, Codec, CollabError, CorruptInputCode, Digest, PeerId, Stamp, WireErrorCode,
 };
-use maktab_protocol::{DocumentId, HomeRegion, TenantId, WorkspaceId};
+use maktab_protocol::{DocumentId, HomeRegion, KeyId, TenantId, WorkspaceId};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -73,6 +74,7 @@ pub struct CheckpointRecord {
     pub checkpoint_id: Uuid,
     pub epoch: u32,
     pub at_lsn: u64,
+    pub dek_id: KeyId,
     pub stamp: Stamp,
     pub blob_handle: String,
     pub pending_blob_handle: Option<String>,
@@ -214,8 +216,9 @@ pub fn upload_and_verify_checkpoint(
     let readback_snap = blob_store
         .get(&snap_handle)?
         .ok_or(CollabError::StorageFailed)?;
-    let opened_snap = open_collab_payload(
+    let opened_snap = open_collab_payload_with_dek(
         cipher_key,
+        cipher_key.dek_id,
         scope.tenant_id,
         scope.workspace_id,
         scope.doc_id,
@@ -248,8 +251,9 @@ pub fn upload_and_verify_checkpoint(
         let readback_pend = blob_store
             .get(&p_handle)?
             .ok_or(CollabError::StorageFailed)?;
-        let opened_pend = open_collab_payload(
+        let opened_pend = open_collab_payload_with_dek(
             cipher_key,
+            cipher_key.dek_id,
             scope.tenant_id,
             scope.workspace_id,
             scope.doc_id,
@@ -272,6 +276,7 @@ pub fn upload_and_verify_checkpoint(
         checkpoint_id,
         epoch: cp.at.epoch,
         at_lsn,
+        dek_id: cipher_key.dek_id,
         stamp: cp.at.clone(),
         blob_handle: snap_handle,
         pending_blob_handle: pending_handle,
@@ -303,8 +308,9 @@ pub fn load_and_verify_checkpoint(
     let sealed_snap = blob_store
         .get(&record.blob_handle)?
         .ok_or(CollabError::MissingSource)?;
-    let snapshot = open_collab_payload(
+    let snapshot = open_collab_payload_with_dek(
         cipher_key,
+        record.dek_id,
         scope.tenant_id,
         scope.workspace_id,
         scope.doc_id,
@@ -324,8 +330,9 @@ pub fn load_and_verify_checkpoint(
             let sealed_pend = blob_store
                 .get(p_handle)?
                 .ok_or(CollabError::MissingSource)?;
-            let opened = open_collab_payload(
+            let opened = open_collab_payload_with_dek(
                 cipher_key,
+                record.dek_id,
                 scope.tenant_id,
                 scope.workspace_id,
                 scope.doc_id,
