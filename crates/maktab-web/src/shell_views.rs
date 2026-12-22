@@ -7,15 +7,13 @@ use crate::commands::CommandId;
 use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::nosos::semantics::Mode;
-use crate::regions::REGIONAL_TARGETS;
 use crate::session::Route;
 use crate::suite::SUITE_APPS;
 use crate::supervisor::EngineStatus;
 use crate::worker_host::EngineView;
 use leptos::html::{Aside, Div, Footer, Nav};
 use leptos::prelude::*;
-use maktab_protocol::web::{RegionalCloudStatus, WebEngine, WebErrorCode};
-use maktab_protocol::HomeRegion;
+use maktab_protocol::web::{WebEngine, WebErrorCode};
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -439,8 +437,6 @@ pub fn EngineBarView(
     }
 }
 
-const SVG_REGION_ARROW: &str = r#"<svg class="region-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>"#;
-
 #[component]
 pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
     let root = NodeRef::<Aside>::new();
@@ -459,66 +455,12 @@ pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
         mounted.set_value(true);
         let aside: Element = host.into();
 
-        // Regional cloud card
-        let rail_card = mk(&d, "div", "rail-card", "");
-        let rail_title = mk(&d, "h2", "rail-title", "");
-        let rail_sub = mk(&d, "p", "rail-sub", "");
-        let region_list = mk(&d, "div", "region-list", "");
-
-        let mut region_names: Vec<(HomeRegion, Element)> = Vec::new();
-        let mut soon_pills: Vec<(Element, Element)> = Vec::new();
-
-        for entry in REGIONAL_TARGETS {
-            let meta = mk(&d, "span", "region-meta", "");
-            let name_el = mk(&d, "span", "region-name", "");
-            let host_el = mk(&d, "span", "region-host", "");
-            set_text(&host_el, entry.host);
-            let _ = meta.append_child(&name_el);
-            let _ = meta.append_child(&host_el);
-            region_names.push((entry.region, name_el));
-
-            if entry.status == RegionalCloudStatus::Active {
-                let a = mk(&d, "a", "region-item", "");
-                attr(&a, "href", entry.origin_url);
-                attr(&a, "target", "_blank");
-                attr(&a, "rel", "noopener noreferrer");
-                attr(&a, "referrerpolicy", "no-referrer");
-                let arrow = mk(&d, "span", "svg-slot", "");
-                attr(&arrow, "aria-hidden", "true");
-                arrow.set_inner_html(SVG_REGION_ARROW);
-                let _ = a.append_child(&meta);
-                let _ = a.append_child(&arrow);
-                let _ = region_list.append_child(&a);
-            } else {
-                let item = mk(&d, "div", "region-item coming-soon", "");
-                attr(&item, "aria-disabled", "true");
-                let tip_id = format!("tip-soon-{}", entry.host);
-                let pill = mk(&d, "span", "state-icon soon-pill", "");
-                attr(&pill, "role", "img");
-                attr(&pill, "aria-describedby", &tip_id);
-                attr(&pill, "data-tip", &tip_id);
-                pill.set_inner_html(icons::CLOCK);
-                let tip = mk(&d, "span", "tip", &tip_id);
-                attr(&tip, "role", "tooltip");
-                let tip_txt = mk(&d, "span", "tip-text", "");
-                let _ = tip.append_child(&tip_txt);
-                let _ = item.append_child(&meta);
-                let _ = item.append_child(&pill);
-                let _ = item.append_child(&tip);
-                let _ = region_list.append_child(&item);
-                soon_pills.push((pill, tip_txt));
-            }
-        }
-        let _ = rail_card.append_child(&rail_title);
-        let _ = rail_card.append_child(&rail_sub);
-        let _ = rail_card.append_child(&region_list);
-
         // Shortcuts card
         let sc_card = mk(&d, "div", "shortcuts-card", "");
         let sc_title = mk(&d, "div", "shortcuts-title", "");
         let sc_list = mk(&d, "div", "shortcut-list", "");
         let mut sc_labels = Vec::with_capacity(4);
-        for key in ["⌘O", "⌘S", "⌘E", "⌘L"] {
+        for key in ["Ctrl+O", "Ctrl+S", "Ctrl+E", "Ctrl+L"] {
             let row = mk(&d, "div", "shortcut-row", "");
             let lbl = mk(&d, "span", "", "");
             let kbd = mk(&d, "kbd", "kbd", "");
@@ -531,27 +473,11 @@ pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
         let _ = sc_card.append_child(&sc_title);
         let _ = sc_card.append_child(&sc_list);
 
-        let _ = aside.append_child(&rail_card);
         let _ = aside.append_child(&sc_card);
 
         Effect::new(move |_| {
             let s = strings.get();
-            attr(&aside, "aria-label", &s.side_rail_label);
-            set_text(&rail_title, &s.cloud_title);
-            set_text(&rail_sub, &s.cloud_sub);
-            for (region, el) in &region_names {
-                let text = match region {
-                    HomeRegion::MeKsa => &s.region_sa,
-                    HomeRegion::Eu => &s.region_eu,
-                    HomeRegion::Us => &s.region_us,
-                    HomeRegion::Ae => &s.region_ae,
-                };
-                set_text(el, text);
-            }
-            for (pill, tip_txt) in &soon_pills {
-                attr(pill, "aria-label", &s.coming_soon);
-                set_text(tip_txt, &s.coming_soon);
-            }
+            attr(&aside, "aria-label", &s.shortcuts_title);
             set_text(&sc_title, &s.shortcuts_title);
             set_text(&sc_labels[0], &s.open_file);
             set_text(&sc_labels[1], &s.save_copy);
@@ -565,11 +491,6 @@ pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
     }
 }
 
-const SVG_APP_WATHAEQ: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l6-6"/></svg>"#;
-const SVG_APP_NOSOS: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>"#;
-const SVG_APP_JADAWEL: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/></svg>"#;
-const SVG_APP_SHARA2E7: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><polygon points="10 8 15 10.5 10 13 10 8"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg>"#;
-const SVG_APP_ROSOOM: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><path d="M10 7h4a3 3 0 0 1 3 3v4"/></svg>"#;
 const SVG_APP_SIGN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-6 5-10 7-10 1.5 0 1 6 3 6 1.5 0 3-4 4.5-4 1 0 1.5 2 3.5 2"/><line x1="3" y1="20" x2="21" y2="20"/></svg>"#;
 
 struct AppCardSpec {
@@ -586,7 +507,7 @@ const APP_CARDS: [AppCardSpec; 6] = [
         data_app: "wathaeq",
         tip_id: "tip-app-wathaeq",
         key: Some("1"),
-        svg: SVG_APP_WATHAEQ,
+        svg: crate::suite::SuiteApp::Wathaeq.icon_svg(),
         active_engine: Some(WebEngine::Wathaeq),
         launch_engine: WebEngine::Wathaeq,
     },
@@ -594,7 +515,7 @@ const APP_CARDS: [AppCardSpec; 6] = [
         data_app: "nosos",
         tip_id: "tip-app-nosos",
         key: Some("2"),
-        svg: SVG_APP_NOSOS,
+        svg: crate::suite::SuiteApp::Nosos.icon_svg(),
         active_engine: Some(WebEngine::Nosos),
         launch_engine: WebEngine::Nosos,
     },
@@ -602,7 +523,7 @@ const APP_CARDS: [AppCardSpec; 6] = [
         data_app: "jadawel",
         tip_id: "tip-app-jadawel",
         key: Some("3"),
-        svg: SVG_APP_JADAWEL,
+        svg: crate::suite::SuiteApp::Jadawel.icon_svg(),
         active_engine: Some(WebEngine::Jadawel),
         launch_engine: WebEngine::Jadawel,
     },
@@ -610,7 +531,7 @@ const APP_CARDS: [AppCardSpec; 6] = [
         data_app: "shara2e7",
         tip_id: "tip-app-shara2e7",
         key: Some("4"),
-        svg: SVG_APP_SHARA2E7,
+        svg: crate::suite::SuiteApp::Shara2e7.icon_svg(),
         active_engine: Some(WebEngine::Shara2e7),
         launch_engine: WebEngine::Shara2e7,
     },
@@ -618,7 +539,7 @@ const APP_CARDS: [AppCardSpec; 6] = [
         data_app: "rosoom",
         tip_id: "tip-app-rosoom",
         key: Some("5"),
-        svg: SVG_APP_ROSOOM,
+        svg: crate::suite::SuiteApp::Rosoom.icon_svg(),
         active_engine: Some(WebEngine::Rosoom),
         launch_engine: WebEngine::Rosoom,
     },

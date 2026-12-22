@@ -442,7 +442,7 @@ a.tb-dropdown-item:hover {
   min-width: 0;
 }
 
-/* Document toolbar row, kept below the title bar */
+/* File controls */
 .toolbar-row {
   min-height: 48px;
   flex-shrink: 0;
@@ -660,52 +660,11 @@ html[data-theme="light"] .cmd-overlay {
   animation: riseIn 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.window-toolbar {
-  height: 38px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-card);
-  border-radius: var(--radius);
-  padding-inline: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-block-end: 14px;
-  font-size: 13px;
-}
-
 .toolbar-left, .toolbar-right {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.doc-badge {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  background: var(--accent-fill);
-  color: var(--on-accent);
-  font-size: 12px;
-  font-weight: 600;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.doc-filename {
-  color: var(--ink-muted);
-  font-size: 13px;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 280px;
-}
-
-.doc-filename.has-file {
-  color: var(--ink-primary);
 }
 
 .mode-chip {
@@ -1142,119 +1101,12 @@ html[dir="rtl"] .drop-title {
   color: var(--ink-muted);
 }
 
-/* Side rail: regional cloud sign-in & shortcuts */
+/* Launcher shortcuts */
 .side-rail {
   display: flex;
   flex-direction: column;
   gap: 16px;
   animation: riseIn 550ms cubic-bezier(0.22, 1, 0.36, 1) 100ms both;
-}
-
-.rail-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-card);
-  border-radius: 10px;
-  padding: 18px;
-}
-
-.rail-title {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  line-height: 1.4;
-}
-
-html[dir="rtl"] .rail-title {
-  font-family: var(--font-arabic);
-}
-
-.rail-sub {
-  font-size: 12.5px;
-  color: var(--ink-body);
-  margin-block: 4px 14px;
-}
-
-.region-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.region-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border-card);
-  background: var(--bg-surface);
-  text-decoration: none;
-  color: var(--ink-primary);
-  transition: border-color 160ms ease, background-color 160ms ease;
-}
-
-a.region-item:hover {
-  border-color: var(--accent-maktab);
-  background: var(--bg-control);
-}
-
-.region-item.coming-soon {
-  opacity: 0.72;
-  cursor: default;
-  background: transparent;
-  border-style: dashed;
-}
-
-.region-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.region-name {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--ink-primary);
-  line-height: 1.35;
-}
-
-.region-host {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-muted);
-  direction: ltr;
-  text-align: start;
-  margin-block-start: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.region-arrow {
-  color: var(--ink-muted);
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  transition: transform 160ms ease, color 160ms ease;
-}
-
-a.region-item:hover .region-arrow {
-  color: var(--ink-primary);
-  transform: translateX(2px);
-}
-
-html[dir="rtl"] a.region-item:hover .region-arrow {
-  transform: scaleX(-1) translateX(2px);
-}
-
-html[dir="rtl"] .region-arrow {
-  transform: scaleX(-1);
-}
-
-.soon-pill {
-  color: var(--ink-muted);
 }
 
 /* Shortcuts Card */
@@ -2497,3 +2349,528 @@ html[dir="rtl"] .icon-flip .icon-dir {
 }
 
 .svg-slot { display: contents; }
+/* Desktop chrome. The document is the only flexible row in an open window. */
+.titlebar {
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 26vw) minmax(0, 1fr);
+}
+.titlebar .toolbar-row {
+  padding: 0;
+  min-height: 0;
+  gap: 4px;
+  background: transparent;
+  border: 0;
+}
+.titlebar #btnOpenTop, .paper-control {
+  height: 28px;
+  padding: 0 8px;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  font: 500 11px var(--font-ui);
+  cursor: pointer;
+}
+.titlebar #btnOpenTop:hover, .paper-control:hover { background: var(--bg-control); }
+.titlebar .tb-doc-title { min-width: 64px; }
+.titlebar .tb-start { gap: 6px; container-type: inline-size; }
+@container (max-width: 380px) {
+  .tb-start .brand, .tb-start .tb-divider, .tb-start #btnOpenTop kbd { display: none; }
+  .tb-start .toolbar-row { flex: none; }
+}
+.titlebar .mode-chip {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--status-valid-ink);
+}
+.titlebar .mode-chip.dirty { background: var(--status-warn-ink); border-radius: 0; transform: rotate(45deg); }
+@media (forced-colors: active) {
+  .titlebar .mode-chip { border: 2px solid CanvasText; }
+  .titlebar .mode-chip.dirty { border: 4px solid Highlight; }
+}
+#btnKeepTop[hidden] { display: none; }
+.titlebar .mode-chip svg, .titlebar:has(.has-file) #btnOpenTop kbd { display: none; }
+.titlebar #themeToggle, .titlebar #langToggle { display: inline-flex; align-items: center; font-size: 11px; width: auto; padding-inline: 7px; gap: 5px; }
+body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden; }
+.shell:has(.editor-view.active) {
+  display: flex;
+  flex-direction: column;
+  max-width: none;
+  padding: 0;
+  min-height: 0;
+  align-items: stretch;
+  overflow: auto;
+  background: var(--bg-stage);
+}
+.shell:has(.editor-view.active) :is(.side-rail, .main-col > div:has(> .app-grid)) { display: none; }
+.main-col:has(.active.editor-view), .workspace-window:has(.active.editor-view), .active.editor-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  animation: none;
+}
+.workspace-window:has(.active.editor-view) > :not(.editor-view) { flex: none; }
+.active.editor-view { min-height: 260px; }
+.active.editor-view .engine-panel { flex: 1; min-height: 0; gap: 0; }
+.editor-footer-bar, .engine-bar {
+  padding: 3px 12px;
+  background: var(--bg-pane);
+  border-block-start: 1px solid var(--border-card);
+}
+.editor-footer-bar { flex-wrap: nowrap; }
+.engine-status, .editor-meta { color: var(--ink-secondary); font-size: 11px; }
+.engine-panel:has(.rich) {
+  display: grid;
+  grid-template-columns: minmax(180px, 17%) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+.engine-panel:has(.rich) > :is(div:first-child, .engine-bar, .draft-review) { grid-column: 1 / -1; }
+.rich-toolbar {
+  padding: 6px 12px;
+  background: var(--bg-pane);
+  border-block-end: 1px solid var(--border-card);
+}
+.rich-toolbar .rich-btn {
+  padding: 0;
+  width: 32px;
+  height: 30px;
+  color: var(--ink-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-control);
+}
+.rich-btn svg { width: 16px; height: 16px; }
+.rich-toolbar .rich-btn:hover { background: var(--bg-control); }
+.document-outline {
+  grid-area: 2 / 1;
+  overflow: auto;
+  padding: 14px 10px;
+  background: var(--bg-pane);
+  border-inline-end: 1px solid var(--border-card);
+}
+.document-outline h2 { font-size: 13px; margin: 0 6px 14px; }
+.document-outline p { margin: 4px 0; padding: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.document-outline p:first-child { background: var(--bg-surface); border-inline-start: 3px solid var(--accent-nosos); }
+.engine-panel .engine-stage.rich {
+  grid-area: 2 / 2;
+  margin: 22px auto;
+  width: min(820px, 94%);
+  min-height: 0;
+  box-shadow: 0 8px 28px #0003;
+  overflow: hidden;
+}
+.engine-panel .engine-stage.rich .engine-canvas { height: 100%; border: 0; }
+@media screen {
+.engine-panel[data-paper]:not([data-paper="white"]) .caret-overlay {
+  background: #30343b;
+  color: #f5f7fa;
+  color-scheme: dark;
+}
+}
+/* The editing overlay uses page coordinates. Pan both layers together on narrow screens. */
+@media (max-width: 900px) {
+  .engine-panel .engine-stage.rich { overflow-x: auto; }
+  html[dir="rtl"] .engine-panel .engine-stage.rich { direction: rtl; }
+  .engine-stage.rich .engine-overlay { direction: ltr; }
+  .engine-panel .engine-stage.rich :is(.engine-canvas, .engine-overlay) { min-width: 816px; }
+}
+@media screen {
+[data-theme="dark"] [data-paper="graphite"] .engine-canvas,
+[data-theme="dark"] .editor-view:has([data-paper="graphite"]) .pdf-thumbnail { filter: invert(1) hue-rotate(180deg) contrast(.72) brightness(1.2); }
+[data-theme="dark"] [data-paper="slate"] .engine-canvas,
+[data-theme="dark"] .editor-view:has([data-paper="slate"]) .pdf-thumbnail { filter: invert(1) hue-rotate(180deg) sepia(.32) hue-rotate(165deg) contrast(.77); }
+[data-theme="dark"] [data-paper="warm"] .engine-canvas,
+[data-theme="dark"] .editor-view:has([data-paper="warm"]) .pdf-thumbnail { filter: invert(1) hue-rotate(180deg) contrast(.77) sepia(.45); }
+
+
+}
+/* A single status row keeps live announcements and recovery commands mounted. */
+.document-status {
+  display: flex; align-items: center; flex: none; min-height: 32px;
+  background: var(--bg-card); border-block-start: 1px solid var(--border-card);
+}
+.document-status .engine-bar { padding: 0 12px; background: transparent; border: 0; }
+.document-status .statusbar { border: 0; flex: 1; min-width: 0; }
+.document-status .editor-meta { margin-inline-start: 14px; font-weight: 600; }
+.document-status:has(#editorMeta) .statusbar { justify-content: end; flex: 0 1 auto; margin-inline-start: auto; }
+.document-status:has(#editorMeta) .status-group:last-child,
+.document-status:not(:has(#editorMeta)) .engine-bar { display: none; }
+.document-status:has(#editorMeta) #statusFile { display: block; }
+.document-status:has(#engineDiscard:not([hidden])) { flex-wrap: wrap; }
+.titlebar { --primary: var(--accent-nosos); --on-primary: white; }
+.titlebar[data-suite="rosoom"] { --primary: var(--accent-rosoom); --on-primary: #071f28; }
+.titlebar[data-suite="jadawel"] { --primary: var(--accent-jadawel); --on-primary: #071f18; }
+.titlebar[data-suite="shara2e7"] { --primary: var(--accent-shara2e7); --on-primary: #23170c; }
+.titlebar[data-suite="wathaeq"] { --primary: var(--accent-wathaeq); }
+.titlebar:has(.has-file) #btnSaveTop {
+  background: var(--primary); color: var(--on-primary); border-color: transparent;
+}
+.titlebar #btnSaveTop:not(:disabled):hover { filter: brightness(1.12); }
+@media (min-width: 1201px) {
+  .titlebar { height: 52px; grid-template-columns: minmax(0,1fr) minmax(260px,24vw) minmax(0,1fr); }
+  .titlebar .tb-doc-title, .titlebar .tb-command-text, .titlebar .wordmark { font-size: 14px; }
+  .titlebar :is(#langToggle,#themeToggle,#btnOpenTop,.paper-control,.icon-btn) { font-size: 13px; height: 34px; }
+  .titlebar .tb-command-bar { height: 34px; }
+  .titlebar:has(.has-file) #btnSaveTop,
+  #rosoomToolbar :is(#rosoomConnectBtn,#rosoomDelete,#rosoomExportSvg),
+  .rich-toolbar #richClear {
+    display: inline-flex; align-items: center; gap: 7px; padding: 0 10px; width: auto;
+  }
+  .titlebar:has(.has-file) #btnSaveTop::after,
+  #rosoomToolbar :is(#rosoomConnectBtn,#rosoomDelete,#rosoomExportSvg)::after,
+  .rich-toolbar #richClear::after { content: attr(aria-label); font-size: 13px; white-space: nowrap; }
+  .rich-toolbar .rich-btn, .pdf-toolbar .icon-btn { width: 36px; height: 36px; }
+  .rich-toolbar .rich-btn svg, .pdf-toolbar .icon-btn svg { width: 19px; height: 19px; }
+  .document-outline p, .engine-status, .editor-meta, .document-status .statusbar { font-size: 13px; }
+  .document-outline h2, .pdf-organizer-title { font-size: 15px; }
+  .titlebar .tb-end { gap: 5px; }
+}
+@media (max-width: 850px) {
+  .document-status .engine-bar { flex-wrap: nowrap; overflow: auto; min-width: 0; }
+  .document-status .engine-bar > * { flex: none; }
+  .document-status .statusbar { padding-inline: 5px; }
+  .document-status:has(#editorMeta) .status-group { gap: 4px; }
+  .document-status #statusFile { max-width: 32vw; }
+}
+
+/* Scene controls and the worker canvas share one grid without reparenting the canvas. */
+.editor-view:has(#rosoomEditor) {
+  display: grid;
+  grid-template-columns: clamp(180px, 16vw, 246px) minmax(0, 1fr) clamp(180px, 17vw, 270px);
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+}
+.editor-view:has(#rosoomEditor) > div:has(> #rosoomEditor),
+#rosoomEditor, #rosoomEditor .scene-editor-body { display: contents; }
+#rosoomEditor .pdf-banners { grid-area: 1 / 1 / 2 / -1; }
+#rosoomToolbar { grid-area: 2 / 1 / 3 / -1; }
+#rosoomOutline { grid-area: 3 / 1; max-height: none; border-radius: 0; background: var(--bg-pane); }
+#diagramProperties { grid-area: 3 / 3 / 5; }
+.inspector { background: var(--bg-pane); padding: 14px; min-width: 0; overflow: auto; border-inline-start: 1px solid var(--border-card); }
+.panel-title { margin: 4px 0 12px; font-size: 14px; }
+.selection-info { font-size: 13px; line-height: 1.8; color: var(--ink-secondary); white-space: pre-line; }
+#diagramBounds { min-height: 65px; }
+#rosoomLabelForm { flex-wrap: wrap; padding: 0; }
+#rosoomLabelApply { background: var(--accent-rosoom); color: #052530; }
+#shapeTiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+#shapeTiles .icon-btn { height: 48px; width: 100%; }
+#shapeTiles svg { width: 28px; height: 28px; }
+#shapeTiles .tipw { display: block; }
+#layerActions { display: flex; gap: 6px; margin-block-end: 12px; }
+#layerActions .icon-btn { width: 42px; }
+#rosoomOutlineList { min-height: 80px; flex: 1; overflow: auto; }
+#rosoomOutline .scene-outline-item { padding: 1px; border-color: transparent; background: transparent; }
+#rosoomOutline .scene-outline-item.active { border-color: var(--accent-rosoom); }
+#rosoomOutline .scene-outline-btn { font-size: 12px; }
+#rosoomOutline { grid-row-end: 5; padding: 14px; overflow: auto; }
+#rosoomOutline > :not(ul) { flex: none; }
+/* Rosoom paints the page. The theme and grid show through only outside it. */
+.scene-canvas-stage:not(.slide-stage) .engine-canvas { background: transparent; }
+@media screen {
+  .scene-canvas-stage:not(.slide-stage) {
+    background: var(--bg-stage) radial-gradient(circle, #73879555 1px, transparent 1.2px) 0 0 / 18px 18px;
+  }
+}
+#rosoomLabelInput { min-width: 0; }
+#rosoomPageBar { grid-area: 4 / 2; padding-inline: 10px; }
+.editor-view:has(#rosoomEditor) .engine-panel { grid-area: 3 / 2; min-width: 0; }
+.editor-view:has(#rosoomEditor) .editor-footer-bar { grid-area: 5 / 1 / 6 / -1; }
+#rosoomToolbar {
+  border-radius: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  background: var(--bg-pane);
+}
+#rosoomToolbar .pdf-toolbar-group { flex: none; flex-wrap: nowrap; }
+#rosoomToolbar .icon-btn:hover { border-color: var(--accent-rosoom); }
+.scene-canvas-stage:not(.slide-stage) { flex: 1; min-height: 0; }
+.scene-canvas-stage:not(.slide-stage) .engine-canvas { height: 100%; border: 0; border-radius: 0; }
+
+
+@media (max-width: 1200px) {
+  .titlebar { grid-template-columns: minmax(0, 1fr) minmax(150px, 23vw) auto; }
+  .tb-action-label, .titlebar #btnOpenTop kbd { display: none; }
+}
+@media (max-width: 850px) {
+  .titlebar { grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px; }
+  .titlebar .tb-command-bar { width: 34px; padding: 6px; }
+  .titlebar :is(.tb-command-text, .kbd-chip, .brand, .tb-divider) { display: none; }
+  .engine-panel:has(.rich) { grid-template-columns: 0 minmax(0, 1fr); }
+  .document-outline { display: none; }
+  .engine-panel .engine-stage.rich { margin-block: 8px; width: 98%; }
+}
+@media (max-width: 640px) {
+  .titlebar { height: auto; min-height: 72px; grid-template-columns: 1fr auto; padding: 4px 8px; }
+  .titlebar .tb-start { grid-column: 1 / -1; }
+  .titlebar .tb-center { justify-content: start; }
+  .paper-control { max-width: 96px; }
+  .editor-view:has(#rosoomEditor) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(180px, 1fr) 96px auto auto auto;
+  }
+  #rosoomOutline { grid-area: 4 / 1; }
+  #diagramProperties { grid-area: 5 / 1; padding: 5px; }
+  #diagramProperties :is(h3,.selection-info) { display: none; }
+  #shapeTiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  #rosoomOutline { padding: 5px; }
+  #rosoomPageBar { grid-area: 6 / 1; overflow: auto; }
+  .editor-view:has(#rosoomEditor) .engine-panel { grid-area: 3 / 1; }
+  .editor-view:has(#rosoomEditor) .editor-footer-bar { grid-area: 7 / 1; }
+}
+
+/* Jadawel keeps the focusable semantic grid mounted for keyboard and AT input.
+   Table view exchanges the painted surface for that same grid. */
+.editor-view:has(#jadawelWorkspace) { position: relative; padding-bottom: 40px; }
+#jadawelWorkspace { border: 0; border-radius: 0; padding: 7px 10px; gap: 5px; background: var(--bg-pane); }
+#sheetToolbar, #sheetToolbar .sheet-toolbar-group { flex-wrap: nowrap; }
+#sheetToolbar { overflow-x: auto; }
+#sheetToolbar button { min-height: 34px; white-space: nowrap; }
+#sheetToolbar button svg { width: 17px; height: 17px; flex: none; }
+#sheetToolbar :is(#sheetRecalcBtn, #sheetExportXlsx, #sheetExportCsv, #sheetFillDownBtn)::after { content: attr(aria-label); }
+#sheetToolbar .tipw:has(button[hidden]) { display: none; }
+#sheetToolbar .sheet-toolbar-group { flex: none; }
+#sheetGridMode[aria-pressed="true"] { border-color: var(--accent-jadawel); }
+#sheetTabs {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 40px;
+  overflow: auto;
+  flex-wrap: nowrap;
+  background: var(--bg-pane);
+  padding-inline: 12px;
+}
+#sheetCacheOnlyBanner { display: flex; align-items: center; padding: 0 8px; font-size: 13px; }
+#sheetDismissCache { margin-inline-start: auto; font-size: 20px; }
+#sheetCacheOnlyBanner[hidden], #sheetToolbar [hidden] { display: none; }
+#jadawelWorkspace:not(:has(#sheetGridMode[aria-pressed="true"])) #jadawelGrid {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+}
+.editor-view:has(#jadawelWorkspace) #pdfViewport { display: block; min-height: 0; flex: 1; }
+.editor-view:has(#jadawelWorkspace) #engineCanvas { height: 100%; border: 0; border-radius: 0; }
+.editor-view:has(#jadawelGrid:focus-visible) #pdfViewport { outline: 2px solid var(--accent-jadawel); outline-offset: -2px; }
+#jadawelWorkspace:has(#sheetGridMode[aria-pressed="true"]) { flex: 1; min-height: 0; }
+#jadawelGrid { flex: 1; max-height: none; }
+.editor-view:has(#sheetGridMode[aria-pressed="true"]) #enginePanel {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+/* Keep the sorter, slide and inspector independent of one another's scroll position. */
+.editor-view:has(#shara2e7Editor) {
+  display: grid;
+  grid-template-columns: clamp(160px, 16vw, 232px) minmax(0, 1fr) clamp(180px, 17vw, 250px);
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+}
+.editor-view > div:has(> #shara2e7Editor), #shara2e7Editor,
+#shara2e7Editor .scene-deck-grid, #shara2e7Editor .scene-inspector-col { display: contents; }
+#shara2e7Editor .pdf-banners { grid-area: 1 / 1 / 2 / -1; }
+#shara2e7Toolbar { grid-area: 2 / 1 / 3 / -1; flex-wrap: nowrap; overflow-x: auto; border-radius: 0; }
+#shara2e7Toolbar .pdf-toolbar-group { flex: none; flex-wrap: nowrap; }
+#shara2e7SlideRail, #shara2e7ShapesPanel {
+  overflow: auto;
+  max-height: none;
+  border-radius: 0;
+  background: var(--bg-pane);
+  min-width: 0;
+}
+#shara2e7SlideRail { grid-area: 3 / 1 / 5 / 2; }
+#shara2e7ShapesPanel { grid-area: 3 / 3; }
+#shara2e7ShapesPanel .scene-label-form { flex-wrap: nowrap; }
+#shara2e7ShapeText { min-width: 0; }
+#shara2e7NotesSection {
+  grid-area: 4 / 2 / 5 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 0;
+}
+#shara2e7NotesSection[hidden] { display: none; }
+#shara2e7NotesInput { min-height: 34px; height: 46px; flex: 1; }
+.editor-view:has(#shara2e7Editor) #enginePanel {
+  grid-area: 3 / 2;
+  min-width: 0;
+  container-type: size;
+  justify-content: center;
+}
+.editor-view:has(#shara2e7Editor) .slide-stage {
+  width: min(94cqw, calc((100cqh - 64px) * var(--slide-ratio, 16 / 9)));
+  margin: auto;
+  overflow: visible;
+  box-shadow: 0 8px 22px #0003;
+}
+.editor-view:has(#shara2e7Editor) .editor-footer-bar { grid-area: 5 / 1 / 6 / -1; }
+#shara2e7PresentBtn { background: var(--accent-shara2e7); color: #171717; }
+
+#shara2e7PresentBtn, #shara2e7AddSlide, #shara2e7AddShape { white-space: nowrap; width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; }
+@media (max-width: 800px) {
+  .editor-view:has(#shara2e7Editor) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(180px, 1fr) 144px auto auto;
+  }
+  .editor-view:has(#shara2e7Editor) #enginePanel { grid-area: 3 / 1 / 4 / -1; }
+  #shara2e7SlideRail { grid-area: 4 / 1; }
+  #shara2e7ShapesPanel { grid-area: 4 / 2; }
+  #shara2e7NotesSection { grid-area: 5 / 1 / 6 / -1; }
+  .editor-view:has(#shara2e7Editor) .editor-footer-bar { grid-area: 6 / 1 / 7 / -1; }
+}
+
+#slideObjectsTitle, .item-menu summary { cursor: pointer; padding: 6px; }
+#slideSelection { padding-block: 12px; line-height: 1.6; }
+#shara2e7SlideList .slide-sorter-item { position: relative; padding: 5px; }
+#shara2e7SlideList .slide-select-btn { display: flex; width: 100%; padding: 0; height: auto; gap: 6px; }
+#shara2e7SlideList .slide-counter { flex: none; min-width: 2ch; }
+#shara2e7SlideList .slide-thumb-wrap { flex: 1; min-width: 0; width: auto; margin: 0; }
+#shara2e7SlideList .slide-thumb-canvas { display: block; width: 100%; height: auto; }
+.item-menu { position: absolute; inset-inline-end: 6px; top: 6px; border-radius: 6px; background: var(--bg-pane); }
+.item-menu summary { list-style: none; line-height: 1; font-weight: 700; }
+.item-menu:not([open]):not(:focus-within) { opacity: 0; }
+li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { opacity: 1; }
+@media (hover: none) { li > .item-menu:not([open]):not(:focus-within) { opacity: 1; } }
+#shara2e7PresentBtn::after, #shara2e7AddSlide::after, #shara2e7AddShape::after { content: attr(aria-label); }
+/* The PDF bitmap and its link/search overlay share the same intrinsic rectangle. */
+.editor-view:has(#wathaeqViewer) {
+  display: grid;
+  grid-template-columns: clamp(190px, 17vw, 260px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+#wathaeqViewer { display: contents; }
+#pdfToolbar {
+  grid-area: 1 / 1 / 2 / -1;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  border-radius: 0;
+  background: var(--bg-pane);
+}
+#pdfToolbar .pdf-toolbar-group { flex: none; }
+#pdfRotateView::after { content: attr(aria-label); }
+#pdfToolbar button svg { width: 16px; height: 16px; flex: none; }
+#pdfReadingToggle[aria-pressed="true"], #pdfOrganizer .active { border-color: var(--accent-wathaeq); }
+#wathaeqViewer .pdf-workspace-grid {
+  grid-area: 2 / 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: var(--bg-pane);
+  overflow: auto;
+}
+#pdfOrganizer { flex: 1; max-height: none; border-radius: 0; background: var(--bg-pane); }
+.pdf-reading-column { padding: 8px; overflow: auto; max-height: 55%; }
+#wathaeqViewer:not(:has(#pdfReadingToggle[aria-pressed="true"])) #pdfReadingSections {
+  position: absolute;
+  height: 1px;
+  width: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#wathaeqViewer .pdf-banners:empty { display: none; }
+#wathaeqViewer .confirm-dialog {
+  position: fixed;
+  z-index: 30;
+  inset-inline: 0;
+  top: 20%;
+  margin-inline: auto;
+  width: min(500px, 94vw);
+  max-height: 70dvh;
+  overflow: auto;
+}
+#wathaeqViewer .pdf-banners:not(:empty) {
+  position: absolute;
+  z-index: 3;
+  inset-inline-end: 16px;
+  max-width: min(460px, 90vw);
+  max-height: 40dvh;
+  overflow: auto;
+  margin-block-start: 56px;
+}
+.editor-view:has(#wathaeqViewer) #enginePanel {
+  grid-area: 2 / 2;
+  container-type: size;
+  overflow: auto;
+  min-width: 0;
+  padding: 16px;
+}
+.editor-view:has(#wathaeqViewer) #pdfViewport {
+  margin: auto;
+  flex: none;
+  width: fit-content;
+  max-width: 100%;
+  box-shadow: 0 8px 28px #0003;
+}
+.editor-view:has(#wathaeqViewer) #engineCanvas {
+  width: auto;
+  max-width: 100%;
+  max-height: calc(100cqh - 32px);
+  height: auto;
+  border: 0;
+}
+/* Fit the initial view. At an explicit zoom the tile surface uses CSS pixels. */
+.editor-view:has(#wathaeqViewer) #pdfViewport.pdf-zoomed {
+  max-width: none;
+  width: var(--pdf-width);
+}
+.editor-view:has(#wathaeqViewer) #pdfViewport.pdf-zoomed #engineCanvas {
+  max-height: none;
+  width: 100%;
+}
+.pdf-overlay { overflow: clip; }
+.editor-view:has(#wathaeqViewer) .editor-footer-bar { grid-area: 3 / 1 / 4 / -1; }
+
+/* Launcher */
+.shell:not(:has(.editor-view.active)) {
+  max-width: 1040px;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: 28px;
+}
+.shell:not(:has(.editor-view.active)) .workspace-window { padding: 0; border: 0; }
+.shell:not(:has(.editor-view.active)) .side-rail { display: block; }
+.shortcuts-card .shortcut-list { display: flex; gap: 24px; flex-wrap: wrap; }
+.shortcuts-card .shortcut-row { gap: 10px; }
+.app-grid .app-card { flex-direction: column; gap: 12px; min-height: 122px; }
+.app-grid .app-card::after { content: attr(aria-label); text-align: center; font-size: 12px; line-height: 1.6; }
+.app-card[data-app="nosos"]:hover { border-color: var(--accent-nosos); }
+.app-card[data-app="jadawel"]:hover { border-color: var(--accent-jadawel); }
+.app-card[data-app="shara2e7"]:hover { border-color: var(--accent-shara2e7); }
+.app-card[data-app="rosoom"]:hover { border-color: var(--accent-rosoom); }
+.app-card[data-app="wathaeq"]:hover { border-color: var(--accent-wathaeq); }
+@media (max-width: 800px) {
+  .app-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .editor-view:has(#wathaeqViewer) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(180px, 1fr) 136px auto;
+  }
+  .editor-view:has(#wathaeqViewer) #enginePanel { grid-area: 2 / 1; padding: 6px; }
+  #wathaeqViewer .pdf-workspace-grid { grid-area: 3 / 1; flex-direction: row; gap: 0; }
+  #pdfOrganizer { min-width: 45%; }
+  .pdf-reading-column { max-height: none; max-width: 50%; }
+  .editor-view:has(#wathaeqViewer) .editor-footer-bar { grid-area: 4 / 1; }
+}
+@media (max-width: 480px) {
+  .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shell:not(:has(.editor-view.active)) .app-card { min-height: 84px; gap: 6px; }
+  .shell:not(:has(.editor-view.active)) .workspace-window { min-height: 0; }
+  .shortcuts-card .shortcut-list { gap: 8px; }
+}
+
+#pdfToolbar .tipw button { padding: 6px 9px; min-height: 34px; }
+#pdfToolbar .tipw button svg { width: 18px; height: 18px; }
+#pdfOrganizerList .pdf-org-item { position: relative; min-height: 225px; justify-content: center; }
+#pdfOrganizerList .pdf-page-select { display: flex; flex-direction: column; gap: 6px; width: 100%; height: auto; }
+#pdfOrganizerList .pdf-thumbnail { width: 100%; max-width: 132px; max-height: 160px; object-fit: contain; height: auto; box-shadow: 0 2px 6px #0002; }
+#pdfOrganizerList .pdf-thumbnail:not([data-painted]) { display: none; }
+#pdfOrganizerList .item-menu[open] { z-index: 2; padding: 4px; box-shadow: 0 3px 12px #0003; }
+#pdfOrganizerList .pdf-org-actions { flex-direction: column; align-items: stretch; }
+.app-card .app-badge svg { width: 44px; height: 44px; }

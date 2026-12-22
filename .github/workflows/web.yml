@@ -25,6 +25,7 @@ jobs:
 
   wasm-shell-budget:
     runs-on: ubuntu-24.04
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -142,14 +143,38 @@ jobs:
           name: staged-web-shell
           path: workers/edge-gateway/public
           retention-days: 1
-      - name: Exercise the staged gateway, launcher and engine workers in all three browser engines
+      - &playwright-package
+        name: Install pinned Playwright package
+        id: playwright
+        timeout-minutes: 5
         # 1.66.0 ships Chromium 160. 1.66.1 ships 161.0.8219.4, where each edit of a
         # <textarea> with many lines is slower than the last (crbug.com/594838280, fixed
         # in 162.0.8223.0). Only move to a release whose Chromium has that fix.
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
-          npx playwright install --with-deps chromium firefox webkit
-          node --test --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/collab-journal.spec.ts
+          version=$(node -p "require('playwright/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - &browser-cache
+        name: Cache Playwright browsers
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      # Even with a cache hit each runner still needs Ubuntu system dependencies.
+      - name: Install Chromium, Firefox, WebKit and system dependencies
+        timeout-minutes: 15
+        run: |
+          install_browsers() { timeout 7m npx playwright install --with-deps chromium firefox webkit; }
+          install_browsers || {
+            echo "::warning::Browser installation failed or timed out. Retrying once."
+            install_browsers
+          }
+      - name: Exercise the staged gateway, launcher and engine workers in all three browser engines
+        timeout-minutes: 20
+        # Each test name identifies the browser and scenario. Playwright keeps
+        # its own shorter timeouts and reports the exact operation and locator.
+        run: |
+          node --test --test-timeout=240000 --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/collab-journal.spec.ts
 
   web-captures:
     needs: wasm-shell-budget
@@ -163,11 +188,19 @@ jobs:
         with:
           name: staged-web-shell
           path: workers/edge-gateway/public
-      - name: Capture full-window web shell screenshots (AR/EN, dark/light)
+      - *playwright-package
+      - *browser-cache
+      - name: Install Chromium and system dependencies for captures
+        timeout-minutes: 15
         run: |
-          npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
-          npx playwright install --with-deps chromium
-          node --experimental-strip-types tests/web/captures.ts web-captures
+          install_chromium() { timeout 7m npx playwright install --with-deps chromium; }
+          install_chromium || {
+            echo "::warning::Chromium installation failed or timed out. Retrying once."
+            install_chromium
+          }
+      - name: Capture full-window web shell screenshots (AR/EN, dark/light)
+        timeout-minutes: 10
+        run: node --experimental-strip-types tests/web/captures.ts web-captures
       - uses: actions/upload-artifact@v4
         with:
           name: web-captures

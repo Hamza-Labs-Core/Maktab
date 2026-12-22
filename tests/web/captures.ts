@@ -3,7 +3,7 @@
  * across Arabic & English and dark & light themes:
  * - Launcher (home)
  * - Nosos (bilingual DOCX)
- * - Jadawel (RTL frozen sheet)
+ * - Jadawel (desktop branch sales workbooks)
  * - Shara2e7 editor + Presenter console + isolated Audience window
  * - Rosoom (bilingual approval workflow .drawio)
  * - Wathaeq (PDF viewer with search)
@@ -13,11 +13,12 @@
  * so they are skipped here until wired into the web shell.
  */
 
-import { mkdirSync, readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { crc32, gzipSync } from "node:zlib";
+import { gzipSync } from "node:zlib";
 import { chromium, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
 
@@ -25,148 +26,38 @@ const publicDir = "workers/edge-gateway/public";
 const outDir = process.argv[2] ?? "web-captures";
 mkdirSync(outDir, { recursive: true });
 
-const rtlFrozenXlsx = readFileSync(new URL("./fixtures/rtl-frozen.xlsx", import.meta.url));
-const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url));
+function desktopSample(name: string): Buffer {
+  return readFileSync(new URL("./fixtures/desktop/" + name, import.meta.url));
+}
 
-function zip(entries: [string, Buffer][]): Buffer {
-  const parts: Buffer[] = [];
-  const directory: Buffer[] = [];
-  let offset = 0;
-  for (const [name, data] of entries) {
-    const file = Buffer.from(name);
-    const fields = Buffer.alloc(26);
-    fields.writeUInt16LE(20, 0);
-    fields.writeUInt32LE(crc32(data), 10);
-    fields.writeUInt32LE(data.length, 14);
-    fields.writeUInt32LE(data.length, 18);
-    fields.writeUInt16LE(file.length, 22);
-    const local = Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), fields, file, data]);
-    const tail = Buffer.alloc(14);
-    tail.writeUInt32LE(offset, 10);
-    directory.push(Buffer.concat([Buffer.from("PK\x01\x02\x14\x00", "latin1"), fields, tail, file]));
-    parts.push(local);
-    offset += local.length;
+// Inventory of shell and editor commands. A disabled
+// command stays visible while its document/selection precondition is unmet.
+const commands = {
+  wathaeq: "pdfPrevPage pdfPageInput pdfNextPage pdfZoomOut pdfZoomIn pdfRotateView pdfSearchInput " +
+    "pdfSearchPrev pdfSearchNext pdfUndo pdfRedo btnSaveTop pdfReadingToggle",
+  shell: "suiteSwitcher btnOpenTop btnSaveTop btnKeepTop commandField themeToggle langToggle",
+  jadawel: "sheetNameBox sheetZoomOut sheetZoomInput sheetZoomIn sheetRecalcBtn sheetUndoBtn " +
+    "sheetRedoBtn sheetFillDownBtn btnSaveTop sheetExportCsv sheetFormulaInput sheetGridMode",
+  shara2e7: "shara2e7PresentBtn shara2e7AddSlide shara2e7DuplicateSlide shara2e7ToggleHideSlide " +
+    "shara2e7DeleteSlide shara2e7AddShape shara2e7NudgeRight shara2e7ResizeLarger shara2e7Rotate15 " +
+    "shara2e7DeleteShape shara2e7Undo shara2e7Redo btnSaveTop shara2e7ShapeText " +
+    "shara2e7ShapeApply shara2e7NotesInput shara2e7NotesApply",
+  nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
+  rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
+    "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
+    "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +
+    "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomLabelInput " +
+    "rosoomLabelApply rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
+};
+
+async function checkCommands(page: Page, app: keyof typeof commands) {
+  for (const id of commands[app].split(" ")) {
+    const control = page.locator("#" + id);
+    assert.ok(await control.isVisible(), id);
+    if (await control.isEnabled()) await control.click({ trial: true, timeout: 3000 });
   }
-  const central = Buffer.concat(directory);
-  const end = Buffer.alloc(22);
-  end.write("PK\x05\x06", 0, "latin1");
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(central.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...parts, central, end]);
-}
-
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-function para(text: string, rtl = false, bold = false): string {
-  const ppr = rtl ? "<w:pPr><w:bidi/></w:pPr>" : "";
-  const rpr = `${rtl ? "<w:rtl/>" : ""}${bold ? "<w:b/>" : ""}`;
-  return `<w:p>${ppr}<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ""}<w:t xml:space="preserve">${esc(text)}</w:t></w:r></w:p>`;
-}
-
-function sampleDocx(lang: "ar" | "en"): Buffer {
-  const docxType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  const body = lang === "ar"
-    ? [
-        para("دار الخزف / Clay Studio — مبيعات الربع الثالث 2027", true, true),
-        para("ارتفعت المبيعات من 80 ألف ريال في الربع الثالث من 2026 إلى 100 ألف ريال في الربع نفسه من 2027، بنمو سنوي قدره 25%.", true),
-        para("أبرز النتائج", true, true),
-        para("• استحوذ فرع النخيل على نصف المبيعات بفضل طلبات المطاعم.", true),
-        para("• باع فرع الميناء 240 قطعة من مجموعة المائدة الجديدة.", true),
-        para("• انخفض وقت تجهيز الطلبات من 5 أيام إلى 3 أيام.", true),
-        para("English summary: Weekend restaurant orders drove half of Q3 revenue.", false),
-      ].join("")
-    : [
-        para("Loom Yard — Workshop sales / Q2 2027", false, true),
-        para("Weekend classes filled first. Adding a second Saturday session helped the weaving studio reach 480 bookings, up from 400 in Q1.", false),
-        para("Booking highlights", false, true),
-        para("• First-time weavers booked 288 places, or 60% of the total.", false),
-        para("• The new Saturday session filled 72 of its 80 seats.", false),
-        para("• Evening classes drew 36 more bookings than last quarter.", false),
-        para("ملخّص عربي: بلغت حجوزات ورش النسيج 480 مقعدًا خلال الربع الثاني.", true),
-      ].join("");
-
-  const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`;
-  const types = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${docxType}.main+xml"/></Types>`;
-  const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
-  return zip([
-    ["[Content_Types].xml", Buffer.from(types)],
-    ["_rels/.rels", Buffer.from(rels)],
-    ["word/document.xml", Buffer.from(doc)],
-  ]);
-}
-
-function sampleDrawio(lang: "ar" | "en"): Buffer {
-  const nodes = lang === "ar"
-    ? [
-        ["n1", "استلام الطلب", 540, 60, 170, 64, "rounded=1;fillColor=#e6f7f5;strokeColor=#06b6d4;"],
-        ["n2", "مراجعة الملف", 300, 60, 170, 64, "rounded=1;fillColor=#eef6ff;strokeColor=#3b82f6;"],
-        ["n3", "اعتماد؟", 110, 44, 110, 96, "rhombus;fillColor=#fff7e6;strokeColor=#e0ad48;"],
-        ["n4", "توقيع العقد", 100, 210, 150, 64, "rounded=1;fillColor=#e6f7f5;strokeColor=#10b981;"],
-        ["n5", "طلب تعديلات", 300, 210, 170, 64, "rounded=1;fillColor=#fff1f2;strokeColor=#f43f5e;"],
-      ]
-    : [
-        ["n1", "New request", 60, 60, 160, 64, "rounded=1;fillColor=#e6f7f5;strokeColor=#06b6d4;"],
-        ["n2", "Legal review", 280, 60, 160, 64, "rounded=1;fillColor=#eef6ff;strokeColor=#3b82f6;"],
-        ["n3", "Approve?", 500, 44, 110, 96, "rhombus;fillColor=#fff7e6;strokeColor=#e0ad48;"],
-        ["n4", "Sign agreement", 480, 210, 160, 64, "rounded=1;fillColor=#e6f7f5;strokeColor=#10b981;"],
-        ["n5", "Revise draft", 280, 210, 160, 64, "rounded=1;fillColor=#fff1f2;strokeColor=#f43f5e;"],
-      ];
-  const edges = lang === "ar"
-    ? [
-        ["e1", "", "n1", "n2"],
-        ["e2", "", "n2", "n3"],
-        ["e3", "نعم", "n3", "n4"],
-        ["e4", "إعادة", "n3", "n5"],
-      ]
-    : [
-        ["e1", "", "n1", "n2"],
-        ["e2", "", "n2", "n3"],
-        ["e3", "Yes", "n3", "n4"],
-        ["e4", "Revise", "n3", "n5"],
-      ];
-  const cells = [
-    ...nodes.map(([id, val, x, y, w, h, st]) =>
-      `<mxCell id="${id}" value="${esc(String(val))}" style="${st}" vertex="1" parent="1"><mxGeometry x="${x}" y="${y}" width="${w}" height="${h}" as="geometry"/></mxCell>`),
-    ...edges.map(([id, val, src, tgt]) =>
-      `<mxCell id="${id}" value="${esc(val)}" style="edgeStyle=orthogonalEdgeStyle;" edge="1" parent="1" source="${src}" target="${tgt}"><mxGeometry relative="1" as="geometry"/></mxCell>`),
-  ].join("");
-  return Buffer.from(`<mxfile><diagram id="p1" name="Approval"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram></mxfile>`, "utf8");
-}
-
-function samplePdf(): Buffer {
-  const lines = [
-    "BT /F1 20 Tf 72 740 Td (Supply Agreement - Laboratory Equipment) Tj ET",
-    "BT /F1 12 Tf 72 708 Td (Reference: LAB / 2026-084   Date: 18/11/2026) Tj ET",
-    "BT /F1 12 Tf 72 672 Td (Supplier: Madar Al-Ayina Scientific Supply) Tj ET",
-    "BT /F1 12 Tf 72 652 Td (Buyer: Rawafid Research Laboratory Center) Tj ET",
-    "BT /F1 12 Tf 72 612 Td (Item 1: Binocular Optical Microscope   Qty 6   Total: 19,200 SAR) Tj ET",
-    "BT /F1 12 Tf 72 590 Td (Item 2: Benchtop Centrifuge            Qty 2   Total:  9,200 SAR) Tj ET",
-    "BT /F1 12 Tf 72 568 Td (Item 3: Analytical Balance             Qty 4   Total:  7,400 SAR) Tj ET",
-    "BT /F1 13 Tf 72 532 Td (Contract Total including installation: 35,800 SAR) Tj ET",
-    "BT /F1 11 Tf 72 492 Td (Payment: 50 percent on signing, balance after calibration report.) Tj ET",
-    "BT /F1 11 Tf 72 472 Td (Warranty: 12 months replacement for defective instruments.) Tj ET",
-  ].join("\n");
-  const stream = Buffer.from(lines, "latin1");
-  const objs = [
-    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
-    "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-    `5 0 obj\n<< /Length ${stream.length} >>\nstream\n${lines}\nendstream\nendobj\n`,
-  ];
-  let out = "%PDF-1.4\n";
-  const offs: number[] = [];
-  for (const o of objs) {
-    offs.push(Buffer.byteLength(out, "latin1"));
-    out += o;
-  }
-  const xref = Buffer.byteLength(out, "latin1");
-  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
-  for (const off of offs) out += `${String(off).padStart(10, "0")} 00000 n \n`;
-  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(out, "latin1");
+  assert.equal(await page.locator(".region-item, .region-list").count(), 0);
+  if (app !== "shell") assert.equal(await page.locator(".app-grid").isVisible(), false);
 }
 
 async function setLang(page: Page, lang: "ar" | "en") {
@@ -193,6 +84,22 @@ async function closeIfOpen(page: Page) {
   }
 }
 
+// The comparison page is isolated from the app. Only the two test PNGs enter it.
+// Both images keep their original pixels, with the approved reference on the left.
+async function comparisons(page: Page, tag: string, theme: string) {
+  const folder = new URL("./fixtures/approved/", import.meta.url);
+  for (const name of readdirSync(folder).filter(file => file.endsWith(`-${theme}.png`))) {
+    const app = name.split("-")[0];
+    const approved = readFileSync(new URL(name, folder));
+    const web = readFileSync(join(outDir, `web-${app}-${tag}.png`));
+    const png = (b: Buffer) => `<img src="data:image/png;base64,${b.toString("base64")}">`;
+    await page.setContent(`<body style="margin:0;background:#555;display:flex;align-items:flex-start;gap:12px">
+      ${png(approved)}${png(web)}</body>`);
+    await page.evaluate(() => Promise.all(Array.from(document.images, image => image.decode())));
+    await page.screenshot({ path: join(outDir, `compare-${app}-${tag}.png`), fullPage: true, scale: "css" });
+  }
+}
+
 async function main() {
   const server = createServer(async (req, res) => {
     const response = await handleRequest(new Request("https://" + CANONICAL_HOST + req.url, { method: req.method }), {
@@ -216,7 +123,7 @@ async function main() {
   const origin = `http://127.0.0.1:${addr.port}`;
 
   const browser = await chromium.launch({ headless: true });
-  const pdfBytes = samplePdf();
+
 
   try {
     for (const lang of ["ar", "en"] as const) {
@@ -224,6 +131,7 @@ async function main() {
         const context = await browser.newContext({
           locale: lang === "ar" ? "ar-SA" : "en-US",
           viewport: { width: 1440, height: 900 },
+          deviceScaleFactor: 2,
           reducedMotion: "reduce",
         });
         const page = await context.newPage();
@@ -237,40 +145,86 @@ async function main() {
         const tag = `${lang}-${theme}`;
 
         // 1. Launcher
+        await checkCommands(page, "shell");
+        for (const app of ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq", "sign"]) {
+          await page.locator(`.app-card[data-app="${app}"]`).click({ trial: true });
+        }
+        await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-launcher-${tag}.png`) });
+
+        if (tag === "en-dark") {
+          for (const app of ["wathaeq", "jadawel", "sign"]) {
+            await page.locator(`.app-card[data-app="${app}"]`).click();
+            await page.locator("#editorView.active").waitFor();
+            assert.equal(await page.locator("header.titlebar").getAttribute("data-suite"), app === "sign" ? "wathaeq" : app);
+            await closeIfOpen(page);
+          }
+        }
 
         // 2. Nosos DOCX
         await page.locator("#fileInput").setInputFiles({
           name: lang === "ar" ? "دار-الخزف.docx" : "Loom-Yard.docx",
           mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          buffer: sampleDocx(lang),
+          buffer: desktopSample(lang === "ar" ? "دار الخزف.docx" : "Loom Yard.docx"),
         });
-        await page.locator("#editorView.active").waitFor({ timeout: 20_000 });
+        await page.locator("#richToolbar").waitFor({ timeout: 20_000 });
+        await checkCommands(page, "nosos");
+        assert.equal(await page.locator(".document-outline").getAttribute("aria-labelledby"), "outlineTitle");
+        if (theme === "dark") {
+          assert.equal(await page.locator("#enginePanel").getAttribute("data-paper"), "white");
+          await page.keyboard.press("Control+Shift+9");
+          await page.locator('[data-paper="graphite"]').waitFor();
+          await page.emulateMedia({ media: "print" });
+          assert.equal(await page.locator("#engineCanvas").evaluate(el => getComputedStyle(el).filter), "none");
+          assert.notEqual(await page.locator("#caretOverlay").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(48, 52, 59)");
+          await page.emulateMedia({ media: "screen" });
+        }
+        await page.mouse.move(0, 0);
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(outDir, `web-nosos-${tag}.png`) });
         await closeIfOpen(page);
 
         // 3. Jadawel XLSX
         await page.locator("#fileInput").setInputFiles({
-          name: "sales-rtl.xlsx",
+          name: lang === "ar" ? "مبيعات الفروع.xlsx" : "Branch sales.xlsx",
           mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          buffer: rtlFrozenXlsx,
+          buffer: desktopSample(`sales-${tag}.xlsx`),
         });
         await page.locator("#jadawelWorkspace").waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
+        await checkCommands(page, "jadawel");
+        await page.locator("#sheetZoomInput").fill("80%");
+        await page.locator("#sheetZoomInput").press("Enter");
+        await page.locator('#jadawelWorkspace[data-sheet-zoom="80"]').waitFor();
+        await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+        await page.waitForTimeout(600);
+        await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-jadawel-${tag}.png`) });
         await closeIfOpen(page);
 
         // 4. Shara2e7 Editor + Presenter
         await page.locator("#fileInput").setInputFiles({
-          name: "deck.pptx",
+          name: lang === "ar" ? "مرافئ.pptx" : "Tideline.pptx",
           mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-          buffer: notesPptx,
+          buffer: desktopSample((lang === "ar" ? "مرافئ" : "Tideline") + (theme === "light" ? "-light" : "") + ".pptx"),
         });
         await page.locator("#shara2e7BeginEdit").waitFor({ timeout: 20_000 });
         await page.locator("#shara2e7BeginEdit").click();
         await page.locator("#shara2e7SlideList").waitFor({ timeout: 15_000 });
-        await page.waitForTimeout(700);
+        await page.waitForFunction(() => {
+          const thumbs = document.querySelectorAll<HTMLCanvasElement>(".slide-thumb-canvas");
+          return thumbs.length === 6 && Array.from(thumbs).every(canvas => {
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return false;
+            const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            return new Set(new Uint32Array(pixels.buffer)).size > 1;
+          });
+        });
+        await checkCommands(page, "shara2e7");
+        for (const id of ["shara2e7AddSlide", "shara2e7AddShape", "shara2e7PresentBtn"]) {
+          assert.ok(await page.locator("#" + id).evaluate(el => el.scrollHeight <= el.clientHeight + 1), id);
+        }
+        await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-shara2e7-${tag}.png`) });
 
         const popupPromise = context.waitForEvent("page", { timeout: 10_000 }).catch(() => null);
@@ -293,25 +247,63 @@ async function main() {
         await page.locator("#fileInput").setInputFiles({
           name: lang === "ar" ? "اعتماد-العقود.drawio" : "contract-approval.drawio",
           mimeType: "application/vnd.jgraph.mxfile",
-          buffer: sampleDrawio(lang),
+          buffer: desktopSample((lang === "ar" ? "اعتماد_العقود" : "Contract_approval") + (theme === "dark" ? "-dark" : "") + ".drawio"),
         });
         await page.locator("#rosoomEditor").waitFor({ timeout: 20_000 });
         await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
+        await checkCommands(page, "rosoom");
+        assert.equal(await page.locator("#diagramProperties").getAttribute("aria-labelledby"), "propTitle");
+        for (const media of ["print", "screen"] as const) {
+          await page.emulateMedia({ media });
+          assert.equal(await page.locator("#engineCanvas").evaluate(el => getComputedStyle(el).filter), "none");
+        }
+        await page.locator("#btnKeepTop").click();
+        await page.locator("#pdfViewport:focus").waitFor();
+        await page.locator("#rosoomFitPage").click();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(350);
+        await page.waitForFunction(() => {
+          const c = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+          const ctx = c.getContext("2d")!;
+          return [[0,0],[0,c.height-1],[c.width-1,0],[c.width-1,c.height-1]]
+            .every(([x,y]) => ctx.getImageData(x,y,1,1).data[3] === 0);
+        });
         await page.screenshot({ path: join(outDir, `web-rosoom-${tag}.png`) });
         await closeIfOpen(page);
 
         // 6. Wathaeq PDF
         await page.locator("#fileInput").setInputFiles({
-          name: "supply-contract.pdf",
+          name: lang === "ar" ? "اتفاقية التوريد.pdf" : "Supply agreement.pdf",
           mimeType: "application/pdf",
-          buffer: pdfBytes,
+          buffer: desktopSample(`agreement-${lang}.pdf`),
         });
         await page.locator('#wathaeqViewer:not([data-pdf-tiles="0"])').waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
+        await checkCommands(page, "wathaeq");
+        await page.locator("#pdfOrganizerList .active canvas[data-painted]").waitFor();
+        assert.ok(await page.locator("#pdfToolbar").evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+          "PDF toolbar should fit without scrolling");
+        if (theme === "dark" && await page.locator("#enginePanel").getAttribute("data-paper") === "white") {
+          await page.locator("#paperToggle").click();
+        }
+        await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-wathaeq-${tag}.png`) });
+        if (theme === "dark") {
+          await page.emulateMedia({ media: "print" });
+          for (const selector of ["#engineCanvas", ".pdf-thumbnail"]) {
+            assert.equal(await page.locator(selector).first().evaluate(el => getComputedStyle(el).filter), "none");
+          }
+          await page.emulateMedia({ media: "screen" });
+        }
+        await page.locator("#pdfZoomIn").click();
+        await page.locator("#pdfViewport.pdf-zoomed").waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: join(outDir, `web-wathaeq-zoom-${tag}.png`) });
         await closeIfOpen(page);
 
+        await comparisons(await context.newPage(), tag, theme);
         await context.close();
       }
     }

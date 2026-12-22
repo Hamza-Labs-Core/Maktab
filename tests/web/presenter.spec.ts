@@ -12,6 +12,7 @@
  */
 
 import assert from "node:assert/strict";
+import { zip } from "./nosos-kit.ts";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -170,6 +171,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await app.page.locator("#shara2e7BeginEdit").click();
     const open = '#shara2e7Editor[data-deck-slides="3"][data-deck-editing="true"]';
     await app.page.locator(open).waitFor();
+    await app.page.locator("#slideObjectsTitle").click();
+    await app.page.locator("#shara2e7ShapeList button").first().click();
     await app.page.locator("#shara2e7ShapeText:enabled").waitFor();
     return { ...app, open };
   }
@@ -375,6 +378,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok((await page.locator("#shara2e7NotesInput").inputValue()).includes(SECRET_NOTE_SENTINEL));
 
     // P2.6: Shara2e7 editor pointer move, resize handle, rotate handle, and Arrow / Shift+Arrow nudge.
+    await page.locator("#slideObjectsTitle").click();
     await page.locator("#shara2e7ShapeList button").first().click();
     await page.locator("#shara2e7SelectionOverlay").waitFor();
     await page.locator("#pdfViewport").scrollIntoViewIfNeeded();
@@ -439,7 +443,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
     const [pptxDl] = await Promise.all([
       page.waitForEvent("download"),
-      page.locator("#shara2e7SavePptx").click(),
+      page.locator("#btnSaveTop").click(),
     ]);
     const savedPptx = await readDownload(pptxDl);
     assert.equal(savedPptx[0], 0x50); // 'P'
@@ -625,6 +629,10 @@ for (const engine of [chromium, firefox, webkit]) {
     const slide = (i: number) => page.locator("#shara2e7SlideList .slide-sorter-item").nth(i).locator(".slide-select-btn");
     const shape = (i: number) => page.locator("#shara2e7ShapeList button").nth(i);
     const box = "#shara2e7SelectionOverlay";
+    await page.locator("#slideObjectsTitle").click();
+    await shape(0).waitFor();
+    assert.ok(await page.locator("#shara2e7ShapeText").isDisabled());
+    await shape(0).click();
     await page.locator(box).waitFor();
 
     for (const lang of ["ar", "en"]) {
@@ -636,7 +644,7 @@ for (const engine of [chromium, firefox, webkit]) {
         lang === "ar",
       );
       const ids = (await auditIcons(page, lang)).map(i => i.id);
-      for (const id of ["shara2e7PresentBtn", "shara2e7AddSlide", "shara2e7SavePptx", "shara2e7ResizeHandle-n"]) {
+      for (const id of ["shara2e7PresentBtn", "shara2e7AddSlide", "btnSaveTop", "shara2e7ResizeHandle-n"]) {
         assert.ok(ids.includes(id), id + " should be an icon with a tooltip");
       }
       const names = await handleNames(page, box);
@@ -651,6 +659,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.waitForFunction(() =>
       (document.getElementById("shara2e7NotesInput") as HTMLTextAreaElement | null)?.value !== "said and left");
     await slide(0).click();
+    await shape(0).click();
     await value("shara2e7ShapeText", "typed and left");
     await value("shara2e7NotesInput", "said and left");
 
@@ -689,6 +698,69 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(await at(), [x, y, w, h]);
     assert.deepEqual(errors, []);
   });
+  test(name + " view-only and truncated ODP copies preserve every byte", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await openApp(browser, origin);
+    for (const truncated of [false, true]) {
+      const mimeType = "application/vnd.oasis.opendocument.presentation";
+      const depth = truncated ? 14 : 0;
+      const xml = `<document-content><body><presentation><page name="One">${"<g>".repeat(depth)}<rect width="3cm" height="2cm"/>${"</g>".repeat(depth)}</page></presentation></body></document-content>`;
+      const buffer = zip([["mimetype", Buffer.from(mimeType)], ["styles.xml", Buffer.from("<document-styles/>")],
+        ["content.xml", Buffer.from(xml)]]);
+      await page.locator("#fileInput").setInputFiles({ name: "view.odp", mimeType, buffer });
+      await page.locator(`#shara2e7Editor[data-deck-slides="1"][data-deck-truncated="${truncated}"]`).waitFor();
+      const save = page.locator("#btnSaveTop");
+      assert.ok(await save.isEnabled());
+      const [file] = await Promise.all([page.waitForEvent("download"), save.click()]);
+      assert.deepEqual(await readDownload(file), buffer);
+      assert.equal(file.suggestedFilename(), "view.odp");
+      await page.locator("#btnCloseDoc").click();
+      await page.locator("#btnOpenMain").waitFor();
+    }
+  });
+
+  test(name + " scrolling the sorter paints slide thirteen", async t => {
+    const { page } = await openNotes(t);
+    for (let count = 4; count <= 13; count++) {
+      // Append every copy so slide 13 cannot inherit an already-painted canvas.
+      await page.locator("#shara2e7SlideList .slide-select-btn").last().click();
+      await page.locator(`[data-slide-index="${count - 2}"].active`).waitFor();
+      await page.locator("#shara2e7DuplicateSlide").click();
+      await page.locator(`#shara2e7Editor[data-deck-slides="${count}"]`).waitFor();
+    }
+    const last = page.locator("#shara2e7SlideList canvas").last();
+    await last.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => {
+      const c = document.querySelector<HTMLCanvasElement>('[data-slide-index="12"] canvas');
+      if (!c) return false;
+      const pixels = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+      return new Set(new Uint32Array(pixels.data.buffer)).size > 1;
+    });
+  });
+
+  test(name + " reorders numbered slide previews by keyboard and menu", async t => {
+    const { page } = await openNotes(t);
+    const rows = page.locator("#shara2e7SlideList .slide-sorter-item");
+    const id = await rows.first().getAttribute("data-slide-id");
+    const moved = page.locator(`#shara2e7SlideList [data-slide-id="${id}"]`);
+    await moved.locator(".slide-select-btn").press("Alt+ArrowDown");
+    await page.locator(`[data-slide-id="${id}"][data-slide-index="1"]`).waitFor();
+    await moved.locator(".slide-select-btn:focus").waitFor();
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.locator(`[data-slide-id="${id}"][data-slide-index="2"] .slide-select-btn:focus`).waitFor();
+    await page.keyboard.press("Alt+ArrowUp");
+    await page.locator(`[data-slide-id="${id}"][data-slide-index="1"] .slide-select-btn:focus`).waitFor();
+    await moved.locator("summary").click();
+    await moved.locator("[data-slide-move-earlier]").click();
+    await page.locator(`[data-slide-id="${id}"][data-slide-index="0"]`).waitFor();
+    if (name === "chromium") {
+      await moved.locator(".slide-select-btn").dragTo(rows.nth(2));
+      await page.locator(`[data-slide-id="${id}"][data-slide-index="2"]`).waitFor();
+    }
+  });
+
   test(name + " digits 1 to 5 typed in the text box, the notes and the show keep the open deck", async t => {
     const { context, page, open } = await openNotes(t);
     for (const box of ["#shara2e7ShapeText", "#shara2e7NotesInput"]) {
@@ -755,7 +827,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator(edited).waitFor();
 
     // Saved as a presentation, it closes without asking.
-    await Promise.all([page.waitForEvent("download"), page.locator("#shara2e7SavePptx").click()]);
+    await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
     await page.locator("#btnCloseDoc").click();
     await page.locator("#btnOpenTop:focus").waitFor();

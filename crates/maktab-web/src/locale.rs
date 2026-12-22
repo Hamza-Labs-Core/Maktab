@@ -125,19 +125,9 @@ pub fn sanitize_display_filename(input: &str) -> String {
     cleaned
 }
 
-/// Format an integer count using Arabic-Indic digits in Arabic and ASCII digits in English.
-pub fn format_localized_count(locale: Locale, value: usize) -> String {
-    let ascii = value.to_string();
-    match locale {
-        Locale::En => ascii,
-        Locale::Ar => ascii
-            .chars()
-            .map(|c| match c {
-                '0'..='9' => char::from_u32(0x0660 + (c as u32 - '0' as u32)).unwrap_or(c),
-                other => other,
-            })
-            .collect(),
-    }
+/// UI counters use Western digits in both locales. Document text is untouched.
+pub fn format_localized_count(_locale: Locale, value: usize) -> String {
+    value.to_string()
 }
 
 /// Embedded raw JSON strings for both supported locales.

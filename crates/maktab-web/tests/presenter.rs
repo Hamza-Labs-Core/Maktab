@@ -153,7 +153,7 @@ fn presenter_timer_is_monotonic_across_pause_and_resume_and_formats_localized() 
     assert_eq!(ctrl.elapsed_ms(37_000), 12_000);
 
     assert_eq!(format_elapsed_timer(Locale::En, 65_000), "01:05");
-    assert_eq!(format_elapsed_timer(Locale::Ar, 65_000), "٠١:٠٥");
+    assert_eq!(format_elapsed_timer(Locale::Ar, 65_000), "01:05");
 }
 
 #[test]

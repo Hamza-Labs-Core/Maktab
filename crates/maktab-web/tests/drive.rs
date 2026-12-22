@@ -54,7 +54,7 @@ fn drive_bilingual_rtl_ltr_bidi_digits_and_badges() {
     assert_eq!(row_en.hold_badge.as_deref(), Some("Legal hold"));
 
     let quota = QuotaSummary::new(100, 45, 10, 4);
-    assert_eq!(format_quota_summary(&quota, Locale::Ar), "سعة التخزين: ٤٥٪");
+    assert_eq!(format_quota_summary(&quota, Locale::Ar), "سعة التخزين: 45٪");
     assert_eq!(
         format_quota_summary(&quota, Locale::En),
         "Storage quota: 45%"
@@ -64,7 +64,7 @@ fn drive_bilingual_rtl_ltr_bidi_digits_and_badges() {
     let deadline = Deadline::from_trashed_at(t0);
     assert_eq!(
         format_trash_days_remaining(deadline, t0, Locale::Ar),
-        "متبقي ٣٠ يومًا للاستعادة"
+        "متبقي 30 يومًا للاستعادة"
     );
     assert_eq!(
         format_trash_days_remaining(deadline, t0, Locale::En),

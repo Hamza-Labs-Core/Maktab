@@ -473,6 +473,14 @@ fn preservation_guard_blocks_lossy_or_signature_breaking_edited_export() {
     );
 
     assert_eq!(
+        sanitize_download_name("draft.MD", LocalFormat::PlainText),
+        "draft.MD"
+    );
+    assert_eq!(
+        sanitize_download_name("draft.md", LocalFormat::Docx),
+        "draft.md.docx"
+    );
+    assert_eq!(
         sanitize_download_name("../bad:name?.txt", LocalFormat::PlainText),
         "bad_name_.txt"
     );
@@ -693,7 +701,53 @@ fn cancelled_composition_and_trailing_input_keep_crlf_bytes_and_revision() {
     assert_eq!(bytes, original);
     assert!(sup.complete_save(ticket, SaveOutcome::Cancelled));
     assert_eq!(sup.record_textarea_input("one\nchanged\n".into()), Ok(1));
+    assert_eq!(sup.draft_bytes(), b"one\r\nchanged\r\n");
+    assert!(sup.has_unsaved());
+    assert_eq!(sup.record_textarea_input("one\ntwo\n".into()), Ok(2));
+    assert!(!sup.has_unsaved());
+    assert!(sup.at_original());
+    assert_eq!(sup.draft_bytes(), original);
     assert_eq!(sup.active_source().unwrap().original_bytes, original);
+}
+
+#[test]
+fn csv_worker_edits_take_precedence_over_the_original_text_draft() {
+    let original = b"Item,Price\r\nBook,5\r\n";
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+    let src =
+        LocalSource::from_bytes("prices.csv", original, 0, PickerMode::Input, false, 1024).unwrap();
+    sup.enqueue_sources([src]).unwrap();
+    sup.record_worker_edit().unwrap();
+    sup.worker_content_changed(true);
+    assert_eq!(sup.draft_bytes(), original);
+    assert!(!sup.at_original());
+    assert!(sup.has_unsaved_work());
+    sup.record_worker_edit().unwrap();
+    sup.worker_content_changed(false);
+    assert!(sup.at_original());
+    assert!(!sup.has_unsaved_work());
+}
+
+#[test]
+fn undo_restores_original_bom_and_mixed_endings_without_reusing_tickets() {
+    let original = "\u{feff}one\r\ntwo\rthree\n".as_bytes();
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+    let src =
+        LocalSource::from_bytes("lines.md", original, 0, PickerMode::Input, false, 1024).unwrap();
+    sup.enqueue_sources([src]).unwrap();
+    let initial = sup.textarea_value();
+    assert_eq!(initial, "one\ntwo\nthree\n");
+    sup.record_textarea_input(format!("!{initial}")).unwrap();
+    assert_eq!(sup.draft_bytes(), "\u{feff}!one\r\ntwo\rthree\n".as_bytes());
+    sup.record_textarea_input(initial).unwrap();
+    assert!(!sup.has_unsaved());
+    assert_eq!(sup.state().rev, 2);
+    let PreparedSave::DownloadOffered { bytes, .. } =
+        sup.prepare_save(SaveDestination::DownloadFallback)
+    else {
+        panic!("expected exact download");
+    };
+    assert_eq!(bytes, original);
 }
 
 #[test]

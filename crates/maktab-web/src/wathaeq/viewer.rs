@@ -49,6 +49,8 @@ pub enum LinkActivation {
 pub struct WathaeqViewerState {
     pub summary: Option<PdfDocumentSummary>,
     pub active_slot: Option<PageSlotId>,
+    /// First slot in the organizer's bounded window, independent of document navigation.
+    pub thumbnail_start: usize,
     pub active_index: Option<usize>,
     pub pending_page_index: Option<usize>,
     pub pending_page_slot: Option<PageSlotId>,
@@ -78,6 +80,7 @@ impl Default for WathaeqViewerState {
         Self {
             summary: None,
             active_slot: None,
+            thumbnail_start: 0,
             active_index: None,
             pending_page_index: None,
             pending_page_slot: None,
@@ -399,6 +402,45 @@ impl WathaeqViewerState {
             self.viewport_h,
             DEFAULT_MAX_QUEUED_TILES,
         )
+    }
+
+    /// Keep the visible organizer previews inside the same bounded queue.
+    pub fn append_thumbnails(&self, tiles: &mut Vec<PdfTileRequest>) {
+        let Some(summary) = self.summary.as_ref() else {
+            return;
+        };
+        if tiles.is_empty() || self.is_locked() {
+            return;
+        }
+        for page in self.pages().iter().skip(self.thumbnail_start).take(9) {
+            if tiles.len() >= DEFAULT_MAX_QUEUED_TILES {
+                break;
+            }
+            let (w, h) = page_device_dimensions(page, 0, Viewport::UNIT_SCALE);
+            let scale = (224 * Viewport::UNIT_SCALE / w.max(h).max(1)).max(1);
+            let (width, height) = page_device_dimensions(page, 0, scale);
+            if width.max(height) > maktab_protocol::web::pdf::MAX_THUMBNAIL_PX {
+                continue;
+            }
+            if let Some(mut tile) = plan_viewport_tiles(
+                page,
+                summary.rev,
+                0,
+                scale,
+                self.font_epoch,
+                0,
+                0,
+                width,
+                height,
+                1,
+            )
+            .pop()
+            {
+                tile.thumbnail = true;
+                tile.key.options |= maktab_protocol::web::pdf::TILE_OPT_THUMBNAIL;
+                tiles.push(tile);
+            }
+        }
     }
 
     /// Record real pixel-cache statistics after presenting or hitting cached tiles.

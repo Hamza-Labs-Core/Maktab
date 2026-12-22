@@ -4,7 +4,7 @@
 //! sessions via `DiagramSession::new_blank`, and opens standalone `.svg` files strictly
 //! as inert read-only worker content through `SvgFonts::parse` (never raw DOM).
 //!
-//! Renders the active page with `rosoom_render::viewport_report` and `LocalText`,
+//! Renders the active page with `rosoom_render::render_surface` and `LocalText`,
 //! exposing `Preview.partial` visibly, preserving original bytes on no-op exports,
 //! flagging `import_simplified` before `write_drawio`, and offering `write_svg` only as
 //! an explicit single-page export.
@@ -28,7 +28,7 @@ use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{DiagramPage, DiagramSession, NodeKind, Port};
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Box2, Document, SvgFonts, Transform};
-use rosoom_render::{viewport_report, FontRegistry, LocalText};
+use rosoom_render::{render_surface, FontRegistry, LocalText};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -408,22 +408,44 @@ impl RosoomSession {
             }
         }
 
-        let lowered_page = match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
-            RosoomDoc::Editable(session) => {
-                let page = session
-                    .pages()
-                    .get(page_idx)
-                    .or_else(|| session.pages().first())
-                    .ok_or(WebErrorCode::Conflict)?;
-                page.lower().map_err(|e| map_rosoom_err(&e))?
+        let (mut lowered_page, needs_paper) =
+            match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
+                RosoomDoc::Editable(session) => {
+                    let page = session
+                        .pages()
+                        .get(page_idx)
+                        .or_else(|| session.pages().first())
+                        .ok_or(WebErrorCode::Conflict)?;
+                    (
+                        page.lower().map_err(|e| map_rosoom_err(&e))?,
+                        page.background_color().is_none(),
+                    )
+                }
+                RosoomDoc::ReadOnly(doc) => (
+                    doc.pages
+                        .get(page_idx)
+                        .or_else(|| doc.pages.first())
+                        .ok_or(WebErrorCode::Conflict)?
+                        .clone(),
+                    true,
+                ),
+            };
+
+        // The renderer normally fills the entire viewport white. Keep that default
+        // only inside the page. Explicit draw.io backgrounds are already lowered.
+        // This temporary display list is never used for saving or SVG export.
+        if needs_paper {
+            let bounds = Box2::new(0., 0., lowered_page.width, lowered_page.height);
+            for mut paper in
+                rosoom_core::preset("rect", bounds, &[]).map_err(|e| map_rosoom_err(&e))?
+            {
+                paper.stroke = None;
+                paper.recolor([255; 4]);
+                lowered_page
+                    .items
+                    .insert(0, rosoom_core::Item::Shape(paper));
             }
-            RosoomDoc::ReadOnly(doc) => doc
-                .pages
-                .get(page_idx)
-                .or_else(|| doc.pages.first())
-                .ok_or(WebErrorCode::Conflict)?
-                .clone(),
-        };
+        }
 
         let scale = f32::from_bits(
             ((f64::from(view.scale) / f64::from(Viewport::UNIT_SCALE)) as f32).to_bits(),
@@ -437,9 +459,15 @@ impl RosoomSession {
         }
 
         let cancel = Arc::clone(&self.cancel);
-        let preview = viewport_report(&lowered_page, view.w, view.h, tr, &LocalText, &move || {
-            cancel.load(Ordering::Relaxed)
-        })
+        let preview = render_surface(
+            &lowered_page,
+            view.w,
+            view.h,
+            tr,
+            &LocalText,
+            &move || cancel.load(Ordering::Relaxed),
+            true,
+        )
         .map_err(|e| map_rosoom_err(&e))?;
 
         self.last_partial = preview.partial;

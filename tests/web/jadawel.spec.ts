@@ -214,6 +214,11 @@ for (const engine of [chromium, firefox, webkit]) {
       // 1. Cache-first load: RTL sheet, A4 shows stale cached 999 without evaluation.
       await page.locator('#jadawelWorkspace[data-sheet-rtl="true"][data-sheet-cache-only="true"]').waitFor();
       await page.locator("#sheetCacheOnlyBanner").waitFor();
+      await page.locator("#sheetDismissCache").click();
+      assert.equal(await page.locator("#sheetCacheOnlyBanner").isVisible(), false);
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "jadawelGrid");
+      await openSheet(page, "second.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", rtlFrozenXlsx);
+      await page.locator("#sheetCacheOnlyBanner").waitFor();
       assert.equal(await page.locator("#jadawelGrid").getAttribute("dir"), "rtl");
       assert.equal(await page.locator("#jadawelGrid").getAttribute("role"), "grid");
       assert.equal(await page.locator("#grid-cell-r3-c0").innerText(), "999");
@@ -256,6 +261,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await setLang(page, "en");
 
       // 5. Arabic IME composition in formula bar commits once after compositionend and keeps Arabic-Indic digits.
+      await page.locator("#sheetGridMode").click();
       await page.locator("#grid-cell-r1-c1").click();
       await page.locator('#jadawelWorkspace[data-sheet-active="B2"]').waitFor();
       const formulaInput = page.locator("#sheetFormulaInput");
@@ -297,7 +303,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
       // 8. Export edited XLSX and reopen in fresh session.
       await page.locator('#sheetTabs [data-sheet-tab="1"]').click();
-      const savedXlsx = await downloadClick(page, "#sheetExportXlsx");
+      const savedXlsx = await downloadClick(page, "#btnSaveTop");
       assert.equal(savedXlsx.subarray(0, 2).toString("latin1"), "PK");
       // A download is not proof the file was kept: closing still asks.
       await closeDoc(page, true);
@@ -507,6 +513,7 @@ for (const engine of [chromium, firefox, webkit]) {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         calendarXlsx,
       );
+      await crash.page.locator("#sheetGridMode").click();
       await crash.page.locator("#grid-cell-r0-c1").click();
       await crash.page.locator('#jadawelWorkspace[data-sheet-active="B1"]').waitFor();
       await settled(crash.page);
@@ -515,6 +522,8 @@ for (const engine of [chromium, firefox, webkit]) {
       await crash.page.waitForFunction(
         () => document.querySelector("#grid-cell-r0-c1")?.textContent === "بعد التعديل",
       );
+      // Return to the canvas to verify visible recovery as well as semantic replay.
+      await crash.page.locator("#sheetGridMode").click();
       // Trigger additional viewport messages until the injected trap fires and generation 2 recovers.
       for (let i = 0; i < 12; i++) {
         if ((await crash.page.locator("#enginePanel").getAttribute("data-engine-generation")) === "2") break;
@@ -652,6 +661,9 @@ async function play(page: Page, step: Step) {
         target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
       }, step.text);
     case "cell":
+      if (await page.locator("#sheetGridMode").getAttribute("aria-pressed") === "false") {
+        await page.locator("#sheetGridMode").click();
+      }
       return page.locator(`#grid-cell-r${step.row}-c${step.col}`).click();
     case "canvas": {
       const canvas = page.locator("#enginePanel canvas").first();
@@ -738,7 +750,8 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await page.locator('[data-app="nosos"] .app-key').isVisible(), false);
 
       // Another app, for an edited sheet, asks first. Staying keeps the sheet as it was.
-      await page.locator('[data-app="nosos"]').click();
+      await page.locator("#commandField").click();
+      await page.getByRole("option", { name: /Nosos|نصوص/ }).click();
       await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
       // A slow frame after staying: the user is already in the Name Box when the focus
       // would come back. It stays there, and Enter goes to the cell, not to the app tile.
@@ -780,7 +793,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.keyboard.type("saved last");
       const [download] = await Promise.all([
         page.waitForEvent("download"),
-        page.locator("#sheetExportXlsx").click(),
+        page.locator("#btnSaveTop").click(),
       ]);
       const saved = readFileSync((await download.path())!);
       await closeDoc(page, true);
@@ -808,13 +821,13 @@ for (const engine of [chromium, firefox, webkit]) {
       await goTo(page, "B3");
       await settled(page);
       await page.locator("#sheetFormulaInput").fill("x".repeat(200_000));
-      await page.locator("#sheetExportXlsx").click();
+      await page.locator("#btnSaveTop").click();
       await page.locator("#sheetRefusedBanner").waitFor();
       await settled(page);
       await page.locator("#sheetDismissRefused").click();
       const [recoveredExport] = await Promise.all([
         page.waitForEvent("download"),
-        page.locator("#sheetExportXlsx").click(),
+        page.locator("#btnSaveTop").click(),
       ]);
       assert.ok(readFileSync((await recoveredExport.path())!).length > 0);
 

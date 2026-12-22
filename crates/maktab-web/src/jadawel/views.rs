@@ -267,7 +267,7 @@ pub fn JadawelWorkspaceView(
 
         let zoom_out = mk(&d, "button", "btn btn-secondary btn-xs", "sheetZoomOut");
         attr(&zoom_out, "type", "button");
-        let _ = g1.append_child(&zoom_out);
+        crate::scene_views::with_tip(&d, &g1, &zoom_out);
 
         let zoom_form = mk(&d, "form", "sheet-toolbar-group", "sheetZoomForm");
         let zoom_input = mk(&d, "input", "sheet-zoom-input", "sheetZoomInput");
@@ -279,7 +279,7 @@ pub fn JadawelWorkspaceView(
 
         let zoom_in = mk(&d, "button", "btn btn-secondary btn-xs", "sheetZoomIn");
         attr(&zoom_in, "type", "button");
-        let _ = g1.append_child(&zoom_in);
+        crate::scene_views::with_tip(&d, &g1, &zoom_in);
         let _ = toolbar.append_child(&g1);
 
         let g2 = mk(&d, "div", "sheet-toolbar-group", "");
@@ -298,8 +298,13 @@ pub fn JadawelWorkspaceView(
             &csv_btn,
         ] {
             attr(b, "type", "button");
-            let _ = g2.append_child(b);
+            crate::scene_views::with_tip(&d, &g2, b);
         }
+        let grid_mode = mk(&d, "button", "btn btn-secondary btn-xs", "sheetGridMode");
+        attr(&grid_mode, "type", "button");
+        attr(&grid_mode, "aria-controls", "jadawelGrid");
+        attr(&grid_mode, "aria-pressed", "false");
+        let _ = g2.append_child(&grid_mode);
         let _ = toolbar.append_child(&g2);
         let _ = ws.append_child(&toolbar);
 
@@ -328,6 +333,9 @@ pub fn JadawelWorkspaceView(
             (b, span)
         };
         let (b_cache, s_cache) = mk_simple_banner("pdf-banner", "sheetCacheOnlyBanner", "status");
+        let dismiss = mk(&d, "button", "btn btn-ghost btn-xs", "sheetDismissCache");
+        set_text(&dismiss, "×");
+        let _ = b_cache.append_child(&dismiss);
         let (b_incomp, s_incomp) = mk_simple_banner(
             "pdf-banner pdf-banner-error",
             "sheetIncompleteBanner",
@@ -419,6 +427,12 @@ pub fn JadawelWorkspaceView(
         let mut csv_confirm_slot = None;
 
         listeners.update_value(|bag| {
+            let toggle = grid_mode.clone();
+            bag.on(&grid_mode, "click", move |_| {
+                let show = toggle.get_attribute("aria-pressed").as_deref() != Some("true");
+                attr(&toggle, "aria-pressed", if show { "true" } else { "false" });
+                focus_by_id("jadawelGrid");
+            });
             bag.on(&name_form, "submit", move |ev| {
                 ev.prevent_default();
                 let raw = sheet_name_input.get_untracked();
@@ -490,6 +504,10 @@ pub fn JadawelWorkspaceView(
             });
             bag.on(&fill_btn, "click", move |_| {
                 emit_input(SheetInput::Command(SheetKey::ctrl("d")));
+            });
+            bag.on(&dismiss, "click", move |_| {
+                sheet_grid.update(|grid| grid.cache_banner_dismissed = true);
+                focus_by_id("jadawelGrid");
             });
             bag.on(&xlsx_btn, "click", move |_| {
                 emit_input(SheetInput::Save(LocalFormat::Xlsx));
@@ -821,18 +839,43 @@ pub fn JadawelWorkspaceView(
                 strings.with(|s| {
                     attr(&ws, "aria-label", &s.sheet_workspace_label);
                     attr(&toolbar, "aria-label", &s.sheet_toolbar_label);
+                    set_text(
+                        &grid_mode,
+                        if locale.get() == Locale::Ar {
+                            "عرض الجدول"
+                        } else {
+                            "Table view"
+                        },
+                    );
                     attr(&name_input, "aria-label", &s.sheet_name_box_label);
-                    set_text(&zoom_out, &s.pdf_zoom_out);
+                    crate::scene_views::dress(&zoom_out, crate::icons::ZOOM_OUT, &s.pdf_zoom_out);
                     attr(&zoom_input, "aria-label", &s.sheet_zoom_label);
-                    set_text(&zoom_in, &s.pdf_zoom_in);
-                    set_text(&recalc_btn, &s.sheet_recalc);
-                    set_text(&undo_btn, &s.pdf_undo);
-                    set_text(&redo_btn, &s.pdf_redo);
-                    set_text(&fill_btn, &s.sheet_fill_down);
-                    set_text(&xlsx_btn, &s.sheet_export_xlsx);
-                    set_text(&csv_btn, &s.sheet_export_csv);
+                    crate::scene_views::dress(&zoom_in, crate::icons::ZOOM_IN, &s.pdf_zoom_in);
+                    crate::scene_views::dress(&recalc_btn, crate::icons::ROTATE, &s.sheet_recalc);
+                    crate::scene_views::dress(&undo_btn, crate::icons::UNDO, &s.pdf_undo);
+                    crate::scene_views::dress(&redo_btn, crate::icons::REDO, &s.pdf_redo);
+                    crate::scene_views::dress(
+                        &fill_btn,
+                        crate::icons::ARROW_DOWN,
+                        &s.sheet_fill_down,
+                    );
+                    crate::scene_views::dress(&xlsx_btn, crate::icons::SAVE, &s.sheet_export_xlsx);
+                    crate::scene_views::dress(
+                        &csv_btn,
+                        crate::icons::DOWNLOAD,
+                        &s.sheet_export_csv,
+                    );
                     attr(&formula_input, "aria-label", &s.sheet_formula_bar_label);
                     attr(&formula_input, "placeholder", &s.sheet_formula_placeholder);
+                    attr(
+                        &dismiss,
+                        "aria-label",
+                        if locale.get() == Locale::Ar {
+                            "إخفاء التنبيه"
+                        } else {
+                            "Dismiss notice"
+                        },
+                    );
                     set_text(&s_cache, &s.sheet_cache_only_banner);
                     set_text(&s_incomp, &s.sheet_incomplete_banner);
                     set_text(&s_prot, &s.sheet_protected_banner);
@@ -999,6 +1042,12 @@ pub fn JadawelWorkspaceView(
                         &cells_projected.to_string(),
                     );
 
+                    let csv = g
+                        .summary
+                        .as_ref()
+                        .is_some_and(|s| s.source_format == LocalFormat::Csv);
+                    set_flag(&xlsx_btn, "hidden", !csv);
+                    set_flag(&csv_btn, "hidden", csv);
                     set_flag(&recalc_btn, "disabled", !editable);
                     set_flag(&undo_btn, "disabled", !editable || !can_undo);
                     set_flag(&redo_btn, "disabled", !editable || !can_redo);
@@ -1006,7 +1055,7 @@ pub fn JadawelWorkspaceView(
                     set_flag(&formula_input, "readonly", !editable);
                     set_text(&state_badge, cell_state_label(loc, active_state));
 
-                    sync_attached(&banners, &b_cache, cache_only);
+                    sync_attached(&banners, &b_cache, cache_only && !g.cache_banner_dismissed);
                     sync_attached(&banners, &b_incomp, incomplete);
                     sync_attached(&banners, &b_prot, protected);
                     sync_attached(&banners, &b_trunc, truncated);

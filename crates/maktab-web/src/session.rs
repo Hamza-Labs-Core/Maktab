@@ -156,7 +156,9 @@ pub struct SessionSupervisor<P: SessionPort> {
     loose_work: bool,
     /// A slide or diagram editor holds edits or typing not yet saved as a file.
     scene_unsaved: bool,
-    /// Revision the retained engine-written file belongs to.
+    worker_restored: bool,
+    /// Revision of the retained text or engine-written draft. A CSV grid edit
+    /// lives in the worker and leaves the text draft at its previous revision.
     draft_rev: u32,
     in_flight_save: Option<SaveTicket>,
     automatic_restarts_in_episode: u8,
@@ -190,6 +192,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
             engine_writer: false,
             loose_work: false,
             scene_unsaved: false,
+            worker_restored: false,
             draft_rev: 0,
             in_flight_save: None,
             automatic_restarts_in_episode: 0,
@@ -265,10 +268,12 @@ impl<P: SessionPort> SessionSupervisor<P> {
         CommandContext {
             has_document: self.active_source.is_some(),
             can_export: !self.engine_draft_stale()
-                && self
-                    .active_source
-                    .as_ref()
-                    .is_some_and(|source| source.can_export() || self.engine_writer),
+                && self.active_source.as_ref().is_some_and(|source| {
+                    // A new deck has a worker writer, never an empty session download.
+                    source.can_export()
+                        || self.engine_writer
+                        || source.engine == WebEngine::Shara2e7
+                }),
             is_dirty: self.has_unsaved(),
             is_saving: self.state.phase == Phase::Saving,
             is_recovering: self.state.phase == Phase::Recovering,
@@ -423,6 +428,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 self.state.session = session_id;
                 self.state.generation = self.state.generation.wrapping_add(1).max(1);
                 self.state.route = Route::Local(engine);
+                self.worker_restored = false;
                 self.state.rev = 0;
                 self.state.saved = 0;
                 self.state.phase = Phase::Ready;
@@ -485,17 +491,70 @@ impl<P: SessionPort> SessionSupervisor<P> {
         }
     }
 
-    /// A textarea exposes CRLF and bare CR as LF, even after a cancelled IME preedit.
-    /// Compare in that representation without changing the bytes retained for export.
+    /// A textarea normalizes CR and CRLF to LF. Keep that representation in
+    /// the DOM, and retain the original encoding in the downloadable draft.
+    pub fn textarea_value(&self) -> String {
+        let text = std::str::from_utf8(&self.draft_bytes).unwrap_or_default();
+        text.strip_prefix('\u{feff}')
+            .unwrap_or(text)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    }
+
     pub fn record_textarea_input(&mut self, value: String) -> Result<u32, WebErrorCode> {
-        if self.editable() && self.draft_bytes.contains(&b'\r') {
-            let draft =
-                std::str::from_utf8(&self.draft_bytes).map_err(|_| WebErrorCode::UnsafeExport)?;
-            if draft.replace("\r\n", "\n").replace('\r', "\n") == value {
-                return Ok(self.state.rev);
-            }
+        let source = self.active_source.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let original =
+            std::str::from_utf8(&source.original_bytes).map_err(|_| WebErrorCode::UnsafeExport)?;
+        if !original.starts_with('\u{feff}') && !original.contains('\r') {
+            return self.record_edit(value.into_bytes());
         }
-        self.record_edit(value.into_bytes())
+        let body = original.strip_prefix('\u{feff}').unwrap_or(original);
+        if body.replace("\r\n", "\n").replace('\r', "\n") == value {
+            return self.record_edit(source.original_bytes.clone());
+        }
+        // Preserve each existing line terminator. New lines use the first one's style.
+        let mut endings = body.match_indices(['\r', '\n']).filter_map(|(i, c)| {
+            if c == "\r" {
+                Some(if body[i..].starts_with("\r\n") {
+                    "\r\n"
+                } else {
+                    "\r"
+                })
+            } else if i > 0 && body.as_bytes()[i - 1] == b'\r' {
+                None
+            } else {
+                Some("\n")
+            }
+        });
+        let default = endings.clone().next().unwrap_or("\n");
+        let mut draft = String::with_capacity(value.len());
+        if body.len() != original.len() {
+            draft.push('\u{feff}');
+        }
+        for (i, line) in value.split('\n').enumerate() {
+            if i != 0 {
+                draft.push_str(endings.next().unwrap_or(default));
+            }
+            draft.push_str(line);
+        }
+        self.record_edit(draft.into_bytes())
+    }
+
+    /// Revisions stay monotonic for in-flight saves. Undo restores content,
+    /// independently of the number of edits acknowledged by the worker.
+    pub fn at_original(&self) -> bool {
+        self.state.rev == 0
+            || self.worker_restored
+            || ((self.editable || self.engine_writer)
+                && self.draft_rev == self.state.rev
+                && self
+                    .active_source
+                    .as_ref()
+                    .is_some_and(|s| s.original_bytes == self.draft_bytes))
+    }
+
+    pub fn worker_content_changed(&mut self, dirty: bool) {
+        self.worker_restored = !dirty && self.state.rev != 0;
     }
 
     /// The engine edits the active document in place and writes its file. Its edits
@@ -516,7 +575,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     /// Edits that closing or replacing the document would lose.
     pub fn has_unsaved(&self) -> bool {
-        self.state.is_dirty()
+        (self.state.is_dirty() && (self.state.saved != 0 || !self.at_original()))
             || self.scene_unsaved
             || (self.loose_work && self.active_source.is_some())
     }
@@ -554,6 +613,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
             return Err(WebErrorCode::UnsafeExport);
         }
         let next_rev = self.state.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
+        self.worker_restored = false;
         self.state.rev = next_rev;
         Ok(next_rev)
     }
@@ -585,6 +645,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         }
         let next_rev = self.state.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
         self.state.rev = next_rev;
+        self.draft_rev = next_rev;
         self.draft_bytes = new_draft;
         Ok(next_rev)
     }
@@ -667,7 +728,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         // 2. If edited, verify preservation flags before exporting.
         // A blank document has no original: the engine's file is the only copy.
         let is_unchanged_original =
-            self.state.rev == 0 && !(engine_writer && source.original_bytes.is_empty());
+            self.at_original() && !(engine_writer && source.original_bytes.is_empty());
         if !is_unchanged_original {
             if !self.editable && !engine_writer {
                 return PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::UnsafeExport));
