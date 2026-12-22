@@ -371,7 +371,7 @@ describe("S03-01 revocation barrier across edge locations & chaos/DR", () => {
             [BLOB_PROOF_HEADER]: hdrs.proofToken,
           },
         }),
-        ctx.env,
+        { ...ctx.env, AUTHORIZE_TIMEOUT_MS: 200 },
       );
       assert.equal(res.status, 503, mode);
       assert.equal(res.headers.get("Retry-After"), "1");

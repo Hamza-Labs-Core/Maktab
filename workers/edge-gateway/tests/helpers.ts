@@ -1008,7 +1008,9 @@ export async function createTestGateway(
     BLOBS: bucket,
     NOW_SECS: () => clock.nowSecs,
     AUTHORIZER_FETCH: authorizer.fetchHandler,
-    AUTHORIZE_TIMEOUT_MS: 200,
+    // Wall-clock, so generous: a busy CI runner must not turn a denial into a 503.
+    // Tests of the deadline itself pass their own short value.
+    AUTHORIZE_TIMEOUT_MS: 10_000,
     METRICS: metrics,
   };
 
