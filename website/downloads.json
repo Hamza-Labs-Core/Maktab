@@ -75,20 +75,20 @@
       }
     },
     "Rosoom": {
-      "tag": "v0.1.7",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/SHA256SUMS.txt",
+      "tag": "v0.1.8",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe",
-          "bytes": 38549944
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/RosoomSetup-0.1.8-windows-x64.exe",
+          "bytes": 39455160
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-macos-arm64.tar.gz",
-          "bytes": 16791609
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/Rosoom-0.1.8-macos-arm64.tar.gz",
+          "bytes": 17711141
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-linux-x64.tar.gz",
-          "bytes": 20544167
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/Rosoom-0.1.8-linux-x64.tar.gz",
+          "bytes": 21501550
         }
       }
     },
