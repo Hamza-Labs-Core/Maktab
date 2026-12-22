@@ -20,7 +20,9 @@ use maktab_collab::preservation::manifest::manifest_digest;
 use maktab_collab::preservation::projection::{build_export, plan_export, ProjectionRequest};
 use maktab_collab::preservation::verify::verify_export;
 use maktab_collab::semantic::SemanticDoc;
-use maktab_crypto::{OsRandom, SecureRandom};
+#[cfg(not(target_arch = "wasm32"))]
+use maktab_crypto::OsRandom;
+use maktab_crypto::SecureRandom;
 use maktab_protocol::collab::{
     ActionSource, Artifact, BlobId, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest,
     Intent, LocalOrigin, Manifest, NativeKind, Stamp, COLLAB_SCHEMA_VERSION,
@@ -246,10 +248,28 @@ impl InMemoryGenesisStore {
         ))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_cipher_key(cipher_key: RoomCipherKey) -> Self {
+        Self::with_cipher_key_and_rng(cipher_key, Arc::new(OsRandom))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn with_cipher_key(cipher_key: RoomCipherKey) -> Self {
+        /// Fail-closed placeholder RNG on `wasm32`: callers that seal genesis rows on
+        /// `wasm32` must inject a real CSPRNG via [`Self::with_cipher_key_and_rng`].
+        struct UnconfiguredWasmRandom;
+        impl SecureRandom for UnconfiguredWasmRandom {
+            fn generate(&self, _len: usize) -> Result<Vec<u8>, maktab_crypto::CryptoError> {
+                Err(maktab_crypto::CryptoError::Random)
+            }
+        }
+        Self::with_cipher_key_and_rng(cipher_key, Arc::new(UnconfiguredWasmRandom))
+    }
+
+    pub fn with_cipher_key_and_rng(cipher_key: RoomCipherKey, rng: Arc<dyn SecureRandom>) -> Self {
         Self {
             cipher_key,
-            rng: Arc::new(OsRandom),
+            rng,
             uploads: BTreeMap::new(),
             item_readers: BTreeMap::new(),
             sources: BTreeMap::new(),
