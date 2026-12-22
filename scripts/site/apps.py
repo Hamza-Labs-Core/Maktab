@@ -367,7 +367,7 @@ def render_footer(ctx: RouteCtx) -> str:
             <img src="{p}img/maktab.svg" alt="" width="32" height="32" />
             {tr("مكتب", "Maktab", False)}
           </a>
-          <p>{tr("ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على ملفاتك على جهازك دون حساب.", "Six desktop office apps by Hamza Labs in Arabic and English, opening files on your device with no account.", False)}</p>
+          <p>{tr("ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على جهازك لملفاتك وبريدك.", "Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.", False)}</p>
         </div>
 
         <div class="footer-col">
@@ -1391,12 +1391,12 @@ def render_home_html(dl: dict) -> str:
             {tr("تطبيقات لسطح المكتب · Windows وmacOS وLinux", "Desktop office suite · Windows, macOS & Linux")}
           </div>
           <h1>{tr("ستة تطبيقات مكتبية كُتبت للعربية من البداية.", "Six desktop office apps built for Arabic from the start.", False)}</h1>
-          <p class="hero-lead">{tr("اكتب التقارير، احسب الأرقام، قدّم الشرائح، ارسم المخططات، راجع ملفات PDF، وأدر بريدك. تعمل على جهازك بالعربية والإنجليزية دون حساب ودون اتصال.", "Write reports, track spreadsheets, present decks, draw diagrams, review PDFs, and manage email. Run on your device in Arabic and English offline with no account.")}</p>
+          <p class="hero-lead">{tr("اكتب التقارير، احسب الأرقام، قدّم الشرائح، ارسم المخططات، راجع ملفات PDF، وأدر بريدك. تطبيقات الملفات الخمسة تعمل على جهازك دون حساب ودون اتصال، ويتصل «بريد» بحسابات البريد التي تستخدمها.", "Write reports, track spreadsheets, present decks, draw diagrams, review PDFs, and manage email. The five document apps work offline with no account; Bareed connects to the mail accounts you already have.")}</p>
           <div class="hero-ctas">
             <a class="btn btn-primary" href="downloads/">{tr("تنزيل تطبيقات مكتب", "Download Maktab", False)}</a>
           </div>
           <ul class="hero-facts">
-            <li>{tr("ملفاتك على جهازك دون حساب", "Files stay on your device")}</li>
+            <li>{tr("تطبيقات الملفات الخمسة دون حساب ودون اتصال", "Five document apps work offline, no account")}</li>
             <li>{tr("واجهة عربية وإنجليزية", "Arabic & English interface")}</li>
             <li>{tr("مفتوحة المصدر برخصة MPL-2.0", "Open source under MPL-2.0")}</li>
           </ul>
@@ -1501,7 +1501,7 @@ def render_home_html(dl: dict) -> str:
         <div class="section-head">
           <span class="section-kicker">{tr("على جهازك · مفتوح المصدر", "Local-first & open source", False)}</span>
           <h2>{tr("ملفاتك على جهازك والشفرة مفتوحة للجميع", "Your files stay on your device, open source", False)}</h2>
-          <p>{tr("نزّل تطبيقات «مكتب» على Windows أو macOS أو Linux واعمل على ملفاتك دون اشتراك أو حساب.", "Download Maktab for Windows, macOS, or Linux and work on your files with no sign-in.")}</p>
+          <p>{tr("نزّل ما تحتاجه على Windows أو macOS أو Linux. تطبيقات الملفات الخمسة لا تطلب حسابًا، و«بريد» يحفظ رسائلك مشفّرة على جهازك.", "Download Maktab for Windows, macOS, or Linux. The five document apps need no account, and Bareed keeps your mail encrypted on your device.")}</p>
         </div>
         <div class="cards-3" style="margin-bottom: 24px;">
           <article class="info-card">
