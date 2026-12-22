@@ -72,6 +72,14 @@ fn set_flag(el: &Element, name: &str, on: bool) {
     }
 }
 
+/// Static suite glyph with a localized, plain-text label.
+pub(crate) fn tool_label(el: &Element, icon: &'static str, label: &str) {
+    if el.get_attribute("aria-label").as_deref() != Some(label) {
+        attr(el, "aria-label", label);
+        el.set_inner_html(icon);
+    }
+}
+
 fn set_text(el: &Element, text: &str) {
     if el.text_content().as_deref() != Some(text) {
         el.set_text_content(Some(text));

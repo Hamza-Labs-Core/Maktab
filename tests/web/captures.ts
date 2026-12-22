@@ -30,43 +30,11 @@ function desktopSample(name: string): Buffer {
   return readFileSync(new URL("./fixtures/desktop/" + name, import.meta.url));
 }
 
-function samplePdf(): Buffer {
-  const lines = [
-    "BT /F1 20 Tf 72 740 Td (Supply Agreement - Laboratory Equipment) Tj ET",
-    "BT /F1 12 Tf 72 708 Td (Reference: LAB / 2026-084   Date: 18/11/2026) Tj ET",
-    "BT /F1 12 Tf 72 672 Td (Supplier: Madar Al-Ayina Scientific Supply) Tj ET",
-    "BT /F1 12 Tf 72 652 Td (Buyer: Rawafid Research Laboratory Center) Tj ET",
-    "BT /F1 12 Tf 72 612 Td (Item 1: Binocular Optical Microscope   Qty 6   Total: 19,200 SAR) Tj ET",
-    "BT /F1 12 Tf 72 590 Td (Item 2: Benchtop Centrifuge            Qty 2   Total:  9,200 SAR) Tj ET",
-    "BT /F1 12 Tf 72 568 Td (Item 3: Analytical Balance             Qty 4   Total:  7,400 SAR) Tj ET",
-    "BT /F1 13 Tf 72 532 Td (Contract Total including installation: 35,800 SAR) Tj ET",
-    "BT /F1 11 Tf 72 492 Td (Payment: 50 percent on signing, balance after calibration report.) Tj ET",
-    "BT /F1 11 Tf 72 472 Td (Warranty: 12 months replacement for defective instruments.) Tj ET",
-  ].join("\n");
-  const stream = Buffer.from(lines, "latin1");
-  const objs = [
-    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
-    "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-    `5 0 obj\n<< /Length ${stream.length} >>\nstream\n${lines}\nendstream\nendobj\n`,
-  ];
-  let out = "%PDF-1.4\n";
-  const offs: number[] = [];
-  for (const o of objs) {
-    offs.push(Buffer.byteLength(out, "latin1"));
-    out += o;
-  }
-  const xref = Buffer.byteLength(out, "latin1");
-  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
-  for (const off of offs) out += `${String(off).padStart(10, "0")} 00000 n \n`;
-  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(out, "latin1");
-}
-
 // Inventory of the original shell, formatting and diagram commands. A disabled
 // command stays visible while its document/selection precondition is unmet.
 const commands = {
+  wathaeq: "pdfPrevPage pdfPageInput pdfNextPage pdfZoomOut pdfZoomIn pdfRotateView pdfSearchInput " +
+    "pdfSearchPrev pdfSearchNext pdfUndo pdfRedo pdfSaveCopy pdfReadingToggle",
   shell: "suiteSwitcher btnOpenTop btnSaveTop btnKeepTop commandField themeToggle langToggle",
   jadawel: "sheetNameBox sheetZoomOut sheetZoomInput sheetZoomIn sheetRecalcBtn sheetUndoBtn " +
     "sheetRedoBtn sheetFillDownBtn btnSaveTop sheetExportCsv sheetFormulaInput sheetGridMode",
@@ -155,7 +123,7 @@ async function main() {
   const origin = `http://127.0.0.1:${addr.port}`;
 
   const browser = await chromium.launch({ headless: true });
-  const pdfBytes = samplePdf();
+
 
   try {
     for (const lang of ["ar", "en"] as const) {
@@ -296,12 +264,17 @@ async function main() {
 
         // 6. Wathaeq PDF
         await page.locator("#fileInput").setInputFiles({
-          name: "supply-contract.pdf",
+          name: lang === "ar" ? "اتفاقية التوريد.pdf" : "Supply agreement.pdf",
           mimeType: "application/pdf",
-          buffer: pdfBytes,
+          buffer: desktopSample(`agreement-${lang}.pdf`),
         });
         await page.locator('#wathaeqViewer:not([data-pdf-tiles="0"])').waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
+        await checkCommands(page, "wathaeq");
+        if (theme === "dark" && await page.locator("#enginePanel").getAttribute("data-paper") === "white") {
+          await page.locator("#paperToggle").click();
+        }
+        await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-wathaeq-${tag}.png`) });
         await closeIfOpen(page);
 

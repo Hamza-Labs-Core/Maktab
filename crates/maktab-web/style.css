@@ -2731,3 +2731,102 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { opacity: 1; }
 @media (hover: none) { li > .item-menu:not([open]):not(:focus-within) { opacity: 1; } }
 #shara2e7PresentBtn::after, #shara2e7AddSlide::after, #shara2e7AddShape::after { content: attr(aria-label); }
+/* The PDF bitmap and its link/search overlay share the same intrinsic rectangle. */
+.editor-view:has(#wathaeqViewer) {
+  display: grid;
+  grid-template-columns: clamp(190px, 17vw, 260px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+#wathaeqViewer { display: contents; }
+#pdfToolbar {
+  grid-area: 1 / 1 / 2 / -1;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  border-radius: 0;
+  background: var(--bg-pane);
+}
+#pdfToolbar .pdf-toolbar-group { flex: none; }
+:is(#pdfToolbar, #sheetToolbar) button:has(svg)::after { content: attr(aria-label); }
+:is(#pdfToolbar, #sheetToolbar) button svg { width: 16px; height: 16px; flex: none; }
+#pdfReadingToggle[aria-pressed="true"], #pdfOrganizer .active { border-color: var(--accent-wathaeq); }
+#wathaeqViewer .pdf-workspace-grid {
+  grid-area: 2 / 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: var(--bg-pane);
+  overflow: auto;
+}
+#pdfOrganizer { flex: 1; max-height: none; border-radius: 0; background: var(--bg-pane); }
+.pdf-reading-column { padding: 8px; overflow: auto; max-height: 55%; }
+#wathaeqViewer:not(:has(#pdfReadingToggle[aria-pressed="true"])) #pdfReadingSections {
+  position: absolute;
+  height: 1px;
+  width: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#wathaeqViewer .pdf-banners:not(:empty) {
+  position: absolute;
+  z-index: 3;
+  inset-inline-end: 16px;
+  max-width: min(460px, 90vw);
+  max-height: 40dvh;
+  overflow: auto;
+  margin-block-start: 56px;
+}
+.editor-view:has(#wathaeqViewer) #enginePanel {
+  grid-area: 2 / 2;
+  overflow: auto;
+  min-width: 0;
+  padding: 16px;
+}
+.editor-view:has(#wathaeqViewer) #pdfViewport {
+  margin: auto;
+  flex: none;
+  width: fit-content;
+  max-width: 100%;
+  box-shadow: 0 8px 28px #0003;
+}
+.editor-view:has(#wathaeqViewer) #engineCanvas {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  border: 0;
+}
+.editor-view:has(#wathaeqViewer) .editor-footer-bar { grid-area: 3 / 1 / 4 / -1; }
+
+/* Launcher */
+.shell:not(:has(.editor-view.active)) {
+  max-width: 1040px;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: 28px;
+}
+.shell:not(:has(.editor-view.active)) .workspace-window { padding: 0; border: 0; }
+.shell:not(:has(.editor-view.active)) .side-rail { display: block; }
+.shortcuts-card .shortcut-list { display: flex; gap: 24px; flex-wrap: wrap; }
+.shortcuts-card .shortcut-row { gap: 10px; }
+.app-grid .app-card { flex-direction: column; gap: 12px; min-height: 122px; }
+.app-grid .app-card::after { content: attr(aria-label); text-align: center; font-size: 12px; line-height: 1.6; }
+.app-card[data-app="nosos"]:hover { border-color: var(--accent-nosos); }
+.app-card[data-app="jadawel"]:hover { border-color: var(--accent-jadawel); }
+.app-card[data-app="shara2e7"]:hover { border-color: var(--accent-shara2e7); }
+.app-card[data-app="rosoom"]:hover { border-color: var(--accent-rosoom); }
+.app-card[data-app="wathaeq"]:hover { border-color: var(--accent-wathaeq); }
+@media (max-width: 800px) {
+  .app-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .editor-view:has(#wathaeqViewer) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(180px, 1fr) 136px auto;
+  }
+  .editor-view:has(#wathaeqViewer) #enginePanel { grid-area: 2 / 1; padding: 6px; }
+  #wathaeqViewer .pdf-workspace-grid { grid-area: 3 / 1; flex-direction: row; gap: 0; }
+  #pdfOrganizer { min-width: 45%; }
+  .pdf-reading-column { max-height: none; max-width: 50%; }
+  .editor-view:has(#wathaeqViewer) .editor-footer-bar { grid-area: 4 / 1; }
+}
+@media (max-width: 480px) {
+  .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shortcuts-card .shortcut-list { gap: 8px; }
+}

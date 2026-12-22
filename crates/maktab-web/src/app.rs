@@ -452,6 +452,9 @@ pub fn AppShell() -> impl IntoView {
             if viewer.is_locked() || viewer.total_pages() == 0 {
                 return;
             }
+            // Keep ordinary pages together and retain the bounded tile planner for scans.
+            viewer.viewport_w = (1024.0 * viewer.dpr).min(2048.0) as u32;
+            viewer.viewport_h = (1280.0 * viewer.dpr).min(2048.0) as u32;
             let (pw, ph) = viewer.active_page_device_size();
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);

@@ -380,6 +380,16 @@ pub fn WathaeqViewerView(
         let _ = g4.append_child(&undo_btn);
         let _ = g4.append_child(&redo_btn);
         let _ = g4.append_child(&save_btn);
+        let reading = mk(&d, "button", "btn btn-secondary btn-xs", "pdfReadingToggle");
+        attr(&reading, "type", "button");
+        attr(&reading, "aria-controls", "pdfReadingSections");
+        attr(&reading, "aria-pressed", "false");
+        let toggle = reading.clone();
+        bag.on(&reading, "click", move |_| {
+            let open = toggle.get_attribute("aria-pressed").as_deref() == Some("true");
+            attr(&toggle, "aria-pressed", if open { "false" } else { "true" });
+        });
+        let _ = g4.append_child(&reading);
         let _ = toolbar.append_child(&g4);
         let _ = root_el.append_child(&toolbar);
 
@@ -558,7 +568,7 @@ pub fn WathaeqViewerView(
         let _ = organizer.append_child(&org_title);
         let _ = organizer.append_child(&org_list);
 
-        let reading_col = mk(&d, "div", "", "");
+        let reading_col = mk(&d, "div", "pdf-reading-column", "");
         let page_live = mk(&d, "div", "pdf-meta-chip", "pdfPageLive");
         attr(&page_live, "role", "status");
         attr(&page_live, "aria-live", "polite");
@@ -591,20 +601,25 @@ pub fn WathaeqViewerView(
                 set_text(&prev_btn, &s.pdf_prev_page);
                 attr(&page_input, "aria-label", &s.pdf_page_jump_label);
                 set_text(&next_btn, &s.pdf_next_page);
-                set_text(&zoom_out, &s.pdf_zoom_out);
-                set_text(&zoom_in, &s.pdf_zoom_in);
-                set_text(&rotate_view, &s.pdf_rotate_view);
+                crate::shell_views::tool_label(&zoom_out, crate::icons::ZOOM_OUT, &s.pdf_zoom_out);
+                crate::shell_views::tool_label(&zoom_in, crate::icons::ZOOM_IN, &s.pdf_zoom_in);
+                crate::shell_views::tool_label(
+                    &rotate_view,
+                    crate::icons::ROTATE,
+                    &s.pdf_rotate_view,
+                );
                 attr(&search_input, "aria-label", &s.pdf_search_label);
                 attr(&search_input, "placeholder", &s.pdf_search_placeholder);
                 set_text(&search_prev, &s.pdf_search_prev);
                 set_text(&search_next, &s.pdf_search_next);
-                set_text(&undo_btn, &s.pdf_undo);
-                set_text(&redo_btn, &s.pdf_redo);
-                set_text(&save_btn, &s.save_copy);
+                crate::shell_views::tool_label(&undo_btn, crate::icons::UNDO, &s.pdf_undo);
+                crate::shell_views::tool_label(&redo_btn, crate::icons::REDO, &s.pdf_redo);
+                crate::shell_views::tool_label(&save_btn, crate::icons::SAVE, &s.save_copy);
 
                 attr(&organizer, "aria-label", &s.pdf_organizer_label);
                 set_text(&org_title, &s.pdf_organizer_label);
                 attr(&reading_sections, "aria-label", &s.pdf_reading_label);
+                set_text(&reading, &s.pdf_reading_label);
 
                 set_text(&pwd_title, &s.pdf_password_title);
                 set_text(&pwd_hint, &s.pdf_password_hint);
