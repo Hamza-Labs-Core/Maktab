@@ -863,6 +863,9 @@ impl RoomWalStore for InMemoryRoomWalStore {
             return Err(WireErrorCode::RegionMismatch);
         }
         let bound = up_to_lsn.unwrap_or(u64::MAX);
+        if after_lsn >= bound {
+            return Ok(Vec::new());
+        }
         let mut out = Vec::new();
         for (&lsn, ch) in st.changes.range((after_lsn.saturating_add(1))..=bound) {
             if ch.lsn != lsn {

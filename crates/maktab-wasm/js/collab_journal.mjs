@@ -21,11 +21,19 @@ const OPFS_DIR_NAME = "maktab-collab-opfs";
 const LEASE_TTL_MS = 15_000;
 const ENVELOPE_MAGIC = new Uint8Array([0x4d, 0x4b, 0x53, 0x57]); // "MKSW"
 
+export const JOURNAL_UNAVAILABLE_MESSAGES = Object.freeze({
+  en: "Offline changes cannot be saved in this browser window. Keep this tab open or switch to a standard window.",
+  ar: "لا يمكن حفظ التعديلات دون اتصال في نافذة المتصفح هذه. أبقِ علامة التبويب مفتوحة أو استخدم نافذة عادية.",
+});
+
 export class JournalError extends Error {
-  constructor(code, message) {
+  constructor(code, message, localized = null) {
     super(message || code);
     this.name = "JournalError";
     this.code = code;
+    if (localized) {
+      this.localized = localized;
+    }
   }
 }
 
@@ -94,7 +102,29 @@ async function openBlob(cryptoKey, scope, epoch, kind, seq, sealedBytes) {
 
 function openDatabase(dbName = DB_NAME) {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(dbName, DB_VERSION);
+    if (typeof indexedDB === "undefined") {
+      reject(
+        new JournalError(
+          "StorageUnavailable",
+          "IndexedDB is unavailable in this browser window",
+          JOURNAL_UNAVAILABLE_MESSAGES
+        )
+      );
+      return;
+    }
+    let req;
+    try {
+      req = indexedDB.open(dbName, DB_VERSION);
+    } catch (err) {
+      reject(
+        new JournalError(
+          "StorageUnavailable",
+          err?.message || "IndexedDB open blocked in this browser window",
+          JOURNAL_UNAVAILABLE_MESSAGES
+        )
+      );
+      return;
+    }
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains("docs")) {
@@ -114,8 +144,24 @@ function openDatabase(dbName = DB_NAME) {
         });
         store.createIndex("byScope", "scopeKey", { unique: false });
       }
+      if (!db.objectStoreNames.contains("blobs")) {
+        db.createObjectStore("blobs", { keyPath: "path" });
+      }
     };
-    req.onerror = () => reject(new JournalError("IoFailed", "failed to open IndexedDB"));
+    req.onerror = () => {
+      const name = req.error?.name || "";
+      if (name === "SecurityError" || name === "InvalidStateError" || name === "NotAllowedError") {
+        reject(
+          new JournalError(
+            "StorageUnavailable",
+            req.error?.message || "IndexedDB blocked in this browser window",
+            JOURNAL_UNAVAILABLE_MESSAGES
+          )
+        );
+      } else {
+        reject(new JournalError("IoFailed", req.error?.message || "failed to open IndexedDB"));
+      }
+    };
     req.onsuccess = () => resolve(req.result);
   });
 }
@@ -153,9 +199,123 @@ function idbTxDone(tx) {
   });
 }
 
-async function getOpfsDir(dirName = OPFS_DIR_NAME) {
-  const root = await navigator.storage.getDirectory();
-  return root.getDirectoryHandle(dirName, { create: true });
+async function probeOpfsSyncSupport(dirName = OPFS_DIR_NAME) {
+  if (!navigator.storage || typeof navigator.storage.getDirectory !== "function") {
+    return null;
+  }
+  let dir;
+  try {
+    const root = await navigator.storage.getDirectory();
+    dir = await root.getDirectoryHandle(dirName, { create: true });
+  } catch (err) {
+    if (err && (err.name === "NotSupportedError" || err.name === "SecurityError" || err.name === "UnknownError")) {
+      return null;
+    }
+    throw err;
+  }
+  const probeName = `.probe-${toHex(crypto.getRandomValues(new Uint8Array(8)))}`;
+  let syncHandle = null;
+  try {
+    const fh = await dir.getFileHandle(probeName, { create: true });
+    if (typeof fh.createSyncAccessHandle !== "function") {
+      await opfsDeleteQuiet(dir, probeName);
+      return null;
+    }
+    syncHandle = await fh.createSyncAccessHandle();
+    const sample = new Uint8Array([0x4d, 0x4b]);
+    syncHandle.truncate(0);
+    syncHandle.write(sample, { at: 0 });
+    syncHandle.flush();
+    const out = new Uint8Array(syncHandle.getSize());
+    syncHandle.read(out, { at: 0 });
+    syncHandle.close();
+    syncHandle = null;
+    await opfsDeleteQuiet(dir, probeName);
+    if (out.byteLength !== 2 || out[0] !== 0x4d || out[1] !== 0x4b) {
+      return null;
+    }
+    return dir;
+  } catch (err) {
+    if (syncHandle) {
+      try {
+        syncHandle.close();
+      } catch {
+        // ignore
+      }
+    }
+    await opfsDeleteQuiet(dir, probeName);
+    if (err && (err.name === "NotSupportedError" || err.name === "SecurityError" || err.name === "UnknownError")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function idbBlobWriteImmutableVerified(db, fileName, bytes) {
+  const expectedSha = await sha256Hex(bytes);
+  const tx = db.transaction(["blobs"], "readwrite");
+  const txDone = idbTxDone(tx);
+  txDone.catch(() => {});
+  const store = tx.objectStore("blobs");
+  store.put({ path: fileName, bytes: bytes.slice() });
+  await txDone;
+
+  // Read back in a separate readonly transaction and verify length + SHA-256 before referencing.
+  const verifyTx = db.transaction(["blobs"], "readonly");
+  const verifyDone = idbTxDone(verifyTx);
+  verifyDone.catch(() => {});
+  const row = await idbReq(verifyTx.objectStore("blobs").get(fileName));
+  await verifyDone;
+  if (!row || !(row.bytes instanceof Uint8Array) || row.bytes.byteLength !== bytes.byteLength) {
+    await idbBlobDeleteQuiet(db, fileName);
+    throw new JournalError("CorruptStorage", "IndexedDB blob read-back length mismatch");
+  }
+  const actualSha = await sha256Hex(row.bytes);
+  if (actualSha !== expectedSha) {
+    await idbBlobDeleteQuiet(db, fileName);
+    throw new JournalError("CorruptStorage", "IndexedDB blob read-back SHA-256 mismatch");
+  }
+  return { path: fileName, sha256: expectedSha, byteLen: bytes.byteLength };
+}
+
+async function idbBlobReadVerified(db, objRef) {
+  const tx = db.transaction(["blobs"], "readonly");
+  const txDone = idbTxDone(tx);
+  txDone.catch(() => {});
+  const row = await idbReq(tx.objectStore("blobs").get(objRef.path));
+  await txDone;
+  if (!row || !(row.bytes instanceof Uint8Array)) {
+    throw new JournalError("CorruptStorage", `missing IndexedDB blob ${objRef.path}`);
+  }
+  if (row.bytes.byteLength !== objRef.byteLen) {
+    throw new JournalError("CorruptStorage", "IndexedDB blob byte length mismatch");
+  }
+  const actualSha = await sha256Hex(row.bytes);
+  if (actualSha !== objRef.sha256) {
+    throw new JournalError("CorruptStorage", "IndexedDB blob SHA-256 digest mismatch");
+  }
+  return row.bytes;
+}
+
+async function idbBlobDeleteQuiet(db, fileName) {
+  try {
+    const tx = db.transaction(["blobs"], "readwrite");
+    const txDone = idbTxDone(tx);
+    txDone.catch(() => {});
+    tx.objectStore("blobs").delete(fileName);
+    await txDone;
+  } catch {
+    // already removed
+  }
+}
+
+async function idbBlobListFiles(db) {
+  const tx = db.transaction(["blobs"], "readonly");
+  const txDone = idbTxDone(tx);
+  txDone.catch(() => {});
+  const keys = await idbReq(tx.objectStore("blobs").getAllKeys());
+  await txDone;
+  return keys.map(String);
 }
 
 async function opfsWriteImmutableVerified(dir, fileName, bytes) {
@@ -264,6 +424,7 @@ export class BrowserIndexedDbOpfsJournal {
   constructor(db, opfsDir, cryptoKey, options = {}) {
     this.db = db;
     this.opfsDir = opfsDir;
+    this.storageBackend = opfsDir ? "opfs" : "indexeddb-blobs";
     this.cryptoKey = cryptoKey;
     this.dbName = options.dbName || DB_NAME;
     this.opfsDirName = options.opfsDirName || OPFS_DIR_NAME;
@@ -285,8 +446,74 @@ export class BrowserIndexedDbOpfsJournal {
     );
     const dbName = options.dbName || DB_NAME;
     const opfsDirName = options.opfsDirName || OPFS_DIR_NAME;
-    const [db, opfsDir] = await Promise.all([openDatabase(dbName), getOpfsDir(opfsDirName)]);
+    const [db, opfsDir] = await Promise.all([
+      openDatabase(dbName),
+      probeOpfsSyncSupport(opfsDirName),
+    ]);
     return new BrowserIndexedDbOpfsJournal(db, opfsDir, cryptoKey, { dbName, opfsDirName });
+  }
+
+  async _writeBlob(fileName, bytes) {
+    if (this.opfsDir) {
+      return opfsWriteImmutableVerified(this.opfsDir, fileName, bytes);
+    }
+    return idbBlobWriteImmutableVerified(this.db, fileName, bytes);
+  }
+
+  async _readBlob(objRef) {
+    if (this.opfsDir) {
+      return opfsReadVerified(this.opfsDir, objRef);
+    }
+    return idbBlobReadVerified(this.db, objRef);
+  }
+
+  async _deleteBlobQuiet(fileName) {
+    if (this.opfsDir) {
+      return opfsDeleteQuiet(this.opfsDir, fileName);
+    }
+    return idbBlobDeleteQuiet(this.db, fileName);
+  }
+
+  async _listBlobs() {
+    if (this.opfsDir) {
+      return opfsListFiles(this.opfsDir);
+    }
+    return idbBlobListFiles(this.db);
+  }
+
+  async inspectRawBlobs() {
+    const out = [];
+    if (this.opfsDir) {
+      for await (const [name] of this.opfsDir.entries()) {
+        const fh = await this.opfsDir.getFileHandle(name);
+        const sh = await fh.createSyncAccessHandle();
+        try {
+          const buf = new Uint8Array(sh.getSize());
+          sh.read(buf, { at: 0 });
+          out.push({
+            name,
+            text: new TextDecoder("utf-8", { fatal: false }).decode(buf),
+            len: buf.byteLength,
+          });
+        } finally {
+          sh.close();
+        }
+      }
+      return out;
+    }
+    const tx = this.db.transaction(["blobs"], "readonly");
+    const txDone = idbTxDone(tx);
+    txDone.catch(() => {});
+    const rows = await idbReq(tx.objectStore("blobs").getAll());
+    await txDone;
+    for (const row of rows) {
+      out.push({
+        name: row.path,
+        text: new TextDecoder("utf-8", { fatal: false }).decode(row.bytes),
+        len: row.bytes.byteLength,
+      });
+    }
+    return out;
   }
 
   close() {
@@ -360,6 +587,8 @@ export class BrowserIndexedDbOpfsJournal {
 
     try {
       const tx = this.db.transaction(["docs"], "readwrite");
+      const txDone = idbTxDone(tx);
+      txDone.catch(() => {});
       const store = tx.objectStore("docs");
       const existing = await idbReq(store.get(scopeKey));
       if (existing && existing.revoked) {
@@ -392,7 +621,7 @@ export class BrowserIndexedDbOpfsJournal {
             revoked: false,
           };
       store.put(updated);
-      await idbTxDone(tx);
+      await txDone;
       this.activeLeases.set(scopeKey, { leaseId, leaseFence: nextFence, releaseLock });
       return nextFence;
     } catch (err) {
@@ -409,6 +638,8 @@ export class BrowserIndexedDbOpfsJournal {
     }
     try {
       const tx = this.db.transaction(["docs"], "readwrite");
+      const txDone = idbTxDone(tx);
+      txDone.catch(() => {});
       const store = tx.objectStore("docs");
       const existing = await idbReq(store.get(scopeKey));
       if (existing && existing.writerLease === leaseId && existing.leaseFence === mine.leaseFence) {
@@ -416,7 +647,7 @@ export class BrowserIndexedDbOpfsJournal {
         existing.leaseUntilMs = null;
         store.put(existing);
       }
-      await idbTxDone(tx);
+      await txDone;
     } finally {
       mine.releaseLock();
       this.activeLeases.delete(scopeKey);
@@ -435,11 +666,7 @@ export class BrowserIndexedDbOpfsJournal {
         entry.localSeq,
         plain
       );
-      const objRef = await opfsWriteImmutableVerified(
-        this.opfsDir,
-        this._allocFileName("outbox"),
-        sealed
-      );
+      const objRef = await this._writeBlob(this._allocFileName("outbox"), sealed);
 
       if (this.failNextIdbCommit) {
         this.failNextIdbCommit = false;
@@ -447,6 +674,8 @@ export class BrowserIndexedDbOpfsJournal {
       }
 
       const tx = this.db.transaction(["docs", "outbox"], "readwrite");
+      const txDone = idbTxDone(tx);
+      txDone.catch(() => {});
       const docs = tx.objectStore("docs");
       const outbox = tx.objectStore("outbox");
       const doc = await idbReq(docs.get(scopeKey));
@@ -463,7 +692,7 @@ export class BrowserIndexedDbOpfsJournal {
         localSeq: entry.localSeq,
         objRef,
       });
-      await idbTxDone(tx);
+      await txDone;
       return objRef;
     });
   }
@@ -481,11 +710,7 @@ export class BrowserIndexedDbOpfsJournal {
         atLsn,
         cpPlain
       );
-      const cpRef = await opfsWriteImmutableVerified(
-        this.opfsDir,
-        this._allocFileName("checkpoint"),
-        cpSealed
-      );
+      const cpRef = await this._writeBlob(this._allocFileName("checkpoint"), cpSealed);
 
       let pendRef = null;
       if (checkpoint.pending) {
@@ -498,11 +723,7 @@ export class BrowserIndexedDbOpfsJournal {
           atLsn,
           pendBytes
         );
-        pendRef = await opfsWriteImmutableVerified(
-          this.opfsDir,
-          this._allocFileName("pending"),
-          pSealed
-        );
+        pendRef = await this._writeBlob(this._allocFileName("pending"), pSealed);
       }
 
       if (this.failNextIdbCommit) {
@@ -511,6 +732,8 @@ export class BrowserIndexedDbOpfsJournal {
       }
 
       const tx = this.db.transaction(["docs", "remote_tail"], "readwrite");
+      const txDone = idbTxDone(tx);
+      txDone.catch(() => {});
       const docs = tx.objectStore("docs");
       const tail = tx.objectStore("remote_tail");
       const doc = await idbReq(docs.get(scopeKey));
@@ -536,9 +759,9 @@ export class BrowserIndexedDbOpfsJournal {
         }
       }
 
-      await idbTxDone(tx);
+      await txDone;
       for (const path of oldFiles) {
-        await opfsDeleteQuiet(this.opfsDir, path);
+        await this._deleteBlobQuiet(path);
       }
       return cpRef;
     });
@@ -556,11 +779,7 @@ export class BrowserIndexedDbOpfsJournal {
         branch.createdAtMs,
         branchPlain
       );
-      const branchRef = await opfsWriteImmutableVerified(
-        this.opfsDir,
-        this._allocFileName("recovery"),
-        branchSealed
-      );
+      const branchRef = await this._writeBlob(this._allocFileName("recovery"), branchSealed);
 
       const baseCp = { ...newCheckpoint, pending: null };
       const cpPlain = new TextEncoder().encode(JSON.stringify(baseCp));
@@ -572,11 +791,7 @@ export class BrowserIndexedDbOpfsJournal {
         newFloorLsn,
         cpPlain
       );
-      const cpRef = await opfsWriteImmutableVerified(
-        this.opfsDir,
-        this._allocFileName("checkpoint"),
-        cpSealed
-      );
+      const cpRef = await this._writeBlob(this._allocFileName("checkpoint"), cpSealed);
 
       if (this.failNextIdbCommit) {
         this.failNextIdbCommit = false;
@@ -587,6 +802,8 @@ export class BrowserIndexedDbOpfsJournal {
         ["docs", "outbox", "remote_tail", "recovery_branches"],
         "readwrite"
       );
+      const txDone = idbTxDone(tx);
+      txDone.catch(() => {});
       const docs = tx.objectStore("docs");
       const outbox = tx.objectStore("outbox");
       const tail = tx.objectStore("remote_tail");
@@ -630,9 +847,9 @@ export class BrowserIndexedDbOpfsJournal {
       doc.pendingRef = null;
       docs.put(doc);
 
-      await idbTxDone(tx);
+      await txDone;
       for (const path of oldFiles) {
-        await opfsDeleteQuiet(this.opfsDir, path);
+        await this._deleteBlobQuiet(path);
       }
     });
   }
@@ -640,21 +857,22 @@ export class BrowserIndexedDbOpfsJournal {
   async loadDoc(scope) {
     const scopeKey = scopeKeyOf(scope);
     const tx = this.db.transaction(["docs", "outbox", "remote_tail", "recovery_branches"], "readonly");
-    const doc = await idbReq(tx.objectStore("docs").get(scopeKey));
+    const txDone = idbTxDone(tx);
+    txDone.catch(() => {});
+    const [doc, outboxRows, tailRows, branchRows] = await Promise.all([
+      idbReq(tx.objectStore("docs").get(scopeKey)),
+      idbReq(tx.objectStore("outbox").index("byScope").getAll(scopeKey)),
+      idbReq(tx.objectStore("remote_tail").index("byScope").getAll(scopeKey)),
+      idbReq(tx.objectStore("recovery_branches").index("byScope").getAll(scopeKey)),
+    ]);
+    await txDone;
     if (!doc) {
-      await idbTxDone(tx);
       return null;
     }
-    const outboxRows = await idbReq(tx.objectStore("outbox").index("byScope").getAll(scopeKey));
-    const tailRows = await idbReq(tx.objectStore("remote_tail").index("byScope").getAll(scopeKey));
-    const branchRows = await idbReq(
-      tx.objectStore("recovery_branches").index("byScope").getAll(scopeKey)
-    );
-    await idbTxDone(tx);
 
     let committedCheckpoint = null;
     if (doc.checkpointRef) {
-      const sealed = await opfsReadVerified(this.opfsDir, doc.checkpointRef);
+      const sealed = await this._readBlob(doc.checkpointRef);
       const plain = await openBlob(
         this.cryptoKey,
         scope,
@@ -665,7 +883,7 @@ export class BrowserIndexedDbOpfsJournal {
       );
       committedCheckpoint = JSON.parse(new TextDecoder().decode(plain));
       if (doc.pendingRef) {
-        const pSealed = await opfsReadVerified(this.opfsDir, doc.pendingRef);
+        const pSealed = await this._readBlob(doc.pendingRef);
         const pPlain = await openBlob(
           this.cryptoKey,
           scope,
@@ -681,7 +899,7 @@ export class BrowserIndexedDbOpfsJournal {
     outboxRows.sort((a, b) => a.epoch - b.epoch || a.localSeq - b.localSeq);
     const outbox = [];
     for (const row of outboxRows) {
-      const sealed = await opfsReadVerified(this.opfsDir, row.objRef);
+      const sealed = await this._readBlob(row.objRef);
       const plain = await openBlob(
         this.cryptoKey,
         scope,
@@ -696,7 +914,7 @@ export class BrowserIndexedDbOpfsJournal {
     tailRows.sort((a, b) => a.lsn - b.lsn);
     const remoteTail = [];
     for (const row of tailRows) {
-      const sealed = await opfsReadVerified(this.opfsDir, row.objRef);
+      const sealed = await this._readBlob(row.objRef);
       const plain = await openBlob(this.cryptoKey, scope, row.epoch, "remote", row.lsn, sealed);
       remoteTail.push(JSON.parse(new TextDecoder().decode(plain)));
     }
@@ -704,7 +922,7 @@ export class BrowserIndexedDbOpfsJournal {
     branchRows.sort((a, b) => a.createdAtMs - b.createdAtMs);
     const recoveryBranches = [];
     for (const row of branchRows) {
-      const sealed = await opfsReadVerified(this.opfsDir, row.objRef);
+      const sealed = await this._readBlob(row.objRef);
       const plain = await openBlob(
         this.cryptoKey,
         scope,
@@ -744,13 +962,15 @@ export class BrowserIndexedDbOpfsJournal {
         ["docs", "outbox", "remote_tail", "recovery_branches"],
         "readonly"
       );
+      const txDone = idbTxDone(tx);
+      txDone.catch(() => {});
       const [docs, outbox, tail, branches] = await Promise.all([
         idbReq(tx.objectStore("docs").getAll()),
         idbReq(tx.objectStore("outbox").getAll()),
         idbReq(tx.objectStore("remote_tail").getAll()),
         idbReq(tx.objectStore("recovery_branches").getAll()),
       ]);
-      await idbTxDone(tx);
+      await txDone;
 
       const referenced = new Set();
       for (const d of docs) {
@@ -761,11 +981,11 @@ export class BrowserIndexedDbOpfsJournal {
       for (const t of tail) referenced.add(t.objRef.path);
       for (const b of branches) referenced.add(b.objRef.path);
 
-      const allFiles = await opfsListFiles(this.opfsDir);
+      const allFiles = await this._listBlobs();
       let removed = 0;
       for (const name of allFiles) {
         if (!referenced.has(name)) {
-          await opfsDeleteQuiet(this.opfsDir, name);
+          await this._deleteBlobQuiet(name);
           removed += 1;
         }
       }

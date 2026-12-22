@@ -123,6 +123,7 @@ fn all_twelve_frame_kinds_round_trip_deterministically() {
                 lsn: Some(21),
                 actor: Some(actor),
                 policy_rev: 3,
+                peer_counter: None,
             }),
         ),
         (2, FrameBody::Update(raw.clone())),

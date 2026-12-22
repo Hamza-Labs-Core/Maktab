@@ -410,7 +410,7 @@ fn three_replicas_converge_with_arabic_bidi_harakat_lost_ack_and_encrypted_wal()
     assert!(!raw_wal.is_empty());
     assert!(
         !raw_wal
-            .windows("تَقْرِير".as_bytes().len())
+            .windows("تَقْرِير".len())
             .any(|w| w == "تَقْرِير".as_bytes()),
         "WAL must encrypt stored updates and intents"
     );
@@ -805,6 +805,14 @@ fn security_denials_restore_fence_hidden_mutations_and_immediate_access_cutoff()
         &OsRandom,
     );
     assert!(text_resp.contains(&WsMessage::Close));
+    assert!(
+        room.subscriber(viewer.session_id).is_none(),
+        "closed viewer socket must unregister immediately"
+    );
+
+    // Connect a second live viewer so the ACL cutoff test closes both open sessions.
+    let viewer2 = make_session(scope, 3, 3, 23, DocumentRole::Viewer);
+    let (_viewer2_sock, _) = connect_hello(&mut room, viewer2, Codec::LoroV1, 0);
 
     // 3. Hidden extra mutation (declares Intent A, sends raw bytes containing Intent A + extra secret write).
     let mut eng = open_engine(

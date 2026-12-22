@@ -107,10 +107,7 @@ pub enum SqliteResetFault {
 
 fn map_sqlite_err(err: rusqlite::Error) -> JournalError {
     if let rusqlite::Error::SqliteFailure(sqlite_err, _) = &err {
-        if matches!(
-            sqlite_err.code,
-            rusqlite::ErrorCode::DiskFull | rusqlite::ErrorCode::DatabaseFull
-        ) {
+        if sqlite_err.code == rusqlite::ErrorCode::DiskFull {
             return JournalError::QuotaExhausted;
         }
     }

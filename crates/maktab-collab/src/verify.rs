@@ -476,12 +476,24 @@ fn inspect_loro_update(
         }
     }
 
-    // No dependency may reference clocks beyond `head_vv`.
+    // No dependency may reference clocks beyond `head_vv` (check both partial_start_vv and
+    // explicit start_frontiers, which carry cross-peer causal dependencies).
     for (&peer, &start_clk) in meta.partial_start_vv.iter() {
         let head_clk = head_vv.get(&peer).copied().unwrap_or(0);
         if start_clk > head_clk {
             if peer != bound_peer.0 {
                 return Err(VerifyRejection::FutureClock { peer: PeerId(peer) });
+            }
+            return Err(VerifyRejection::NeedBase);
+        }
+    }
+    for dep in meta.start_frontiers.iter() {
+        let head_clk = head_vv.get(&dep.peer).copied().unwrap_or(0);
+        if dep.counter < 0 || dep.counter >= head_clk {
+            if dep.peer != bound_peer.0 {
+                return Err(VerifyRejection::FutureClock {
+                    peer: PeerId(dep.peer),
+                });
             }
             return Err(VerifyRejection::NeedBase);
         }
@@ -553,14 +565,6 @@ fn inspect_loro_checkpoint(
 }
 
 #[cfg(feature = "loro-engine")]
-fn parse_loro_id_str(s: &str) -> Option<(u64, i32)> {
-    let (counter_str, peer_str) = s.split_once('@')?;
-    let counter: i32 = counter_str.parse().ok()?;
-    let peer: u64 = peer_str.parse().ok()?;
-    Some((peer, counter))
-}
-
-#[cfg(feature = "loro-engine")]
 fn verify_loro_ops_against_head(
     head_checkpoint: &Checkpoint,
     raw: &[u8],
@@ -605,92 +609,89 @@ fn verify_loro_ops_against_head(
     let schema = probe
         .export_json_updates_without_peer_compression(&before_vv, &after_vv)
         .map_err(|_| VerifyRejection::Corrupt)?;
-    let json = serde_json::to_value(&schema).map_err(|_| VerifyRejection::Corrupt)?;
-    let Some(changes) = json.get("changes").and_then(|v| v.as_array()) else {
-        return Err(VerifyRejection::Corrupt);
-    };
 
     let mut total_ops = 0usize;
-    let bound_peer_str = bound_peer.0.to_string();
     let mut peer_reach = head_clocks.get(&bound_peer.0).copied().unwrap_or(0);
-    for change in changes {
-        let peer_ok = match change.get("peer") {
-            Some(serde_json::Value::String(s)) => *s == bound_peer_str,
-            Some(serde_json::Value::Number(n)) => n.as_u64() == Some(bound_peer.0),
-            _ => false,
+    let after_bound_clk = after_vv.get(&bound_peer.0).copied().unwrap_or(0).max(0) as u64;
+
+    let check_delete_target = |target_peer: u64,
+                               start_clk: i32,
+                               span: u64,
+                               cur_reach: u64|
+     -> Result<(), VerifyRejection> {
+        if start_clk < 0 {
+            return Err(VerifyRejection::FutureClock {
+                peer: PeerId(target_peer),
+            });
+        }
+        let end_clk = (start_clk as u64).saturating_add(span);
+        let allowed = if target_peer == bound_peer.0 {
+            cur_reach.max(after_bound_clk)
+        } else {
+            head_clocks.get(&target_peer).copied().unwrap_or(0)
         };
-        if !peer_ok {
-            let offender = change
-                .get("peer")
-                .and_then(|v| {
-                    v.as_str()
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .or_else(|| v.as_u64())
+        if end_clk > allowed {
+            return Err(VerifyRejection::FutureClock {
+                peer: PeerId(target_peer),
+            });
+        }
+        Ok(())
+    };
+
+    for change in &schema.changes {
+        if change.id.peer != bound_peer.0 {
+            return Err(VerifyRejection::ForeignClientId {
+                offender: PeerId(change.id.peer),
+            });
+        }
+        if change.id.counter < 0 {
+            return Err(VerifyRejection::Corrupt);
+        }
+
+        for dep in &change.deps {
+            let allowed = if dep.peer == bound_peer.0 {
+                peer_reach
+            } else {
+                head_clocks.get(&dep.peer).copied().unwrap_or(0)
+            };
+            if dep.counter < 0 || (dep.counter as u64) >= allowed {
+                return Err(VerifyRejection::FutureClock {
+                    peer: PeerId(dep.peer),
+                });
+            }
+        }
+
+        let change_op_span = change.checked_op_len().ok_or(VerifyRejection::Corrupt)?;
+        total_ops = total_ops.saturating_add(change_op_span);
+        if total_ops > MAX_EXPANDED_OPS {
+            return Err(VerifyRejection::BudgetExceeded);
+        }
+
+        for op in &change.ops {
+            match &op.content {
+                loro::JsonOpContent::List(loro::JsonListOp::Delete { start_id, len, .. })
+                | loro::JsonOpContent::MovableList(loro::JsonMovableListOp::Delete {
+                    start_id,
+                    len,
+                    ..
                 })
-                .map(PeerId)
-                .unwrap_or(PeerId(0));
-            return Err(VerifyRejection::ForeignClientId { offender });
-        }
-
-        if let Some(deps) = change.get("deps").and_then(|v| v.as_array()) {
-            for dep in deps {
-                if let Some(dep_str) = dep.as_str() {
-                    if let Some((dep_peer, dep_counter)) = parse_loro_id_str(dep_str) {
-                        let allowed = if dep_peer == bound_peer.0 {
-                            peer_reach
-                        } else {
-                            head_clocks.get(&dep_peer).copied().unwrap_or(0)
-                        };
-                        if dep_counter < 0 || (dep_counter as u64) >= allowed {
-                            return Err(VerifyRejection::FutureClock {
-                                peer: PeerId(dep_peer),
-                            });
-                        }
-                    }
+                | loro::JsonOpContent::Text(loro::JsonTextOp::Delete { start_id, len, .. }) => {
+                    check_delete_target(
+                        start_id.peer,
+                        start_id.counter,
+                        len.unsigned_abs() as u64,
+                        peer_reach,
+                    )?;
                 }
-            }
-        }
-
-        if let Some(ops) = change.get("ops").and_then(|v| v.as_array()) {
-            total_ops = total_ops.saturating_add(ops.len());
-            if total_ops > MAX_EXPANDED_OPS {
-                return Err(VerifyRejection::BudgetExceeded);
-            }
-            for op in ops {
-                // Check delete targets against existing room clocks.
-                if let Some(content) = op.get("content") {
-                    if let Some(id_start) = content.get("id_start").and_then(|v| v.as_str()) {
-                        if let Some((target_peer, start_clk)) = parse_loro_id_str(id_start) {
-                            let span = content
-                                .get("len")
-                                .and_then(|v| v.as_i64())
-                                .unwrap_or(1)
-                                .unsigned_abs();
-                            let end_clk = (start_clk.max(0) as u64).saturating_add(span);
-                            let allowed = if target_peer == bound_peer.0 {
-                                peer_reach
-                                    .max(after_vv.get(&bound_peer.0).copied().unwrap_or(0) as u64)
-                            } else {
-                                head_clocks.get(&target_peer).copied().unwrap_or(0)
-                            };
-                            if end_clk > allowed {
-                                return Err(VerifyRejection::FutureClock {
-                                    peer: PeerId(target_peer),
-                                });
-                            }
-                        }
-                    }
+                loro::JsonOpContent::Tree(loro::JsonTreeOp::Delete { target }) => {
+                    check_delete_target(target.peer, target.counter, 1, peer_reach)?;
                 }
+                _ => {}
             }
         }
 
-        if let Some(counter) = change.get("counter").and_then(|v| v.as_u64()) {
-            let op_span = change
-                .get("ops")
-                .and_then(|v| v.as_array())
-                .map_or(0, Vec::len) as u64;
-            peer_reach = peer_reach.max(counter.saturating_add(op_span));
-        }
+        peer_reach =
+            peer_reach.max((change.id.counter as u64).saturating_add(change_op_span as u64));
     }
     Ok(())
 }

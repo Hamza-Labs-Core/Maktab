@@ -1160,6 +1160,7 @@ fn cbor_offer_and_36_byte_frame_header_round_trip_and_reject_malformed_and_zero_
         lsn: Some(9),
         actor: Some(actor_id(5)),
         policy_rev: 2,
+        peer_counter: None,
     };
     let cbor = encode_offer_cbor(&offer).unwrap();
     assert_eq!(decode_offer_cbor(&cbor).unwrap(), offer);

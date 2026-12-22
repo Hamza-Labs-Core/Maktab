@@ -274,7 +274,32 @@ pub enum Intent {
     RedoStep {
         group: Uuid,
     },
-    Compound(Vec<Intent>),
+    Compound(#[serde(with = "compound_items")] Vec<Intent>),
+}
+
+mod compound_items {
+    use super::Intent;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize)]
+    struct CompoundSer<'a> {
+        intents: &'a [Intent],
+    }
+
+    #[derive(Deserialize)]
+    struct CompoundDe {
+        intents: Vec<Intent>,
+    }
+
+    pub fn serialize<S: Serializer>(items: &[Intent], serializer: S) -> Result<S::Ok, S::Error> {
+        CompoundSer { intents: items }.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Intent>, D::Error> {
+        CompoundDe::deserialize(deserializer).map(|d| d.intents)
+    }
 }
 
 /// One committed local operation batch ready for journaling and S05-02 OFFER+UPDATE transport.

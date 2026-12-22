@@ -172,6 +172,21 @@ fn chaos_crashes_before_commit_after_commit_before_ack_and_lease_fencing() {
             capabilities: 1,
         },
     );
+    let s2 = make_session(sc, 2, 12);
+    let _ = room.handle_hello(
+        s2.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s2.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
 
     let mut client_eng = open_engine(
         EngineConfig {
@@ -288,10 +303,31 @@ fn chaos_crashes_before_commit_after_commit_before_ack_and_lease_fencing() {
         Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::DuplicateConflict
     ));
 
-    // Stale old room actor attempts to commit batch2 -> MUST fail with LeaseLost!
-    let batch2 = client_eng
+    // Stale old room actor receives a valid edit from connected editor `s2` after failover
+    // -> MUST hit the WAL fencing check and fail with `LeaseLost`!
+    let mut stale_client_eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s2.bound_peer,
+            manifest: Digest([0x77; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let origin2 = LocalOrigin {
+        doc_id: sc.doc_id,
+        account_id: s2.actor_id,
+        peer: s2.bound_peer,
+        action_group: Uuid::from_u128(2),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    let batch2 = stale_client_eng
         .transact(
-            origin,
+            origin2,
             Intent::SetMetadata {
                 key: String::from("k2"),
                 value: Some(String::from("v2")),
@@ -308,12 +344,14 @@ fn chaos_crashes_before_commit_after_commit_before_ack_and_lease_fencing() {
         1,
     )
     .unwrap();
-    let stale_res = room.handle_client_offer(s1.session_id, &offer2, &batch2.raw, 2, &OsRandom);
-    assert!(matches!(
-        stale_res.first(),
-        Some(RoomOutbound::Control(FrameBody::Error(e)))
-            if matches!(e.code, WireErrorCode::LeaseLost | WireErrorCode::NeedBase)
-    ));
+    let stale_res = room.handle_client_offer(s2.session_id, &offer2, &batch2.raw, 1, &OsRandom);
+    assert!(
+        matches!(
+            stale_res.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::LeaseLost
+        ),
+        "expected LeaseLost from fenced stale room, got {stale_res:?}"
+    );
     assert_eq!(wal.load_room(sc).unwrap().unwrap().head_lsn, 1);
 }
 
@@ -1165,7 +1203,7 @@ fn full_compaction_fallback_with_production_pruning_enabled_recovers_exact_docum
         role: DocumentRole::Editor,
     };
     let node_id = EntityId(Uuid::from_u128(0xE401));
-    let mut commit = |intent: Intent, counter: u64| {
+    let mut commit = |room: &mut RoomActor<_, _, _>, intent: Intent, counter: u64| {
         let b = client.transact(origin, intent).unwrap();
         let o = OfferMetadata::from_parts(
             b.op_id,
@@ -1186,6 +1224,7 @@ fn full_compaction_fallback_with_production_pruning_enabled_recovers_exact_docum
     };
 
     commit(
+        &mut room,
         Intent::CreateNode {
             id: node_id,
             parent: None,
@@ -1196,6 +1235,7 @@ fn full_compaction_fallback_with_production_pruning_enabled_recovers_exact_docum
         1,
     );
     commit(
+        &mut room,
         Intent::TextInsert {
             target: node_id,
             pos: 0,
@@ -1226,6 +1266,7 @@ fn full_compaction_fallback_with_production_pruning_enabled_recovers_exact_docum
     );
 
     commit(
+        &mut room,
         Intent::TextInsert {
             target: node_id,
             pos: "أولاً ".chars().count() as u32,
@@ -1482,7 +1523,7 @@ fn outbox_dispatch_marks_only_after_consumer_accepts_and_deduplicates_retries() 
     let ev = wal.read_undispatched_outbox(sc, &key).unwrap().remove(0);
     maktab_server::collab::OutboxConsumer::accept_event(&consumer, sc, &ev).unwrap();
     let dispatched = reopened.dispatch_pending_outbox(&consumer).unwrap();
-    assert_eq!(dispatched, 1);
+    assert_eq!(dispatched, vec![ev.event_id]);
     assert_eq!(
         consumer.accepted_count(),
         1,

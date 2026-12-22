@@ -20,7 +20,7 @@ use maktab_protocol::collab::{
 };
 use maktab_protocol::{DocumentId, HomeRegion, KeyId, TenantId, WorkspaceId};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 /// Composite document scope `D = (tenant_id, workspace_id, doc_id)`.
@@ -101,10 +101,12 @@ pub trait CheckpointBlobStore: Send + Sync {
 }
 
 /// In-memory immutable checkpoint blob store with fault/corruption injection for chaos tests.
-#[derive(Default)]
+/// Clones share the same underlying [`Arc`] storage so room restart tests observe the exact
+/// persisted blobs and injected corruptions.
+#[derive(Clone, Default)]
 pub struct InMemoryCheckpointBlobStore {
-    blobs: Mutex<BTreeMap<String, Vec<u8>>>,
-    fail_next_put: Mutex<bool>,
+    blobs: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    fail_next_put: Arc<Mutex<bool>>,
 }
 
 impl InMemoryCheckpointBlobStore {
