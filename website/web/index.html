@@ -153,119 +153,254 @@
   <main id="main">
 
     <section class="hero">
-      <div class="container hero-single">
-        <span class="dev-pill"><span class="ar">قيد التطوير، غير متاح بعد</span><span class="en">In development, not open yet</span></span>
-        <h1><span class="ar">مكتب على الويب — حرّر في متصفحك وشارك مستندك.</span><span class="en">Maktab on the web — edit in your browser and share a document.</span></h1>
-        <p class="hero-lead"><span class="ar">افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف <bdi class="ltr">PDF</bdi> مباشرة في المتصفح دون تثبيت شيء، وشارك وثيقة واحدة برابط محمي عندما تحتاج إلى مراجعة الآخرين. لا يمكن لأحد التسجيل بعد.</span><span class="en">Open a document, sheet, deck, diagram, or PDF right in your browser without installing anything, and share one document by link when others need to review it. Nobody can sign up yet.</span></p>
-        <ul class="hero-facts">
-          <li><span class="ar">لا حاجة للتثبيت لفتح الملفات</span><span class="en">Edit in a browser without installing</span></li>
-          <li><span class="ar">مشاركة مستندات لا تخزين سحابي</span><span class="en">Share documents, not a cloud drive</span></li>
-          <li><span class="ar">قيد التطوير، غير متاح بعد</span><span class="en">In development, not open yet</span></li>
-        </ul>
+      <div class="container hero-grid">
+        <div>
+          <span class="dev-pill"><span class="ar">قيد التطوير، غير متاح بعد</span><span class="en">In development, not open yet</span></span>
+          <h1><span class="ar">مكتب على الويب — حرّر في متصفحك وشارك مستندك.</span><span class="en">Maktab on the web — edit in your browser and share a document.</span></h1>
+          <p class="hero-lead"><span class="ar">افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف <bdi class="ltr">PDF</bdi> في المتصفح دون تثبيت شيء، وشارك وثيقة واحدة برابط محمي عندما تحتاج إلى مراجعة الآخرين. لا يمكن لأحد التسجيل بعد.</span><span class="en">Open a document, sheet, deck, diagram, or PDF in your browser without installing anything, and share one document by link when others need to review it. Nobody can sign up yet.</span></p>
+          <ul class="hero-facts">
+            <li><span class="ar">لا حاجة للتثبيت لفتح الملفات</span><span class="en">Edit in a browser without installing</span></li>
+            <li><span class="ar">مشاركة مستندات لا تخزين سحابي</span><span class="en">Share documents, not a cloud drive</span></li>
+            <li><span class="ar">قيد التطوير، غير متاح بعد</span><span class="en">In development, not open yet</span></li>
+          </ul>
+        </div>
+        <figure class="shot-frame" style="--frame-accent: var(--suite-accent);">
+          <img data-shot="web-launcher" data-alt-ar="واجهة مكتب على الويب لفتح الملفات محليًا في المتصفح" data-alt-en="Maktab on the web launcher for opening files locally in the browser" src="../img/web-launcher-ar-dark.webp" width="1280" height="800" alt="واجهة مكتب على الويب لفتح الملفات محليًا في المتصفح" />
+          <figcaption>
+            <span><span class="ar">نافذة «مكتب على الويب» الحالية لفتح الملفات محليًا في المتصفح</span><span class="en">Current Maktab on the web launcher for opening local files in the browser</span></span>
+            <span class="mono">maktab-web</span>
+          </figcaption>
+        </figure>
       </div>
     </section>
 
     <section class="section section-band" id="browser-editors">
-      <div class="container feature-split">
-        <div class="feat-copy">
+      <div class="container">
+        <div class="section-head">
           <span class="section-kicker"><span class="ar">تحرير في المتصفح</span><span class="en">Edit in your browser</span></span>
-          <h3><span class="ar">حرّر المستندات والجداول والشرائح والمخططات وملفات PDF دون تثبيت</span><span class="en">Edit documents, sheets, decks, diagrams, and PDFs without installing</span></h3>
-          <p><span class="ar">أسقط ملفك في المتصفح ليُفتح مباشرة على جهازك دون رفعه إلى الإنترنت. يمكنك تعديل نص <bdi class="ltr">DOCX</bdi> بالعربية والإنجليزية، وتحرير خلايا وصيغ <bdi class="ltr">XLSX</bdi>، وتعديل الشرائح والمخططات، وترتيب صفحات <bdi class="ltr">PDF</bdi> وتدويرها ثم حفظ نسخة جديدة.</span><span class="en">Drop a file into your browser to open it locally without uploading it. Edit bilingual DOCX paragraphs, adjust XLSX cells and formulas, update slides and diagrams, organize PDF pages, and save a copy.</span></p>
-          <ul class="feat-list">
-            <li><span class="ar">يدعم الكتابة العربية والإنجليزية والتنسيق والبحث في الملفات.</span><span class="en">Supports Arabic and English typing, formatting, and in-document search.</span></li>
-            <li><span class="ar">يحفظ تعديلاتك في الذاكرة إن توقف التبويب لتستعيدها فورًا.</span><span class="en">Keeps local edits in memory so you can recover your work if a session stops.</span></li>
-            <li><span class="ar">في ملفات <bdi class="ltr">PDF</bdi> الموقّعة: وجود توقيع في الملف لا يكفي لإثبات صحته ولا لإثبات أنه لم يُعدَّل.</span><span class="en">For signed PDFs: a signature alone doesn't establish its validity or tell you whether the file was modified.</span></li>
-          </ul>
+          <h2><span class="ar">خمسة محررات تعمل محليًا في المتصفح دون تثبيت</span><span class="en">Five editors that open your files locally in the browser</span></h2>
+          <p><span class="ar">أسقط ملفك في المتصفح ليُفتح على جهازك دون رفعه إلى الإنترنت، ثم احفظ نسخة جديدة بعد التعديل.</span><span class="en">Drop a file into your browser to open it on your device without uploading it, then save a copy when you finish.</span></p>
         </div>
-        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-nosos);">
-          <img data-shot="nosos" data-alt-ar="تحرير تقرير عربي وإنجليزي في نصوص" data-alt-en="Editing a bilingual report in Nosos" src="../img/nosos-ar-dark.webp" width="1280" height="800" loading="lazy" alt="تحرير تقرير عربي وإنجليزي في نصوص" />
-          <figcaption>
-            <span><span class="ar">نموذج التقرير نفسه الذي يعمل عليه «نصوص» على سطح المكتب والويب</span><span class="en">The same bilingual report workflow supported across desktop and web</span></span>
-            <span class="mono">DOCX · XLSX · PPTX · .drawio · PDF</span>
-          </figcaption>
-        </figure>
+        <div class="web-table-wrap">
+          <table class="web-table">
+            <thead>
+              <tr>
+                <th scope="col"><span class="ar">التطبيق</span><span class="en">App</span></th>
+                <th scope="col"><span class="ar">الصيغ</span><span class="en">Formats</span></th>
+                <th scope="col"><span class="ar">ما يمكنك فعله في المتصفح</span><span class="en">What you can do in the browser</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><span class="ar">نصوص</span><span class="en">Nosos</span></th>
+                <td><bdi class="ltr">DOCX · ODT · MD · HTML</bdi></td>
+                <td><span class="ar">تحرير الفقرات العربية والإنجليزية وتنسيق النص وحفظ نسخة جديدة.</span><span class="en">Edit Arabic and English paragraphs, format text, and save a copy.</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">جداول</span><span class="en">Jadawel</span></th>
+                <td><bdi class="ltr">XLSX · CSV</bdi></td>
+                <td><span class="ar">تحرير الخلايا والصيغ في أوراق من اليمين إلى اليسار والتصدير إلى <bdi class="ltr">XLSX</bdi> أو <bdi class="ltr">CSV</bdi>.</span><span class="en">Edit cells and formulas in right-to-left sheets and export to XLSX or CSV.</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">شرائح</span><span class="en">Shara2e7</span></th>
+                <td><bdi class="ltr">PPTX</bdi></td>
+                <td><span class="ar">تعديل الشرائح وترتيبها وكتابة ملاحظات المتحدث وتقديم العرض.</span><span class="en">Edit and reorder slides, write speaker notes, and present the deck.</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">رسوم</span><span class="en">Rosoom</span></th>
+                <td><bdi class="ltr">.drawio · SVG</bdi></td>
+                <td><span class="ar">إضافة الأشكال والوصلات وتعديل التسميات العربية وحفظ <bdi class="ltr">.drawio</bdi> أو <bdi class="ltr">SVG</bdi>.</span><span class="en">Add shapes and connectors, edit Arabic labels, and save .drawio or SVG.</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">وثائق</span><span class="en">Wathaeq</span></th>
+                <td><bdi class="ltr">PDF</bdi></td>
+                <td><span class="ar">قراءة الملفات والبحث بالعربية وتدوير الصفحات وترتيبها وحفظ نسخة.</span><span class="en">Read PDFs, search in Arabic, rotate and reorder pages, and save a copy.</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards-2" style="margin-top: 20px;">
+          <article class="info-card">
+            <h3><span class="ar">الاستعادة في ذاكرة التبويب</span><span class="en">In-memory tab recovery</span></h3>
+            <p><span class="ar">يحتفظ التبويب بالملف الأصلي وبسجل للتعديلات حتى 8 ميجابايت في الذاكرة ما دام التبويب مفتوحًا لإعادة تطبيقها إذا توقف المحرك، ويتيح تنزيل ملف استعادة محلي عند الحاجة. إغلاق التبويب أو تحديثه يمسح هذه الذاكرة.</span><span class="en">While the tab stays open, the page keeps the original file and up to 8 MB of acknowledged edits in memory to replay them if an engine restarts, and can download a local recovery bundle. Closing or reloading the tab clears it.</span></p>
+          </article>
+          <article class="info-card">
+            <h3><span class="ar">التواقيع في ملفات <bdi class="ltr">PDF</bdi></span><span class="en">Signatures in PDF files</span></h3>
+            <p><span class="ar">في ملفات <bdi class="ltr">PDF</bdi> الموقّعة: وجود توقيع في الملف لا يكفي لإثبات صحته ولا لإثبات أنه لم يُعدَّل.</span><span class="en">For signed PDFs: a signature alone doesn't establish its validity or tell you whether the file was modified.</span></p>
+          </article>
+        </div>
       </div>
     </section>
 
     <section class="section section-base" id="presenter">
-      <div class="container feature-split flip">
-        <div class="feat-copy">
+      <div class="container">
+        <div class="section-head">
           <span class="section-kicker"><span class="ar">وضع المقدّم</span><span class="en">Presenter mode</span></span>
-          <h3><span class="ar">اعرض الشرائح في نافذة للجمهور وتابع ملاحظاتك وحدك</span><span class="en">Present to an audience window while you read your notes</span></h3>
-          <p><span class="ar">تفتح «شرائح» على الويب نافذة عرض مستقلة للجمهور خالية تمامًا من أدوات التحرير وملاحظاتك، بينما تتحكّم من شاشتك بالملاحظات ومؤقّت العرض والشريحة القادمة.</span><span class="en">Shara2e7 on the web opens a clean audience window with zero editor tools or private notes, while your screen shows speaker notes, an elapsed timer, and the next slide.</span></p>
-          <ul class="feat-list">
-            <li><span class="ar">شاشة سوداء (<bdi class="ltr">B</bdi>) أو بيضاء (<bdi class="ltr">W</bdi>) مؤقتة، وقفز مباشر لرقم الشريحة.</span><span class="en">Blank the screen black (B) or white (W), or jump straight to any slide number.</span></li>
-            <li><span class="ar">يعمل مع أزرار أجهزة التقديم عن بُعد، ويتخطّى الشرائح المخفية تلقائيًا.</span><span class="en">Works with presentation clickers and skips hidden slides automatically.</span></li>
-          </ul>
+          <h2><span class="ar">نافذة للجمهور ونافذة لملاحظاتك</span><span class="en">One window for the audience, one for your notes</span></h2>
+          <p><span class="ar">عند بدء العرض من «شرائح» على الويب تنفصل شاشة الجمهور عن أدوات التحرير وملاحظات المتحدث.</span><span class="en">Starting a presentation in Shara2e7 on the web separates the audience screen from editor controls and speaker notes.</span></p>
         </div>
-        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-shara2e7);">
-          <img data-shot="shara2e7" data-alt-ar="عرض شرائح نتائج الربع الثالث مع ملاحظات المتحدث" data-alt-en="Quarterly results slide deck with speaker notes" src="../img/shara2e7-ar-dark.webp" width="1280" height="800" loading="lazy" alt="عرض شرائح نتائج الربع الثالث مع ملاحظات المتحدث" />
-          <figcaption>
-            <span><span class="ar">شرائح النتائج وملاحظات المتحدث في «شرائح»</span><span class="en">Results deck and speaker notes in Shara2e7</span></span>
-            <span class="mono">Shara2e7 · Presenter</span>
-          </figcaption>
-        </figure>
+        <div class="spec-grid">
+          <div class="spec-card supported">
+            <h3><span class="ar">ما تراه في نافذة المقدّم</span><span class="en">What you see in the presenter window</span></h3>
+            <dl class="spec-rows">
+              <div class="spec-row"><dt><span class="ar">الملاحظات والشريحة التالية</span><span class="en">Notes and next slide</span></dt><dd><span class="ar">تظهر ملاحظاتك ومؤقّت العرض والشريحة القادمة على شاشتك فقط.</span><span class="en">Speaker notes, an elapsed timer, and the next slide stay on your screen only.</span></dd></div>
+              <div class="spec-row"><dt><span class="ar">التحكم السريع بالعرض</span><span class="en">Live show controls</span></dt><dd><span class="ar">شاشة سوداء (<bdi class="ltr">B</bdi>) أو بيضاء (<bdi class="ltr">W</bdi>)، وإيقاف المؤقّت مؤقتًا (<bdi class="ltr">K</bdi>)، والقفز لرقم شريحة (رقم ثم <bdi class="ltr">Enter</bdi>).</span><span class="en">Black screen (B) or white screen (W), pause timer (K), and jump to any slide (number + Enter).</span></dd></div>
+              <div class="spec-row"><dt><span class="ar">أجهزة التقديم</span><span class="en">Presentation clickers</span></dt><dd><span class="ar">يعمل مع مفاتيح الأسهم و<bdi class="ltr">PageUp</bdi> و<bdi class="ltr">PageDown</bdi> وأجهزة التقديم عن بُعد.</span><span class="en">Works with arrow keys, PageUp, PageDown, and presentation clickers.</span></dd></div>
+            </dl>
+          </div>
+          <div class="spec-card">
+            <h3><span class="ar">ما يراه الجمهور</span><span class="en">What the audience sees</span></h3>
+            <dl class="spec-rows">
+              <div class="spec-row"><dt><span class="ar">الشرائح الظاهرة فقط</span><span class="en">Visible slides only</span></dt><dd><span class="ar">تُعرض الشريحة الحالية وحدها دون أزرار تحرير ودون ملاحظات المتحدث.</span><span class="en">Only the current slide is rendered—no editor buttons and no private notes.</span></dd></div>
+              <div class="spec-row"><dt><span class="ar">الشرائح المخفية</span><span class="en">Hidden slides</span></dt><dd><span class="ar">يتخطّى العرض الشرائح المخفية تلقائيًا أثناء التنقل.</span><span class="en">Hidden slides are skipped automatically as you step through the deck.</span></dd></div>
+              <div class="spec-row"><dt><span class="ar">في حال منع النوافذ المنبثقة</span><span class="en">When popups are blocked</span></dt><dd><span class="ar">يعرض المتصفح الشرائح داخل التبويب مع إزالة ملاحظاتك الخاصة من الشاشة.</span><span class="en">Falls back to an inline audience view with private notes removed from the page.</span></dd></div>
+            </dl>
+          </div>
+        </div>
       </div>
     </section>
 
     <section class="section section-band" id="share-links">
-      <div class="container feature-split">
-        <div class="feat-copy">
+      <div class="container">
+        <div class="section-head">
           <span class="section-kicker"><span class="ar">مشاركة مستند برابط</span><span class="en">Share a document by link</span></span>
-          <h3><span class="ar">شارك مستندًا واحدًا بصلاحية محددة وكلمة مرور وتاريخ انتهاء</span><span class="en">Share one document with access roles, a password, and an end date</span></h3>
-          <p><span class="ar">اختر من يقرأ أو يعلّق أو يحرّر، وأضف كلمة مرور أو رمز تحقق عبر البريد وتاريخ انتهاء للرابط. وفي وضع العرض فقط تُعرض الصفحات بعلامة مائية مع تعطيل التنزيل والطباعة والنسخ.</span><span class="en">Choose view, comment, or edit access, and protect links with a password, email verification code, and an end date. View-only links can add a watermark and disable download, print, and copy.</span></p>
-          <ul class="feat-list">
-            <li><span class="ar">«مكتب» مخصص لمشاركة المستندات لا للتخزين السحابي: ملفاتك تبقى على جهازك ولا تُنسخ إلا الوثيقة التي تختار مشاركتها.</span><span class="en">Maktab is for sharing documents, not a cloud drive: files stay on your device, and only a document you choose to share is copied.</span></li>
-            <li><span class="ar">التحرير الجماعي المباشر مع الآخرين قيد العمل ضمن هذه النسخة.</span><span class="en">Live editing together on a shared document is being built alongside the web version.</span></li>
-          </ul>
+          <h2><span class="ar">صلاحيات الرابط وخيارات الحماية</span><span class="en">Link roles and protection choices</span></h2>
+          <p><span class="ar">«مكتب» مخصص لمشاركة المستندات لا للتخزين السحابي: ملفاتك تبقى على جهازك ولا تُنسخ إلا الوثيقة التي تختار مشاركتها.</span><span class="en">Maktab is for sharing documents, not a cloud drive: your files stay on your device, and only a document you choose to share is copied.</span></p>
         </div>
-        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-wathaeq);">
-          <img data-shot="wathaeq" data-alt-ar="عقد للمراجعة في تطبيق وثائق" data-alt-en="Contract ready for review in Wathaeq" src="../img/wathaeq-ar-dark.webp" width="1280" height="800" loading="lazy" alt="عقد للمراجعة في تطبيق وثائق" />
-          <figcaption>
-            <span><span class="ar">مراجعة العقود ومشاركتها بصلاحية محددة</span><span class="en">Reviewing and sharing contracts with controlled access</span></span>
-            <span class="mono">View · Comment · Edit</span>
-          </figcaption>
-        </figure>
+        <div class="web-table-wrap">
+          <table class="web-table">
+            <thead>
+              <tr>
+                <th scope="col"><span class="ar">مستوى الوصول</span><span class="en">Access level</span></th>
+                <th scope="col"><span class="ar">القراءة</span><span class="en">Read</span></th>
+                <th scope="col"><span class="ar">التعليق</span><span class="en">Comment</span></th>
+                <th scope="col"><span class="ar">التحرير</span><span class="en">Edit</span></th>
+                <th scope="col"><span class="ar">الطباعة والنسخ</span><span class="en">Print & copy</span></th>
+                <th scope="col"><span class="ar">التنزيل</span><span class="en">Download</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><span class="ar">عرض فقط (بعلامة مائية)</span><span class="en">View-only (watermarked)</span></th>
+                <td><span class="ar">صفحات بعلامة مائية فقط</span><span class="en">Watermarked pages only</span></td>
+                <td><span class="ar">لا</span><span class="en">No</span></td>
+                <td><span class="ar">لا</span><span class="en">No</span></td>
+                <td><span class="ar">معطّل</span><span class="en">Off</span></td>
+                <td><span class="ar">معطّل</span><span class="en">Off</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">عرض</span><span class="en">View</span></th>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">لا</span><span class="en">No</span></td>
+                <td><span class="ar">لا</span><span class="en">No</span></td>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">حسب سياسة مساحة العمل</span><span class="en">Per workspace policy</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">تعليق</span><span class="en">Comment</span></th>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">لا</span><span class="en">No</span></td>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">حسب سياسة مساحة العمل</span><span class="en">Per workspace policy</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">تحرير</span><span class="en">Edit</span></th>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">نعم</span><span class="en">Yes</span></td>
+                <td><span class="ar">حسب سياسة مساحة العمل</span><span class="en">Per workspace policy</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards-3" style="margin-top: 20px;">
+          <article class="info-card">
+            <span class="info-card-num">01</span>
+            <h3><span class="ar">كلمة مرور للرابط</span><span class="en">Link password</span></h3>
+            <p><span class="ar">يمكنك حماية أي رابط بكلمة مرور اختيارية يُتحقق منها قبل فتح المستند.</span><span class="en">Add an optional password that visitors must enter before opening the document.</span></p>
+          </article>
+          <article class="info-card">
+            <span class="info-card-num">02</span>
+            <h3><span class="ar">رمز تحقق عبر البريد</span><span class="en">One-time code by email</span></h3>
+            <p><span class="ar">يمكنك طلب رمز مؤقت يُرسل إلى البريد الإلكتروني قبل منح جلسة فتح للرابط.</span><span class="en">Require a one-time code sent by email before a link session is granted.</span></p>
+          </article>
+          <article class="info-card">
+            <span class="info-card-num">03</span>
+            <h3><span class="ar">تاريخ انتهاء وحدود واضحة</span><span class="en">End date and boundaries</span></h3>
+            <p><span class="ar">كل رابط يحمل تاريخ انتهاء. روابط «أي شخص لديه الرابط» تقتصر على العرض، ولا تمنح الروابط حذف الملف أو إدارة الصلاحيات أو سجل الإصدارات أو التوقيع.</span><span class="en">Every link has an expiry date. “Anyone with the link” is capped to View, and links never grant delete, access management, version history, or signing.</span></p>
+          </article>
+        </div>
       </div>
     </section>
 
     <section class="section section-base" id="search">
-      <div class="container feature-split flip">
-        <div class="feat-copy">
+      <div class="container">
+        <div class="section-head">
           <span class="section-kicker"><span class="ar">البحث بالعربية والإنجليزية</span><span class="en">Arabic & English search</span></span>
-          <h3><span class="ar">اعثر على أي كلمة في المستندات المشتركة بالعربية أو الإنجليزية</span><span class="en">Find a word across shared documents in Arabic or English</span></h3>
-          <p><span class="ar">ابحث في المستندات المصرح لك بالوصول إليها فقط، مع فهم صيغ الكلمات العربية وتصحيح الأخطاء الإملائية البسيطة («هل تقصد…؟») للانتقال مباشرة إلى الفقرة أو الخلية أو الشريحة أو الصفحة المطابقة.</span><span class="en">Search only the shared documents you are permitted to see, with Arabic word matching, typo suggestions (“Did you mean…?”), and jumps straight to the matching paragraph, cell, slide, shape, or page.</span></p>
+          <h2><span class="ar">اعثر على أي كلمة في المستندات المصرح لك بها</span><span class="en">Find words across documents you are permitted to open</span></h2>
         </div>
-        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-jadawel);">
-          <img data-shot="jadawel" data-alt-ar="جدول مبيعات الفروع بالتاريخ الهجري في جداول" data-alt-en="Branch sales sheet with Hijri dates in Jadawel" src="../img/jadawel-ar-dark.webp" width="1280" height="800" loading="lazy" alt="جدول مبيعات الفروع بالتاريخ الهجري في جداول" />
-          <figcaption>
-            <span><span class="ar">تحديد النتيجة بالورقة والخلية أو الفقرة أو الصفحة</span><span class="en">Jump directly to the matching sheet and cell, paragraph, or page</span></span>
-            <span class="mono">AR / EN Search</span>
-          </figcaption>
-        </figure>
+        <div class="cards-3">
+          <article class="info-card">
+            <span class="info-card-num">01</span>
+            <h3><span class="ar">الصلاحيات قبل النتائج</span><span class="en">Permissions before results</span></h3>
+            <p><span class="ar">يُجري البحث تصفية الصلاحيات أولًا، فلا تظهر نتائج أو اقتراحات إلا من الملفات التي يحق لك فتحها. جلسات الروابط فقط لا تملك صلاحية البحث.</span><span class="en">Access permissions are checked first, so results and suggestions come only from files you can open. Link-only sessions cannot search.</span></p>
+          </article>
+          <article class="info-card">
+            <span class="info-card-num">02</span>
+            <h3><span class="ar">تطبيع العربية وتصفية حسب التطبيق</span><span class="en">Arabic matching and filters</span></h3>
+            <p><span class="ar">يتجاوز الحركات واختلافات الحروف العربية، ويعالج الاستعلامات المختلطة بين العربية والإنجليزية، مع إمكانية التصفية حسب التطبيق أو المجلد.</span><span class="en">Matches across Arabic diacritics and letter variants, handles mixed Arabic and English queries, and filters by app or folder.</span></p>
+          </article>
+          <article class="info-card">
+            <span class="info-card-num">03</span>
+            <h3><span class="ar">تظليل المطابقات واقتراح «هل تقصد…؟»</span><span class="en">Highlights and “Did you mean…?”</span></h3>
+            <p><span class="ar">يظلّل الكلمة المطابقة في المقتطف، ويقترح تصحيح الأخطاء الإملائية من الملفات المسموح لك بها فقط، ويشير إلى الفقرة أو الخلية أو الشريحة أو الصفحة.</span><span class="en">Highlights exact matches in snippets, suggests spelling fixes only from files you can access, and points to the matching paragraph, cell, slide, shape, or page.</span></p>
+          </article>
+        </div>
       </div>
     </section>
 
     <section class="section section-band" id="templates">
-      <div class="container feature-split">
-        <div class="feat-copy">
+      <div class="container">
+        <div class="section-head">
           <span class="section-kicker"><span class="ar">قوالب ثنائية اللغة</span><span class="en">Bilingual templates</span></span>
-          <h3><span class="ar">ابدأ عملك من قالب عربي وإنجليزي جاهز</span><span class="en">Start from a ready-made Arabic and English template</span></h3>
-          <p><span class="ar">بدل البدء من صفحة فارغة، اختر قالبًا جاهزًا ومفحوصًا وانسخه في مستند جديد تمامًا يخصّك وحدك:</span><span class="en">Instead of starting from a blank page, pick a clean bilingual template and create a fresh copy of your own:</span></p>
-          <ul class="feat-list">
-            <li><span class="ar">عقد خدمات مهنية في «نصوص»</span><span class="en">Professional Services Contract in Nosos</span></li>
-            <li><span class="ar">ميزانية مشروع سنوية في «جداول»</span><span class="en">Annual Project Budget in Jadawel</span></li>
-            <li><span class="ar">عرض تقديمي للمشروع في «شرائح»</span><span class="en">Project Pitch Deck in Shara2e7</span></li>
-            <li><span class="ar">مخطط تدفق إجراءات العمل في «رسوم»</span><span class="en">Process Workflow Flowchart in Rosoom</span></li>
-          </ul>
+          <h2><span class="ar">أربعة قوالب عربية وإنجليزية للبدء منها</span><span class="en">Four bilingual starter templates</span></h2>
+          <p><span class="ar">صفِّ القوالب حسب الفئة أو التطبيق، وعاين القالب قبل نسخه إلى مستند جديد نظيف خالٍ من التعليقات وسجل الإصدارات والصلاحيات القديمة.</span><span class="en">Filter templates by category or app, preview before using, and create a fresh sanitized copy with no source comments, history, or permissions.</span></p>
         </div>
-        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-rosoom);">
-          <img data-shot="rosoom" data-alt-ar="مخطط اعتماد العقود في تطبيق رسوم" data-alt-en="Contract approval flowchart in Rosoom" src="../img/rosoom-ar-dark.webp" width="1280" height="800" loading="lazy" alt="مخطط اعتماد العقود في تطبيق رسوم" />
-          <figcaption>
-            <span><span class="ar">مخطط تدفق عمل جاهز للبدء والتعديل</span><span class="en">Ready-to-adapt workflow template</span></span>
-            <span class="mono">Templates Gallery</span>
-          </figcaption>
-        </figure>
+        <div class="web-table-wrap">
+          <table class="web-table">
+            <thead>
+              <tr>
+                <th scope="col"><span class="ar">القالب</span><span class="en">Template</span></th>
+                <th scope="col"><span class="ar">التطبيق</span><span class="en">App</span></th>
+                <th scope="col"><span class="ar">المحتوى</span><span class="en">What it includes</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><span class="ar">عقد خدمات مهنية</span><span class="en">Professional Services Contract</span></th>
+                <td><span class="ar">نصوص</span><span class="en">Nosos</span></td>
+                <td><span class="ar">اتفاقية ثنائية اللغة لنطاق العمل والمدفوعات والسرية.</span><span class="en">Bilingual services agreement covering scope, payment terms, and confidentiality.</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">ميزانية مشروع سنوية</span><span class="en">Annual Project Budget</span></th>
+                <td><span class="ar">جداول</span><span class="en">Jadawel</span></td>
+                <td><span class="ar">جدول مالي للإيرادات والمصروفات التشغيلية والتدفق النقدي.</span><span class="en">Financial workbook for revenue, operating expenses, and cash flow.</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">عرض تقديمي للمشروع</span><span class="en">Project Pitch Deck</span></th>
+                <td><span class="ar">شرائح</span><span class="en">Shara2e7</span></td>
+                <td><span class="ar">شرائح للمشكلة والحل وحجم السوق وخارطة الطريق.</span><span class="en">Slide deck for problem, solution, market sizing, and roadmap.</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="ar">مخطط تدفق إجراءات العمل</span><span class="en">Process Workflow Flowchart</span></th>
+                <td><span class="ar">رسوم</span><span class="en">Rosoom</span></td>
+                <td><span class="ar">مخطط لمراحل الاستلام والمراجعة والاعتماد والتنفيذ.</span><span class="en">Diagram mapping intake, technical review, approval, and execution stages.</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 

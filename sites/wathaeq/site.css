@@ -642,8 +642,9 @@ kbd {
   align-items: center;
 }
 
-.hero-single {
-  max-width: 78ch;
+.hero-single > h1,
+.hero-single > .hero-lead {
+  max-width: 68ch;
 }
 
 .eyebrow {
@@ -1332,6 +1333,60 @@ kbd {
 
 .spec-card.limits {
   border-inline-start: 4px solid var(--border-strong);
+}
+
+/* Structured tables for text-only feature sections (e.g. sharing roles, templates) */
+.web-table-wrap {
+  margin-top: 22px;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  box-shadow: var(--card-shadow);
+}
+
+.web-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 0.94rem;
+}
+
+.web-table th,
+.web-table td {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+  text-align: start;
+}
+
+.web-table thead th {
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-weight: 700;
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
+
+.web-table tbody tr:last-child td,
+.web-table tbody tr:last-child th {
+  border-bottom: none;
+}
+
+.web-table tbody th {
+  color: var(--ink-primary);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.web-table tbody td {
+  color: var(--ink-secondary);
+}
+
+.web-note-row {
+  margin-top: 16px;
+  color: var(--ink-secondary);
+  font-size: 0.93rem;
 }
 
 .spec-card h3 {
