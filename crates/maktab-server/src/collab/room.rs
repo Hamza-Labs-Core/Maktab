@@ -767,7 +767,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             self.last_db_now_ms = first.now_ms;
             self.last_db_mono_ms = mono_now_ms;
         }
-        for ((sid, _, _), st) in open_entries.into_iter().zip(states.into_iter()) {
+        for ((sid, _, _), st) in open_entries.into_iter().zip(states) {
             if self.apply_actor_access_state(sid, st).is_err() {
                 closed += 1;
             }
@@ -1462,13 +1462,12 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         mono_now_ms: u64,
     ) {
         // Refresh room + all subscribers in ONE batched query only if cached state is >= 1 s old.
-        if self.last_access_recheck_ms == 0
+        if (self.last_access_recheck_ms == 0
             || mono_now_ms.saturating_sub(self.last_access_recheck_ms)
-                >= self.access_recheck_interval_ms
+                >= self.access_recheck_interval_ms)
+            && self.tick_access_recheck(mono_now_ms).is_err()
         {
-            if self.tick_access_recheck(mono_now_ms).is_err() {
-                return;
-            }
+            return;
         }
         if self.room.restore_fenced || self.room.trashed || self.room.is_vault {
             return;

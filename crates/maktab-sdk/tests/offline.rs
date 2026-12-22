@@ -4174,7 +4174,7 @@ fn a2_b8_b9_typed_undo_redo_survives_interleaved_edits_split_ranges_reconnect_co
         assert_eq!(client_a.save_status(), SaveStatus::Synced);
         let doc_after_u1 = room.project().unwrap();
         assert!(!doc_after_u1.nodes.contains_key(&p_extra));
-        assert!(doc_after_u1.lists.get(&list_id).map_or(true, Vec::is_empty));
+        assert!(doc_after_u1.lists.get(&list_id).is_none_or(Vec::is_empty));
         assert!(doc_after_u1
             .texts
             .get(&p_main)
@@ -4298,7 +4298,7 @@ fn b2_recovery_reapply_crash_after_commit_is_idempotent_for_same_and_overlapping
         .unwrap();
 
         let branch_id = Uuid::from_u128(0xB299_0000 + seed);
-        let intents = vec![
+        let intents = [
             Intent::TextInsert {
                 target: p_node,
                 pos: 0,
