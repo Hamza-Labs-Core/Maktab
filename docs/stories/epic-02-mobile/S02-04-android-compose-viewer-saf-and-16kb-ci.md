@@ -1,5 +1,7 @@
 # S02-04 — Compose viewer, SAF and Android 16 KiB CI
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** The Drive screens become a list of documents I share and documents shared with me. Files opened from the device stay there unless the person shares them.
+
 ## Metadata
 
 - Epic 2 · Native Mobile · M1 · Proposed · P0

@@ -1,5 +1,7 @@
 # S07-01 — Offline SQLite outbox and lazy SDK runtime
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** This covers shared documents being edited offline. It never copies folders or files that are not shared.
+
 ## Metadata
 
 | Field | Plan |

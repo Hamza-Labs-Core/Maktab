@@ -1,4 +1,4 @@
-# Maktab Platform — Master Story Implementation Index (52 Stories)
+# Maktab Platform — Master Story Implementation Index (54 Stories)
 
 > Every story below has its own standalone, TDD-ready implementation plan file with affected crates/files, technical design, bilingual EN/AR requirements, tracing & file-logging rules, and acceptance criteria.
 
@@ -6,6 +6,7 @@
 - [00 — Master Platform Spec](../spec/00-master-platform-spec.md)
 - [01 — KSA Sovereignty & Compliance (`me.maktab.hamzalabs.dev`)](../spec/01-ksa-me-residency-compliance.md)
 - [02 — Office Collaboration & DocuSign Parity](../spec/02-collab-and-docusign-parity.md)
+- [03 — Sharing only, no cloud drive](../spec/03-sharing-only.md) (2026-12-22, replaces the drive parts of 00–02)
 
 ## System Design Documents (8 Epics)
 1. [01 — Web & WASM System Design](../system-design/01-web-wasm-system-design.md)
@@ -19,7 +20,7 @@
 
 ---
 
-## All 52 Standalone Story Implementation Plans
+## All 54 Standalone Story Implementation Plans
 
 ### Epic 0 — Wave 0 Foundations & Feasibility Gates (4 Stories)
 - [S00-01 — Cross-Repo Pin Convergence & Font Externalization](epic-00-wave0-foundations/S00-01-pin-convergence-and-font-packs.md)
@@ -67,13 +68,15 @@
 - [S05-06 — Jadawel Per-User Filter Views & Cell/Range Protection Locks](epic-05-collab-crdt/S05-06-jadawel-filter-views-and-cell-range-locks.md)
 - [S05-07 — Shara2e7, Rosoom & Wathaeq CRDT Adapters](epic-05-collab-crdt/S05-07-shara2e7-rosoom-wathaeq-crdt-adapters.md)
 
-### Epic 6 — Maktab Drive, Sharing, Arabic Search, Diff & PDF Export (6 Stories)
+### Epic 6 — Sharing, Arabic Search, Diff & PDF Export (8 Stories)
 - [S06-01 — Drive PostgreSQL Schema, RLS, Closure Table & Workspace-HMAC Blobs](epic-06-drive-sharing/S06-01-drive-postgres-schema-rls-and-hmac-blob-store.md)
 - [S06-02 — ACL Resolver, Direct Invites & `/s/:token` Share Link Gateway](epic-06-drive-sharing/S06-02-acl-resolver-direct-invites-and-share-link-gateway.md)
 - [S06-03 — Arabic/English ACL-Filtered Search & Bilingual Templates Gallery](epic-06-drive-sharing/S06-03-arabic-english-acl-search-and-templates-gallery.md)
 - [S06-04 — Cross-App Anchored Comments, `@mentions` & Notification Outbox](epic-06-drive-sharing/S06-04-cross-app-anchored-comments-and-mention-outbox.md)
 - [S06-05 — Non-Destructive Version History, Restore & Visual Redline Diff](epic-06-drive-sharing/S06-05-version-history-restore-and-visual-redline-diff.md)
 - [S06-06 — Shared Cross-App PDF Export Pipeline over Wathaeq `PdfBuilder`](epic-06-drive-sharing/S06-06-shared-pdf-export-pipeline-over-wathaeq.md)
+- [S06-07 — Sharing Limits & Stop Sharing](epic-06-drive-sharing/S06-07-sharing-limits-and-stop-sharing.md)
+- [S06-08 — Big Files in Bareed as Expiring Links](epic-06-drive-sharing/S06-08-bareed-big-files-as-expiring-links.md)
 
 ### Epic 7 — Desktop Cloud SDK, Shared Slint Kit & Optional Hub (5 Stories)
 - [S07-01 — `maktab-sdk` Offline SQLite WAL Outbox & Lazy Tokio Runtime](epic-07-desktop-hub/S07-01-maktab-sdk-offline-sqlite-outbox-and-lazy-runtime.md)

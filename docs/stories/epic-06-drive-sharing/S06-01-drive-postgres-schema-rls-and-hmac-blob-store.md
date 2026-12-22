@@ -1,5 +1,7 @@
 # S06-01 — Drive schema, tenant isolation and blob storage
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** Already built, and kept as it is. The tables now hold shared documents only. Folders have no screen, and the 10-document limit is added in S06-07.
+
 ## Metadata
 
 | Field | Plan |

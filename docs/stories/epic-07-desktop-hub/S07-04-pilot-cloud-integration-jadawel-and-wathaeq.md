@@ -1,5 +1,7 @@
 # S07-04 — Pilot cloud integration in Jadawel and Wathaeq
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** Opening a local file never uploads it. The cloud parts appear only for a shared document, starting with a Share button.
+
 ## Metadata
 
 | Field | Plan |

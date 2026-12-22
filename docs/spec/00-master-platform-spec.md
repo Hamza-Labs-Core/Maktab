@@ -1,5 +1,7 @@
 # 00 — Master Platform Specification (`maktab.hamzalabs.dev`)
 
+> **Changed 2026-12-22.** Maktab offers document sharing, not a cloud drive. [Sharing only](03-sharing-only.md) wins wherever this page promises storage or file syncing.
+
 **Status:** Architecture Freeze (Validated across 8 parallel Research Epics — Dec 2026)  
 **Scope:** Unified Rust platform repository `Hamza-Labs-Core/Maktab` pulling the 5 verified Phase-2 desktop engines (`Wathaeq @ 8c2936d`, `Nosos @ c478dc8`, `Jadawel @ 12c0e94`, `Shara2e7 @ 2053a6d`, `Rosoom @ 85cd614`) + `Bareed @ 8d1dbb3` integration.
 
