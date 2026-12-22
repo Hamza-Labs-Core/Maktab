@@ -1,5 +1,7 @@
 """Website-only checks. Run from the repo root with Playwright Chromium installed."""
 import json
+import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -48,6 +50,11 @@ def browser_checks(browser):
                 if lang == "en":
                     page.locator("#lang-toggle").click()
                 assert page.locator("html").get_attribute("dir") == ("rtl" if lang == "ar" else "ltr")
+                for app in APPS.keys() - {"Bareed"}:
+                    slug = app.lower()
+                    shot = page.locator(f"#{slug}-shot")
+                    assert shot.get_attribute("src") == f"assets/ui/{slug}-{lang}-{theme}.webp"
+                    assert shot.evaluate("async img => { img.loading = 'eager'; await img.decode(); return img.naturalWidth === 1440 && !!img.alt }")
                 for os in SYSTEMS:
                     page.locator(f'[data-os="{os}"]').click()
                     assert page.locator(".dl-app-btn:visible").count() == 6
@@ -103,11 +110,97 @@ def browser_checks(browser):
     assert not errors, errors
 
 
+def app_checks(browser):
+    from apps import COPY, OUTPUT, build
+    build(check=True)
+    axe = Path(os.environ.get("AXE_PATH", "node_modules/axe-core/axe.min.js"))
+    # Exercise a desktop browser with hardware hints and a phone without them.
+    for ua, platform, arch, expected in [
+        ("Windows NT 10.0 Win64", "Windows", "x86", "windows"),
+        ("Macintosh", "macOS", "arm", "macos"),
+        ("Macintosh", "macOS", "x86", None),
+        ("Android Mobile", "Android", "arm", None),
+        ("Unknown", "Unknown", "x86", None),
+    ]:
+        page = browser.new_page(user_agent=ua)
+        page.add_init_script(f"""Object.defineProperty(navigator, 'userAgentData', {{value: {{
+            getHighEntropyValues: async () => ({{platform:'{platform}', architecture:'{arch}', bitness:'64'}})
+        }}}})""")
+        page.goto((OUTPUT / "nosos/index.html").as_uri())
+        target = data["apps"]["Nosos"]["files"][expected]["url"] if expected else "#downloads"
+        assert page.locator("#primary").get_attribute("href") == target
+        page.close()
+
+    for app in COPY:
+        slug = app.lower()
+        directory = OUTPUT / slug
+        info = data["apps"][app]
+        for lang in ["en", "ar"]:
+            path = directory / ("ar/index.html" if lang == "ar" else "index.html")
+            for width in [390, 1440]:
+                for theme in ["dark", "light"]:
+                    errors = []
+                    page = browser.new_page(viewport={"width": width, "height": 900},
+                                            color_scheme=theme, user_agent="Android Mobile" if width == 390 else "Linux x86_64")
+                    page.on("pageerror", lambda e: errors.append(str(e)))
+                    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+                    page.on("requestfailed", lambda r: errors.append(r.url))
+                    page.on("request", lambda r: errors.append(r.url) if not r.url.startswith("file:") else None)
+                    page.goto(path.as_uri())
+                    page.evaluate("document.fonts.ready")
+                    assert page.locator("html").get_attribute("lang") == lang
+                    assert page.locator("html").get_attribute("dir") == ("rtl" if lang == "ar" else "ltr")
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), path
+                    assert page.locator("img:not([alt]), .editor-frame > img[alt=''], .closeup img[alt='']").count() == 0
+                    assert page.evaluate("Array.from(document.images).every(i => i.naturalWidth > 0)")
+                    assert page.locator(f".editor-frame .{theme}").is_visible()
+                    assert page.locator(f".closeup .{theme}").is_visible()
+                    assert page.locator("img:not([width]), img:not([height])").count() == 0
+                    assert page.evaluate("Array.from(document.images).filter(i => i.src.endsWith('.webp')).every(i => i.naturalWidth == i.getAttribute('width') && i.naturalHeight == i.getAttribute('height'))")
+                    for system, file in info["files"].items():
+                        assert page.locator("#" + system).get_attribute("href") == file["url"]
+                    target = "#downloads" if width == 390 else info["files"]["linux"]["url"]
+                    assert page.locator("#primary").get_attribute("href") == target
+                    assert "  " not in page.locator("#primary span").text_content()
+                    assert page.locator(".feature-copy").count() == 8
+                    assert page.locator("kbd").count() == 3
+                    assert page.locator(f'a[href="{info["checksums"]}"]').count() == 1
+                    assert page.locator(".app-card").count() == 5
+                    for other in APPS.keys() - {app}:
+                        suffix = "ar/" if lang == "ar" and other != "Bareed" else ""
+                        target = f"https://{other.lower()}.hamzalabs.dev/{suffix}"
+                        assert page.locator(f'a[href="{target}"]').count() == 1
+                    for href in page.locator("a").evaluate_all("links => links.map(a => a.getAttribute('href'))"):
+                        if href.startswith("#"):
+                            assert page.locator(href).count() == 1
+                        elif not href.startswith("https://"):
+                            assert (path.parent / href / "index.html").is_file()
+                    page.screenshot(path=f"shots/{slug}-{width}-{theme}-{lang}.png", full_page=True)
+                    page.add_script_tag(path=axe)
+                    violations = page.evaluate("""async () => (await axe.run(document, {
+                        runOnly: ['color-contrast', 'link-name', 'image-alt']
+                    })).violations.map(v => v.nodes.map(n => [n.target, n.failureSummary]))""")
+                    assert not violations, (path, theme, violations)
+                    page.locator("#theme").check()
+                    assert not page.locator(f".editor-frame .{theme}").is_visible()
+                    assert not errors, errors
+                    page.close()
+            page = browser.new_page(java_script_enabled=False)
+            page.goto(path.as_uri())
+            assert page.locator(".platform-btn:visible").count() == 3
+            assert page.locator("#primary").get_attribute("href") == "#downloads"
+            page.close()
+
+
+
 if __name__ == "__main__":
     with ThreadPoolExecutor(5) as pool:
-        checks = pool.map(head, urls)
+        sources = [f"https://github.com/Hamza-Labs-Core/{app}" for app in APPS if app != "Bareed"]
+        notes = [f"{repo}/releases/tag/{data['apps'][repo.split('/')[-1]]['tag']}" for repo in sources]
+        checks = pool.map(head, urls + sources + notes)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
+            app_checks(browser)
             browser_checks(browser)
             browser.close()
         list(checks)
