@@ -23,6 +23,21 @@
       <a id="primary" class="btn" href="#downloads">Download Nosos ↓</a></div></div>
       <div class="photos nosos en"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="900" src="dark.webp" alt="Nosos editing an Arabic report"></a>
 <a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="900" src="light.webp" alt="Nosos editing an Arabic report"></a></div></div></div></div>
+    <div id="measurements" class="wrap measurements">
+      <section class="timing">
+          <div class="metric"><h2>Time to first visible content</h2><strong><bdi>DOCX</bdi> · <bdi>6,000</bdi> paragraphs</strong></div>
+          <ul><li><bdi class="program">Nosos</bdi>
+              <span class="track" aria-hidden="true"><span style="width:14.285714%"></span></span>
+              <span class="elapsed"><bdi>400 ms</bdi></span></li><li><bdi class="program">LibreOffice</bdi>
+              <span class="track" aria-hidden="true"><span style="width:39.285714%"></span></span>
+              <span class="elapsed"><bdi>1,100 ms</bdi></span></li><li><bdi class="program">ONLYOFFICE</bdi>
+              <span class="track" aria-hidden="true"><span style="width:100.000000%"></span></span>
+              <span class="elapsed"><bdi>2,800 ms</bdi></span></li></ul>
+          <p class="method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready. LibreOffice ran in view mode.</p></section>
+      <details><summary>How we measured</summary>
+        <p>On a GitHub-hosted Ubuntu 24.04 runner, we sampled the main document area every 50 ms. Times to first content are rounded to the nearest sample. A result at the first sample gives no finer timing. Window sizes and default zoom varied. Compare only programs showing the same file.</p>
+        <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary">Read the report on GitHub</a>
+      </details></div>
     <div class="stories"><section class="wrap story"><div><h2>Set direction paragraph by paragraph</h2><p>Start an Arabic paragraph on the right and its English translation on the left.</p></div><div class="close"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="245" height="334" src="detail-dark.webp" alt="Paragraph direction"></a>
 <a class="picture light" href="detail-light.webp"><img loading="lazy" width="245" height="334" src="detail-light.webp" alt="Paragraph direction"></a></div></section></div>
     <section class="wrap row section"><div><h2>Menus in the language you prefer</h2><p>Switch between Arabic and English. Your document stays as you wrote it.</p></div><div><h2>Export text as Markdown or HTML</h2><p>Take just the words from a formatted report, without its page layout.</p></div></section>

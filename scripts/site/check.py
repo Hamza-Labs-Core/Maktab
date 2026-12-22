@@ -65,6 +65,66 @@ def pictures(browser):
     page.close()
 
 
+def check_measurements(page, app, lang, width):
+    source = json.loads(Path(__file__).with_name("measurements.json").read_text(encoding="utf8"))
+    ar = lang == "ar"
+    if not app:
+        expected = [f"https://{key.lower()}.hamzalabs.dev/{'ar/' if ar else ''}#measurements"
+                    for key in source["apps"]]
+        assert page.locator(".results-links a:visible").evaluate_all("a => a.map(x => x.href)") == expected
+        return
+
+    cases = source["apps"][app]
+    maximum = max(ms for case in cases for ms in case["ms"].values())
+    charts = page.locator(".timing:visible").evaluate_all("""sections => sections.map(s => ({
+      workload: s.querySelector("strong").innerText,
+      method: s.querySelector(".method")?.innerText,
+      rows: [...s.querySelectorAll("li")].map(row => {
+        const track = row.querySelector(".track"), bar = track.firstElementChild.getBoundingClientRect();
+        const frame = track.getBoundingClientRect();
+        return [row.querySelector(".program").innerText, row.querySelector(".elapsed").innerText,
+                track.clientWidth, bar.width, bar.left - frame.left, frame.right - bar.right];
+      })
+    }))""")
+    assert len(charts) == len(cases)
+    assert page.locator(".method:visible").count() == len(cases)
+    scales = set()
+    for chart, case in zip(charts, cases):
+        assert case["format"] in chart["workload"]
+        assert re.findall(r"[0-9,]+", chart["workload"]) == [f'{case["count"]:,}']
+        method = chart["method"]
+        if "export" in case:
+            terms = ["مستقلة", "الوسيط"] if ar else ["Separate", "median"]
+            terms.append(str(case["count"]))
+        else:
+            terms = ["لينكس", "الوسيط", "تجريبي", "للتحرير", "تمهيدي", "أول محتوى"] if ar else [
+                "Linux", "Median", "warm", "synthetic", "showed the first content", "editing"]
+            terms.append(str(source["launches"]))
+            if "LibreOffice" in case["ms"]:
+                terms += ["LibreOffice", "وضع العرض" if ar else "view mode"]
+        assert method and all(term in method for term in terms), (app, method)
+        assert len(chart["rows"]) == len(case["ms"])
+        for row, (name, value) in zip(chart["rows"], case["ms"].items()):
+            label, elapsed, span, length, left, right = row
+            assert label == (APPS.get(name, name) if ar else name)
+            assert re.findall(r"[0-9,]+", elapsed) == [f"{value:,}"], (name, elapsed)
+            assert ("مللي ثانية" if ar else "ms") in elapsed
+            if name == case.get("first_sample"):
+                assert ("أول قياس" if ar else "first sample") in elapsed
+            assert span > 0 and abs(length - span * value / maximum) < 1
+            assert abs((right if ar else left) - 2) < 1
+            scales.add(span)
+    assert len(scales) == 1
+    if width == 390:
+        summary = page.locator("#measurements summary")
+        summary.press("Enter")
+        link = page.locator("#measurements details a")
+        assert link.is_visible() and link.get_attribute("href") == source["source"]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        summary.press("Enter")
+
+
+
 def browser_checks(browser):
     from apps import COPY, OUTPUT, build
     build(check=True)
@@ -151,6 +211,7 @@ def browser_checks(browser):
                         page.add_script_tag(path=axe)
                         assert page.locator("#primary").get_attribute("href") == info["files"]["linux"]["url"]
                     assert "?" not in page.locator("body").inner_text()
+                    check_measurements(page, app, lang, width)
                     for index in range(len(apps)):
                         if not app:
                             if index == 0:

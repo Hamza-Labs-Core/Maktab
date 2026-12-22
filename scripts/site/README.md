@@ -52,3 +52,9 @@ Replace main images in `website/assets/ui/` and close-ups in `scripts/site/asset
 The check measures mean luma on a 0–255 scale. Dark captures must fall below 70 and light captures above 200. For document and slide windows it samples the top 80 pixels of the toolbar, or the 85 × 34 outer corner of the PDF sidebar containing its tabs. Paper and slides retain their actual colours. The same toolbar sample applies to the Nosos phone preview and slide close-ups. Other pictures are measured in full. Update the sample coordinates when controls move.
 
 `measure.js` checks computed text, link and boundary colours against the nearest opaque background, including selected tabs. App marks are decorative beside visible names. Screenshot contents are checked separately from page contrast. The browser suite exercises both languages, both themes and widths from 360 to 1920 pixels. Set `AXE_PATH` to override the location of axe.min.js.
+
+## Timing comparisons
+
+`measurements.json` holds the reviewed public summary values, the report revision and the link to the report on main. Use the largest synthetic file for each editor. Keep the first-sample flag for results at the sampling limit. The PNG export is a separate job, so it has its own method line. Each app uses a linear scale from zero to its largest time, including both jobs on the PDF page.
+
+After changing the data, regenerate the sites and run the full check. It compares each rendered program, workload and time against the data, checks visible method text and disclosure links, and measures the bars in both directions. Publish only when the linked report is available on main.
