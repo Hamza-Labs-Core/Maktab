@@ -5,84 +5,106 @@ import sys
 from pathlib import Path
 from string import Template
 
-from downloads import APPS, BASE, DATA, SITE, SYSTEMS
+from downloads import APPS, BASE, DATA, SITE, bilingual, platforms, render
 
 HERE = Path(__file__).resolve().parent
 OUTPUT = SITE.parent / "sites"
 
-# Headlines and feature pairs are English then Arabic. The first two explain the detail photo.
+# Each entry pairs English and Arabic for the window description, headline, intro, illustrated task and short features.
 COPY = {
     "Nosos": (
-        "#2563EB",
         ("Nosos editing an Arabic report", "تقرير عربي في محرّر نصوص"),
         ("Write in two languages on one page", "اكتب بلغتين في صفحة واحدة"),
-        ("Draft a report in Arabic, add an English paragraph and keep each one flowing in the right direction.", "اكتب تقريرك بالعربية وأضف إليه فقرة بالإنجليزية، واختر لكل فقرة اتجاهها."),
-        ("Each paragraph in its own direction|Arabic runs from the right and English from the left, on the same page.", "لكل فقرة اتجاهها|العربية من اليمين والإنجليزية من اليسار، في الصفحة نفسها."),
-        ("Find your place in a long report|The outline and page thumbnails take you straight to any section.", "تنقّل في التقارير الطويلة|ينقلك مخطط المستند ومصغّرات الصفحات إلى أي قسم مباشرة."),
+        ("Choose right-to-left for your Arabic report and left-to-right for the English summary.", "اكتب تقريرك بالعربية وأضف إليه فقرة بالإنجليزية، واختر لكل فقرة اتجاهها."),
+        ("Set direction paragraph by paragraph|Start an Arabic paragraph on the right and its English translation on the left.", "اتجاه مستقل لكل فقرة|ابدأ الفقرة العربية من اليمين وترجمتها الإنجليزية من اليسار."),
         ("Menus in the language you prefer|Switch between Arabic and English. Your document stays as you wrote it.", "القوائم باللغة التي تفضّلها|بدّل بين العربية والإنجليزية، ويبقى مستندك كما كتبته."),
-        ("Use your text elsewhere|Export it as Markdown, HTML or plain text.", "انقل نصّك إلى أي مكان|صدّره بصيغة Markdown أو HTML أو نصًا عاديًا."),
-        ("DOCX and ODT", "DOCX وODT"),
-        ("DOCX, Markdown, HTML and plain text. Some ODT content prevents conversion to DOCX.", "DOCX وMarkdown وHTML ونص عادي. قد يتعذّر تحويل بعض ملفات ODT إلى DOCX."),
+        ("Export text as Markdown or HTML|Take just the words from a formatted report, without its page layout.", "تصدير النص بصيغة Markdown أو HTML|استخرج نصّ التقرير من دون تخطيط الصفحات."),
     ),
     "Jadawel": (
-        "#10B981",
         ("Branch sales by Hijri date in Jadawel", "مبيعات الفروع بالتاريخ الهجري في جداول"),
-        ("Make sense of your monthly figures", "راجع أرقام الشهر في ورقة واحدة"),
-        ("Compare sales, calculate totals and read Hijri dates in the same spreadsheet.", "قارن المبيعات واحسب المجاميع واقرأ التواريخ الهجرية في جدول واحد."),
-        ("Type the command you want|Press Ctrl+K and type its name instead of hunting through the toolbar.", "اكتب الأمر الذي تريده|اضغط Ctrl+K واكتب اسمه بدلًا من البحث في شريط الأدوات."),
-        ("Formatting beside your figures|Colours, bold and number formats sit in a panel next to the sheet.", "التنسيق بجانب أرقامك|الألوان والخط العريض وتنسيق الأرقام في لوحة بجوار الورقة."),
+        ("Track sales by Hijri date", "تابع المبيعات بالتاريخ الهجري"),
+        ("Set each sheet’s direction independently, even when the menus are in English.", "اختر اتجاه كل ورقة على حدة، حتى لو كانت القوائم بالإنجليزية."),
+        ("Column A on the right|Keep the branch names on the right and read sales figures to their left.", "العمود A على اليمين|ضع أسماء الفروع على اليمين واقرأ أرقام المبيعات إلى يسارها."),
         ("Hijri dates built in|Show the dates in your cells in the Umm al-Qura calendar.", "التاريخ الهجري جزء من التطبيق|اعرض تواريخ الخلايا بتقويم أم القرى."),
-        ("Column A on the right|An Arabic sheet starts from the right, even when the menus are in English.", "العمود A على اليمين|تبدأ الورقة العربية من اليمين حتى إن كانت القوائم بالإنجليزية."),
-        ("XLSX", "XLSX"),
-        ("Save a new XLSX workbook or export the active sheet’s values as CSV or TSV.", "احفظ مصنّف XLSX جديدًا أو صدّر قيم الورقة الحالية بصيغة CSV أو TSV."),
+        ("Find a command by name|Press Ctrl+K and type the command you want.", "البحث عن أمر بالاسم|اضغط Ctrl+K واكتب اسم الأمر الذي تريده."),
     ),
     "Shara2e7": (
-        "#F97316",
         ("The Cities on Water slide in the Shara2e7 editor", "شريحة مدن على الماء في محرّر شرائح"),
-        ("Keep your notes in sight as you present", "قدّم عرضك وملاحظاتك أمامك"),
-        ("Build a slide deck and show it in a separate audience window while you follow your notes and the next slide.", "جهّز شرائحك واعرضها للجمهور في نافذة مستقلة، وتابع ملاحظاتك والشريحة التالية في نافذتك."),
-        ("Your notes stay with you|The audience sees the slide. You see your notes and the slide that comes next.", "ملاحظاتك لك وحدك|يرى الجمهور الشريحة، وترى أنت ملاحظاتك والشريحة التالية."),
+        ("Build slides from right to left", "صمّم شرائحك من اليمين إلى اليسار"),
+        ("Set the direction of Arabic headings and lists. Present in a separate window while you follow your notes.", "اضبط اتجاه العناوين والقوائم العربية، واعرض الشرائح للجمهور في نافذة مستقلة بينما تتابع ملاحظاتك."),
+        ("Arabic bullet points and numbering|Place bullets and list numbers to the right of Arabic text.", "التعداد من اليمين|ضع النقاط وأرقام القائمة على يمين النص العربي."),
         ("Rehearse from any slide|Press Shift+F5 to start where you are instead of from the beginning.", "تدرّب من أي شريحة|اضغط Shift+F5 لتبدأ من الشريحة الحالية لا من أول العرض."),
-        ("Slides that start from the right|Set Arabic headings and lists to run right to left.", "شرائح تبدأ من اليمين|اضبط العناوين والقوائم العربية من اليمين إلى اليسار."),
-        ("One deck for different audiences|Hide the slides you don’t need today. They stay in the file for next time.", "عرض واحد لأكثر من جمهور|أخفِ الشرائح التي لا تحتاج إليها اليوم، وتبقى في الملف للمرة القادمة."),
-        ("PPTX and ODP. ODP and unsupported slides become pictures in edit mode.", "PPTX وODP. تظهر شرائح ODP والشرائح غير المدعومة كصور عند التحرير."),
-        ("Save as a new PPTX file.", "احفظ العرض في ملف PPTX جديد."),
+        ("Your notes stay with you|The audience sees the slide. You see your notes and the slide that comes next.", "ملاحظاتك لك وحدك|يرى الجمهور الشريحة، وترى أنت ملاحظاتك والشريحة التالية."),
     ),
     "Rosoom": (
-        "#06B6D4",
         ("A document review flowchart in Rosoom", "مخطط مراجعة مستند في رسوم"),
-        ("Show where each decision leads", "وضّح مسار كل قرار"),
-        ("Draw a review process from the first request to approval, including the steps that send it back for changes.", "ارسم مراحل المراجعة من تقديم الطلب إلى اعتماده، وبيّن متى يعود للتعديل."),
-        ("Flowchart shapes at hand|Steps, decisions and other symbols sit in a panel beside your drawing.", "رموز المخططات بين يديك|الخطوات والقرارات وغيرها في لوحة بجوار الرسم."),
+        ("Draw an Arabic approval workflow", "ارسم مسار الموافقة بالعربية"),
+        ("Map a review from right to left and label each decision branch in Arabic.", "ارسم مراحل المراجعة من اليمين إلى اليسار، وسمِّ مساري القرار بالعربية."),
+        ("Label decision branches in Arabic|Use نعم for approval and لا for the route back to revision.", "سمِّ مساري القرار بالعربية|اكتب «نعم» على مسار الموافقة و«لا» على مسار طلب التعديلات."),
         ("Draw from the keyboard|Press R for a rectangle, D for a diamond and C to connect them.", "ارسم من لوحة المفاتيح|اضغط R للمستطيل وD للمُعيّن وC للتوصيل بينهما."),
         ("Two languages in one diagram|Write the steps in Arabic and keep technical terms in English.", "لغتان في مخطط واحد|اكتب الخطوات بالعربية وأبقِ المصطلحات التقنية بالإنجليزية."),
-        ("Works with draw.io files|Open diagrams made with supported draw.io shapes, and save yours as .drawio.", "يعمل مع ملفات draw.io|افتح مخططات draw.io التي تستخدم الأشكال المدعومة، واحفظ مخططاتك بصيغة ‎.drawio."),
-        ("draw.io diagrams with supported shapes", "مخططات draw.io التي تستخدم الأشكال المدعومة"),
-        ("Save all pages in a new .drawio file. Export a page as SVG or PNG.", "احفظ كل الصفحات في ملف ‎.drawio جديد أو صدّر صفحة بصيغة SVG أو PNG."),
     ),
     "Wathaeq": (
-        "#E11D48",
         ("A sample supply contract and page thumbnails in Wathaeq", "نموذج عقد توريد ومصغّرات الصفحات في وثائق"),
-        ("Find the right page and prepare a copy", "اعثر على الصفحة المطلوبة وجهّز نسخة"),
+        ("Watermark a copy of a contract", "أضف علامة مائية إلى نسخة من العقد"),
         ("Search an Arabic PDF, rotate sideways pages and mark a copy for review while keeping the original.", "ابحث في ملف PDF عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل."),
         ("Mark a copy as a draft|Put a text watermark on the pages and choose how strongly it shows.", "ميّز نسخة المسوّدة|ضع علامة مائية نصية على الصفحات واختر درجة شفافيتها."),
         ("Hide wide margins|Crop the page to the part you want to see. The rest is hidden, not deleted.", "أخفِ الهوامش الواسعة|اقتصّ الصفحة إلى الجزء الذي تريده. يُخفى الباقي ولا يُحذف."),
-        ("Search in Arabic|Find a word in any PDF that has selectable text.", "ابحث بالعربية|اعثر على كلمة في أي ملف PDF يمكن تحديد نصّه."),
-        ("Your original stays untouched|Every change is saved to a separate PDF.", "يبقى الأصل كما هو|تُحفظ كل التعديلات في ملف PDF مستقل."),
-        ("PDF", "PDF"),
-        ("Save a new PDF. Visual cropping only hides content and is unsuitable for redaction.", "احفظ نسخة PDF جديدة. الاقتصاص يخفي المحتوى فقط ولا يصلح لطمس المعلومات الحساسة."),
+        ("Search in Arabic|Find a word in a PDF with selectable text.", "ابحث بالعربية|اعثر على كلمة في ملف PDF يمكن تحديد نصّه."),
     ),
 }
 
 
-# Section order follows each app's workflow. The first shortcut is the most relevant one.
-ORDER = {
-    "Nosos": "detail features formats keys",
-    "Jadawel": "features detail keys formats",
-    "Shara2e7": "detail keys features formats",
-    "Rosoom": "features detail formats keys",
-    "Wathaeq": "detail formats features keys",
+# Opus stage colours, in display order.
+APPS_UI = {
+    "Nosos": ("#163781", "#dfe9ff", "Write", "اكتب", "Paragraph direction", "اتجاه الفقرة"),
+    "Jadawel": ("#07513c", "#d5f5e7", "Calculate", "احسب", "Sales by Hijri date", "المبيعات بالتاريخ الهجري"),
+    "Shara2e7": ("#792f0b", "#ffe8d6", "Present", "اعرض", "Arabic title and right-to-left list", "عنوان عربي وقائمة من اليمين إلى اليسار"),
+    "Rosoom": ("#074858", "#d3f4fa", "Draw", "ارسم", "Decision branches", "مسارات القرار"),
+    "Wathaeq": ("#781335", "#ffe1e6", "Review", "راجع", "Watermark controls", "أدوات العلامة المائية"),
+    "Bareed": ("#462280", "#ebe3ff", "Email", "راسل", "A flight confirmation beside the inbox list", "تأكيد حجز الرحلة بجوار قائمة الرسائل"),
 }
+
+TASKS = {
+    "Nosos": ("Choose the direction of each paragraph", "اختر اتجاه كل فقرة",
+              "Save as DOCX. Some ODT files can’t be converted. Markdown, HTML and plain text exports include text only.",
+              "افتح DOCX وODT واحفظ بصيغة DOCX. قد يتعذّر تحويل بعض ملفات ODT. صدّر النص وحده بصيغة Markdown أو HTML أو كنص عادي."),
+    "Jadawel": ("Start column A on the right", "ابدأ بالعمود A من اليمين",
+                "Save an XLSX copy. CSV and TSV include only the active sheet’s values.",
+                "افتح ملف XLSX واحفظ مصنّفًا جديدًا. يقتصر التصدير بصيغة CSV أو TSV على قيم الورقة الحالية."),
+    "Shara2e7": ("Start a list from the right", "ابدأ القائمة من اليمين",
+                 "Save as PPTX. ODP and unsupported PPTX slides import as pictures in edit mode.",
+                 "احفظ نسخة بصيغة PPTX. عند التحرير تظهر شرائح ODP وشرائح PPTX غير المدعومة على هيئة صور."),
+    "Rosoom": ("Label decision branches in Arabic", "سمِّ مساري القرار بالعربية",
+               "Open supported draw.io diagrams. Save all pages in a new .drawio file or export one page as SVG or PNG.",
+               "افتح مخططات draw.io ذات الأشكال المدعومة. احفظ كل الصفحات في ملف .drawio جديد أو صدّر صفحة واحدة بصيغة SVG أو PNG."),
+    "Wathaeq": ("Set the opacity of a PDF watermark", "اضبط شفافية العلامة المائية في ملف PDF",
+                "Save a separate PDF. Cropping hides content without deleting it. Don’t use it to redact sensitive information.",
+                "احفظ نسخة PDF مستقلة. يخفي الاقتصاص المحتوى دون حذفه، فلا تستخدمه لطمس المعلومات الحساسة."),
+    "Bareed": ("See labels in the inbox and reading pane", "تصنيفات الرسائل في الوارد وجزء القراءة",
+               "The Travel label appears beside the flight confirmation in both the list and the reading pane.",
+               "يظهر تصنيف «سفر» مع رسالة تأكيد الحجز في قائمة الرسائل وفي جزء القراءة."),
+}
+
+
+def isolate(value):
+    return re.sub(r'[.]?[A-Za-z][A-Za-z0-9.+]*(?<!\.)', r'<bdi dir="ltr">\g<0></bdi>', value)
+
+
+def colors(app):
+    dark, light = APPS_UI[app][:2]
+    return f'--dark:{dark};--light:{light}'
+
+
+def icon(app, root=""):
+    return f'<img src="{root}icons/{app.lower()}.svg" alt="" width="36" height="36">'
+
+
+def site(app, ar):
+    suffix = "ar/" if ar and app != "Bareed" else ""
+    return f"https://{app.lower()}.hamzalabs.dev/{suffix}"
+
+
 KEYS = {
     "Nosos": [("F12", "Save As", "حفظ باسم"), ("Ctrl+B", "Bold", "خط عريض"), ("Ctrl+Z", "Undo", "تراجع")],
     "Jadawel": [("Ctrl+K", "Find a command", "بحث عن أمر"), ("F2", "Edit cell", "تحرير الخلية"), ("Tab", "Next column", "العمود التالي")],
@@ -90,131 +112,160 @@ KEYS = {
     "Rosoom": [("R", "Rectangle", "مستطيل"), ("D", "Diamond", "مُعيّن"), ("C", "Connect", "توصيل")],
     "Wathaeq": [("Ctrl+F", "Find", "بحث"), ("Ctrl+0", "Fit width", "ملاءمة العرض"), ("Ctrl++", "Zoom in", "تكبير")],
 }
-DETAIL = {
-    "Nosos": (("Right-to-left paragraph controls", "Report in the document viewer"), ("تقرير في عارض المستندات",) * 2),
-    "Jadawel": (("Cell formatting controls", "Branch sales with Hijri dates and a bold total"), ("قائمة الأوامر في جداول", "مبيعات الفروع بالتاريخ الهجري وصفّ الإجمالي بخط عريض")),
-    "Shara2e7": (("Slide background and speaker notes",) * 2, ("عرض شريحة مدن على الماء",) * 2),
-    "Rosoom": (("Shapes panel with flowchart symbols",) * 2, ("لوحة الأشكال ورموز المخطط الانسيابي",) * 2),
-    "Wathaeq": (("Page organizer with watermark and crop tools",) * 2, ("أدوات تنظيم الصفحات والعلامة المائية والاقتصاص",) * 2),
-}
 
-
-KINDS = {
-    "Nosos": ("Documents", "المستندات"), "Jadawel": ("Spreadsheets", "الجداول"),
-    "Shara2e7": ("Slides", "العروض"), "Wathaeq": ("PDF", "ملفات PDF"),
-    "Rosoom": ("Diagrams", "المخططات"), "Bareed": ("Mail", "البريد"),
-}
-
-
-COMMON_FEATURES = [
-    ("No account needed|Your files open on your computer, without signing in or uploading anything.",
-     "بلا حساب|تفتح ملفاتك على حاسوبك من دون تسجيل دخول أو رفع أي شيء إلى الإنترنت."),
-    ("Open source|The source code is public under the MPL-2.0 licence.",
-     "مفتوح المصدر|الشفرة المصدرية منشورة برخصة MPL-2.0."),
-]
-
-BYLINE = ("{name} by Hamza Labs", "{name} من مختبرات حمزة")
-LABELS = {
-    "theme": ("Switch theme", "تبديل المظهر"),
-    "systems": ("All platforms", "كل الأنظمة"),
-    "language": ("العربية", "English"),
-    "keys": ("Keyboard shortcuts", "اختصارات لوحة المفاتيح"),
-    "formats": ("File types", "صيغ الملفات"),
-    "opens": ("Open", "فتح"),
-    "saves": ("Save and export", "الحفظ والتصدير"),
-    "notes": ("Release notes", "ملاحظات الإصدار"),
-    "source": ("Open source · MPL-2.0", "مفتوح المصدر · MPL-2.0"),
-    "part": ("Part of", "ضمن حزمة"),
-    "suite": ("Maktab", "مكتب"),
-    "download": ("Download", "تنزيل"),
-    "platform": ("Download for", "تنزيل لنظام"),
-}
-
-
-def screenshot(app, ar, detail=False):
-    """Read intrinsic size from each lossless WebP header, without an imaging dependency."""
-    result = []
-    if app == "Shara2e7" and not detail:
-        slides = ("arabic-slide" if ar else "english-slide", "pptx-table", "pptx-text")
-        result.append('<div class="strip" aria-hidden="true">' + "".join(
-            f'<img src="{"../" if ar else ""}{slide}.webp" width="960" height="540" alt="">'
-            for slide in slides) + '</div>')
-    for index, theme in enumerate(("dark", "light")):
-        key = f"{app.lower()}-{'ar' if ar else 'en'}-{theme}.webp"
-        source = (HERE / "assets" if detail else SITE / "assets/ui") / key
-        with source.open("rb") as file:
-            header = file.read(25)
-        assert header[12:16] == b"VP8L" and header[20] == 47, source
+def picture(app, lang, folder, home=False):
+    slug = app.lower()
+    label = APPS_UI[app][4:]
+    if folder == "extra":
+        label = ("Paragraph direction in the report toolbar", "اتجاه الفقرة في شريط أدوات التقرير")
+    elif folder == "ui" and app in COPY:
+        label = COPY[app][0]
+    alt = label[lang == "ar"]
+    images = []
+    sources = {"ui": SITE / "assets/ui", "detail": HERE / "assets", "extra": HERE / "assets/extra"}
+    for mode in ("dark", "light"):
+        if app == "Bareed" and lang == "ar" and mode == "dark":
+            continue
+        key = f"{slug}-{lang}-{mode}.webp"
+        source = sources[folder] / key
+        header = source.read_bytes()[:25]
+        assert header[12:16] == b"VP8L"
         size = int.from_bytes(header[21:25], "little")
-        width, height = (size & 16383) + 1, ((size >> 14) & 16383) + 1
-        alt = DETAIL[app][ar][index] if detail else COPY[app][1][ar]
-        src = ("detail-" if detail else "") + theme + ".webp"
-        result.append(f'<img class="{theme}" width="{width}" height="{height}" src="{src}" alt="{alt}">')
-    return "\n".join(result)
+        w, h = (size & 16383) + 1, ((size >> 14) & 16383) + 1
+        prefix = "" if folder == "ui" else folder + "-"
+        src = f"assets/{folder}/{key}" if home else f"{prefix}{mode}.webp"
+        images.append(f'<a class="picture {mode}" href="{src}">'
+                      f'<img loading="lazy" width="{w}" height="{h}" src="{src}" alt="{alt}"></a>')
+    return "\n".join(images)
+
+
+def photo(app, lang, home=False):
+    window = picture(app, lang, "ui", home)
+    if app != "Bareed":
+        window = f'<div class="window">{window}</div>'
+        if home:
+            compact = "extra" if app == "Nosos" else "detail"
+            window += f'<div class="compact">{picture(app, lang, compact, True)}</div>'
+        if app == "Wathaeq":
+            window += f'<div class="organizer">{picture(app, lang, "detail", home)}</div>'
+    return f'<div class="photos {app.lower()} {lang}">{window}</div>'
+
+
+def band_picture(app):
+    folder = {"Bareed": "ui", "Jadawel": "ui"}.get(app, "detail")
+    return "".join(f'<div class="close {lang}">{picture(app, lang, folder, True)}</div>'
+                   for lang in ("ar", "en"))
+
+
+def shell(app, lang, content, footer, tr):
+    ar = lang == "ar"
+    root = "../" if ar and app else ""
+    name = app or "Maktab"
+    if app:
+        title = tr(app, APPS[app]) + " — " + tr(*COPY[app][1])
+        description = tr(*COPY[app][2])
+        other, href = ("en", "../") if ar else ("ar", "ar/")
+        language = f'<a class="switch" lang="{other}" href="{href}">{tr("العربية", "English")}</a>'
+    else:
+        title = "مكتب — تطبيقات بالعربية والإنجليزية"
+        description = "ستة تطبيقات للمستندات والجداول والعروض والمخططات وملفات PDF والبريد."
+        language = '<button hidden id="language"><span class="ar" lang="en">English</span><span class="en" lang="ar">العربية</span></button>'
+    return Template((HERE / "app.html").read_text(encoding="utf8")).substitute(
+        lang=lang, direction="rtl" if ar else "ltr", root=root, slug=name.lower(),
+        title=title, description=description, language=language,
+        home=("https://maktab.hamzalabs.dev/" + ("" if ar else "?lang=en")) if app else "#main",
+        brand=icon("Maktab", root) + tr("Maktab", "مكتب"), skip=tr("Skip to content", "تخطّي إلى المحتوى"),
+        light=tr("Light mode", "مظهر فاتح"), dark=tr("Dark mode", "مظهر داكن"),
+        content=content, footer=footer)
+
+
+def home_page(data):
+    tr = bilingual
+    tabs, panels, bands = [], [], []
+    for app, (_, _, verb, arabic, *_) in APPS_UI.items():
+        slug = app.lower()
+        name = tr(app, APPS[app])
+        headline, ar_headline, limit, ar_limit = TASKS[app]
+        selected = app == "Nosos"
+        tabs.append(f'''<button role="tab" id="tab-{slug}" aria-controls="show-{slug}"
+          tabindex="{0 if selected else -1}" aria-selected="{str(selected).lower()}" style="{colors(app)}">
+          <strong>{tr(verb, arabic)}</strong><small>{icon(app)}{name}</small></button>''')
+        panels.append(f'''<div role="tabpanel" tabindex="0" id="show-{slug}" aria-labelledby="tab-{slug}"
+          style="{colors(app)}" {"" if selected else "hidden"}>
+          <div class="wrap"><div class="caption"><h2>{tr(headline, isolate(ar_headline))}</h2>
+          <a href="#get-{slug}">{tr("Download", "تنزيل")} {name} ↓</a></div>
+          {photo(app, "ar", True)}{photo(app, "en", True)}</div></div>''')
+        links = tr(f'<a href="{site(app, False)}">Explore {app}</a>',
+                   f'<a href="{site(app, True)}">تعرّف على تطبيق {APPS[app]}</a>')
+        benefit = tr(*COPY[app][1]) if app in COPY else tr(headline, ar_headline)
+        bands.append(f'''<section class="band" id="get-{slug}" style="{colors(app)}"><div class="wrap product">
+          <div class="pitch"><div class="brand">{icon(app)}{name}</div><h3>{benefit}</h3>{links}</div>
+          {band_picture(app)}
+          <div class="packages"><p class="formats">{tr(limit, isolate(ar_limit))}</p>
+          <!-- {app} --><!-- /{app} --></div></div></section>''')
+    content = f'''<div class="wrap opening">
+      <h1>{tr("One office for Arabic and English", "مكتبك يبدأ من اليمين")}</h1>
+      <div><p>{tr("Six desktop apps for documents, sheets, slides, diagrams, PDFs and mail in Arabic and English.", "ستة تطبيقات على جهازك للمستندات والجداول والعروض والمخططات وملفات <bdi>PDF</bdi> والبريد، بالعربية والإنجليزية.")}</p>
+      <a class="btn" href="#downloads">{tr("Download the apps", "تنزيل التطبيقات")} ↓</a></div></div>
+    <div class="wrap verbs" role="tablist" aria-labelledby="tasks" hidden>
+      {"".join(tabs)}</div>
+    <span id="tasks" class="sr">{tr("Choose a task", "اختيار مهمة")}</span>
+    {"".join(panels)}
+    <div class="wrap directory"><h2 id="downloads">{tr("The Maktab apps", "تطبيقات مكتب")}</h2><p>{tr("Download each app separately.", "نزّل كل تطبيق على حدة.")}</p><!-- setup --><!-- /setup --></div>
+    {"".join(bands)}'''
+    return render(shell(None, "ar", content, '<a href="#main">' + tr("Back to top", "العودة إلى الأعلى") + ' ↑</a>', tr), data)
 
 
 def page(app, info, ar):
     def tr(en, arabic):
         return arabic if ar else en
 
-    accent, *pairs = COPY[app]
-    _, headline, intro, *items, read, write = [tr(*pair) for pair in pairs]
-    root = "../" if ar else ""
-    items.extend(tr(*pair) for pair in COMMON_FEATURES)
+    lang = tr("en", "ar")
+    root = tr("", "../")
+    name = tr(app, APPS[app])
+    headline, intro = [tr(*pair) for pair in COPY[app][1:3]]
+    limit = tr(*TASKS[app][2:])
+    action = tr(f"Download {app}", f"تنزيل تطبيق {name}")
     features = []
-    for item in items:
-        title, body = item.split("|")
-        features.append(f'    <div><h2 class="feature-title">{title}</h2>\n'
-                        f'      <p class="feature-copy">{body}</p></div>')
-    labels = {key: tr(*pair) for key, pair in LABELS.items()}
-    platforms = []
-    for system, (label, suffix) in SYSTEMS.items():
-        file = info["files"][system]
-        size = file["bytes"] / 1_000_000
-        os, arch = label.split(" ", 1)
-        platforms.append(f'''      <div class="platform-col">
-        <h3 class="platform-title">{os}</h3>
-        <p class="platform-copy"><bdi dir="ltr">{arch} · {suffix.split(".", 1)[1]}</bdi></p>
-        <a class="btn btn-primary platform-btn" id="{system}" href="{file['url']}"><span>{labels["platform"]} <bdi>{os}</bdi></span></a>
-        <p class="platform-meta" dir="ltr">{info['tag']} · {size:.1f} MB</p>
-      </div>''')
-    cards = []
-    for other, name in APPS.items():
-        if other == app:
-            continue
-        slug = other.lower()
-        path = "ar/" if ar and other != "Bareed" else ""
-        cards.append(f'''      <a class="app-card" href="https://{slug}.hamzalabs.dev/{path}">
-        <span class="app-tile"><img width="52" height="52" src="{root}icons/{slug}.svg" alt=""></span>
-        <span class="app-name">{tr(other, name)}</span>
-        <span class="app-desc">{tr(*KINDS[other])}</span>
-      </a>''')
-    shortcuts = "".join(f'<li><kbd dir="ltr">{key}</kbd> {tr(en, arabic)}</li>'
-                        for key, en, arabic in KEYS[app])
-    template = (HERE / "app.html").read_text(encoding="utf8")
-    sections = dict(re.findall(r"<!-- (detail|features|formats|keys) -->\n(.*?)<!-- end -->", template, re.S))
-    before, after = template.split("<!-- sections -->")
-    template = Template(before + "".join(sections[k] for k in ORDER[app].split())
-                        + after.split("<!-- end -->")[-1])
-    return template.substitute(
-        lang=tr("en", "ar"), direction=tr("ltr", "rtl"), root=root,
-        name=tr(app, APPS[app]), slug=app.lower(), accent=accent,
-        ink="#fff" if app in ("Nosos", "Wathaeq") else "#101114",
-        headline=headline, intro=intro, kind=tr(*KINDS[app]), **labels,
-        alternate=tr("ar/", "../"), other=tr("ar", "en"),
-        main=screenshot(app, ar), detail=screenshot(app, ar, True),
-        focus="\n".join(features[:2]), features="\n".join(features[2:]),
-        shortcuts=shortcuts,
-        read=read, write=write,
-        platforms="\n".join(platforms), checksums=info["checksums"], tag=info["tag"],
-        repo=BASE + app,
-        cards="\n".join(cards),
-        made=tr(*BYLINE).format(name=tr(app, APPS[app])),
-    )
+    for index, pair in enumerate(COPY[app][3:]):
+        title, body = tr(*pair).split("|")
+        text = f'<div><h2>{isolate(title) if ar else title}</h2><p>{isolate(body) if ar else body}</p></div>'
+        if index == 0:
+            shot = picture(app, lang, "detail")
+            features.append(f'<section class="wrap story">{text}<div class="close">{shot}</div></section>')
+        else:
+            features.append(text)
+    keys = "".join(f'<li><kbd dir="ltr">{key}</kbd>{tr(en, arabic)}</li>' for key, en, arabic in KEYS[app])
+    offline = tr("Open local files offline without signing in.", "افتح ملفاتك على جهازك بلا اتصال بالإنترنت أو تسجيل دخول.")
+
+    siblings = "".join(f'<a href="{site(other, ar)}">{icon(other, root)}{tr(other, APPS[other])}</a>'
+                       for other in APPS_UI if other != app)
+    repo = BASE + app
+    content = f'''<div class="band" style="{colors(app)}"><div class="wrap">
+      <div class="opening"><div><div class="brand">{icon(app, root)}{name}</div>
+      <h1>{headline}</h1></div><div><p>{isolate(intro) if ar else intro}</p>
+      <a id="primary" class="btn" href="#downloads">{action} ↓</a></div></div>
+      {photo(app, lang)}</div></div>
+    <div class="stories">{features[0]}</div>
+    <section class="wrap row section">{"".join(features[1:])}</section>
+    <section class="wrap keys"><h2>{tr("Keyboard shortcuts", "اختصارات لوحة المفاتيح")}</h2>
+      <ul>{keys}</ul></section>
+    <section class="band" style="{colors(app)}" id="downloads"><div class="wrap row">
+      <div><h2>{action}</h2><p class="formats">{isolate(limit) if ar else limit}</p>
+      <a href="{repo}/releases/tag/{info['tag']}">{tr("Release notes", "ملاحظات الإصدار")}</a></div>
+      <div>{platforms(app, info, tr)}</div></div></section>
+    <section class="wrap row section">
+      <div><h2>{tr("No account needed", "بلا حساب")}</h2><p>{offline}</p></div>
+      <div><h2>{tr("Open source", "مفتوح المصدر")}</h2>
+      <a href="{repo}">{tr(f"Read the {app} source", f"الشفرة المصدرية لتطبيق «{name}»")} · <bdi>MPL-2.0</bdi></a></div>
+    </section>
+    <nav class="wrap section">{siblings}</nav>'''
+    return shell(app, lang, content, '<a href="#main">' + tr("Back to top", "العودة إلى الأعلى") + ' ↑</a>' , tr)
 
 
 def build(check=False):
-    data = json.loads(DATA.read_text(encoding="utf8"))["apps"]
+    manifest = json.loads(DATA.read_text(encoding="utf8"))
+    data = manifest["apps"]
     shared = {
         "_headers": SITE / "_headers", ".assetsignore": SITE / ".assetsignore",
         "app.css": HERE / "app.css", "app.js": HERE / "app.js",
@@ -222,8 +273,16 @@ def build(check=False):
         "fonts/Roboto-OFL.txt": HERE / "assets/Roboto-OFL.txt",
         "fonts/fb351b4fc0e6.woff2": SITE / "fonts/fb351b4fc0e6.woff2",
         "fonts/alexandria-OFL.txt": SITE.parent / "crates/maktab-web/fonts/alexandria-OFL.txt",
-        "MadeWithSlint-logo-dark.svg": HERE / "assets/MadeWithSlint-logo-dark.svg",
+        "icons/maktab.svg": SITE / "icons/maktab.svg",
     }
+    home = {"index.html": home_page(manifest)}
+    home.update({k: v for k, v in shared.items() if v != SITE / k})
+    for app in COPY:
+        for source in (HERE / "assets").glob(app.lower() + "-*.webp"):
+            home["assets/detail/" + source.name] = source
+            if app == "Nosos":
+                home["assets/extra/" + source.name] = HERE / "assets/extra" / source.name
+    write_files(SITE, home, check)
     for name in APPS:
         icon = f"icons/{name.lower()}.svg"
         shared[icon] = SITE / icon
@@ -231,9 +290,6 @@ def build(check=False):
         slug = app.lower()
         directory = OUTPUT / slug
         files = shared.copy()
-        if app == "Shara2e7":
-            for slide in ("arabic-slide", "english-slide", "pptx-table", "pptx-text"):
-                files[slide + ".webp"] = HERE / "assets" / (slide + ".webp")
         for lang, prefix in (("en", ""), ("ar", "ar/")):
             for mode in ("dark", "light"):
                 image = f"{slug}-{lang}-{mode}.webp"
@@ -247,26 +303,30 @@ def build(check=False):
             "routes": [{"pattern": slug + ".hamzalabs.dev", "custom_domain": True}],
             "assets": {"directory": "."},
         }, indent=2) + "\n"
+        write_files(directory, files, check)
+
+
+def write_files(directory, files, check):
+    if check and directory != SITE:
+        extra = {p.relative_to(directory).as_posix() for p in directory.rglob("*")
+                 if p.is_file() and ".wrangler" not in p.parts} - files.keys()
+        if extra:
+            raise SystemExit(f"Unexpected files in {directory}: {sorted(extra)}")
+    for name, source in files.items():
+        dest = directory / name
+        content = source.read_bytes() if isinstance(source, Path) else source.encode()
+        if name.endswith("-OFL.txt"):
+            content = b"\n".join(line.rstrip() for line in content.split(b"\n"))
         if check:
-            extra = {p.relative_to(directory).as_posix() for p in directory.rglob("*")
-                     if p.is_file() and ".wrangler" not in p.parts} - files.keys()
-            if extra:
-                raise SystemExit(f"Unexpected files in {directory}: {sorted(extra)}")
-        for name, source in files.items():
-            dest = directory / name
-            content = source.read_bytes() if isinstance(source, Path) else source.encode()
-            if name.endswith("-OFL.txt"):
-                content = b"\n".join(line.rstrip() for line in content.split(b"\n"))
-            if check:
-                actual = dest.read_bytes() if dest.exists() else b""
-                if dest.suffix not in (".webp", ".woff2"):
-                    actual = actual.replace(b"\r\n", b"\n")
-                    content = content.replace(b"\r\n", b"\n")
-                if actual != content:
-                    raise SystemExit(f"Stale {dest}. Run python scripts/site/apps.py")
-            else:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(content)
+            actual = dest.read_bytes() if dest.exists() else b""
+            if dest.suffix not in (".webp", ".woff2"):
+                actual = actual.replace(b"\r\n", b"\n")
+                content = content.replace(b"\r\n", b"\n")
+            if actual != content:
+                raise SystemExit(f"Stale {dest}. Run python scripts/site/apps.py")
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content)
 
 
 if __name__ == "__main__":

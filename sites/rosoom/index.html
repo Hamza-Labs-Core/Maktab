@@ -1,141 +1,53 @@
 <!doctype html>
-<html lang="en" dir="ltr" style="--accent:#06B6D4; --button-text:#101114">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rosoom · Show where each decision leads | Hamza Labs</title>
-  <meta name="description" content="Draw a review process from the first request to approval, including the steps that send it back for changes.">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rosoom — Draw an Arabic approval workflow</title>
+  <meta name="description" content="Map a review from right to left and label each decision branch in Arabic.">
   <link rel="icon" href="icons/rosoom.svg">
   <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
 </head>
-<body class="rosoom">
-<header class="container site-header">
-  <a class="brand" href="#top"><img width="32" height="32" src="icons/rosoom.svg" alt="">Rosoom</a>
-  <div class="header-actions">
-    <label class="theme-btn">
-      <input type="checkbox" id="theme" aria-label="Switch theme">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-      </svg>
-    </label>
-    <a class="lang-btn" href="ar/" lang="ar">العربية</a>
-  </div>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap">
+  <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en"><img src="icons/maktab.svg" alt="" width="36" height="36">Maktab</a>
+  <a class="switch" lang="ar" href="ar/">العربية</a>
+  <button id="theme" hidden><span class="dark">Light mode</span><span class="light">Dark mode</span></button>
 </header>
-<main id="top">
-  <section class="container hero">
-    <div class="hero-heading">
-      <p class="eyebrow">Diagrams</p>
-      <h1 class="hero-title">Show where each decision leads</h1>
-    </div>
-    <div class="hero-copy">
-    <p class="hero-lead">Draw a review process from the first request to approval, including the steps that send it back for changes.</p>
-    <div class="hero-buttons">
-      <a class="btn btn-primary" id="primary" href="#downloads">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
-        </svg>
-        <span>Download Rosoom</span>
-      </a>
-      <a class="btn btn-outline" href="#downloads">All platforms</a>
-    </div>
-    </div>
-    <div class="editor-frame"><img class="dark" width="1440" height="900" src="dark.webp" alt="A document review flowchart in Rosoom">
-<img class="light" width="1440" height="900" src="light.webp" alt="A document review flowchart in Rosoom"></div>
-  </section>
-  <section class="container features-grid">
-    <div><h2 class="feature-title">Two languages in one diagram</h2>
-      <p class="feature-copy">Write the steps in Arabic and keep technical terms in English.</p></div>
-    <div><h2 class="feature-title">Works with draw.io files</h2>
-      <p class="feature-copy">Open diagrams made with supported draw.io shapes, and save yours as .drawio.</p></div>
-    <div><h2 class="feature-title">No account needed</h2>
-      <p class="feature-copy">Your files open on your computer, without signing in or uploading anything.</p></div>
-    <div><h2 class="feature-title">Open source</h2>
-      <p class="feature-copy">The source code is public under the MPL-2.0 licence.</p></div>
-  </section>
-  <section class="container detail">
-    <div class="closeup"><img class="dark" width="320" height="480" src="detail-dark.webp" alt="Shapes panel with flowchart symbols">
-<img class="light" width="320" height="480" src="detail-light.webp" alt="Shapes panel with flowchart symbols"></div>
-    <div class="focus">    <div><h2 class="feature-title">Flowchart shapes at hand</h2>
-      <p class="feature-copy">Steps, decisions and other symbols sit in a panel beside your drawing.</p></div>
-    <div><h2 class="feature-title">Draw from the keyboard</h2>
-      <p class="feature-copy">Press R for a rectangle, D for a diamond and C to connect them.</p></div></div>
-  </section>
-  <section class="container filetypes-section">
-    <h2 class="section-heading">File types</h2>
-    <div class="filetypes-rule"></div>
-    <div class="filetypes-grid">
-      <p class="filetype-text"><strong class="filetype-name">Open</strong>draw.io diagrams with supported shapes</p>
-      <p class="filetype-text"><strong class="filetype-name">Save and export</strong>Save all pages in a new .drawio file. Export a page as SVG or PNG.</p>
-    </div>
-  </section>
-  <section class="container keys">
-    <h2 class="feature-title">Keyboard shortcuts</h2>
-    <ul><li><kbd dir="ltr">R</kbd> Rectangle</li><li><kbd dir="ltr">D</kbd> Diamond</li><li><kbd dir="ltr">C</kbd> Connect</li></ul>
-  </section>
-
-  <section class="container downloads-section" id="downloads">
-    <h2 class="section-heading">Download Rosoom</h2>
-    <div class="platform-grid">
-      <div class="platform-col">
-        <h3 class="platform-title">Windows</h3>
-        <p class="platform-copy"><bdi dir="ltr">x64 · exe</bdi></p>
-        <a class="btn btn-primary platform-btn" id="windows" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/RosoomSetup-0.1.5-windows-x64.exe"><span>Download for <bdi>Windows</bdi></span></a>
-        <p class="platform-meta" dir="ltr">v0.1.5 · 38.5 MB</p>
-      </div>
-      <div class="platform-col">
-        <h3 class="platform-title">macOS</h3>
-        <p class="platform-copy"><bdi dir="ltr">Apple Silicon · tar.gz</bdi></p>
-        <a class="btn btn-primary platform-btn" id="macos" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/Rosoom-0.1.5-macos-arm64.tar.gz"><span>Download for <bdi>macOS</bdi></span></a>
-        <p class="platform-meta" dir="ltr">v0.1.5 · 16.7 MB</p>
-      </div>
-      <div class="platform-col">
-        <h3 class="platform-title">Linux</h3>
-        <p class="platform-copy"><bdi dir="ltr">x64 · tar.gz</bdi></p>
-        <a class="btn btn-primary platform-btn" id="linux" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/Rosoom-0.1.5-linux-x64.tar.gz"><span>Download for <bdi>Linux</bdi></span></a>
-        <p class="platform-meta" dir="ltr">v0.1.5 · 20.5 MB</p>
-      </div>
-    </div>
-    <div class="links">
-      <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/SHA256SUMS.txt">SHA256SUMS</a>
-      <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/tag/v0.1.5">Release notes</a>
-      <a href="https://github.com/Hamza-Labs-Core/Rosoom">Open source · MPL-2.0</a>
-    </div>
-  </section>
-  <section class="container apps-section">
-    <h2 class="section-heading apps-heading">Part of <a href="https://maktab.hamzalabs.dev/">Maktab</a></h2>
-    <div class="apps-grid">
-      <a class="app-card" href="https://nosos.hamzalabs.dev/">
-        <span class="app-tile"><img width="52" height="52" src="icons/nosos.svg" alt=""></span>
-        <span class="app-name">Nosos</span>
-        <span class="app-desc">Documents</span>
-      </a>
-      <a class="app-card" href="https://jadawel.hamzalabs.dev/">
-        <span class="app-tile"><img width="52" height="52" src="icons/jadawel.svg" alt=""></span>
-        <span class="app-name">Jadawel</span>
-        <span class="app-desc">Spreadsheets</span>
-      </a>
-      <a class="app-card" href="https://shara2e7.hamzalabs.dev/">
-        <span class="app-tile"><img width="52" height="52" src="icons/shara2e7.svg" alt=""></span>
-        <span class="app-name">Shara2e7</span>
-        <span class="app-desc">Slides</span>
-      </a>
-      <a class="app-card" href="https://wathaeq.hamzalabs.dev/">
-        <span class="app-tile"><img width="52" height="52" src="icons/wathaeq.svg" alt=""></span>
-        <span class="app-name">Wathaeq</span>
-        <span class="app-desc">PDF</span>
-      </a>
-      <a class="app-card" href="https://bareed.hamzalabs.dev/">
-        <span class="app-tile"><img width="52" height="52" src="icons/bareed.svg" alt=""></span>
-        <span class="app-name">Bareed</span>
-        <span class="app-desc">Mail</span>
-      </a>
-    </div>
-  </section>
+<main id="main">
+<div class="band" style="--dark:#074858;--light:#d3f4fa"><div class="wrap">
+      <div class="opening"><div><div class="brand"><img src="icons/rosoom.svg" alt="" width="36" height="36">Rosoom</div>
+      <h1>Draw an Arabic approval workflow</h1></div><div><p>Map a review from right to left and label each decision branch in Arabic.</p>
+      <a id="primary" class="btn" href="#downloads">Download Rosoom ↓</a></div></div>
+      <div class="photos rosoom en"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="900" src="dark.webp" alt="A document review flowchart in Rosoom"></a>
+<a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="900" src="light.webp" alt="A document review flowchart in Rosoom"></a></div></div></div></div>
+    <div class="stories"><section class="wrap story"><div><h2>Label decision branches in Arabic</h2><p>Use نعم for approval and لا for the route back to revision.</p></div><div class="close"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="379" height="398" src="detail-dark.webp" alt="Decision branches"></a>
+<a class="picture light" href="detail-light.webp"><img loading="lazy" width="379" height="398" src="detail-light.webp" alt="Decision branches"></a></div></section></div>
+    <section class="wrap row section"><div><h2>Draw from the keyboard</h2><p>Press R for a rectangle, D for a diamond and C to connect them.</p></div><div><h2>Two languages in one diagram</h2><p>Write the steps in Arabic and keep technical terms in English.</p></div></section>
+    <section class="wrap keys"><h2>Keyboard shortcuts</h2>
+      <ul><li><kbd dir="ltr">R</kbd>Rectangle</li><li><kbd dir="ltr">D</kbd>Diamond</li><li><kbd dir="ltr">C</kbd>Connect</li></ul></section>
+    <section class="band" style="--dark:#074858;--light:#d3f4fa" id="downloads"><div class="wrap row">
+      <div><h2>Download Rosoom</h2><p class="formats">Open supported draw.io diagrams. Save all pages in a new .drawio file or export one page as SVG or PNG.</p>
+      <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/tag/v0.1.5">Release notes</a></div>
+      <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/RosoomSetup-0.1.5-windows-x64.exe">
+          <span class="sr">Download Rosoom</span><strong dir="ltr">Windows x64</strong>
+          <span dir="ltr">EXE · 38.5 MB ↓</span></a>
+<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/Rosoom-0.1.5-macos-arm64.tar.gz">
+          <span class="sr">Download Rosoom</span><strong dir="ltr">macOS arm64</strong>
+          <span dir="ltr">tar.gz · 16.7 MB ↓</span></a>
+<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/Rosoom-0.1.5-linux-x64.tar.gz">
+          <span class="sr">Download Rosoom</span><strong dir="ltr">Linux x64</strong>
+          <span dir="ltr">tar.gz · 20.5 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/SHA256SUMS.txt">Rosoom checksums <bdi>SHA-256 · v0.1.5</bdi></a></div></div></section>
+    <section class="wrap row section">
+      <div><h2>No account needed</h2><p>Open local files offline without signing in.</p></div>
+      <div><h2>Open source</h2>
+      <a href="https://github.com/Hamza-Labs-Core/Rosoom">Read the Rosoom source · <bdi>MPL-2.0</bdi></a></div>
+    </section>
+    <nav class="wrap section"><a href="https://nosos.hamzalabs.dev/"><img src="icons/nosos.svg" alt="" width="36" height="36">Nosos</a><a href="https://jadawel.hamzalabs.dev/"><img src="icons/jadawel.svg" alt="" width="36" height="36">Jadawel</a><a href="https://shara2e7.hamzalabs.dev/"><img src="icons/shara2e7.svg" alt="" width="36" height="36">Shara2e7</a><a href="https://wathaeq.hamzalabs.dev/"><img src="icons/wathaeq.svg" alt="" width="36" height="36">Wathaeq</a><a href="https://bareed.hamzalabs.dev/"><img src="icons/bareed.svg" alt="" width="36" height="36">Bareed</a></nav>
+<!-- Comparison stays unpublished until the entries have supporting evidence. -->
 </main>
-<footer class="container site-footer footer-top">
-  <p class="footer-note">Rosoom by Hamza Labs</p>
-  <a class="badge" href="https://slint.dev/"><img width="88" height="40" src="MadeWithSlint-logo-dark.svg" alt="#MadeWithSlint"></a>
-</footer>
-<script src="app.js"></script>
+<footer class="wrap"><a href="#main">Back to top ↑</a></footer>
 </body>
 </html>

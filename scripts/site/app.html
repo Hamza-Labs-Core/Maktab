@@ -1,96 +1,25 @@
 <!doctype html>
-<html lang="$lang" dir="$direction" style="--accent:$accent; --button-text:$ink">
+<html lang="$lang" dir="$direction">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>$name · $headline | Hamza Labs</title>
-  <meta name="description" content="$intro">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>$title</title>
+  <meta name="description" content="$description">
   <link rel="icon" href="${root}icons/$slug.svg">
   <link rel="stylesheet" href="${root}app.css">
+  <script src="${root}app.js" defer></script>
 </head>
-<body class="$slug">
-<header class="container site-header">
-  <a class="brand" href="#top"><img width="32" height="32" src="${root}icons/$slug.svg" alt="">$name</a>
-  <div class="header-actions">
-    <label class="theme-btn">
-      <input type="checkbox" id="theme" aria-label="$theme">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-      </svg>
-    </label>
-    <a class="lang-btn" href="$alternate" lang="$other">$language</a>
-  </div>
+<body>
+<a class="skip" href="#main">$skip</a>
+<header class="wrap">
+  <a class="brand" href="$home">$brand</a>
+  $language
+  <button id="theme" hidden><span class="dark">$light</span><span class="light">$dark</span></button>
 </header>
-<main id="top">
-  <section class="container hero">
-    <div class="hero-heading">
-      <p class="eyebrow">$kind</p>
-      <h1 class="hero-title">$headline</h1>
-    </div>
-    <div class="hero-copy">
-    <p class="hero-lead">$intro</p>
-    <div class="hero-buttons">
-      <a class="btn btn-primary" id="primary" href="#downloads">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
-        </svg>
-        <span>$download $name</span>
-      </a>
-      <a class="btn btn-outline" href="#downloads">$systems</a>
-    </div>
-    </div>
-    <div class="editor-frame">$main</div>
-  </section>
-<!-- sections -->
-<!-- detail -->
-  <section class="container detail">
-    <div class="closeup">$detail</div>
-    <div class="focus">$focus</div>
-  </section>
-<!-- end -->
-<!-- features -->
-  <section class="container features-grid">
-$features
-  </section>
-<!-- end -->
-<!-- formats -->
-  <section class="container filetypes-section">
-    <h2 class="section-heading">$formats</h2>
-    <div class="filetypes-rule"></div>
-    <div class="filetypes-grid">
-      <p class="filetype-text"><strong class="filetype-name">$opens</strong>$read</p>
-      <p class="filetype-text"><strong class="filetype-name">$saves</strong>$write</p>
-    </div>
-  </section>
-<!-- end -->
-<!-- keys -->
-  <section class="container keys">
-    <h2 class="feature-title">$keys</h2>
-    <ul>$shortcuts</ul>
-  </section>
-<!-- end -->
-  <section class="container downloads-section" id="downloads">
-    <h2 class="section-heading">$download $name</h2>
-    <div class="platform-grid">
-$platforms
-    </div>
-    <div class="links">
-      <a href="$checksums">SHA256SUMS</a>
-      <a href="$repo/releases/tag/$tag">$notes</a>
-      <a href="$repo">$source</a>
-    </div>
-  </section>
-  <section class="container apps-section">
-    <h2 class="section-heading apps-heading">$part <a href="https://maktab.hamzalabs.dev/">$suite</a></h2>
-    <div class="apps-grid">
-$cards
-    </div>
-  </section>
+<main id="main">
+$content
+<!-- Comparison stays unpublished until the entries have supporting evidence. -->
 </main>
-<footer class="container site-footer footer-top">
-  <p class="footer-note">$made</p>
-  <a class="badge" href="https://slint.dev/"><img width="88" height="40" src="${root}MadeWithSlint-logo-dark.svg" alt="#MadeWithSlint"></a>
-</footer>
-<script src="${root}app.js"></script>
+<footer class="wrap">$footer</footer>
 </body>
 </html>
