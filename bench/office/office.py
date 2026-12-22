@@ -83,3 +83,7 @@ if ext != 'drawio':
     commands['DesktopEditors'] = ['env', f'LD_LIBRARY_PATH={exe.parent}', exe]
     apps.append('DesktopEditors')
 measure(window, apps, files)
+
+if ext == 'xlsx':
+    from diagnostic import paired
+    paired(files['very-large'])

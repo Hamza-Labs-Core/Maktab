@@ -9,7 +9,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from timing import colors, commands, shown, window
+from capture import Client, selected
+from timing import colors, commands, shown, window, deadline
 
 
 def document():
@@ -44,24 +45,46 @@ class TimingTests(unittest.TestCase):
         im = document()
         self.assertFalse(shown(im, 'Nosos', 'docx'))
         im.paste('black', (600, 500, 820, 504))
-        self.assertTrue(shown(im, 'Nosos', 'docx'))
+        self.assertFalse(shown(im, 'Nosos', 'docx'))
+        with Image.open('results/frames/docx/Nosos-small-0.png') as frame:
+            self.assertTrue(shown(frame, 'Nosos', 'docx'))
+            toolbar = Image.new('RGB', frame.size, 'white')
+            toolbar.paste(frame.crop((500, 430, 1100, 800)), (500, 225))
+            self.assertFalse(shown(toolbar, 'Nosos', 'docx'))
+
+    def test_ownership(self):
+        doc = Client(3, 42, (10, 10, 800, 600))
+        warning = Client(4, 42, (40, 40, 200, 100))
+        self.assertIsNone(selected([doc], 3, {77}, []))
+        self.assertIsNone(selected([doc, warning], 3, {42}, []))
+        self.assertIsNone(selected([doc], 3, {42}, [(99, warning.rect)]))
+        self.assertEqual(selected([doc], 3, {41, 42}, []), doc)
+        with Image.open('results/frames/docx/DesktopEditors-small-0.png') as frame:
+            self.assertFalse(shown(frame, 'Nosos', 'docx'))
+
+    def test_deadlines(self):
+        self.assertAlmostEqual(deadline(1, 1.001), 1.05)
+        self.assertAlmostEqual(deadline(1, 1.039), 1.05)
+        self.assertAlmostEqual(deadline(1, 1.127), 1.15)
 
     @patch.dict(commands, Nosos=['mock'])
     @patch('timing.sp.run')
     @patch('timing.sp.Popen')
-    @patch('timing.ImageGrab.grab')
+    @patch('timing.display')
+    @patch('timing.first_frame')
     @patch('timing.psutil.Process')
     @patch('timing.time.sleep')
     @patch('PIL.Image.Image.save')
-    def test_invalid_launch(self, save, delay, process, grab, launch, close):
+    def test_invalid_launch(self, save, delay, process, first, display, launch, close):
         blank = Image.new('RGB', (1600, 1200))
-        valid = document()
-        valid.paste('black', (600, 500, 820, 504))
+        valid = Image.open('results/frames/docx/Nosos-small-0.png')
+        self.addCleanup(valid.close)
+        first.return_value = (0, 42, valid)
         process.return_value.children.return_value = []
         for early, exit_code, settled in [(1, 1, valid), (None, -11, valid), (None, 0, blank)]:
             launch.return_value = Mock(pid=42, poll=Mock(return_value=early),
                                        wait=Mock(return_value=exit_code))
-            grab.side_effect = [blank, valid, settled]
+            display.return_value.capture.return_value = (1, 42, settled)
             with self.assertRaises(RuntimeError):
                 window('Nosos', Path('small.docx'), 0)
 

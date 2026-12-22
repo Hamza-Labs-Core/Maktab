@@ -1,9 +1,13 @@
+from functools import cache
+from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from capture import Display
 import random
 import statistics
 import time
 
 import psutil
-from PIL import Image, ImageGrab
+from PIL import Image, ImageChops, ImageFilter
 
 from common import metadata, out, row, save, sp
 
@@ -17,15 +21,51 @@ colors = ['#d0217a', '#1aba81', '#2546bc']
 
 # Main canvas bounds in the fixed Xvfb desktop, excluding thumbnail rails.
 bounds = {
-    'Nosos': (450, 280, 1280, 980), 'Wathaeq': (470, 275, 1340, 990),
-    'qpdfview': (500, 250, 1085, 980), 'Shara2e7': (390, 340, 1090, 850),
-    'DesktopEditors': (560, 400, 1350, 1120), 'LibreOffice': (180, 120, 1450, 1160),
-    'Rosoom': (340, 350, 1250, 990), 'drawio-desktop': (260, 140, 1030, 990),
+    ('Nosos', 'docx'): (450, 380, 1250, 940),
+    ('Wathaeq', 'pdf'): (490, 320, 1320, 950),
+    ('qpdfview', 'pdf'): (510, 295, 1085, 940),
+    ('Shara2e7', 'pptx'): (390, 375, 1090, 820),
+    ('DesktopEditors', 'pptx'): (575, 415, 1260, 855),
+    ('DesktopEditors', 'docx'): (400, 485, 1200, 920),
+    ('DesktopEditors', 'xlsx'): (265, 435, 1300, 890),
+    ('LibreOffice', 'docx'): (340, 155, 1160, 1120),
+    ('LibreOffice', 'xlsx'): (40, 140, 1400, 1040),
+    ('LibreOffice', 'pptx'): (195, 280, 1160, 1020),
+    ('Jadawel', 'xlsx'): (280, 350, 1310, 860),
+    ('Rosoom', 'drawio'): (385, 365, 1200, 880),
+    ('drawio-desktop', 'drawio'): (265, 205, 885, 740),
 }
 
 
+@cache
+def reference(app, ext):
+    with Image.open(f'testdata/{app}-{ext}.png') as image:
+        return image.copy()
+
+
+def content(im, app, ext, left, top, width, height):
+    # Coordinates are multiples of one marker band, in full-resolution pixels.
+    if ext == 'pptx':
+        region = (-.15, -3, 3.15, -.1)
+    elif ext == 'drawio':
+        region = (0, 1.26, 3, 2.6)
+    elif ext == 'xlsx':
+        region = (-.8, 1.04, 3.5, 2.75)
+    else:
+        region = (-.85 if ext == 'pdf' else -.08, 1.04, 1.65, 2.85)
+    box = tuple(round(start + scale * fraction) for start, scale, fraction in
+                zip((left, top)*2, (width, height)*2, region))
+    return im.crop(box).convert('L').resize((160, 72)).filter(ImageFilter.GaussianBlur(1))
+
+
+def matches(patch, expected):
+    # Score overlap relative to reference ink, so white space cannot dominate.
+    error = sum(ImageChops.difference(patch, expected).tobytes())
+    ink = sum(ImageChops.invert(expected).tobytes())
+    return ink > 5000 and error < .55 * ink
+
+
 def mask(im, rgb):
-    from PIL import ImageChops
     channels = [band.point([255 if abs(v-c) < 8 else 0 for v in range(256)])
                 for band, c in zip(im.split(), rgb)]
     return ImageChops.darker(channels[0], ImageChops.darker(*channels[1:]))
@@ -33,12 +73,8 @@ def mask(im, rgb):
 
 def shown(im, app=None, ext='pdf'):
     if app:
-        area = (40, 130, 1400, 1040) if ext == 'xlsx' else bounds[app]
-        if app == 'Jadawel':
-            area = (265, 335, 1330, 880)
-        if app == 'DesktopEditors' and ext == 'docx':
-            area = (300, 400, 1350, 1120)
-        im = im.crop(area)
+        im = im.crop(bounds[app, ext])
+    original = im
     im = im.resize((im.width // 2, im.height // 2), Image.Resampling.NEAREST)
     if mask(im, (255, 232, 196)).histogram()[255] > 900:
         return False  # Truncation warning, including when the first page rendered.
@@ -66,13 +102,11 @@ def shown(im, app=None, ext='pdf'):
                 return False
         boxes.append(box)
     left = boxes[0][0]
+    if app:
+        patch = content(original, app, ext, 2*left, 2*y, 2*(boxes[0][2]-left), 2*h)
+        return matches(patch, reference(app, ext))
     # Require ink in adjacent rows or the slide title, outside the marker.
-    if ext == 'pptx':
-        region = (left, max(0, y-4*h), r, y-2)
-    elif ext == 'drawio':
-        region = (left, b+h//2, r, b+4*h//3)
-    else:
-        region = (max(0, left-w), b+2, r, min(im.height, b+2*h))
+    region = (max(0, left-w), b+2, r, min(im.height, b+2*h))
     if region[3] <= region[1]:
         return False
     ink = im.crop(region).convert('L').histogram()
@@ -84,30 +118,47 @@ def welcome():
                   stdout=sp.DEVNULL).returncode == 0
 
 
+@cache
+def display():
+    return Display()
+
+
+def deadline(start, now, interval=.05):
+    return start + (int((now-start)/interval) + 1)*interval
+
+
+def first_frame(proc, app, ext, start, setup):
+    pending = deque()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        while time.perf_counter() - start < 30:
+            if proc.poll() is not None:
+                raise RuntimeError((app, 'early exit', proc.returncode))
+            if setup and welcome():
+                sp.run(['xdotool', 'key', 'alt+F4'], check=True)
+                setup = False
+            due = deadline(start, time.perf_counter())
+            time.sleep(max(0, due-time.perf_counter()))
+            frame = display().capture(proc)
+            if frame and (not setup or due-start >= 6):
+                pending.append((worker.submit(shown, frame[2], app, ext), frame))
+            while pending and pending[0][0].done():
+                verdict, candidate = pending.popleft()
+                if verdict.result():
+                    if frame is None or frame[1] != candidate[1]:
+                        raise RuntimeError((app, 'covered or changed after capture'))
+                    return candidate
+    if frame:
+        frame[2].save(out / f'failed-{app}.png')
+    raise RuntimeError((app, 'no verified document window'))
+
+
 def window(app, file, trial):
     ext = file.suffix[1:]
-    if shown(ImageGrab.grab(), app, ext):
-        raise RuntimeError('stale document')
+    display()
     start = time.perf_counter()
     proc = sp.Popen([*commands[app], file])
-    setup = app == 'LibreOffice' and trial == 'first'
-    while time.perf_counter() - start < 30:
-        if proc.poll() is not None:
-            raise RuntimeError((app, 'early exit', proc.returncode))
-        if setup and welcome():
-            sp.run(['xdotool', 'key', 'alt+F4'], check=True)
-            setup = False
-            continue
-        im = ImageGrab.grab()
-        captured = time.perf_counter()
-        if setup and time.perf_counter() - start < 6:
-            continue  # Allow the one-time onboarding dialog to appear.
-        if shown(im, app, ext):
-            break
-        time.sleep(.025)
-    else:
-        im.save(out / f'failed-{app}.png')
-        raise RuntimeError(app)
+    captured, client, im = first_frame(proc, app, ext, start,
+                                       app == 'LibreOffice' and trial == 'first')
     time.sleep(max(0, captured + 1 - time.perf_counter()))
     root = psutil.Process(proc.pid)
     memory = root.memory_full_info().pss
@@ -116,7 +167,10 @@ def window(app, file, trial):
             memory += child.memory_full_info().pss
         except psutil.NoSuchProcess:
             continue
-    settled = ImageGrab.grab()
+    check = display().capture(proc)
+    if not check or check[1] != client:
+        raise RuntimeError((app, 'missing, covered or changed client'))
+    settled = check[2]
     im.save(out / f'{app}-{file.stem}-{trial}.png')
     settled.save(out / f'{app}-{file.stem}-{trial}-settled.png')
     if app == 'LibreOffice' and welcome():
@@ -127,6 +181,9 @@ def window(app, file, trial):
     code = proc.wait(timeout=12)
     if code or not shown(settled, app, ext):
         raise RuntimeError((app, file.name, 'import or exit failed', code))
+    save(f'{app}-{file.stem}-{trial}.json',
+         dict(launcher=proc.pid, owner=client.pid, xid=client.xid, region=client.rect,
+              captured_ms=(captured-start)*1000, settled_ms=(check[0]-start)*1000))
     return {'open ms': (captured-start)*1000, 'PSS bytes': memory}
 
 
