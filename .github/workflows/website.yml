@@ -73,6 +73,12 @@ jobs:
           if [[ "$dir" == website ]]; then host=maktab; fi
           for path in "" ar/; do
             [[ -f "$dir/${path}index.html" ]] || continue
-            curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors "https://$host.hamzalabs.dev/$path" -o live.html
-            cmp live.html "$dir/${path}index.html"
+            # A new version takes a moment to reach every Cloudflare location.
+            for attempt in {1..12}; do
+              curl --fail --silent --show-error "https://$host.hamzalabs.dev/$path" -o live.html \
+                && cmp live.html "$dir/${path}index.html" && continue 2
+              sleep 10
+            done
+            echo "::error::https://$host.hamzalabs.dev/$path does not serve the published page"
+            exit 1
           done
