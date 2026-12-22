@@ -17,13 +17,6 @@ SITES_DIR = REPO / "sites"
 MEASUREMENTS = json.loads((HERE / "measurements.json").read_text(encoding="utf-8"))
 ARTWORK_3D = json.loads((HERE / "artwork3d.json").read_text(encoding="utf-8"))
 
-# Use the complete compact window until an approved detail set is imported.
-ROSOOM_DETAIL_READY = all(
-    (IMG_SRC / f"rosoom-detail-{lang}-{theme}{suffix}.webp").is_file()
-    for lang in ("ar", "en") for theme in ("dark", "light") for suffix in ("", "@2x")
-)
-ROSOOM_SECONDARY = "rosoom-detail" if ROSOOM_DETAIL_READY else "rosoom-compact"
-
 APPS_META = [
     {
         "key": "Nosos",
@@ -91,7 +84,7 @@ APPS_META = [
         "formats": [".drawio", "SVG", "PNG"],
         "ar_card_desc": "ارسم الأشكال والأسهم المنحنية من لوحة المفاتيح، وسمِّ مسارات القرار بالعربية، وصدّر SVG أو PNG.",
         "en_card_desc": "Draw shapes and curved connectors from the keyboard, label branches in Arabic, and export SVG or PNG.",
-        "shots": ["rosoom", "rosoom-compact"] + (["rosoom-detail"] if ROSOOM_DETAIL_READY else []),
+        "shots": ["rosoom", "rosoom-compact", "rosoom-detail"],
     },
     {
         "key": "Wathaeq",
@@ -589,7 +582,7 @@ def render_measurements(ctx: RouteCtx, app_key: str) -> str:
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("نتائج القياس على لينكس", "Linux timings", False)}</span>
-          <h2>{tr("زمن فتح الملفات الكبيرة على لينكس", "Opening large files on Linux", False)}</h2>
+          <h2>{tr("زمن ظهور أول محتوى من الملفات الكبيرة على لينكس", "Time to first visible content in large files on Linux", False)}</h2>
         </div>
         <div class="timing-stack">
           {''.join(blocks)}
@@ -1056,37 +1049,37 @@ APP_PAGES = [
         "h1_ar": "رسوم — ارسم مسارات العمل بأسهم وتسميات عربية.",
         "h1_en": "Rosoom — Draw Arabic and English workflows.",
         "lead_ar": "ارسم مخططات الموافقات والإجراءات من اليمين إلى اليسار بأسهم منحنية وطبقات ومحاذاة ذكية، واحفظ ملفات .drawio أو صدّر SVG وPNG.",
-        "lead_en": "Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG.",
+        "lead_en": "Map approval workflows with curved connectors, layers, and smart guides. Save a .drawio file or export a page as SVG or PNG.",
         "facts": [
             ("يفتح ويحفظ ملفات .drawio", "Opens & saves .drawio files"),
             ("أسهم منحنية وطبقات ومحاذاة ذكية", "Curved connectors, layers & smart guides"),
             ("تصدير SVG وPNG", "SVG & PNG export"),
             ("رخصة MPL-2.0", "MPL-2.0 open source"),
         ],
-        "hero_arabic_claim": True,
+        "hero_arabic_claim": False,
         "hero_alt_ar": "تطبيق رسوم يعرض مخطط اعتماد العقود بأسهم منحنية وتسميات عربية وطبقات",
-        "hero_alt_en": "Arabic right-to-left contract approval workflow in Rosoom with curved connectors, Arabic labels, and layers",
+        "hero_alt_en": "Rosoom showing a contract workflow from the initial request to the signed agreement",
         "hero_cap_ar": "مخطط اعتماد العقود في «رسوم» مع الطبقات والمحاذاة الذكية",
-        "hero_cap_en": "Arabic right-to-left contract approval workflow in Rosoom with layers and smart guides",
+        "hero_cap_en": "Contract approval workflow in Rosoom with layers and smart guides",
         "splits": [
             {
                 "k_ar": "تسميات القرار والتفاصيل",
                 "k_en": "Decision branches & detail",
                 "h_ar": "سمِّ مسارات القرار بالعربية وقرّب لتضبط كل وصلة",
-                "h_en": "Label decision branches in Arabic and zoom in on every link",
+                "h_en": "Zoom in to label each decision branch",
                 "p_ar": "ضع «نعم» و«إعادة» مباشرة على الأسهم المنحنية أو المتقطّعة، واضبط النص الرئيسي والسطر الثاني والأبعاد والحدود من لوحة الخصائص الجانبية.",
-                "p_en": "Place labels like نعم and إعادة right on curved or dashed connectors, and fine-tune subtitles, size, and stroke colors from the inspector.",
+                "p_en": "Label the arrows Yes and Revise. Use the properties panel to adjust the shape size, outline color, and second line of text.",
                 "bullets": [
                     ("اتجاه نص مستقل لكل شكل حتى تجمع العربية والمصطلحات الإنجليزية في مخطط واحد.", "Independent text direction per shape so Arabic steps and English terms sit cleanly together."),
                     ("طبقات منفصلة للعناصر الأساسية ولموصلات التدفق مع خيارات الإخفاء والقفل.", "Separate layers for shapes and flow connectors with hide and lock controls."),
                     ("موصلات منحنية ومحاذاة ذكية تحافظ على استقامة الأشكال تلقائيًا.", "Curved bezier connectors and smart guides keep shapes aligned."),
                 ],
-                "shot": ROSOOM_SECONDARY,
-                "arabic_claim": True,
+                "shot": "rosoom-detail",
+                "arabic_claim": False,
                 "alt_ar": "مخطط لمساري المراجعة القانونية والمالية وسهم القرار في تطبيق رسوم",
-                "alt_en": "Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors",
+                "alt_en": "Legal review and Budget check lead to an approval decision with Yes and Revise branches",
                 "cap_ar": "تفاصيل مساري المراجعة وأسهم القرار في «رسوم»",
-                "cap_en": "Arabic review stages and نعم / إعادة decision connectors in Rosoom",
+                "cap_en": "Legal review and budget check in Rosoom",
                 "cap_tag": "Rosoom · .drawio",
             },
         ],
@@ -1101,13 +1094,14 @@ APP_PAGES = [
         "fmt_h_ar": "ما يفتحه «رسوم» وما يحفظه",
         "fmt_h_en": "What Rosoom opens and saves",
         "supported": [
-            ("الفتح", "Open", "مخططات .drawio التي تستخدم الأشكال المدعومة.", "Supported .drawio diagram files."),
+            ("الفتح", "Open", "ملفات draw.io بما فيها الملفات المضغوطة ومتعددة الصفحات.", "Rosoom opens draw.io files, including compressed files and diagrams with multiple pages."),
+            ("العرض", "View", "يعرض «رسوم» ملفات PNG المُصدّرة من draw.io إذا كان المخطط مضمّنًا فيها.", "The viewer opens PNG files exported from draw.io with the diagram embedded."),
             ("الحفظ", "Save", "يحفظ جميع الصفحات في ملف .drawio على جهازك.", "Saves all diagram pages in a .drawio file."),
             ("التصدير", "Export", "يصدّر صفحة واحدة بصيغة SVG أو PNG.", "Exports one page as SVG or PNG."),
         ],
         "limits": [
             ("التصدير لصفحة واحدة", "Single-page export", "التصدير بصيغة SVG أو PNG يحفظ صفحة واحدة في كل مرة. للاحتفاظ بكل الصفحات احفظ بصيغة .drawio.", "Export saves one page at a time as SVG or PNG. Save as .drawio to keep all pages."),
-            ("الأشكال الخاصة", "Specialized shape libraries", "يدعم التطبيق الأشكال القياسية في draw.io؛ قد تُبسّط بعض مكتبات الأشكال الخاصة عند الفتح.", "Standard draw.io shapes open cleanly; specialized third-party shape packs may simplify."),
+            ("الأشكال الخاصة", "Specialized shape libraries", "يدعم التطبيق الأشكال القياسية في draw.io؛ قد تُبسّط بعض مكتبات الأشكال الخاصة عند الفتح.", "Rosoom supports standard draw.io shapes. Some third-party shapes may appear simplified."),
         ],
         "shortcuts": [
             ("R", "مستطيل", "Rectangle"),
@@ -1288,7 +1282,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
     win_mb = mb_str(dl["apps"][key]["files"]["windows"]["bytes"])
 
     splits_html = []
-    splits = [] if slug == "bareed" or (slug == "rosoom" and not ROSOOM_DETAIL_READY) else cfg["splits"]
+    splits = [] if slug == "bareed" else cfg["splits"]
     if slug == "bareed" and (IMG_SRC / "bareed-calendar-ar-dark@2x.webp").is_file():
         # The four whole-window captures replace the legacy inbox and its crop together.
         splits = [
@@ -1531,6 +1525,11 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
          "ابنِ شرائحك بالعربية ورتّب بطاقات الأرقام والقوائم من اليمين، ثم اضغط F5 ليرى الجمهور الشريحة وحدها.",
          "Build right-to-left metric cards and bullet lists, then press F5 so the room sees only the slide.",
          "شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام في تطبيق شرائح", "Arabic right-to-left evening service slide with three metric cards in Shara2e7", "Shara2e7 · PPTX"),
+        ("approval", "rosoom", "rosoom-detail", False, "مخطط اعتماد عقد", "Contract approval",
+         "مسارا المراجعة القانونية والمالية يلتقيان عند قرار واحد", "Legal review and a budget check lead to one decision",
+         "تتبّع السهمين من المراجعة القانونية والمالية إلى «اعتماد؟». يبيّن السهم الأخضر مسار الموافقة، ويعيد السهم المتقطّع العقد للمراجعة.",
+         "Follow both paths to the approval decision. The green Yes arrow leads to signing. The dashed Revise arrow sends the contract back for changes.",
+         "مخطط عقد في رسوم يعرض مساري المراجعة وأسهم نعم وإعادة", "Rosoom contract approval diagram with Yes and Revise arrows", "Rosoom · .drawio"),
         ("contract", "wathaeq", "wathaeq-detail", True, "عقد بصيغة PDF", "A PDF contract",
          "راجع العقد وابحث فيه بالعربية وضع علامة مائية على نسخة", "Review a contract, search in Arabic, and watermark a copy",
          "ابحث عن أي بند عربي داخل ملف PDF، ودوّر الصفحات أو ضع علامة مائية واحفظ نسخة مستقلة تبقي الأصل كما هو.",
@@ -1638,8 +1637,8 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("من داخل التطبيقات", "Inside the apps", False)}</span>
-          <h2>{tr("أربعة ملفات من داخل التطبيقات", "Four documents inside the apps", False)}</h2>
-          <p>{tr("تصفّح تقريرًا وجدول فواتير وعرضًا تقديميًا وعقدًا من داخل التطبيقات.", "Explore a report, an invoice schedule, a slide deck, and a contract in the apps.", False)}</p>
+          <h2>{tr("خمسة ملفات من داخل التطبيقات", "Five documents inside the apps", False)}</h2>
+          <p>{tr("تصفّح تقريرًا وجدول فواتير وعرضًا تقديميًا ومخطط اعتماد وعقدًا من داخل التطبيقات.", "Explore a report, an invoice schedule, a slide deck, an approval diagram, and a contract in the apps.", False)}</p>
         </div>
         <div class="job-tabs" role="tablist" aria-label="أمثلة لأعمال يومية" data-aria-ar="أمثلة لأعمال يومية" data-aria-en="Real tasks across apps">{''.join(job_tabs_html)}</div>
         {''.join(job_panels_html)}
@@ -1652,6 +1651,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           <div>
             <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
             <h2>{tr("مكتب على الويب", "Maktab on the web", False)}</h2>
+            <p>{tr("نعمل على نسخة من «مكتب» لتحرير المستندات والجداول والعروض التقديمية في المتصفح.", "We’re building a version of Maktab for editing documents, spreadsheets, and presentations in your browser.", False)}</p>
             <a class="btn btn-secondary" href="{ctx.web_href}">{tr("حالة تطبيقات الويب", "Web app status", False)}</a>
           </div>
           <div class="web-status-box">

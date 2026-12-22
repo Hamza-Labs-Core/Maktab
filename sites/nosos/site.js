@@ -81,7 +81,7 @@
       }
     },
     "Rosoom": {
-      "tag": "v0.1.8",
+      "tag": "v0.1.9",
       "color": "var(--app-rosoom)",
       "btnColor": "var(--btn-rosoom)",
       "icon": "img/rosoom.svg",
@@ -89,19 +89,19 @@
       "enName": "Rosoom",
       "arRole": "المخططات",
       "enRole": "Diagrams",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.9/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/RosoomSetup-0.1.8-windows-x64.exe",
-          "bytes": 39455160
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.9/RosoomSetup-0.1.9-windows-x64.exe",
+          "bytes": 39491512
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/Rosoom-0.1.8-macos-arm64.tar.gz",
-          "bytes": 17711141
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.9/Rosoom-0.1.9-macos-arm64.tar.gz",
+          "bytes": 17745484
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/Rosoom-0.1.8-linux-x64.tar.gz",
-          "bytes": 21501550
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.9/Rosoom-0.1.9-linux-x64.tar.gz",
+          "bytes": 21541959
         }
       }
     },
@@ -237,8 +237,8 @@
   "rosoom-detail": {
     "w1": 1280,
     "h1": 800,
-    "w2": null,
-    "alwaysAr": true
+    "w2": 2560,
+    "alwaysAr": false
   },
   "wathaeq": {
     "w1": 1280,
@@ -289,7 +289,7 @@
   const APP_SLUGS = ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq", "bareed"];
   const APP_KEYS = ["Nosos", "Jadawel", "Shara2e7", "Rosoom", "Wathaeq", "Bareed"];
   const OS_KEYS = ["windows", "macos", "linux"];
-  const JOB_KEYS = ["report", "sales", "deck", "contract"];
+  const JOB_KEYS = ["report", "sales", "deck", "approval", "contract"];
   const SHOT_NAMES = [
     "nosos", "nosos-report", "jadawel", "jadawel-detail", "jadawel-hijri", "jadawel-hijri-detail",
     "shara2e7", "shara2e7-slide2", "shara2e7-slide3", "shara2e7-slide4",
@@ -373,7 +373,7 @@
       arLink: "تعرّف على رسوم",
       enLink: "Explore Rosoom",
       arCap: "مخططات .drawio بأسهم منحنية وتسميات عربية وإنجليزية وطبقات وتصدير SVG وPNG.",
-      enCap: ".drawio workflows with curved connectors, Arabic/English labels, layers, and SVG/PNG export.",
+      enCap: ".drawio workflows with curved connectors, decision labels, layers, and SVG/PNG export.",
       arAlt: "نافذة تطبيق رسوم يعرض مخطط اعتماد العقود",
       enAlt: "Full window of Rosoom showing a contract approval diagram"
     },
@@ -684,7 +684,7 @@
     link.setAttribute("href", appSiteUrl(app.slug, state.lang));
     link.setAttribute("data-app-site", app.slug);
     link.textContent = state.lang === "ar" ? app.arLink : app.enLink;
-    applyShot(img, app.slug, ["jadawel", "shara2e7", "rosoom", "wathaeq"].includes(app.slug) ? "ar" : state.lang, state.theme);
+    applyShot(img, app.slug, ["jadawel", "shara2e7", "wathaeq"].includes(app.slug) ? "ar" : state.lang, state.theme);
     img.alt = state.lang === "ar" ? app.arAlt : app.enAlt;
     setBidiText(cap, state.lang === "ar" ? app.arCap : app.enCap, state.lang === "ar");
 

@@ -284,7 +284,7 @@
                       <span class="app-hub-role"><span class="ar">المخططات</span><span class="en">Diagrams</span></span>
                     </div>
                   </div>
-                  <span class="version-pill">v0.1.8</span>
+                  <span class="version-pill">v0.1.9</span>
                 </div>
                 <p class="app-hub-desc"><span class="ar">ارسم الأشكال والأسهم المنحنية من لوحة المفاتيح، وسمِّ مسارات القرار بالعربية، وصدّر <bdi dir="ltr">SVG</bdi> أو <bdi dir="ltr">PNG</bdi>.</span><span class="en">Draw shapes and curved connectors from the keyboard, label branches in Arabic, and export SVG or PNG.</span></p>
                 <div class="format-row"><span class="format-tag code"><bdi dir="ltr">.drawio</bdi></span><span class="format-tag code"><bdi dir="ltr">SVG</bdi></span><span class="format-tag code"><bdi dir="ltr">PNG</bdi></span></div>
@@ -330,8 +330,8 @@
       <div class="container">
         <div class="section-head">
           <span class="section-kicker"><span class="ar">من داخل التطبيقات</span><span class="en">Inside the apps</span></span>
-          <h2><span class="ar">أربعة ملفات من داخل التطبيقات</span><span class="en">Four documents inside the apps</span></h2>
-          <p><span class="ar">تصفّح تقريرًا وجدول فواتير وعرضًا تقديميًا وعقدًا من داخل التطبيقات.</span><span class="en">Explore a report, an invoice schedule, a slide deck, and a contract in the apps.</span></p>
+          <h2><span class="ar">خمسة ملفات من داخل التطبيقات</span><span class="en">Five documents inside the apps</span></h2>
+          <p><span class="ar">تصفّح تقريرًا وجدول فواتير وعرضًا تقديميًا ومخطط اعتماد وعقدًا من داخل التطبيقات.</span><span class="en">Explore a report, an invoice schedule, a slide deck, an approval diagram, and a contract in the apps.</span></p>
         </div>
         <div class="job-tabs" role="tablist" aria-label="أمثلة لأعمال يومية" data-aria-ar="أمثلة لأعمال يومية" data-aria-en="Real tasks across apps"><button type="button" class="job-tab" role="tab" aria-selected="true" data-job="report">
               <img src="img/nosos.svg" alt="" width="20" height="20" />
@@ -342,6 +342,9 @@
             </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="deck">
               <img src="img/shara2e7.svg" alt="" width="20" height="20" />
               <span><span class="ar">عرض تقديمي للنتائج</span><span class="en">A quarterly results deck</span></span>
+            </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="approval">
+              <img src="img/rosoom.svg" alt="" width="20" height="20" />
+              <span><span class="ar">مخطط اعتماد عقد</span><span class="en">Contract approval</span></span>
             </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="contract">
               <img src="img/wathaeq.svg" alt="" width="20" height="20" />
               <span><span class="ar">عقد بصيغة <bdi dir="ltr">PDF</bdi></span><span class="en">A PDF contract</span></span>
@@ -391,6 +394,21 @@
                   <span class="mono">Shara2e7 · PPTX</span>
                 </figcaption>
               </figure>
+            </div><div class="job-panel" role="tabpanel" data-job-panel="approval" hidden>
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-rosoom);">
+                  <h3><span class="ar">مسارا المراجعة القانونية والمالية يلتقيان عند قرار واحد</span><span class="en">Legal review and a budget check lead to one decision</span></h3>
+                  <p><span class="ar">تتبّع السهمين من المراجعة القانونية والمالية إلى «اعتماد؟». يبيّن السهم الأخضر مسار الموافقة، ويعيد السهم المتقطّع العقد للمراجعة.</span><span class="en">Follow both paths to the approval decision. The green Yes arrow leads to signing. The dashed Revise arrow sends the contract back for changes.</span></p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-rosoom);" href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom"><span class="ar">تعرّف على رسوم</span><span class="en">Explore Rosoom</span></a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-rosoom);">
+                <img data-shot="rosoom-detail" data-alt-ar="مخطط عقد في رسوم يعرض مساري المراجعة وأسهم نعم وإعادة" data-alt-en="Rosoom contract approval diagram with Yes and Revise arrows" src="img/rosoom-detail-ar-dark.webp" srcset="img/rosoom-detail-ar-dark.webp 1280w, img/rosoom-detail-ar-dark@2x.webp 2560w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="مخطط عقد في رسوم يعرض مساري المراجعة وأسهم نعم وإعادة" />
+                <figcaption>
+                  <span><span class="ar">مخطط اعتماد عقد</span><span class="en">Contract approval</span></span>
+                  <span class="mono">Rosoom · .drawio</span>
+                </figcaption>
+              </figure>
             </div><div class="job-panel" role="tabpanel" data-job-panel="contract" data-arabic-claim="true" hidden>
               <div class="job-header">
                 <div class="job-copy" style="--job-color: var(--app-wathaeq);">
@@ -416,6 +434,7 @@
           <div>
             <span class="dev-pill"><span class="ar">قيد التطوير، غير متاح بعد</span><span class="en">In development, not open yet</span></span>
             <h2><span class="ar">مكتب على الويب</span><span class="en">Maktab on the web</span></h2>
+            <p><span class="ar">نعمل على نسخة من «مكتب» لتحرير المستندات والجداول والعروض التقديمية في المتصفح.</span><span class="en">We’re building a version of Maktab for editing documents, spreadsheets, and presentations in your browser.</span></p>
             <a class="btn btn-secondary" href="web/"><span class="ar">حالة تطبيقات الويب</span><span class="en">Web app status</span></a>
           </div>
           <div class="web-status-box">
