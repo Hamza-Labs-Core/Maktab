@@ -92,7 +92,7 @@
       arLink: "تعرّف على رسوم",
       enLink: "Explore Rosoom",
       arCap: "مخططات .drawio بأسهم منحنية وتسميات عربية وإنجليزية وطبقات وتصدير SVG وPNG.",
-      enCap: ".drawio workflows with curved connectors, Arabic/English labels, layers, and SVG/PNG export.",
+      enCap: ".drawio workflows with curved connectors, decision labels, layers, and SVG/PNG export.",
       arAlt: "نافذة تطبيق رسوم يعرض مخطط اعتماد العقود",
       enAlt: "Full window of Rosoom showing a contract approval diagram"
     },
@@ -403,7 +403,7 @@
     link.setAttribute("href", appSiteUrl(app.slug, state.lang));
     link.setAttribute("data-app-site", app.slug);
     link.textContent = state.lang === "ar" ? app.arLink : app.enLink;
-    applyShot(img, app.slug, ["jadawel", "shara2e7", "rosoom", "wathaeq"].includes(app.slug) ? "ar" : state.lang, state.theme);
+    applyShot(img, app.slug, ["jadawel", "shara2e7", "wathaeq"].includes(app.slug) ? "ar" : state.lang, state.theme);
     img.alt = state.lang === "ar" ? app.arAlt : app.enAlt;
     setBidiText(cap, state.lang === "ar" ? app.arCap : app.enCap, state.lang === "ar");
 

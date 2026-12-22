@@ -518,7 +518,7 @@ def browser_checks() -> None:
                                 page.click("#theme-toggle")
                             diagram.evaluate("img => img.decode()")
                             src = diagram.evaluate("img => img.currentSrc")
-                            assert src.endswith(f"/rosoom-detail-ar-{mode}@2x.webp"), src
+                            assert src.endswith(f"/rosoom-detail-{lang}-{mode}@2x.webp"), src
                     # Switch stage to Rosoom (which has real 2x) -> verify srcset & currentSrc load @2x
                     page.click('.dock-tab[data-stage-app="rosoom"]')
                     stage_info = page.evaluate("""async () => {
@@ -527,6 +527,7 @@ def browser_checks() -> None:
                       return {src: img.src, srcset: img.srcset, cur: img.currentSrc};
                     }""")
                     assert "@2x.webp" in stage_info["srcset"] and "@2x.webp" in stage_info["cur"], stage_info
+                    assert stage_info["cur"].endswith("/rosoom-en-dark@2x.webp"), stage_info
                     assert file_widths[stage_info["cur"].split("/")[-1]] == 2560, stage_info
                     # Verify #arabic-first stays -ar- in EN dark AND after switching to AR light!
                     af_en = page.evaluate("""() => {

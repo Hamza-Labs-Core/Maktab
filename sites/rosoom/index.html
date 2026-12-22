@@ -4,18 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Rosoom — Draw Arabic and English workflows</title>
-  <meta name="description" content="Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG." />
+  <meta name="description" content="Map approval workflows with curved connectors, layers, and smart guides. Save a .drawio file or export a page as SVG or PNG." />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Rosoom — Draw Arabic and English workflows" />
-  <meta property="og:description" content="Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG." />
+  <meta property="og:description" content="Map approval workflows with curved connectors, layers, and smart guides. Save a .drawio file or export a page as SVG or PNG." />
   <meta property="og:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-en.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/rosoom.svg" />
-  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/rosoom-ar-light.webp" imagesrcset="img/rosoom-ar-light.webp 1280w, img/rosoom-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/rosoom-ar-dark.webp" imagesrcset="img/rosoom-ar-dark.webp 1280w, img/rosoom-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/rosoom-en-light.webp" imagesrcset="img/rosoom-en-light.webp 1280w, img/rosoom-en-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/rosoom-en-dark.webp" imagesrcset="img/rosoom-en-dark.webp 1280w, img/rosoom-en-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
@@ -168,7 +168,7 @@
   </header>
   <main id="main">
 
-    <section class="hero" data-arabic-claim="true">
+    <section class="hero">
       <div class="container hero-grid app-hero-grid">
         <div>
           <div class="app-hero-top">
@@ -178,7 +178,7 @@
             </div>
           </div>
           <h1>Rosoom — Draw Arabic and English workflows.</h1>
-          <p class="hero-lead">Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG.</p>
+          <p class="hero-lead">Map approval workflows with curved connectors, layers, and smart guides. Save a .drawio file or export a page as SVG or PNG.</p>
           <div class="hero-ctas">
             <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Rosoom" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/RosoomSetup-0.1.8-windows-x64.exe"><span><span class="btn-label">Download Rosoom for Windows</span> <span class="btn-size">(39.5 MB)</span></span></a>
             <a class="btn btn-secondary" href="#download">All systems</a>
@@ -188,9 +188,9 @@
 
 
         <figure class="shot-frame">
-          <img data-shot="rosoom" data-shot-lang="ar" src="img/rosoom-ar-dark.webp" srcset="img/rosoom-ar-dark.webp 1280w, img/rosoom-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Arabic right-to-left contract approval workflow in Rosoom with curved connectors, Arabic labels, and layers" />
+          <img data-shot="rosoom" src="img/rosoom-en-dark.webp" srcset="img/rosoom-en-dark.webp 1280w, img/rosoom-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Rosoom showing a contract workflow from the initial request to the signed agreement" />
           <figcaption>
-            <span>Arabic right-to-left contract approval workflow in Rosoom with layers and smart guides</span>
+            <span>Contract approval workflow in Rosoom with layers and smart guides</span>
             <span class="mono"><bdi dir="ltr">Rosoom v0.1.8</bdi></span>
           </figcaption>
         </figure>
@@ -198,18 +198,18 @@
     </section>
 
     
-    <section class="section section-band" id="features" data-arabic-claim="true">
+    <section class="section section-band" id="features">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">Decision branches & detail</span>
-          <h3>Label decision branches in Arabic and zoom in on every link</h3>
-          <p>Place labels like نعم and إعادة right on curved or dashed connectors, and fine-tune subtitles, size, and stroke colors from the inspector.</p>
+          <h3>Zoom in to label each decision branch</h3>
+          <p>Label the arrows Yes and Revise. Use the properties panel to adjust the shape size, outline color, and second line of text.</p>
           <ul class="feat-list"><li>Independent text direction per shape so Arabic steps and English terms sit cleanly together.</li><li>Separate layers for shapes and flow connectors with hide and lock controls.</li><li>Curved bezier connectors and smart guides keep shapes aligned.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="rosoom-detail" data-shot-lang="ar" src="img/rosoom-detail-ar-dark.webp" srcset="img/rosoom-detail-ar-dark.webp 1280w, img/rosoom-detail-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" loading="lazy" alt="Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors" />
+          <img data-shot="rosoom-detail" src="img/rosoom-detail-en-dark.webp" srcset="img/rosoom-detail-en-dark.webp 1280w, img/rosoom-detail-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" loading="lazy" alt="Legal review and Budget check lead to an approval decision with Yes and Revise branches" />
           <figcaption>
-            <span>Arabic review stages and نعم / إعادة decision connectors in Rosoom</span>
+            <span>Legal review and budget check in Rosoom</span>
             <span class="mono">Rosoom · .drawio</span>
           </figcaption>
         </figure>
