@@ -275,7 +275,12 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#btnOpenTop:focus").waitFor();
     for (const app of ["wathaeq", "shara2e7"]) {
       await page.locator('[data-app="' + app + '"]').click();
-      await editor.waitFor();
+      if (app === "shara2e7") {
+        await page.locator('#shara2e7Toolbar[role="toolbar"]').waitFor();
+        assert.equal(await editor.isVisible(), false);
+      } else {
+        await editor.waitFor();
+      }
       await page.locator("#btnSaveTop:disabled").waitFor();
       await page.locator("#btnCloseDoc").click();
       await page.locator("#btnOpenTop:focus").waitFor();
