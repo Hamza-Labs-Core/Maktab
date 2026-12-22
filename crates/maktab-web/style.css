@@ -2476,6 +2476,8 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 /* The editing overlay uses page coordinates. Pan both layers together on narrow screens. */
 @media (max-width: 900px) {
   .engine-panel .engine-stage.rich { overflow-x: auto; }
+  html[dir="rtl"] .engine-panel .engine-stage.rich { direction: rtl; }
+  .engine-stage.rich .engine-overlay { direction: ltr; }
   .engine-panel .engine-stage.rich :is(.engine-canvas, .engine-overlay) { min-width: 816px; }
 }
 @media screen {
@@ -2788,6 +2790,7 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
 }
 .editor-view:has(#wathaeqViewer) #enginePanel {
   grid-area: 2 / 2;
+  container-type: size;
   overflow: auto;
   min-width: 0;
   padding: 16px;
@@ -2802,6 +2805,7 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
 .editor-view:has(#wathaeqViewer) #engineCanvas {
   width: auto;
   max-width: 100%;
+  max-height: calc(100cqh - 32px);
   height: auto;
   border: 0;
 }
@@ -2839,5 +2843,7 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
 }
 @media (max-width: 480px) {
   .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shell:not(:has(.editor-view.active)) .app-card { min-height: 84px; gap: 6px; }
+  .shell:not(:has(.editor-view.active)) .workspace-window { min-height: 0; }
   .shortcuts-card .shortcut-list { gap: 8px; }
 }
