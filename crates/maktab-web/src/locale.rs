@@ -547,7 +547,27 @@ impl LocaleStrings {
     }
 }
 
-/// Verify that `ar.json` and `en.json` contain the exact same non-empty key set.
+/// Extracts sorted `{placeholder}` tokens from a locale template string.
+fn extract_placeholders(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let name = &after[..end];
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            out.push(name.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    out.sort();
+    out
+}
+
+/// Verify that `ar.json` and `en.json` contain the exact same non-empty key set
+/// and matching `{placeholder}` tokens for every key.
 pub fn verify_locale_key_parity() -> Result<usize, String> {
     let ar: BTreeMap<String, String> =
         serde_json::from_str(AR_JSON).map_err(|e| format!("invalid ar.json: {e}"))?;
@@ -558,8 +578,15 @@ pub fn verify_locale_key_parity() -> Result<usize, String> {
         if value.trim().is_empty() {
             return Err(format!("empty Arabic string for key `{key}`"));
         }
-        if !en.contains_key(key) {
+        let Some(en_val) = en.get(key) else {
             return Err(format!("missing key `{key}` in en.json"));
+        };
+        let ar_ph = extract_placeholders(value);
+        let en_ph = extract_placeholders(en_val);
+        if ar_ph != en_ph {
+            return Err(format!(
+                "placeholder mismatch for key `{key}`: ar={ar_ph:?} vs en={en_ph:?}"
+            ));
         }
     }
     for (key, value) in &en {
@@ -575,4 +602,19 @@ pub fn verify_locale_key_parity() -> Result<usize, String> {
     let _ = LocaleStrings::load(Locale::Ar);
     let _ = LocaleStrings::load(Locale::En);
     Ok(ar.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locale_placeholders_match_between_arabic_and_english() {
+        let count = verify_locale_key_parity().expect("locale keys and placeholders must match");
+        assert!(count > 0);
+        assert_eq!(
+            extract_placeholders("الفقرة {n} من {total}"),
+            extract_placeholders("Paragraph {n} of {total}")
+        );
+    }
 }
