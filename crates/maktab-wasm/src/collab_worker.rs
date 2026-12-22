@@ -43,6 +43,12 @@ pub enum WorkerBridgeOutput {
         offer: OfferMetadata,
         raw: Vec<u8>,
     },
+    /// D9: Instruct the host to durably prune a confirmed/retired outbox operation (e.g.
+    /// when a matching `ACK` arrives with `ack.lsn <= committed_lsn` after compaction).
+    PruneOutboxOp {
+        op_id: OperationId,
+        lsn: u64,
+    },
     Notice(WorkerBridgeNotice),
     RequestSnapshot {
         checkpoint_id: uuid::Uuid,
@@ -131,28 +137,14 @@ impl CollabWorkerBridge {
         self.storage_persisted = persisted;
     }
 
-    /// Confirm that the host durably persisted a previously delivered update at `lsn`.
-    /// Only after this confirmation does the bridge advance `committed_lsn`, prune matching
-    /// `pending_ops`/`acked_ops`, and transition to `Synced` when caught up.
+    /// D8: Single host durability confirmation API.
+    ///
+    /// Confirms that the host durably persisted a previously delivered update at `lsn`,
+    /// advances `committed_lsn`, prunes matching `pending_ops`/`acked_ops`, and returns ALL
+    /// resulting outbound actions — including any deferred continuation `NEED(MissingTail)`
+    /// from the durable `committed_lsn` once in-flight deliveries drain, plus the updated
+    /// status `Notice`.
     pub fn confirm_update_persisted(
-        &mut self,
-        lsn: u64,
-    ) -> Result<WorkerBridgeNotice, WireErrorCode> {
-        let outputs = self.confirm_update_persisted_outputs(lsn)?;
-        let notice = outputs
-            .into_iter()
-            .find_map(|o| match o {
-                WorkerBridgeOutput::Notice(n) => Some(n),
-                _ => None,
-            })
-            .unwrap_or_else(|| self.notice(self.derive_status_label(), None));
-        Ok(notice)
-    }
-
-    /// B6: Confirm host persistence of `lsn` and return BOTH the updated status notice AND any
-    /// deferred continuation `NEED(MissingTail)` from the durable `committed_lsn` once all
-    /// in-flight deliveries drain.
-    pub fn confirm_update_persisted_outputs(
         &mut self,
         lsn: u64,
     ) -> Result<Vec<WorkerBridgeOutput>, WireErrorCode> {
@@ -578,7 +570,7 @@ impl CollabWorkerBridge {
             }
             FrameBody::Ack(ack) => {
                 // Verify BOTH `op_id` and `sha256` digest! Never emit `Synced` on an
-                // unknown/mismatched ACK or while the committed echo is still pending.
+                // unknown/mismatched ACK or while an unconfirmed future echo is still pending.
                 let expected = self.pending_ops.get(&ack.op_id).copied();
                 if expected != Some(ack.sha256) {
                     self.inbound.reset_on_disconnect();
@@ -592,10 +584,23 @@ impl CollabWorkerBridge {
                     ];
                 }
                 self.pending_ops.remove(&ack.op_id);
-                self.acked_ops.insert(ack.op_id);
                 self.server_head_lsn = self.server_head_lsn.max(ack.lsn);
+                let mut outs = Vec::new();
+                if ack.lsn <= self.committed_lsn {
+                    // D9: Operation is already covered by our durable committed state (e.g.
+                    // lost ACK followed by compaction/snapshot) -> retire immediately and
+                    // instruct the host to durably prune it from the outbox!
+                    self.acked_ops.remove(&ack.op_id);
+                    outs.push(WorkerBridgeOutput::PruneOutboxOp {
+                        op_id: ack.op_id,
+                        lsn: ack.lsn,
+                    });
+                } else {
+                    self.acked_ops.insert(ack.op_id);
+                }
                 let label = self.derive_status_label();
-                vec![WorkerBridgeOutput::Notice(self.notice(label, None))]
+                outs.push(WorkerBridgeOutput::Notice(self.notice(label, None)));
+                outs
             }
             FrameBody::Snapshot(snap) => {
                 self.pending_snapshot = true;
@@ -886,7 +891,14 @@ mod tests {
             .any(|o| matches!(o, WorkerBridgeOutput::DeliverUpdate { .. })));
         assert_eq!(bridge.committed_lsn(), 0);
         // Host confirms durable journal write -> NOW truly Synced!
-        let confirmed = bridge.confirm_update_persisted(1).expect("confirm lsn 1");
+        let confirmed_outs = bridge.confirm_update_persisted(1).expect("confirm lsn 1");
+        let confirmed = confirmed_outs
+            .iter()
+            .find_map(|o| match o {
+                WorkerBridgeOutput::Notice(n) => Some(n),
+                _ => None,
+            })
+            .expect("notice");
         assert_eq!(confirmed.status_ar, "تمت المزامنة");
         assert_eq!(bridge.committed_lsn(), 1);
 
@@ -1051,9 +1063,16 @@ mod tests {
         assert!(retry_outs
             .iter()
             .any(|o| matches!(o, WorkerBridgeOutput::DeliverUpdate { .. })));
-        let synced = bridge
+        let synced_outs = bridge
             .confirm_update_persisted(1)
             .expect("host persistence confirmation succeeds");
+        let synced = synced_outs
+            .iter()
+            .find_map(|o| match o {
+                WorkerBridgeOutput::Notice(n) => Some(n),
+                _ => None,
+            })
+            .expect("notice");
         assert_eq!(bridge.committed_lsn(), 1);
         assert_eq!(synced.status_en, SyncStatusLabel::Synced.text(Locale::En));
         assert_eq!(synced.status_ar, SyncStatusLabel::Synced.text(Locale::Ar));
@@ -1165,7 +1184,14 @@ mod tests {
         );
         assert_eq!(bridge.derive_status_label(), SyncStatusLabel::CatchingUp);
 
-        let confirmed = bridge.confirm_update_persisted(1).unwrap();
+        let confirmed_outs = bridge.confirm_update_persisted(1).unwrap();
+        let confirmed = confirmed_outs
+            .iter()
+            .find_map(|o| match o {
+                WorkerBridgeOutput::Notice(n) => Some(n),
+                _ => None,
+            })
+            .expect("notice");
         assert_eq!(
             confirmed.status_en,
             SyncStatusLabel::Synced.text(Locale::En)
@@ -1372,19 +1398,19 @@ mod tests {
         );
         assert_eq!(async_bridge.committed_lsn(), 0);
         for lsn in 1..=63u64 {
-            let outs = async_bridge.confirm_update_persisted_outputs(lsn).unwrap();
+            let outs = async_bridge.confirm_update_persisted(lsn).unwrap();
             assert!(!outs
                 .iter()
                 .any(|o| matches!(o, WorkerBridgeOutput::SendBinary(_))));
         }
-        let final_outs = async_bridge.confirm_update_persisted_outputs(64).unwrap();
+        let final_outs = async_bridge.confirm_update_persisted(64).unwrap();
         let deferred_need = final_outs
             .iter()
             .find_map(|o| match o {
                 WorkerBridgeOutput::SendBinary(b) => Some(decode_frame(b, Some(doc)).unwrap()),
                 _ => None,
             })
-            .expect("B6: confirming LSN 64 must emit deferred continuation NEED(after_lsn=64)");
+            .expect("D8/B6: confirm_update_persisted(64) MUST return deferred continuation NEED(after_lsn=64)");
         assert!(matches!(
             deferred_need.body,
             FrameBody::Need(ref n) if n.after_lsn == 64 && n.reason == NeedReason::MissingTail
@@ -1464,6 +1490,79 @@ mod tests {
                         && n.status_ar == SyncStatusLabel::EpochResetPending.text(Locale::Ar)
             )),
             "B7: worker must emit EpochResetPending notice with StaleEpoch, got {outs:?}"
+        );
+    }
+
+    #[test]
+    fn d9_worker_retires_matching_ack_at_or_below_committed_lsn_immediately() {
+        let doc = DocumentId(Uuid::from_u128(0xD901));
+        let mut bridge = CollabWorkerBridge::new(doc, PeerId(79), 1, 5);
+        bridge.set_storage_persisted(true);
+        let op1 = OperationId(Uuid::from_u128(0xD902));
+        let raw1 = b"d9-payload".to_vec();
+        let dig1 = Digest(sha256_array(&raw1));
+        bridge.track_local_pending_op(op1, dig1);
+
+        let _ = bridge
+            .start_session(
+                HelloPayload {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    peer: PeerId(79),
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                    last_lsn: 5,
+                    generation: 1,
+                    capabilities: 1,
+                },
+                1_000,
+                false,
+            )
+            .unwrap();
+        let welcome = encode_frame(
+            doc,
+            1,
+            1,
+            &FrameBody::Welcome(WelcomePayload {
+                session: Uuid::from_u128(0xD903),
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                head_lsn: 5,
+                floor_lsn: 5,
+                vector: Vec::new(),
+                generation: 1,
+                limits: WireLimits::default(),
+                heartbeat_ms: 10_000,
+            }),
+        )
+        .unwrap();
+        let _ = bridge.on_binary_message(&welcome, 1_010);
+
+        // Duplicate ACK at LSN 3 (<= committed_lsn 5) after compaction MUST retire op1 at once!
+        let ack = encode_frame(
+            doc,
+            1,
+            2,
+            &FrameBody::Ack(AckPayload {
+                op_id: op1,
+                lsn: 3,
+                sha256: dig1,
+                vector: Vec::new(),
+            }),
+        )
+        .unwrap();
+        let outs = bridge.on_binary_message(&ack, 1_020);
+        assert!(
+            outs.iter().any(|o| matches!(
+                o,
+                WorkerBridgeOutput::PruneOutboxOp { op_id, lsn } if *op_id == op1 && *lsn == 3
+            )),
+            "D9: worker MUST instruct host to durably prune retired op1, outs={outs:?}"
+        );
+        assert_eq!(
+            bridge.derive_status_label(),
+            SyncStatusLabel::Synced,
+            "D9: worker MUST retire matching ACK with ack.lsn <= committed_lsn immediately and reach Synced, outs={outs:?}"
         );
     }
 }

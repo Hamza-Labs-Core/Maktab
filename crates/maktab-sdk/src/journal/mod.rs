@@ -112,6 +112,8 @@ pub enum JournalError {
     LeaseConflict,
     /// Document cache was locked or purged due to access revocation.
     Revoked,
+    /// Edit or wire frame exceeds protocol control/update frame size limits.
+    BudgetExceeded,
     /// Underlying SQLite/IDB/OPFS I/O error.
     IoFailed,
     /// Encryption/randomness failure.
@@ -125,6 +127,7 @@ impl From<JournalError> for CollabError {
                 code: CorruptInputCode::DigestMismatch,
             },
             JournalError::Revoked => CollabError::PermissionDenied,
+            JournalError::BudgetExceeded => CollabError::BudgetExceeded,
             JournalError::QuotaExhausted | JournalError::IoFailed | JournalError::LeaseConflict => {
                 CollabError::StorageFailed
             }

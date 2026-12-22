@@ -719,6 +719,18 @@ impl CollabEngine for FailCommitEngine {
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
         self.inner.redo(origin)
     }
+    fn inspect_text_identities(
+        &self,
+        target: EntityId,
+    ) -> Result<Vec<maktab_collab::engine::TextCharIdentity>, CollabError> {
+        self.inner.inspect_text_identities(target)
+    }
+    fn import_snapshot_preserving_history(
+        &mut self,
+        cp: &Checkpoint,
+    ) -> Result<Applied, CollabError> {
+        self.inner.import_snapshot_preserving_history(cp)
+    }
     fn prepare_transact(
         &mut self,
         origin: LocalOrigin,
@@ -1017,6 +1029,18 @@ impl CollabEngine for SteppedReplayEngine {
     }
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch, CollabError> {
         self.inner.redo(origin)
+    }
+    fn inspect_text_identities(
+        &self,
+        target: EntityId,
+    ) -> Result<Vec<maktab_collab::engine::TextCharIdentity>, CollabError> {
+        self.inner.inspect_text_identities(target)
+    }
+    fn import_snapshot_preserving_history(
+        &mut self,
+        cp: &Checkpoint,
+    ) -> Result<Applied, CollabError> {
+        self.inner.import_snapshot_preserving_history(cp)
     }
     fn prepare_transact(
         &mut self,

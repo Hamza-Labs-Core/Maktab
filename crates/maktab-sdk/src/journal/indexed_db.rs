@@ -781,6 +781,21 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         let (old_cp, old_pend, pruned_refs) = {
             let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
             self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            // D6: Reject older epochs AND lower checkpoint LSNs inside the write critical section.
+            if let Some(existing) = guard.docs.get(&Self::doc_key(scope)) {
+                let stale_epoch = cp.at.epoch < existing.epoch;
+                let lower_lsn = cp.at.epoch == existing.epoch
+                    && existing.checkpoint_epoch == Some(existing.epoch)
+                    && existing.checkpoint_lsn.is_some_and(|l| at_lsn < l);
+                if stale_epoch || lower_lsn {
+                    drop(guard);
+                    let _ = self.opfs.delete_file(&cp_ref.path);
+                    if let Some(ref pr) = pend_ref {
+                        let _ = self.opfs.delete_file(&pr.path);
+                    }
+                    return Err(JournalError::CorruptStorage);
+                }
+            }
             let rec = guard
                 .docs
                 .entry(Self::doc_key(scope))

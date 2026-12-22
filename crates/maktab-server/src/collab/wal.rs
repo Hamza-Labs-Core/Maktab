@@ -402,6 +402,7 @@ struct StoredWalEntry {
 struct StoredOutboxEntry {
     event_id: Uuid,
     lsn: u64,
+    epoch: u32,
     dek_id: KeyId,
     encrypted_event: Vec<u8>,
     dispatched_at_ms: Option<u64>,
@@ -1096,6 +1097,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
             StoredOutboxEntry {
                 event_id: input.outbox_event_id,
                 lsn: new_lsn,
+                epoch: input.expected_epoch,
                 dek_id: active_dek,
                 encrypted_event,
                 dispatched_at_ms: None,
@@ -1199,14 +1201,13 @@ impl RoomWalStore for InMemoryRoomWalStore {
         items.sort_by_key(|e| (e.lsn, e.event_id));
         let mut out = Vec::with_capacity(items.len());
         for ev in items {
-            let epoch = st.changes.get(&ev.lsn).map_or(st.row.epoch, |c| c.epoch);
             let payload = open_collab_payload_with_dek(
                 cipher_key,
                 ev.dek_id,
                 scope.tenant_id,
                 scope.workspace_id,
                 scope.doc_id,
-                epoch,
+                ev.epoch,
                 ev.lsn,
                 CollabPayloadKind::OutboxEvent,
                 &ev.encrypted_event,
@@ -2458,7 +2459,16 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let rows = tx
                 .query(
                     "SELECT o.event_id, o.lsn, o.dek_id, o.encrypted_event, \
-                            coalesce(c.epoch, r.epoch) \
+                            coalesce( \
+                                c.epoch, \
+                                (SELECT rc.epoch FROM collab_receipts rc \
+                                  WHERE rc.tenant_id = o.tenant_id \
+                                    AND rc.workspace_id = o.workspace_id \
+                                    AND rc.doc_id = o.doc_id \
+                                    AND rc.lsn = o.lsn \
+                                  LIMIT 1), \
+                                r.epoch \
+                            ) \
                        FROM collab_outbox o \
                        JOIN collab_rooms r \
                          ON r.tenant_id = o.tenant_id AND r.workspace_id = o.workspace_id \

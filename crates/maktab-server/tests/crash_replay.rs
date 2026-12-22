@@ -3094,6 +3094,25 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
         .prune_covered_changes(fx.scope, shallow_res.new_fence, 1)
         .expect("shallow-epoch exception permits pruning epoch < active.epoch covered by archived full checkpoint");
     assert_eq!(pruned, 1);
+
+    // 4. Regression (found by randomized convergence test): after pruning epoch-1 WAL row 1
+    //    and advancing collab_rooms.epoch to 2, reopening the room MUST still decrypt the
+    //    undispatched epoch-1 collab_outbox row using its real epoch from collab_receipts!
+    let mut admin = postgres::Client::connect(&fx.db_url, postgres::NoTls).unwrap();
+    admin
+        .execute(
+            "UPDATE collab_rooms SET lease_until = pg_catalog.clock_timestamp() - interval '1 second'",
+            &[],
+        )
+        .unwrap();
+    drop(room);
+    let reopened = fx
+        .open_room(Uuid::from_u128(0x9209), fx.key.clone())
+        .expect(
+            "reopen after shallow epoch + WAL prune must decrypt undispatched epoch-1 outbox row",
+        );
+    assert_eq!(reopened.room().epoch, 2);
+    assert_eq!(reopened.pending_outbox_events().len(), 1);
 }
 
 #[test]

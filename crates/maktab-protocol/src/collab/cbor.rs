@@ -619,6 +619,25 @@ pub fn encode_offer_cbor(offer: &OfferMetadata) -> Result<Vec<u8>, CollabError> 
     encode_map_with_limit(fields, MAX_CONTROL_FRAME_BYTES)
 }
 
+/// D5: Shared validation ensuring an `OfferMetadata` fits within `MAX_CONTROL_FRAME_BYTES`
+/// even in its full server-broadcast / replay form (with `actor`, `lsn`, and `peer_counter`
+/// populated at worst-case CBOR sizes) AND that its raw update payload fits within
+/// `MAX_UPDATE_FRAME_BYTES`.
+///
+/// Called by BOTH the SDK (before journaling) and server admission (before WAL commit) so
+/// an edit can never be journaled or committed if it cannot be sent, broadcast, or replayed.
+pub fn validate_offer_server_broadcast_budget(offer: &OfferMetadata) -> Result<usize, CollabError> {
+    if offer.bytes as usize > MAX_UPDATE_FRAME_BYTES {
+        return Err(CollabError::BudgetExceeded);
+    }
+    let mut worst_case = offer.clone();
+    worst_case.actor = Some(ActorId(Uuid::from_u128(u128::MAX)));
+    worst_case.lsn = Some(u64::MAX);
+    worst_case.peer_counter = Some(u64::MAX);
+    let encoded = encode_offer_cbor(&worst_case)?;
+    Ok(encoded.len())
+}
+
 /// Decode and strictly validate a deterministic CBOR `OfferMetadata` payload.
 pub fn decode_offer_cbor(bytes: &[u8]) -> Result<OfferMetadata, CollabError> {
     let mut map = decode_map_with_limit(bytes, MAX_CONTROL_FRAME_BYTES)?;

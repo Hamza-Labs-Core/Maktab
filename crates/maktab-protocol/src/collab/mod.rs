@@ -10,7 +10,9 @@ pub mod frame;
 pub mod limits;
 pub mod types;
 
-pub use cbor::{decode_offer_cbor, encode_offer_cbor, OfferMetadata};
+pub use cbor::{
+    decode_offer_cbor, encode_offer_cbor, validate_offer_server_broadcast_budget, OfferMetadata,
+};
 pub use control::{
     decode_ack, decode_error, decode_hello, decode_need, decode_ping_pong, decode_presence,
     decode_reset, decode_snapshot, decode_welcome, encode_ack, encode_error, encode_hello,

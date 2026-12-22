@@ -66,6 +66,9 @@ self.onmessage = async (event) => {
         args.checkpoint
       );
       result = { ref };
+    } else if (op === "pruneOutbox") {
+      await journal.pruneOutboxEntry(args.scope, args.opId);
+      result = { ok: true };
     } else if (op === "commitEpochReset") {
       journal.failNextIdbCommit = Boolean(args.failNextIdbCommit);
       await journal.commitEpochResetAtomic(
@@ -1182,3 +1185,442 @@ for (const engine of [chromium, firefox, webkit]) {
     }
   );
 }
+
+test(
+  "D6 + D7: stale checkpoint save cannot overwrite newer epoch/LSN, and fresh browser joining epoch-2 document appends ordinary edits to outbox",
+  async (t) => {
+    const origin = await serveHarness(t);
+    const userDataDir = mkdtempSync(join(tmpdir(), "maktab-journal-d6-d7-"));
+    const context = await chromium.launchPersistentContext(userDataDir);
+    t.after(async () => {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    });
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(origin);
+
+    const key = Array.from({ length: 32 }, (_, i) => (0x81 + i) & 0xff);
+    const call = (name: string, op: string, args: Record<string, unknown> = {}) =>
+      page.evaluate(({ n, o, a }) => (window as any).callWorker(n, o, a), {
+        n: name,
+        o: op,
+        a: args,
+      });
+    const assertOk = (res: any, label: string) => {
+      assert.equal(res.ok, true, `${label} failed: ${JSON.stringify(res.error ?? res)}`);
+    };
+
+    // D6 on BOTH storage backends ("opfs" and "indexeddb-blobs"):
+    for (const backend of ["opfs", "indexeddb-blobs"]) {
+      const dbName = `maktab.collab.d6.${backend}.${Date.now()}`;
+      const opfsDirName = `maktab-opfs-d6-${backend}-${Date.now()}`;
+      const scope = {
+        accountId: "00000000-0000-0000-0000-00000000d601",
+        region: "me-ksa",
+        docId: "00000000-0000-0000-0000-00000000d602",
+      };
+      await page.evaluate(() => (window as any).spawnWorker("wd6"));
+      assertOk(
+        await call("wd6", "open", { key, options: { dbName, opfsDirName, forceBackend: backend } }),
+        `D6 (${backend}): open`
+      );
+      assertOk(await call("wd6", "acquireLease", { scope, leaseId: "d6-l1" }), "D6: acquireLease");
+      assertOk(
+        await call("wd6", "commitEpochReset", {
+          scope,
+          branch: {
+            branchId: "d6-branch-1",
+            oldEpoch: 1,
+            newEpoch: 2,
+            createdAtMs: 1000,
+            unsentOutbox: [],
+          },
+          newEpoch: 2,
+          newFloorLsn: 10,
+          newPeer: 22,
+          newCheckpoint: { epoch: 2, snapshot: "e2-lsn10", pending: null },
+        }),
+        "D6: reset to epoch 2 @ 10"
+      );
+
+      // Queued epoch-1 checkpoint MUST be rejected!
+      const staleE1 = await call("wd6", "saveCheckpoint", {
+        scope,
+        atLsn: 99,
+        checkpoint: { epoch: 1, snapshot: "stale-e1-overwrite", pending: null },
+      });
+      assert.equal(
+        staleE1.ok,
+        false,
+        `D6 (${backend}): stale epoch-1 checkpoint save MUST be rejected after epoch-2 reset`
+      );
+
+      // Lower-LSN checkpoint in epoch 2 MUST also be rejected!
+      const staleLsn = await call("wd6", "saveCheckpoint", {
+        scope,
+        atLsn: 5,
+        checkpoint: { epoch: 2, snapshot: "stale-e2-lsn5", pending: null },
+      });
+      assert.equal(
+        staleLsn.ok,
+        false,
+        `D6 (${backend}): lower-LSN checkpoint save MUST be rejected`
+      );
+
+      const docAfterD6 = await call("wd6", "loadDoc", { scope });
+      assertOk(docAfterD6, "D6: loadDoc");
+      assert.equal(docAfterD6.result.epoch, 2);
+      assert.equal(docAfterD6.result.committedLsn, 10);
+      assert.equal(docAfterD6.result.committedCheckpoint.snapshot, "e2-lsn10");
+      await call("wd6", "close");
+      await page.evaluate(() => (window as any).killWorker("wd6"));
+    }
+
+    // D7: Brand-new browser joins an already-reset epoch-2 document, installs epoch-2 checkpoint,
+    //     and makes its FIRST ordinary edit with assigned peer 19 -> MUST go to outbox, NOT recovery!
+    const dbName7 = `maktab.collab.d7.${Date.now()}`;
+    const opfsDirName7 = `maktab-opfs-d7-${Date.now()}`;
+    const scope7 = {
+      accountId: "00000000-0000-0000-0000-00000000d701",
+      region: "me-ksa",
+      docId: "00000000-0000-0000-0000-00000000d702",
+    };
+    await page.evaluate(() => (window as any).spawnWorker("wd7"));
+    assertOk(
+      await call("wd7", "open", { key, options: { dbName: dbName7, opfsDirName: opfsDirName7 } }),
+      "D7: open"
+    );
+    assertOk(
+      await call("wd7", "acquireLease", { scope: scope7, leaseId: "d7-l1" }),
+      "D7: acquireLease"
+    );
+    assertOk(
+      await call("wd7", "saveCheckpoint", {
+        scope: scope7,
+        atLsn: 10,
+        checkpoint: { epoch: 2, snapshot: "joined-at-epoch-2", pending: null },
+      }),
+      "D7: save initial epoch-2 checkpoint"
+    );
+    assertOk(
+      await call("wd7", "appendOutbox", {
+        scope: scope7,
+        entry: {
+          epoch: 2,
+          localSeq: 1,
+          peerCounter: 1,
+          opId: "d7-ordinary-edit",
+          peer: 19,
+          text: "first-edit-on-epoch-2",
+        },
+        peerCounter: 1,
+        maxEngineClock: 1,
+      }),
+      "D7: append ordinary edit on epoch 2"
+    );
+    const docAfterD7 = await call("wd7", "loadDoc", { scope: scope7 });
+    assertOk(docAfterD7, "D7: loadDoc");
+    assert.equal(
+      docAfterD7.result.outbox.length,
+      1,
+      `D7: ordinary edit on joined epoch-2 document MUST go to outbox, not recovery! doc=${JSON.stringify(docAfterD7.result)}`
+    );
+    assert.equal(docAfterD7.result.outbox[0].opId, "d7-ordinary-edit");
+    assert.equal(docAfterD7.result.peer, 19);
+    assert.equal(docAfterD7.result.recoveryBranches.length, 0);
+
+    await call("wd7", "close");
+    await page.evaluate(() => (window as any).killWorker("wd7"));
+  }
+);
+
+test(
+  "Seeded randomized browser journal durability model across OPFS and IndexedDB backends",
+  { timeout: 120_000 },
+  async (t) => {
+    const origin = await serveHarness(t);
+    const userDataDir = mkdtempSync(join(tmpdir(), "maktab-pw-rand-"));
+    const context = await chromium.launchPersistentContext(userDataDir);
+    t.after(async () => {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    });
+
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(origin);
+    const call = (name: string, op: string, args: Record<string, unknown> = {}) =>
+      page.evaluate(({ n, o, a }) => (window as any).callWorker(n, o, a), {
+        n: name,
+        o: op,
+        a: args,
+      });
+    const assertOk = (res: any, label: string) => {
+      assert.equal(res.ok, true, `${label} failed: ${JSON.stringify(res.error ?? res)}`);
+    };
+
+    // Deterministic SplitMix32 PRNG.
+    const makeRng = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x9e3779b9) >>> 0;
+        let z = state;
+        z = Math.imul(z ^ (z >>> 16), 0x85ebca6b) >>> 0;
+        z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35) >>> 0;
+        return ((z ^ (z >>> 16)) >>> 0) / 0x100000000;
+      };
+    };
+
+    const seeds = [0x1001, 0x2002, 0x3003, 0x4004];
+    const key = Array.from({ length: 32 }, (_, i) => (i * 29 + 13) & 0xff);
+
+    for (const seed of seeds) {
+      const rng = makeRng(seed);
+      const dbName = `maktab.collab.rand.${seed}.${Date.now()}`;
+      const opfsDirName = `maktab-opfs-rand-${seed}-${Date.now()}`;
+      const scope = {
+        accountId: `00000000-0000-0000-0000-${seed.toString(16).padStart(12, "0")}`,
+        region: "me-ksa",
+        docId: `11111111-1111-1111-1111-${seed.toString(16).padStart(12, "0")}`,
+      };
+      const canary = `CANARY-BROWSER-RAND-${seed}`;
+
+      // Reference model state.
+      let modelEpoch = 1;
+      let modelCommittedLsn = 0;
+      let modelPeer = 11;
+      let modelPeerCounter = 0;
+      let modelLocalSeq = 0;
+      let modelOutbox = new Map<string, { epoch: number; text: string }>();
+      let modelBranches = new Map<string, { oldEpoch: number; ops: string[] }>();
+      let modelReapplied = new Map<string, Map<number, string>>();
+      let branchSeq = 0;
+      let workerGen = 0;
+      let workerId = `w-rand-${seed}-0`;
+      let currentBackend: "opfs" | "indexeddb-blobs" = seed % 2 === 0 ? "opfs" : "indexeddb-blobs";
+
+      const openWorker = async (backend: "opfs" | "indexeddb-blobs") => {
+        workerGen += 1;
+        workerId = `w-rand-${seed}-${workerGen}`;
+        await page.evaluate((id) => (window as any).spawnWorker(id), workerId);
+        assertOk(
+          await call(workerId, "open", {
+            key,
+            options: { dbName, opfsDirName, forceBackend: backend },
+          }),
+          `seed=${seed} open(${backend})`
+        );
+        assertOk(
+          await call(workerId, "acquireLease", { scope, leaseId: `lease-${workerGen}` }),
+          `seed=${seed} acquireLease`
+        );
+      };
+
+      await openWorker(currentBackend);
+
+      for (let step = 0; step < 30; step++) {
+        const roll = rng();
+        if (roll < 0.30) {
+          // Ordinary outbox append (mix of ASCII, Arabic, and canary markers).
+          modelLocalSeq += 1;
+          modelPeerCounter += 1;
+          const opId = `op-${seed}-${step}-${modelPeerCounter}`;
+          const text = `${canary}:s${step}:مرحبا`;
+          const res = await call(workerId, "appendOutbox", {
+            scope,
+            entry: {
+              epoch: modelEpoch,
+              localSeq: modelLocalSeq,
+              peerCounter: modelPeerCounter,
+              opId,
+              peer: modelPeer,
+              text,
+            },
+            peerCounter: modelPeerCounter,
+            maxEngineClock: modelPeerCounter,
+          });
+          assertOk(res, `seed=${seed} step=${step} appendOutbox`);
+          modelOutbox.set(opId, { epoch: modelEpoch, text });
+        } else if (roll < 0.45) {
+          // Advance committed checkpoint (valid higher LSN).
+          modelCommittedLsn += 1 + Math.floor(rng() * 3);
+          const res = await call(workerId, "saveCheckpoint", {
+            scope,
+            atLsn: modelCommittedLsn,
+            checkpoint: {
+              epoch: modelEpoch,
+              snapshot: `cp-e${modelEpoch}-lsn${modelCommittedLsn}-${canary}`,
+              pending: null,
+            },
+          });
+          assertOk(res, `seed=${seed} step=${step} saveCheckpoint`);
+        } else if (roll < 0.57) {
+          // D6: Attempt a stale checkpoint save (older epoch or lower LSN) -> MUST be rejected!
+          const staleEpoch = modelEpoch > 1 && rng() < 0.5 ? modelEpoch - 1 : modelEpoch;
+          const staleLsn =
+            staleEpoch < modelEpoch
+              ? modelCommittedLsn + 50
+              : Math.max(0, modelCommittedLsn - 1);
+          if (staleEpoch < modelEpoch || staleLsn < modelCommittedLsn) {
+            const res = await call(workerId, "saveCheckpoint", {
+              scope,
+              atLsn: staleLsn,
+              checkpoint: { epoch: staleEpoch, snapshot: "STALE-MUST-REJECT", pending: null },
+            });
+            assert.equal(
+              res.ok,
+              false,
+              `seed=${seed} step=${step} D6: stale checkpoint (epoch=${staleEpoch}, lsn=${staleLsn}) MUST fail`
+            );
+          }
+        } else if (roll < 0.69 && modelOutbox.size > 0) {
+          // D9: Durably prune a covered outbox op (matching ACK <= committed_lsn).
+          const [opId] = Array.from(modelOutbox.keys());
+          const res = await call(workerId, "pruneOutbox", { scope, opId });
+          assertOk(res, `seed=${seed} step=${step} pruneOutbox`);
+          modelOutbox.delete(opId);
+        } else if (roll < 0.80) {
+          // Atomic epoch reset with full outbox coverage + new peer.
+          const docNow = await call(workerId, "loadDoc", { scope });
+          assertOk(docNow, `seed=${seed} step=${step} loadDoc before reset`);
+          branchSeq += 1;
+          const branchId = `br-${seed}-${branchSeq}`;
+          const oldEpoch = modelEpoch;
+          const nextEpoch = modelEpoch + 1;
+          const nextFloor = modelCommittedLsn + 2;
+          const nextPeer = modelPeer + 7;
+          const res = await call(workerId, "commitEpochReset", {
+            scope,
+            branch: {
+              branchId,
+              oldEpoch,
+              newEpoch: nextEpoch,
+              createdAtMs: 1000 + step,
+              unsentOutbox: docNow.result?.outbox || [],
+            },
+            newEpoch: nextEpoch,
+            newFloorLsn: nextFloor,
+            newPeer: nextPeer,
+            newCheckpoint: { epoch: nextEpoch, snapshot: `e${nextEpoch}-lsn${nextFloor}`, pending: null },
+          });
+          assertOk(res, `seed=${seed} step=${step} commitEpochReset`);
+          modelBranches.set(branchId, {
+            oldEpoch,
+            ops: Array.from(modelOutbox.keys()),
+          });
+          modelEpoch = nextEpoch;
+          modelCommittedLsn = nextFloor;
+          modelPeer = nextPeer;
+          modelPeerCounter = 0;
+          modelOutbox.clear();
+        } else if (roll < 0.90 && modelBranches.size > 0) {
+          // B2 / D3: Reapply overlapping selection from an existing recovery branch twice!
+          const [branchId] = Array.from(modelBranches.keys());
+          const branchMap = modelReapplied.get(branchId) || new Map<number, string>();
+          modelReapplied.set(branchId, branchMap);
+          const indices = [0, 1].filter(() => rng() < 0.8);
+          if (indices.length === 0) indices.push(0);
+          const entries = indices.map((idx) => {
+            const candidateOp = `reapply-${seed}-${branchId}-${idx}-${step}`;
+            modelLocalSeq += 1;
+            modelPeerCounter += 1;
+            return {
+              intentIndex: idx,
+              entry: {
+                epoch: modelEpoch,
+                localSeq: modelLocalSeq,
+                peerCounter: modelPeerCounter,
+                opId: candidateOp,
+                peer: modelPeer,
+                text: `reapplied-${idx}-${canary}`,
+              },
+            };
+          });
+          const res = await call(workerId, "reapplyRecoverySelection", {
+            scope,
+            branchId,
+            indexedEntries: entries,
+            peerCounter: modelPeerCounter,
+            maxEngineClock: modelPeerCounter,
+          });
+          assertOk(res, `seed=${seed} step=${step} reapplyRecoverySelection`);
+          for (let i = 0; i < indices.length; i++) {
+            const idx = indices[i];
+            const returnedOp = res.result.results[i].opId;
+            if (branchMap.has(idx)) {
+              assert.equal(
+                returnedOp,
+                branchMap.get(idx),
+                `seed=${seed} step=${step} B2/D3: repeated intent index ${idx} MUST return original opId`
+              );
+            } else {
+              branchMap.set(idx, returnedOp);
+              modelOutbox.set(returnedOp, {
+                epoch: modelEpoch,
+                text: entries[i].entry.text,
+              });
+            }
+          }
+        } else {
+          // Abrupt worker termination + reload (optionally switching OPFS <-> IDB backend!).
+          await page.evaluate((id) => (window as any).killWorker(id), workerId);
+          if (rng() < 0.5) {
+            currentBackend = currentBackend === "opfs" ? "indexeddb-blobs" : "opfs";
+          }
+          await openWorker(currentBackend);
+          assertOk(await call(workerId, "gcOrphans"), `seed=${seed} step=${step} gcOrphans`);
+        }
+
+        // Quiet-point invariant verification after EVERY step!
+        const loaded = await call(workerId, "loadDoc", { scope });
+        assertOk(loaded, `seed=${seed} step=${step} quiet-point loadDoc`);
+        if (loaded.result) {
+          assert.equal(
+            loaded.result.epoch,
+            modelEpoch,
+            `seed=${seed} step=${step}: epoch mismatch`
+          );
+          assert.equal(
+            loaded.result.committedLsn,
+            modelCommittedLsn,
+            `seed=${seed} step=${step}: committedLsn mismatch`
+          );
+          const actualOpIds = new Set((loaded.result.outbox || []).map((e: any) => e.opId));
+          assert.equal(
+            actualOpIds.size,
+            (loaded.result.outbox || []).length,
+            `seed=${seed} step=${step}: duplicate outbox opIds detected`
+          );
+          assert.deepEqual(
+            Array.from(actualOpIds).sort(),
+            Array.from(modelOutbox.keys()).sort(),
+            `seed=${seed} step=${step}: outbox diverged from reference model`
+          );
+          assert.equal(
+            (loaded.result.recoveryBranches || []).length,
+            modelBranches.size,
+            `seed=${seed} step=${step}: recovery branch count mismatch`
+          );
+        }
+      }
+
+      // Final raw storage encryption check: ZERO plaintext canary leaks in OPFS or IndexedDB!
+      const raw = await call(workerId, "inspectRawStorage");
+      assertOk(raw, `seed=${seed} inspectRawStorage`);
+      for (const f of raw.result.opfsFiles) {
+        assert.equal(
+          f.text.includes(canary),
+          false,
+          `seed=${seed}: plaintext canary leaked in raw storage blob ${f.name}`
+        );
+      }
+      const rawIdb = await page.evaluate((n) => (window as any).inspectRawIdbText(n), dbName);
+      assert.equal(
+        rawIdb.includes(canary),
+        false,
+        `seed=${seed}: plaintext canary leaked in raw IndexedDB metadata`
+      );
+      await call(workerId, "close");
+      await page.evaluate((id) => (window as any).killWorker(id), workerId);
+    }
+  }
+);

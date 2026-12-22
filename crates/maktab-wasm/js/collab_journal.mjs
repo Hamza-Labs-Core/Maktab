@@ -673,7 +673,7 @@ export class BrowserIndexedDbOpfsJournal {
    * automatically released its Web Lock, so the next worker acquires the lock immediately
    * and fences out any stale transactions with `leaseFence + 1`.
    */
-  async acquireWriterLease(scope, leaseId) {
+  async acquireWriterLease(scope, leaseId, initialPeer = null) {
     const scopeKey = scopeKeyOf(scope);
     const existingMine = this.activeLeases.get(scopeKey);
     if (existingMine) {
@@ -715,9 +715,12 @@ export class BrowserIndexedDbOpfsJournal {
         throw new JournalError("Revoked", "document access revoked");
       }
       const nextFence = ((existing && existing.leaseFence) || 0) + 1;
+      const hasInitialPeer = initialPeer !== null && initialPeer !== undefined;
       const updated = existing
         ? {
             ...existing,
+            peer: !existing.peerInitialized && hasInitialPeer ? initialPeer : existing.peer,
+            peerInitialized: Boolean(existing.peerInitialized || hasInitialPeer),
             writerLease: leaseId,
             leaseFence: nextFence,
             leaseUntilMs: Date.now() + LEASE_TTL_MS,
@@ -727,8 +730,8 @@ export class BrowserIndexedDbOpfsJournal {
             scope,
             epoch: 1,
             committedLsn: 0,
-            peer: 2,
-            peerInitialized: false,
+            peer: hasInitialPeer ? initialPeer : 2,
+            peerInitialized: hasInitialPeer,
             peerCounter: 0,
             maxEngineClock: 0,
             writerLease: leaseId,
@@ -787,11 +790,13 @@ export class BrowserIndexedDbOpfsJournal {
       await peekDone;
       this._verifyFencedInTx(peekDoc, scopeKey);
 
+      // D7: Use the explicit `peerInitialized` flag — NEVER infer it from `epoch > 1`, so a
+      // brand-new browser joining an already-reset epoch-2+ document binds its assigned peer
+      // on its first ordinary edit instead of diverting it to recovery!
       const peerInitialized = Boolean(
         peekDoc &&
-          (peekDoc.peerInitialized ||
-            peekDoc.epoch > 1 ||
-            (peekDoc.peerCounter || 0) > 0)
+          (peekDoc.peerInitialized === true ||
+            (peekDoc.peerInitialized === undefined && (peekDoc.peerCounter || 0) > 0))
       );
       const isStaleAppend = Boolean(
         peekDoc &&
@@ -867,7 +872,8 @@ export class BrowserIndexedDbOpfsJournal {
       this._verifyFencedInTx(doc, scopeKey);
 
       const txPeerInitialized = Boolean(
-        doc.peerInitialized || doc.epoch > 1 || (doc.peerCounter || 0) > 0
+        doc.peerInitialized === true ||
+          (doc.peerInitialized === undefined && (doc.peerCounter || 0) > 0)
       );
       if (entry.epoch !== doc.epoch || (txPeerInitialized && entry.peer !== doc.peer)) {
         tx.abort();
@@ -978,9 +984,7 @@ export class BrowserIndexedDbOpfsJournal {
           continue;
         }
         const entry = item.entry;
-        const txPeerInitialized = Boolean(
-          doc.peerInitialized || doc.epoch > 1 || (doc.peerCounter || 0) > 0
-        );
+        const txPeerInitialized = Boolean(doc.peerInitialized || (doc.peerCounter || 0) > 0);
         if (entry.epoch < doc.epoch || (txPeerInitialized && entry.peer !== doc.peer)) {
           tx.abort();
           throw new JournalError(
@@ -1023,7 +1027,28 @@ export class BrowserIndexedDbOpfsJournal {
     });
   }
 
-  async saveCommittedCheckpointAtomic(scope, atLsn, checkpoint) {
+  async pruneOutboxEntry(scope, opId) {
+    const scopeKey = scopeKeyOf(scope);
+    return this._withDocMutationLock(scopeKey, async () => {
+      const tx = this.db.transaction(["docs", "outbox"], "readwrite");
+      const txDone = idbTxDone(tx);
+      txDone.catch(() => {});
+      const doc = await idbReq(tx.objectStore("docs").get(scopeKey));
+      this._verifyFencedInTx(doc, scopeKey);
+      const outbox = tx.objectStore("outbox");
+      const existing = await idbReq(outbox.get([scopeKey, opId]));
+      if (existing) {
+        outbox.delete([scopeKey, opId]);
+      }
+      await txDone;
+      if (existing && existing.objRef) {
+        await this._deleteBlobRefQuiet(existing.objRef);
+      }
+      return Boolean(existing);
+    });
+  }
+
+  async saveCommittedCheckpointAtomic(scope, atLsn, checkpoint, assignedPeer = null) {
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       const baseCp = { ...checkpoint, pending: null };
@@ -1065,12 +1090,36 @@ export class BrowserIndexedDbOpfsJournal {
       const doc = await idbReq(docs.get(scopeKey));
       this._verifyFencedInTx(doc, scopeKey);
 
+      // D6: Reject older epochs AND lower checkpoint LSNs inside the read-write transaction
+      // so a queued stale checkpoint save can NEVER overwrite a newer epoch reset or cursor!
+      const isOlderEpoch = checkpoint.epoch < doc.epoch;
+      const isLowerLsnSameEpoch =
+        checkpoint.epoch === doc.epoch &&
+        doc.checkpointEpoch === doc.epoch &&
+        doc.checkpointLsn !== null &&
+        doc.checkpointLsn !== undefined &&
+        atLsn < doc.checkpointLsn;
+      if (isOlderEpoch || isLowerLsnSameEpoch) {
+        tx.abort();
+        await txDone.catch(() => {});
+        await this._deleteBlobRefQuiet(cpRef);
+        if (pendRef) await this._deleteBlobRefQuiet(pendRef);
+        throw new JournalError(
+          "StaleEpoch",
+          `refusing stale checkpoint save (epoch ${checkpoint.epoch}@${atLsn} behind ${doc.epoch}@${doc.checkpointLsn})`
+        );
+      }
+
       const oldRefs = [];
       if (doc.checkpointRef) oldRefs.push(doc.checkpointRef);
       if (doc.pendingRef) oldRefs.push(doc.pendingRef);
 
       doc.epoch = checkpoint.epoch;
       doc.committedLsn = Math.max(doc.committedLsn || 0, atLsn);
+      if (assignedPeer !== null && assignedPeer !== undefined && !doc.peerInitialized) {
+        doc.peer = assignedPeer;
+        doc.peerInitialized = true;
+      }
       doc.checkpointEpoch = checkpoint.epoch;
       doc.checkpointLsn = atLsn;
       doc.checkpointRef = cpRef;

@@ -34,6 +34,7 @@
 use crate::engine::{
     scalar_to_utf8_offset, validate_intent_read_only, validate_local_origin, validate_stamp_compat,
     CollabEngine, EngineConfig, IntentQuery, PreparedKind, PreparedTransaction, Result,
+    TextCharIdentity,
 };
 use crate::identity::{mint_op_id, MAX_WRITER_PEER_ID};
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
@@ -2975,8 +2976,12 @@ impl YrsEngine {
     /// Apply `raw` to the lockstep `tx_shadow` and validate the observed map events (canonical
     /// keys, record fields, per-peer strictly increasing ranks) BEFORE `self.doc` is touched.
     fn probe_frame(&mut self, raw: &[u8]) -> Result<TxShadowProbe> {
+        self.probe_frame_with_limit(raw, MAX_UPDATE_FRAME_BYTES)
+    }
+
+    fn probe_frame_with_limit(&mut self, raw: &[u8], max_bytes: usize) -> Result<TxShadowProbe> {
         self.ensure_tx_shadow_synced()?;
-        let shadow_upd = decode_yrs_update_v1_bounded(raw)?;
+        let shadow_upd = decode_yrs_update_v1_bounded_with_limit(raw, max_bytes)?;
         *self
             .tx_shadow
             .probe
@@ -3200,6 +3205,134 @@ impl YrsEngine {
             pending,
             changed,
         }
+    }
+
+    fn import_raw_with_limit(&mut self, raw: &[u8], max_bytes: usize) -> Result<Applied> {
+        self.check_not_poisoned()?;
+        self.last_replay_step_ops = 0;
+        self.last_replay_step_work = 0;
+        if raw.is_empty() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::EmptyPayload,
+            });
+        }
+        if raw.len() > max_bytes {
+            return Err(CollabError::BudgetExceeded);
+        }
+
+        let (update, scan) = decode_yrs_update_v1_scanned_with_limit(raw, max_bytes)?;
+        let upper = update.state_vector();
+        let lower = update.state_vector_lower();
+        self.import_seq = self.import_seq.saturating_add(1);
+        self.expire_stale_pending();
+
+        let sv_before = self.doc.transact().state_vector();
+        let required: Vec<(u64, u32)> = scan.required_clocks().into_iter().collect();
+        let local = self.doc.client_id().get();
+        if names_future_clocks(local, &required, &scan.covered, &sv_before) {
+            return Err(corrupt_update());
+        }
+        let missing_dep =
+            !sv_covers(&sv_before, &lower) || !requirements_met(&required, &sv_before);
+        let already_buffered = self.pending_frames.iter().any(|p| p.raw == raw);
+
+        let resolved = self.item_index.resolve(&scan)?;
+        let max_rank = validate_record_writes(&resolved.writes)?;
+        let units_after = self
+            .record_units
+            .saturating_add(resolved.new_record_units(&sv_before));
+        let over_rank_budget = !missing_dep && !rank_within_record_budget(max_rank, units_after);
+        if (missing_dep || over_rank_budget)
+            && carries_new_blocks_of(local, &scan.covered, &sv_before)
+        {
+            return Err(CollabError::MissingBase);
+        }
+        let pending_frame = PendingYrsFrame {
+            raw: raw.to_vec(),
+            lower,
+            upper: upper.clone(),
+            max_rank,
+            writers: scan.covered.keys().copied().collect(),
+            required,
+            buffered_at: self.import_seq,
+        };
+
+        let mut frames = Vec::new();
+        let (col, delta) = if missing_dep || over_rank_budget {
+            if max_bytes > MAX_UPDATE_FRAME_BYTES {
+                return Err(CollabError::MissingBase);
+            }
+            if !already_buffered && !self.room_for_pending(&pending_frame)? {
+                return Err(CollabError::BudgetExceeded);
+            }
+            validate_raw_update_in_empty_probe(raw, &self.admitted)?;
+            if !already_buffered {
+                self.keep_pending(pending_frame);
+            }
+            (YrsImportCollector::default(), YrsCacheDelta::default())
+        } else {
+            if !scan.refs_acyclic() {
+                return Err(corrupt_update());
+            }
+            let captured = self.probe_frame_with_limit(raw, max_bytes)?;
+            if !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper) {
+                self.tx_shadow.dirty = true;
+                self.tx_shadow.staged = None;
+                return Err(corrupt_update());
+            }
+            self.flush_local_cache_delta();
+            self.arm_import_collector();
+            let Some(applied_ok) = apply_update_guarded(&self.doc, update) else {
+                *self
+                    .import_collector
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(self.poison_on_commit_divergence());
+            };
+            if !applied_ok {
+                *self
+                    .import_collector
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(self.poison_on_commit_divergence());
+            }
+            self.admitted.apply_probe(&captured);
+            self.item_index.commit(&resolved);
+            self.claims.observe(self.peer.0, &resolved.writes);
+            self.record_units = units_after;
+            frames.push(self.frame_shadow_inputs(&resolved.writes, &scan));
+
+            let sv_mid = self.doc.transact().state_vector();
+            if !sv_covers(&sv_mid, &upper) && !already_buffered {
+                self.keep_pending(pending_frame);
+            }
+            frames.extend(self.replay_pending());
+            let col = self.take_import_collector();
+            let delta = self.drain_cache_delta();
+            self.after_remote_integration(&col);
+            (col, delta)
+        };
+
+        let mut acc = core::mem::take(&mut self.ready);
+        self.absorb_remote(delta, col, frames, &mut acc, true);
+        let (changed, effects) = acc.finish();
+        let applied = self.applied_now(changed, effects);
+        let outcome = if applied.pending {
+            "pending"
+        } else {
+            "imported"
+        };
+        tracing::info!(
+            name: "engine.import",
+            codec = Codec::YrsV1.as_str(),
+            schema = u64::from(self.schema),
+            epoch = u64::from(self.epoch),
+            pending_count = (self.pending_frames.len() + self.parked.len()) as u64,
+            changed_parts = applied.changed.len() as u64,
+            outcome = outcome,
+            reason = "none",
+        );
+        Ok(applied)
     }
 }
 
@@ -4117,146 +4250,7 @@ impl CollabEngine for YrsEngine {
     }
 
     fn import(&mut self, raw: &[u8]) -> Result<Applied> {
-        self.check_not_poisoned()?;
-        self.last_replay_step_ops = 0;
-        self.last_replay_step_work = 0;
-        if raw.is_empty() {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::EmptyPayload,
-            });
-        }
-        if raw.len() > MAX_UPDATE_FRAME_BYTES {
-            return Err(CollabError::BudgetExceeded);
-        }
-
-        let (update, scan) = decode_yrs_update_v1_scanned(raw)?;
-        let upper = update.state_vector();
-        let lower = update.state_vector_lower();
-        self.import_seq = self.import_seq.saturating_add(1);
-        self.expire_stale_pending();
-
-        let sv_before = self.doc.transact().state_vector();
-        let required: Vec<(u64, u32)> = scan.required_clocks().into_iter().collect();
-        // Only this engine writes the local client's items, so a frame that references,
-        // deletes or skips ahead to local clocks beyond what we have written is forged;
-        // buffering it would let it delete our own later edits once they exist.
-        let local = self.doc.client_id().get();
-        if names_future_clocks(local, &required, &scan.covered, &sv_before) {
-            return Err(corrupt_update());
-        }
-        let missing_dep =
-            !sv_covers(&sv_before, &lower) || !requirements_met(&required, &sv_before);
-        let already_buffered = self.pending_frames.iter().any(|p| p.raw == raw);
-
-        // Schema allow-list, writer identity and record fields of every item resolvable now
-        // (all of them once dependencies are present), BEFORE any state is touched.
-        let resolved = self.item_index.resolve(&scan)?;
-        let max_rank = validate_record_writes(&resolved.writes)?;
-        let units_after = self
-            .record_units
-            .saturating_add(resolved.new_record_units(&sv_before));
-        let over_rank_budget = !missing_dep && !rank_within_record_budget(max_rank, units_after);
-        // A frame with new blocks of our own (a replayed journal entry) either integrates now or
-        // is refused. While it waited we would write other items at the same clocks, and its
-        // delete set would then remove those.
-        if (missing_dep || over_rank_budget)
-            && carries_new_blocks_of(local, &scan.covered, &sv_before)
-        {
-            return Err(CollabError::MissingBase);
-        }
-        let pending_frame = PendingYrsFrame {
-            raw: raw.to_vec(),
-            lower,
-            upper: upper.clone(),
-            max_rank,
-            writers: scan.covered.keys().copied().collect(),
-            required,
-            buffered_at: self.import_seq,
-        };
-
-        let mut frames = Vec::new();
-        let (col, delta) = if missing_dep || over_rank_budget {
-            // Buffer without calling `apply_update` so Yrs never creates `Block::Skip` holes or
-            // integrates record items we have not validated yet. Over-budget ranks wait here
-            // until the doc has caught up with their causal past.
-            if !already_buffered && !self.room_for_pending(&pending_frame)? {
-                return Err(CollabError::BudgetExceeded);
-            }
-            validate_raw_update_in_empty_probe(raw, &self.admitted)?;
-            if !already_buffered {
-                self.keep_pending(pending_frame);
-            }
-            (YrsImportCollector::default(), YrsCacheDelta::default())
-        } else {
-            if !scan.refs_acyclic() {
-                return Err(corrupt_update());
-            }
-            let captured = self.probe_frame(raw)?;
-            if !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper) {
-                // `probe_frame` already refused any frame Yrs could not fully integrate, so
-                // this is a backstop: never park part of a frame inside the live doc.
-                self.tx_shadow.dirty = true;
-                self.tx_shadow.staged = None;
-                return Err(corrupt_update());
-            }
-            // Ensure no stale local delta sits unapplied before arming import observers.
-            self.flush_local_cache_delta();
-            self.arm_import_collector();
-            let Some(applied_ok) = apply_update_guarded(&self.doc, update) else {
-                // A panic inside integration leaves the live doc unknown: stop the engine.
-                *self
-                    .import_collector
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = None;
-                return Err(self.poison_on_commit_divergence());
-            };
-            if !applied_ok {
-                // The probe accepted the frame, so the live doc diverged from it: Yrs may have
-                // integrated part of the update. Stop the engine, as for a panic.
-                *self
-                    .import_collector
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = None;
-                return Err(self.poison_on_commit_divergence());
-            }
-            self.admitted.apply_probe(&captured);
-            self.item_index.commit(&resolved);
-            // Our own records come back through the journal when the document reopens.
-            self.claims.observe(self.peer.0, &resolved.writes);
-            self.record_units = units_after;
-            frames.push(self.frame_shadow_inputs(&resolved.writes, &scan));
-
-            let sv_mid = self.doc.transact().state_vector();
-            if !sv_covers(&sv_mid, &upper) && !already_buffered {
-                self.keep_pending(pending_frame);
-            }
-            frames.extend(self.replay_pending());
-            let col = self.take_import_collector();
-            let delta = self.drain_cache_delta();
-            self.after_remote_integration(&col);
-            (col, delta)
-        };
-
-        let mut acc = core::mem::take(&mut self.ready);
-        self.absorb_remote(delta, col, frames, &mut acc, true);
-        let (changed, effects) = acc.finish();
-        let applied = self.applied_now(changed, effects);
-        let outcome = if applied.pending {
-            "pending"
-        } else {
-            "imported"
-        };
-        tracing::info!(
-            name: "engine.import",
-            codec = Codec::YrsV1.as_str(),
-            schema = u64::from(self.schema),
-            epoch = u64::from(self.epoch),
-            pending_count = (self.pending_frames.len() + self.parked.len()) as u64,
-            changed_parts = applied.changed.len() as u64,
-            outcome = outcome,
-            reason = "none",
-        );
-        Ok(applied)
+        self.import_raw_with_limit(raw, MAX_UPDATE_FRAME_BYTES)
     }
 
     fn replay_step(&mut self) -> Result<Applied> {
@@ -4386,6 +4380,65 @@ impl CollabEngine for YrsEngine {
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch> {
         let prepared = self.prepare_redo(origin)?;
         self.commit_prepared(prepared)
+    }
+
+    fn inspect_text_identities(&self, target: EntityId) -> Result<Vec<TextCharIdentity>> {
+        self.check_not_poisoned()?;
+        let (text_ref, snap) = {
+            let txn = self.doc.transact();
+            let Some(tr) = txn.get_text(format!("text:{}", target.0)) else {
+                return Ok(Vec::new());
+            };
+            (tr, txn.snapshot())
+        };
+        // Single O(N) linear pass over Yrs text items: `diff_range` between empty snapshot `lo`
+        // and current snapshot `hi` attaches each item's exact starting `ID { client, clock }`
+        // in `chunk.ychange` without any O(N^2) `sticky_index` walk!
+        let mut txn = self.doc.transact_mut();
+        let empty_snap = yrs::Snapshot::default();
+        let diffs =
+            text_ref.diff_range(&mut txn, Some(&snap), Some(&empty_snap), YChange::identity);
+        let mut out = Vec::new();
+        for chunk in diffs {
+            if let Out::Any(Any::String(s)) = chunk.insert {
+                let mut marks = BTreeMap::new();
+                if let Some(attrs) = chunk.attributes {
+                    for (mk, mv) in attrs.iter() {
+                        if let Some(val_str) = yrs_any_to_string(mv) {
+                            marks.insert(mk.to_string(), val_str);
+                        }
+                    }
+                }
+                let (client, base_clock) = chunk
+                    .ychange
+                    .map(|yc| (yc.id.client.get(), u64::from(yc.id.clock)))
+                    .unwrap_or((0, 0));
+                let mut rel_byte = 0u64;
+                for ch in s.chars() {
+                    out.push(TextCharIdentity {
+                        client,
+                        clock: base_clock.saturating_add(rel_byte),
+                        ch,
+                        marks: marks.clone(),
+                    });
+                    rel_byte = rel_byte.saturating_add(ch.len_utf8() as u64);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn import_snapshot_preserving_history(&mut self, cp: &Checkpoint) -> Result<Applied> {
+        self.check_not_poisoned()?;
+        validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, &cp.at)?;
+        if cp.snapshot.is_empty() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::EmptyPayload,
+            });
+        }
+        // Validate standalone snapshot integrity and stamp match before mutating live state.
+        load_yrs_snapshot(cp, peer_to_client_id(self.peer)?)?;
+        self.import_raw_with_limit(&cp.snapshot, MAX_YRS_SNAPSHOT_BYTES)
     }
 
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64> {
@@ -5140,13 +5193,24 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
 }
 
 fn decode_yrs_update_v1_scanned(raw: &[u8]) -> Result<(Update, FrameScan)> {
-    let scan = scan_yrs_update_v1(raw, true)?;
+    decode_yrs_update_v1_scanned_with_limit(raw, MAX_UPDATE_FRAME_BYTES)
+}
+
+fn decode_yrs_update_v1_scanned_with_limit(
+    raw: &[u8],
+    max_bytes: usize,
+) -> Result<(Update, FrameScan)> {
+    let (scan, _) = scan_yrs_bytes_v1(raw, true, max_bytes)?;
     let upd = Update::decode_v1(raw).map_err(|_| corrupt_update())?;
     Ok((upd, scan))
 }
 
 fn decode_yrs_update_v1_bounded(raw: &[u8]) -> Result<Update> {
-    scan_yrs_update_v1(raw, false)?;
+    decode_yrs_update_v1_bounded_with_limit(raw, MAX_UPDATE_FRAME_BYTES)
+}
+
+fn decode_yrs_update_v1_bounded_with_limit(raw: &[u8], max_bytes: usize) -> Result<Update> {
+    scan_yrs_bytes_v1(raw, false, max_bytes)?;
     Update::decode_v1(raw).map_err(|_| corrupt_update())
 }
 

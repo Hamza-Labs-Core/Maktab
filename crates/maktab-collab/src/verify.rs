@@ -552,8 +552,8 @@ fn inspect_loro_update(
         return Err(VerifyRejection::Corrupt);
     }
 
-    let op_count = (peer_end.saturating_sub(peer_start)) as usize;
-    if op_count > MAX_EXPANDED_OPS {
+    let counter_span = (peer_end.saturating_sub(peer_start)) as usize;
+    if counter_span > MAX_UPDATE_FRAME_BYTES {
         return Err(VerifyRejection::BudgetExceeded);
     }
 
@@ -561,7 +561,7 @@ fn inspect_loro_update(
         bound_peer,
         peer_start_clock: peer_start,
         peer_end_clock: peer_end,
-        op_count,
+        op_count: counter_span,
         adds_delete_ranges: false,
     })
 }
@@ -687,6 +687,7 @@ fn verify_loro_ops_against_head(
         Ok(())
     };
 
+    let mut total_counter_span = 0usize;
     for change in &schema.changes {
         if change.id.peer != bound_peer.0 {
             return Err(VerifyRejection::ForeignClientId {
@@ -711,7 +712,15 @@ fn verify_loro_ops_against_head(
         }
 
         let change_op_span = change.checked_op_len().ok_or(VerifyRejection::Corrupt)?;
-        total_ops = total_ops.saturating_add(change_op_span);
+        total_counter_span = total_counter_span.saturating_add(change_op_span);
+        if total_counter_span > MAX_UPDATE_FRAME_BYTES {
+            return Err(VerifyRejection::BudgetExceeded);
+        }
+        // Count primitive Loro operations (`change.ops.len()`), matching Yrs's
+        // `summary.item_count <= MAX_EXPANDED_OPS`, so a single 24 KiB `TextInsert` counts as
+        // 1 op rather than 24,576 ops while still rejecting op-count bombs (> 4,096 ops) and
+        // counter-span bombs (> 1 MiB).
+        total_ops = total_ops.saturating_add(change.ops.len());
         if total_ops > MAX_EXPANDED_OPS {
             return Err(VerifyRejection::BudgetExceeded);
         }
@@ -1068,21 +1077,43 @@ pub fn checkout_loro_base_checkpoint(
     if doc.frontiers_to_vv(&frontiers).is_none() {
         return Err(VerifyRejection::NeedBase);
     }
-    let forked = doc
-        .fork_at(&frontiers)
-        .map_err(|_| VerifyRejection::NeedBase)?;
-    let actual_vv = forked.oplog_vv();
-    let actual_clocks: BTreeMap<u64, u64> = actual_vv
-        .iter()
-        .filter(|(_, &c)| c > 0)
-        .map(|(&p, &c)| (p, c as u64))
-        .collect();
-    if actual_clocks != expected_clocks {
-        return Err(VerifyRejection::NeedBase);
-    }
-    let snap = forked
-        .export(loro::ExportMode::Snapshot)
-        .map_err(|_| VerifyRejection::Corrupt)?;
+    let snap = match doc.fork_at(&frontiers) {
+        Ok(forked) => {
+            let actual_vv = forked.oplog_vv();
+            let actual_clocks: BTreeMap<u64, u64> = actual_vv
+                .iter()
+                .filter(|(_, &c)| c > 0)
+                .map(|(&p, &c)| (p, c as u64))
+                .collect();
+            if actual_clocks != expected_clocks {
+                return Err(VerifyRejection::NeedBase);
+            }
+            forked
+                .export(loro::ExportMode::Snapshot)
+                .map_err(|_| VerifyRejection::Corrupt)?
+        }
+        Err(_) if doc.is_shallow() => {
+            // On a shallow epoch-N document, `fork_at` fails at the shallow root itself even
+            // though `ExportMode::state_only(Some(&frontiers))` exports the exact state AT
+            // `frontiers` (excluding later ops) when `frontiers >= shallow_since`.
+            let s = doc
+                .export(loro::ExportMode::state_only(Some(&frontiers)))
+                .map_err(|_| VerifyRejection::NeedBase)?;
+            let check = loro::LoroDoc::new();
+            check.import(&s).map_err(|_| VerifyRejection::NeedBase)?;
+            let actual_vv = check.oplog_vv();
+            let actual_clocks: BTreeMap<u64, u64> = actual_vv
+                .iter()
+                .filter(|(_, &c)| c > 0)
+                .map(|(&p, &c)| (p, c as u64))
+                .collect();
+            if actual_clocks != expected_clocks {
+                return Err(VerifyRejection::NeedBase);
+            }
+            s
+        }
+        Err(_) => return Err(VerifyRejection::NeedBase),
+    };
     Ok(Checkpoint {
         at: base_stamp.clone(),
         snapshot: snap,

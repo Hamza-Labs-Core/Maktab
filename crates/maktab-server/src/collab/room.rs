@@ -402,11 +402,12 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
 
         let (loaded_rec, floor_cp, used_fallback, engine, tail, peer_hwm) =
             load_and_replay_room_state(&wal, &blobs, &cipher_key, scope, &room, caps)?;
-        // When fallback loads an earlier verified checkpoint below `room.floor_lsn`,
-        // advertise the loaded checkpoint's LSN as the active floor so reconnecting clients
-        // do not reject valid WAL rows between the fallback checkpoint and the corrupt one.
-        if loaded_rec.at_lsn < room.floor_lsn {
+        // D10: When fallback loads an earlier verified checkpoint, align both `floor_lsn`
+        // and `checkpoint_id` on the active room view with `loaded_rec` so stale-epoch RESET
+        // and catch-up paths never point clients at a known-corrupt checkpoint!
+        if used_fallback || loaded_rec.at_lsn < room.floor_lsn {
             room.floor_lsn = loaded_rec.at_lsn;
+            room.checkpoint_id = Some(loaded_rec.checkpoint_id);
         }
 
         // Load undispatched outbox events WITHOUT marking them dispatched until a durable
@@ -1001,17 +1002,17 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             ];
         }
 
-        // Stale non-zero epoch triggers RESET immediately.
+        // Stale non-zero epoch triggers RESET immediately, pointing strictly at the
+        // currently verified `active_checkpoint_record` (and its matching `at_lsn`), NEVER
+        // at a known-corrupt `room.checkpoint_id` (D10).
         if client_epoch != 0 && client_epoch != self.room.epoch {
-            let cp_id = self
-                .room
-                .checkpoint_id
-                .unwrap_or(self.active_checkpoint_record.checkpoint_id);
+            let cp_id = self.active_checkpoint_record.checkpoint_id;
+            let reset_floor_lsn = self.active_checkpoint_record.at_lsn;
             tracing::info!(
                 name: "epoch.reset",
                 codec = self.room.codec.as_str(),
                 epoch = u64::from(self.room.epoch),
-                lsn = self.room.floor_lsn,
+                lsn = reset_floor_lsn,
                 outcome = "rejected",
                 reason = "stale_epoch",
             );
@@ -1019,7 +1020,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 reason: ResetReason::StaleEpoch,
                 current_epoch: self.room.epoch,
                 checkpoint_id: cp_id,
-                floor_lsn: self.room.floor_lsn,
+                floor_lsn: reset_floor_lsn,
             }))];
         }
 
@@ -1673,8 +1674,9 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 &fresh_room,
                 self.caps,
             )?;
-        if loaded_rec.at_lsn < fresh_room.floor_lsn {
+        if used_fallback || loaded_rec.at_lsn < fresh_room.floor_lsn {
             fresh_room.floor_lsn = loaded_rec.at_lsn;
+            fresh_room.checkpoint_id = Some(loaded_rec.checkpoint_id);
         }
         self.room = fresh_room;
         self.active_checkpoint_record = loaded_rec;

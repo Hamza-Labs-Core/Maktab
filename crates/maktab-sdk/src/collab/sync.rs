@@ -28,15 +28,17 @@ use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::identity::{mint_op_id, PeerLease, PeerRegistry};
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
-use maktab_collab::undo::derive_typed_intent_from_semantic_diff;
-use maktab_collab::verify::{loro_update_covered_by_stamp, yrs_update_covered_by_checkpoint};
+use maktab_collab::undo::derive_typed_intent_from_engines;
+use maktab_collab::verify::{
+    loro_update_covered_by_stamp, yrs_update_adds_delete_ranges, yrs_update_covered_by_checkpoint,
+};
 use maktab_protocol::collab::{
-    decode_frame, encode_frame, AckPayload, ActionSource, Batch, Checkpoint, Codec, CollabError,
-    CorruptInputCode, Cut, Digest, FrameBody, HelloPayload, InboundEvent, InboundSequencer, Intent,
-    LocalOrigin, NeedPayload, NeedReason, OfferMetadata, OutboundSequencer, PeerId,
-    PingPongPayload, ResetPayload, ResetReason, SnapshotPayload, Stamp, StreamDirection, SyncState,
-    SyncStatusLabel, WireErrorCode, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES, RECONNECT_BASE_MS,
-    RECONNECT_MAX_MS,
+    decode_frame, encode_frame, validate_offer_server_broadcast_budget, AckPayload, ActionSource,
+    Batch, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest, FrameBody, HelloPayload,
+    InboundEvent, InboundSequencer, Intent, LocalOrigin, NeedPayload, NeedReason, OfferMetadata,
+    OutboundSequencer, PeerId, PingPongPayload, ResetPayload, ResetReason, SnapshotPayload, Stamp,
+    StreamDirection, SyncState, SyncStatusLabel, WireErrorCode, HEARTBEAT_INTERVAL_MS,
+    HEARTBEAT_MAX_MISSES, MAX_UPDATE_FRAME_BYTES, RECONNECT_BASE_MS, RECONNECT_MAX_MS,
 };
 use maktab_protocol::{DocumentRole, OperationId};
 use sha2::{Digest as _, Sha256};
@@ -138,10 +140,18 @@ pub struct SyncClient<J: OfflineJournal> {
     /// `import` (never `restore`), preserving per-actor undo/redo history across remote edits,
     /// reconnects, and full compaction.
     undo_oracle: Box<dyn CollabEngine>,
-    /// Operation IDs minted by `undo_local_edit`/`redo_local_edit` (typed intents whose logical
-    /// effect was already applied to `undo_oracle` via native `undo`/`redo`, so their echoed
-    /// remote pairs must not be re-imported into `undo_oracle`).
-    undo_generated_op_ids: BTreeSet<OperationId>,
+    /// D4: Tracks whether `undo_oracle` has applied every committed/local mutation cleanly.
+    /// Whenever an import/snapshot merge into `undo_oracle` fails or falls behind `live_engine`,
+    /// this becomes `false` and undo/redo MUST refuse instead of risking deleting remote work.
+    undo_oracle_synced: bool,
+    /// Tracks whether `undo_oracle`'s local peer clock lineage has diverged from `live_engine`
+    /// (which occurs once an undo/redo commits native undo ops on `undo_oracle` vs typed ops on
+    /// `live_engine`).
+    undo_oracle_clock_diverged: bool,
+    /// Operation IDs already applied locally to `undo_oracle` (ordinary local edits, reapplied
+    /// recovery edits, and typed undo/redo batches) so their echoed remote pairs are NEVER
+    /// re-imported into `undo_oracle` (preventing local-peer clock collisions after an undo).
+    undo_applied_local_op_ids: BTreeSet<OperationId>,
     committed_lsn: u64,
     server_head_lsn: u64,
     floor_lsn: u64,
@@ -374,7 +384,9 @@ impl<J: OfflineJournal> SyncClient<J> {
             committed_engine,
             live_engine,
             undo_oracle,
-            undo_generated_op_ids: BTreeSet::new(),
+            undo_oracle_synced: true,
+            undo_oracle_clock_diverged: false,
+            undo_applied_local_op_ids: BTreeSet::new(),
             committed_lsn,
             server_head_lsn: committed_lsn,
             floor_lsn: 0,
@@ -542,90 +554,344 @@ impl<J: OfflineJournal> SyncClient<J> {
 
     /// Apply a local edit offline or online:
     /// 1. Refuses if revoked or quota exhausted (prevents unsaved edits from piling up).
-    /// 2. Prepares delta on `live_engine` without mutating it.
-    /// 3. Commits encrypted entry atomically to [`OfflineJournal`] BEFORE promoting `live_engine`.
-    /// 4. Returns `Batch` only after durable local save completes ("Saved on device").
+    /// 2. D5: Checks full server-broadcast OFFER CBOR budget before journaling, automatically
+    ///    splitting large pastes / compounds into valid chunks that share `origin.action_group`
+    ///    so they undo as one step; rejects non-splittable oversized intents before journaling.
+    /// 3. Commits encrypted entries atomically to [`OfflineJournal`] BEFORE promoting `live_engine`.
+    /// 4. Returns the final `Batch` only after durable local save completes ("Saved on device").
     pub fn apply_local_edit(
         &mut self,
         origin: LocalOrigin,
         intent: Intent,
     ) -> Result<Batch, JournalError> {
-        let batch = self.apply_local_edit_inner(origin, intent.clone())?;
-        if origin.source.is_undoable() {
-            let _ = self.undo_oracle.transact(origin, intent);
-        } else {
-            let _ = self.undo_oracle.import(&batch.raw);
+        // If a prior typed undo/redo diverged `undo_oracle`'s local-peer clock from
+        // `live_engine`, resync `undo_oracle` to `live_engine`'s exact clock BEFORE applying
+        // the new edit so the new edit gets identical CRDT item IDs in both engines (allowing
+        // remote edits that causally reference this new edit to integrate cleanly into
+        // `undo_oracle` without becoming permanently pending).
+        if self.undo_oracle_synced && self.undo_oracle_clock_diverged {
+            let live_clk = self
+                .live_engine
+                .peer_clock_in_stamp(&self.live_engine.stamp(), self.lease.peer())
+                .unwrap_or(0);
+            let oracle_clk = self
+                .undo_oracle
+                .peer_clock_in_stamp(&self.undo_oracle.stamp(), self.lease.peer())
+                .unwrap_or(0);
+            if live_clk != oracle_clk {
+                self.resync_undo_oracle_from_live()?;
+            }
         }
-        Ok(batch)
+        let (chunks, batches) = self.apply_local_edit_batches(origin, intent)?;
+        if chunks.is_empty() {
+            // Pure CRDT no-op: nothing was journaled or mutated on `live_engine`.
+            return batches.into_iter().last().ok_or(JournalError::IoFailed);
+        }
+        if self.undo_oracle_synced {
+            if origin.source.is_undoable() {
+                let mut ok = true;
+                for chunk_intent in &chunks {
+                    if self
+                        .undo_oracle
+                        .transact(origin, chunk_intent.clone())
+                        .is_err()
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    if self.undo_oracle_clock_diverged {
+                        self.resync_undo_oracle_from_live()?;
+                    } else {
+                        self.undo_oracle_synced = false;
+                    }
+                }
+            } else {
+                for batch in &batches {
+                    match self.undo_oracle.import(&batch.raw) {
+                        Ok(a) if !a.pending => {}
+                        _ if self.undo_oracle_clock_diverged => {
+                            self.resync_undo_oracle_from_live()?;
+                            break;
+                        }
+                        _ => {
+                            self.undo_oracle_synced = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if self.undo_oracle_synced {
+                for batch in &batches {
+                    self.undo_applied_local_op_ids.insert(batch.op_id);
+                }
+            }
+        }
+        batches.into_iter().last().ok_or(JournalError::IoFailed)
     }
 
-    fn apply_local_edit_inner(
+    fn apply_local_edit_batches(
         &mut self,
         origin: LocalOrigin,
         intent: Intent,
-    ) -> Result<Batch, JournalError> {
+    ) -> Result<(Vec<Intent>, Vec<Batch>), JournalError> {
         if self.revoked || self.state == SyncState::Revoked {
             return Err(JournalError::Revoked);
         }
         if self.quota_exhausted {
             return Err(JournalError::QuotaExhausted);
         }
-        let mut prepared = self
-            .live_engine
-            .prepare_transact(origin, intent)
-            .map_err(|_| JournalError::IoFailed)?;
-        let prev_counter = self.lease.counter();
-        let new_counter = self.lease.next_counter();
-        let op_id = mint_op_id(self.scope.doc_id, self.lease.peer(), new_counter);
-        prepared.batch.op_id = op_id;
 
-        let local_seq = self.next_local_seq;
-        let entry = OutboxEntry {
-            epoch: self.epoch,
-            local_seq,
-            peer_counter: new_counter,
-            op_id,
-            peer: self.lease.peer(),
-            base: prepared.batch.base.clone(),
-            intent: prepared.batch.intent.clone(),
-            raw: prepared.batch.raw.clone(),
-            digest: sha256_digest(&prepared.batch.raw),
-            state: OutboxState::Pending,
-        };
+        // Fast path: try the single unsplit intent first when its JSON is reasonably small
+        // and its counter span fits inside `MAX_UPDATE_FRAME_BYTES`.
+        let single_json_len = serde_json::to_vec(&intent)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX);
+        if single_json_len <= 32 * 1024 && !intent_exceeds_single_op_budget(&intent) {
+            let pre_clock = self
+                .live_engine
+                .peer_clock_in_stamp(&self.live_engine.stamp(), self.lease.peer())
+                .unwrap_or(0);
+            let mut prepared = self
+                .live_engine
+                .prepare_transact(origin, intent.clone())
+                .map_err(|_| JournalError::IoFailed)?;
+            // If the intent was a true CRDT no-op (e.g. `TextUnmark` on unmarked text in Loro
+            // or deleting an absent metadata/attr key in Yrs), do NOT journal an unsendable
+            // zero-advancement batch into the outbox (server admission rejects non-advancing
+            // updates as `OverlappingClock`/`Corrupt`).
+            let is_crdt_noop = match self.codec {
+                Codec::LoroV1 => prepared.post_engine_clock == pre_clock,
+                Codec::YrsV1 => {
+                    prepared.post_engine_clock == pre_clock
+                        && !self
+                            .live_engine
+                            .checkpoint(Cut::Full)
+                            .ok()
+                            .and_then(|cp| {
+                                yrs_update_adds_delete_ranges(&cp, &prepared.batch.raw).ok()
+                            })
+                            .unwrap_or(false)
+                }
+            };
+            if is_crdt_noop {
+                let noop_batch = prepared.batch.clone();
+                self.live_engine.abort_prepared();
+                return Ok((Vec::new(), vec![noop_batch]));
+            }
+            let prev_counter = self.lease.counter();
+            let new_counter = self.lease.next_counter();
+            let op_id = mint_op_id(self.scope.doc_id, self.lease.peer(), new_counter);
+            prepared.batch.op_id = op_id;
+            let digest = sha256_digest(&prepared.batch.raw);
+            let intent_json =
+                serde_json::to_vec(&prepared.batch.intent).map_err(|_| JournalError::IoFailed)?;
+            let loro_ops_ok = self.codec != Codec::LoroV1
+                || prepared.post_engine_clock.saturating_sub(pre_clock)
+                    <= MAX_UPDATE_FRAME_BYTES as u64;
+            let budget_ok = loro_ops_ok
+                && OfferMetadata::from_parts(
+                    op_id,
+                    self.lease.peer(),
+                    prepared.batch.base.clone(),
+                    intent_json,
+                    prepared.batch.raw.len(),
+                    digest,
+                    self.policy_rev,
+                )
+                .and_then(|offer| validate_offer_server_broadcast_budget(&offer))
+                .is_ok();
 
-        if let Err(err) = self.journal.append_outbox_atomic(
-            self.scope,
-            &entry,
-            new_counter,
-            prepared.post_engine_clock,
-        ) {
+            if budget_ok {
+                let local_seq = self.next_local_seq;
+                let entry = OutboxEntry {
+                    epoch: self.epoch,
+                    local_seq,
+                    peer_counter: new_counter,
+                    op_id,
+                    peer: self.lease.peer(),
+                    base: prepared.batch.base.clone(),
+                    intent: prepared.batch.intent.clone(),
+                    raw: prepared.batch.raw.clone(),
+                    digest,
+                    state: OutboxState::Pending,
+                };
+                if let Err(err) = self.journal.append_outbox_atomic(
+                    self.scope,
+                    &entry,
+                    new_counter,
+                    prepared.post_engine_clock,
+                ) {
+                    self.lease.rollback_counter(prev_counter);
+                    self.live_engine.abort_prepared();
+                    if err == JournalError::QuotaExhausted {
+                        self.quota_exhausted = true;
+                    }
+                    return Err(err);
+                }
+                let batch = self
+                    .live_engine
+                    .commit_prepared(prepared)
+                    .map_err(|_| JournalError::CorruptStorage)?;
+                self.next_local_seq = local_seq.saturating_add(1);
+                self.outbox.push(entry);
+                tracing::info!(
+                    name: "journal.flush",
+                    codec = self.codec.as_str(),
+                    epoch = u64::from(self.epoch),
+                    lsn = self.committed_lsn,
+                    byte_count = batch.raw.len() as u64,
+                    queue_depth = self.outbox.len() as u64,
+                    outcome = "committed",
+                    reason = "none",
+                );
+                return Ok((vec![intent], vec![batch]));
+            }
+
             self.lease.rollback_counter(prev_counter);
             self.live_engine.abort_prepared();
-            if err == JournalError::QuotaExhausted {
-                self.quota_exhausted = true;
-            }
-            return Err(err);
         }
 
-        let batch = self
-            .live_engine
-            .commit_prepared(prepared)
-            .map_err(|_| JournalError::CorruptStorage)?;
-        self.next_local_seq = local_seq.saturating_add(1);
-        self.outbox.push(entry);
+        // D5: Split large pastes / compounds into server-broadcast-valid batches that share
+        // `origin.action_group` and commit atomically in ONE journal transaction.
+        let cfg = EngineConfig {
+            doc_id: self.scope.doc_id,
+            codec: self.codec,
+            schema: self.schema,
+            epoch: self.epoch,
+            peer: self.lease.peer(),
+            manifest: self.manifest,
+        };
+        const CHUNK_BUDGETS: [(usize, usize); 6] = [
+            (24 * 1024, 24 * 1024),
+            (12 * 1024, 12 * 1024),
+            (6 * 1024, 6 * 1024),
+            (3 * 1024, 3 * 1024),
+            (1024, 1024),
+            (256, 256),
+        ];
+        let mut last_err = JournalError::BudgetExceeded;
 
-        tracing::info!(
-            name: "journal.flush",
-            codec = self.codec.as_str(),
-            epoch = u64::from(self.epoch),
-            lsn = self.committed_lsn,
-            byte_count = batch.raw.len() as u64,
-            queue_depth = self.outbox.len() as u64,
-            outcome = "committed",
-            reason = "none",
-        );
+        for (max_chunk_bytes, max_chunk_chars) in CHUNK_BUDGETS {
+            let chunks = split_intent_for_offer_budget(&intent, max_chunk_bytes, max_chunk_chars);
+            let mut probe_live = clone_engine(cfg, self.caps, self.live_engine.as_mut())
+                .map_err(|_| JournalError::CorruptStorage)?;
+            let prev_counter = self.lease.counter();
+            let mut next_seq = self.next_local_seq;
+            let mut max_engine_clock = 0u64;
+            let mut entries = Vec::with_capacity(chunks.len());
+            let mut all_fit = true;
 
-        Ok(batch)
+            for chunk in &chunks {
+                let pre_clock = probe_live
+                    .peer_clock_in_stamp(&probe_live.stamp(), self.lease.peer())
+                    .unwrap_or(0);
+                let mut prepared = match probe_live.prepare_transact(origin, chunk.clone()) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        self.lease.rollback_counter(prev_counter);
+                        return Err(JournalError::IoFailed);
+                    }
+                };
+                let new_counter = self.lease.next_counter();
+                let op_id = mint_op_id(self.scope.doc_id, self.lease.peer(), new_counter);
+                prepared.batch.op_id = op_id;
+                let digest = sha256_digest(&prepared.batch.raw);
+                let intent_json = match serde_json::to_vec(&prepared.batch.intent) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        self.lease.rollback_counter(prev_counter);
+                        return Err(JournalError::IoFailed);
+                    }
+                };
+                let loro_ops_ok = self.codec != Codec::LoroV1
+                    || prepared.post_engine_clock.saturating_sub(pre_clock)
+                        <= MAX_UPDATE_FRAME_BYTES as u64;
+                let fit = loro_ops_ok
+                    && OfferMetadata::from_parts(
+                        op_id,
+                        self.lease.peer(),
+                        prepared.batch.base.clone(),
+                        intent_json,
+                        prepared.batch.raw.len(),
+                        digest,
+                        self.policy_rev,
+                    )
+                    .and_then(|offer| validate_offer_server_broadcast_budget(&offer))
+                    .is_ok();
+                if !fit {
+                    all_fit = false;
+                    last_err = JournalError::BudgetExceeded;
+                    break;
+                }
+                max_engine_clock = max_engine_clock.max(prepared.post_engine_clock);
+                let entry = OutboxEntry {
+                    epoch: self.epoch,
+                    local_seq: next_seq,
+                    peer_counter: new_counter,
+                    op_id,
+                    peer: self.lease.peer(),
+                    base: prepared.batch.base.clone(),
+                    intent: prepared.batch.intent.clone(),
+                    raw: prepared.batch.raw.clone(),
+                    digest,
+                    state: OutboxState::Pending,
+                };
+                if probe_live.commit_prepared(prepared).is_err() {
+                    self.lease.rollback_counter(prev_counter);
+                    return Err(JournalError::CorruptStorage);
+                }
+                next_seq = next_seq.saturating_add(1);
+                entries.push(entry);
+            }
+
+            if !all_fit {
+                self.lease.rollback_counter(prev_counter);
+                continue;
+            }
+
+            let final_counter = self.lease.counter();
+            if let Err(err) = self.journal.append_outbox_batch_atomic(
+                self.scope,
+                &entries,
+                final_counter,
+                max_engine_clock,
+            ) {
+                self.lease.rollback_counter(prev_counter);
+                if err == JournalError::QuotaExhausted {
+                    self.quota_exhausted = true;
+                }
+                return Err(err);
+            }
+
+            let batches: Vec<Batch> = entries
+                .iter()
+                .map(|entry| Batch {
+                    op_id: entry.op_id,
+                    peer: entry.peer,
+                    base: entry.base.clone(),
+                    intent: entry.intent.clone(),
+                    raw: entry.raw.clone(),
+                })
+                .collect();
+            self.live_engine = probe_live;
+            self.next_local_seq = next_seq;
+            self.outbox.extend(entries);
+            tracing::info!(
+                name: "journal.flush",
+                codec = self.codec.as_str(),
+                epoch = u64::from(self.epoch),
+                lsn = self.committed_lsn,
+                byte_count = batches.iter().map(|b| b.raw.len() as u64).sum::<u64>(),
+                queue_depth = self.outbox.len() as u64,
+                outcome = "committed",
+                reason = "split_batches",
+            );
+            return Ok((chunks, batches));
+        }
+
+        Err(last_err)
     }
 
     /// A2 / B8 / B9: Execute an actor-scoped local undo and emit it as verified ordinary typed
@@ -641,6 +907,11 @@ impl<J: OfflineJournal> SyncClient<J> {
         self.apply_typed_undo_or_redo(origin, false)
     }
 
+    /// Returns `true` when the local undo oracle is in sync with the live document.
+    pub fn undo_oracle_synced(&self) -> bool {
+        self.undo_oracle_synced
+    }
+
     fn apply_typed_undo_or_redo(
         &mut self,
         origin: LocalOrigin,
@@ -652,10 +923,23 @@ impl<J: OfflineJournal> SyncClient<J> {
         if self.quota_exhausted {
             return Err(JournalError::QuotaExhausted);
         }
+        // D4: Never run undo/redo if the undo oracle failed any import/snapshot merge or is
+        // behind the live document — doing so could delete remote edits!
+        if !self.undo_oracle_synced {
+            return Err(JournalError::CorruptStorage);
+        }
         let before_doc = self
             .live_engine
             .project()
             .map_err(|_| JournalError::CorruptStorage)?;
+        let oracle_doc = self
+            .undo_oracle
+            .project()
+            .map_err(|_| JournalError::CorruptStorage)?;
+        if !semantic_docs_equivalent(&oracle_doc, &before_doc) {
+            self.undo_oracle_synced = false;
+            return Err(JournalError::CorruptStorage);
+        }
         let prepared_oracle = if is_undo {
             self.undo_oracle.prepare_undo(origin)
         } else {
@@ -682,35 +966,45 @@ impl<J: OfflineJournal> SyncClient<J> {
             self.undo_oracle.abort_prepared();
             return Err(JournalError::CorruptStorage);
         }
-        let after_doc = match probe.project() {
-            Ok(d) => d,
+        // D1 & D2: Derive typed intents directly from CRDT character identities and actual
+        // retained text containers (never assuming deleted nodes have empty text, and never
+        // matching identical characters from different actors by character equality!).
+        let typed_intent = match derive_typed_intent_from_engines(
+            self.live_engine.as_ref(),
+            self.undo_oracle.as_ref(),
+            probe.as_ref(),
+        ) {
+            Ok(Some(intent)) => intent,
+            Ok(None) => {
+                self.undo_oracle.abort_prepared();
+                return Err(JournalError::IoFailed);
+            }
             Err(_) => {
                 self.undo_oracle.abort_prepared();
                 return Err(JournalError::CorruptStorage);
             }
-        };
-        let Some(typed_intent) = derive_typed_intent_from_semantic_diff(&before_doc, &after_doc)
-        else {
-            self.undo_oracle.abort_prepared();
-            return Err(JournalError::IoFailed);
         };
 
         let wire_origin = LocalOrigin {
             source: ActionSource::Bot,
             ..origin
         };
-        let batch = match self.apply_local_edit_inner(wire_origin, typed_intent) {
-            Ok(b) => b,
+        let (_, batches) = match self.apply_local_edit_batches(wire_origin, typed_intent) {
+            Ok(res) => res,
             Err(err) => {
                 self.undo_oracle.abort_prepared();
                 return Err(err);
             }
         };
         if self.undo_oracle.commit_prepared(prepared_oracle).is_err() {
+            self.undo_oracle_synced = false;
             return Err(JournalError::CorruptStorage);
         }
-        self.undo_generated_op_ids.insert(batch.op_id);
-        Ok(batch)
+        self.undo_oracle_clock_diverged = true;
+        for b in &batches {
+            self.undo_applied_local_op_ids.insert(b.op_id);
+        }
+        batches.into_iter().last().ok_or(JournalError::IoFailed)
     }
 
     /// Start (or restart) a WebSocket connection: resets stream sequencers and emits `HELLO`
@@ -1014,14 +1308,47 @@ impl<J: OfflineJournal> SyncClient<J> {
                     self.outbox.retain(|e| e.op_id != op_id);
                 }
 
-                // B9: Merge remote pair directly into `live_engine` and `undo_oracle` without
-                // `restore()` so per-actor undo/redo history survives remote edits!
+                // B9 & D4: Merge remote pair directly into `live_engine` and `undo_oracle`
+                // without `restore()` so per-actor undo/redo history survives remote edits,
+                // NEVER ignoring an `undo_oracle` import error!
                 match self.live_engine.import(&pair.raw) {
                     Ok(a) if !a.pending => {}
                     _ => self.rebuild_speculative_live()?,
                 }
-                if !self.undo_generated_op_ids.contains(&pair.offer.op_id) {
-                    let _ = self.undo_oracle.import(&pair.raw);
+                if !self.undo_applied_local_op_ids.contains(&pair.offer.op_id)
+                    && self.undo_oracle_synced
+                {
+                    match self.undo_oracle.import(&pair.raw) {
+                        Ok(a) if !a.pending => {
+                            if self.undo_oracle_clock_diverged {
+                                let same = match (
+                                    self.undo_oracle.project(),
+                                    self.live_engine.project(),
+                                ) {
+                                    (Ok(o), Ok(l)) => semantic_docs_equivalent(&o, &l),
+                                    _ => false,
+                                };
+                                if !same {
+                                    // A remote edit targeted a CRDT item ID minted by
+                                    // `live_engine`'s typed undo/redo that differed from
+                                    // `undo_oracle`'s native undo ID. Resync `undo_oracle`
+                                    // cleanly to exact `live_engine` clock/ID lockstep!
+                                    self.resync_undo_oracle_from_live()?;
+                                }
+                            }
+                        }
+                        _ if self.undo_oracle_clock_diverged => {
+                            // A remote edit causally depended on `live_engine`'s local-peer
+                            // clock from an earlier typed undo/redo whose clock span differed
+                            // from `undo_oracle`'s native undo. Resync `undo_oracle` cleanly
+                            // from durable state + outbox so it never stays permanently stuck
+                            // behind `live_engine`.
+                            self.resync_undo_oracle_from_live()?;
+                        }
+                        _ => {
+                            self.undo_oracle_synced = false;
+                        }
+                    }
                 }
                 self.refresh_connection_state();
 
@@ -1192,11 +1519,20 @@ impl<J: OfflineJournal> SyncClient<J> {
         if entry.digest != ack.sha256 {
             return Err(JournalError::CorruptStorage);
         }
+        self.server_head_lsn = self.server_head_lsn.max(ack.lsn);
+        if ack.lsn <= self.committed_lsn {
+            // D9: Committed state (including a compacted snapshot) already covers `ack.lsn`,
+            // so retire the matching outbox entry durably right away rather than leaving it
+            // pending forever when compaction pruned its WAL echo!
+            self.journal.prune_outbox_entry(self.scope, ack.op_id)?;
+            self.outbox.retain(|e| e.op_id != ack.op_id);
+            self.refresh_connection_state();
+            return Ok(());
+        }
         entry.state = OutboxState::Acked { lsn: ack.lsn };
         let new_state = entry.state;
         self.journal
             .update_outbox_state(self.scope, ack.op_id, new_state)?;
-        self.server_head_lsn = self.server_head_lsn.max(ack.lsn);
         self.refresh_connection_state();
         Ok(())
     }
@@ -1224,7 +1560,10 @@ impl<J: OfflineJournal> SyncClient<J> {
             WireErrorCode::Denied
             | WireErrorCode::Protected
             | WireErrorCode::StaleEpoch
-            | WireErrorCode::DuplicateConflict => {
+            | WireErrorCode::DuplicateConflict
+            | WireErrorCode::BudgetExceeded
+            | WireErrorCode::InvalidFrame
+            | WireErrorCode::CorruptCheckpoint => {
                 // Isolate the refused batch AND all dependent suffix batches, then rebuild
                 // speculative live state cleanly over committed history (never drop user edits!).
                 if let Some(refused_id) = op_id {
@@ -1395,12 +1734,15 @@ impl<J: OfflineJournal> SyncClient<J> {
             self.outbox.retain(|e| e.op_id != op_id);
         }
 
-        // B9: Merge same-epoch snapshot + contiguous tail directly into `live_engine` and
-        // `undo_oracle` via `import` (not `restore`) when no isolated outbox entries require a
-        // full rebuild, preserving per-actor undo/redo history across reconnect and compaction!
+        // B9 & D4: Merge same-epoch snapshot (even > 1 MiB!) + contiguous tail directly into
+        // `live_engine` and `undo_oracle` via `import_snapshot_preserving_history` (not `restore`)
+        // when no isolated outbox entries require a full rebuild, preserving per-actor undo/redo
+        // history AND never ignoring an `undo_oracle` import failure!
         if self.isolated_op_ids().is_empty() && !cp.snapshot.is_empty() {
-            let mut merged_live =
-                matches!(self.live_engine.import(&cp.snapshot), Ok(a) if !a.pending);
+            let mut merged_live = matches!(
+                self.live_engine.import_snapshot_preserving_history(&cp),
+                Ok(a) if !a.pending
+            );
             if merged_live {
                 for (_, buf_pair) in &contiguous_tail {
                     if !matches!(self.live_engine.import(&buf_pair.raw), Ok(a) if !a.pending) {
@@ -1412,14 +1754,59 @@ impl<J: OfflineJournal> SyncClient<J> {
             if !merged_live {
                 self.rebuild_speculative_live()?;
             }
-            let _ = self.undo_oracle.import(&cp.snapshot);
-            for (_, buf_pair) in &contiguous_tail {
-                if !self.undo_generated_op_ids.contains(&buf_pair.op_id) {
-                    let _ = self.undo_oracle.import(&buf_pair.raw);
+            if self.undo_oracle_synced {
+                let mut merged_oracle = matches!(
+                    self.undo_oracle.import_snapshot_preserving_history(&cp),
+                    Ok(a) if !a.pending
+                );
+                if merged_oracle {
+                    for (_, buf_pair) in &contiguous_tail {
+                        if !self.undo_applied_local_op_ids.contains(&buf_pair.op_id)
+                            && !matches!(self.undo_oracle.import(&buf_pair.raw), Ok(a) if !a.pending)
+                        {
+                            merged_oracle = false;
+                            break;
+                        }
+                    }
+                }
+                if merged_oracle {
+                    let same_doc = match (self.undo_oracle.project(), self.live_engine.project()) {
+                        (Ok(o), Ok(l)) => semantic_docs_equivalent(&o, &l),
+                        _ => false,
+                    };
+                    if !same_doc {
+                        merged_oracle = false;
+                    }
+                }
+                if !merged_oracle {
+                    if self.undo_oracle_clock_diverged {
+                        // A prior undo/redo diverged `undo_oracle`'s local peer clock from
+                        // `live_engine`, so merging a compacted snapshot carrying `live_engine`'s
+                        // local clocks collided. Resync `undo_oracle` cleanly at the snapshot
+                        // boundary so subsequent edits remain undoable and never desync.
+                        self.undo_oracle = rebuild_live_engine(
+                            cfg,
+                            self.caps,
+                            self.committed_engine.as_mut(),
+                            &self.outbox,
+                        )
+                        .map_err(|_| JournalError::CorruptStorage)?;
+                        self.undo_oracle_clock_diverged = false;
+                        self.undo_oracle_synced = true;
+                        self.undo_applied_local_op_ids.clear();
+                    } else {
+                        self.undo_oracle_synced = false;
+                    }
                 }
             }
         } else {
             self.rebuild_speculative_live()?;
+            self.undo_oracle =
+                rebuild_live_engine(cfg, self.caps, self.committed_engine.as_mut(), &self.outbox)
+                    .map_err(|_| JournalError::CorruptStorage)?;
+            self.undo_oracle_clock_diverged = false;
+            self.undo_oracle_synced = true;
+            self.undo_applied_local_op_ids.clear();
         }
         self.refresh_connection_state();
         Ok(())
@@ -1542,7 +1929,9 @@ impl<J: OfflineJournal> SyncClient<J> {
         self.committed_engine = new_committed;
         self.live_engine = new_live;
         self.undo_oracle = new_undo_oracle;
-        self.undo_generated_op_ids.clear();
+        self.undo_oracle_synced = true;
+        self.undo_oracle_clock_diverged = false;
+        self.undo_applied_local_op_ids.clear();
         self.pending_snapshot = None;
         self.buffered_during_snapshot.clear();
         self.buffered_snapshot_bytes = 0;
@@ -1554,10 +1943,12 @@ impl<J: OfflineJournal> SyncClient<J> {
         Ok(branch)
     }
 
-    /// B2: Reapply selected reviewed intents from a specific recovery `branch_id` as NEW
-    /// authorized operations on the current epoch, storing `(branch_id, intent_index) -> op_id`
-    /// in the SAME atomic journal transaction as the outbox entries.
+    /// B2 & D3: Reapply selected reviewed intents from a specific durable recovery `branch_id`
+    /// using their ORIGINAL intent indices as NEW authorized operations on the current epoch,
+    /// storing `(branch_id, intent_index) -> op_id` in the SAME atomic journal transaction as
+    /// the outbox entries.
     ///
+    /// - Rejects `Uuid::nil()` `branch_id` so restarts can never silently collide on a nil key.
     /// - Replaying the exact same selection after a crash returns the stored `OperationId`s
     ///   with ZERO duplicate edits.
     /// - Replaying an overlapping selection reuses already-applied indices and applies ONLY
@@ -1568,6 +1959,9 @@ impl<J: OfflineJournal> SyncClient<J> {
         role: DocumentRole,
         selected: Vec<(u32, Intent)>,
     ) -> Result<Vec<OperationId>, JournalError> {
+        if branch_id.is_nil() {
+            return Err(JournalError::CorruptStorage);
+        }
         if self.revoked || !matches!(role, DocumentRole::Owner | DocumentRole::Editor) {
             return Err(JournalError::Revoked);
         }
@@ -1628,6 +2022,29 @@ impl<J: OfflineJournal> SyncClient<J> {
             let new_counter = self.lease.next_counter();
             let op_id = mint_op_id(self.scope.doc_id, self.lease.peer(), new_counter);
             prepared.batch.op_id = op_id;
+            let digest = sha256_digest(&prepared.batch.raw);
+            let intent_json = match serde_json::to_vec(&prepared.batch.intent) {
+                Ok(v) => v,
+                Err(_) => {
+                    self.lease.rollback_counter(prev_counter);
+                    return Err(JournalError::IoFailed);
+                }
+            };
+            if OfferMetadata::from_parts(
+                op_id,
+                self.lease.peer(),
+                prepared.batch.base.clone(),
+                intent_json,
+                prepared.batch.raw.len(),
+                digest,
+                self.policy_rev,
+            )
+            .and_then(|offer| validate_offer_server_broadcast_budget(&offer))
+            .is_err()
+            {
+                self.lease.rollback_counter(prev_counter);
+                return Err(JournalError::BudgetExceeded);
+            }
             max_engine_clock = max_engine_clock.max(prepared.post_engine_clock);
 
             let entry = OutboxEntry {
@@ -1639,7 +2056,7 @@ impl<J: OfflineJournal> SyncClient<J> {
                 base: prepared.batch.base.clone(),
                 intent: prepared.batch.intent.clone(),
                 raw: prepared.batch.raw.clone(),
-                digest: sha256_digest(&prepared.batch.raw),
+                digest,
                 state: OutboxState::Pending,
             };
             if probe_live.commit_prepared(prepared).is_err() {
@@ -1671,47 +2088,23 @@ impl<J: OfflineJournal> SyncClient<J> {
             self.live_engine = probe_live;
             self.next_local_seq = next_seq;
             for (_, entry) in new_indexed_entries {
-                let _ = self.undo_oracle.import(&entry.raw);
+                if self.undo_oracle_synced {
+                    match self.undo_oracle.import(&entry.raw) {
+                        Ok(a) if !a.pending => {
+                            self.undo_applied_local_op_ids.insert(entry.op_id);
+                        }
+                        other => {
+                            eprintln!("DBG undo_oracle_synced=false at on_server_binary PairReady (diverged={}): {other:?}", self.undo_oracle_clock_diverged);
+                            self.undo_oracle_synced = false;
+                        }
+                    }
+                }
                 self.outbox.push(entry);
             }
         }
         self.recovery_saved = false;
         self.state = SyncState::Live;
         Ok(result_op_ids)
-    }
-
-    /// Reapply selected reviewed intents from the active recovery branch as NEW authorized
-    /// operations with fresh `op_id`s on the current epoch, delegating to
-    /// [`Self::reapply_recovered_branch_selection`] so crashes after commit and retries are
-    /// durably idempotent.
-    pub fn reapply_recovered_intents(
-        &mut self,
-        role: DocumentRole,
-        intents: Vec<Intent>,
-    ) -> Result<Vec<Batch>, JournalError> {
-        let branch_id = self
-            .last_recovery_branch
-            .as_ref()
-            .map_or(Uuid::nil(), |b| b.branch_id);
-        let selected: Vec<(u32, Intent)> = intents
-            .into_iter()
-            .enumerate()
-            .map(|(i, intent)| (i as u32, intent))
-            .collect();
-        let op_ids = self.reapply_recovered_branch_selection(branch_id, role, selected)?;
-        let mut batches = Vec::with_capacity(op_ids.len());
-        for op_id in op_ids {
-            if let Some(entry) = self.outbox.iter().find(|e| e.op_id == op_id) {
-                batches.push(Batch {
-                    op_id: entry.op_id,
-                    peer: entry.peer,
-                    base: entry.base.clone(),
-                    intent: entry.intent.clone(),
-                    raw: entry.raw.clone(),
-                });
-            }
-        }
-        Ok(batches)
     }
 
     /// Persist a full committed checkpoint (including optional pending sidecar) locally,
@@ -1771,8 +2164,15 @@ impl<J: OfflineJournal> SyncClient<J> {
                 .rebuild_speculative_live()
                 .map_err(|_| WireErrorCode::CorruptCheckpoint)?,
         }
-        if !self.undo_generated_op_ids.contains(&op_id) {
-            let _ = self.undo_oracle.import(raw);
+        if !self.undo_applied_local_op_ids.contains(&op_id) && self.undo_oracle_synced {
+            match self.undo_oracle.import(raw) {
+                Ok(a) if !a.pending => {}
+                _ if self.undo_oracle_clock_diverged => {
+                    self.resync_undo_oracle_from_live()
+                        .map_err(|_| WireErrorCode::CorruptCheckpoint)?;
+                }
+                _ => self.undo_oracle_synced = false,
+            }
         }
         Ok(())
     }
@@ -1839,6 +2239,25 @@ impl<J: OfflineJournal> SyncClient<J> {
         self.live_engine =
             rebuild_live_engine(cfg, self.caps, self.committed_engine.as_mut(), &self.outbox)
                 .map_err(|_| JournalError::CorruptStorage)?;
+        self.resync_undo_oracle_from_live()?;
+        Ok(())
+    }
+
+    fn resync_undo_oracle_from_live(&mut self) -> Result<(), JournalError> {
+        let cfg = EngineConfig {
+            doc_id: self.scope.doc_id,
+            codec: self.codec,
+            schema: self.schema,
+            epoch: self.epoch,
+            peer: self.lease.peer(),
+            manifest: self.manifest,
+        };
+        self.undo_oracle =
+            rebuild_live_engine(cfg, self.caps, self.committed_engine.as_mut(), &self.outbox)
+                .map_err(|_| JournalError::CorruptStorage)?;
+        self.undo_oracle_clock_diverged = false;
+        self.undo_oracle_synced = true;
+        self.undo_applied_local_op_ids.clear();
         Ok(())
     }
 }
@@ -1888,4 +2307,156 @@ fn sha256_digest(bytes: &[u8]) -> Digest {
     hasher.update(bytes);
     let out: [u8; 32] = hasher.finalize().into();
     Digest(out)
+}
+
+/// Compare two `SemanticDoc`s for undo-oracle lockstep verification: compares all live nodes,
+/// document metadata, live-node rich-text runs (treating absent key and empty `Vec` as
+/// equivalent, since native CRDT undo can remove an empty `texts_registry` key while typed
+/// `TextDelete` retains it), and lists (likewise treating absent and empty `Vec` as equal).
+fn semantic_docs_equivalent(a: &SemanticDoc, b: &SemanticDoc) -> bool {
+    if a.nodes != b.nodes || a.metadata != b.metadata {
+        return false;
+    }
+    for id in a.nodes.keys() {
+        let ra = a.texts.get(id).map(Vec::as_slice).unwrap_or(&[]);
+        let rb = b.texts.get(id).map(Vec::as_slice).unwrap_or(&[]);
+        if ra != rb {
+            return false;
+        }
+    }
+    for id in a.lists.keys().chain(b.lists.keys()) {
+        let la = a.lists.get(id).map(Vec::as_slice).unwrap_or(&[]);
+        let lb = b.lists.get(id).map(Vec::as_slice).unwrap_or(&[]);
+        if la != lb {
+            return false;
+        }
+    }
+    true
+}
+
+fn intent_exceeds_single_op_budget(intent: &Intent) -> bool {
+    const SAFE_SINGLE_CHARS: usize = 24 * 1024;
+    match intent {
+        Intent::TextInsert { text, .. } => text.len() > SAFE_SINGLE_CHARS,
+        Intent::TextDelete { len, .. } => (*len as usize) > MAX_UPDATE_FRAME_BYTES / 2,
+        Intent::Compound(items) => {
+            items.len() > 256 || items.iter().any(intent_exceeds_single_op_budget)
+        }
+        _ => false,
+    }
+}
+
+/// D5: Split large `TextInsert`, `TextDelete`, or `Compound` intents into sequential
+/// sub-intents that stay within BOTH `max_chunk_bytes` (server-broadcast OFFER CBOR cap)
+/// AND `max_chunk_chars` (`MAX_EXPANDED_OPS = 4_096` per admitted batch).
+fn split_intent_for_offer_budget(
+    intent: &Intent,
+    max_chunk_bytes: usize,
+    max_chunk_chars: usize,
+) -> Vec<Intent> {
+    let mut flat = Vec::new();
+    flatten_and_split_intent(intent, max_chunk_bytes, max_chunk_chars, &mut flat);
+    if flat.len() <= 1 {
+        return flat;
+    }
+    let mut batches: Vec<Intent> = Vec::new();
+    let mut current: Vec<Intent> = Vec::new();
+    let mut current_chars = 0usize;
+    for item in flat {
+        let item_chars = match &item {
+            Intent::TextInsert { text, .. } => text.chars().count(),
+            Intent::TextDelete { len, .. } => *len as usize,
+            _ => 8,
+        };
+        if !current.is_empty() {
+            let mut candidate = current.clone();
+            candidate.push(item.clone());
+            let candidate_len = serde_json::to_vec(&Intent::Compound(candidate))
+                .map(|v| v.len())
+                .unwrap_or(usize::MAX);
+            if candidate_len > max_chunk_bytes
+                || current_chars.saturating_add(item_chars) > max_chunk_chars
+            {
+                batches.push(if current.len() == 1 {
+                    current.pop().unwrap()
+                } else {
+                    Intent::Compound(core::mem::take(&mut current))
+                });
+                current_chars = 0;
+            }
+        }
+        current_chars = current_chars.saturating_add(item_chars);
+        current.push(item);
+    }
+    if !current.is_empty() {
+        batches.push(if current.len() == 1 {
+            current.pop().unwrap()
+        } else {
+            Intent::Compound(current)
+        });
+    }
+    batches
+}
+
+fn flatten_and_split_intent(
+    intent: &Intent,
+    max_chunk_bytes: usize,
+    max_chunk_chars: usize,
+    out: &mut Vec<Intent>,
+) {
+    match intent {
+        Intent::Compound(items) => {
+            for item in items {
+                flatten_and_split_intent(item, max_chunk_bytes, max_chunk_chars, out);
+            }
+        }
+        Intent::TextInsert { target, pos, text } => {
+            let max_chars = max_chunk_chars.max(1);
+            if text.len() <= max_chunk_bytes && text.chars().count() <= max_chars {
+                out.push(intent.clone());
+                return;
+            }
+            let mut cur_pos = *pos;
+            let mut start = 0usize;
+            while start < text.len() {
+                let mut end = start;
+                let mut char_count = 0usize;
+                for (rel_idx, ch) in text[start..].char_indices() {
+                    let next_end = start + rel_idx + ch.len_utf8();
+                    if char_count > 0
+                        && (next_end - start > max_chunk_bytes || char_count >= max_chars)
+                    {
+                        break;
+                    }
+                    end = next_end;
+                    char_count += 1;
+                }
+                if end == start {
+                    break;
+                }
+                let piece = &text[start..end];
+                out.push(Intent::TextInsert {
+                    target: *target,
+                    pos: cur_pos,
+                    text: piece.to_owned(),
+                });
+                cur_pos = cur_pos.saturating_add(char_count as u32);
+                start = end;
+            }
+        }
+        Intent::TextDelete { target, pos, len } => {
+            let max_chars = (max_chunk_chars.max(1)) as u32;
+            let mut remaining = *len;
+            while remaining > 0 {
+                let step = remaining.min(max_chars);
+                out.push(Intent::TextDelete {
+                    target: *target,
+                    pos: *pos,
+                    len: step,
+                });
+                remaining -= step;
+            }
+        }
+        other => out.push(other.clone()),
+    }
 }

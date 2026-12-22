@@ -607,6 +607,15 @@ pub fn admit_offer_pair(
     let event_id = Uuid::from_bytes(ev_bytes);
     let mut broadcast_offer = offer.clone();
     broadcast_offer.actor = Some(session.actor_id);
+    broadcast_offer.peer_counter = Some(effective_counter);
+    broadcast_offer.lsn = Some(room.head_lsn.saturating_add(1));
+
+    // D5: Reject before WAL commit if the full server-broadcast OFFER CBOR (including actor,
+    // LSN, and peer_counter) would exceed `MAX_CONTROL_FRAME_BYTES` or raw > 1 MiB.
+    if maktab_protocol::collab::validate_offer_server_broadcast_budget(&broadcast_offer).is_err() {
+        emit_validate(room, "rejected", WireErrorCode::BudgetExceeded.as_str());
+        return reject(WireErrorCode::BudgetExceeded);
+    }
 
     // Outbox payload carries the serialized committed event metadata for crash replay.
     let outbox_payload = serde_json::to_vec(&serde_json::json!({

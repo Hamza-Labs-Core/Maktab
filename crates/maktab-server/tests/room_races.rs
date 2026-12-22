@@ -2994,3 +2994,518 @@ fn b1_server_accepts_new_deletions_and_rejects_true_replay_both_engines() {
         );
     }
 }
+
+#[test]
+fn d10_stale_epoch_hello_after_corrupt_checkpoint_fallback_points_reset_at_verified_fallback_both_engines(
+) {
+    for (seed, codec) in [(610u128, Codec::LoroV1), (611u128, Codec::YrsV1)] {
+        let sc = test_scope(seed);
+        let key = test_key(sc.region);
+        let manifest = Digest([0xDA; 32]);
+        let caps = EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: true,
+        };
+        let mut wal = InMemoryRoomWalStore::new(1_000);
+        let blobs = InMemoryCheckpointBlobStore::new();
+
+        let mut eng = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(1),
+                manifest,
+            },
+            caps,
+        )
+        .unwrap();
+        let cp0 = eng.checkpoint(Cut::Full).unwrap();
+        let cp0_rec = upload_and_verify_checkpoint(
+            &blobs,
+            &key,
+            &OsRandom,
+            sc,
+            Uuid::from_u128(0xDA00 + seed),
+            0,
+            &cp0,
+            BTreeMap::new(),
+            CheckpointCutKind::Full,
+        )
+        .unwrap();
+        wal.create_room(
+            RoomRow {
+                scope: sc,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                head_lsn: 0,
+                floor_lsn: 0,
+                checkpoint_id: Some(cp0_rec.checkpoint_id),
+                prev_checkpoint_id: None,
+                manifest_digest: manifest,
+                acl_generation: 1,
+                restore_generation: Uuid::nil(),
+                policy_rev: 1,
+                writer_fence: 0,
+                lease_owner: None,
+                lease_until_ms: None,
+                restore_fenced: false,
+                is_vault: false,
+                trashed: false,
+            },
+            cp0_rec,
+        )
+        .unwrap();
+
+        let mut room = RoomActor::open(
+            sc,
+            Uuid::from_u128(0x9D10 + seed),
+            wal.clone(),
+            blobs.clone(),
+            TestRoomPolicyGuard::permissive(),
+            key.clone(),
+            caps,
+        )
+        .unwrap();
+        let (verified_e2_cp_id, verified_e2_lsn, base_e2_cp) = if codec == Codec::LoroV1 {
+            let sess = make_session(sc, 1, 1, 10, DocumentRole::Editor);
+            let _ = room.handle_hello(
+                sess.clone(),
+                1,
+                &HelloPayload {
+                    codec,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    peer: PeerId(10),
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                    last_lsn: 0,
+                    generation: 1,
+                    capabilities: 1,
+                },
+            );
+            let mut c_eng = open_engine(
+                EngineConfig {
+                    doc_id: sc.doc_id,
+                    codec,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    epoch: 1,
+                    peer: PeerId(10),
+                    manifest,
+                },
+                caps,
+            )
+            .unwrap();
+            let b1 = c_eng
+                .transact(
+                    LocalOrigin {
+                        doc_id: sc.doc_id,
+                        account_id: sess.actor_id,
+                        peer: PeerId(10),
+                        action_group: Uuid::from_u128(1),
+                        source: ActionSource::UserEdit,
+                        role: DocumentRole::Editor,
+                    },
+                    Intent::SetMetadata {
+                        key: String::from("k1"),
+                        value: Some(String::from("v1")),
+                    },
+                )
+                .unwrap();
+            let o1 = OfferMetadata::from_parts(
+                b1.op_id,
+                b1.peer,
+                b1.base.clone(),
+                serde_json::to_vec(&b1.intent).unwrap(),
+                b1.raw.len(),
+                Digest(maktab_crypto::sha256(&b1.raw)),
+                1,
+            )
+            .unwrap()
+            .with_peer_counter(1);
+            let _ = room.handle_client_offer(sess.session_id, &o1, &b1.raw, 1, &OsRandom);
+
+            // Transition to shallow epoch 2 -> verified cp_e2_1 at LSN 1.
+            let cut_frontier = room.stamp().frontier;
+            let shallow_res = room
+                .compact_shallow(&OsRandom, cut_frontier)
+                .expect("shallow epoch 2");
+            let shallow_cp = maktab_server::collab::load_and_verify_checkpoint(
+                &blobs,
+                &key,
+                sc,
+                &shallow_res.shallow_checkpoint,
+                codec,
+                manifest,
+                caps,
+            )
+            .unwrap();
+            (
+                shallow_res.shallow_checkpoint.checkpoint_id,
+                shallow_res.shallow_checkpoint.at_lsn,
+                shallow_cp,
+            )
+        } else {
+            // Yrs intentionally rejects Cut::Shallow; seed a real epoch-2 room with verified
+            // checkpoint `cp_e2_1`, then full-compact to `cp_e2_2` and corrupt `cp_e2_2`.
+            let mut gen_e2 = open_engine(
+                EngineConfig {
+                    doc_id: sc.doc_id,
+                    codec,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    epoch: 2,
+                    peer: PeerId(1),
+                    manifest,
+                },
+                caps,
+            )
+            .unwrap();
+            let cp_e2 = gen_e2.checkpoint(Cut::Full).unwrap();
+            let cp_e2_rec = upload_and_verify_checkpoint(
+                &blobs,
+                &key,
+                &OsRandom,
+                sc,
+                Uuid::from_u128(0xD10E_2000 + seed),
+                0,
+                &cp_e2,
+                BTreeMap::new(),
+                CheckpointCutKind::Full,
+            )
+            .unwrap();
+            let wal_e2 = InMemoryRoomWalStore::new(1_000);
+            wal_e2
+                .create_room(
+                    RoomRow {
+                        scope: sc,
+                        codec,
+                        schema: COLLAB_SCHEMA_VERSION,
+                        epoch: 2,
+                        head_lsn: 0,
+                        floor_lsn: 0,
+                        checkpoint_id: Some(cp_e2_rec.checkpoint_id),
+                        prev_checkpoint_id: None,
+                        manifest_digest: manifest,
+                        acl_generation: 1,
+                        restore_generation: Uuid::nil(),
+                        policy_rev: 1,
+                        writer_fence: 0,
+                        lease_owner: None,
+                        lease_until_ms: None,
+                        restore_fenced: false,
+                        is_vault: false,
+                        trashed: false,
+                    },
+                    cp_e2_rec.clone(),
+                )
+                .unwrap();
+            wal = wal_e2;
+            room = RoomActor::open(
+                sc,
+                Uuid::from_u128(0xD10A_2000 + seed),
+                wal.clone(),
+                blobs.clone(),
+                TestRoomPolicyGuard::permissive(),
+                key.clone(),
+                caps,
+            )
+            .unwrap();
+            (cp_e2_rec.checkpoint_id, cp_e2_rec.at_lsn, cp_e2)
+        };
+
+        // Commit an edit on epoch 2, then full-compact to cp_e2_2.
+        let sess2 = make_session(sc, 2, 2, 20, DocumentRole::Editor);
+        let _ = room.handle_hello(
+            sess2.clone(),
+            2,
+            &HelloPayload {
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                peer: PeerId(20),
+                vector: Vec::new(),
+                frontier: Vec::new(),
+                last_lsn: 0,
+                generation: 1,
+                capabilities: 1,
+            },
+        );
+        let mut c2 = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 2,
+                peer: PeerId(20),
+                manifest,
+            },
+            caps,
+        )
+        .unwrap();
+        c2.restore(&base_e2_cp).unwrap();
+        let b2 = c2
+            .transact(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sess2.actor_id,
+                    peer: PeerId(20),
+                    action_group: Uuid::from_u128(2),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: String::from("k2"),
+                    value: Some(String::from("v2")),
+                },
+            )
+            .unwrap();
+        let o2 = OfferMetadata::from_parts(
+            b2.op_id,
+            b2.peer,
+            b2.base.clone(),
+            serde_json::to_vec(&b2.intent).unwrap(),
+            b2.raw.len(),
+            Digest(maktab_crypto::sha256(&b2.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(1);
+        let _ = room.handle_client_offer(sess2.session_id, &o2, &b2.raw, 1, &OsRandom);
+
+        let full_res = room
+            .compact_full(
+                &OsRandom,
+                CompactionConfig {
+                    batch_threshold: 1,
+                    tail_bytes_threshold: 1,
+                    prune_covered_hot_rows: false,
+                },
+            )
+            .expect("full compaction on epoch 2");
+        let corrupt_cp_id = full_res.checkpoint.checkpoint_id;
+        let corrupt_handle = full_res.checkpoint.blob_handle.clone();
+
+        // Corrupt the latest epoch-2 checkpoint blob and reopen -> falls back to `verified_e2_cp_id`!
+        blobs.corrupt_blob(&corrupt_handle);
+        wal.advance_clock_ms(20_000);
+        let mut recovered = RoomActor::open(
+            sc,
+            Uuid::from_u128(0x9D11 + seed),
+            wal,
+            blobs,
+            TestRoomPolicyGuard::permissive(),
+            key,
+            caps,
+        )
+        .expect("reopen via verified fallback");
+        assert!(recovered.recovered_from_fallback());
+
+        // Stale epoch-1 client sends HELLO -> RESET MUST point at `verified_e2_cp_id` (NOT `corrupt_cp_id`)!
+        let stale_sess = make_session(sc, 3, 3, 30, DocumentRole::Editor);
+        let replies = recovered.handle_hello(
+            stale_sess,
+            1,
+            &HelloPayload {
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                peer: PeerId(30),
+                vector: Vec::new(),
+                frontier: Vec::new(),
+                last_lsn: 0,
+                generation: 1,
+                capabilities: 1,
+            },
+        );
+        let reset = replies
+            .iter()
+            .find_map(|o| match o {
+                RoomOutbound::Control(FrameBody::Reset(r)) => Some(r),
+                _ => None,
+            })
+            .expect("stale epoch HELLO must return RESET");
+        assert_ne!(
+            reset.checkpoint_id, corrupt_cp_id,
+            "D10 ({codec:?}): RESET must NEVER point at the known-corrupt checkpoint!"
+        );
+        assert_eq!(
+            reset.checkpoint_id, verified_e2_cp_id,
+            "D10 ({codec:?}): RESET must point at active_checkpoint_record.checkpoint_id"
+        );
+        assert_eq!(
+            reset.floor_lsn, verified_e2_lsn,
+            "D10 ({codec:?}): RESET floor_lsn must match active_checkpoint_record.at_lsn"
+        );
+    }
+}
+
+#[test]
+fn d5_server_rejects_offer_exceeding_server_broadcast_cbor_budget_before_wal_commit() {
+    let sc = test_scope(615);
+    let key = test_key(sc.region);
+    let manifest = Digest([0xD5; 32]);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let wal = InMemoryRoomWalStore::new(1_000);
+    let blobs = InMemoryCheckpointBlobStore::new();
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(1),
+            manifest,
+        },
+        caps,
+    )
+    .unwrap();
+    let cp0 = eng.checkpoint(Cut::Full).unwrap();
+    let cp0_rec = upload_and_verify_checkpoint(
+        &blobs,
+        &key,
+        &OsRandom,
+        sc,
+        Uuid::from_u128(0xD500),
+        0,
+        &cp0,
+        BTreeMap::new(),
+        CheckpointCutKind::Full,
+    )
+    .unwrap();
+    wal.create_room(
+        RoomRow {
+            scope: sc,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            head_lsn: 0,
+            floor_lsn: 0,
+            checkpoint_id: Some(cp0_rec.checkpoint_id),
+            prev_checkpoint_id: None,
+            manifest_digest: manifest,
+            acl_generation: 1,
+            restore_generation: Uuid::nil(),
+            policy_rev: 1,
+            writer_fence: 0,
+            lease_owner: None,
+            lease_until_ms: None,
+            restore_fenced: false,
+            is_vault: false,
+            trashed: false,
+        },
+        cp0_rec,
+    )
+    .unwrap();
+    let mut room = RoomActor::open(
+        sc,
+        Uuid::from_u128(0x9D15),
+        wal.clone(),
+        blobs,
+        TestRoomPolicyGuard::permissive(),
+        key,
+        caps,
+    )
+    .unwrap();
+    let sess = make_session(sc, 1, 1, 15, DocumentRole::Editor);
+    let _ = room.handle_hello(
+        sess.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: PeerId(15),
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut c_eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(15),
+            manifest,
+        },
+        caps,
+    )
+    .unwrap();
+    // Construct a SetMetadata value whose client-form OFFER CBOR fits in 65536 bytes,
+    // but whose server-broadcast OFFER CBOR (once actor + lsn are added) EXCEEDS 65536 bytes!
+    let mut val_len = 65_200usize;
+    let (batch, offer) = loop {
+        let intent = Intent::SetMetadata {
+            key: String::from("near_limit"),
+            value: Some("a".repeat(val_len)),
+        };
+        let mut probe = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(15),
+                manifest,
+            },
+            caps,
+        )
+        .unwrap();
+        let b = probe
+            .transact(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sess.actor_id,
+                    peer: PeerId(15),
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                intent,
+            )
+            .unwrap();
+        let o = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(1);
+        let client_enc = encode_frame(sc.doc_id, 1, 2, &FrameBody::Offer(o.clone()));
+        let mut srv_o = o.clone();
+        srv_o.actor = Some(sess.actor_id);
+        srv_o.lsn = Some(1);
+        let srv_enc = encode_frame(sc.doc_id, 1, 2, &FrameBody::Offer(srv_o));
+        if client_enc.is_ok() && srv_enc.is_err() {
+            let _ = c_eng.import(&b.raw);
+            break (b, o);
+        }
+        if client_enc.is_ok() {
+            val_len += 8;
+        } else {
+            val_len -= 4;
+        }
+    };
+
+    let res = room.handle_client_offer(sess.session_id, &offer, &batch.raw, 1, &OsRandom);
+    assert!(
+        matches!(
+            res.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::BudgetExceeded
+        ),
+        "D5: server MUST reject offer that exceeds server-broadcast CBOR budget before WAL commit, got {res:?}"
+    );
+    assert_eq!(
+        room.room().head_lsn,
+        0,
+        "D5: rejected oversized offer must write ZERO WAL rows!"
+    );
+}

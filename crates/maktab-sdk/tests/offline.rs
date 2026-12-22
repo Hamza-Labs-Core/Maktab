@@ -581,12 +581,17 @@ fn shallow_epoch_reset_preserves_recovery_branch_reconciles_lost_ack_and_blocks_
     assert!(export_recovery_copy(&diff, sc.doc_id, false, false).is_err());
 
     let intents = select_intents_for_replay(&diff, &selected, DocumentRole::Editor, false).unwrap();
-    let reapplied = client
-        .reapply_recovered_intents(DocumentRole::Editor, intents)
+    let indexed: Vec<(u32, Intent)> = intents
+        .into_iter()
+        .enumerate()
+        .map(|(i, intent)| (i as u32, intent))
+        .collect();
+    let reapplied_ids = client
+        .reapply_recovered_branch_selection(branch.branch_id, DocumentRole::Editor, indexed)
         .expect("reapply selected intents");
-    assert_eq!(reapplied.len(), 1);
+    assert_eq!(reapplied_ids.len(), 1);
     assert_ne!(
-        reapplied[0].op_id, b_unsent.op_id,
+        reapplied_ids[0], b_unsent.op_id,
         "reapplied intent must get a fresh op_id"
     );
     assert_eq!(
@@ -1839,8 +1844,10 @@ fn sqlite_real_disk_full_maps_to_quota_and_post_commit_refresh_preserves_counter
     assert_eq!(client.outbox().len(), 1);
 
     // 2. Real SQLITE_FULL via `PRAGMA max_page_count` maps to JournalError::QuotaExhausted!
+    // Use a 32 KiB value (within the 64 KiB D5 server-broadcast OFFER budget, yet far larger
+    // than 1 SQLite 4 KiB page) so the write reaches SQLite and triggers real SQLITE_FULL.
     client.journal_mut().set_max_page_count(1).unwrap();
-    let big_value = "X".repeat(64 * 1024);
+    let big_value = "X".repeat(32 * 1024);
     let res = client.apply_local_edit(
         editor_origin(sc, peer),
         Intent::SetMetadata {
@@ -3239,9 +3246,16 @@ fn c16_partial_recovery_reapply_retry_is_idempotent_without_duplicating_edits() 
             value: Some("Z".repeat(4096)),
         },
     ];
+    let branch_id = Uuid::from_u128(0xC16B_0001);
+    let indexed: Vec<(u32, Intent)> = intents
+        .into_iter()
+        .enumerate()
+        .map(|(i, intent)| (i as u32, intent))
+        .collect();
     // Set quota large enough for the first intent ("A"), too small for the second 4 KiB intent.
     client.journal_mut().set_quota_bytes(Some(3_000));
-    let first_attempt = client.reapply_recovered_intents(DocumentRole::Editor, intents.clone());
+    let first_attempt =
+        client.reapply_recovered_branch_selection(branch_id, DocumentRole::Editor, indexed.clone());
     assert!(
         first_attempt.is_err(),
         "C16: second intent must fail on quota exhaustion"
@@ -3251,7 +3265,7 @@ fn c16_partial_recovery_reapply_retry_is_idempotent_without_duplicating_edits() 
     client.journal_mut().set_quota_bytes(None);
     client.clear_quota_exhaustion();
     client
-        .reapply_recovered_intents(DocumentRole::Editor, intents)
+        .reapply_recovered_branch_selection(branch_id, DocumentRole::Editor, indexed)
         .expect("C16: retry after quota recovery succeeds");
 
     let doc = client.project_live().unwrap();
@@ -4492,6 +4506,1309 @@ fn b2_recovery_reapply_crash_after_commit_is_idempotent_for_same_and_overlapping
         assert_eq!(
             wc2.project_live().unwrap().plain_text(p_node).as_deref(),
             Some("ABC")
+        );
+    }
+}
+
+#[test]
+fn d1_undo_deleted_paragraph_does_not_double_retained_text_both_engines() {
+    for (seed, codec) in [(501u128, Codec::LoroV1), (502u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sc = test_scope(seed);
+        let manifest = Digest([0xD1; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease = reg
+            .allocate_exclusive(sc.doc_id, format!("d1-{seed}"))
+            .unwrap();
+        let peer = lease.peer();
+        let j = SqliteJournal::open(
+            dir.path().join(format!("d1-{seed}.sqlite")),
+            test_cipher_key(),
+            Arc::new(OsRandom),
+            None,
+        )
+        .unwrap();
+        let mut client = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD100 + seed),
+            caps(),
+            lease,
+            j,
+        )
+        .unwrap();
+
+        let p1 = EntityId(Uuid::from_u128(0xED10 + seed));
+        let orig = |grp: u128, src: ActionSource| LocalOrigin {
+            doc_id: sc.doc_id,
+            account_id: sc.account_id,
+            peer,
+            action_group: Uuid::from_u128(0xD1A0 + grp),
+            source: src,
+            role: DocumentRole::Editor,
+        };
+
+        client
+            .apply_local_edit(
+                orig(1, ActionSource::UserEdit),
+                Intent::CreateNode {
+                    id: p1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        client
+            .apply_local_edit(
+                orig(1, ActionSource::UserEdit),
+                Intent::TextInsert {
+                    target: p1,
+                    pos: 0,
+                    text: String::from("hello"),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            client.project_live().unwrap().plain_text(p1).as_deref(),
+            Some("hello")
+        );
+
+        // Delete the paragraph (group 2), then undo deleting it -> MUST restore "hello", NOT "hellohello"!
+        client
+            .apply_local_edit(
+                orig(2, ActionSource::UserEdit),
+                Intent::DeleteNode { id: p1 },
+            )
+            .unwrap();
+        assert!(!client.project_live().unwrap().nodes.contains_key(&p1));
+
+        client
+            .undo_local_edit(orig(3, ActionSource::Undo))
+            .expect("D1: undo of deleted paragraph must succeed");
+        assert_eq!(
+            client.project_live().unwrap().plain_text(p1).as_deref(),
+            Some("hello"),
+            "D1 ({codec:?}): undoing a deleted paragraph MUST NOT double its retained text!"
+        );
+    }
+}
+
+#[test]
+fn d2_undo_identical_character_deletes_only_actors_own_crdt_char_both_engines() {
+    for (seed, codec) in [(511u128, Codec::LoroV1), (512u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sc_a = test_scope(seed);
+        let sc_b = JournalScope {
+            account_id: ActorId(Uuid::from_u128(0xB200 + seed)),
+            region: sc_a.region,
+            doc_id: sc_a.doc_id,
+        };
+        let manifest = Digest([0xD2; 32]);
+        let room_scope = RoomScope {
+            tenant_id: TenantId(Uuid::from_u128(0x9D20 + seed)),
+            workspace_id: WorkspaceId(Uuid::from_u128(0x9D21 + seed)),
+            doc_id: sc_a.doc_id,
+            region: sc_a.region,
+        };
+        let key = RoomCipherKey::new(
+            sc_a.region,
+            KeyId(Uuid::from_u128(0xDD20 + seed)),
+            [0xD2; 32],
+        );
+        let blobs = InMemoryCheckpointBlobStore::new();
+        let mut gen_eng = open_engine(
+            EngineConfig {
+                doc_id: sc_a.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(1),
+                manifest,
+            },
+            caps(),
+        )
+        .unwrap();
+        let cp0 = gen_eng.checkpoint(Cut::Full).unwrap();
+        let cp_rec = upload_and_verify_checkpoint(
+            &blobs,
+            &key,
+            &OsRandom,
+            room_scope,
+            Uuid::from_u128(0xCD20 + seed),
+            0,
+            &cp0,
+            BTreeMap::new(),
+            CheckpointCutKind::Full,
+        )
+        .unwrap();
+        let wal = InMemoryRoomWalStore::new(1_000);
+        wal.create_room(
+            RoomRow {
+                scope: room_scope,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                head_lsn: 0,
+                floor_lsn: 0,
+                checkpoint_id: Some(cp_rec.checkpoint_id),
+                prev_checkpoint_id: None,
+                manifest_digest: manifest,
+                acl_generation: 1,
+                restore_generation: Uuid::nil(),
+                policy_rev: 1,
+                writer_fence: 0,
+                lease_owner: None,
+                lease_until_ms: None,
+                restore_fenced: false,
+                is_vault: false,
+                trashed: false,
+            },
+            cp_rec,
+        )
+        .unwrap();
+        let mut room = RoomActor::open(
+            room_scope,
+            Uuid::from_u128(0x9D22 + seed),
+            wal,
+            blobs.clone(),
+            TestRoomPolicyGuard::permissive(),
+            key.clone(),
+            caps(),
+        )
+        .unwrap();
+
+        let mut reg = PeerRegistry::new();
+        let lease_a = reg
+            .allocate_exclusive(sc_a.doc_id, format!("d2-a-{seed}"))
+            .unwrap();
+        let lease_b = reg
+            .allocate_exclusive(sc_b.doc_id, format!("d2-b-{seed}"))
+            .unwrap();
+        let peer_a = lease_a.peer();
+        let peer_b = lease_b.peer();
+
+        let mut client_a = SyncClient::open(
+            sc_a,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD2A0 + seed),
+            caps(),
+            lease_a,
+            SqliteJournal::open(
+                dir.path().join(format!("d2a-{seed}.sqlite")),
+                test_cipher_key(),
+                Arc::new(OsRandom),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut client_b = SyncClient::open(
+            sc_b,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD2B0 + seed),
+            caps(),
+            lease_b,
+            SqliteJournal::open(
+                dir.path().join(format!("d2b-{seed}.sqlite")),
+                test_cipher_key(),
+                Arc::new(OsRandom),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mk_sock = |sid: u128, actor: ActorId, peer: PeerId| {
+            CollabSocketSession::new(
+                AuthenticatedSession {
+                    session_id: Uuid::from_u128(sid),
+                    scope: room_scope,
+                    request_region: sc_a.region,
+                    actor_id: actor,
+                    role: DocumentRole::Editor,
+                    bound_peer: peer,
+                    acl_generation: 1,
+                    restore_generation: Uuid::nil(),
+                    expires_at_ms: None,
+                    auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_0000 + sid)),
+                    tile_only: false,
+                    revoked: false,
+                },
+                1_000,
+            )
+        };
+        let mut sock_a = mk_sock(0xD201 + seed, sc_a.account_id, peer_a);
+        let mut sock_b = mk_sock(0xD202 + seed, sc_b.account_id, peer_b);
+
+        let sync_both = |ca: &mut SyncClient<SqliteJournal>,
+                         sa: &mut CollabSocketSession,
+                         cb: &mut SyncClient<SqliteJournal>,
+                         sb: &mut CollabSocketSession,
+                         rm: &mut RoomActor<_, _, _>,
+                         t: u64| {
+            let mut qa = ca.flush_pending_offers().unwrap();
+            let mut qb = cb.flush_pending_offers().unwrap();
+            for step in 0..8 {
+                let mut na = Vec::new();
+                let mut nb = Vec::new();
+                for f in qa.drain(..) {
+                    for m in sa.on_message(WsMessage::Binary(f), t + step, rm, &OsRandom) {
+                        if let WsMessage::Binary(b) = m {
+                            for act in ca.on_server_binary(&b, t + step, false).unwrap() {
+                                if let ClientAction::SendBinary(x) = act {
+                                    na.push(x);
+                                }
+                            }
+                        }
+                    }
+                }
+                for f in qb.drain(..) {
+                    for m in sb.on_message(WsMessage::Binary(f), t + step, rm, &OsRandom) {
+                        if let WsMessage::Binary(b) = m {
+                            for act in cb.on_server_binary(&b, t + step, false).unwrap() {
+                                if let ClientAction::SendBinary(x) = act {
+                                    nb.push(x);
+                                }
+                            }
+                        }
+                    }
+                }
+                for m in sa.flush_room_queue(rm) {
+                    if let WsMessage::Binary(b) = m {
+                        for act in ca.on_server_binary(&b, t + step, false).unwrap() {
+                            if let ClientAction::SendBinary(x) = act {
+                                na.push(x);
+                            }
+                        }
+                    }
+                }
+                for m in sb.flush_room_queue(rm) {
+                    if let WsMessage::Binary(b) = m {
+                        for act in cb.on_server_binary(&b, t + step, false).unwrap() {
+                            if let ClientAction::SendBinary(x) = act {
+                                nb.push(x);
+                            }
+                        }
+                    }
+                }
+                qa = na;
+                qb = nb;
+                if qa.is_empty() && qb.is_empty() {
+                    break;
+                }
+            }
+        };
+
+        // Connect both clients.
+        for (c, s) in [(&mut client_a, &mut sock_a), (&mut client_b, &mut sock_b)] {
+            let h = c.begin_connect(1_000, false).unwrap();
+            for m in s.on_message(WsMessage::Binary(h), 1_000, &mut room, &OsRandom) {
+                if let WsMessage::Binary(b) = m {
+                    let _ = c.on_server_binary(&b, 1_001, false).unwrap();
+                }
+            }
+        }
+
+        let p1 = EntityId(Uuid::from_u128(0xED20 + seed));
+        // Alice creates p1 and types "x".
+        client_a
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc_a.doc_id,
+                    account_id: sc_a.account_id,
+                    peer: peer_a,
+                    action_group: Uuid::from_u128(0x11),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::CreateNode {
+                    id: p1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        client_a
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc_a.doc_id,
+                    account_id: sc_a.account_id,
+                    peer: peer_a,
+                    action_group: Uuid::from_u128(0x12),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::TextInsert {
+                    target: p1,
+                    pos: 0,
+                    text: String::from("x"),
+                },
+            )
+            .unwrap();
+        sync_both(
+            &mut client_a,
+            &mut sock_a,
+            &mut client_b,
+            &mut sock_b,
+            &mut room,
+            2_000,
+        );
+
+        // Bob appends an identical "x" -> both Alice and Bob see "xx".
+        client_b
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc_b.doc_id,
+                    account_id: sc_b.account_id,
+                    peer: peer_b,
+                    action_group: Uuid::from_u128(0x21),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::TextInsert {
+                    target: p1,
+                    pos: 1,
+                    text: String::from("x"),
+                },
+            )
+            .unwrap();
+        sync_both(
+            &mut client_a,
+            &mut sock_a,
+            &mut client_b,
+            &mut sock_b,
+            &mut room,
+            3_000,
+        );
+        assert_eq!(
+            client_a.project_live().unwrap().plain_text(p1).as_deref(),
+            Some("xx")
+        );
+        assert_eq!(
+            client_b.project_live().unwrap().plain_text(p1).as_deref(),
+            Some("xx")
+        );
+
+        // Concurrently BEFORE syncing:
+        // - Alice undoes her "x" (must delete pos 0, Alice's CRDT char!)
+        // - Bob deletes his own "x" (pos 1, Bob's CRDT char!)
+        client_a
+            .undo_local_edit(LocalOrigin {
+                doc_id: sc_a.doc_id,
+                account_id: sc_a.account_id,
+                peer: peer_a,
+                action_group: Uuid::from_u128(0x13),
+                source: ActionSource::Undo,
+                role: DocumentRole::Editor,
+            })
+            .unwrap();
+        client_b
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc_b.doc_id,
+                    account_id: sc_b.account_id,
+                    peer: peer_b,
+                    action_group: Uuid::from_u128(0x22),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::TextDelete {
+                    target: p1,
+                    pos: 1,
+                    len: 1,
+                },
+            )
+            .unwrap();
+
+        sync_both(
+            &mut client_a,
+            &mut sock_a,
+            &mut client_b,
+            &mut sock_b,
+            &mut room,
+            4_000,
+        );
+        let server_text = room.project().unwrap().plain_text(p1).unwrap_or_default();
+        let a_text = client_a
+            .project_live()
+            .unwrap()
+            .plain_text(p1)
+            .unwrap_or_default();
+        let b_text = client_b
+            .project_live()
+            .unwrap()
+            .plain_text(p1)
+            .unwrap_or_default();
+        assert_eq!(
+            server_text, "",
+            "D2 ({codec:?}): Alice undoing her 'x' while Bob deletes his 'x' MUST delete BOTH 'x's (not double-delete Bob's 'x')! server={server_text:?} a={a_text:?} b={b_text:?}"
+        );
+        assert_eq!(a_text, "");
+        assert_eq!(b_text, "");
+    }
+}
+
+#[test]
+fn d4_over_1mib_snapshot_preserves_undo_oracle_and_does_not_delete_remote_work_both_engines() {
+    for (seed, codec) in [(521u128, Codec::LoroV1), (522u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sc = test_scope(seed);
+        let manifest = Digest([0xD4; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease_a = reg
+            .allocate_exclusive(sc.doc_id, format!("d4-a-{seed}"))
+            .unwrap();
+        let peer_a = lease_a.peer();
+        let mut client = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD400 + seed),
+            caps(),
+            lease_a,
+            SqliteJournal::open(
+                dir.path().join(format!("d4-{seed}.sqlite")),
+                test_cipher_key(),
+                Arc::new(OsRandom),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Build a > 1 MiB snapshot containing Alice's edit + > 1.1 MiB of remote Bob content.
+        let p_alice = EntityId(Uuid::from_u128(0xED40 + seed));
+        let p_bob = EntityId(Uuid::from_u128(0xED41 + seed));
+        let b_node = client
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sc.account_id,
+                    peer: peer_a,
+                    action_group: Uuid::from_u128(0xD401),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::CreateNode {
+                    id: p_alice,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let b_txt = client
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sc.account_id,
+                    peer: peer_a,
+                    action_group: Uuid::from_u128(0xD402),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::TextInsert {
+                    target: p_alice,
+                    pos: 0,
+                    text: String::from("alice-keep-undoable"),
+                },
+            )
+            .unwrap();
+
+        let mut remote = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(99),
+                manifest,
+            },
+            caps(),
+        )
+        .unwrap();
+        remote.import(&b_node.raw).unwrap();
+        remote.import(&b_txt.raw).unwrap();
+        let bob_origin = LocalOrigin {
+            doc_id: sc.doc_id,
+            account_id: ActorId(Uuid::from_u128(0xBB99)),
+            peer: PeerId(99),
+            action_group: Uuid::from_u128(0xD499),
+            source: ActionSource::UserEdit,
+            role: DocumentRole::Editor,
+        };
+        remote
+            .transact(
+                bob_origin,
+                Intent::CreateNode {
+                    id: p_bob,
+                    parent: None,
+                    index: Some(1),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        // Insert incompressible pseudo-random ASCII chunks until snapshot exceeds 1 MiB.
+        let mut rng_state: u64 = 0x5EED_D400 + seed as u64;
+        let mut bob_len = 0u32;
+        let mut cp_large;
+        loop {
+            let mut chunk = String::with_capacity(64 * 1024);
+            for _ in 0..(64 * 1024) {
+                rng_state = rng_state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let ch = (b'a' + ((rng_state >> 33) % 26) as u8) as char;
+                chunk.push(ch);
+            }
+            remote
+                .transact(
+                    bob_origin,
+                    Intent::TextInsert {
+                        target: p_bob,
+                        pos: bob_len,
+                        text: chunk,
+                    },
+                )
+                .unwrap();
+            bob_len += 64 * 1024;
+            cp_large = remote.checkpoint(Cut::Full).unwrap();
+            if cp_large.snapshot.len() > 1_100_000 {
+                break;
+            }
+        }
+        assert!(
+            cp_large.snapshot.len() > maktab_protocol::collab::MAX_UPDATE_FRAME_BYTES,
+            "D4 test setup: snapshot must exceed MAX_UPDATE_FRAME_BYTES (1 MiB), got {}",
+            cp_large.snapshot.len()
+        );
+
+        // Install the > 1 MiB snapshot into Alice's SyncClient.
+        let snap_payload = SnapshotPayload {
+            checkpoint_id: Uuid::from_u128(0xD4CF),
+            at_lsn: 50,
+            stamp: cp_large.at.clone(),
+            digest: Digest(maktab_crypto::sha256(&cp_large.snapshot)),
+            size: cp_large.snapshot.len() as u64,
+            manifest,
+            pending_digest: None,
+        };
+        let _ = client.begin_connect(1_000, false).unwrap();
+        let w = encode_frame(
+            sc.doc_id,
+            1,
+            1,
+            &FrameBody::Welcome(WelcomePayload {
+                session: Uuid::from_u128(0xD455),
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                head_lsn: 50,
+                floor_lsn: 50,
+                vector: cp_large.at.vector.clone(),
+                generation: 1,
+                limits: WireLimits::default(),
+                heartbeat_ms: 10_000,
+            }),
+        )
+        .unwrap();
+        let s = encode_frame(sc.doc_id, 1, 2, &FrameBody::Snapshot(snap_payload.clone())).unwrap();
+        client.on_server_binary(&w, 1_001, false).unwrap();
+        client.on_server_binary(&s, 1_002, false).unwrap();
+        client
+            .install_verified_snapshot(&snap_payload, cp_large)
+            .expect("D4: installing >1 MiB snapshot must succeed");
+
+        assert!(client.project_live().unwrap().nodes.contains_key(&p_bob));
+
+        // Now Alice undoes her text edit -> MUST remove ONLY Alice's text and NEVER delete Bob's >1 MiB paragraph!
+        client
+            .undo_local_edit(LocalOrigin {
+                doc_id: sc.doc_id,
+                account_id: sc.account_id,
+                peer: peer_a,
+                action_group: Uuid::from_u128(0xD403),
+                source: ActionSource::Undo,
+                role: DocumentRole::Editor,
+            })
+            .expect("D4: undo after >1 MiB snapshot install must succeed");
+
+        let live = client.project_live().unwrap();
+        assert_eq!(
+            live.plain_text(p_alice).as_deref().unwrap_or(""),
+            "",
+            "D4 ({codec:?}): Alice's own edit must be undone"
+        );
+        assert!(
+            live.nodes.contains_key(&p_bob),
+            "D4 ({codec:?}): undo after >1 MiB snapshot MUST NOT delete Bob's remote paragraph!"
+        );
+        assert_eq!(
+            live.plain_text(p_bob).map(|t| t.len()),
+            Some(bob_len as usize),
+            "D4 ({codec:?}): Bob's >1 MiB remote text must remain completely intact!"
+        );
+    }
+}
+
+#[test]
+fn d5_large_paste_splits_into_server_broadcast_valid_batches_and_undoes_as_one_step_both_engines() {
+    for (seed, codec) in [(531u128, Codec::LoroV1), (532u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sc = test_scope(seed);
+        let manifest = Digest([0xD5; 32]);
+        let room_scope = RoomScope {
+            tenant_id: TenantId(Uuid::from_u128(0x9D50 + seed)),
+            workspace_id: WorkspaceId(Uuid::from_u128(0x9D51 + seed)),
+            doc_id: sc.doc_id,
+            region: sc.region,
+        };
+        let key = RoomCipherKey::new(sc.region, KeyId(Uuid::from_u128(0xDD50 + seed)), [0xD5; 32]);
+        let blobs = InMemoryCheckpointBlobStore::new();
+        let mut gen_eng = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(1),
+                manifest,
+            },
+            caps(),
+        )
+        .unwrap();
+        let cp0 = gen_eng.checkpoint(Cut::Full).unwrap();
+        let cp_rec = upload_and_verify_checkpoint(
+            &blobs,
+            &key,
+            &OsRandom,
+            room_scope,
+            Uuid::from_u128(0xCD50 + seed),
+            0,
+            &cp0,
+            BTreeMap::new(),
+            CheckpointCutKind::Full,
+        )
+        .unwrap();
+        let wal = InMemoryRoomWalStore::new(1_000);
+        wal.create_room(
+            RoomRow {
+                scope: room_scope,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                head_lsn: 0,
+                floor_lsn: 0,
+                checkpoint_id: Some(cp_rec.checkpoint_id),
+                prev_checkpoint_id: None,
+                manifest_digest: manifest,
+                acl_generation: 1,
+                restore_generation: Uuid::nil(),
+                policy_rev: 1,
+                writer_fence: 0,
+                lease_owner: None,
+                lease_until_ms: None,
+                restore_fenced: false,
+                is_vault: false,
+                trashed: false,
+            },
+            cp_rec,
+        )
+        .unwrap();
+        let mut room = RoomActor::open(
+            room_scope,
+            Uuid::from_u128(0x9D52 + seed),
+            wal,
+            blobs.clone(),
+            TestRoomPolicyGuard::permissive(),
+            key.clone(),
+            caps(),
+        )
+        .unwrap();
+
+        let mut reg = PeerRegistry::new();
+        let lease_a = reg
+            .allocate_exclusive(sc.doc_id, format!("d5-a-{seed}"))
+            .unwrap();
+        let peer_a = lease_a.peer();
+        let mut client_a = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD5A0 + seed),
+            caps(),
+            lease_a,
+            SqliteJournal::open(
+                dir.path().join(format!("d5a-{seed}.sqlite")),
+                test_cipher_key(),
+                Arc::new(OsRandom),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut sock_a = CollabSocketSession::new(
+            AuthenticatedSession {
+                session_id: Uuid::from_u128(0xD501 + seed),
+                scope: room_scope,
+                request_region: sc.region,
+                actor_id: sc.account_id,
+                role: DocumentRole::Editor,
+                bound_peer: peer_a,
+                acl_generation: 1,
+                restore_generation: Uuid::nil(),
+                expires_at_ms: None,
+                auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E55_D501 + seed)),
+                tile_only: false,
+                revoked: false,
+            },
+            1_000,
+        );
+        let h = client_a.begin_connect(1_000, false).unwrap();
+        for m in sock_a.on_message(WsMessage::Binary(h), 1_000, &mut room, &OsRandom) {
+            if let WsMessage::Binary(b) = m {
+                client_a.on_server_binary(&b, 1_001, false).unwrap();
+            }
+        }
+
+        let p1 = EntityId(Uuid::from_u128(0xED50 + seed));
+        client_a
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sc.account_id,
+                    peer: peer_a,
+                    action_group: Uuid::from_u128(0xD501),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::CreateNode {
+                    id: p1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+
+        // 70 KiB paste (exceeds 64 KiB OFFER control-frame cap if unsplit!).
+        let big_paste: String = (0..70_000)
+            .map(|i| (b'a' + (i % 26) as u8) as char)
+            .collect();
+        client_a
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sc.account_id,
+                    peer: peer_a,
+                    action_group: Uuid::from_u128(0xD502),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::TextInsert {
+                    target: p1,
+                    pos: 0,
+                    text: big_paste.clone(),
+                },
+            )
+            .expect("D5: 70 KiB paste must split cleanly and journal");
+
+        // Flush ALL offers through real binary CollabSocketSession -> RoomActor -> broadcast back!
+        let frames = client_a
+            .flush_pending_offers()
+            .expect("D5: every split batch OFFER must encode within 64 KiB control limit");
+        for f in frames {
+            for m in sock_a.on_message(WsMessage::Binary(f), 2_000, &mut room, &OsRandom) {
+                if let WsMessage::Binary(b) = m {
+                    client_a.on_server_binary(&b, 2_001, false).unwrap();
+                }
+            }
+        }
+        for m in sock_a.flush_room_queue(&mut room) {
+            if let WsMessage::Binary(b) = m {
+                client_a.on_server_binary(&b, 2_002, false).unwrap();
+            }
+        }
+        assert_eq!(client_a.save_status(), SaveStatus::Synced);
+        assert_eq!(
+            room.project().unwrap().plain_text(p1).as_deref(),
+            Some(big_paste.as_str()),
+            "D5 ({codec:?}): server must receive exact 70 KiB paste"
+        );
+
+        // ONE single undo must undo the ENTIRE 70 KiB paste!
+        client_a
+            .undo_local_edit(LocalOrigin {
+                doc_id: sc.doc_id,
+                account_id: sc.account_id,
+                peer: peer_a,
+                action_group: Uuid::from_u128(0xD503),
+                source: ActionSource::Undo,
+                role: DocumentRole::Editor,
+            })
+            .expect("D5: single undo of split 70 KiB paste must succeed");
+        let u_frames = client_a.flush_pending_offers().unwrap();
+        for f in u_frames {
+            for m in sock_a.on_message(WsMessage::Binary(f), 3_000, &mut room, &OsRandom) {
+                if let WsMessage::Binary(b) = m {
+                    client_a.on_server_binary(&b, 3_001, false).unwrap();
+                }
+            }
+        }
+        for m in sock_a.flush_room_queue(&mut room) {
+            if let WsMessage::Binary(b) = m {
+                client_a.on_server_binary(&b, 3_002, false).unwrap();
+            }
+        }
+        assert_eq!(client_a.save_status(), SaveStatus::Synced);
+        assert_eq!(
+            room.project()
+                .unwrap()
+                .plain_text(p1)
+                .as_deref()
+                .unwrap_or(""),
+            "",
+            "D5 ({codec:?}): ONE undo must remove the entire 70 KiB paste"
+        );
+    }
+}
+
+#[test]
+fn d6_rust_journals_reject_stale_epoch_and_lower_lsn_checkpoint_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let sc = test_scope(540);
+    let manifest = Digest([0xD6; 32]);
+    let mk_cp = |epoch: u32, snap: &[u8]| maktab_protocol::collab::Checkpoint {
+        at: maktab_protocol::collab::Stamp {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch,
+            vector: vec![1, 2],
+            frontier: vec![3, 4],
+        },
+        snapshot: snap.to_vec(),
+        pending: None,
+        manifest,
+    };
+
+    // 1. SQLite journal
+    let mut sj = SqliteJournal::open(
+        dir.path().join("d6.sqlite"),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+        None,
+    )
+    .unwrap();
+    sj.acquire_writer_lease(sc, Uuid::from_u128(0xD601))
+        .unwrap();
+    sj.save_committed_checkpoint_atomic(sc, 10, &mk_cp(2, b"e2-lsn10"))
+        .unwrap();
+    assert!(
+        sj.save_committed_checkpoint_atomic(sc, 99, &mk_cp(1, b"stale-e1"))
+            .is_err(),
+        "D6 (SQLite): older-epoch checkpoint save must be rejected"
+    );
+    assert!(
+        sj.save_committed_checkpoint_atomic(sc, 5, &mk_cp(2, b"lower-lsn5"))
+            .is_err(),
+        "D6 (SQLite): lower-LSN checkpoint save in same epoch must be rejected"
+    );
+    let loaded = sj.load_doc(sc).unwrap().unwrap();
+    assert_eq!(loaded.epoch, 2);
+    assert_eq!(loaded.committed_lsn, 10);
+    assert_eq!(loaded.committed_checkpoint.unwrap().snapshot, b"e2-lsn10");
+
+    // 2. IndexedDB/OPFS journal
+    let mut ij = IndexedDbOpfsJournal::open_shared(
+        SharedOpfs::new(None),
+        SharedIdbStore::new(),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+    );
+    ij.acquire_writer_lease(sc, Uuid::from_u128(0xD602))
+        .unwrap();
+    ij.save_committed_checkpoint_atomic(sc, 10, &mk_cp(2, b"e2-lsn10"))
+        .unwrap();
+    assert!(
+        ij.save_committed_checkpoint_atomic(sc, 99, &mk_cp(1, b"stale-e1"))
+            .is_err(),
+        "D6 (IDB/OPFS): older-epoch checkpoint save must be rejected"
+    );
+    assert!(
+        ij.save_committed_checkpoint_atomic(sc, 5, &mk_cp(2, b"lower-lsn5"))
+            .is_err(),
+        "D6 (IDB/OPFS): lower-LSN checkpoint save in same epoch must be rejected"
+    );
+    let loaded_i = ij.load_doc(sc).unwrap().unwrap();
+    assert_eq!(loaded_i.epoch, 2);
+    assert_eq!(loaded_i.committed_lsn, 10);
+    assert_eq!(loaded_i.committed_checkpoint.unwrap().snapshot, b"e2-lsn10");
+}
+
+#[test]
+fn d9_lost_ack_followed_by_compaction_retires_outbox_on_duplicate_ack_both_engines() {
+    for (seed, codec) in [(551u128, Codec::LoroV1), (552u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join(format!("d9-{seed}.sqlite"));
+        let sc = test_scope(seed);
+        let manifest = Digest([0xD9; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease = reg
+            .allocate_exclusive(sc.doc_id, format!("d9-{seed}"))
+            .unwrap();
+        let peer = lease.peer();
+        let mut client = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD900 + seed),
+            caps(),
+            lease,
+            SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap(),
+        )
+        .unwrap();
+
+        let p1 = EntityId(Uuid::from_u128(0xED90 + seed));
+        let b1 = client
+            .apply_local_edit(
+                editor_origin(sc, peer),
+                Intent::CreateNode {
+                    id: p1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let b2 = client
+            .apply_local_edit(
+                editor_origin(sc, peer),
+                Intent::TextInsert {
+                    target: p1,
+                    pos: 0,
+                    text: String::from("saved-before-compaction"),
+                },
+            )
+            .unwrap();
+
+        // Simulate server committing b1 (LSN 1), b2 (LSN 2), and Bob's edit (LSN 3), then
+        // compacting at LSN 3, while Alice lost b2's ACK and only received snapshot at LSN 3
+        // followed by a duplicate-receipt ACK(b2, lsn=2) when resending!
+        let mut srv = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(99),
+                manifest,
+            },
+            caps(),
+        )
+        .unwrap();
+        srv.import(&b1.raw).unwrap();
+        srv.import(&b2.raw).unwrap();
+        // Server holds b1 (LSN 1) + b2 (LSN 2) + Bob's edit (LSN 3) in a compacted snapshot at
+        // LSN 3; Alice lost ACKs before compaction, installs snapshot at LSN 3, then resends
+        // b1 & b2 and receives duplicate-receipt ACKs with lsn <= committed_lsn!
+        let _ = client.begin_connect(1_000, false).unwrap();
+        let cp_at_3 = srv.checkpoint(Cut::Full).unwrap();
+        let snap = SnapshotPayload {
+            checkpoint_id: Uuid::from_u128(0xD9CF),
+            at_lsn: 3,
+            stamp: cp_at_3.at.clone(),
+            digest: Digest(maktab_crypto::sha256(&cp_at_3.snapshot)),
+            size: cp_at_3.snapshot.len() as u64,
+            manifest,
+            pending_digest: None,
+        };
+        let w = encode_frame(
+            sc.doc_id,
+            1,
+            1,
+            &FrameBody::Welcome(WelcomePayload {
+                session: Uuid::from_u128(0xD955),
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                head_lsn: 3,
+                floor_lsn: 3,
+                vector: cp_at_3.at.vector.clone(),
+                generation: 1,
+                limits: WireLimits::default(),
+                heartbeat_ms: 10_000,
+            }),
+        )
+        .unwrap();
+        let sf = encode_frame(sc.doc_id, 1, 2, &FrameBody::Snapshot(snap.clone())).unwrap();
+        client.on_server_binary(&w, 1_001, false).unwrap();
+        client.on_server_binary(&sf, 1_002, false).unwrap();
+        client.install_verified_snapshot(&snap, cp_at_3).unwrap();
+
+        // b1 & b2 are still Pending in outbox while committed_lsn == 3. Server answers
+        // duplicate-receipt ACKs (lsn=1, lsn=2 <= committed_lsn=3).
+        let dup_ack1 = encode_frame(
+            sc.doc_id,
+            1,
+            3,
+            &FrameBody::Ack(AckPayload {
+                op_id: b1.op_id,
+                lsn: 1,
+                sha256: Digest(maktab_crypto::sha256(&b1.raw)),
+                vector: Vec::new(),
+            }),
+        )
+        .unwrap();
+        let dup_ack2 = encode_frame(
+            sc.doc_id,
+            1,
+            4,
+            &FrameBody::Ack(AckPayload {
+                op_id: b2.op_id,
+                lsn: 2,
+                sha256: Digest(maktab_crypto::sha256(&b2.raw)),
+                vector: Vec::new(),
+            }),
+        )
+        .unwrap();
+        client.on_server_binary(&dup_ack1, 1_003, false).unwrap();
+        client.on_server_binary(&dup_ack2, 1_004, false).unwrap();
+
+        assert!(
+            !client.outbox().iter().any(|e| e.op_id == b2.op_id),
+            "D9 ({codec:?}): ACK with lsn <= committed_lsn MUST retire outbox entry immediately!"
+        );
+        assert_eq!(
+            client.save_status(),
+            SaveStatus::Synced,
+            "D9 ({codec:?}): client must reach Synced immediately after retiring covered ACK"
+        );
+
+        // Also verify durability across restart (b2 must remain pruned in SQLite!).
+        let loaded = client.journal().load_doc(sc).unwrap().unwrap();
+        assert!(
+            !loaded.outbox.iter().any(|e| e.op_id == b2.op_id),
+            "D9 ({codec:?}): retired outbox entry must be durably pruned in journal"
+        );
+    }
+}
+
+#[test]
+fn d3_recovery_reapply_requires_branch_id_and_original_indices_across_restart_both_engines() {
+    for (seed, codec) in [(0xD301u128, Codec::LoroV1), (0xD302u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("d3.sqlite");
+        let sc = test_scope(seed);
+        let manifest = Digest([0xD3; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease = reg.allocate_exclusive(sc.doc_id, "d3-a").unwrap();
+        let peer = lease.peer();
+        let journal =
+            SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+        let mut client = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD3A0 + seed),
+            caps(),
+            lease,
+            journal,
+        )
+        .unwrap();
+
+        let p = EntityId(Uuid::from_u128(0xD300_1111 + seed));
+        client
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sc.account_id,
+                    peer,
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::CreateNode {
+                    id: p,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+
+        let branch_id = Uuid::from_u128(0xD3BB_0001 + seed);
+        let intent_a = Intent::TextInsert {
+            target: p,
+            pos: 0,
+            text: String::from("A"),
+        };
+        let intent_b = Intent::TextInsert {
+            target: p,
+            pos: 1,
+            text: String::from("B"),
+        };
+        let intent_c = Intent::TextInsert {
+            target: p,
+            pos: 2,
+            text: String::from("C"),
+        };
+
+        // 1. Nil branch_id MUST be rejected so restarts can never silently collide on Uuid::nil().
+        let nil_res = client.reapply_recovered_branch_selection(
+            Uuid::nil(),
+            DocumentRole::Editor,
+            vec![(0, intent_a.clone())],
+        );
+        assert!(
+            nil_res.is_err(),
+            "D3 ({codec:?}): nil branch_id must be rejected"
+        );
+
+        // 2. Apply original indices [0 -> A, 1 -> B].
+        let first_ids = client
+            .reapply_recovered_branch_selection(
+                branch_id,
+                DocumentRole::Editor,
+                vec![(0, intent_a.clone()), (1, intent_b.clone())],
+            )
+            .expect("D3: first selection [0, 1]");
+        assert_eq!(first_ids.len(), 2);
+
+        // 3. Restart the client from disk (last_recovery_branch is now None!).
+        let journal_after = client.close(&mut reg);
+        drop(journal_after);
+        let lease2 = reg.allocate_exclusive(sc.doc_id, "d3-b").unwrap();
+        let journal2 =
+            SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+        let mut client2 = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD3B0 + seed),
+            caps(),
+            lease2,
+            journal2,
+        )
+        .unwrap();
+
+        // 4. Apply overlapping selection [1 -> B, 2 -> C]: MUST reuse B's op_id, NEVER repeat
+        //    A or B, and MUST apply C!
+        let second_ids = client2
+            .reapply_recovered_branch_selection(
+                branch_id,
+                DocumentRole::Editor,
+                vec![(1, intent_b), (2, intent_c)],
+            )
+            .expect("D3: overlapping selection [1, 2] after restart");
+        assert_eq!(second_ids.len(), 2);
+        assert_eq!(
+            second_ids[0], first_ids[1],
+            "D3 ({codec:?}): index 1 (B) must reuse its durable op_id across restart"
+        );
+        assert_ne!(
+            second_ids[1], first_ids[0],
+            "D3 ({codec:?}): index 2 (C) must get a fresh op_id"
+        );
+        assert_ne!(
+            second_ids[1], first_ids[1],
+            "D3 ({codec:?}): index 2 (C) must get a fresh op_id"
+        );
+        assert_eq!(
+            client2.project_live().unwrap().plain_text(p).as_deref(),
+            Some("ABC"),
+            "D3 ({codec:?}): [A,B] then restart then [B,C] must yield exactly \"ABC\" (no repeat of A/B, no skip of C)"
+        );
+    }
+}
+
+#[test]
+fn d5_oversized_non_splittable_intent_rejected_before_journaling_both_engines() {
+    for (seed, codec) in [(0xD551u128, Codec::LoroV1), (0xD552u128, Codec::YrsV1)] {
+        let sc = test_scope(seed);
+        let manifest = Digest([0xD5; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease = reg.allocate_exclusive(sc.doc_id, "d5-oversize").unwrap();
+        let peer = lease.peer();
+        let journal =
+            SqliteJournal::open_in_memory(test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+        let mut client = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xD5A0 + seed),
+            caps(),
+            lease,
+            journal,
+        )
+        .unwrap();
+
+        let err = client
+            .apply_local_edit(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sc.account_id,
+                    peer,
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: String::from("huge_meta"),
+                    value: Some("M".repeat(70 * 1024)),
+                },
+            )
+            .expect_err("D5: 70 KiB non-splittable metadata must fail before journaling");
+        assert_eq!(err, JournalError::BudgetExceeded);
+        assert!(
+            client.outbox().is_empty(),
+            "D5 ({codec:?}): rejected oversized intent must leave outbox completely empty"
         );
     }
 }

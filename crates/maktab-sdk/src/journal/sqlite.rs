@@ -1294,6 +1294,32 @@ impl OfflineJournal for SqliteJournal {
             .map_err(map_sqlite_err)?;
         Self::check_not_revoked(&tx, scope)?;
         Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
+        // D6: Reject older epochs AND lower checkpoint LSNs inside the write transaction.
+        let existing_meta: Option<(i64, Option<i64>, Option<i64>)> = tx
+            .query_row(
+                "SELECT epoch, checkpoint_epoch, checkpoint_lsn FROM journal_docs \
+                  WHERE account_id = ?1 AND region = ?2 AND doc_id = ?3",
+                params![
+                    scope.account_id.0.to_string(),
+                    scope.region.as_str(),
+                    scope.doc_id.0.to_string(),
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        if let Some((cur_epoch, cur_cp_epoch, cur_cp_lsn)) = existing_meta {
+            let cur_e = cur_epoch.max(0) as u32;
+            if cp.at.epoch < cur_e {
+                return Err(JournalError::CorruptStorage);
+            }
+            if cp.at.epoch == cur_e
+                && cur_cp_epoch == Some(i64::from(cur_e))
+                && cur_cp_lsn.is_some_and(|l| at_lsn < l.max(0) as u64)
+            {
+                return Err(JournalError::CorruptStorage);
+            }
+        }
         tx.execute(
             "INSERT INTO journal_docs \
                 (account_id, region, doc_id, epoch, committed_lsn, peer_id, peer_counter, \

@@ -91,6 +91,20 @@ pub struct PreparedTransaction {
     pub post_engine_clock: u64,
 }
 
+/// One character in a rich-text container together with its stable CRDT item identity
+/// `(client, clock)` and active formatting marks.
+///
+/// Used by [`crate::undo::derive_typed_intent_from_engines`] so undo/redo never confuses
+/// identical characters authored by different peers (D2) and inspects actual retained text
+/// containers even on deleted nodes before recreating them (D1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextCharIdentity {
+    pub client: u64,
+    pub clock: u64,
+    pub ch: char,
+    pub marks: BTreeMap<String, String>,
+}
+
 /// Actor-local CRDT collaboration engine contract (`S05-01`).
 ///
 /// Intentionally carries no unconditional `Send + Sync` bounds: each instance lives inside
@@ -106,6 +120,15 @@ pub trait CollabEngine {
     fn project(&self) -> Result<SemanticDoc>;
     fn undo(&mut self, origin: LocalOrigin) -> Result<Batch>;
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch>;
+
+    /// D1 & D2: Inspect the actual retained rich-text container for `target` (even when the
+    /// node is deleted in the tree) returning every character with its stable CRDT
+    /// `(client, clock)` identity and current marks.
+    fn inspect_text_identities(&self, target: EntityId) -> Result<Vec<TextCharIdentity>>;
+
+    /// D4: Merge a verified same-epoch checkpoint snapshot (up to snapshot-sized limits,
+    /// > 1 MiB) into this engine WITHOUT resetting local undo/redo history or tracker state.
+    fn import_snapshot_preserving_history(&mut self, cp: &Checkpoint) -> Result<Applied>;
 
     /// Validate and export an incremental delta WITHOUT mutating live engine state.
     /// Callers journal the returned `PreparedTransaction`, then apply it via

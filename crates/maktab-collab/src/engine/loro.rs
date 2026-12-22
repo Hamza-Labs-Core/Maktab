@@ -2,7 +2,7 @@
 
 use crate::engine::{
     validate_intent_read_only, validate_local_origin, validate_stamp_compat, CollabEngine,
-    EngineConfig, IntentQuery, PreparedKind, PreparedTransaction, Result,
+    EngineConfig, IntentQuery, PreparedKind, PreparedTransaction, Result, TextCharIdentity,
 };
 use crate::identity::mint_op_id;
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
@@ -1193,6 +1193,120 @@ impl CollabEngine for LoroEngine {
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch> {
         let prepared = self.prepare_redo(origin)?;
         self.commit_prepared(prepared)
+    }
+
+    fn inspect_text_identities(&self, target: EntityId) -> Result<Vec<TextCharIdentity>> {
+        self.check_not_poisoned()?;
+        let text = self.doc.get_text(format!("text:{}", target.0));
+        let mut out = Vec::new();
+        let mut unicode_pos = 0usize;
+        for delta in text.to_delta() {
+            if let TextDelta::Insert { insert, attributes } = delta {
+                let mut marks = BTreeMap::new();
+                if let Some(attrs) = attributes {
+                    for (mk, mv) in attrs {
+                        if let Some(val_str) = loro_value_to_string(&mv) {
+                            marks.insert(mk, val_str);
+                        }
+                    }
+                }
+                for ch in insert.chars() {
+                    let (client, clock) = text
+                        .get_cursor(unicode_pos, loro::cursor::Side::Middle)
+                        .and_then(|c| c.id)
+                        .map(|id| (id.peer, u64::from(id.counter as u32)))
+                        .unwrap_or((0, unicode_pos as u64));
+                    out.push(TextCharIdentity {
+                        client,
+                        clock,
+                        ch,
+                        marks: marks.clone(),
+                    });
+                    unicode_pos = unicode_pos.saturating_add(1);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn import_snapshot_preserving_history(&mut self, cp: &Checkpoint) -> Result<Applied> {
+        self.check_not_poisoned()?;
+        validate_stamp_compat(Codec::LoroV1, self.schema, self.epoch, &cp.at)?;
+        if cp.snapshot.is_empty() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::EmptyPayload,
+            });
+        }
+        // Snapshot-sized limit (256 MiB, matching Yrs) rather than the 1 MiB single-update frame cap.
+        const MAX_LORO_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
+        if cp.snapshot.len() > MAX_LORO_SNAPSHOT_BYTES {
+            return Err(CollabError::BudgetExceeded);
+        }
+        // Validate standalone snapshot integrity and stamp match before mutating live state.
+        let standalone = init_loro_doc(self.peer)?;
+        standalone
+            .import_with(&cp.snapshot, "maktab:excluded:snap_probe")
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        if !cp.at.vector.is_empty() {
+            let expected_vv =
+                VersionVector::decode(&cp.at.vector).map_err(|_| CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+            if standalone.oplog_vv() != expected_vv {
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::DigestMismatch,
+                });
+            }
+        }
+        // Verify merging into a fork of `self.doc` succeeds cleanly before mutating `self.doc`.
+        let merge_probe = fork_loro_doc(&self.doc, self.peer)?;
+        merge_probe
+            .import_with(&cp.snapshot, "maktab:excluded:snap_merge_probe")
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+
+        self.doc
+            .import_with(&cp.snapshot, "maktab:excluded:remote_snapshot")
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+
+        let after_vv = self.doc.oplog_vv();
+        prune_resolved_pending(&mut self.pending_frames, &mut self.pending_bytes, &after_vv);
+        let tree = self.doc.get_tree("nodes");
+        for tid in tree.nodes() {
+            if let Ok(meta) = tree.get_meta(tid) {
+                if let Some(ValueOrContainer::Value(LoroValue::String(s))) = meta.get("entity_id") {
+                    if let Ok(uuid) = Uuid::parse_str(s.as_ref()) {
+                        self.tid_to_entity.insert(tid, EntityId(uuid));
+                    }
+                }
+            }
+        }
+
+        // Break capture without wiping local undo/redo stacks!
+        self.undo_tracker.break_capture();
+        self.last_prepared = None;
+        self.tx_shadow.staged = None;
+        self.undo_shadow.staged = None;
+        if !self.tx_shadow.dirty && !catch_up(&self.tx_shadow.doc, &self.doc) {
+            self.tx_shadow.dirty = true;
+        }
+        if !self.undo_shadow.dirty {
+            self.undo_shadow.undo_mgr.group_end();
+            if !catch_up(&self.undo_shadow.doc, &self.doc) {
+                self.undo_shadow.dirty = true;
+            }
+        }
+        Ok(Applied {
+            at: self.stamp(),
+            effects: EffectSet::default(),
+            pending: self.has_pending_updates(),
+            changed: Vec::new(),
+        })
     }
 
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64> {
