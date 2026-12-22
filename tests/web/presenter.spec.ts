@@ -170,6 +170,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await app.page.locator("#shara2e7BeginEdit").click();
     const open = '#shara2e7Editor[data-deck-slides="3"][data-deck-editing="true"]';
     await app.page.locator(open).waitFor();
+    await app.page.locator("#slideObjectsTitle").click();
+    await app.page.locator("#shara2e7ShapeList button").first().click();
     await app.page.locator("#shara2e7ShapeText:enabled").waitFor();
     return { ...app, open };
   }
@@ -375,6 +377,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok((await page.locator("#shara2e7NotesInput").inputValue()).includes(SECRET_NOTE_SENTINEL));
 
     // P2.6: Shara2e7 editor pointer move, resize handle, rotate handle, and Arrow / Shift+Arrow nudge.
+    await page.locator("#slideObjectsTitle").click();
     await page.locator("#shara2e7ShapeList button").first().click();
     await page.locator("#shara2e7SelectionOverlay").waitFor();
     await page.locator("#pdfViewport").scrollIntoViewIfNeeded();
@@ -439,7 +442,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
     const [pptxDl] = await Promise.all([
       page.waitForEvent("download"),
-      page.locator("#shara2e7SavePptx").click(),
+      page.locator("#btnSaveTop").click(),
     ]);
     const savedPptx = await readDownload(pptxDl);
     assert.equal(savedPptx[0], 0x50); // 'P'
@@ -625,6 +628,10 @@ for (const engine of [chromium, firefox, webkit]) {
     const slide = (i: number) => page.locator("#shara2e7SlideList .slide-sorter-item").nth(i).locator(".slide-select-btn");
     const shape = (i: number) => page.locator("#shara2e7ShapeList button").nth(i);
     const box = "#shara2e7SelectionOverlay";
+    await page.locator("#slideObjectsTitle").click();
+    await shape(0).waitFor();
+    assert.ok(await page.locator("#shara2e7ShapeText").isDisabled());
+    await shape(0).click();
     await page.locator(box).waitFor();
 
     for (const lang of ["ar", "en"]) {
@@ -636,7 +643,7 @@ for (const engine of [chromium, firefox, webkit]) {
         lang === "ar",
       );
       const ids = (await auditIcons(page, lang)).map(i => i.id);
-      for (const id of ["shara2e7PresentBtn", "shara2e7AddSlide", "shara2e7SavePptx", "shara2e7ResizeHandle-n"]) {
+      for (const id of ["shara2e7PresentBtn", "shara2e7AddSlide", "btnSaveTop", "shara2e7ResizeHandle-n"]) {
         assert.ok(ids.includes(id), id + " should be an icon with a tooltip");
       }
       const names = await handleNames(page, box);
@@ -651,6 +658,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.waitForFunction(() =>
       (document.getElementById("shara2e7NotesInput") as HTMLTextAreaElement | null)?.value !== "said and left");
     await slide(0).click();
+    await shape(0).click();
     await value("shara2e7ShapeText", "typed and left");
     await value("shara2e7NotesInput", "said and left");
 
@@ -755,7 +763,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator(edited).waitFor();
 
     // Saved as a presentation, it closes without asking.
-    await Promise.all([page.waitForEvent("download"), page.locator("#shara2e7SavePptx").click()]);
+    await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
     await page.locator("#btnCloseDoc").click();
     await page.locator("#btnOpenTop:focus").waitFor();

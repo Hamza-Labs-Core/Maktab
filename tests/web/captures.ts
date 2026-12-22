@@ -69,10 +69,10 @@ function samplePdf(): Buffer {
 const commands = {
   shell: "suiteSwitcher btnOpenTop btnSaveTop btnKeepTop commandField themeToggle langToggle",
   jadawel: "sheetNameBox sheetZoomOut sheetZoomInput sheetZoomIn sheetRecalcBtn sheetUndoBtn " +
-    "sheetRedoBtn sheetFillDownBtn sheetExportXlsx sheetExportCsv sheetFormulaInput sheetGridMode",
+    "sheetRedoBtn sheetFillDownBtn btnSaveTop sheetExportCsv sheetFormulaInput sheetGridMode",
   shara2e7: "shara2e7PresentBtn shara2e7AddSlide shara2e7DuplicateSlide shara2e7ToggleHideSlide " +
     "shara2e7DeleteSlide shara2e7AddShape shara2e7NudgeRight shara2e7ResizeLarger shara2e7Rotate15 " +
-    "shara2e7DeleteShape shara2e7Undo shara2e7Redo shara2e7SavePptx shara2e7ShapeText " +
+    "shara2e7DeleteShape shara2e7Undo shara2e7Redo btnSaveTop shara2e7ShapeText " +
     "shara2e7ShapeApply shara2e7NotesInput shara2e7NotesApply",
   nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +

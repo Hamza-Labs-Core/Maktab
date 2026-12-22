@@ -333,6 +333,9 @@ pub fn JadawelWorkspaceView(
             (b, span)
         };
         let (b_cache, s_cache) = mk_simple_banner("pdf-banner", "sheetCacheOnlyBanner", "status");
+        let dismiss = mk(&d, "button", "btn btn-ghost btn-xs", "sheetDismissCache");
+        set_text(&dismiss, "×");
+        let _ = b_cache.append_child(&dismiss);
         let (b_incomp, s_incomp) = mk_simple_banner(
             "pdf-banner pdf-banner-error",
             "sheetIncompleteBanner",
@@ -501,6 +504,10 @@ pub fn JadawelWorkspaceView(
             });
             bag.on(&fill_btn, "click", move |_| {
                 emit_input(SheetInput::Command(SheetKey::ctrl("d")));
+            });
+            let notice = b_cache.clone();
+            bag.on(&dismiss, "click", move |_| {
+                set_flag(&notice, "hidden", true)
             });
             bag.on(&xlsx_btn, "click", move |_| {
                 emit_input(SheetInput::Save(LocalFormat::Xlsx));
@@ -852,6 +859,15 @@ pub fn JadawelWorkspaceView(
                     set_text(&csv_btn, &s.sheet_export_csv);
                     attr(&formula_input, "aria-label", &s.sheet_formula_bar_label);
                     attr(&formula_input, "placeholder", &s.sheet_formula_placeholder);
+                    attr(
+                        &dismiss,
+                        "aria-label",
+                        if locale.get() == Locale::Ar {
+                            "إخفاء التنبيه"
+                        } else {
+                            "Dismiss notice"
+                        },
+                    );
                     set_text(&s_cache, &s.sheet_cache_only_banner);
                     set_text(&s_incomp, &s.sheet_incomplete_banner);
                     set_text(&s_prot, &s.sheet_protected_banner);
@@ -1018,6 +1034,12 @@ pub fn JadawelWorkspaceView(
                         &cells_projected.to_string(),
                     );
 
+                    let csv = g
+                        .summary
+                        .as_ref()
+                        .is_some_and(|s| s.source_format == LocalFormat::Csv);
+                    set_flag(&xlsx_btn, "hidden", !csv);
+                    set_flag(&csv_btn, "hidden", csv);
                     set_flag(&recalc_btn, "disabled", !editable);
                     set_flag(&undo_btn, "disabled", !editable || !can_undo);
                     set_flag(&redo_btn, "disabled", !editable || !can_redo);

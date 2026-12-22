@@ -261,23 +261,13 @@ impl Shara2e7EditorState {
         show_sent(&mut detail, &self.sent, detail_rev);
         self.detail_limit_exceeded = false;
         let slide_changed = self.active_detail.as_ref().map(|d| d.id) != Some(detail.id);
-        let had_shapes = self
-            .active_detail
-            .as_ref()
-            .is_some_and(|d| !d.shapes.is_empty());
         let target_is_editor_slide = self.active_slide == Some(detail.id);
         if target_is_editor_slide {
             let rev = self.rev().max(detail_rev);
             let kept = self
                 .selected_shape
                 .filter(|id| !slide_changed && detail.shapes.iter().any(|sh| sh.id == *id));
-            let selected = match self.selected_shape {
-                Some(id) if detail.shapes.iter().any(|sh| sh.id == id) => Some(id),
-                // Nothing was selected on purpose. Shapes are listed only while editing, so
-                // the first list after Edit selects the first one.
-                None if !slide_changed && had_shapes => None,
-                _ => detail.shapes.first().map(|sh| sh.id),
-            };
+            let selected = kept;
             if selected != self.selected_shape {
                 // The shape being typed in is gone from this slide.
                 self.text_discarded |=
@@ -331,10 +321,8 @@ impl Shara2e7EditorState {
         self.active_guides.clear();
         self.detail_limit_exceeded = false;
         let shown = self.active_detail.as_ref().filter(|d| d.id == slide_id);
-        let shape = shown.and_then(|d| d.shapes.first());
-        self.selected_shape = shape.map(|sh| sh.id);
-        self.shape_text
-            .load(shape.map_or("", |sh| sh.text.as_str()));
+        self.selected_shape = None;
+        self.shape_text.load("");
         self.notes.load(shown.map_or("", |d| d.notes.as_str()));
         true
     }

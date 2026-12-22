@@ -2616,13 +2616,25 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 
 /* Jadawel keeps the focusable semantic grid mounted for keyboard and AT input.
    Table view exchanges the painted surface for that same grid. */
-.editor-view:has(#jadawelWorkspace) { position: relative; }
+.editor-view:has(#jadawelWorkspace) { position: relative; padding-bottom: 40px; }
 #jadawelWorkspace { border: 0; border-radius: 0; padding: 7px 10px; gap: 5px; background: var(--bg-pane); }
 #sheetToolbar, #sheetToolbar .sheet-toolbar-group { flex-wrap: nowrap; }
 #sheetToolbar { overflow-x: auto; }
 #sheetToolbar .sheet-toolbar-group { flex: none; }
 #sheetGridMode[aria-pressed="true"] { border-color: var(--accent-jadawel); }
-#sheetTabs { overflow: auto; flex-wrap: nowrap; }
+#sheetTabs {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 40px;
+  overflow: auto;
+  flex-wrap: nowrap;
+  background: var(--bg-pane);
+  padding-inline: 12px;
+}
+#sheetCacheOnlyBanner { display: flex; align-items: center; padding: 0 8px; font-size: 13px; }
+#sheetDismissCache { margin-inline-start: auto; font-size: 20px; }
+#sheetCacheOnlyBanner[hidden], #sheetToolbar [hidden] { display: none; }
 #jadawelWorkspace:not(:has(#sheetGridMode[aria-pressed="true"])) #jadawelGrid {
   position: absolute;
   width: 1px;
@@ -2701,3 +2713,17 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   #shara2e7NotesSection { grid-area: 5 / 1 / 6 / -1; }
   .editor-view:has(#shara2e7Editor) .editor-footer-bar { grid-area: 6 / 1 / 7 / -1; }
 }
+
+#slideObjectsTitle, .item-menu summary { cursor: pointer; padding: 6px; }
+#slideSelection { padding-block: 12px; line-height: 1.6; }
+#shara2e7SlideList .slide-sorter-item { position: relative; padding: 5px; }
+#shara2e7SlideList .slide-select-btn { display: flex; width: 100%; padding: 0; height: auto; gap: 6px; }
+#shara2e7SlideList .slide-counter { flex: none; min-width: 2ch; }
+#shara2e7SlideList .slide-thumb-wrap { flex: 1; min-width: 0; width: auto; margin: 0; }
+#shara2e7SlideList .slide-thumb-canvas { display: block; width: 100%; height: auto; }
+.item-menu { position: absolute; inset-inline-end: 6px; top: 6px; border-radius: 6px; background: var(--bg-pane); }
+.item-menu summary { list-style: none; line-height: 1; font-weight: 700; }
+.item-menu:not([open]):not(:focus-within) { opacity: 0; }
+li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { opacity: 1; }
+@media (hover: none) { li > .item-menu:not([open]):not(:focus-within) { opacity: 1; } }
+#shara2e7PresentBtn::after, #shara2e7AddSlide::after, #shara2e7AddShape::after { content: attr(aria-label); }

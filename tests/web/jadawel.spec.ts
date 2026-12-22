@@ -298,7 +298,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
       // 8. Export edited XLSX and reopen in fresh session.
       await page.locator('#sheetTabs [data-sheet-tab="1"]').click();
-      const savedXlsx = await downloadClick(page, "#sheetExportXlsx");
+      const savedXlsx = await downloadClick(page, "#btnSaveTop");
       assert.equal(savedXlsx.subarray(0, 2).toString("latin1"), "PK");
       // A download is not proof the file was kept: closing still asks.
       await closeDoc(page, true);
@@ -788,7 +788,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.keyboard.type("saved last");
       const [download] = await Promise.all([
         page.waitForEvent("download"),
-        page.locator("#sheetExportXlsx").click(),
+        page.locator("#btnSaveTop").click(),
       ]);
       const saved = readFileSync((await download.path())!);
       await closeDoc(page, true);
@@ -816,13 +816,13 @@ for (const engine of [chromium, firefox, webkit]) {
       await goTo(page, "B3");
       await settled(page);
       await page.locator("#sheetFormulaInput").fill("x".repeat(200_000));
-      await page.locator("#sheetExportXlsx").click();
+      await page.locator("#btnSaveTop").click();
       await page.locator("#sheetRefusedBanner").waitFor();
       await settled(page);
       await page.locator("#sheetDismissRefused").click();
       const [recoveredExport] = await Promise.all([
         page.waitForEvent("download"),
-        page.locator("#sheetExportXlsx").click(),
+        page.locator("#btnSaveTop").click(),
       ]);
       assert.ok(readFileSync((await recoveredExport.path())!).length > 0);
 
