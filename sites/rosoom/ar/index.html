@@ -14,8 +14,9 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-ar.png" />
   <link rel="icon" type="image/svg+xml" href="../img/rosoom.svg" />
-  <link rel="preload" as="image" href="../img/rosoom-ar-dark.webp" imagesrcset="../img/rosoom-ar-dark.webp 1280w, ../img/rosoom-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="../img/rosoom-ar-light.webp" imagesrcset="../img/rosoom-ar-light.webp 1280w, ../img/rosoom-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="../img/rosoom-ar-dark.webp" imagesrcset="../img/rosoom-ar-dark.webp 1280w, ../img/rosoom-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="../site.css" />
 </head>
 <body class="app-rosoom" data-fixed-lang="ar" data-asset-prefix="../">
@@ -179,7 +180,7 @@
           <h1>رسوم — ارسم مسارات العمل بأسهم وتسميات عربية.</h1>
           <p class="hero-lead"><span>ارسم مخططات الموافقات والإجراءات من اليمين إلى اليسار بأسهم منحنية وطبقات ومحاذاة ذكية، واحفظ ملفات <bdi dir="ltr">.drawio</bdi> أو صدّر <bdi dir="ltr">SVG</bdi> و<bdi dir="ltr">PNG</bdi>.</span></p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Rosoom" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe"><span>تنزيل رسوم لنظام <bdi dir="ltr">Windows</bdi> (38.5 ميجابايت)</span></a>
+            <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Rosoom" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe"><span><span class="btn-label">تنزيل رسوم لنظام <bdi dir="ltr">Windows</bdi></span> <span class="btn-size">(38.5 ميجابايت)</span></span></a>
             <a class="btn btn-secondary" href="#download">كل الأنظمة</a>
           </div>
           <ul class="hero-facts"><li><span>يفتح ويحفظ ملفات <bdi dir="ltr">.drawio</bdi></span></li><li>أسهم منحنية وطبقات ومحاذاة ذكية</li><li><span>تصدير <bdi dir="ltr">SVG</bdi> و<bdi dir="ltr">PNG</bdi></span></li><li><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></li></ul>
@@ -315,21 +316,21 @@
                 <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">RosoomSetup-0.1.7-windows-x64.exe</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe"><span>تنزيل لنظام <bdi dir="ltr">Windows</bdi> (38.5 ميجابايت)</span></a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">Windows</bdi></span> <span class="btn-size">(38.5 ميجابايت)</span></span></a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
                 <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
                 <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Rosoom-0.1.7-macos-arm64.tar.gz</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-macos-arm64.tar.gz"><span>تنزيل لنظام <bdi dir="ltr">macOS</bdi> (16.8 ميجابايت)</span></a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-macos-arm64.tar.gz"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">macOS</bdi></span> <span class="btn-size">(16.8 ميجابايت)</span></span></a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
                 <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
                 <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Rosoom-0.1.7-linux-x64.tar.gz</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-linux-x64.tar.gz"><span>تنزيل لنظام <bdi dir="ltr">Linux</bdi> (20.5 ميجابايت)</span></a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-linux-x64.tar.gz"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">Linux</bdi></span> <span class="btn-size">(20.5 ميجابايت)</span></span></a>
             </article>
         </div>
 

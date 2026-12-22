@@ -14,8 +14,9 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
   <link rel="icon" type="image/svg+xml" href="../img/jadawel.svg" />
-  <link rel="preload" as="image" href="../img/jadawel-ar-dark.webp" imagesrcset="../img/jadawel-ar-dark.webp 1280w, ../img/jadawel-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="../img/jadawel-ar-light.webp" imagesrcset="../img/jadawel-ar-light.webp 1280w, ../img/jadawel-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="../img/jadawel-ar-dark.webp" imagesrcset="../img/jadawel-ar-dark.webp 1280w, ../img/jadawel-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="../site.css" />
 </head>
 <body class="app-jadawel" data-fixed-lang="ar" data-asset-prefix="../">
@@ -179,7 +180,7 @@
           <h1>جداول — تابع الأرقام من اليمين إلى اليسار.</h1>
           <p class="hero-lead"><span>اضبط اتجاه كل ورقة عمل على حدة، واعرض التواريخ بتقويم أم القرى، واستخدم شريط الصيغ وتجميد الأجزاء، واحفظ ملفات <bdi dir="ltr">XLSX</bdi> على جهازك.</span></p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Jadawel" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/JadawelSetup-0.1.12-windows-x64.exe"><span>تنزيل جداول لنظام <bdi dir="ltr">Windows</bdi> (39.2 ميجابايت)</span></a>
+            <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Jadawel" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/JadawelSetup-0.1.12-windows-x64.exe"><span><span class="btn-label">تنزيل جداول لنظام <bdi dir="ltr">Windows</bdi></span> <span class="btn-size">(39.2 ميجابايت)</span></span></a>
             <a class="btn btn-secondary" href="#download">كل الأنظمة</a>
           </div>
           <ul class="hero-facts"><li><span>العمود <bdi dir="ltr">A</bdi> على اليمين</span></li><li>تقويم أم القرى مدمج</li><li><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></li><li><span><bdi dir="ltr">Windows · macOS · Linux</bdi></span></li></ul>
@@ -319,21 +320,21 @@
                 <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">JadawelSetup-0.1.12-windows-x64.exe</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/JadawelSetup-0.1.12-windows-x64.exe"><span>تنزيل لنظام <bdi dir="ltr">Windows</bdi> (39.2 ميجابايت)</span></a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/JadawelSetup-0.1.12-windows-x64.exe"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">Windows</bdi></span> <span class="btn-size">(39.2 ميجابايت)</span></span></a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
                 <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
                 <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Jadawel-0.1.12-macos-arm64.tar.gz</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/Jadawel-0.1.12-macos-arm64.tar.gz"><span>تنزيل لنظام <bdi dir="ltr">macOS</bdi> (17.1 ميجابايت)</span></a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/Jadawel-0.1.12-macos-arm64.tar.gz"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">macOS</bdi></span> <span class="btn-size">(17.1 ميجابايت)</span></span></a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
                 <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
                 <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Jadawel-0.1.12-linux-x64.tar.gz</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/Jadawel-0.1.12-linux-x64.tar.gz"><span>تنزيل لنظام <bdi dir="ltr">Linux</bdi> (20.4 ميجابايت)</span></a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/Jadawel-0.1.12-linux-x64.tar.gz"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">Linux</bdi></span> <span class="btn-size">(20.4 ميجابايت)</span></span></a>
             </article>
         </div>
 

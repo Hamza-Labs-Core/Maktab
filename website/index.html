@@ -15,7 +15,7 @@
   <meta name="twitter:image" content="https://maktab.hamzalabs.dev/img/og-maktab.png" />
   <link rel="icon" type="image/svg+xml" href="img/maktab.svg" />
   <link rel="preload" as="image" href="img/icon3d-bareed-320.webp" imagesrcset="img/icon3d-bareed-160.webp 160w, img/icon3d-bareed-320.webp 320w, img/icon3d-bareed-640.webp 640w" imagesizes="(max-width: 760px) 32vw, 220px" />
-  <script>(function(){try{var p=new URLSearchParams(location.search);var l=p.get('lang')||localStorage.getItem('maktab_lang')||'ar';var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.lang=l==='en'?'en':'ar';document.documentElement.dir=l==='en'?'ltr':'rtl';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
+  <script>(function(){try{var p=new URLSearchParams(location.search);var l=p.get('lang')||localStorage.getItem('maktab_lang')||'ar';document.documentElement.lang=l==='en'?'en':'ar';document.documentElement.dir=l==='en'?'ltr':'rtl';var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
 <body class="page-home" data-title-ar="مكتب — ستة تطبيقات مكتبية للعربية والإنجليزية" data-title-en="Maktab — Six desktop office apps in Arabic and English">
@@ -436,7 +436,7 @@
             <h2><span class="ar">مكتب على الويب: حرّر في المتصفح وشارك مستندك</span><span class="en">Maktab on the web: edit in your browser and share a document</span></h2>
             <p><span class="ar">افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف <bdi dir="ltr">PDF</bdi> في المتصفح دون تثبيت شيء، وقدّم شرائحك في نافذة مستقلة، وشارك مستندًا واحدًا برابط محمي بكلمة مرور وتاريخ انتهاء، وابحث بالعربية والإنجليزية، وابدأ من قالب جاهز.</span><span class="en">Edit documents, spreadsheets, decks, diagrams, and PDFs in a browser without installing anything, present to a separate audience window, share a document by password-protected expiring link, search in Arabic or English, and start from a template.</span></p>
             <p><span class="ar">تبقى ملفاتك على جهازك؛ «مكتب على الويب» مخصص لمشاركة المستندات لا للتخزين السحابي.</span><span class="en">Your files stay on your device; Maktab on the web is for sharing documents, not online storage.</span></p>
-            <a class="btn btn-secondary" href="web/"><span class="ar">مزايا مكتب على الويب (قيد التطوير)</span><span class="en">Explore Maktab on the web (In development)</span></a>
+            <a class="btn btn-secondary btn-dl" href="web/"><span class="ar"><span class="btn-label">مزايا مكتب على الويب</span> <span class="btn-size">(قيد التطوير)</span></span><span class="en"><span class="btn-label">Explore Maktab on the web</span> <span class="btn-size">(In development)</span></span></a>
           </div>
           <div class="web-status-box">
             <h3><span class="ar">ما الذي سيتيح لك فعله في المتصفح؟</span><span class="en">What you will be able to do</span></h3>

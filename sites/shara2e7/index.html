@@ -14,8 +14,9 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://shara2e7.hamzalabs.dev/img/og-shara2e7-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/shara2e7.svg" />
-  <link rel="preload" as="image" href="img/shara2e7-ar-dark.webp" imagesrcset="img/shara2e7-ar-dark.webp 1280w, img/shara2e7-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/shara2e7-ar-light.webp" imagesrcset="img/shara2e7-ar-light.webp 1280w, img/shara2e7-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/shara2e7-ar-dark.webp" imagesrcset="img/shara2e7-ar-dark.webp 1280w, img/shara2e7-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
 <body class="app-shara2e7" data-fixed-lang="en">
@@ -179,7 +180,7 @@
           <h1>Shara2e7 — Build slides right to left and present with notes.</h1>
           <p class="hero-lead">Align Arabic headings and lists right to left, keep speaker notes under each slide, and present to an audience window while your notes stay private.</p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Shara2e7" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe">Download Shara2e7 for Windows (39.1 MB)</a>
+            <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Shara2e7" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe"><span><span class="btn-label">Download Shara2e7 for Windows</span> <span class="btn-size">(39.1 MB)</span></span></a>
             <a class="btn btn-secondary" href="#download">All systems</a>
           </div>
           <ul class="hero-facts"><li>Right-to-left Arabic lists</li><li>Private speaker notes</li><li>MPL-2.0 open source</li><li>Windows · macOS · Linux</li></ul>
@@ -349,21 +350,21 @@
                 <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Shara2e7Setup-0.1.9-windows-x64.exe</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe">Download for Windows (39.1 MB)</a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe"><span><span class="btn-label">Download for Windows</span> <span class="btn-size">(39.1 MB)</span></span></a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
                 <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
                 <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Shara2e7-0.1.9-macos-arm64.tar.gz</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-macos-arm64.tar.gz">Download for macOS (17.4 MB)</a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-macos-arm64.tar.gz"><span><span class="btn-label">Download for macOS</span> <span class="btn-size">(17.4 MB)</span></span></a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
                 <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
                 <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Shara2e7-0.1.9-linux-x64.tar.gz</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-linux-x64.tar.gz">Download for Linux (20.5 MB)</a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-linux-x64.tar.gz"><span><span class="btn-label">Download for Linux</span> <span class="btn-size">(20.5 MB)</span></span></a>
             </article>
         </div>
 

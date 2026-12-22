@@ -154,9 +154,25 @@
   const assetPrefix = body.getAttribute("data-asset-prefix") === "../" ? "../" : "";
   const params = getParams();
 
+  const lightMedia = typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-color-scheme: light)")
+    : null;
+
+  function systemTheme() {
+    return lightMedia && lightMedia.matches ? "light" : "dark";
+  }
+
+  function validTheme(val) {
+    return val === "light" || val === "dark" ? val : null;
+  }
+
+  const queryTheme = validTheme(params.get("theme"));
+  const savedTheme = validTheme(safeStorageGet("maktab_theme"));
+
   const state = {
     lang: fixedLang || (params.get("lang") === "en" ? "en" : (params.get("lang") === "ar" ? "ar" : (safeStorageGet("maktab_lang") === "en" ? "en" : "ar"))),
-    theme: params.get("theme") === "light" ? "light" : (params.get("theme") === "dark" ? "dark" : (safeStorageGet("maktab_theme") === "light" ? "light" : "dark")),
+    theme: queryTheme || savedTheme || systemTheme(),
+    themeExplicit: Boolean(queryTheme || savedTheme),
     os: detectOS(),
     stageApp: "nosos",
     job: "report"
@@ -166,7 +182,7 @@
 
   function formatMB(bytes, lang) {
     const mb = (bytes / 1000000).toFixed(1);
-    return lang === "ar" ? mb + " ميجابايت" : mb + " MB";
+    return lang === "ar" ? mb + "\u00a0ميجابايت" : mb + "\u00a0MB";
   }
 
   function osShort(os) {
@@ -177,14 +193,16 @@
 
   function appSiteUrl(slug, lang) {
     const safeSlug = APP_SLUGS.find((s) => s === slug);
-    if (!safeSlug) return previewMode ? ("index.html?lang=" + lang + "&theme=" + state.theme) : (assetPrefix || "./");
+    const themeAmp = state.themeExplicit ? ("&theme=" + state.theme) : "";
+    const themeQ = state.themeExplicit ? ("?theme=" + state.theme) : "";
+    if (!safeSlug) return previewMode ? ("index.html?lang=" + lang + themeAmp) : (assetPrefix || "./");
     if (previewMode) {
-      return safeSlug + ".html?lang=" + lang + "&theme=" + state.theme;
+      return safeSlug + ".html?lang=" + lang + themeAmp;
     }
     if (safeSlug === "bareed") {
-      return assetPrefix + "bareed/?lang=" + lang + "&theme=" + state.theme;
+      return assetPrefix + "bareed/?lang=" + lang + themeAmp;
     }
-    return "https://" + safeSlug + ".hamzalabs.dev/" + (lang === "ar" ? "ar/" : "") + "?theme=" + state.theme;
+    return "https://" + safeSlug + ".hamzalabs.dev/" + (lang === "ar" ? "ar/" : "") + themeQ;
   }
 
   const LATIN_RUN_RE = /((?:\*|\.)?[A-Za-z](?:[A-Za-z0-9+/_:*?-]|\.(?=[A-Za-z0-9+/_:*?-]))*(?:(?: | · )[A-Za-z0-9](?:[A-Za-z0-9+/_:*?-]|\.(?=[A-Za-z0-9+/_:*?-]))*)*)/g;
@@ -222,16 +240,14 @@
     if (!base) return null;
     const hash = rawHash ? (SAFE_HASHES.find((h) => h === rawHash) || "") : "";
 
-    if (base.startsWith("https://maktab.hamzalabs.dev/")) {
-      return base + "?lang=" + state.lang + "&theme=" + state.theme + hash;
+    const qs = [];
+    if (base.startsWith("https://maktab.hamzalabs.dev/") || (!base.startsWith("https://") && !fixedLang)) {
+      qs.push("lang=" + state.lang);
     }
-    if (base.startsWith("https://")) {
-      return base + "?theme=" + state.theme + hash;
+    if (state.themeExplicit) {
+      qs.push("theme=" + state.theme);
     }
-    if (fixedLang) {
-      return base + "?theme=" + state.theme + hash;
-    }
-    return base + "?lang=" + state.lang + "&theme=" + state.theme + hash;
+    return base + (qs.length ? "?" + qs.join("&") : "") + hash;
   }
 
   function syncUrlAndLinks() {
@@ -242,7 +258,11 @@
       } else {
         url.searchParams.set("lang", state.lang);
       }
-      url.searchParams.set("theme", state.theme);
+      if (state.themeExplicit) {
+        url.searchParams.set("theme", state.theme);
+      } else {
+        url.searchParams.delete("theme");
+      }
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     } catch {}
 
@@ -428,9 +448,13 @@
     const file = app.files[state.os];
     const size = formatMB(file.bytes, state.lang);
     btn.href = file.url;
-    btn.textContent = state.lang === "ar"
-      ? "تنزيل " + app.arName + " لنظام " + osShort(state.os) + " (" + size + ")"
-      : "Download " + app.enName + " for " + osShort(state.os) + " (" + size + ")";
+    const labelSpan = makeEl("span", "btn-label");
+    const labelText = state.lang === "ar"
+      ? "تنزيل " + app.arName + " لنظام " + osShort(state.os)
+      : "Download " + app.enName + " for " + osShort(state.os);
+    setBidiText(labelSpan, labelText, state.lang === "ar");
+    const sizeSpan = makeEl("span", "btn-size", "(" + size + ")");
+    btn.replaceChildren(labelSpan, sizeSpan);
     OS_KEYS.forEach((k) => {
       const card = document.getElementById("card-" + k);
       if (card) card.classList.toggle("recommended", k === state.os);
@@ -618,6 +642,7 @@
     renderAppPrimaryDownload();
     renderDownloadsHub();
     syncUrlAndLinks();
+    document.documentElement.classList.remove("theme-init");
   }
 
   const langBtn = document.getElementById("lang-toggle");
@@ -633,12 +658,31 @@
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
       state.theme = state.theme === "dark" ? "light" : "dark";
+      state.themeExplicit = true;
       safeStorageSet("maktab_theme", state.theme);
       renderTheme();
       renderImages();
       renderStage();
+      renderJobs();
       syncUrlAndLinks();
     });
+  }
+
+  if (lightMedia) {
+    const onSystemThemeChange = () => {
+      if (state.themeExplicit || validTheme(safeStorageGet("maktab_theme"))) return;
+      state.theme = systemTheme();
+      renderTheme();
+      renderImages();
+      renderStage();
+      renderJobs();
+      syncUrlAndLinks();
+    };
+    if (typeof lightMedia.addEventListener === "function") {
+      lightMedia.addEventListener("change", onSystemThemeChange);
+    } else if (typeof lightMedia.addListener === "function") {
+      lightMedia.addListener(onSystemThemeChange);
+    }
   }
 
   wireTablist(".dock-tab", (tab) => {

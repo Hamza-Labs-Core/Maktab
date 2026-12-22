@@ -14,8 +14,9 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/jadawel.svg" />
-  <link rel="preload" as="image" href="img/jadawel-ar-dark.webp" imagesrcset="img/jadawel-ar-dark.webp 1280w, img/jadawel-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/jadawel-ar-light.webp" imagesrcset="img/jadawel-ar-light.webp 1280w, img/jadawel-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/jadawel-ar-dark.webp" imagesrcset="img/jadawel-ar-dark.webp 1280w, img/jadawel-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
 <body class="app-jadawel" data-fixed-lang="en">
@@ -179,7 +180,7 @@
           <h1>Jadawel — Track figures right to left.</h1>
           <p class="hero-lead">Set each sheet's direction independently, display dates in the Umm al-Qura calendar, use formulas and frozen panes, and save XLSX workbooks locally.</p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Jadawel" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/JadawelSetup-0.1.12-windows-x64.exe">Download Jadawel for Windows (39.2 MB)</a>
+            <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Jadawel" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/JadawelSetup-0.1.12-windows-x64.exe"><span><span class="btn-label">Download Jadawel for Windows</span> <span class="btn-size">(39.2 MB)</span></span></a>
             <a class="btn btn-secondary" href="#download">All systems</a>
           </div>
           <ul class="hero-facts"><li>Column A on the right</li><li>Built-in Umm al-Qura dates</li><li>MPL-2.0 open source</li><li>Windows · macOS · Linux</li></ul>
@@ -319,21 +320,21 @@
                 <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">JadawelSetup-0.1.12-windows-x64.exe</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/JadawelSetup-0.1.12-windows-x64.exe">Download for Windows (39.2 MB)</a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/JadawelSetup-0.1.12-windows-x64.exe"><span><span class="btn-label">Download for Windows</span> <span class="btn-size">(39.2 MB)</span></span></a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
                 <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
                 <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Jadawel-0.1.12-macos-arm64.tar.gz</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/Jadawel-0.1.12-macos-arm64.tar.gz">Download for macOS (17.1 MB)</a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/Jadawel-0.1.12-macos-arm64.tar.gz"><span><span class="btn-label">Download for macOS</span> <span class="btn-size">(17.1 MB)</span></span></a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
                 <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
                 <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">Jadawel-0.1.12-linux-x64.tar.gz</bdi></div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/Jadawel-0.1.12-linux-x64.tar.gz">Download for Linux (20.4 MB)</a>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.12/Jadawel-0.1.12-linux-x64.tar.gz"><span><span class="btn-label">Download for Linux</span> <span class="btn-size">(20.4 MB)</span></span></a>
             </article>
         </div>
 

@@ -154,7 +154,7 @@ IMG_CHECK_JS = """async ([theme, dpr, pending2x, fileWidths]) => {
 }"""
 
 
-MOBILE_LAYOUT_JS = """() => {
+MOBILE_LAYOUT_JS = r"""() => {
   const issues = [];
   const grid = document.querySelector('.hero-grid');
   if (grid && grid.children.length >= 2) {
@@ -177,6 +177,40 @@ MOBILE_LAYOUT_JS = """() => {
     const maxH = lh * 2.25 + padY + 2;
     if (pr.height > maxH) {
       issues.push(`pill-too-tall:${pill.className} h=${pr.height.toFixed(1)} > max=${maxH.toFixed(1)} text=${pill.innerText.trim().slice(0, 40)}`);
+    }
+  }
+  for (const sz of document.querySelectorAll('.btn .btn-size')) {
+    const st = getComputedStyle(sz);
+    if (st.display === 'none' || st.visibility === 'hidden' || !sz.getClientRects().length || sz.closest('[hidden]')) continue;
+    const rects = Array.from(sz.getClientRects());
+    const tops = rects.map(r => Math.round(r.top));
+    if (Math.max(...tops) - Math.min(...tops) > 2) {
+      issues.push(`btn-size-wrapped:${sz.textContent.trim()}`);
+    }
+  }
+  for (const btn of document.querySelectorAll('.btn')) {
+    const st = getComputedStyle(btn);
+    if (st.display === 'none' || st.visibility === 'hidden' || !btn.getClientRects().length || btn.closest('[hidden]')) continue;
+    const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parentEl = node.parentElement;
+      if (!parentEl || getComputedStyle(parentEl).display === 'none') continue;
+      const txt = node.nodeValue || '';
+      const re = /\([^)]+\)/g;
+      let m;
+      while ((m = re.exec(txt)) !== null) {
+        const range = document.createRange();
+        range.setStart(node, m.index);
+        range.setEnd(node, m.index + m[0].length);
+        const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+        if (rects.length > 1) {
+          const tops = rects.map(r => r.top);
+          if (Math.max(...tops) - Math.min(...tops) > 2) {
+            issues.push(`btn-bracket-split:${m[0]}`);
+          }
+        }
+      }
     }
   }
   return issues;
@@ -497,10 +531,113 @@ def browser_checks() -> None:
                                 v = page.evaluate("""async () => (await axe.run(document, {runOnly:['wcag2a','wcag2aa','wcag21a','wcag21aa']})).violations.map(x => x.id)""")
                                 assert not v, (slug, lang, theme, v)
                 ctx.close()
+            check_system_theme(browser, suite_base, app_bases)
             browser.close()
     finally:
         for s in servers:
             s.shutdown()
+
+
+def check_system_theme(browser, suite_base: str, app_bases: dict[str, str]) -> None:
+    """Verify theme priority (?theme= > localStorage > prefers-color-scheme > dark), live updates, images/srcset, and zero load flash."""
+    init_probe = """(() => {
+      window.__themeAtBody = null;
+      const obs = new MutationObserver(() => {
+        if (document.body && window.__themeAtBody === null) {
+          window.__themeAtBody = document.documentElement.getAttribute('data-theme');
+          obs.disconnect();
+        }
+      });
+      obs.observe(document, { childList: true, subtree: true });
+    })();"""
+
+    shot_check_js = """async (expectedTheme) => {
+      const bad = [];
+      const token = '-' + expectedTheme;
+      const imgs = [...document.querySelectorAll('img[data-shot]'), ...document.querySelectorAll('#stage-img')];
+      for (const img of imgs) {
+        if (img.closest('[hidden]')) continue;
+        img.loading = 'eager';
+        try { await img.decode(); } catch {}
+        const src = img.getAttribute('src') || '';
+        const srcset = img.getAttribute('srcset') || '';
+        const cur = img.currentSrc || '';
+        if (!src.includes(token) || (srcset && !srcset.includes(token)) || (cur && !cur.includes(token))) {
+          bad.push({ id: img.id || img.getAttribute('data-shot'), src, srcset, cur });
+        }
+      }
+      return { theme: document.documentElement.getAttribute('data-theme'), hasThemeInit: document.documentElement.classList.contains('theme-init'), bad };
+    }"""
+
+    # 1. prefers-color-scheme: light with no ?theme= and no saved choice (suite home + standalone app)
+    ctx_l = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2, color_scheme="light")
+    ctx_l.add_init_script(init_probe)
+    p_l = ctx_l.new_page()
+    for url in (f"{suite_base}/", f"{app_bases['jadawel']}/"):
+        p_l.goto(url, wait_until="load")
+        assert p_l.evaluate("window.__themeAtBody") == "light", (url, "flash: data-theme was not light when <body> parsed")
+        assert "theme=" not in p_l.url, (url, "must not stamp ?theme= when following system setting", p_l.url)
+        res = p_l.evaluate(shot_check_js, "light")
+        assert res["theme"] == "light" and not res["hasThemeInit"] and not res["bad"], (url, res)
+
+    # Live system change while no choice is saved (light -> dark -> light) on suite home
+    p_l.goto(f"{suite_base}/", wait_until="load")
+    p_l.emulate_media(color_scheme="dark")
+    p_l.wait_for_function("document.documentElement.getAttribute('data-theme') === 'dark'", timeout=2000)
+    res_d = p_l.evaluate(shot_check_js, "dark")
+    assert res_d["theme"] == "dark" and not res_d["bad"], ("live light->dark failed", res_d)
+    p_l.emulate_media(color_scheme="light")
+    p_l.wait_for_function("document.documentElement.getAttribute('data-theme') === 'light'", timeout=2000)
+    res_l = p_l.evaluate(shot_check_js, "light")
+    assert res_l["theme"] == "light" and not res_l["bad"], ("live dark->light failed", res_l)
+
+    # Saved choice overrides live system changes and persists on reload
+    p_l.click("#theme-toggle")
+    assert p_l.evaluate("localStorage.getItem('maktab_theme')") == "dark"
+    res_saved = p_l.evaluate(shot_check_js, "dark")
+    assert res_saved["theme"] == "dark" and not res_saved["bad"], ("toggle to dark failed", res_saved)
+    p_l.emulate_media(color_scheme="dark")
+    p_l.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    p_l.emulate_media(color_scheme="light")
+    p_l.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    assert p_l.evaluate("document.documentElement.getAttribute('data-theme')") == "dark", "saved choice must ignore live system change"
+    p_l.goto(f"{suite_base}/", wait_until="load")
+    assert p_l.evaluate("window.__themeAtBody") == "dark", "saved choice must beat system light at body parse"
+    res_reload = p_l.evaluate(shot_check_js, "dark")
+    assert res_reload["theme"] == "dark" and not res_reload["bad"], ("saved reload failed", res_reload)
+
+    # ?theme= overrides saved choice without clobbering saved localStorage
+    p_l.goto(f"{suite_base}/?theme=light", wait_until="load")
+    assert p_l.evaluate("window.__themeAtBody") == "light", "?theme=light must beat saved dark at body parse"
+    res_q = p_l.evaluate(shot_check_js, "light")
+    assert res_q["theme"] == "light" and not res_q["bad"], ("?theme= override failed", res_q)
+    assert p_l.evaluate("localStorage.getItem('maktab_theme')") == "dark", "?theme= must not overwrite saved choice"
+    ctx_l.close()
+
+    # 2. prefers-color-scheme: dark with no ?theme= and no saved choice
+    ctx_d = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2, color_scheme="dark")
+    ctx_d.add_init_script(init_probe)
+    p_d = ctx_d.new_page()
+    for url in (f"{suite_base}/", f"{app_bases['jadawel']}/"):
+        p_d.goto(url, wait_until="load")
+        assert p_d.evaluate("window.__themeAtBody") == "dark", (url, "dark system check failed at body parse")
+        assert "theme=" not in p_d.url, (url, "must not stamp ?theme= when following dark system setting", p_d.url)
+        res = p_d.evaluate(shot_check_js, "dark")
+        assert res["theme"] == "dark" and not res["hasThemeInit"] and not res["bad"], (url, res)
+    ctx_d.close()
+
+    # 3. When system states nothing (neither light nor dark matches) -> falls back to dark
+    ctx_np = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
+    ctx_np.add_init_script(
+        "window.matchMedia = (q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} });"
+    )
+    ctx_np.add_init_script(init_probe)
+    p_np = ctx_np.new_page()
+    p_np.goto(f"{suite_base}/", wait_until="load")
+    assert p_np.evaluate("window.__themeAtBody") == "dark", "unspecified system setting must fall back to dark"
+    res_np = p_np.evaluate(shot_check_js, "dark")
+    assert res_np["theme"] == "dark" and not res_np["bad"], ("unspecified fallback failed", res_np)
+    ctx_np.close()
 
 
 def main() -> None:

@@ -156,20 +156,21 @@ def mb_str(byte_count: int) -> str:
 
 
 def head_script(fixed_lang: str | None) -> str:
+    theme_init = (
+        "var q=p.get('theme');var s=localStorage.getItem('maktab_theme');"
+        "var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:"
+        "((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));"
+        "document.documentElement.setAttribute('data-theme',t);"
+        "if(t==='light')document.documentElement.classList.add('theme-init');"
+    )
     if fixed_lang:
-        return (
-            "<script>(function(){try{var p=new URLSearchParams(location.search);"
-            "var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';"
-            "document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');"
-            "}catch(e){}})();</script>"
-        )
+        return f"<script>(function(){{try{{var p=new URLSearchParams(location.search);{theme_init}}}catch(e){{}}}})();</script>"
     return (
         "<script>(function(){try{var p=new URLSearchParams(location.search);"
         "var l=p.get('lang')||localStorage.getItem('maktab_lang')||'ar';"
-        "var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';"
         "document.documentElement.lang=l==='en'?'en':'ar';"
         "document.documentElement.dir=l==='en'?'ltr':'rtl';"
-        "document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');"
+        f"{theme_init}"
         "}catch(e){}})();</script>"
     )
 
@@ -616,7 +617,7 @@ def render_app_downloads(ctx: RouteCtx, app_key: str, dl: dict) -> str:
                 <span class="plat-arch"><bdi dir="ltr">{arch_label}</bdi></span>
               </div>
               <div class="plat-file mono"><bdi dir="ltr">{fname}</bdi></div>
-              <a class="btn btn-primary" href="{f['url']}">{tr(f"تنزيل لنظام {plat_name} ({mb} ميجابايت)", f"Download for {plat_name} ({mb} MB)")}</a>
+              <a class="btn btn-primary btn-dl" href="{f['url']}">{tr(f'<span class="btn-label">تنزيل لنظام {plat_name}</span> <span class="btn-size">({mb}\u00a0ميجابايت)</span>', f'<span class="btn-label">Download for {plat_name}</span> <span class="btn-size">({mb}\u00a0MB)</span>')}</a>
             </article>"""
         )
 
@@ -1366,7 +1367,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
           <h1>{tr(cfg['h1_ar'], cfg['h1_en'])}</h1>
           <p class="hero-lead">{tr(cfg['lead_ar'], cfg['lead_en'])}</p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" id="app-primary-dl" data-app-key="{key}" href="{win_url}">{tr(f"تنزيل {a['ar']} لنظام Windows ({win_mb} ميجابايت)", f"Download {a['en']} for Windows ({win_mb} MB)")}</a>
+            <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="{key}" href="{win_url}">{tr(f'<span class="btn-label">تنزيل {a["ar"]} لنظام Windows</span> <span class="btn-size">({win_mb}\u00a0ميجابايت)</span>', f'<span class="btn-label">Download {a["en"]} for Windows</span> <span class="btn-size">({win_mb}\u00a0MB)</span>')}</a>
             {extra_cta}
           </div>
           <ul class="hero-facts">{hero_facts}</ul>
@@ -1430,9 +1431,15 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
 
     hero_meta = build_shot_meta().get(slug, {"w1": 1280, "w2": None})
     hero_lang = "ar" if cfg.get("hero_arabic_claim") else (ctx.fixed_lang or "ar")
-    hero_src1 = f"{ctx.prefix}img/{slug}-{hero_lang}-dark.webp"
-    hero_srcset = f"{hero_src1} {hero_meta['w1']}w, {ctx.prefix}img/{slug}-{hero_lang}-dark@2x.webp {hero_meta['w2']}w" if hero_meta.get("w2") else f"{hero_src1} {hero_meta['w1']}w"
-    preload = f'<link rel="preload" as="image" href="{hero_src1}" imagesrcset="{hero_srcset}" imagesizes="{shot_sizes_attr(slug, "hero")}" />'
+    hero_src1_dark = f"{ctx.prefix}img/{slug}-{hero_lang}-dark.webp"
+    hero_srcset_dark = f"{hero_src1_dark} {hero_meta['w1']}w, {ctx.prefix}img/{slug}-{hero_lang}-dark@2x.webp {hero_meta['w2']}w" if hero_meta.get("w2") else f"{hero_src1_dark} {hero_meta['w1']}w"
+    hero_src1_light = f"{ctx.prefix}img/{slug}-{hero_lang}-light.webp"
+    hero_srcset_light = f"{hero_src1_light} {hero_meta['w1']}w, {ctx.prefix}img/{slug}-{hero_lang}-light@2x.webp {hero_meta['w2']}w" if hero_meta.get("w2") else f"{hero_src1_light} {hero_meta['w1']}w"
+    hero_sizes = shot_sizes_attr(slug, "hero")
+    preload = (
+        f'<link rel="preload" as="image" media="(prefers-color-scheme: light)" href="{hero_src1_light}" imagesrcset="{hero_srcset_light}" imagesizes="{hero_sizes}" />\n  '
+        f'<link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="{hero_src1_dark}" imagesrcset="{hero_srcset_dark}" imagesizes="{hero_sizes}" />'
+    )
     og_file = f"og-{slug}-{ctx.fixed_lang or 'ar'}.png"
     return wrap_html(ctx, f"app-{slug}", cfg["title_ar"], cfg["title_en"], cfg["lead_ar"], cfg["lead_en"], slug, main_html, og_image=og_file, preload_html=preload)
 
@@ -1607,7 +1614,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
             <h2>{tr("مكتب على الويب: حرّر في المتصفح وشارك مستندك", "Maktab on the web: edit in your browser and share a document", False)}</h2>
             <p>{tr("افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف PDF في المتصفح دون تثبيت شيء، وقدّم شرائحك في نافذة مستقلة، وشارك مستندًا واحدًا برابط محمي بكلمة مرور وتاريخ انتهاء، وابحث بالعربية والإنجليزية، وابدأ من قالب جاهز.", "Edit documents, spreadsheets, decks, diagrams, and PDFs in a browser without installing anything, present to a separate audience window, share a document by password-protected expiring link, search in Arabic or English, and start from a template.")}</p>
             <p>{tr("تبقى ملفاتك على جهازك؛ «مكتب على الويب» مخصص لمشاركة المستندات لا للتخزين السحابي.", "Your files stay on your device; Maktab on the web is for sharing documents, not online storage.", False)}</p>
-            <a class="btn btn-secondary" href="{ctx.web_href}">{tr("مزايا مكتب على الويب (قيد التطوير)", "Explore Maktab on the web (In development)", False)}</a>
+            <a class="btn btn-secondary btn-dl" href="{ctx.web_href}">{tr('<span class="btn-label">مزايا مكتب على الويب</span> <span class="btn-size">(قيد\u00a0التطوير)</span>', '<span class="btn-label">Explore Maktab on the web</span> <span class="btn-size">(In\u00a0development)</span>', False)}</a>
           </div>
           <div class="web-status-box">
             <h3>{tr("ما الذي سيتيح لك فعله في المتصفح؟", "What you will be able to do", False)}</h3>
@@ -2006,9 +2013,9 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
                 </a>
               </td>
               <td class="mono"><bdi dir="ltr">{tag}</bdi></td>
-              <td><a href="{wf['url']}"><bdi dir="ltr">.exe · {mb_str(wf['bytes'])} MB</bdi></a></td>
-              <td><a href="{mf['url']}"><bdi dir="ltr">.tar.gz · {mb_str(mf['bytes'])} MB</bdi></a></td>
-              <td><a href="{lf['url']}"><bdi dir="ltr">.tar.gz · {mb_str(lf['bytes'])} MB</bdi></a></td>
+              <td><a href="{wf['url']}"><bdi dir="ltr">.exe · {mb_str(wf['bytes'])}\u00a0MB</bdi></a></td>
+              <td><a href="{mf['url']}"><bdi dir="ltr">.tar.gz · {mb_str(mf['bytes'])}\u00a0MB</bdi></a></td>
+              <td><a href="{lf['url']}"><bdi dir="ltr">.tar.gz · {mb_str(lf['bytes'])}\u00a0MB</bdi></a></td>
               <td><a href="{info['checksums']}" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
             </tr>"""
         )

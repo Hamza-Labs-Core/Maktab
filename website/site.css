@@ -573,6 +573,12 @@ kbd {
   font-size: 0.94rem;
 }
 
+/* Prevent dark-shot flash while site.js swaps data-shot src/srcset to light */
+html.theme-init img[data-shot],
+html.theme-init #stage-img {
+  visibility: hidden;
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;
@@ -586,6 +592,16 @@ kbd {
   font-size: 0.98rem;
   line-height: 1.2;
   transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  white-space: nowrap;
+}
+
+.btn-dl {
+  flex-wrap: wrap;
+  column-gap: 6px;
+  row-gap: 2px;
+}
+
+.btn-size {
   white-space: nowrap;
 }
 
@@ -822,6 +838,17 @@ kbd {
   }
   .app-hero-3d {
     width: 88px;
+  }
+  .btn-dl {
+    flex-direction: column;
+    gap: 0;
+    padding-block: 11px;
+  }
+  .btn-dl .btn-size {
+    display: block;
+    margin-top: 2px;
+    font-size: 0.88em;
+    font-weight: 600;
   }
 }
 
