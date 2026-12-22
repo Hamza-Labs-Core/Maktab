@@ -1,3 +1,4 @@
+import os
 import time
 from PIL import ImageGrab
 from common import binary, metadata, out, package, save, sp, versions
@@ -19,7 +20,7 @@ def picture(name, cmd, delay=4):
         time.sleep(1)
     sp.run(['xdotool', 'getactivewindow', 'getwindowname'])
     ImageGrab.grab().save(out / (name + '.png'))
-    if name in ('Nosos-docx', 'Wathaeq-pdf'):
+    if name in ('Nosos-docx', 'Wathaeq-pdf', 'DesktopEditors-docx', 'DesktopEditors-pdf'):
         sp.run(['xdotool', 'mousemove', '800', '680', 'click', '--repeat', '5', '5'])
         time.sleep(1)
         ImageGrab.grab().save(out / (name + '-lower.png'))
@@ -56,10 +57,8 @@ exe = next(p for p in oo.rglob('DesktopEditors') if p.is_file())
 print(exe, flush=True)
 for plugin in oo.rglob('libqxcb.so'):
     sp.run(['ldd', plugin])
-import os
 os.environ['LD_LIBRARY_PATH'] = str(exe.parent)
 os.chdir(exe.parent)
 for ext in files:
     if ext != 'drawio':
         picture('DesktopEditors-' + ext, [exe, out / ('audit.' + ext)], 10)
-

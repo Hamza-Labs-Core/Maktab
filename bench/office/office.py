@@ -72,4 +72,10 @@ if ext == 'drawio':
     _, deb = package(peer)
     sp.run(['sudo', 'apt-get', 'install', '-y', '--no-install-recommends', deb], check=True)
     commands[peer] = ['/opt/drawio/drawio', '--disable-gpu']
-measure(window, [app, peer], files)
+apps = [app, peer]
+if ext != 'drawio':
+    folder, _ = package('DesktopEditors')
+    exe = next(p for p in folder.rglob('DesktopEditors') if p.is_file())
+    commands['DesktopEditors'] = ['env', f'LD_LIBRARY_PATH={exe.parent}', exe]
+    apps.append('DesktopEditors')
+measure(window, apps, files)
