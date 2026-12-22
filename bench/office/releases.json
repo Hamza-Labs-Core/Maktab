@@ -1,0 +1,42 @@
+{
+    "Rosoom":  {
+                   "url":  "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/Rosoom-0.1.5-linux-x64.tar.gz",
+                   "version":  "v0.1.5",
+                   "sha256":  "c8f3336da67215b41c904c066f4deba41b66524b26e631fa595f3b1ab0dd58be"
+               },
+    "DesktopEditors":  {
+                           "url":  "https://github.com/ONLYOFFICE/DesktopEditors/releases/download/v10.0.0/onlyoffice-desktopeditors_amd64.deb",
+                           "version":  "v10.0.0",
+                           "sha256":  "2190edb4022a2ac2f6eee0f78815520f0e4ece1e8a1097c645a6f9b225c8b59c"
+                       },
+    "Bareed":  {
+                   "url":  "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.58/BareedSetup-0.6.58-linux-x64.tar.gz",
+                   "version":  "v0.6.58",
+                   "sha256":  "de094106e052e52fcf1b1354abb317d751061f5f9e9f1b2e98ff6d24a6bd5bdb"
+               },
+    "Nosos":  {
+                  "url":  "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.7/Nosos-0.1.7-linux-x64.tar.gz",
+                  "version":  "v0.1.7",
+                  "sha256":  "6c9cee3a87c1aa9a9cddadb4273f1dd04a77d46e15318effbf8d94a7704e1aa7"
+              },
+    "Wathaeq":  {
+                    "url":  "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.7/Wathaeq-0.1.7-linux-x64.tar.gz",
+                    "version":  "v0.1.7",
+                    "sha256":  "4c9c3321f6623186d3eba8226d41f5e8e94f3dcff336e402b5831f0ccfb2633a"
+                },
+    "drawio-desktop":  {
+                           "url":  "https://github.com/jgraph/drawio-desktop/releases/download/v33.0.6/drawio-amd64-33.0.6.deb",
+                           "version":  "v33.0.6",
+                           "sha256":  "16810174f9ec5d567b021b13e048e4bea95bc663d0253ff12d803ab8e2eaef82"
+                       },
+    "Jadawel":  {
+                    "url":  "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.8/Jadawel-0.1.8-linux-x64.tar.gz",
+                    "version":  "v0.1.8",
+                    "sha256":  "ad282c70be5083385f0c36d87723c8fbd0102e448b40cd39fa4d8197148873a2"
+                },
+    "Shara2e7":  {
+                     "url":  "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/Shara2e7-0.1.7-linux-x64.tar.gz",
+                     "version":  "v0.1.7",
+                     "sha256":  "b5486c8b1ff3b3bc2ad833cfda9e3b9ab4441f48178591446dcb373b52e31a78"
+                 }
+}
